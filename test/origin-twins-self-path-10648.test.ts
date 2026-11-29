@@ -145,6 +145,28 @@ for (const backend of testBackends()) {
       expect(decideOriginTwins({ sourcePath: 'open/example.md', claimants: await readOriginClaimants(engine, 'default', ids), fileId: null })).toMatchObject({ verdict: 'hold', reason: 'visibility_differs' });
     }), 180_000);
 
+    test('twins restricted to the same readers still hold the group: only unrestricted twins heal', () => brain(async ({ engine }) => {
+      expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+      const page = { type: 'concept' as const, title: 'Example', compiled_truth: 'A synthetic note.', timeline: '', frontmatter: { readable_by: ['alice-example'] } };
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        for (const slug of ['open/example', 'kept/example']) await tx.putPage(slug, { ...page, content_hash: crypto.randomUUID() }, { sourceId: 'default' });
+      }, TEST_WRITE_ATTRIBUTION));
+      const ids = (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug = ANY($2::text[])', ['default', ['open/example', 'kept/example']])).map(r => Number(r.id));
+      expect(decideOriginTwins({ sourcePath: 'open/example.md', claimants: await readOriginClaimants(engine, 'default', ids), fileId: null })).toMatchObject({ verdict: 'hold', reason: 'visibility_differs' });
+    }), 180_000);
+
+    test('a twin derived from a restricted page holds the group, though both name the same readers (visibility_differs)', () => brain(async ({ engine }) => {
+      expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+      const page = { type: 'concept' as const, title: 'Example', compiled_truth: 'A synthetic note.', timeline: '' };
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.putPage('secret/source', { ...page, frontmatter: { readable_by: ['alice-example'] }, compiled_truth: 'A restricted note.', content_hash: crypto.randomUUID() }, { sourceId: 'default' });
+        await tx.putPage('open/example', { ...page, frontmatter: { readable_by: ['alice-example'] }, content_hash: crypto.randomUUID() }, { sourceId: 'default' });
+        await tx.putPage('kept/example', { ...page, frontmatter: { readable_by: ['alice-example'], derived_from: ['secret/source'] }, content_hash: crypto.randomUUID() }, { sourceId: 'default' });
+      }, TEST_WRITE_ATTRIBUTION));
+      const ids = (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug = ANY($2::text[])', ['default', ['open/example', 'kept/example']])).map(r => Number(r.id));
+      expect(decideOriginTwins({ sourcePath: 'open/example.md', claimants: await readOriginClaimants(engine, 'default', ids), fileId: null })).toMatchObject({ verdict: 'hold', reason: 'visibility_differs' });
+    }), 180_000);
+
     test('twins whose reader lists differ hold the file, though both are restricted', () => brain(async ({ engine, root }) => {
       expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
       await rawStemTwin(engine, true, { readable_by: ['carol-example'] }, ['alice-example', 'bob-example']);
