@@ -44,6 +44,31 @@ const ENTRY_PAGE = 5000;
 const INVALID_RETRY_MS = 3_600_000;
 const DEBOUNCE_MS = 2_000;
 const TICK_MS = 15 * 60_000;
+/**
+ * An interval the store refused because its page was deleted after the interval was read is read again, this many more
+ * times (four writes in all), each time under a new generation. Any other error, and the last refusal, ends the pass.
+ */
+export const REPLACE_RETRIES = 3;
+/**
+ * A full pass that did not end clean (`retryEligible`) is tried again after `first`, then twice as long each time in a
+ * row, never longer than `max`: the cause is usually a one-off (a page deleted mid-repair), and a store that is really
+ * broken is not hammered. The delay counts from the end of the failed pass. The hourly check and the tick stay behind it.
+ */
+export const FULL_RETRY_MS = { first: 60_000, max: 900_000 };
+
+/** What the pass's last step, the watermark restore, came to: not asked, the call failed, the child answered invalid, or valid. */
+export type RestoreOutcome = 'skipped' | 'failed' | 'invalid' | 'valid';
+
+/**
+ * Whether a full pass that has ended should be tried again soon. Decided from its outcome: an error in its record (a
+ * failed repair, allocator check, probe or refresh count), a restore that failed, or a restore the child acknowledged
+ * as invalid. A stopped pass is not a failed one, and a restore that was never asked for (an unverifiable key, or an
+ * invalidation during the pass) is left to the hourly check. Which errors block the restore is not decided here.
+ */
+export function retryEligible(rec: Pick<PassRecord, 'kind' | 'error'>, restored: RestoreOutcome): boolean {
+  if (rec.kind !== 'full' || rec.error === 'stopped') return false;
+  return rec.error !== undefined || restored === 'failed' || restored === 'invalid';
+}
 
 /**
  * True when `ms` has passed since `at`. A time that cannot be read, or one in the future (the clock was set back, or the
@@ -145,6 +170,9 @@ export class Reconciler {
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private nightly: ReturnType<typeof setInterval> | null = null;
   private firstCheck: ReturnType<typeof setTimeout> | null = null;
+  /** The one pending retry of a full pass that did not end clean, and the run of failures it follows. */
+  private fullRetry: ReturnType<typeof setTimeout> | null = null;
+  private fullFailures = 0;
   private stopped = false;
   /** A seal confirmation the child may hold that no revoke was acknowledged for (seal.ts), until a check withdraws it. */
   private doubt: string | null = null;
@@ -158,6 +186,7 @@ export class Reconciler {
    * full pass continue the one a closed process left half done (same continuity, seed and evidence epoch).
    */
   run(kind: 'full' | 'dirty', relations?: string[], o: { resume?: boolean } = {}): Promise<PassRecord> {
+    if (kind === 'full' && !relations) this.clearFullRetry(); // a full pass queued for any reason takes the pending retry over
     const next = this.chain.then(() => this.pass(kind, relations, o.resume === true));
     this.chain = next.catch(() => undefined);
     return next;
@@ -233,6 +262,33 @@ export class Reconciler {
     if (this.debounce) clearTimeout(this.debounce);
     if (this.firstCheck) clearTimeout(this.firstCheck);
     this.nightly = this.debounce = this.firstCheck = null;
+    this.clearFullRetry();
+  }
+
+  private clearFullRetry(): void {
+    if (this.fullRetry) clearTimeout(this.fullRetry);
+    this.fullRetry = null;
+  }
+
+  /**
+   * After a full pass: a clean one ends the run of failures; one that is `retryEligible` sets the one retry timer. Only a
+   * process that serves for a long time (`startNightly`) has a timer; a one-shot caller never does. Queuing any full pass
+   * (`run`) clears the timer, so the timer never fires over a full pass that is queued or running: that pass sets the next
+   * retry from its own outcome.
+   */
+  private planFullRetry(eligible: boolean): void {
+    if (!eligible) { this.fullFailures = 0; return; }
+    this.fullFailures++;
+    if (this.stopped || !this.nightly) return;
+    this.clearFullRetry();
+    const delay = Math.min(FULL_RETRY_MS.max, FULL_RETRY_MS.first * 2 ** (this.fullFailures - 1));
+    this.fullRetry = setTimeout(() => {
+      this.fullRetry = null;
+      if (this.stopped) return;
+      // Fresh, not resumed: a failed pass removes its resume point, so there is nothing to continue.
+      void this.checkedFull(false).catch(() => undefined); // silent-read-ok: a withdrawal that failed keeps the doubt, and the 15-minute tick runs the pass
+    }, delay);
+    unref(this.fullRetry);
   }
 
   private readonly read: ReadSource['read'] = (fn) => (this.stopped ? Promise.reject(new Error('reconciler stopped')) : this.o.reads.read(fn));
@@ -399,8 +455,9 @@ export class Reconciler {
     // Allocator and full-pass probe failures are reported but do not decide whether the rows are covered; a failed probe of a dirty
     // pass for facts or purge tombstones does, because those rows are what it checks.
     // A full pass whose restore the child acknowledged hands its basis over: the session's verified point.
-    if (!repairFailed && !probeFailed && await this.restore(kind, passStart, verified, settled) && kind === 'full' && basis !== null) this.o.onBasis?.(basis);
-    if (resumable) this.progressBasis = null; // finished (or failed): no pass in progress
+    const restored: RestoreOutcome = repairFailed || probeFailed ? 'skipped' : await this.restore(kind, passStart, verified, settled);
+    if (kind === 'full' && basis !== null && (restored === 'valid' || restored === 'invalid')) this.o.onBasis?.(basis);
+    if (resumable) { this.progressBasis = null; this.planFullRetry(retryEligible(rec, restored)); } // finished (or failed): no pass in progress
     rec.finished_at = new Date().toISOString();
     // The record first, then the resume point: removed only once the record landed. A record that could not be
     // appended and holds a repair or miss (its own, or one it continued) leaves the counts in the resume point instead,
@@ -428,11 +485,14 @@ export class Reconciler {
     });
   }
 
-  /** Asks the child to restore the watermark; true only when it acknowledged. */
-  private async restore(kind: 'full' | 'dirty', passStart: number, verified: boolean, relations: string[]): Promise<boolean> {
-    if ((this.o.follower?.lastInvalidatedAt ?? 0) >= passStart) return false;
-    if (kind === 'full' ? !verified : relations.length === 0) return false;
-    try { await this.o.rpc('watermark', { valid: true, since: passStart, ...(kind === 'dirty' ? { relations } : {}) }, 30_000); return true; } catch { return false; } // silent-read-ok: no acknowledgement leaves the watermark invalid and hands no basis over
+  /** Asks the child to restore the watermark: `valid` or `invalid` when it acknowledged (and what its answer says), `failed` when it did not, `skipped` when no restore was asked for. */
+  private async restore(kind: 'full' | 'dirty', passStart: number, verified: boolean, relations: string[]): Promise<RestoreOutcome> {
+    if ((this.o.follower?.lastInvalidatedAt ?? 0) >= passStart) return 'skipped';
+    if (kind === 'full' ? !verified : relations.length === 0) return 'skipped';
+    try {
+      const answer = await this.o.rpc<Partial<Watermark> | undefined>('watermark', { valid: true, since: passStart, ...(kind === 'dirty' ? { relations } : {}) }, 30_000);
+      return answer?.valid === false ? 'invalid' : 'valid';
+    } catch { return 'failed'; } // silent-read-ok: no acknowledgement leaves the watermark invalid and hands no basis over
   }
 
   /** The basis of the resumable full pass in progress, or of one stopped whose resume point was kept; null otherwise. */
@@ -457,12 +517,7 @@ export class Reconciler {
     let after: readonly string[] | null = from?.after ?? null;
     let displaced = from?.displaced ?? 0;
     for (;;) {
-      const generation = nextGeneration();
-      const from: readonly string[] | null = after;
-      const rows: KeysetRow[] = await this.read((tx) => readKeysetRows(tx, read, from, size));
-      // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.
-      const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
-      const result = await this.interval(rp.relation, lo, hi, read, rows, generation);
+      const { rows, hi, result } = await this.repairInterval(rp.relation, lo, after, read, size);
       displaced += result.displaced;
       if (result.repaired) {
         rec.repaired_rows += result.repaired;
@@ -475,6 +530,24 @@ export class Reconciler {
       after = rows[rows.length - 1]!.key;
       onInterval?.(lo, [...after], displaced);
       await pause(this.o.reads.pauseMs);
+    }
+  }
+
+  /**
+   * Reads the interval after `after` and repairs it. A page deleted after the read and followed into the store before the
+   * write makes the store refuse the whole write (`page_not_found`): the interval is then read again, under a new
+   * generation, so it no longer holds the deleted page's rows. At most `REPLACE_RETRIES` times; any other error, and the
+   * last refusal, go to the caller unchanged.
+   */
+  private async repairInterval(relation: string, lo: string | null, after: readonly string[] | null, read: DigestPlan, size: number): Promise<{ rows: KeysetRow[]; hi: string | null; result: { repaired: number; displaced: number } }> {
+    for (let attempt = 0; ; attempt++) {
+      const generation = nextGeneration();
+      const rows: KeysetRow[] = await this.read((tx) => readKeysetRows(tx, read, after, size));
+      // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.
+      const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
+      try { return { rows, hi, result: await this.interval(relation, lo, hi, read, rows, generation) }; } catch (error) {
+        if ((error as { code?: string }).code !== 'page_not_found' || attempt >= REPLACE_RETRIES) throw error;
+      }
     }
   }
 
