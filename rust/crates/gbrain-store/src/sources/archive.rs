@@ -134,6 +134,10 @@ impl Store {
             record.archived_at_us = Some(now);
             record.archive_expires_at_us = Some(expires);
             record.config.insert("federated".into(), Value::Bool(false));
+            // The sources trigger (`UPDATE OF config`) holds when the new config is owner-only.
+            if crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(id), &record)?;
             Ok(Some(ArchivedSource {
                 id: record.id,
@@ -160,6 +164,10 @@ impl Store {
             record
                 .config
                 .insert("federated".into(), Value::Bool(federated));
+            // The sources trigger (`UPDATE OF config`) holds when the new config is owner-only.
+            if crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(id), &record)?;
             Ok(true)
         })

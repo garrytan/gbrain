@@ -530,9 +530,13 @@ impl Store {
             record
                 .config
                 .insert("slug_root_mode".into(), Value::String(mode));
+            // The checkpoint's UPDATE sets `config`, so the sources trigger holds when the new config is owner-only.
             record.last_commit = Some(input.commit.clone());
             record.last_sync_at_us = Some(self.env.now_micros());
             record.newest_content_at_us = newest_live_page_us(&*tx, &input.source_id)?;
+            if owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(&input.source_id), &record)?;
             Ok(serde_json::json!({ "advanced": true, "pinnedSlugMode": null }))
         })

@@ -206,6 +206,102 @@ fn native_config_writers_hold_only_on_an_owner_only_new_config() {
     }
 }
 
+/// The native writers that set one config key also hold as the sources trigger does. Their SQL (`softDeleteSource`,
+/// `restoreSource`, the sync checkpoint and `attachSourcePath`) names `config` in its SET list, so `UPDATE OF config` fires
+/// on every row it changes and holds when that row's new config is owner-only. Each case starts from an owner-only source
+/// the primary never held for, runs the writer, then opens the source: the store stays held, as the primary does.
+#[test]
+fn archive_restore_checkpoint_and_attach_hold_an_owner_only_source_as_sql_does() {
+    type Write = fn(&Store) -> bool;
+    let writers: [(&str, bool, Write); 4] = [
+        ("archive_source", false, |s| {
+            s.archive_source("vault", 72).unwrap().is_some()
+        }),
+        ("restore_archived_source", true, |s| {
+            s.restore_archived_source("vault", true).unwrap()
+        }),
+        ("advance_sync_checkpoint", false, |s| {
+            let input = crate::sources::SyncCheckpointAdvance {
+                source_id: "vault".to_owned(),
+                incarnation: INCARNATION.to_owned(),
+                commit: "c0ffee".to_owned(),
+                from: None,
+                accept_at_commit: false,
+                slug_mode: "source-root".to_owned(),
+                keep_pinned_slug_mode: false,
+            };
+            s.advance_sync_checkpoint(&input).unwrap()["advanced"] == Value::Bool(true)
+        }),
+        ("attach_source_path", false, |s| {
+            s.attach_source_path("vault", "/srv/vault", None, None)
+                .unwrap()
+        }),
+    ];
+    let open: serde_json::Map<String, Value> =
+        serde_json::from_str(r#"{"owner_only": false}"#).unwrap();
+    let mut unheld = Vec::new();
+    for (name, archived, write) in writers {
+        let s = store();
+        let mut vault = source(true);
+        if archived {
+            vault.insert("archived".to_owned(), Some("t".to_owned()));
+        }
+        s.import_relation_with_digests(SEED, "sources", vec![vault], &[dig(1)])
+            .unwrap();
+        assert!(write(&s), "{name} changed nothing");
+        assert!(s.update_source_config("vault", &open).unwrap(), "{name}");
+        if flags(&s) != (true, false, false) {
+            unheld.push(name);
+        }
+    }
+    // Every writer is checked before the assertion, so a failure names each one that does not hold.
+    assert!(
+        unheld.is_empty(),
+        "wrote an owner-only config without holding, as the sources trigger does: {unheld:?}"
+    );
+}
+
+/// A refused checkpoint, an archive of an archived source and a restore of an active one change no row, so the sources
+/// trigger does not run and nothing holds.
+#[test]
+fn a_config_writer_that_changes_no_row_holds_nothing() {
+    type Write = fn(&Store) -> bool;
+    let writers: [(&str, bool, Write); 3] = [
+        ("archive_source", true, |s| {
+            s.archive_source("vault", 72).unwrap().is_some()
+        }),
+        ("restore_archived_source", false, |s| {
+            s.restore_archived_source("vault", true).unwrap()
+        }),
+        ("advance_sync_checkpoint", false, |s| {
+            let input = crate::sources::SyncCheckpointAdvance {
+                source_id: "vault".to_owned(),
+                incarnation: "33333333-3333-4333-8333-333333333333".to_owned(),
+                commit: "c0ffee".to_owned(),
+                from: None,
+                accept_at_commit: false,
+                slug_mode: "source-root".to_owned(),
+                keep_pinned_slug_mode: false,
+            };
+            s.advance_sync_checkpoint(&input).unwrap()["advanced"] == Value::Bool(true)
+        }),
+    ];
+    let open: serde_json::Map<String, Value> =
+        serde_json::from_str(r#"{"owner_only": false}"#).unwrap();
+    for (name, archived, write) in writers {
+        let s = store();
+        let mut vault = source(true);
+        if archived {
+            vault.insert("archived".to_owned(), Some("t".to_owned()));
+        }
+        s.import_relation_with_digests(SEED, "sources", vec![vault], &[dig(1)])
+            .unwrap();
+        assert!(!write(&s), "{name} changed a row");
+        assert!(s.update_source_config("vault", &open).unwrap(), "{name}");
+        assert_eq!(flags(&s), (false, false, false), "{name} held");
+    }
+}
+
 /// A reconcile interval copies a snapshot, not a primary write: rewriting an owner-only source the primary never held for
 /// (a restore with triggers off) holds nothing, so the store is not held once the source turns open. The reconcile copies
 /// the primary's flag on its own (`holdOwnerOnly`).

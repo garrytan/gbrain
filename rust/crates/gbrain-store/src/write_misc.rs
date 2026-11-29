@@ -122,6 +122,11 @@ impl Store {
                     .config
                     .insert("federated".into(), Value::Bool(federated));
             }
+            // `attachSourcePath` names `config` in its SET list even with no federated flag, so the sources trigger
+            // (`UPDATE OF config`) runs on every attach and holds when the config is owner-only.
+            if crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(source_id), &record)?;
             Ok(true)
         })

@@ -47,8 +47,9 @@ the primary never flagged does not hold the store. A source row holds nothing in
 whether the primary's sources trigger ran (a write that leaves `config` alone, such as a sync timestamp, does not run
 it). So a follow batch of `sources` or `owner_only_marks` reads the primary's flag in the same snapshot as its rows and,
 when it is set, holds the store first (`seedOwnerOnlyHeld`). A followed mark holds the store, as the marks trigger does.
-The store's own writers (`upsert_source` when it sets a config, `update_source_config`, `replace_source_config`) hold
-only when the new config is owner-only, and deleting an owner-only source holds even when the source has no page, as
+The store's own writers (`upsert_source` when it sets a config, `update_source_config`, `replace_source_config`,
+`archive_source`, `restore_archived_source`, `advance_sync_checkpoint` and `attach_source_path`, whose SQL names
+`config` in its SET list) hold when they change a source row and its new config is owner-only, and deleting an owner-only source holds even when the source has no page, as
 the source-delete trigger does. A reconcile interval rewrite copies a snapshot, not a
 primary write, so like a seed batch it removes a held record its own rows wrote when the store was not held. A relation
 digest does not cover the comment, so every reconcile pass over `owner_only_marks` or `sources` reads it again and, when the primary holds and the store does not
