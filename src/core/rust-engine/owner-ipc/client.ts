@@ -29,6 +29,7 @@ import net, { type Socket } from 'node:net';
 import { lstatSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { engineKey } from '../../engine-key.ts';
+import { setMemberRefusal } from '../../member-refusal.ts';
 import { requestSignal } from '../../request-signal.ts';
 import { OperationError } from '../../ops/contract.ts';
 import { readDeadline } from '../../read-deadline.ts';
@@ -548,7 +549,10 @@ export function installOwnerClient(engine: object, connection: OwnerConnection, 
   const key = engineKey(engine);
   connections.set(key, connection);
   if (rejoin) rejoins.set(connection, rejoin);
+  // A remote caller's member outside OWNER_IPC_REMOTE_READS is refused before it is sent (both connections check it).
+  const unsetRefusal = setMemberRefusal(engine, member => !OWNER_IPC_REMOTE_READS.has(member) && callerIsRemote());
   return () => {
+    unsetRefusal();
     for (const member of installed) delete record[member];
     if (capabilities instanceof Set) { capabilities.clear(); for (const c of own) capabilities.add(c); }
     if (connections.get(key) === connection) connections.delete(key);
