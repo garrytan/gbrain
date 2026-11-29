@@ -2157,7 +2157,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   `orphaned`, `legacy_partial` for a store an older build left, `damaged_final`) and the next command; `status --json`
   carries it as `seed.partial`. `start --plan` and `start --yes` refuse it with `seed_partial` and the fix.
   `seed`, `--restart`, `--reseed`, `start` and both `stop` forms take one lifecycle lock per brain
-  (`<shadow dir>.lifecycle.lock`); a busy lock returns `seed_busy` at once with the holder and changes nothing.
+  (one file per taker beside `<shadow dir>.lifecycle.lock`); a busy lock returns `seed_busy` at once with the holder and changes nothing.
   **Disk.** Before it opens or deletes anything, `seed` estimates the store's size from the row counts and the addon's
   own seed plan (read from a disposable store in a private temp directory) and refuses with `seed_disk_short` when the
   volume has less than the estimate times 1.25 plus 1 GiB free. An estimate it cannot make is `seed_disk_unknown`,

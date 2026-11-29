@@ -1,44 +1,44 @@
 /**
- * The shadow lifecycle lock: one per brain, at `<GBRAIN_HOME>/shadow/<brain>.lifecycle.lock`, outside the shadow
- * directory so `stop --delete` and a reseed never remove it. `seed` (with `--restart` and `--reseed`), `start --yes` and
- * both `stop` modes take it before the drill lock and the store lock, so two lifecycle commands never interleave.
+ * The shadow lifecycle lock: one per brain, outside the shadow directory so `stop --delete` and a reseed never remove it.
+ * `seed` (with `--restart` and `--reseed`), `start --yes` and both `stop` modes take it before the drill lock and the
+ * store lock, so two lifecycle commands never interleave.
  *
- * The file is created exclusively (0600) and holds `{pid, phase, started_at}`. A holder whose process is gone (a crash)
- * no longer holds it: the next taker claims that one stale holder (an exclusive `<lock>.reclaim-<holder>` file, so only one
- * taker reclaims a given stale holder), checks under the claim that the file is still that holder's, and replaces it in
- * one rename. The lock path is never vacant while a live process could be about to hold it, so a replacement holder's
- * lock is never moved aside. A busy lock is never waited on; the caller refuses with `seed_busy`.
+ * Every taker owns one file of its own, `<brain>.lifecycle.lock.h-<pid>-<random token>` (0600, holding
+ * `{pid, phase, started_at}`, written complete and renamed into place). Names are never reused, so a taker only ever
+ * deletes its own file or the file of a holder whose process is gone, and that deletion cannot hit a replacement. To take
+ * the lock a process creates its file, then lists the others: it holds the lock when no other file belongs to a live
+ * process, and it deletes its own file and backs off when one does (two takers that arrive together both back off and
+ * retry after a short random pause; a settled holder's file is old, so it is never retried against). Because each
+ * taker creates before it lists, two takers cannot both see the other absent. A crash leaves one dead file at most; the
+ * next taker removes it, so no crash point wedges the lock. A busy lock is never waited on; the caller refuses with
+ * `seed_busy`. A holder is judged by its process id, so a lock file on a volume shared across pid namespaces needs the
+ * holder on the same host.
  */
-import { createHash } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 export interface LifecycleHolder { pid: number; phase: string; started_at: string }
 export type LifecycleLock = { ok: true; release(): void } | { ok: false; holder: LifecycleHolder | null };
 
-/** A file another taker is still writing is not stale for this long. */
+/** A file another taker is still writing, or a torn one, is not stale for this long. */
 const UNREADABLE_GRACE_MS = 10_000;
+/** A file younger than this may belong to a taker that is only contending, and is retried against. */
+const CONTENDER_MS = 250;
+const RETRIES = 8;
 
 export function lifecycleLockPath(dir: string): string {
   return `${dir}.lifecycle.lock`;
 }
 
+const HOLDER_PREFIX = '.h-';
+
 function readHolder(path: string): LifecycleHolder | null {
   try {
     const h = JSON.parse(readFileSync(path, 'utf8')) as LifecycleHolder;
     return Number.isInteger(h?.pid) && h.pid > 0 && typeof h.phase === 'string' && typeof h.started_at === 'string' ? h : null;
-  } catch (e) { // silent-read-ok: a lock file gone or half-written names no holder; the caller judges it by the file's age
+  } catch (e) { // silent-read-ok: a lock file gone or torn names no holder; the caller judges it by the file's age
     if (e instanceof SyntaxError || (e as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
-    throw e;
-  }
-}
-
-/** Creates the lock file, or returns null when it already exists. Any other failure throws. */
-function createLockFile(path: string): number | null {
-  try {
-    return openSync(path, 'wx', 0o600);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException)?.code === 'EEXIST') return null;
     throw e;
   }
 }
@@ -52,106 +52,57 @@ function alive(pid: number): boolean {
   }
 }
 
-function sameHolder(a: LifecycleHolder | null, b: LifecycleHolder | null): boolean {
-  return a === null ? b === null : b !== null && a.pid === b.pid && a.started_at === b.started_at;
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** The claim file for one stale holder: whoever creates it first is the only taker that may replace that holder. */
-function claimPathFor(path: string, holder: LifecycleHolder | null): string | null {
-  if (holder) return `${path}.reclaim-${holder.pid}-${createHash('sha256').update(holder.started_at).digest('hex').slice(0, 12)}`;
-  try { return `${path}.reclaim-unreadable-${Math.floor(statSync(path).mtimeMs)}`; } catch { return null; }
+function ageOf(path: string): number | null {
+  try { return Date.now() - statSync(path).mtimeMs; } catch { return null; }
 }
 
-/** The pid a claim file names, or null when it names none (a claimant killed before it wrote). */
-function claimant(claim: string): number | null {
-  try {
-    const pid = Number(JSON.parse(readFileSync(claim, 'utf8'))?.pid);
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
-  } catch { // silent-read-ok: a claim that is gone or half-written names no claimant; the caller treats it by its age
-    return null;
+/** What stands in the way (a holder of the one-file lock of an older build counts too): another live holder's file (with its age), or null when every other file is gone or dead. Dead files are removed. */
+function blocker(path: string, mine: string): { holder: LifecycleHolder | null; age: number } | null {
+  const parent = dirname(path);
+  const prefix = `${basename(path)}${HOLDER_PREFIX}`;
+  let names: string[];
+  try { names = readdirSync(parent).filter(n => (n.startsWith(prefix) && n !== mine) || n === basename(path)); } catch { return null; }
+  let found: { holder: LifecycleHolder | null; age: number } | null = null;
+  for (const n of names) {
+    const file = join(parent, n);
+    const age = ageOf(file);
+    if (age === null) continue; // released while we looked
+    const holder = readHolder(file);
+    const live = holder ? alive(holder.pid) : age < UNREADABLE_GRACE_MS;
+    if (live) { found ??= { holder, age }; continue; }
+    try { unlinkSync(file); } catch { /* another taker removed this dead file first */ }
   }
+  return found;
 }
 
-function writeNew(path: string, text: string): void {
-  const fd = openSync(path, 'wx', 0o600);
-  try { writeSync(fd, text); } finally { closeSync(fd); }
-}
-
-/**
- * Replaces the stale `holder` of `path` with `me`. Returns the lock, `'retry'` when the file is no longer that stale
- * holder's (or the claim of a dead claimant was cleared), or `null` when another live taker is reclaiming it.
- */
-function reclaimStale(path: string, holder: LifecycleHolder | null, me: LifecycleHolder): LifecycleLock | 'retry' | null {
-  const claim = claimPathFor(path, holder);
-  if (claim === null) return 'retry';
-  const text = JSON.stringify({ pid: process.pid });
-  try {
-    writeNew(claim, text);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') throw e;
-    const who = claimant(claim);
-    let young = false;
-    if (who === null) { try { young = Date.now() - statSync(claim).mtimeMs < UNREADABLE_GRACE_MS; } catch { return 'retry'; } }
-    if (who !== null ? alive(who) : young) return null;
-    // Its claimant died. Only one taker clears a given dead claim: the one that creates the `.dead` file.
-    try { writeNew(`${claim}.dead`, text); } catch (err) { if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') return null; throw err; }
-    try { unlinkSync(claim); } catch { /* already gone */ }
-    try { unlinkSync(`${claim}.dead`); } catch { /* a leftover marker names a holder that is gone */ }
-    return 'retry';
-  }
-  try {
-    const now = readHolder(path);
-    if (!sameHolder(holder, now)) return 'retry';
-    if (holder === null) { // still the unreadable file, and still old: not one a taker has just created and is writing
-      try { if (Date.now() - statSync(path).mtimeMs < UNREADABLE_GRACE_MS) return 'retry'; } catch { return 'retry'; }
-    }
-    const next = `${path}.new-${process.pid}`;
-    try { unlinkSync(next); } catch { /* none left */ }
-    writeNew(next, JSON.stringify(me));
-    renameSync(next, path);
-    return lockFor(path, me);
-  } finally {
-    try { unlinkSync(claim); } catch { /* already gone */ }
-  }
-}
-
-function lockFor(path: string, me: LifecycleHolder): LifecycleLock {
-  return {
-    ok: true,
-    release: () => {
-      if (sameHolder(me, readHolder(path))) { try { unlinkSync(path); } catch { /* already gone */ } }
-    },
-  };
-}
-
-/** Takes the lock for `phase`, or returns the live holder. Never waits. */
+/** Takes the lock for `phase`, or returns the live holder. Never waits for a holder. */
 export function takeLifecycleLock(dir: string, phase: string, now: Date = new Date()): LifecycleLock {
   const path = lifecycleLockPath(dir);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const me: LifecycleHolder = { pid: process.pid, phase, started_at: now.toISOString() };
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const fd = createLockFile(path);
-    if (fd === null) {
-      const holder = readHolder(path);
-      let young = false;
-      if (holder === null) {
-        try { young = Date.now() - statSync(path).mtimeMs < UNREADABLE_GRACE_MS; } catch { continue; }
-      }
-      if (holder !== null ? alive(holder.pid) : young) return { ok: false, holder };
-      if (attempt > 1) return { ok: false, holder };
-      const taken = reclaimStale(path, holder, me);
-      if (taken === null) return { ok: false, holder: readHolder(path) };
-      if (taken !== 'retry') return taken;
-      continue;
+  const id = `${process.pid}-${randomBytes(8).toString('hex')}`;
+  const mine = `${basename(path)}${HOLDER_PREFIX}${id}`;
+  const file = join(dirname(path), mine);
+  const tmp = join(dirname(path), `${basename(path)}.w-${id}`);
+  const withdraw = (): void => { try { unlinkSync(file); } catch { /* already gone */ } };
+  let last: { holder: LifecycleHolder | null; age: number } | null = null;
+  for (let attempt = 0; attempt < RETRIES; attempt++) {
+    const fd = openSync(tmp, 'wx', 0o600);
+    try { writeSync(fd, JSON.stringify(me)); } finally { closeSync(fd); }
+    renameSync(tmp, file);
+    last = blocker(path, mine);
+    if (last === null) {
+      return { ok: true, release: withdraw };
     }
-    try {
-      writeSync(fd, JSON.stringify(me));
-    } finally {
-      closeSync(fd);
-    }
-    return lockFor(path, me);
+    withdraw();
+    if (last.age >= CONTENDER_MS) break;
+    pause(5 + Math.floor(Math.random() * 40));
   }
-  return { ok: false, holder: readHolder(path) };
+  return { ok: false, holder: last?.holder ?? null };
 }
 
 /** The refusal text of a busy lock: who holds it and what to run. */

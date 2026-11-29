@@ -12,10 +12,10 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { lifecycleLockPath, takeLifecycleLock } from '../src/shadow/lifecycle-lock.ts';
 import { shadowBrainKey } from '../src/shadow/state.ts';
@@ -145,7 +145,12 @@ describe('lifecycle lock across processes', () => {
     await Promise.all(racers.map(r => gone(r.child)));
   }, 60_000);
 
-  withAddon('a holder killed after its claim leaves a lock the next taker reclaims', async () => {
+  /** The lock files a brain's lifecycle lock has on disk: one per taker. */
+  const lockFiles = (dir: string): string[] => readdirSync(join(dir, '..')).filter(n => n.startsWith(`${basename(lifecycleLockPath(dir))}.`));
+  const holderFile = (dir: string, pid: number) => join(dir, '..', `${basename(lifecycleLockPath(dir))}.h-${pid}-${randomBytes(4).toString('hex')}`);
+  const deadPid = () => spawnSync(process.execPath, ['-e', '0']).pid!;
+
+  withAddon('a holder killed after taking the lock leaves a lock the next taker reclaims, and release leaves no file', async () => {
     const dir = join(scratch, 'killed', 'brain');
     const h = holder(dir);
     expect(await h.said).toBe('held');
@@ -155,69 +160,83 @@ describe('lifecycle lock across processes', () => {
     await gone(h.child);
     const lock = takeLifecycleLock(dir, 'seed');
     expect(lock.ok).toBe(true);
+    expect(lockFiles(dir)).toHaveLength(1);
     if (lock.ok) lock.release();
-    expect(existsSync(lifecycleLockPath(dir))).toBe(false);
+    expect(lockFiles(dir)).toEqual([]);
   }, 60_000);
 
-  withAddon('a holder killed between creating the lock file and writing it: refused while fresh, reclaimed once stale', () => {
+  withAddon('a torn holder file: refused while fresh, reclaimed once stale', () => {
     const dir = join(scratch, 'torn', 'brain');
-    takeLifecycleLock(dir, 'probe').ok && rmSync(lifecycleLockPath(dir));
-    writeFileSync(lifecycleLockPath(dir), '', { mode: 0o600 });
+    mkdirSync(join(dir, '..'), { recursive: true });
+    const torn = holderFile(dir, deadPid());
+    writeFileSync(torn, '', { mode: 0o600 });
     expect(takeLifecycleLock(dir, 'seed').ok).toBe(false);
+    expect(existsSync(torn)).toBe(true);
     const old = new Date(Date.now() - 60_000);
-    utimesSync(lifecycleLockPath(dir), old, old);
+    utimesSync(torn, old, old);
     const lock = takeLifecycleLock(dir, 'seed');
     expect(lock.ok).toBe(true);
+    expect(existsSync(torn)).toBe(false);
     if (lock.ok) lock.release();
   });
 
-  /** A lock file whose holder is a process that has already exited. */
-  function staleLock(dir: string): { holder: { pid: number; phase: string; started_at: string }; text: string } {
-    const dead = spawnSync(process.execPath, ['-e', '0']).pid!;
-    const holder = { pid: dead, phase: 'seed', started_at: '2026-11-29T00:00:00.000Z' };
-    const text = JSON.stringify(holder);
+  /** A holder file whose process has already exited. */
+  function staleLock(dir: string): string {
+    const holder = { pid: deadPid(), phase: 'seed', started_at: '2026-11-29T00:00:00.000Z' };
     mkdirSync(join(dir, '..'), { recursive: true });
-    writeFileSync(lifecycleLockPath(dir), text, { mode: 0o600 });
-    return { holder, text };
+    const file = holderFile(dir, holder.pid);
+    writeFileSync(file, JSON.stringify(holder), { mode: 0o600 });
+    return file;
   }
 
-  withAddon('a stale lock that another live taker is already reclaiming is left alone, not moved aside', () => {
-    const dir = join(scratch, 'claimed', 'brain');
-    const { holder, text } = staleLock(dir);
-    const claim = `${lifecycleLockPath(dir)}.reclaim-${holder.pid}-${createHash('sha256').update(holder.started_at).digest('hex').slice(0, 12)}`;
-    writeFileSync(claim, JSON.stringify({ pid: process.pid }), { mode: 0o600 });
+  withAddon('a live holder\'s file is never touched by a taker that is refused', () => {
+    const dir = join(scratch, 'live-file', 'brain');
+    mkdirSync(join(dir, '..'), { recursive: true });
+    const file = holderFile(dir, process.pid);
+    const text = JSON.stringify({ pid: process.pid, phase: 'stop', started_at: '2026-11-29T00:00:00.000Z' });
+    writeFileSync(file, text, { mode: 0o600 });
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(file, old, old);
     const lock = takeLifecycleLock(dir, 'seed');
     expect(lock.ok).toBe(false);
-    expect(readFileSync(lifecycleLockPath(dir), 'utf8')).toBe(text);
-    expect(existsSync(claim)).toBe(true);
+    if (!lock.ok) expect(lock.holder?.phase).toBe('stop');
+    expect(readFileSync(file, 'utf8')).toBe(text);
+    expect(lockFiles(dir)).toEqual([basename(file)]);
   });
 
-  withAddon('a reclaim claim whose taker died is cleared, and the stale lock is then taken exactly once', () => {
-    const dir = join(scratch, 'dead-claim', 'brain');
-    const { holder } = staleLock(dir);
-    const dead = spawnSync(process.execPath, ['-e', '0']).pid!;
-    const claim = `${lifecycleLockPath(dir)}.reclaim-${holder.pid}-${createHash('sha256').update(holder.started_at).digest('hex').slice(0, 12)}`;
-    writeFileSync(claim, JSON.stringify({ pid: dead }), { mode: 0o600 });
+  withAddon('leftovers of the earlier claim scheme and a crash at any point never wedge the lock', () => {
+    const dir = join(scratch, 'leftovers', 'brain');
+    const stale = staleLock(dir);
+    const lockPath = lifecycleLockPath(dir);
+    // The earlier build left a claim, its .dead marker and a half-renamed holder; none of them is a holder now.
+    for (const name of [`${lockPath}.reclaim-1-abc`, `${lockPath}.reclaim-1-abc.dead`, `${lockPath}.new-1`]) writeFileSync(name, JSON.stringify({ pid: deadPid() }), { mode: 0o600 });
     const lock = takeLifecycleLock(dir, 'seed');
     expect(lock.ok).toBe(true);
-    expect(JSON.parse(readFileSync(lifecycleLockPath(dir), 'utf8')).pid).toBe(process.pid);
+    expect(existsSync(stale)).toBe(false);
     expect(takeLifecycleLock(dir, 'seed').ok).toBe(false);
     if (lock.ok) lock.release();
-    expect(existsSync(lifecycleLockPath(dir))).toBe(false);
+    const again = takeLifecycleLock(dir, 'seed');
+    expect(again.ok).toBe(true);
+    if (again.ok) again.release();
   });
 
-  withAddon('of six processes racing for a stale lock, exactly one takes it and the lock is never vacant', async () => {
+  withAddon('six processes racing for a stale lock: exactly one takes it, and a killed winner never wedges the next round', async () => {
     const dir = join(scratch, 'stale-race', 'brain');
     staleLock(dir);
-    const at = Date.now() + 1500;
-    const racers = Array.from({ length: 6 }, () => holder(dir, at));
-    const said = await Promise.all(racers.map(r => r.said));
-    expect(said.filter(s => s === 'held')).toHaveLength(1);
-    expect(said.filter(s => s === 'busy')).toHaveLength(5);
-    expect(existsSync(lifecycleLockPath(dir))).toBe(true);
-    for (const r of racers) r.child.kill('SIGKILL');
-    await Promise.all(racers.map(r => gone(r.child)));
-  }, 60_000);
+    for (let round = 0; round < 3; round++) {
+      const at = Date.now() + 1500;
+      const racers = Array.from({ length: 6 }, () => holder(dir, at));
+      const said = await Promise.all(racers.map(r => r.said));
+      expect(said.filter(s => s === 'held')).toHaveLength(1);
+      expect(said.filter(s => s === 'busy')).toHaveLength(5);
+      expect(lockFiles(dir)).toHaveLength(1);
+      for (const r of racers) r.child.kill('SIGKILL');
+      await Promise.all(racers.map(r => gone(r.child)));
+    }
+    const lock = takeLifecycleLock(dir, 'seed');
+    expect(lock.ok).toBe(true);
+    if (lock.ok) lock.release();
+  }, 120_000);
 
   withAddon('the real seed command refuses with seed_busy while another process holds the lock, then seeds once it is gone', async () => {
     resetShadow();
