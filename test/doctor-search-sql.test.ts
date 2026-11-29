@@ -17,6 +17,7 @@ import { readProjectionBacklog } from '../src/core/engine-sql/projection-backlog
 import {
   ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL, ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL, ATOM_BACKLOG_ALL_POLICY_OFF_SQL, ATOM_BACKLOG_ALL_SQL,
   ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL, ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL, ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL, ATOM_BACKLOG_SCOPED_SQL, countAtomExtractionBacklog,
+  withRenamedReoffer,
 } from '../src/core/engine-sql/atom-backlog.ts';
 import { managedAtomDiscoverySql } from '../src/core/persistence/atom-maintenance.ts';
 import { connectorAtomExclusion, connectorAtomExclusionSql } from '../src/core/cycle/connector-atoms.ts';
@@ -242,5 +243,14 @@ SELECT source_id, type FROM pairs`);
       expect(seen.map((s) => s.text)).toEqual([ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL(renamed), ATOM_BACKLOG_ALL_POLICY_OFF_SQL(renamed),
         ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL(renamed), ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL(renamed)]);
     });
+  });
+
+  test('withRenamedReoffer puts the clause in verbatim, with no replacement patterns', () => {
+    // The real clause carries regexp_replace(..., '\\.md$', ''); a replacement string would expand its $' into the text after
+    // the marker, a syntax error at run time.
+    const clause = "(regexp_replace(x, '\\.md$', '') = $& OR $` = $')";
+    expect(withRenamedReoffer('SELECT 1 WHERE (a OR __RENAMED_REOFFER__) AND b', clause))
+      .toBe(`SELECT 1 WHERE (a OR ${clause}) AND b`);
+    expect(() => withRenamedReoffer('x __RENAMED_REOFFER__', 'p.id = $1')).toThrow('$n placeholder');
   });
 });

@@ -504,7 +504,9 @@ const ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL_TEXT = `SELECT COUNT(*) AS 
  */
 export function withRenamedReoffer(sql: string, renamed: string): string {
   if (/\$\d/.test(renamed)) throw new Error('the renamed re-offer clause must not carry a $n placeholder');
-  return sql.replace('__RENAMED_REOFFER__', renamed);
+  // A replacer function, not a replacement string: the clause carries SQL such as '\\.md$', and a string replacement would
+  // expand its $' as a replacement pattern.
+  return sql.replace('__RENAMED_REOFFER__', () => renamed);
 }
 
 export const ATOM_BACKLOG_SCOPED_SQL = (renamed: string): string => withRenamedReoffer(ATOM_BACKLOG_SCOPED_SQL_TEXT, renamed);
