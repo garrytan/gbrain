@@ -665,7 +665,8 @@ src/core/oauth-grants.ts	sql_template	30	#9364 refresh families: the v338 table 
 src/core/oauth-provider.ts	sql_template	22
 src/core/onboard/checks.ts	execute_raw	5
 src/core/onboard/first-session.ts	execute_raw	3	first-session suggestion: the onboarding.first_session record compare-and-swap in config (insert and update) and the pointer read of recent world-visible pages under remoteReadFloorSql; converts with setup-history.ts
-src/core/onboard/propose.ts	execute_raw	7	lane 5 O2 job proposals: five bounded keyless detector reads over open_loops, meeting, email and conversation pages under the caller source scope, the prep-page probe, and the google-synced source check; converts when the detectors get engine-sql members
+src/core/onboard/propose.ts	execute_raw	9	lane 5 O2 job proposals: five bounded keyless detector reads over open_loops, meeting, email and conversation pages under the caller source scope, the prep-page probe, and the google-synced source check; +2 onboard --propose PR 1a (GST-4184): the example-title read for the owner terminal and the oldest-open-loops read for the first-unit brief, same bounded shapes; converts when the detectors get engine-sql members
+src/core/onboard/propose-accept.ts	execute_raw	2	onboard --propose PR 1a (GST-4184): propose status measures an accepted job on its own stored page refs, one bounded open_loops read (closed as done) and one bounded links read (prep pages linked since accept); converts with propose.ts when the detectors get engine-sql members
 src/core/onboard/checks.ts	sql_template	2
 src/core/onboard/impact-capture.ts	execute_raw	3
 src/core/onboard/mcp-onboarding.ts	execute_raw	1

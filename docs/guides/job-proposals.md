@@ -1,22 +1,26 @@
 # Job proposals
 
-`gbrain propose` looks at what is already in your brain and lists jobs your agent could take on for you. Each job
-says how many things it found, which pages it found them on, and which installed skill (or which gbrain command) does
-the job. Nothing is sent anywhere: no model, embedding provider or other service is called, and no key is needed.
+`gbrain propose` looks at what is already in your brain and lists up to five jobs your agent could take on for you,
+ranked by how many minutes each could save you in the next 7 days. Each job says how many things it found, which pages
+it found them on, an estimate with its arithmetic, and which installed skill (or which gbrain command) does the job.
+Nothing is sent anywhere: no model, embedding provider or other service is called, and no key is needed.
 
 ```text
 $ gbrain propose
-Jobs your agent could take on (last 7 days, from what is already in this brain):
-1. 2 people are waiting on you for something you promised or a decision you owe.
+Jobs your agent could take on (last 7 days, ranked by estimated minutes saved in the next 7 days):
+1. You owe a reply on 9 email threads.
+   about 25 min, one-time (9 threads × 3 min; estimate)
+   Pages: email/intro-acme-example, email/hiring-loop, email/offsite-dates ...
+   Do it with: skill reply-drafter (claude-code-user); or: gbrain loops list --type unanswered_inbound
+   Take it: gbrain propose accept 1 --expect owe_reply@1a2b3c4d
+2. 2 people are waiting on you for something you promised or a decision you owe.
+   about 8 min, one-time (2 people × 4 min; estimate)
    Pages: email/launch-follow-up, email/contract-question
    Do it with: gbrain waiting
-   Signal: waiting_on_you
-2. You owe a reply on 3 email threads.
-   Pages: email/intro-acme-example, email/hiring-loop, email/offsite-dates
-   Do it with: skill reply-drafter (claude-code-user); or: gbrain loops list --type unanswered_inbound
-   Signal: owe_reply
+   Take it: gbrain propose accept 2 --expect waiting_on_you@1a2b3c4d
 Nothing found for: meeting_prep, repeat_question, bulk_senders.
-Answer one: gbrain propose accept|decline <signal>. Agents: MCP propose_jobs and propose_decide.
+Estimates are assumptions, not measurements, and jobs overlap, so there is no total. Change one with
+gbrain config set propose.minutes_per_unit.<signal> <minutes>; see dollars with gbrain config set value.hourly_usd <rate>.
 ```
 
 ## What it looks for
@@ -24,15 +28,39 @@ Answer one: gbrain propose accept|decline <signal>. Agents: MCP propose_jobs and
 | Signal | What it finds | Reads |
 |---|---|---|
 | `waiting_on_you` | People waiting on something you promised, or a decision you owe | open loops (`gbrain waiting`) |
-| `owe_reply` | Email threads you owe a reply on | open loops of type `unanswered_inbound` |
+| `owe_reply` | Email threads you owe a reply on (a thread that also holds a promise counts under `waiting_on_you`) | open loops of type `unanswered_inbound` |
 | `meeting_prep` | Meetings with the same title at least twice in the window and no prep page (no note whose title contains it, and no non-meeting page linking to it) | calendar pages |
 | `repeat_question` | A question you asked in two different agents (for example Claude Code and Codex) | the [conversation archive](conversation-archive.md) |
 | `bulk_senders` | Senders of three or more threads, or of promotions, social or forum mail, that you have never written to | email pages |
 
 `--days N` (1 to 90, default 7) sets how far back it looks. Calendar series are counted over four times that window
 and the days ahead. Each detector reads a bounded number of rows. The sentences carry counts only: never a name, a
-subject, a question or any other page text. Dollar amounts never appear, because no detector reads money from your
-own records.
+subject, a question or any other page text. `--examples` adds up to three page titles per job, on your own terminal
+only, as quoted text with control characters removed; agents over MCP never get titles.
+
+## Estimates
+
+Every estimate is units counted in your brain times a stated number of minutes per unit. The minutes are assumptions,
+printed with every job so you can check and change them:
+
+| Signal | Minutes per unit | Kind |
+|---|---|---|
+| `owe_reply` | 3 per thread | one-time: the threads waiting now |
+| `waiting_on_you` | 4 per person | one-time: the people waiting now |
+| `meeting_prep` | 8 per meeting | the meetings in the series in the next 7 days |
+| `bulk_senders` | 0.25 per thread | per week: bulk threads a week, from the window |
+| `repeat_question` | 3 per repeat | per week: repeats beyond the first, from the window |
+
+Jobs are ranked by minutes in the next 7 days (a one-time backlog counts once, a weekly rate one week). Minutes are
+rounded down (under 5, to the minute; from 5 up, to a multiple of 5). Jobs overlap, so nothing adds them up.
+
+- Change a figure: `gbrain config set propose.minutes_per_unit.<signal> <minutes>` (more than 0, at most 120).
+- See dollars: `gbrain config set value.hourly_usd <rate>` (more than 0, at most 10000), or `--hourly-usd <rate>` for one
+  run. gbrain never assumes a rate, so with none set there are no dollars. `--no-usd` hides them for one run.
+- Skip a job: `gbrain config set propose.signals.off bulk_senders,meeting_prep` (a comma-separated list of signals).
+
+A stored value out of range is ignored, the default stands, and the run prints a `propose_config_ignored` notice naming
+the key.
 
 ## Which skill does the job
 
@@ -42,28 +70,87 @@ owe an answer"), never the job's own text, and it runs with skill vectors and th
 resolver settings say. When no skill matches, or no skill index is built, the job names the gbrain command that does
 it. Every job keeps that command as `fallback_command` in `--json`.
 
-## Saying yes or no
+## Answering a job
 
-`gbrain propose accept <signal>` or `gbrain propose decline <signal>` records your answer; agents call
-`propose_decide` with `{"signal": "...", "decision": "accepted"|"declined"}`. The answer is stored in the
-first-session record (`onboarding.first_session` in the database config, on a brain with or without a git
-repository) and read back before it is reported: `verified: true` means the store holds it.
+`gbrain propose accept <rank> --expect <signal>@<list id>` takes the job at that rank in the exact list you just read;
+every listing prints this line with its own list id. The rank resolves against the last list `gbrain propose` printed for a person on this brain
+(a `--json` run stores nothing, so an agent's listing never moves your ranks), for 3 days:
+
+- `propose_list_changed`: a newer listing replaced the one you read (even with the same job at that rank, its window,
+  rate or estimate can differ), or the job's count changed since the listing (new mail, a closed loop, a meeting that
+  passed), so the estimate would no longer fit the pages kept with it. Nothing was recorded; run `gbrain propose` and
+  choose again. `--expect <signal>` without the list id checks only the job at that rank.
+
+When the listing could not store its list, it prints `gbrain propose accept <signal>` instead of a rank.
+- `propose_list_stale`: there is no list from the last 3 days. Nothing was recorded; run `gbrain propose` first.
+
+`gbrain propose accept <signal>` takes the job as found now (today's count, the default 7-day window and your stored
+rate), and `gbrain propose decline <rank|signal>` works too. Agents call `propose_decide`
+with `{"signal": "...", "decision": "accepted"|"declined"}`, plus `days` when they listed with `propose_jobs` over a
+window other than 7 days, so the stored estimate and pages come from the same window.
+
+Accepting keeps the estimate you were shown (your rate included) and the job's pages, and repeating the accept
+changes neither; declining and accepting again starts a new record. Accept then prints a first unit of work, a preview
+that sends, writes and changes nothing:
+
+```text
+$ gbrain propose accept 1 --expect owe_reply@1a2b3c4d
+owe_reply (rank 1): accepted (verified in the stored state).
+Estimate kept: about 25 min, one-time (9 threads × 3 min; estimate).
+First unit (a preview: accepting sent, wrote and changed nothing):
+  Draft a reply to each of these threads, oldest first, for the owner to review. Send nothing.
+  - email/offsite-dates (source mail)
+  - email/hiring-loop (source mail)
+  - email/intro-acme-example (source mail)
+  Command: gbrain loops list --type unanswered_inbound
+Track it: gbrain propose status
+```
+
+`propose_decide` returns the same brief as `brief` (page refs only, never titles or text); a connection with a trust
+floor gets it without page refs or estimate (`items_withheld` and `estimate_withheld: trust_floor`), and a remote
+caller sees the estimate under its own sources. The answer is stored in the
+first-session record (`onboarding.first_session` in the database config, on a brain with or without a git repository)
+and read back before it is reported: `verified: true` means the store holds it. When the read-back does not match,
+the CLI exits 1 and MCP returns `propose_answer_unverified`; run `gbrain propose --json` to see what is stored.
+
+## Status
+
+`gbrain propose status` shows each accepted job three ways:
+
+- **Estimate**: the estimate kept at accept.
+- **Measured**: progress on the job's own pages since you accepted. For `owe_reply` and `waiting_on_you`, a page counts
+  when one of its loops closed as done (a mute, a drop or an expiry does not count). For `meeting_prep`, a meeting
+  counts when a page linking to it was created after you accepted and before the meeting started (a note written
+  afterwards is a recap, not prep). `bulk_senders` and `repeat_question` say "not measured" rather
+  than 0. A read that fails says "unavailable", never 0.
+- **Logged**: actions agents logged to the [action ledger](action-ledger.md) with approval rule `propose:<signal>`
+  ("at least N" when the ledger read hit its bound).
+
+There is no total.
+
+## Nothing found
+
+An empty list means no detector found a job in the window, not that the brain is empty. `--json` (and `propose_jobs`)
+carries `empty.code: propose_nothing_found` with the next step: look further back (`gbrain propose --days 30`), then
+connect mail and calendar (`gbrain google setup`). A remote caller gets it as `tell_user_to_run` for the brain host.
 
 ## At the start of a session
 
-On a new personal brain, the [first-session suggestion](first-session-suggestion.md) carries the top job you have not
-answered yet, once a Google source has finished its first sync. It is one line in that section, worded with counts
-only, and it names `gbrain propose` for the pages. It follows the section's own rules: the first 3 sessions within 14
-days of setup, and `gbrain onboarding off` (or `onboarding_off`) turns it off with the rest of the section. A job you
-declined or accepted is not offered again. Session start runs no detector: the top job is worked out after each Google
-sync and each `gbrain propose` run while the suggestion is on, stored with the first-session record, and offered only
-while that stored job is at most 3 days old.
+On a new personal brain, the [first-session suggestion](first-session-suggestion.md) carries the top-ranked job you
+have not answered yet. A mail or calendar job waits until a Google source has finished its first sync; a job from the
+conversation archive does not. It is one line in that section, worded with counts only, and it names
+`gbrain propose` for the pages. It follows the section's own rules: the first 3 sessions within 14 days of setup, and
+`gbrain onboarding off` (or `onboarding_off`) turns it off with the rest of the section. A job you declined or
+accepted is not offered again. Session start runs no detector: the ranked jobs are worked out after each Google sync
+and each `gbrain propose` run while the suggestion is on, stored with the first-session record, and offered only
+while they are at most 3 days old.
 
 ## Who can see them
 
 Only the owner of the install: the trusted local CLI, a stdio MCP server bound to no member or to the owner, or a
 credential bound to the owner member. Any other connection gets `propose_owner_only` and nothing is read or changed.
 Over MCP the jobs read only the sources that connection is granted, and a connection with a trust floor is refused,
-because the cited page slugs and counts would show what the floor hides.
+because the cited page slugs and counts would show what the floor hides. `propose_jobs` writes nothing. An unexpected
+failure returns `propose_unexpected` with a reference id that matches a log line on the brain host.
 
 `gbrain onboard --propose` prints a pointer here, because `gbrain onboard` plans brain remediation.
