@@ -430,7 +430,7 @@ function speed(r: Reader): Check {
 }
 
 /** Where the eval half can first pass: the FINAL file for the Nov 26 tag lands about two days after the tag. */
-const EVAL_GATES_TIMING = 'it can first pass about Sat Nov 28 (the final eval file lands about 2 days after the Nov 26 tag), 3 days before Dec 1';
+const EVAL_GATES_TIMING = 'it can first pass about Sat Nov 28 (the final eval file lands about 2 days after the Nov 26 tag), well before the opt-in swap opens Thu Dec 3';
 
 function drills(r: Reader): Check {
   return guarded(r, () => {

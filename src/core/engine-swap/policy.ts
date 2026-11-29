@@ -13,6 +13,7 @@
  */
 import { createHash } from 'node:crypto';
 import { brainRefFor } from '../brain-ref.ts';
+import { SHADOW_ADAPTER_VERSION } from '../../shadow/evidence-epoch.ts';
 
 /** The design's default: at least 14 days of shadowing in the epoch. */
 export const DEFAULT_SHADOW_MIN_DAYS = 14;
@@ -60,10 +61,11 @@ export const READINESS_POLICY: ReadinessPolicy = {
   shadow_min: { kind: 'days', days: DEFAULT_SHADOW_MIN_DAYS },
   approved_by: 'D14 (docs/designs/RUST_ENGINE.md "Swap readiness")',
   overrides: [{
-    // C1 of the Dec 1 swap ask (the maintainer's dated ruling, "Do it", 2026-11-21 at 1:17 PM PST) kept the Dec 1
-    // opt-in swap with a dated 5-day override of
-    // criterion 1. A1 (below) applies it to every opt-in brain until the end of Dec 8 PST: `brain_ref` null means every
-    // brain without managed storage, and the expiry is 2026-12-09 at 12:00 AM PST.
+    // C1 of the opt-in swap ask (the maintainer's dated ruling, "Do it", 2026-11-21 at 1:17 PM PST) kept the opt-in
+    // swap with a dated 5-day override of criterion 1. The swap opens Thu Dec 3 (SWAP_OPENS_AT), after the swap safety
+    // checks, so the opt-in swap itself runs from then. A1 (below) applies the override to every opt-in brain until the
+    // end of Dec 8 PST: `brain_ref` null means every brain without managed storage, and the expiry is 2026-12-09 at
+    // 12:00 AM PST.
     id: 'c1-dec1-swap',
     brain_ref: null,
     shadow_min: { kind: 'days', days: 5 },
@@ -74,6 +76,18 @@ export const READINESS_POLICY: ReadinessPolicy = {
     },
   }],
 };
+
+/** When the opt-in swap opens: Thu 2026-12-03 00:00 Pacific. A run (`--yes` or `--resume`) before it refuses `swap_not_open`. */
+export const SWAP_OPENS_AT = '2026-12-03T08:00:00.000Z';
+
+/**
+ * The lowest shadow adapter number (the `adapter<N>` in the epoch's recorded adapter identity) whose evidence a swap
+ * run accepts. It is one above this build's SHADOW_ADAPTER_VERSION, so this build refuses every swap run. Four fixes
+ * must be in the adapter that produced the evidence: PR 10623, PR 10673, the privport owner-only flags fix and the D1
+ * strict-mode fix. When they have landed, lower this to the first adapter number that carries all four (and drop the
+ * `+ 1`); a floor above the current number is only ever raised or lowered here, with the ruling that names it.
+ */
+export const SWAP_MIN_ADAPTER_VERSION = SHADOW_ADAPTER_VERSION + 1;
 
 /** The brain reference an override binds: a one-way digest of `persistence_brain.brain_id` (src/core/brain-ref.ts). */
 export { brainRefFor };
