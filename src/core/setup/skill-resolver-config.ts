@@ -20,8 +20,8 @@
  * the file existing). A file that exists but cannot be read or parsed is
  * never rewritten: skill_resolver_config_unreadable.
  */
-import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { setCliExitVerdict } from '../cli-force-exit.ts';
 import { laneTurnSettings, routerSettings, validateMinMatch, validateOwnerSenders, validatePinned, validateRouterBaseUrl, validateRouterExtraBody, validateRouterKeyEnv, validateRouterMaxUsd, validateRouterModel, validateRouterPromptVersion, validateRouterTimeout, validateRouterUsdPerMtok, validateSessionStart, validateSessionTokenBudget, validateSkillDirs, validateTopGate, validateTopK } from '../skills/resolver/config.ts';
@@ -134,6 +134,7 @@ function parseLeafValue(leaf: string, value: string): { ok: true; value: boolean
  * does not own.
  */
 export function runSkillResolverConfigKey(args: string[], home: string): boolean {
+  if (args[1] === SKILL_SAVE_DIR_KEY) return runSkillSaveDirConfigKey(args, home);
   const [action, key, ...rest] = args;
   if (!key?.startsWith(SKILL_RESOLVER_KEY_PREFIX) || !['set', 'unset', 'get'].includes(action ?? '')) return false;
   const leaf = key.slice(SKILL_RESOLVER_KEY_PREFIX.length);
@@ -180,5 +181,57 @@ export function runSkillResolverConfigKey(args: string[], home: string): boolean
   console.log(action === 'set' ? `Set ${key} = ${JSON.stringify(holder[field])} (file plane: ${read.path})` : `Unset ${key} (file plane)`);
   const invalid = !nested && leaf.startsWith('router') ? routerSettings(section).invalid : null;
   if (invalid) console.error(`[config] warning: ${invalid} Until this is fixed the picker does not run, and turns with router on report config_invalid.`);
+  return true;
+}
+
+export const SKILL_SAVE_DIR_KEY = 'skills.save_dir';
+
+/** The nearest existing ancestor of an absolute path, when it is a writable folder (so the path exists or can be created). */
+function creatableParent(path: string): { ok: true } | { ok: false; checked: string } {
+  let cur = path;
+  for (;;) {
+    if (existsSync(cur)) {
+      try { if (!statSync(cur).isDirectory()) return { ok: false, checked: cur }; accessSync(cur, fsConstants.W_OK); return { ok: true }; } catch { return { ok: false, checked: cur }; }
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return { ok: false, checked: cur };
+    cur = parent;
+  }
+}
+
+/**
+ * gskills G5: `gbrain config set|unset|get skills.save_dir`, file plane and engine-free. The folder must be
+ * absolute and exist or be creatable; an unreadable config.json is refused, never replaced.
+ */
+export function runSkillSaveDirConfigKey(args: string[], home: string): boolean {
+  const [action, key, ...rest] = args;
+  if (key !== SKILL_SAVE_DIR_KEY || !['set', 'unset', 'get'].includes(action ?? '')) return false;
+  const fail = (msg: string, exit = 1): true => { console.error(`[config] ${msg}`); setCliExitVerdict(exit); return true; };
+  const read = readResolverConfig(home);
+  if (read.state === 'unreadable') return fail(`${read.path} cannot be read (${read.why}); fix it first (skill_resolver_config_unreadable). Nothing was written.`);
+  const doc = read.state === 'ok' ? structuredClone(read.doc) : {};
+  const skills = (doc.skills && typeof doc.skills === 'object' && !Array.isArray(doc.skills) ? doc.skills : {}) as Record<string, unknown>;
+  if (action === 'get') {
+    if (typeof skills.save_dir !== 'string') return fail(`Config key not found: ${key}`);
+    console.log(skills.save_dir);
+    return true;
+  }
+  if (action === 'unset') {
+    if (!('save_dir' in skills)) return fail(`Config key not found: ${key}`);
+    delete skills.save_dir;
+  } else {
+    const value = rest.find((a) => !a.startsWith('-'))?.trim();
+    if (!value) return fail(`usage: gbrain config set ${key} <absolute folder>`, 2);
+    if (!isAbsolute(value) || value.split(/[\\/]/).includes('..')) return fail(`${key} must be an absolute folder with no '..' segments; got "${value}" (skill_save_dir_invalid). Nothing was written.`, 2);
+    const abs = normalize(value);
+    const parent = creatableParent(abs);
+    if (!parent.ok) return fail(`${key} ${abs} cannot be created: ${parent.checked} is not a writable folder (skill_save_dir_invalid). Nothing was written.`, 2);
+    skills.save_dir = abs;
+  }
+  if (Object.keys(skills).length) doc.skills = skills; else delete doc.skills;
+  const text = `${JSON.stringify(doc, null, 2)}\n`;
+  if (Object.keys(doc).length === 0) { if (read.state === 'ok') unlinkSync(read.path); }
+  else atomicWriteTextFile(read.path, text, { freshMode: 0o600 });
+  console.log(action === 'set' ? `Set ${key} = ${JSON.stringify(skills.save_dir)} (file plane: ${read.path})` : `Unset ${key} (file plane)`);
   return true;
 }

@@ -6841,6 +6841,110 @@ More: [docs/guides/skill-resolver.md#skill_resolver_worker_unavailable](../../do
 |---|---|---|---|---|---|---|
 | Retained skill revisions exceed this source storage budget. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
+### skill_save_agent_unknown
+
+<a id="skill_save_agent_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain skills save-dir --harness openclaw --agent <id> named an agent that is not in OpenClaw's agent list, so no folder was chosen (never another agent's). | The request itself was wrong or no longer matches the brain; nothing was changed. | Pass an agent id from openclaw.json, or the folder itself with --skills-dir. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_agent_unresolved
+
+<a id="skill_save_agent_unresolved"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The OpenClaw agent's workspace could not be determined (an unreadable agent list) or does not exist yet, so no folder was chosen. | The request itself was wrong or no longer matches the brain; nothing was changed. | Pass the agent's skills folder with --skills-dir <agent workspace>/skills. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `roster_unreadable`, `workspace_missing`.
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_dir_invalid
+
+<a id="skill_save_dir_invalid"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| skills.save_dir is not an absolute folder that exists or can be created, so it was not saved (or, already in config.json, not used). | The request itself was wrong or no longer matches the brain; nothing was changed. | Set skills.save_dir to an absolute folder whose nearest existing parent is a writable folder. | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_dir_managed
+
+<a id="skill_save_dir_managed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The chosen save folder is inside a managed brain checkout, which only the brain's writer changes, so no skill was written there. | The request itself was wrong or no longer matches the brain; nothing was changed. | Publish the skill through the managed route (docs/guides/shared-brain-skills.md), or save it in another folder with --skills-dir. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_dir_unresolved
+
+<a id="skill_save_dir_unresolved"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain skills save-dir (or skillify scaffold) found no folder to save a skill in: no --skills-dir, GBRAIN_SKILLS_DIR, OpenClaw workspace, project skills/ folder with an index file, gbrain repo, skills.save_dir or harness user folder applied. | A save never guesses a folder no harness loads; the message names the harness and every place checked. | Pass --skills-dir <folder>, or set one for every save with gbrain config set skills.save_dir <absolute folder>. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_invalid
+
+<a id="skill_save_invalid"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain skills saved refused the folder: no SKILL.md, SKILL.md over 256 KB or not a regular file, no frontmatter, no name, or a bad --saver; nothing was recorded. | The request itself was wrong or no longer matches the brain; nothing was changed. | Finish SKILL.md (a frontmatter block with a non-empty name), then record the save again. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `saver`, `too_long`.
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_log_io
+
+<a id="skill_save_log_io"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The skill save log could not be read or written (the message names the operation, the path, the error and what was already written). | The request itself was wrong or no longer matches the brain; nothing was changed. | Check the folder is on a writable local disk with free space, then run the same command again. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_log_locked
+
+<a id="skill_save_log_locked"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another save held the skill save log for 5 seconds, so this save was not recorded. | Appends are serialized by an OS lock the kernel releases when its holder exits, so there is never a lock file to delete. | Run the same command again in a few seconds. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_log_unsafe
+
+<a id="skill_save_log_unsafe"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A file or folder of the skill save log is a symbolic link, not owned by this user, or readable by others, so the log was not used and nothing was changed. | The log names local folders; gbrain never changes permissions on its own. | Set GBRAIN_HOME to a folder you own, or have the folder's owner fix its owner and mode (0700 folder, 0600 files). | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_saves_cursor_invalid
+
+<a id="skill_saves_cursor_invalid"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain skills saves --after got a value that is not a save-log cursor. | The request itself was wrong or no longer matches the brain; nothing was changed. | Pass a next_cursor from an earlier gbrain skills saves --json, or v1.0.0 to read from the oldest save. | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
 ### skill_source_invalid
 
 <a id="skill_source_invalid"></a>

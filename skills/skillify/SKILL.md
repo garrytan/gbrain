@@ -181,6 +181,8 @@ Missing items: [check each of the 15]
 
 ## Phase 2: Write SKILL.md + Code (items 1-2)
 
+Save into the folder `gbrain skills save-dir --harness <yours> --skill <slug> --saver skillify` prints (scaffold uses the same one). In a harness folder (`scope: harness_user`) the repo test stub and resolver row of Phases 4-5 do not apply.
+
 ### SKILL.md frontmatter template (copy-paste):
 
 ```yaml
@@ -524,6 +526,7 @@ gbrain skillify check skills/<slug>/scripts/<slug>.mjs --json | \
   jq '.[] | .items[] | select(.name | contains("Cross-modal"))'
 ls -t ~/.gbrain/.gbrain/eval-receipts/<slug>-*.json | head -2   # receipt landed; prior baseline visible
 gbrain check-resolvable --json | jq .ok          # resolver clean
+gbrain skills saved <folder>/<slug> --saver skillify   # record the save (new and improve modes)
 ```
 
 ## Worked Example: Skillifying a "summarize-pr" Feature
@@ -635,6 +638,7 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 
 - `gbrain skillify check` reports failing checklist items: fix only those items and re-run; any edit must keep existing tests green (no-regression law).
 - `gbrain eval cross-modal` fails or lacks a provider key: report the eval as not run; do not mark the skill proven.
+- `skill_save_unrecorded` after scaffold: the files are written; run the notice's fix (`gbrain skills saved <folder> --saver skillify-scaffold --pending`).
 - `gbrain check-resolvable` reports the new skill unreachable or overlapping: fix its RESOLVER row and re-run. Scaffolding appends the row under a placeholder `## Uncategorized` heading; move it into a fitting category.
 
 ## Anti-Patterns
