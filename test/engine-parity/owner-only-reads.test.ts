@@ -96,19 +96,24 @@ function toMasterWire(value: unknown, count: { renamed: number }): unknown {
 async function withMasterWire<T>(engine: BrainEngine, backend: ParityBackend, fn: () => Promise<T>): Promise<{ result: T; renamed: number }> {
   const count = { renamed: 0 };
   if (backend !== 'rust') return { result: await fn(), renamed: count.renamed };
-  const store = (engine as unknown as { openStore(member: string): { brain: NativeBrain } }).openStore('owner-only-reads');
+  const store = (engine as unknown as { openStore(member: string): { brain: NativeBrain; readBrain?: NativeBrain } }).openStore('owner-only-reads');
   const native = store.brain;
-  store.brain = new Proxy(native, {
+  const nativeRead = store.readBrain;
+  // Both handles of the open brain: a read-only member runs through the read-lane view (store.ts, readView).
+  const toMaster = (brain: NativeBrain) => new Proxy(brain, {
     get(target, prop) {
       const member = Reflect.get(target, prop, target);
       if (typeof member !== 'function') return member;
       return (...args: unknown[]) => (member as (...a: unknown[]) => unknown).apply(target, args.map((a) => toMasterWire(a, count)));
     },
   });
+  store.brain = toMaster(native);
+  if (nativeRead) store.readBrain = toMaster(nativeRead);
   try {
     return { result: await fn(), renamed: count.renamed };
   } finally {
     store.brain = native;
+    if (nativeRead) store.readBrain = nativeRead;
   }
 }
 
