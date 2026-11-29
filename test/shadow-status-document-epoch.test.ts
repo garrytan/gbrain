@@ -135,14 +135,28 @@ describe('the earliest READY date follows the minimum in force', () => {
     expect(renderEvidenceStatus(report.evidence)[0]).not.toContain('10:15 UTC');
   });
 
-  test('five days that end in the last minute before the expiry print the exact time with seconds, never the expiry itself', async () => {
+  test('five days that end in the last minute before the expiry print the exact time to the millisecond, never the expiry itself', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-report-min-'));
     dirs.push(dir);
     ensureEpoch(dir, INPUTS, Date.parse('2026-12-04T07:59:30.000Z')); // five days end Dec 9 07:59:30 UTC; rounding up would give 08:00, the expiry
     const report = buildProvisionalReport(dir, 'pglite-test', null, new Date('2026-12-05T00:00:00.000Z'));
     expect(report.evidence.evidence).toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-09T07:59:30.000Z' });
     for (const text of [renderEvidenceStatus(report.evidence)[0]!, renderProvisionalMarkdown(report)]) {
-      expect(text).toContain('earliest READY 2026-12-09 07:59:30 UTC (5 days after the start');
+      expect(text).toContain('earliest READY 2026-12-09 07:59:30.000 UTC (5 days after the start');
+      expect(text).not.toContain('08:00 UTC');
+    }
+  });
+
+  // Started has the milliseconds of Date.now(): dropping them would print a time before the five days end.
+  test('five days that end in the last millisecond before the expiry print that millisecond, never the second before it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-report-min-'));
+    dirs.push(dir);
+    ensureEpoch(dir, INPUTS, Date.parse('2026-12-04T07:59:59.999Z')); // five days end Dec 9 07:59:59.999 UTC
+    const report = buildProvisionalReport(dir, 'pglite-test', null, new Date('2026-12-05T00:00:00.000Z'));
+    expect(report.evidence.evidence).toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-09T07:59:59.999Z' });
+    for (const text of [renderEvidenceStatus(report.evidence)[0]!, renderProvisionalMarkdown(report)]) {
+      expect(text).toContain('earliest READY 2026-12-09 07:59:59.999 UTC (5 days after the start');
+      expect(text).not.toContain('07:59:59 UTC');
       expect(text).not.toContain('08:00 UTC');
     }
   });

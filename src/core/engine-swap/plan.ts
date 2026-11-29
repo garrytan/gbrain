@@ -1,6 +1,6 @@
 /**
  * The read-only swap plan (`gbrain engine swap --to rust --plan`, PR S5a; docs/designs/RUST_ENGINE.md "Swap and the way
- * back"). Nothing here writes: one read of the refresh journal and the shadow status; the caller passes the
+ * back"). Nothing here writes: it reads the refresh journal, the storage mode and the shadow status; the caller passes the
  * environment and service definitions by name and the free disk space.
  *
  * Order: the managed-storage gate and then the refresh gate (row L7-1) run before any readiness criterion is read,
@@ -13,7 +13,7 @@ import { readManagedMode } from '../persistence/managed-mode.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
 import { policyInForce, READINESS_POLICY } from './policy.ts';
 import { evaluateReadiness, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
-import { managedStorageError, refreshUnsettledError, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
+import { evidenceEpochChangedError, managedStorageError, refreshUnsettledError, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
 
 /** Environment variables that can select the current engine or its database (names only; values are never read out). */
 export const ENGINE_SELECTING_ENV = ['GBRAIN_DATABASE_URL', 'DATABASE_URL', 'GBRAIN_HOME', 'GBRAIN_BRAIN_ID'] as const;
@@ -126,12 +126,19 @@ function planHash(p: Omit<SwapPlan, 'plan_hash'>, policy: string): string {
 
 /** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage`, `refresh_unsettled`) before reading any
  * criterion. The storage mode is read again after the settled-status wait (up to SWAP_SETTLE_WAIT_MS): managed storage
- * turned on during the wait refuses, so the override's minimum is never granted from the read made before it. */
+ * turned on during the wait refuses, so the override's minimum is never granted from the read made before it. The
+ * status (a file) and the storage mode (a row) share no snapshot, so the status is read once more after that check: a
+ * different epoch id refuses `evidence_epoch_changed` (retryable), so the plan never judges a superseded epoch. */
 export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs = {}): Promise<SwapPlan> {
   await assertNotManaged(engine);
   await assertRefreshesSettled(engine);
   const status = await readSettledStatus(engine, deps);
   const managed = await assertNotManaged(engine);
+  if (deps.readShadowStatus) {
+    const before = status?.epoch_id ?? null;
+    const after = (await deps.readShadowStatus(engine))?.epoch_id ?? null;
+    if (after !== before) throw evidenceEpochChangedError(before, after);
+  }
   const now = deps.now ?? new Date();
   // The minimum in force for this brain. The only override names no brain (it applies to every brain without managed
   // storage), so the plan reads no brain identity; a bound override reads as `unknown_brain` here and does not apply.

@@ -292,14 +292,15 @@ export function renderEvidenceStatus(s: EvidenceStatus): string[] {
   if (!e) return ['  evidence epoch: none yet (the shadow child opens one when it starts on a seeded store); read, search and child evidence are missing'];
   // The text rounds the time up to the next whole minute, so no reader runs the plan before the days end; the JSON keeps it
   // exact. When rounding up reaches the override's expiry, the brain is not ready at the rounded time, so the text prints
-  // the exact time with seconds instead (days that end at or after the expiry already give the 14-day date).
+  // the exact time to the millisecond instead (HH:MM:SS.mmm; days that end at or after the expiry already give the 14-day
+  // date). Rounding up to the second could reach the expiry too (07:59:59.999 to 08:00:00), so no rounding is used there.
   const exact = Date.parse(e.earliest_ready_at);
   const rounded = Math.ceil(exact / 60_000) * 60_000;
   const until = e.readiness_until === undefined ? null : Date.parse(e.readiness_until);
   const keepSeconds = until !== null && rounded >= until;
   const ready = new Date(keepSeconds ? exact : rounded).toISOString();
   const note = e.readiness_note ? `; ${e.readiness_note}` : '';
-  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${ready.slice(0, 10)} ${ready.slice(11, keepSeconds ? 19 : 16)} UTC (${e.readiness_days} days after the start, if every other criterion passes${note})`];
+  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${ready.slice(0, 10)} ${ready.slice(11, keepSeconds ? 23 : 16)} UTC (${e.readiness_days} days after the start, if every other criterion passes${note})`];
   const b = e.build;
   lines.push(b ? `  build: commit ${b.gbrain_commit ?? 'unknown (unstamped build)'}, gbrain ${b.gbrain_version}, addon target ${b.addon_target ?? 'unknown'}` : '  build: not recorded (the epoch began before the build fields; consumers treat it as unknown)');
   if (!s.reads) lines.push('  reads: no evidence (no operation class used yet, or the ledger or usage files cannot be read)');
