@@ -17,6 +17,7 @@ import { LOST_WRITE_UNRECORDED, lostWriteRecorder } from './follow-child.ts';
 import { confirmSeal, readBasis, sealMark, type SealConfirmOutcome, type SealDeps } from './seal.ts';
 import { createLsnWatch, makeAskHandler, type LsnWatch } from './checks.ts';
 import { epochWatch, readEpoch } from './evidence-epoch.ts';
+import { pgliteCloseTimeoutMs } from '../core/background-work.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
 import { readSeedRecord } from './seed.ts';
 import { MirrorQueue, zeroUsage } from './mirror.ts';
@@ -35,6 +36,8 @@ import { VERSION } from '../version.ts';
 
 /** How often a long-running process appends its per-operation counts (and once more when its engine disconnects). */
 export const USAGE_FLUSH_MS = 60_000;
+/** What a PGLite close still needs after the drain: the pipe flush (supervisor `drainMs`, 2 s) and the database's own close. */
+const CLOSE_AFTER_DRAIN_MS = 2_500;
 
 export interface AttachShadowDeps {
   /** argv of the gbrain CLI to spawn; default the running gbrain, never a different one on PATH. */
@@ -163,6 +166,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   });
   let closing = false;
   engine.registerBeforeDisconnect(async () => {
+    const closeStarted = Date.now();
     closing = true; // from here a followed write is captured even after the supervisor stops (a later callback's write): the closed follower records it as lost
     observer.stop();
     let settled = false;
@@ -177,7 +181,9 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       flushUsage();
       // The repairs still owed get one bounded wait (they are not lost: a relation left owed is the next session's full pass), then stop.
       // A drain that ended on its bound leaves its pass blocked on a store call, which waiting cannot end (the supervisor stop below does), so the close does not wait for it again: the added wait is the bound, once.
-      const capped = reconciler ? await reconciler.drainThenStop(DRAIN_AT_CLOSE_MS).catch(() => false) : false;
+      // PGLite gives the whole close one budget (pgliteCloseTimeoutMs) that the waits above and the pipe flush below also use, so the drain gets what is left of it after them, never more than its own bound.
+      const drainMs = state.primary_engine === 'pglite' ? Math.max(0, Math.min(DRAIN_AT_CLOSE_MS, pgliteCloseTimeoutMs() - (Date.now() - closeStarted) - CLOSE_AFTER_DRAIN_MS)) : DRAIN_AT_CLOSE_MS;
+      const capped = reconciler ? await reconciler.drainThenStop(drainMs).catch(() => false) : false;
       if (reconciler && !capped) await reconciler.idle(1_000); // a pass in flight stops at its next read and keeps its progress
       follower?.close(); // from here a write is only recorded as lost
       // Seal: tell the child its store holds every write this process committed, so the next session can carry the

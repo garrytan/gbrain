@@ -37,7 +37,7 @@ envForFile({ GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: '60000' });
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
 // One engine per session, made up front and disconnected after the file (disconnecting a closed one does nothing).
-const ENGINES_NEEDED = 16;
+const ENGINES_NEEDED = 18;
 const engines: PGLiteEngine[] = [];
 let nextEngine = 0;
 beforeAll(() => { for (let i = 0; i < ENGINES_NEEDED; i++) engines.push(new PGLiteEngine()); });
@@ -277,6 +277,25 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(confirmAsked).toHaveLength(askedBefore);
     expect(readFollowerFile(s.dir)!.seal).toBeUndefined();
+  }, 60_000);
+
+  // The close's waits add up: the follower settles (up to 2 s), the drain waits for the repair, and the pipe flush waits for a
+  // child whose pipe is full (supervisor.drain, 2 s). On PGLite they share the one 5 s close budget, so the drain gets what
+  // the settle left minus the flush and a margin, and never more than its own bound.
+  test('a stuck-store close with a slow follower and a pipe that never flushes still fits the PGLite 5 s budget (one shared close deadline)', async () => {
+    const never = gate();
+    const s = await open(() => never.wait);
+    cleanups.push(() => never.open());
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    const follower = s.rig.attached.follower!;
+    const settle = follower.settle.bind(follower);
+    follower.settle = async () => { await sleep(1_500); return settle(); };
+    // A write whose callback never fires: the pipe is full, so the flush before the stop waits its whole bound.
+    (s.rig.attached.supervisor as unknown as { flight: Set<{ bytes: number; weight: number }> }).flight.add({ bytes: 0, weight: 0 });
+    const started = Date.now();
+    await withEnv({ GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: undefined }, () => s.primary.disconnect()); // rejects PgliteClosingError past the budget
+    expect(Date.now() - started).toBeLessThan(5_000);
   }, 60_000);
 
   // PR 10623's `exit_cap` record (src/shadow/reconcile.ts `drainDirty`), field for field and in its key order: one dirty line

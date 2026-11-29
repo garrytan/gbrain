@@ -262,7 +262,7 @@ values. It fails closed: a settings write the copy has not applied yet refuses a
 a child that does not answer refuses as `read_failed`.
 
 A serving process closing with unrepaired relations waits up to 2 seconds for one last repair pass before it stops, so a
-close can take up to 2 s longer. A pass that does not finish in that time is stopped, and its relations stay owed to the
+close can take up to 2 s longer. On PGLite the wait is shortened when the close's other waits have already used its 5 second budget (the pipe flush and the database close keep 2.5 s of it). A pass that does not finish in that time is stopped, and its relations stay owed to the
 next session. The close appends an `exit_cap` pass to `reconcile/passes.jsonl` (`error` is `exit_cap`, `unreconciled`
 lists the relations it gave up on), and the status reads `reconcile.state: error` until the next pass is logged; no
 readiness criterion reads that field. When the wait runs out the close does not ask the child to confirm a seal (it would queue behind the same slow repair),
