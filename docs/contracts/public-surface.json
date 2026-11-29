@@ -3473,6 +3473,7 @@
     "writer_not_initialized": 1,
     "writer_not_quiesced": 1,
     "writer_pool_capacity": 1,
+    "writer_registration_pending": 1,
     "writer_registration_required": 1,
     "writer_regrant_required": 1,
     "writer_transfer_conflict": 1,

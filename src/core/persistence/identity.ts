@@ -8,6 +8,7 @@ import { configDir } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
+import { localWriterRegistrationPending } from './registration-pending.ts';
 import { sha256 } from './digest.ts';
 import type { Principal } from './model.ts';
 import type { LocalGrant, LocalWriterRow } from '../engine-sql/persistence-state.ts';
@@ -39,6 +40,18 @@ function invalidIdentityFile(message: string, path: string, what: string): Opera
 const credentialMismatch = (path: string, id: string, lane: string) => opError('permission_denied', 'Local writer credential does not match this registration.',
   `The private credential in ${path} does not match registration ${id} in this brain's database (the file was copied from another brain or host, or the database was restored), so nothing was registered. Do not overwrite either side: show the user the path; moving the file aside and running gbrain auth local-writer register ${lane} for a new principal is their decision.`,
   { fix: registrationsFix() });
+/**
+ * Local writer registrations a serve could not write yet because an engine swap fences its Rust store, by brain id
+ * (persistence/provider.ts `registerServeLocalWriters`). While a lane is listed, a caller of that lane whose credential
+ * file or row is missing is told to retry (writer_registration_pending), never that it is unregistered or revoked.
+ */
+const pendingRegistrations = new Map<string, Set<'cli' | 'stdio'>>();
+export function setLocalWriterRegistrationPending(brain: string, lane: 'cli' | 'stdio', pending: boolean): void {
+  const lanes = pendingRegistrations.get(brain) ?? new Set<'cli' | 'stdio'>();
+  if (pending) lanes.add(lane); else lanes.delete(lane);
+  if (lanes.size > 0) pendingRegistrations.set(brain, lanes); else pendingRegistrations.delete(brain);
+}
+export function pendingLocalWriterLanes(brain: string): Array<'cli' | 'stdio'> { return [...(pendingRegistrations.get(brain) ?? [])].sort(); }
 const defaultGrant = (): LocalGrant => ({ sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null });
 export function persistenceHome(): string { return join(configDir(), 'persistence'); }
 
@@ -380,7 +393,10 @@ export async function readLocalWriter(engine: LocalWriterEngine, lane: 'cli' | '
   }
   const brain = await brainIdentity(engine);
   const path = join(persistenceHome(), `${brain}.${lane}.json`);
-  if (!existsSync(path)) throw new OperationError('writer_registration_required', 'This installation has no local writer registration.', 'Register it locally, or use authenticated HTTP access.');
+  if (!existsSync(path)) {
+    if (pendingRegistrations.get(brain)?.has(lane)) throw localWriterRegistrationPending(lane);
+    throw new OperationError('writer_registration_required', 'This installation has no local writer registration.', 'Register it locally, or use authenticated HTTP access.');
+  }
   const local = JSON.parse(readFileSync(path, 'utf8')) as LocalRegistration;
   await verifyLocalWriter(engine, local);
   return local;
@@ -388,6 +404,7 @@ export async function readLocalWriter(engine: LocalWriterEngine, lane: 'cli' | '
 export async function verifyLocalWriter(engine: LocalWriterEngine, local: LocalRegistration, lock = false): Promise<{ principal: Principal; grant: LocalGrant; remote: boolean }> {
   const read = () => engine.readLocalWriterRow(local.id, { lock });
   const row = lock ? await read() : await requestMemo(engine, `writer:${local.id}`, read);
+  if (!row && pendingRegistrations.size > 0 && pendingRegistrations.get(await brainIdentity(engine))?.has(local.lane)) throw localWriterRegistrationPending(local.lane);
   return verifiedFromRow(local, row);
 }
 function verifiedFromRow(local: LocalRegistration, row: LocalWriterRow | undefined): { principal: Principal; grant: LocalGrant; remote: boolean } {

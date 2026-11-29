@@ -1324,6 +1324,7 @@ export const CODES = {
   writer_not_initialized: { class: 'host_only', summary: "Persistence identity is missing." },
   writer_not_quiesced: { class: 'host_only', summary: "Older writers or maintenance jobs are still running." },
   writer_pool_capacity: { class: 'retryable', summary: "Mirror recovery is waiting for publication capacity." },
+  writer_registration_pending: { class: 'retryable', retryable: true, summary: "The running gbrain serve has not registered this local writer yet, so this request ran nothing and saved nothing.", why: "An engine swap fenced the brain's Rust store when the serve started, so the serve could not write its cli and stdio local writer registrations. It makes them about a second after the swap accepts the fence; until then it cannot check a local caller, and it refuses instead of guessing.", docs: 'docs/guides/engine-swap.md#write-fence', suggestion: 'Run the same command again in a few seconds. If the swap still holds the fence, gbrain engine swap --status --json says so.', fix: { argv: ['gbrain', 'engine', 'swap', '--status', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the swap run that holds the fence without opening the brain.' } },
   writer_registration_required: { class: 'host_only', summary: "Writer registration required." },
   writer_regrant_required: { class: 'host_only', summary: "This lane already has a different grant." },
   writer_transfer_conflict: { class: 'caller', summary: "Writer transfer conflict." },

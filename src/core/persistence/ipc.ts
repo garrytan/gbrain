@@ -98,6 +98,11 @@ export interface PersistenceIpcCapabilities {
   read_extensions?: readonly PersistenceIpcOperation[];
   /** G8: the owner's read-behavior environment (cli-socket behaviorEnv: value hashes and credential names, never a value). */
   read_env?: BehaviorEnv;
+  /**
+   * The local writer lanes this serve has not registered yet because an engine swap fences its Rust store; sent only while
+   * one is pending. A CLI with no credential file for a listed lane retries instead of reporting itself unregistered.
+   */
+  local_writers_pending?: ReadonlyArray<'cli' | 'stdio'>;
 }
 
 /** GBRA-498: the one key of an owner's answer to a request that named a room: the marked result, its room meta and notices. */
@@ -134,6 +139,8 @@ export interface PersistenceIpcProvider {
   dispatch(request: PersistenceIpcRequest): Promise<unknown>;
   /** Verify the live CLI registration again; never accept stdio or a wire trust assertion. */
   administer?(request: PersistenceIpcAdminRequest): Promise<unknown>;
+  /** The local writer lanes waiting on an engine swap fence (persistence/identity.ts), reported in capabilities. */
+  pendingLocalWriters?(): Array<'cli' | 'stdio'>;
 }
 
 export interface PersistenceIpcBinding {
@@ -283,6 +290,7 @@ export async function startPersistenceIpcServer(
         try {
           const request: unknown = JSON.parse(payload);
           if (record(request) && exactKeys(request, ['version', 'kind']) && request.version === 1 && request.kind === 'capabilities') {
+            const pendingWriters = provider.pendingLocalWriters?.() ?? [];
             socket.end(responseFrame({ version: 1, ok: true, result: {
               version: 1, brain_id: provider.brainId, operations: PERSISTENCE_IPC_OPERATIONS.filter(op => !PERSISTENCE_IPC_READ_EXTENSIONS.includes(op)),
               max_frame_bytes: PERSISTENCE_IPC_MAX_BYTES,
@@ -292,6 +300,7 @@ export async function startPersistenceIpcServer(
               meta: true,
               read_extensions: PERSISTENCE_IPC_READ_EXTENSIONS,
               read_env: readEnv,
+              ...(pendingWriters.length > 0 ? { local_writers_pending: pendingWriters } : {}),
             } satisfies PersistenceIpcCapabilities }));
             return;
           }
@@ -512,9 +521,10 @@ export async function requestPersistenceCapabilities(socketPath: string, timeout
   const extensions = Array.isArray(value.administration_extensions) ? value.administration_extensions.filter(isPersistenceAdminExtension) : undefined;
   const reads = Array.isArray(value.read_extensions) ? value.read_extensions.filter(isPersistenceIpcOperation) : undefined;
   const env = record(value.read_env) && record(value.read_env.values) && Array.isArray(value.read_env.credentials) ? value.read_env : undefined;
-  const { administration_extensions: _ignored, read_extensions: _reads, read_env: _env, ...rest } = value;
+  const pending = Array.isArray(value.local_writers_pending) ? value.local_writers_pending.filter(lane => lane === 'cli' || lane === 'stdio') : [];
+  const { administration_extensions: _ignored, read_extensions: _reads, read_env: _env, local_writers_pending: _pending, ...rest } = value;
   return { ...rest, ...(extensions ? { administration_extensions: extensions } : {}), ...(reads ? { read_extensions: reads } : {}),
-    ...(env ? { read_env: env } : {}) } as unknown as PersistenceIpcCapabilities;
+    ...(env ? { read_env: env } : {}), ...(pending.length > 0 ? { local_writers_pending: pending } : {}) } as unknown as PersistenceIpcCapabilities;
 }
 
 /** Whether a resident owner's capabilities include an administration operation (a frozen one or an extension). */
