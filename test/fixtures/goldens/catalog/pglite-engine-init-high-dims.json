@@ -124,6 +124,7 @@
       "entity_identities.entity_identities_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE",
       "entity_identities.entity_identities_page_uniq": "u UNIQUE (source_id, page_id)",
       "entity_identities.entity_identities_pkey": "p PRIMARY KEY (id)",
+      "entity_identity_reviews.entity_identity_reviews_git_export_check": "c CHECK (((git_export IS NULL) OR (git_export = 'never'::text)))",
       "entity_identity_reviews.entity_identity_reviews_origin_check": "c CHECK ((origin = ANY (ARRAY['database'::text, 'git'::text])))",
       "entity_identity_reviews.entity_identity_reviews_pkey": "p PRIMARY KEY (decision_id)",
       "entity_identity_reviews.entity_identity_reviews_verdict_check": "c CHECK ((verdict = ANY (ARRAY['same'::text, 'different'::text])))",
@@ -404,6 +405,14 @@
       "pages.trust_generation_delete": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
       "pages.trust_generation_insert": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
       "pages.trust_generation_update": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
+      "people_candidate_labels.people_candidate_labels_label_check": "c CHECK ((label = ANY (ARRAY['person'::text, 'public_figure'::text, 'service_contact'::text, 'assistant'::text, 'not_a_person'::text])))",
+      "people_candidate_labels.people_candidate_labels_pkey": "p PRIMARY KEY (source_id, candidate_id)",
+      "people_candidate_labels.people_candidate_labels_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
+      "people_promotion_receipts.people_promotion_receipts_mode_check": "c CHECK ((mode = ANY (ARRAY['create'::text, 'into'::text])))",
+      "people_promotion_receipts.people_promotion_receipts_pkey": "p PRIMARY KEY (id)",
+      "people_promotion_receipts.people_promotion_receipts_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
+      "people_promotion_receipts.people_promotion_receipts_state_check": "c CHECK ((state = ANY (ARRAY['pending'::text, 'committed'::text, 'undone'::text, 'invalidated'::text])))",
+      "people_promotion_receipts.people_promotion_receipts_step_check": "c CHECK ((step = ANY (ARRAY['page'::text, 'moves'::text, 'done'::text])))",
       "persistence_brain.persistence_brain_pkey": "p PRIMARY KEY (singleton)",
       "persistence_brain.persistence_brain_singleton_check": "c CHECK ((singleton = 1))",
       "persistence_brain.persistence_brain_writer_protocol_floor_check": "c CHECK ((writer_protocol_floor = ANY (ARRAY[1, 2])))",
@@ -1126,6 +1135,12 @@
       "pages": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "people_candidate_labels": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "people_promotion_receipts": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "persistence_brain": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -1752,6 +1767,10 @@
       "pages_source_path_idx": "CREATE INDEX pages_source_path_idx ON public.pages USING btree (source_path) WHERE (source_path IS NOT NULL)",
       "pages_source_path_name_idx": "CREATE INDEX pages_source_path_name_idx ON public.pages USING btree (source_id, regexp_replace(replace(btrim(source_path), chr(92), '/'::text), '^.*/'::text, ''::text)) WHERE (source_path IS NOT NULL)",
       "pages_source_slug_key": "CREATE UNIQUE INDEX pages_source_slug_key ON public.pages USING btree (source_id, slug)",
+      "people_candidate_labels_pkey": "CREATE UNIQUE INDEX people_candidate_labels_pkey ON public.people_candidate_labels USING btree (source_id, candidate_id)",
+      "people_promotion_receipts_claim": "CREATE UNIQUE INDEX people_promotion_receipts_claim ON public.people_promotion_receipts USING btree (source_id, candidate_id) WHERE (state = 'pending'::text)",
+      "people_promotion_receipts_pkey": "CREATE UNIQUE INDEX people_promotion_receipts_pkey ON public.people_promotion_receipts USING btree (id)",
+      "people_promotion_receipts_target": "CREATE INDEX people_promotion_receipts_target ON public.people_promotion_receipts USING btree (source_id, target_slug)",
       "persistence_brain_pkey": "CREATE UNIQUE INDEX persistence_brain_pkey ON public.persistence_brain USING btree (singleton)",
       "persistence_consumers_pkey": "CREATE UNIQUE INDEX persistence_consumers_pkey ON public.persistence_consumers USING btree (host_id, pid, nonce)",
       "persistence_counters_pkey": "CREATE UNIQUE INDEX persistence_counters_pkey ON public.persistence_counters USING btree (key)",
@@ -2825,7 +2844,8 @@
           "10 origin text/text NOT NULL",
           "11 home_source_id text/text NULL",
           "12 git_blob text/text NULL",
-          "13 evidence jsonb/jsonb NULL"
+          "13 evidence jsonb/jsonb NULL",
+          "14 git_export text/text NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
@@ -4097,6 +4117,43 @@
           "59 content_author_hash text/text NULL"
         ],
         "flags": "relkind=r rls=false force_rls=false"
+      },
+      "people_candidate_labels": {
+        "columns": [
+          "1 source_id text/text NOT NULL",
+          "2 candidate_id text/text NOT NULL",
+          "3 evidence_hash text/text NOT NULL",
+          "4 label text/text NOT NULL",
+          "5 model text/text NOT NULL",
+          "6 suggested_aliases jsonb/jsonb NOT NULL DEFAULT '[]'::jsonb",
+          "7 fact_ids ARRAY/_int8 NOT NULL DEFAULT '{}'::bigint[]",
+          "8 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "people_promotion_receipts": {
+        "columns": [
+          "1 id text/text NOT NULL",
+          "2 source_id text/text NOT NULL",
+          "3 source_incarnation text/text NOT NULL",
+          "4 candidate_id text/text NOT NULL",
+          "5 digest text/text NOT NULL",
+          "6 mode text/text NOT NULL",
+          "7 target_slug text/text NOT NULL",
+          "8 state text/text NOT NULL",
+          "9 step text/text NOT NULL DEFAULT 'page'::text",
+          "10 plan jsonb/jsonb NOT NULL",
+          "11 page_request_id text/text NULL",
+          "12 move_request_id text/text NULL",
+          "13 page_revision text/text NULL",
+          "14 outcome jsonb/jsonb NULL",
+          "15 invalidated_reason text/text NULL",
+          "16 lease_until timestamp with time zone/timestamptz NULL",
+          "17 lease_holder text/text NULL",
+          "18 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "19 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
       },
       "persistence_brain": {
         "columns": [

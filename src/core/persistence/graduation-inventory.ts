@@ -163,6 +163,8 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('page_versions', 'user_data', 'Page revision history with attribution.'),
     carry('page_write_guards', 'operational', 'Lock anchors a page write inserts and then locks (INSERT ... ON CONFLICT DO NOTHING, SELECT ... FOR UPDATE), per source incarnation and slug; they hold no data, so a lost row is made again by the next write. The Rust shadow seed does not copy them (a lock anchor, rust/docs/store/seed.md): the Rust store holds the same lock on the page key.'),
     carry('pages', 'user_data', 'Pages with ids, knowledge_revision, revision attribution and timestamps.'),
+    carry('people_candidate_labels', 'operational', 'Optional model labels for people candidates (paid); without them the cycle labels every candidate again.'),
+    carry('people_promotion_receipts', 'user_data', 'Receipts of the owner\'s people promotes: what each moved and created, so undo can reverse it exactly.'),
     carry('persistence_counters', 'operational', 'Request admission counters; carried and recomputable from the carried requests.'),
     carry('persistence_effects', 'operational', 'Postcommit outbox; orphaned claims reset so the target worker can claim them, delayed effects keep next_attempt_at.', {
       transforms: [

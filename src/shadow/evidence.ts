@@ -43,6 +43,8 @@ export interface EvidenceStatus {
   reads?: {
     ops: Array<{ op: string; successful: number; minimum: number }>;
     capability_missing_7d: number;
+    /** The capability_missing rows of the last 7 days by reason: the capability, or `<capability>:<refusal>` for a served member's named refusal. Never dropped silently. */
+    uncomparable_by_reason: Record<string, number>;
     rust_error_unresolved_7d: number;
     diverged_unexplained_7d: number;
   };
@@ -105,6 +107,7 @@ interface ReadFold {
   collation: Map<string, number>;
   ops: Set<string>;
   capability_missing_7d: number;
+  uncomparable_by_reason: Record<string, number>;
   rust_error_unresolved_7d: number;
   diverged_unexplained_7d: number;
   compared: number;
@@ -118,7 +121,7 @@ interface ReadFold {
 /** Folds the epoch's ledger rows one file at a time; null when a ledger file cannot be read whole. */
 function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | null {
   const fold: ReadFold = {
-    matches: new Map(), collation: new Map(), ops: new Set(), capability_missing_7d: 0, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0,
+    matches: new Map(), collation: new Map(), ops: new Set(), capability_missing_7d: 0, uncomparable_by_reason: {}, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0,
     compared: 0, ranking_differences: {}, privacy_rows: 0, privacy_unsettled_7d: 0, arms: { trigram: { compared: 0, bad: 0 }, keyword_title: { compared: 0, bad: 0 } },
   };
   const root = ledgerDir(dir);
@@ -151,7 +154,11 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     if (recent && !rerunDone && (open || (r.outcome === 'inconclusive' && (r.reason?.startsWith('privacy_check_') || r.rerun?.startsWith('skipped:privacy_check_'))))) fold.privacy_unsettled_7d++;
     if (r.outcome === 'match' || r.outcome === 'collation_order') fold.matches.set(r.op, (fold.matches.get(r.op) ?? 0) + 1);
     if (r.outcome === 'collation_order') fold.collation.set(r.op, (fold.collation.get(r.op) ?? 0) + 1);
-    if (recent && r.outcome === 'capability_missing') fold.capability_missing_7d++;
+    if (recent && r.outcome === 'capability_missing') {
+      fold.capability_missing_7d++;
+      const why = typeof r.reason === 'string' && r.reason ? r.reason : 'unknown';
+      fold.uncomparable_by_reason[why] = (fold.uncomparable_by_reason[why] ?? 0) + 1;
+    }
     if (recent && RUST_ERRORS.has(r.outcome)) fold.rust_error_unresolved_7d++;
     if (recent && (unexplained || leak)) fold.diverged_unexplained_7d++;
     if ((arm === 'trigram' || arm === 'keyword_title') && COMPARED.has(r.outcome)) {
@@ -219,7 +226,9 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
     lacking = ops.filter((r) => r.successful < r.minimum).map((r) => `${r.op} ${r.successful}/${r.minimum}`);
     if (ops.length > 0) {
       out.reads = {
-        ops, capability_missing_7d: fold.capability_missing_7d, rust_error_unresolved_7d: fold.rust_error_unresolved_7d,
+        ops, capability_missing_7d: fold.capability_missing_7d,
+        uncomparable_by_reason: Object.fromEntries(Object.entries(fold.uncomparable_by_reason).sort(([a], [b]) => (a < b ? -1 : 1))),
+        rust_error_unresolved_7d: fold.rust_error_unresolved_7d,
         diverged_unexplained_7d: fold.diverged_unexplained_7d,
       };
     }
@@ -266,6 +275,8 @@ export function renderEvidenceStatus(s: EvidenceStatus): string[] {
     }
     lines.push(`  unresolved rust_error in the last 7 days: ${s.reads.rust_error_unresolved_7d} (${e.rust_error_rule})`);
     lines.push(`  unexplained diverged in the last 7 days: ${s.reads.diverged_unexplained_7d}; capability_missing in the last 7 days: ${s.reads.capability_missing_7d}`);
+    const why = Object.entries(s.reads.uncomparable_by_reason ?? {}).map(([k, n]) => `${k} ${n}`);
+    if (why.length) lines.push(`    capability_missing by reason: ${why.join(', ')}`);
     lines.push(`    rule: ${e.unexplained_rule}`);
     const ranked = Object.entries(e.ranking_differences).map(([op, n]) => `${op} ${n}`);
     lines.push(`  ranking differences accepted under that exception (reported, not unexplained): ${ranked.length ? ranked.join(', ') : 'none'}`);

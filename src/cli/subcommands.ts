@@ -33,6 +33,7 @@ export const HOUSEHOLD_SUBCOMMANDS = ['due', 'add', 'mark', 'list', 'replace', '
 export const CORRECT_SUBCOMMANDS = ['status', 'resume'] as const;
 export const RULES_SUBCOMMANDS = ['list', 'show', 'approve', 'retire', 'check'] as const;
 export const GUESTS_SUBCOMMANDS = ['init', 'promote', 'grant-owner-clients'] as const;
+export const PEOPLE_SUBCOMMANDS = ['candidates', 'promote', 'reject', 'hold', 'undo'] as const;
 export const CLAIMS_SUBCOMMANDS = ['check'] as const;
 export const SCHEMA_SUBCOMMANDS = [
   'active', 'list', 'show', 'validate', 'use', 'detect', 'suggest', 'review-candidates', 'init', 'fork', 'edit',
@@ -69,6 +70,7 @@ export const ROUTERS: Readonly<Record<string, RouterInventory>> = {
   batch: { subcommands: BATCH_SUBCOMMANDS, bareHelpFirst: true },
   household: { subcommands: HOUSEHOLD_SUBCOMMANDS, bareHelpFirst: true },
   guests: { subcommands: GUESTS_SUBCOMMANDS, bareHelpFirst: true },
+  people: { subcommands: PEOPLE_SUBCOMMANDS, bareHelpFirst: true },
   claims: { subcommands: CLAIMS_SUBCOMMANDS, bareHelpFirst: true },
   // `gbrain correct "<rule>"` takes free text; a one-word rule `help` prints usage instead, so --help never opens the brain.
   correct: { subcommands: CORRECT_SUBCOMMANDS, bareHelpFirst: true },

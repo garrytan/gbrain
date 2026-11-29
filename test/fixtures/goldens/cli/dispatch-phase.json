@@ -1387,6 +1387,13 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "people": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "pglite-repair": {
         "hasSwitchCase": false,
         "phase": "pre-connect",
