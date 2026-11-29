@@ -738,6 +738,31 @@ describe('stop --delete and the publication of seed.json', () => {
     });
   }
 
+  for (const [name, leftovers] of [
+    ['the marker and the progress file', ['marker', 'progress']],
+    ['the marker alone', ['marker']],
+  ] as Array<[string, string[]]>) {
+    withAddon(`--reseed --yes after a kill that left ${name} beside a finished seed retires them with the old generation and seeds again`, async () => {
+      await fillNotes(primary, 3);
+      await inHome(async (dir, run) => {
+        const { progress, marker, record } = await seedWhole(dir);
+        if (leftovers.includes('progress')) writeFileSync(seedProgressPath(dir), progress, { mode: 0o600 });
+        if (leftovers.includes('marker')) writeFileSync(seedIncompletePath(dir), marker, { mode: 0o600 });
+        const reseed = await run(['seed', '--reseed', '--yes']);
+        expect(reseed.code).toBe(0);
+        expect(reseed.err).toContain('deleted nothing');
+        expect(readSeedRecord(dir)!.seed_id).not.toBe(record.seed_id);
+        expect(existsSync(seedProgressPath(dir))).toBe(false);
+        expect(existsSync(seedIncompletePath(dir))).toBe(false);
+        const retired = join(dir, 'retired');
+        const [stamp] = readdirSync(retired);
+        expect(existsSync(join(retired, stamp!, 'seed.json'))).toBe(true);
+        if (leftovers.includes('progress')) expect(existsSync(join(retired, stamp!, 'seed-progress.json'))).toBe(true);
+        expect(existsSync(join(retired, stamp!, 'seed-incomplete.json'))).toBe(true);
+      });
+    });
+  }
+
   withAddon('a seed.json that cannot be written (or a kill before it) leaves a resumable partial seed: nothing counted is lost, and the rerun publishes a whole seed equal to a one-shot', async () => {
     await fillNotes(primary, 3);
     await inHome(async (dir, run) => {

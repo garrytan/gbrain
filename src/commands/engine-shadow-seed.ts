@@ -6,7 +6,7 @@
  * value). Nothing here writes to the brain database.
  */
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { shellQuote } from '../core/agent-output.ts';
 import { configDir } from '../core/config.ts';
@@ -27,7 +27,7 @@ import {
   partialSeedStatus, PGLITE_NO_CAP_WARNING, PGLITE_WARN_ROWS, runPieceSeed, SEED_IMPORT_CALL_ROWS, SEED_PIECE_DEADLINE_MS, SEED_PIECE_MAX_BYTES,
   SeedStop, type PieceSeedRecord, type PieceTarget,
 } from '../shadow/seed-pieces.ts';
-import { readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedPartialView } from '../shadow/seed-progress.ts';
+import { readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedIncompletePath, seedPartialView, seedProgressPath } from '../shadow/seed-progress.ts';
 import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordPath } from '../shadow/seed.ts';
 import { finishedSeedState } from '../shadow/status-document.ts';
 import { readShadowState } from '../shadow/state.ts';
@@ -478,13 +478,21 @@ class SeedRun {
           this.deps.err('engine shadow: --reseed moved nothing: shadow mode was turned on while it waited. Stop it first (gbrain engine shadow stop).');
           return false;
         }
+        // seed.json first: a crash between the two moves leaves a store with no completion record (reported as a partial
+        // seed), never a completion record with no store (which `start` would trust).
+        if (existsSync(seedRecordPath(dir))) renameSync(seedRecordPath(dir), join(to, 'seed.json'));
         renameSync(this.storePath, join(to, 'store'));
       } finally {
         await probe.close().catch(() => undefined);
       }
     }
     if (existsSync(seedRecordPath(dir))) renameSync(seedRecordPath(dir), join(to, 'seed.json'));
-    this.deps.err(`engine shadow: --reseed moved the finished store and seed.json to ${to}/ and deleted nothing. To free that space later: rm -r ${to}`);
+    // A crash after seed.json became durable can leave the generation's progress file and marker beside it; they belong
+    // to the generation being retired, and the new seed would read them as its own.
+    for (const leftover of [seedProgressPath(dir), seedIncompletePath(dir)]) {
+      if (existsSync(leftover)) renameSync(leftover, join(to, basename(leftover)));
+    }
+    this.deps.err(`engine shadow: --reseed moved the finished store, seed.json and any progress file or marker left beside them to ${to}/ and deleted nothing. To free that space later: ${shellQuote(['rm', '-r', to])}`);
     return true;
   }
 }

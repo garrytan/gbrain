@@ -9,8 +9,8 @@
 
 ### Added
 - A disk check before the seed opens or deletes anything (`seed_disk_short`, `seed_disk_unknown`); `--skip-disk-check` skips it, never the 1 GiB floor checked between pieces.
-- `seed --reseed` previews replacing a finished seed; `seed --reseed --yes` moves the old store and `seed.json` to `retired/<timestamp>/`, deletes nothing, and seeds again.
-- `seed.json` records how the copy converges: writes made during the seed are caught up by shadow mode's follower and first full reconcile, and `convergence.not_caught_up` lists every family of change they cannot catch up, with row counts and when each was observed. A seeded brain with belief_* gap rows still cannot swap.
+- `seed --reseed` previews replacing a finished seed; `seed --reseed --yes` moves the old `seed.json`, store, and any progress file or marker a crash left beside them to `retired/<timestamp>/`, deletes nothing, and seeds again.
+- `seed.json` records how the copy converges. Writes made during the seed are caught up by shadow mode's follower and first full reconcile, and `convergence.not_caught_up` lists every family of change they cannot catch up, with row counts and when each was observed. A seeded brain with belief_* gap rows still cannot swap.
 - One lifecycle lock per brain for `seed`, `start` and `stop` (`seed_busy` when another one runs). Ctrl-C stops at the next checkpoint and exits 130.
 
 ### Fixed
