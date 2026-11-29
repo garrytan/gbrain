@@ -465,6 +465,17 @@ weights of the pages they may read and store their retrieval event for the claim
 every non-owner principal `token_not_owner` and admit the owner token only as the owner's floor, and the session's
 owner-only text and the store's owner gate must stay. A row leaves the file only with a server guard for its member.
 
+The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
+arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
+- `server-pinned`: a server guard sets the member's scope. `getPage` reads under the brain's own privacy flag and the
+  caller's source grant, whatever the client sent (served/remote-arg-scope.ts).
+- `denied`: the member left the hand list for `OWNER_IPC_REMOTE_DENY`. `getAllConfig` (the whole config table, owner
+  token keys included) and nine reads across every caller that no remote operation reaches are denied. A remote
+  request's config snapshot on a client of the owner then reads config per key (`src/core/member-refusal.ts`).
+- `store-guarded`: a test reads the member with `excludePrivate: false` and the store still applies the caller's
+  policy. No member has this class yet: the store applies page privacy only when the flag asks for it.
+- `a1 row`: the member is a row of a1-arg-guards.tsv, which keeps the lock on.
+
 **Claims for a member credential (A1 follow-up).** The owner's floor may serve callers that are not the owner: an HTTP MCP
 server of the owner sends, with each remote whole operation, the grant (`auth`, with its `principal`) and the access record
 of the member credential that called it. A grant with no principal is the owner's floor itself and stays a narrowing claim.
