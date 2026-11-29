@@ -14,6 +14,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { composablePostgresTransaction } from '../../src/core/page-state/transactions.ts';
 import { hasDatabase } from './helpers.ts';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback } from '../helpers/tx-sibling-savepoint.ts';
 
@@ -23,7 +24,10 @@ let engine: PostgresEngine;
 type Query = Promise<unknown> & { state: unknown; execute(): Query };
 let close: () => Promise<void>;
 d('a delete beside a nested transaction that rolls back (Postgres)', () => {
-  beforeAll(async () => { template = await persistencePostgresTemplate(process.env.DATABASE_URL!); }, 120_000);
+  beforeAll(async () => {
+    assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!); // the pipelining test connects to it directly
+    template = await persistencePostgresTemplate(process.env.DATABASE_URL!);
+  }, 120_000);
   afterAll(async () => { await template.dispose(); });
   beforeEach(async () => { ({ engine, close } = await template.clone()); }, 60_000);
   afterEach(async () => { await close(); });
