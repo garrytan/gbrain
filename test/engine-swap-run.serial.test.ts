@@ -19,7 +19,8 @@ import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loa
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
 import { runSwapStates, startRecord, type SwapRunDeps } from '../src/core/engine-swap/run.ts';
-import { readSwapRecord, REAL_FS, type SwapFs, type SwapState } from '../src/core/engine-swap/record.ts';
+import { readSwapRecord, REAL_FS, swapRunDir, writeSwapRecord, type SwapFs, type SwapState } from '../src/core/engine-swap/record.ts';
+import { switchAuthority } from '../src/core/engine-swap/route.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
 import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
@@ -175,6 +176,82 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     ok = true;
     expect((await inHome(w, async () => runSwapStates(stopped, w.deps))).state).toBe('succeeded');
     expect(configEngine(w)).toBe('rust');
+  }, 120_000);
+
+  test('C3: a write to the Rust store while the probe waits is refused, so a failed probe and restore lose nothing', async () => {
+    let write: unknown = 'not attempted';
+    const w = await open({
+      prober: async () => {
+        // Another writer reaches the store after the switch, before the probe answers.
+        write = await world!.rig.rust.putPage('notes/during-probe', { type: 'note', title: 'During', compiled_truth: 'x', timeline: '' }).then(() => null, (e: unknown) => e);
+        return { effective_engine: 'pglite', database_path: world!.dbPath, ok: true };
+      },
+    });
+    await inHome(w, async () => expectRefused(runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps), 'verification_incomplete'));
+    expect(configEngine(w)).toBe('pglite');
+    expect((write as { code?: string } | null)?.code).toBe('engine_swap_write_fenced');
+    expect(await w.rig.rust.getPage('notes/during-probe')).toBeNull();
+    expect(await w.primary.getPage('notes/during-probe')).toBeNull();
+    // The fence outlives the failed probe (the primary is fenced too), and the resumed run lifts it only after a pass.
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toEqual({ run_id: stopped.run_id, state: 'fenced' });
+    w.deps.prober = async () => ({ effective_engine: 'rust', database_path: w.deps.rustStore, ok: true });
+    expect((await inHome(w, async () => runSwapStates(stopped, w.deps))).state).toBe('succeeded');
+    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toEqual({ run_id: stopped.run_id, state: 'accepted' });
+    await w.rig.rust.putPage('notes/after-accept', { type: 'note', title: 'After', compiled_truth: 'x', timeline: '' });
+    expect((await w.rig.rust.getPage('notes/after-accept'))?.title).toBe('After');
+  }, 120_000);
+
+  test('a run recorded switched before the store fence existed fences the store before it probes, and a failed probe keeps the switch so earlier writes are not stranded', async () => {
+    let armed = true;
+    let write: unknown = 'not attempted';
+    let ok = false;
+    const w = await open({
+      beforeState: (s) => { if (armed && s === 'verified') { armed = false; throw new Error('killed'); } },
+      prober: async () => {
+        write = await world!.rig.rust.putPage('notes/legacy-wait', { type: 'note', title: 'Wait', compiled_truth: 'x', timeline: '' }).then(() => null, (e: unknown) => e);
+        return ok ? { effective_engine: 'rust', database_path: world!.deps.rustStore, ok: true } : { effective_engine: 'pglite', database_path: world!.dbPath, ok: true };
+      },
+    });
+    await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
+    // What a build without the store fence recorded: the config switched and the record at `switched`, no marker.
+    const legacy = readSwapRecord(w.deps.recordPath)!;
+    await inHome(w, async () => {
+      legacy.switch = { previous: switchAuthority(w.deps.rustStore, { runDir: swapRunDir(w.deps.brainKey), runId: legacy.run_id }), at: new Date().toISOString() };
+      legacy.state = 'switched';
+      writeSwapRecord(w.deps.recordPath, legacy);
+    });
+    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toBeNull();
+    // That build acknowledged a write on the Rust store after its switch, before this build resumes the run.
+    await w.rig.rust.putPage('notes/legacy-acknowledged', { type: 'note', title: 'Acknowledged', compiled_truth: 'x', timeline: '' });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // Twice: the second resume finds this run's own fence and must still not undo the switch.
+      await inHome(w, async () => expectRefused(runSwapStates(readSwapRecord(w.deps.recordPath)!, w.deps), 'verification_incomplete'));
+      const stopped = readSwapRecord(w.deps.recordPath)!;
+      expect({ state: stopped.state, code: stopped.error?.code, unfenced: Boolean(stopped.unfenced_switch) })
+        .toEqual({ state: 'switched', code: 'unfenced_switch_probe_failed', unfenced: true });
+      expect((write as { code?: string } | null)?.code).toBe('engine_swap_write_fenced');
+      expect(configEngine(w)).toBe('rust');
+      expect((await w.rig.rust.getPage('notes/legacy-acknowledged'))?.title).toBe('Acknowledged');
+      expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toEqual({ run_id: legacy.run_id, state: 'fenced' });
+    }
+    ok = true;
+    expect((await inHome(w, async () => runSwapStates(readSwapRecord(w.deps.recordPath)!, w.deps))).state).toBe('succeeded');
+    expect(configEngine(w)).toBe('rust');
+    expect((await w.rig.rust.getPage('notes/legacy-acknowledged'))?.title).toBe('Acknowledged');
+    expect(await w.rig.rust.getPage('notes/legacy-wait')).toBeNull();
+  }, 120_000);
+
+  test('another run\'s live store fence refuses the switch: nothing switches and the store stays fenced for that run', async () => {
+    let armed = true;
+    const w = await open({ beforeState: (s) => { if (armed && s === 'verified') { armed = false; throw new Error('killed'); } } });
+    await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
+    await w.rig.rpc('swapFence', { op: 'install', runId: 'other-run' });
+    await inHome(w, async () => expectRefused(runSwapStates(readSwapRecord(w.deps.recordPath)!, w.deps), 'verification_incomplete'));
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: stopped.state, code: stopped.error?.code }).toEqual({ state: 'verified', code: 'store_fence_failed' });
+    expect(configEngine(w)).toBe('pglite');
+    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toEqual({ run_id: 'other-run', state: 'fenced' });
   }, 120_000);
 
   test('a checkpoint changed after it was written is never trusted', async () => {

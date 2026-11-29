@@ -83,6 +83,7 @@ mod shared_skill_members;
 mod shared_skill_publication;
 mod snapshot;
 mod sources;
+mod swap_fence;
 mod sync_run_reads;
 mod tags;
 mod timeline;
