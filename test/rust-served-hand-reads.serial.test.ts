@@ -12,7 +12,8 @@
  *      is a plain member under the access record her bound credential gets, as in process);
  *    - getPage reads only the sources of the call's member claim (SOURCE_CASES): a scalar grant narrows like an
  *      allowlist, a scope outside the grant reads nothing, and a call with no claim reads nothing; a remote operation's
- *      engine calls carry the caller's claim, so its reads keep their own source;
+ *      engine calls carry the caller's read grant (its token grant, else its source and the federated or bound sources
+ *      it may read in process), and a client on the local owner socket sends the claim too;
  *    - getAllConfig (the whole config table, across every caller) is refused for a remote caller;
  *    - the hand reads that read across every caller with no scope a server can narrow, and that no remote operation
  *      reaches, are refused for a remote caller (UNSCOPED_UNREACHED);
@@ -20,9 +21,11 @@
  *      it), so the request reads config per key with no refusal on its way; a local caller's snapshot still takes it;
  *    - a remote request still reads the brain's decide settings (search mode and decide config), the same as a local one.
  * 2. Fails on: a server that runs getPage with the privacy flag or sources the client sent, that reads every source for
- *    a scalar grant or for a call with no claim, a client whose remote operation sends no claim, a remote request that drops the decide settings, or a server that serves getAllConfig or an
+ *    a scalar grant or for a call with no claim, a client whose remote operation sends no claim or drops its federated
+ *    sources, an owner-socket client that sends no claim, a remote request that drops the decide settings, or a server that serves getAllConfig or an
  *    UNSCOPED_UNREACHED member to a remote caller; a config snapshot that sends getAllConfig for a remote caller.
- * 3. Seam: none below the engine: a real owner, a real v3 listener, a real served client, raw frames through the client.
+ * 3. Seam: none below the engine: a real owner, a real v3 listener, a real served client, a real owner-socket client,
+ *    raw frames through the served client.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -59,6 +62,8 @@ let dir = '';
 let owner: RustEngine;
 let listener: ServedListener;
 let client: RustEngine;
+/** A client of the owner over its local owner socket (a raw opener of the same directory), the other remote transport. */
+let socketClient: RustEngine;
 let aliceAccess: unknown;
 
 type Conn = {
@@ -153,10 +158,13 @@ describeAddon('served hand reads with hostile scope arguments', () => {
     listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
     client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, served: { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: TOKEN } });
     await client.connect({ engine: 'rust', database_path: dir } as never);
+    socketClient = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir });
+    await socketClient.connect({ engine: 'rust', database_path: dir } as never);
   }, 120_000);
 
   afterAll(async () => {
     await client?.disconnect().catch(() => undefined);
+    await socketClient?.disconnect().catch(() => undefined);
     await listener?.close().catch(() => undefined);
     await owner?.disconnect().catch(() => undefined);
     if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
@@ -191,15 +199,37 @@ describeAddon('served hand reads with hostile scope arguments', () => {
     expect(got).toEqual(want);
   });
 
-  test('a remote operation\'s engine calls carry the caller\'s claim, so its getPage reads its own source', async () => {
+  test('a remote operation\'s engine calls carry the caller\'s read grant, so its getPage reads what it may read in process', async () => {
     const op = {
       name: 'h0_claim_probe', description: 'test op', params: {}, scope: 'read',
-      handler: async (ctx: { engine: RustEngine }, p: { slug: string }) => pageText(await settle(ctx.engine.getPage(p.slug, {}))),
+      handler: async (ctx: { engine: RustEngine }, p: { slug: string; opts: Record<string, unknown> }) => pageText(await settle(ctx.engine.getPage(p.slug, p.opts))),
     } as unknown as Operation;
     finalizeOperation(op);
-    const run = (sourceId: string, slug: string) => asAlice(() => op.handler({ engine: client, remote: true, sourceId,
-      auth: { token: 't', clientId: 'alice-client', scopes: ['read'] } } as never, { slug } as never) as Promise<string>, null);
-    expect({ own: await run('team', 'notes/team'), other: await run('default', 'notes/team') }).toEqual({ own: 'Team text.', other: 'null' });
+    const AUTH = { token: 't', clientId: 'alice-client', scopes: ['read'] };
+    const BOUND = { sourceId: 'default', via: 'GBRAIN_SOURCE', sourceIds: ['default', 'team'], optedOut: [] };
+    const run = (ctx: Record<string, unknown>, slug: string, opts: Record<string, unknown> = {}) =>
+      asAlice(() => op.handler({ engine: client, remote: true, auth: AUTH, ...ctx } as never, { slug, opts } as never) as Promise<string>, null);
+    // [label, the operation context, slug, options, the text the caller must get]
+    const cases: ReadonlyArray<[string, Record<string, unknown>, string, Record<string, unknown>, string]> = [
+      ['own scalar source', { sourceId: 'team' }, 'notes/team', {}, 'Team text.'],
+      ['other scalar source', { sourceId: 'default' }, 'notes/team', {}, 'null'],
+      ['federated set of an unbound connection', { sourceId: 'default', localFederatedSourceIds: ['default', 'team'] }, 'notes/team', {}, 'Team text.'],
+      ['named source inside a binding', { sourceId: 'default', explicitReadBinding: BOUND }, 'notes/team', { sourceId: 'team' }, 'Team text.'],
+      ['a token grant governs over federation', { sourceId: 'default', localFederatedSourceIds: ['default', 'team'], auth: { ...AUTH, allowedSources: ['default'] } }, 'notes/team', {}, 'null'],
+      ['an empty token grant never widens', { sourceId: 'default', localFederatedSourceIds: ['default', 'team'], auth: { ...AUTH, allowedSources: [] } }, 'notes/team', {}, 'null'],
+    ];
+    const got: Record<string, string> = {};
+    for (const [label, ctx, slug, opts] of cases) got[label] = await run(ctx, slug, opts);
+    expect(got).toEqual(Object.fromEntries(cases.map(([label, , , , text]) => [label, text])));
+  });
+
+  test('a remote getPage on the local owner socket carries the caller\'s claim, so an authorized read answers', async () => {
+    const read = (slug: string, claim: MemberClaim) => asAlice(async () => pageText(await settle(socketClient.getPage(slug, {}))), claim);
+    expect({
+      own: await read('notes/open', ALICE_CLAIM),
+      other: await read('notes/team', ALICE_CLAIM),
+      team: await read('notes/team', { ...ALICE_CLAIM, sourceId: 'team' }),
+    }).toEqual({ own: 'Open text.', other: 'null', team: 'Team text.' });
   });
 
   test('getAllConfig is refused for a remote caller on both routes', async () => {
