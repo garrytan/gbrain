@@ -4,6 +4,8 @@
  *  - `disconnect` waits a bounded time for an open transaction, then rolls it back. The gate must be freed then, even
  *    when the transaction's callback never returns: a write that waited on it settles, and the reconnected engine
  *    writes at once. Before the fix the gate stayed held by the stranded callback, and every later write waited forever.
+ *    The same bound holds while a stop hook waits for that transaction itself, with nothing queued behind it. Before the
+ *    fix such a hook kept `disconnect` waiting for as long as the callback did.
  *  - `disconnect` closes the gate before that wait: a transaction queued behind the open one rejects `engine_closed`
  *    and writes nothing when the open one ends during the wait. Before the fix it took the writer and ran after
  *    `disconnect` had returned, on a pool and store that were shut down.
@@ -105,6 +107,21 @@ describe('Rust engine writer gate', () => {
     release();
     expect(await within(tx, 2_000)).toMatch(/^rejected:/);
     expect(await brain.engine.getPage('gate/rolled-back')).toBeNull();
+  }, 30_000);
+
+  withAddon('a forced disconnect ends an open transaction that a stop hook waits for, with nothing queued behind it', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    const { tx } = await holdWriter(brain, 'gate/hook-waits');
+    // A stop hook that waits for the open transaction itself (a drain of in-flight work): no write is queued on the gate.
+    (brain.engine as unknown as { registerBeforeDisconnect(stop: () => Promise<void>): () => void })
+      .registerBeforeDisconnect(async () => { await tx.catch(() => undefined); });
+    const closing = brain.engine.disconnect();
+    closing.catch(() => undefined);
+    expect(await within(closing, 15_000)).toBe('resolved');
+    expect(await within(tx, 2_000)).toBe('rejected:engine_closed');
+    await brain.engine.connect({ engine: 'pglite', database_path: brain.dir } as never);
+    expect(await brain.engine.getPage('gate/hook-waits')).toBeNull();
   }, 30_000);
 
   withAddon('an abort whose event came before the wait began rejects cancelled while the open transaction still runs', async () => {
