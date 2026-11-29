@@ -239,7 +239,9 @@ shadow status; then report.
 When criterion 1's other checks pass, its detail names why the watermark is invalid and the last seal decision, as
 `engine shadow status` does (`coverage watermark: invalid (<reason>)`, `seal: <outcome> (<reason>)`). On Postgres a
 serving session seals over its own counted writes, so the next session confirms the seal and starts valid. Another
-client's write since the last full reconcile pass leaves `seal: not_sealed (writes_since_verified)`, unless a writer the
+client's write since the last full reconcile pass leaves `seal: not_sealed (writes_since_verified)`, and so does a
+session write the count cannot follow (one on the warm single-write lane, or one by a role that may not flush its
+statistics), unless a writer the
 hooks recorded, other than the session's own proven connections, is still connected at the close: that refuses first,
 as `not_sealed (other_writer_live)`.
 A session that closed with no verified point leaves `not_sealed (no_verified_mark)`: no full pass restored the

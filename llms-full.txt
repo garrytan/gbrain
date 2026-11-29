@@ -6304,7 +6304,11 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   `src/core/postgres-engine/own-writes.ts`): a connection name proves nothing, so a client that copies it is counted as
   foreign. The next serving process counts its own writes from before it connects (it reads the seal on disk first), so
   its start-up writes do not refuse the confirmation. A write the follower cannot map to a table (a page import) or a
-  relation this process marked dirty still needs a full pass, so a session shorter than that pass can still end invalid. The token is version 3; the version 2 token of an older build is refused once after an upgrade
+  relation this process marked dirty still needs a full pass, so a session shorter than that pass can still end invalid.
+  A write the count cannot follow gets no credit, so it refuses as `writes_since_verified`: a transaction opened on a
+  reserved connection (the warm single-write lane the persistence consumer lends to `put_page` and deletes), and a write
+  whose role may not call `pg_stat_force_next_flush()` (its flush is skipped; the write itself never fails). A credited
+  table whose oid changed since the count began refuses as `relation_oid_changed`. The token is version 3; the version 2 token of an older build is refused once after an upgrade
   (`mark_unreadable`). Resetting one table's counters moves the statistics epoch and is refused
   (`stats_reset_changed`). The confirmation refuses any
   difference, a new coverage gap, a hook that is not working, a login role that can write a brain table with no way to
