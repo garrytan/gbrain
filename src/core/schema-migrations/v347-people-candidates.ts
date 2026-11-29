@@ -17,8 +17,8 @@ import type { Migration } from './types.ts';
 // non-owner database role reads no row. entity_identity_reviews.git_export = 'never' marks a reject or hold built on
 // private or owner-only evidence: gbrain dedupe reconcile and a repository attach never commit it. No schema.sql mirror,
 // like v325's entity_identity_reviews: these tables exist only through migrations.
-export const v346: Migration = {
-  version: 346,
+export const v347: Migration = {
+  version: 347,
   name: 'people_candidates',
   idempotent: true,
   sql: `

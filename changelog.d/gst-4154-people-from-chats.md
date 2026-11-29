@@ -7,7 +7,7 @@
 - Only the brain's owner can run these, at a shell on the brain host; MCP callers, remote CLIs and member launchers are refused. A purge or withdrawal of a moved fact clears the receipt and its label.
 - An optional nightly step, `synthesize_people`, labels each candidate with a small model (person, public figure, service contact, assistant, not a person). It is off until `gbrain config set cycle.synthesize_people.enabled true`, which shows which provider and model would receive the facts and records consent to exactly that; it spends at most $0.25 a day by default.
 - `gbrain doctor` reports `people_promotions_pending` when a promote stopped before it finished.
-- Migration v346 adds the `people_promotion_receipts` and `people_candidate_labels` tables, readable only by the brain's own database role.
+- Migration v347 adds the `people_promotion_receipts` and `people_candidate_labels` tables, readable only by the brain's own database role.
 
 Guide: docs/guides/people-from-chats.md.
 
