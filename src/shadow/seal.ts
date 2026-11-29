@@ -343,11 +343,18 @@ async function uncoveredWriterRoles(tx: BrainEngine): Promise<boolean> {
 const WRITES_SINCE_SEAL = 'writes_since_seal';
 
 /**
- * Whether the copy's `config` rows differ from the database's, read in the caller's snapshot (`tx`): every row, paged in key
- * order, digested as the reconciler digests an interval, against the digest the child answers for its whole `config`
- * relation. A child that does not answer throws, which the caller turns into a refusal (`read_failed`).
+ * The digest the child answers for its whole `config` relation. Asked before the read transaction opens, because that
+ * transaction's snapshot is fixed by its first statement: a setting written while the child answers is then in the rows
+ * the comparison reads, and refuses. A child that does not answer throws, which the caller turns into a refusal (`read_failed`).
  */
-async function configDiffers(d: Pick<SealDeps, 'rpc'>, tx: BrainEngine): Promise<boolean> {
+const copyConfigDigest = (d: Pick<SealDeps, 'rpc'>): Promise<SeedIntervalDigest | null | undefined> =>
+  d.rpc<SeedIntervalDigest>('relationDigest', { relation: CONFIG_RELATION, lo: null, hi: null }, SEAL_READ_MS);
+
+/**
+ * Whether the copy's `config` rows (`copy`, its digest) differ from the database's, read in the caller's snapshot (`tx`): every
+ * row, paged in key order, digested as the reconciler digests an interval.
+ */
+async function configDiffers(copy: SeedIntervalDigest | null | undefined, tx: BrainEngine): Promise<boolean> {
   const plan = await relationRead(tx, CONFIG_RELATION, ['key']);
   const rows: Array<{ sort: Buffer; digest: Buffer }> = [];
   for (let after: readonly string[] | null = null; ;) {
@@ -356,7 +363,6 @@ async function configDiffers(d: Pick<SealDeps, 'rpc'>, tx: BrainEngine): Promise
     if (page.length < CONFIG_PAGE_ROWS) break;
     after = page[page.length - 1]!.key;
   }
-  const copy = await d.rpc<SeedIntervalDigest>('relationDigest', { relation: CONFIG_RELATION, lo: null, hi: null }, SEAL_READ_MS);
   return copy?.rows !== rows.length || copy.digest !== intervalDigest(rows).toString('hex');
 }
 
@@ -440,7 +446,7 @@ export async function sealMark(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 
   const was = parsed;
   // The basis must cover what the seal covers now: a relation the seed names that the basis does not is not proven.
   if (sealed.names.some((name) => !(name in was.rels))) return { refused: 'mark_unreadable' };
-  const read = d.reads.read(async (tx, query): Promise<SealMarkResult> => {
+  const read = copyConfigDigest(d).then((copy) => d.reads.read(async (tx, query): Promise<SealMarkResult> => {
     await query('SET LOCAL row_security = off');
     const seen = await observe(tx, query, Object.keys(was.rels), null, d.primary);
     if ('refused' in seen) return seen;
@@ -450,9 +456,9 @@ export async function sealMark(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 
     if (seen.gaps !== was.gaps || seen.gaps_max !== was.gaps_max) return { refused: 'coverage_gap' };
     if (await uncoveredWriterRoles(tx)) return { refused: 'uncovered_writer_role' };
     if (!await hooksIntact(tx)) return { refused: 'hook_missing' };
-    if (await configDiffers(d, tx)) return { refused: CONFIG_DIFFERS };
+    if (await configDiffers(copy, tx)) return { refused: CONFIG_DIFFERS };
     return { token: basis };
-  }).catch((): SealMarkResult => ({ refused: READ_FAILED })); // silent-read-ok: a refusal is "no seal", so a failed read fails closed and the next session needs a full pass
+  })).catch((): SealMarkResult => ({ refused: READ_FAILED })); // silent-read-ok: a refusal is "no seal", so a failed read fails closed and the next session needs a full pass
   return bounded(read, { refused: 'read_timeout' });
 }
 
@@ -464,7 +470,7 @@ export async function quietSince(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' 
   try { mark = token === null ? null : JSON.parse(token); } catch { mark = null; } // silent-read-ok: an unreadable mark refuses the seal
   if (!isMark(mark)) return { ok: false, reason: 'mark_unreadable' };
   const was = mark;
-  const read = d.reads.read(async (tx, query): Promise<SealVerdict> => {
+  const read = copyConfigDigest(d).then((copy) => d.reads.read(async (tx, query): Promise<SealVerdict> => {
     await query('SET LOCAL row_security = off');
     const seen = await observe(tx, query, Object.keys(was.rels), was, d.primary);
     if ('refused' in seen) return { ok: false, reason: seen.refused };
@@ -473,9 +479,9 @@ export async function quietSince(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' 
     if (seen.gaps !== was.gaps || seen.gaps_max !== was.gaps_max) return { ok: false, reason: 'coverage_gap' };
     if (await uncoveredWriterRoles(tx)) return { ok: false, reason: 'uncovered_writer_role' };
     if (!await hooksIntact(tx)) return { ok: false, reason: 'hook_missing' };
-    if (await configDiffers(d, tx)) return { ok: false, reason: CONFIG_DIFFERS };
+    if (await configDiffers(copy, tx)) return { ok: false, reason: CONFIG_DIFFERS };
     return { ok: true };
-  }).catch((): SealVerdict => ({ ok: false, reason: READ_FAILED })); // silent-read-ok: a refusal keeps the obligation, so a failed read fails closed
+  })).catch((): SealVerdict => ({ ok: false, reason: READ_FAILED })); // silent-read-ok: a refusal keeps the obligation, so a failed read fails closed
   return bounded(read, { ok: false, reason: 'read_timeout' });
 }
 
