@@ -288,6 +288,16 @@ export function followRaw(ctx: FollowContext, fn: Function): Function {
 }
 
 /**
+ * A batch with a `pre_read_busy` table goes whole: every row item becomes relation-level too. The follower applies row items at
+ * once and leaves a busy table to a later pass, so a row whose parent row that table holds (a tag of a page the transaction
+ * created) would reach the store before its parent and be refused.
+ */
+function wholeIfBusy(items: Invalidation[]): Invalidation[] {
+  if (!items.some((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')) return items;
+  return items.map((i): Invalidation => (i.kind === 'rows' ? { kind: 'relation', relation: i.relation, reason: 'pre_read_busy' } : i));
+}
+
+/**
  * Runs `run` with a fresh frame under `ctx.frame`. A transaction drops its items when it rejects; a reserved
  * connection keeps them (its statements may have committed on their own). On success the items go to the parent frame
  * or, for the outermost scope, out as one batch.
@@ -298,7 +308,7 @@ export function followScope(ctx: FollowContext, keepOnReject: boolean, run: (fra
   const flush = (): void => {
     try {
       if (frame.parent) frame.parent.items.push(...frame.items);
-      else publishItems(ctx.follow.sink, frame.items);
+      else publishItems(ctx.follow.sink, wholeIfBusy(frame.items));
     } catch { /* fail open */ }
   };
   let out: unknown;

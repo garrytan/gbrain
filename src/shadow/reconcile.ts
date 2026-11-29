@@ -207,6 +207,7 @@ export class Reconciler {
         rec.repaired_rows += result.repaired;
         rec.repaired_by_relation[rp.relation] = (rec.repaired_by_relation[rp.relation] ?? 0) + result.repaired;
         if (validAtStart) rec.follower_misses += result.repaired;
+        else if (rec.kind === 'dirty') rec.known_writer_rows = (rec.known_writer_rows ?? 0) + result.repaired;
       }
       if (hi === null) return displaced;
       lo = hi;
