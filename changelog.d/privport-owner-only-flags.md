@@ -6,3 +6,4 @@
 
 ### Upgrade note
 - A shadow store seeded by an earlier build has no record of what it dropped, so it reports owner-only state as closed and held until you reseed it. Reads that depend on that state refuse in the meantime; page reads are not affected. Reseed with `gbrain engine shadow stop --delete`, then `gbrain engine shadow seed`.
+- This build moves the shadow adapter version, so it opens a new evidence epoch and the swap check's counts start again from zero. Restart every gbrain process after upgrading, or shadow counts restart.
