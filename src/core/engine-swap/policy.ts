@@ -13,7 +13,6 @@
  */
 import { createHash } from 'node:crypto';
 import { brainRefFor } from '../brain-ref.ts';
-import { SHADOW_ADAPTER_VERSION } from '../../shadow/evidence-epoch.ts';
 
 /** The design's default: at least 14 days of shadowing in the epoch. */
 export const DEFAULT_SHADOW_MIN_DAYS = 14;
@@ -81,16 +80,22 @@ export const READINESS_POLICY: ReadinessPolicy = {
 export const SWAP_OPENS_AT = '2026-12-03T08:00:00.000Z';
 
 /**
- * The lowest shadow adapter number (the `adapter<N>` in the epoch's recorded adapter identity) whose evidence a swap
- * run accepts. It is one above this build's SHADOW_ADAPTER_VERSION, so this build refuses every swap run. Five fixes
- * must be in the adapter that produced the evidence: PR 10623, PR 10673, PR 10710 (the privport owner-only flags
- * fix), the D1 strict-mode fix and the privport Dec 4 privacy fix (the seven serve-time privacy items that PR 10710's
- * final review marks "blocks the swap until fixed": items 1-6 and 8, in the seed, the read pool and the Rust owner-only
- * marks).
- * When all five have landed, lower this to the first adapter number that carries all five (and drop the `+ 1`); a
- * floor above the current number is only ever raised or lowered here, with the ruling that names it.
+ * The highest adapter number already assigned (2026-11-29 table, PR numbers): 46 on master, 47 PR 10710, 48 this build,
+ * 49 the multiuser branch, 50 PR 10410, 51 PR 10690, 52 the watermark PR, 53 PR 10623. Multiuser bumps take 54 and up.
  */
-export const SWAP_MIN_ADAPTER_VERSION = SHADOW_ADAPTER_VERSION + 1;
+export const ASSIGNED_ADAPTER_NUMBERS_THROUGH = 53;
+
+/**
+ * The lowest shadow adapter number (the `adapter<N>` in the epoch's recorded adapter identity) whose evidence a swap
+ * run accepts. Five fixes must be in the adapter that produced the evidence: PR 10623, PR 10673, PR 10710 (the
+ * privport owner-only flags fix), the D1 strict-mode fix and the privport Dec 4 privacy fix (the seven serve-time
+ * privacy items that PR 10710's final review marks "blocks the swap until fixed": items 1-6 and 8, in the seed, the
+ * read pool and the Rust owner-only marks). Three of them have no adapter number yet, so until all five have landed
+ * the floor is a closed value far above every assigned number and every multiuser bump: every swap run is refused.
+ * When all five have landed, set this to the first adapter number that carries all five, with the ruling that names
+ * it (test/engine-swap-guards.serial.test.ts pins the value).
+ */
+export const SWAP_MIN_ADAPTER_VERSION = 1000;
 
 /** The brain reference an override binds: a one-way digest of `persistence_brain.brain_id` (src/core/brain-ref.ts). */
 export { brainRefFor };

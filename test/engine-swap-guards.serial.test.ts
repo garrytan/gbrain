@@ -19,7 +19,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { runEngineSwap } from '../src/commands/engine-swap.ts';
 import { planEngineSwap } from '../src/core/engine-swap/plan.ts';
-import { policyInForce, READINESS_POLICY, SWAP_MIN_ADAPTER_VERSION, SWAP_OPENS_AT } from '../src/core/engine-swap/policy.ts';
+import { ASSIGNED_ADAPTER_NUMBERS_THROUGH, policyInForce, READINESS_POLICY, SWAP_MIN_ADAPTER_VERSION, SWAP_OPENS_AT } from '../src/core/engine-swap/policy.ts';
 import { readSwapRecord } from '../src/core/engine-swap/record.ts';
 import { assertSwapMayRun, runSwapStates, startRecord, type SwapRunDeps } from '../src/core/engine-swap/run.ts';
 import { SHADOW_ADAPTER_VERSION } from '../src/shadow/evidence-epoch.ts';
@@ -97,6 +97,11 @@ describe('swap_not_open: no run before Thu 2026-12-03 00:00 Pacific', () => {
 describe('swap_build_floor: the shadow evidence must come from an adapter at or above the floor', () => {
   test('this build refuses every swap run: the floor is above its own adapter number, so evidence it records is below it', async () => {
     expect(SWAP_MIN_ADAPTER_VERSION).toBeGreaterThan(SHADOW_ADAPTER_VERSION);
+    // Until all five floor fixes have landed, the floor stays closed: above every assigned adapter number (53) and every
+    // multiuser bump (54 and up). Changing it needs the ruling that names the first adapter carrying all five.
+    expect(ASSIGNED_ADAPTER_NUMBERS_THROUGH).toBe(53);
+    expect(SWAP_MIN_ADAPTER_VERSION).toBeGreaterThan(ASSIGNED_ADAPTER_NUMBERS_THROUGH);
+    expect(SWAP_MIN_ADAPTER_VERSION).toBe(1000);
     const { deps } = await world({ minAdapterVersion: undefined }, SHADOW_ADAPTER_VERSION);
     const error = refusalOf(() => startRecord(deps, 'planhash', 'policyhash'));
     expect(error.reason).toBe('swap_build_floor');

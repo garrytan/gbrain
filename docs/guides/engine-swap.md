@@ -76,7 +76,8 @@ A run, and a resume, checks three things before it reads a plan or writes anythi
   or resume is refused with `swap_not_open`; the plan and `--status` still work.
 - **The shadow evidence is from a build at or above the swap floor.** The shadow records the adapter build that
   produced its evidence (`adapter<N>` in the evidence epoch). The floor, `SWAP_MIN_ADAPTER_VERSION` in
-  `src/core/engine-swap/policy.ts`, is the first adapter number that carries the swap safety fixes. Evidence from an
+  `src/core/engine-swap/policy.ts`, is the first adapter number that carries the swap safety fixes. Until all of
+  them have landed, the floor is 1000, above every adapter number in use, so every run is refused. Evidence from an
   older build, or with no readable build record, is refused with `swap_build_floor`: shadow again on a current build
   for the readiness window.
 
