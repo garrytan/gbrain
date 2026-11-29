@@ -16,7 +16,7 @@ import type { EngineCapabilities } from '../engine-capabilities.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
 import { usableDestination, type DestinationOptions } from './destination.ts';
-import { plannedProbeTarget, probeUrl, SERVED_PROBE_WINDOW_MS } from './served-probe.ts';
+import { OLDER_SERVER_PROBE_LOSS, plannedProbeTarget, probeUrl, SERVED_PROBE_WINDOW_MS } from './served-probe.ts';
 import { servedCapabilities, storeCapabilities } from '../rust-engine/store-capabilities.ts';
 import { rustMultiuserOfBrain } from '../rust-engine/multiuser-switch.ts';
 import { evaluateReadiness, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
@@ -67,6 +67,8 @@ export interface SwapPlan {
   collation: CollationReport;
   /** Present only for a managed brain: what managed mode does not yet do on a Rust brain (MANAGED_RUST_LOSSES). */
   managed_known_losses?: string[];
+  /** Present only when the run will check a brain server, not bound by the plan hash: what that check cannot do. */
+  served_probe_known_losses?: string[];
   plan_hash: string;
 }
 
@@ -208,6 +210,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
     way_back: await wayBack(engine),
     collation: collationReport(String(engine.kind), status?.fingerprints?.probe ?? null),
     ...(managed ? { managed_known_losses: [...MANAGED_RUST_LOSSES] } : {}),
+    ...(plannedProbeTarget(usableDestination(deps.destination)) ? { served_probe_known_losses: [OLDER_SERVER_PROBE_LOSS] } : {}),
   };
   return { ...base, plan_hash: planHash(base, destination) };
 }

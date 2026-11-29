@@ -110,6 +110,7 @@ export function renderPlanText(p: SwapPlan): string {
     `Expected write pause: about ${p.write_pause.seconds} s (${p.write_pause.basis})`,
     ...p.blockers.map(b => `Blocked: ${b.reason} (${b.detail}): ${SWAP_RECOVERY[b.reason].blocker}`),
     ...(p.managed_known_losses ?? []).map(loss => `Managed mode on a Rust brain, known loss: ${loss}`),
+    ...(p.served_probe_known_losses ?? []).map(loss => `Brain server check, known loss: ${loss}`),
     p.reason ? `A run would refuse with engine_swap_refused (${p.reason}): ${SWAP_RECOVERY[p.reason].blocker}` : 'READY is evidence, not permission: the swap needs its own approval.',
     `Way back: ${p.way_back.statement}`,
     ...p.way_back.known_limits.map(l => `Known limit: ${l}`),

@@ -37,7 +37,7 @@ import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES, OWNER_IPC_REMOTE_
 import { OWNER_RUN_OPERATION } from '../owner-ipc/whole-op.ts';
 import { frameAccessWire } from '../owner-ipc/frame-access.ts';
 import { remoteWholeOperationCall, replayableWholeCall } from './remote-whole-ops.ts';
-import { LOCAL_OWNER, RECHECK_MS, authenticateToken, effectiveRemote, recheckToken, type AuthenticatedPrincipal, type VerifyDeps } from './auth.ts';
+import { LOCAL_OWNER, RECHECK_MS, authenticateToken, probeCallRefusal, effectiveRemote, recheckToken, type AuthenticatedPrincipal, type VerifyDeps } from './auth.ts';
 import {
   servedAdminPath, servedAuthRefused, servedPositionNotReached, servedPositionRefused, servedProtocol, servedReqConflict,
   servedOutcomeUnknown,
@@ -285,7 +285,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       if (follower) caps.add(FOLLOWER_CAP);
       const answer = { ...ctx.hello, t: 'hello', v: OWNER_IPC_VERSION_V3, version: OWNER_IPC_VERSION_V3, caps: [...caps], server_id: state.serverId };
       writeFrame(answer);
-      if (who.kind === 'owner_token' && token !== null) {
+      if (who.kind !== 'local_owner' && token !== null) {
         recheckTimer = setInterval(() => {
           if (closed || invalid || checkingSince !== null) return;
           checkingSince = Date.now();
@@ -329,7 +329,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     const id = Number(frame.id);
     const kind = frame.t === 'fn' ? 'fn' : 'call';
     const member = String(kind === 'fn' ? frame.name : frame.member);
-    const stale = staleCredential();
+    const stale = staleCredential() ?? probeCallRefusal(principal!, kind, member, frame);
     if (stale) { replyDirect(id, member, stale); return; }
     let remote: boolean;
     try { remote = effectiveRemote(principal!, frame.remote, member); } catch (error) { replyDirect(id, member, error); return; }
@@ -341,8 +341,9 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     try {
       if (tail) { args = restoreTail(args, tail); if (access !== undefined) access = restoreTail(access, tail); }
     } catch { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=tail_reference')); return; }
-    // B3: the record the call runs under is the principal's decision; the owner's narrowing claim passes unchanged.
-    try { access = frameAccessWire(principal!, access, member); } catch (error) { replyDirect(id, member, error); return; }
+    // B3: the record the call runs under is the principal's decision; the owner's narrowing claim passes unchanged. A
+    // probe token's one call carries no record and needs none: it only reads the brain id.
+    if (principal!.kind !== 'probe_token') try { access = frameAccessWire(principal!, access, member); } catch (error) { replyDirect(id, member, error); return; }
     // A call inside a transaction the client holds runs on that transaction at once, outside the permit queue: the
     // call that holds the transaction already holds a permit (a borrowed handle) or the writer (a client's own).
     // Not awaited: such a call may call back into the client, whose own calls on the transaction arrive behind it.
@@ -467,7 +468,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
-      case 'txn': onTxnFrame(frame); return;
+      case 'txn': { const refused = probeCallRefusal(principal, 'txn', 'transaction', frame); if (refused) replyDirect(Number(frame.id), 'transaction', refused); else onTxnFrame(frame); return; }
       case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)
