@@ -336,6 +336,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'probeUntypedPathPrefix', 'tallyAccessReadsOfPages',
   // Lane 17: the git-gap census marks its transaction read-only and writes nothing (engine-sql/git-gap-census.ts).
   'markTransactionReadOnly',
+  // Doctor's multi-source slug drift probe (engine-sql/doctor-pages.ts, 1997d34c87): one SELECT over pages, no write and not a mirrored read.
+  'probeSlugSources',
 ]);
 
 /**
