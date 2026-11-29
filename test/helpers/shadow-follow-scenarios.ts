@@ -214,6 +214,40 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
+    test('a fact a transaction wrote is fingerprint-checked by the pass that repairs it', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        const before = status(r).fingerprints;
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Bob likes C++ and .NET, v3.5.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBeUndefined();
+        expect(pass.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        const s = status(r).fingerprints;
+        expect(s.relation_level_fact_writes ?? 0).toBeGreaterThan(before.relation_level_fact_writes ?? 0);
+        expect(s.checked_rows).toBeGreaterThan(before.checked_rows);
+        expect(s.mismatches).toBe(0);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a fact row reconcile repairs counts a fingerprint mismatch when the store fingerprints it differently', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => texts.map(() => ({ fingerprint: 'differs', fingerprint_v1: 'differs' })) as never);
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Carol ships widgets weekly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBeUndefined();
+        expect(status(r).fingerprints.mismatches).toBeGreaterThanOrEqual(1);
+      } finally { await r.close(); }
+    }, 90_000);
+
     // Not tested here, by design (residual F4): a pass that repairs a table a transaction wrote counts as an unknown writer
     // path. Crediting that table-level recheck to the known writer also hid an unwrapped write to the same table in the
     // same window (the swap check passed falsely), so the credit was taken out. Until a writer source can tell those
