@@ -22,6 +22,7 @@
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { effectiveShadowMin, policyInForce, READINESS_POLICY } from '../core/engine-swap/policy.ts';
 import type { ShadowOutcome } from './classify.ts';
 import { readEpoch, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
 import { exactnessArm, RANKED_PRIVATE_EXCEPTION, SHADOW_KEYWORD_RANKER } from './exactness.ts';
@@ -94,6 +95,19 @@ export interface EvidenceOptions {
   readinessDays?: number;
   /** When those days stop applying (a dated override): days that end at or after it give the 14-day default instead. */
   readinessUntil?: string;
+}
+
+/**
+ * Criterion 1's minimum for the earliest READY date in `status` and the saved report: the one the swap plan applies
+ * (policy.ts `policyInForce`), so the date and the plan agree. The plan reads the storage mode live and refuses a
+ * managed brain before criterion 1, so this is the minimum an unmanaged brain gets, whatever mode `start` recorded.
+ * While an override is in force its days carry its expiry: days that end at or after it give 14 instead.
+ */
+export function swapReadinessMinimum(now: Date): Pick<EvidenceOptions, 'readinessDays' | 'readinessUntil'> {
+  const inForce = policyInForce(READINESS_POLICY, null, now, { managed: false });
+  const min = effectiveShadowMin(inForce.policy, now);
+  const until = inForce.override?.applies && !min.expired ? inForce.override.expires : undefined;
+  return { readinessDays: min.required ? min.days : 0, ...(until ? { readinessUntil: until } : {}) };
 }
 
 /** The outcomes that settle the privacy question of a private read: a completed comparison with an outcome (`stale` is the lagged mismatch). `order_diff` settles only because the child's judge (child.ts) turns any non-clean privacy verdict into `inconclusive` or `privacy_diverged` before it can be written. Not `inconclusive`, `capability_missing`, `error`, `timeout`, `addon_unavailable`. */
@@ -258,7 +272,7 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
 export function renderEvidenceStatus(s: EvidenceStatus): string[] {
   const e = s.evidence;
   if (!e) return ['  evidence epoch: none yet (the shadow child opens one when it starts on a seeded store); read, search and child evidence are missing'];
-  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${e.earliest_ready_at.slice(0, 10)} (${e.readiness_days} days after the start, if every other criterion passes)`];
+  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${e.earliest_ready_at.slice(0, 10)} ${e.earliest_ready_at.slice(11, 16)} UTC (${e.readiness_days} days after the start, if every other criterion passes)`];
   const b = e.build;
   lines.push(b ? `  build: commit ${b.gbrain_commit ?? 'unknown (unstamped build)'}, gbrain ${b.gbrain_version}, addon target ${b.addon_target ?? 'unknown'}` : '  build: not recorded (the epoch began before the build fields; consumers treat it as unknown)');
   if (!s.reads) lines.push('  reads: no evidence (no operation class used yet, or the ledger or usage files cannot be read)');

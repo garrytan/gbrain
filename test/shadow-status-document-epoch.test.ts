@@ -15,7 +15,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
+import { renderEvidenceStatus } from '../src/shadow/evidence.ts';
 import { capabilitySetHash, ensureEpoch, readEpoch, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
+import { buildProvisionalReport, renderProvisionalMarkdown } from '../src/shadow/report.ts';
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 
@@ -71,9 +73,10 @@ describe('the shadow status document', () => {
 });
 
 /**
- * The earliest READY date uses the same minimum the swap plan applies (policy.ts `policyInForce`): five days for a brain
- * whose recorded storage mode is unmanaged while override c1-dec1-swap is in force, else 14. Fails when the status
- * document keeps the 14-day default for such a brain, so an operator would wait past the end of the override.
+ * The earliest READY date uses the same minimum the swap plan applies (policy.ts `policyInForce`): five days while
+ * override c1-dec1-swap is in force, else 14. The plan reads the storage mode live and refuses a managed brain before
+ * criterion 1, so the date is the one an unmanaged brain gets, whatever mode `start` recorded. Fails when the status
+ * document keeps the 14-day default, so an operator would wait past the end of the override.
  */
 describe('the earliest READY date follows the minimum in force', () => {
   const DAY = 86_400_000;
@@ -104,9 +107,21 @@ describe('the earliest READY date follows the minimum in force', () => {
     expect(await docFor(earlier, '2026-12-05T00:00:00.000Z', false)).toMatchObject({ readiness_days: 5 });
   });
 
-  test('a managed brain, an unread mode or a state without a recorded mode keeps 14 days', async () => {
+  test('the recorded storage mode does not change the date: an unread mode, an older state or a mode changed since start get the plan\'s five days', async () => {
     for (const managed of [true, null, undefined]) {
-      expect(await docFor('2026-12-03T00:00:00.000Z', '2026-12-05T00:00:00.000Z', managed)).toMatchObject({ readiness_days: 14 });
+      expect(await docFor('2026-12-03T00:00:00.000Z', '2026-12-05T00:00:00.000Z', managed))
+        .toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-08T00:00:00.000Z' });
     }
+  });
+
+  test('the saved report gives the same date as status, and the text keeps the hour that decides whether it beats the expiry', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-report-min-'));
+    dirs.push(dir);
+    const started = '2026-12-04T07:00:00.000Z'; // five days end Dec 9 07:00 UTC, one hour before the expiry
+    ensureEpoch(dir, INPUTS, Date.parse(started));
+    const report = buildProvisionalReport(dir, 'pglite-test', null, new Date('2026-12-05T00:00:00.000Z'));
+    expect(report.evidence.evidence).toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-09T07:00:00.000Z' });
+    expect(renderProvisionalMarkdown(report)).toContain('earliest READY 2026-12-09 07:00 UTC (5 days after the start');
+    expect(renderEvidenceStatus(report.evidence)[0]).toContain('earliest READY 2026-12-09 07:00 UTC');
   });
 });

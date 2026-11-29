@@ -6,11 +6,10 @@
 import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EngineConfig } from '../core/types.ts';
-import { effectiveShadowMin, policyInForce, READINESS_POLICY } from '../core/engine-swap/policy.ts';
 import { buildDrillStatus } from './drill-status.ts';
 import { buildBenchStatus } from './bench.ts';
 import { buildEligibilityStatus } from './eligibility.ts';
-import { buildEvidenceStatus, type EvidenceStatus } from './evidence.ts';
+import { buildEvidenceStatus, swapReadinessMinimum, type EvidenceStatus } from './evidence.ts';
 import { readEpoch, readEpochState } from './evidence-epoch.ts';
 import { buildFollowStatus } from './follow-status.ts';
 import { readFaults, readShadowSummary } from './ledger.ts';
@@ -45,7 +44,7 @@ export async function shadowStatusDocument(brain: { key: string; dir: string }, 
       const epoch = readEpoch(brain.dir);
       const before = epoch?.epoch_id ?? null;
       const follow = buildFollowStatus(brain.dir, state, now);
-      const evidence = buildEvidenceStatus({ dir: brain.dir, now, ...readinessMinimum(state, now) });
+      const evidence = buildEvidenceStatus({ dir: brain.dir, now, ...swapReadinessMinimum(now) });
       const drills = buildDrillStatus(brain.dir, epoch);
       const after = readEpoch(brain.dir)?.epoch_id ?? null;
       if (before === after && follow.epoch_id === after && (evidence.evidence?.epoch_id ?? null) === after) return { follow, evidence, drills };
@@ -67,18 +66,6 @@ export async function shadowStatusDocument(brain: { key: string; dir: string }, 
     ...(bound ? bound.drills : buildDrillStatus(brain.dir)),
     ...buildBenchStatus({ dir: brain.dir, primaryEngine: state?.primary_engine ?? null }),
   };
-}
-
-/**
- * Criterion 1's minimum for the earliest READY date: the one the swap plan applies (policy.ts `policyInForce`), so the
- * date and the plan agree. The plan reads the storage mode live; here only the mode `start` recorded is known, and only
- * a recorded `managed: false` lets an override apply. An override's days that end at or after its expiry give 14.
- */
-function readinessMinimum(state: ReturnType<typeof readShadowState>, now: Date): { readinessDays: number; readinessUntil?: string } {
-  const inForce = policyInForce(READINESS_POLICY, null, now, { managed: state?.storage?.managed !== false });
-  const min = effectiveShadowMin(inForce.policy, now);
-  const until = inForce.override?.applies && !min.expired ? inForce.override.expires : undefined;
-  return { readinessDays: min.required ? min.days : 0, ...(until ? { readinessUntil: until } : {}) };
 }
 
 /** How often the document re-reads the epoch-bound fields when the epoch rotates under it before it gives up. */

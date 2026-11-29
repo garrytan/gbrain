@@ -114,7 +114,7 @@ describe('engine swap --plan', () => {
     const a = JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { now: new Date('2026-11-21T00:00:00Z') })).stdout);
     const b = JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { now: new Date('2026-11-22T00:00:00Z'), dataDir: tmpdir() })).stdout);
     expect(b.plan_hash).toBe(a.plan_hash);
-    const c = JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { env: { HOME: home, DATABASE_URL: 'x' } })).stdout);
+    const c = JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { now: new Date('2026-11-21T00:00:00Z'), env: { HOME: home, DATABASE_URL: 'x' } })).stdout);
     expect(c.plan_hash).not.toBe(a.plan_hash);
   });
 
