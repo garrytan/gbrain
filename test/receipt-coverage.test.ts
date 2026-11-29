@@ -60,6 +60,7 @@ const RECEIPT_COVERAGE: Record<string, Coverage> = {
   'src/core/persistence/connector-sync.ts': { sites: 1, tables: ['sources'], other: 'the connector lease freshness stamp on its own source row' },
   'src/core/persistence/sync-run.ts': { sites: 1, tables: ['sources'], other: 'the managed sync freshness heartbeat on its own source row' },
   'src/core/persistence/sync-pass-run.ts': { sites: 2, tables: ['sources'], other: 'the pass\'s up-to-date and no-checkpoint freshness stamps (#6712 PR 4b) on its own source row, with the pass row' },
+  'src/core/persistence/journal.ts': { sites: 1, tables: [], other: 'the resident segment GC sweep over the host\'s owned sources, one coordinated write per batch (#10644); page_segment_texts and page_body_manifest hold no live body until a publication flips the generation' },
   'src/core/page-body/ingest.ts': { sites: 1, tables: [], other: 'segmentWriteScope: staged segment texts and manifest rows of an unpublished generation, and segment GC sweeps (page_segment_texts and page_body_manifest are guarded but hold no live body until the publication flips the generation)' },
 };
 
