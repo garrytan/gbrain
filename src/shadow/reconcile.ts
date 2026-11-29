@@ -442,9 +442,11 @@ export class Reconciler {
     if (!repairFailed && !probeFailed && !factCheckFailed && await this.restore(kind, passStart, verified, settled) && kind === 'full' && basis !== null) this.o.onBasis?.(basis);
     if (resumable) this.progressBasis = null; // finished (or failed): no pass in progress
     rec.finished_at = new Date().toISOString();
-    // A dirty pass whose fact check failed runs again by itself (capped backoff); a pass that checked facts cleanly
-    // starts the backoff over. A full pass that failed one leaves the watermark invalid, so the hourly retry covers it.
-    if (factCheckFailed && kind === 'dirty') this.retryAfterFactFailure(only ?? []);
+    // A dirty pass whose fact check failed runs again by itself (capped backoff), and so does a dirty pass for facts
+    // that failed for any other reason (a call before its fact check, its repair, its probe): its relations are queued
+    // again, and nothing else may come to run them. A pass that checked facts cleanly starts the backoff over. A full
+    // pass that failed one leaves the watermark invalid, so the hourly retry covers it.
+    if (kind === 'dirty' && (factCheckFailed || ((repairFailed || probeFailed) && (only ?? []).includes('facts')))) this.retryAfterFactFailure(only ?? []);
     else if (!factCheckFailed && !repairFailed && (kind === 'full' || only?.includes('facts'))) this.factRetries = 0;
     // The record first, then the resume point: removed only once the record landed. A record that could not be
     // appended and holds a repair or miss (its own, or one it continued) leaves the counts in the resume point instead,
