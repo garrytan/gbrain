@@ -2363,7 +2363,7 @@ Override: reason `verification_incomplete`: unavailable, exit 1, not retryable.
 
 Override: reason `checkpoint_unavailable`: unavailable, exit 1, not retryable.
 
-Override: reason `swap_not_open`: consent, exit 3, not retryable.
+Override: reason `swap_not_open`: unavailable, exit 1, not retryable.
 
 Override: reason `swap_build_floor`: unavailable, exit 1, not retryable.
 

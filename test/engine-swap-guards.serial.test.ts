@@ -157,10 +157,10 @@ describe('the command applies both gates before it plans or writes anything', ()
     return { code, error, planned };
   }
 
-  test('--yes before the open time refuses swap_not_open (exit 3) without reading the plan', async () => {
+  test('--yes before the open time refuses swap_not_open (exit 1) without reading the plan', async () => {
     const r = await swap(['--to', 'rust', '--yes', '--expect', 'x', '--json'], { now: new Date(OPEN_MS - 1_000), adapter: 99, floor: 1 });
     expect(JSON.parse(r.error).reason).toBe('swap_not_open');
-    expect(r.code).toBe(3);
+    expect(r.code).toBe(1);
     expect(r.planned).toBe(false);
   }, 60_000);
 

@@ -171,7 +171,7 @@ describe('engine swap run refusals (before any write)', () => {
     const before = { now: new Date(Date.parse(SWAP_OPENS_AT) - 1_000) };
     const yes = await run(['--to', 'rust', '--yes', '--expect', 'x', '--json'], before);
     expect(yes.json().reason).toBe('swap_not_open');
-    expect(yes.code).toBe(3);
+    expect(yes.code).toBe(1);
     const resume = await run(['--to', 'rust', '--resume', '--json'], before);
     expect(resume.json().reason).toBe('swap_not_open');
     await nothingWritten();
