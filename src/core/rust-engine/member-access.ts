@@ -7,6 +7,10 @@
  * names a member that is not served. At run time a member missing from both sets counts as a write and waits, which
  * is always safe (the transaction runs on its own executor, so a waiting write can never block it); the test makes
  * the omission a CI failure instead of a silent wait. The transaction members admit themselves (`SELF_ADMITTED`).
+ *
+ * A member is a read when none of the native store calls it makes can reach `Store::write` (or `begin_write`) in
+ * rust/crates/gbrain-store, and it does not change the engine's own transaction state; a member that calls no store
+ * method at all (a no-op or a refusal) is a read too. When in doubt a member is listed as a write.
  */
 
 /** Members that run on their own admission (the transaction members) rather than the writer gate. */

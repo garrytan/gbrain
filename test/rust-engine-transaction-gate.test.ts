@@ -17,8 +17,9 @@
  *    came before its wait began. When an abort comes while it waits and no transaction is left, it still opens nothing
  *    and its callback never runs.
  *
- * The test needs the addon `bun run rust:build` writes and skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a
- * missing addon an error, as in test/rust-engine-store.test.ts).
+ * The test needs the addon `bun run rust:build` writes and skips without it. GBRAIN_TEST_REQUIRE_RUST_ADDON=1 makes a
+ * missing addon an error: the rust-store lane in .github/workflows/rust-engine.yml sets it and fails when no test ran,
+ * so the stress gate does not stress this file where no addon exists (as test/rust-engine-withdrawn-lead.test.ts).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
@@ -27,8 +28,8 @@ import { openRustBrain, removeBrainDir, rustArmAddonPath, type RustBrainDir } fr
 
 const TARGET = detectAddonTarget();
 const HAVE_ADDON = TARGET !== null && existsSync(rustArmAddonPath());
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
+  throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${rustArmAddonPath()} does not exist; run bun run rust:build`);
 }
 const withAddon = test.skipIf(!HAVE_ADDON);
 
