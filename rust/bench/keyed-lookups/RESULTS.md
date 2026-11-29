@@ -22,11 +22,12 @@
 | Link extraction commits | 738 | 3 | 24,600 | 100 |
 
 The query and import-page rows were measured again on 2026-11-29 with the nearest-rank `pct()` in `corpus.ts` (index
-ceil(p x N) - 1). The 2026-11-24 run used index floor(p x N), one sample high. The re-run used the same two commits and
-the same machine, with N = 3 per arm and size, and the before arm was plain 3e79ea5896 without the `commitProfile`
-counters. The arms ran one at a time; no other benchmark, build or test ran beside them, only code review that read
-files. The spread across the 3 runs was at most 1.4 ms at 300 pages and 5.8 ms at 10,000 pages. The other rows are
-from the 2026-11-24 run; they are counts and means, which `pct()` does not touch.
+ceil(p x N) - 1). The 2026-11-24 run used index floor(p x N), one sample high. The re-run used the same two engine
+commits, the bench harness from rust-engine/main c98d7f8f80 and the same machine, with N = 3 per arm and size, and the
+before arm was plain 3e79ea5896 without the `commitProfile` counters. The arms ran one at a time; no other benchmark,
+build or test ran beside them, only code review that read files. The spread across the 3 runs was at most 1.4 ms at 300
+pages and 5.8 ms at 10,000 pages. The other rows are from the 2026-11-24 run; they are counts and means, which `pct()`
+does not touch.
 
 The 5 helpers are `cosinesByChunkIds`, `findPagesByTitles`, `listPagesTitledIn`, `readProjectionReadiness` and
 `hasSupersedeEdges`. Row counts were equal in both arms (300: 435 chunks, 997 links; 10k: 14,500 chunks, 33,250
