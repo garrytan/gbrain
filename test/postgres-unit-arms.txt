@@ -349,6 +349,7 @@ test/engine-parity/generation-write-parity.test.ts
 test/engine-parity/git-durability-credential.test.ts
 test/engine-parity/git-holds.test.ts
 test/engine-parity/github-connector-sync-end-to-end.test.ts
+test/engine-parity/google-connector-sync-end-to-end.test.ts
 test/engine-parity/graduation-catalog.test.ts
 test/engine-parity/guest-note-save.test.ts
 test/engine-parity/guest-sources.test.ts

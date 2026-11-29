@@ -31,6 +31,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
 import { LOOPS_EXTRACT_ENQUEUE_CEILING, LOOPS_EXTRACT_JOB, LOOPS_EXTRACT_WINDOW_DAYS, isLoopsExtractionEnabled, loopExtractionEligibility } from './loops-extract.ts';
@@ -84,12 +85,7 @@ function pruneGraceHolds(holds: Record<string, LoopGraceHold>, log: Log): void {
  */
 export async function seedGraceBackfill(engine: BrainEngine, sourceId: string, state: GoogleSourceState, log: Log, now = Date.now()): Promise<number> {
   if (state.loop_grace_backfill_done) return 0;
-  const rows = await engine.executeRaw<{ slug: string; thread_id: string }>(
-    `SELECT p.slug, p.frontmatter->>'thread_id' AS thread_id FROM pages p
-      WHERE p.source_id=$1 AND p.type='email' AND p.deleted_at IS NULL
-        AND p.frontmatter->>'thread_id' IS NOT NULL AND p.frontmatter->>'date' >= $2
-        AND NOT EXISTS (SELECT 1 FROM open_loops l WHERE l.source_id=p.source_id AND l.thread_id=p.frontmatter->>'thread_id'
-          AND l.status='open' AND l.loop_type IN ('unanswered_inbound','unanswered_outbound'))`,
+  const rows = await syncRows<{ slug: string; thread_id: string }>(engine, 'google_grace_backfill_pages',
     [sourceId, new Date(now - GRACE_BACKFILL_DAYS * DAY_MS).toISOString()]);
   const holds = state.loop_grace_holds ??= {};
   let seeded = 0;
@@ -123,14 +119,7 @@ export async function seedLoopRechecks(engine: BrainEngine, sourceId: string, st
   const rechecks = seed(await muteRecheckThreads(engine, sourceId));
   let backfill = 0;
   if (!state.loop_automated_backfill_done) {
-    backfill = seed(await engine.executeRaw<{ thread_id: string; page_slug: string | null }>(
-      `SELECT DISTINCT ON (counterparty_email COLLATE "C") thread_id, page_slug, n, last_activity_at FROM (
-         SELECT counterparty_email, thread_id, page_slug, last_activity_at,
-                count(*) OVER (PARTITION BY counterparty_email) AS n
-           FROM open_loops
-          WHERE source_id = $1 AND status = 'open' AND loop_type = 'unanswered_inbound'
-            AND counterparty_email IS NOT NULL AND thread_id IS NOT NULL) l
-        ORDER BY counterparty_email COLLATE "C", last_activity_at DESC`, [sourceId])
+    backfill = seed(await syncRows<{ thread_id: string; page_slug: string | null }>(engine, 'google_sender_backfill_threads', [sourceId])
       .then((rows) => (rows as Array<{ thread_id: string; page_slug: string | null; n: number; last_activity_at: Date | string | null }>)
         .sort((a, b) => Number(b.n) - Number(a.n)).slice(0, WITHHELD_BACKFILL_SENDERS)
         .filter((r) => walkFromMs == null || r.last_activity_at == null || new Date(r.last_activity_at).getTime() < walkFromMs + DAY_MS)));

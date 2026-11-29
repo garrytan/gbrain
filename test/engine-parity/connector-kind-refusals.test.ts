@@ -16,22 +16,20 @@
  *    (persistence/connector-kind-stop.ts has the stop that runs first now).
  *  - Why existing coverage misses it: the connector suites run these kinds on PGLite and Postgres only, and the Rust
  *    connector parity files run GitHub only.
- *  - Seam: each provider is a stand-in that records every call and fails it (the Google one is the fetch function), so
- *    a call made before the refusal is counted. Real engines, real managed mode.
+ *  - Seam: each provider is a stand-in that records every call and fails it, so a call made before the refusal is
+ *    counted. Real engines, real managed mode.
  */
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { withManagedConnectorBrain } from './managed-connector-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { googleConfig, options } from '../helpers/connector-fixture.ts';
+import { options } from '../helpers/connector-fixture.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { ConnectorKind } from '../../src/core/persistence/connector-kinds.ts';
 import { MANAGED_CONNECTOR_KIND_STOP, managedConnectorSyncMember, unservedManagedConnectorKinds } from '../../src/core/persistence/connector-kind-stop.ts';
 import { syncRows } from '../../src/core/engine-sql/managed-sync-store.ts';
 import { readManagedConnectorState } from '../../src/core/persistence/connector-state.ts';
-import { runGoogleSync } from '../../src/core/google/google-source.ts';
-import { parseGoogleSourceConfig } from '../../src/core/google/source-config.ts';
 import { runAppleContactsSync } from '../../src/core/apple-contacts/apple-contacts-source.ts';
 import { parseAppleContactsSourceConfig } from '../../src/core/apple-contacts/source-config.ts';
 
@@ -39,11 +37,10 @@ const { parityTest } = parityArms(testBackends());
 
 const SOURCE = 'kind';
 
-type UnservedKind = Exclude<ConnectorKind, 'github' | 'meetings' | 'slack' | 'imessage'>;
+type UnservedKind = Exclude<ConnectorKind, 'github' | 'meetings' | 'slack' | 'imessage' | 'google'>;
 
 /** Each unserved kind's registered config (`home` holds the Apple Contacts token file). */
 const CONFIGS: Record<UnservedKind, (home: string) => Record<string, unknown>> = {
-  google: () => googleConfig,
   'apple-contacts': (home) => ({ kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: 1, ac_token_file: join(home, 'helper-token'),
     owner_only: true, federated: false }),
 };
@@ -56,11 +53,9 @@ function recordingProvider(calls: string[]): never {
 }
 
 /** Runs the managed sync of `kind` for source SOURCE with a recording provider. */
-function syncOf(kind: UnservedKind, engine: BrainEngine, home: string, dir: string, calls: string[]): Promise<unknown> {
+function syncOf(kind: UnservedKind, engine: BrainEngine, home: string, _dir: string, calls: string[]): Promise<unknown> {
   const cfg = CONFIGS[kind](home);
   switch (kind) {
-    case 'google': return runGoogleSync(engine, SOURCE, parseGoogleSourceConfig(cfg, dir), options,
-      (async (url: string) => { calls.push(new URL(url).host); throw new Error('stand-in fetch'); }) as never);
     case 'apple-contacts': return runAppleContactsSync(engine, SOURCE, parseAppleContactsSourceConfig(cfg), options, { helper: recordingProvider(calls) });
   }
 }

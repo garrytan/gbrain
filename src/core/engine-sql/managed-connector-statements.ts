@@ -100,6 +100,53 @@ export const CONNECTOR_SYNC_STATEMENTS = {
         AND COALESCE(frontmatter->>'visibility','') <> 'private' AND frontmatter->>'date' IS NOT NULL ORDER BY 1` },
   // The members a source is bound to (identity/speaker-owner.ts connectorSpeakerOwnerStamp, every connector page stamp).
   source_bound_members: { kind: 'read', sql: 'SELECT member_id FROM access_member_sources WHERE source_id = $1 ORDER BY member_id' },
+  // Row 70a, the Google kind.
+  // The source's live email pages with their frontmatter (google-source.ts reconcileGmailDeletes, a full run).
+  google_email_pages: { kind: 'read', sql: `SELECT slug, source_path, frontmatter FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'emails/%'` },
+  // The email pages active since a date whose thread has no open reply-owed loop (loop-catchup.ts seedGraceBackfill, once per source).
+  google_grace_backfill_pages: { kind: 'read', sql: `SELECT p.slug, p.frontmatter->>'thread_id' AS thread_id FROM pages p
+      WHERE p.source_id=$1 AND p.type='email' AND p.deleted_at IS NULL
+        AND p.frontmatter->>'thread_id' IS NOT NULL AND p.frontmatter->>'date' >= $2
+        AND NOT EXISTS (SELECT 1 FROM open_loops l WHERE l.source_id=p.source_id AND l.thread_id=p.frontmatter->>'thread_id'
+          AND l.status='open' AND l.loop_type IN ('unanswered_inbound','unanswered_outbound'))` },
+  // The newest open unanswered_inbound loop of each counterparty with that counterparty's open loop count (loop-catchup.ts seedLoopRechecks, once per source).
+  google_sender_backfill_threads: { kind: 'read', sql: `SELECT DISTINCT ON (counterparty_email COLLATE "C") thread_id, page_slug, n, last_activity_at FROM (
+         SELECT counterparty_email, thread_id, page_slug, last_activity_at,
+                count(*) OVER (PARTITION BY counterparty_email) AS n
+           FROM open_loops
+          WHERE source_id = $1 AND status = 'open' AND loop_type = 'unanswered_inbound'
+            AND counterparty_email IS NOT NULL AND thread_id IS NOT NULL) l
+        ORDER BY counterparty_email COLLATE "C", last_activity_at DESC` },
+  // A live page's path for a Google contact id (people-calendar-sweep.ts contactPageRelPathByContactId).
+  google_contact_page_path: { kind: 'read', sql: `SELECT source_path FROM pages
+       WHERE source_id = $1 AND deleted_at IS NULL
+         AND frontmatter->>'google_contact_id' = $2
+       LIMIT 1` },
+  // A live calendar page's path for an event id (people-calendar-sweep.ts calendarPageRelPathByEventId).
+  google_event_page_path: { kind: 'read', sql: `SELECT source_path FROM pages
+       WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%'
+         AND frontmatter->>'event_id' = $2
+       LIMIT 1` },
+  // The source's live calendar pages with their event id and start (people-calendar-sweep.ts reconcileCalendarWindow, a full run).
+  google_calendar_pages: { kind: 'read', sql: `SELECT source_path, frontmatter->>'event_id' AS event_id, frontmatter->>'start' AS start_iso FROM pages
+      WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%' AND frontmatter->>'event_id' IS NOT NULL` },
+  // A live page's type and frontmatter (sweep-shared.ts importRendered, before a Google page is rendered over it).
+  live_page_labels: { kind: 'read', sql: 'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL' },
+  // The live pages at a source path (sweep-shared.ts deletePageByRelPath).
+  live_page_slugs_by_path: { kind: 'read', sql: `SELECT slug FROM pages WHERE source_id = $1 AND source_path = $2 AND deleted_at IS NULL` },
+  // The staleness pass over extracted commitment loops (loops-store.ts markStaleLoops, after the Google sweep's holds complete).
+  stale_extracted_loops: { kind: 'write', sql: `UPDATE open_loops
+       SET status = 'stale', closed_at = now(), closed_by = 'staleness', updated_at = now()
+     WHERE source_id = $1 AND status = 'open' AND detector = 'llm_extract'
+       AND (
+         -- Overdue alone isn't stale: an actively-discussed commitment
+         -- (fresh last_activity_at) must not ping-pong stale->open->stale
+         -- against the upsert's reopen on every sweep.
+         (due_at IS NOT NULL AND due_at < now() - interval '14 days'
+            AND last_activity_at < now() - interval '14 days')
+         OR last_activity_at < now() - interval '90 days'
+       )
+     RETURNING id` },
 } as const;
 
 export type ConnectorStatementName = keyof typeof CONNECTOR_SYNC_STATEMENTS;

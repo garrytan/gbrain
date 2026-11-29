@@ -241,15 +241,13 @@ src/core/git/redact-finish.ts	execute_raw	5	GST-2988 PR 2 publish redaction fini
 src/core/git/untrack-admission.ts	execute_raw	3	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
 src/core/google/attachment-backfill.ts	execute_raw	2
 src/core/google/file-modes.ts	execute_raw	1
-src/core/google/google-source.ts	execute_raw	4	+1 GST-3452: re-tier pages whose participants joined the private-senders list (one read of connector email pages, until the Google connector moves behind engine methods)
+src/core/google/google-source.ts	execute_raw	3	+1 GST-3452: re-tier pages whose participants joined the private-senders list (one read of connector email pages, until the Google connector moves behind engine methods)
 src/core/google/ingest-tiers.ts	execute_raw	1	GST-3452: which participants have a person page (one alias read per thread, as counterparty.ts does, until the Google connector moves behind engine methods)
-src/core/google/loop-catchup.ts	execute_raw	8
+src/core/google/loop-catchup.ts	execute_raw	6
 src/core/google/loops-exclusion.ts	execute_raw	4
 src/core/google/loops-extract.ts	execute_raw	1
 src/core/google/loops-reciprocity.ts	execute_raw	1
-src/core/google/people-calendar-sweep.ts	execute_raw	3
 src/core/google/provenance.ts	execute_raw	1	GST-3849: which pages came from Google (one read of pages keyed by Google source ids, for purge and eval suppression, until the Google connector moves behind engine methods)
-src/core/google/sweep-shared.ts	execute_raw	2
 src/core/grants/legacy-token.ts	execute_raw	2
 src/core/grants/legacy-token.ts	sql_template	3
 src/core/grants/migration.ts	execute_raw	1
@@ -277,7 +275,7 @@ src/core/line-grammar-config.ts	execute_raw	2
 src/core/link-reconciliation.ts	execute_raw	1
 src/core/link-single-value.ts	execute_raw	1
 src/core/link-source-check-repair.ts	execute_raw	3
-src/core/loops/loops-store.ts	execute_raw	2
+src/core/loops/loops-store.ts	execute_raw	1
 src/core/maintenance/run.ts	execute_raw	1
 src/core/migrate.ts	execute_raw	2
 src/core/migration-preludes.ts	execute_raw	12

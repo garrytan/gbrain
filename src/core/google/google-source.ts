@@ -1,3 +1,4 @@
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 import { withConnectorSync, rethrowConnectorWriteError, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { resolveGoogleAccount } from '../persistence/connector-account.ts';
 import { googleApiProblem, googleUserinfo } from './api-access.ts';
@@ -827,10 +828,7 @@ async function reconcileGmailDeletes(
     ...(deps.opts.signal ? { signal: deps.opts.signal } : {}),
   });
   const liveThreads = new Set(ids.map((m) => m.threadId));
-  const rows = await deps.engine.executeRaw<{ slug: string; source_path: string | null; frontmatter: unknown }>(
-    `SELECT slug, source_path, frontmatter FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'emails/%'`,
-    [deps.sourceId],
-  );
+  const rows = await syncRows<{ slug: string; source_path: string | null; frontmatter: unknown }>(deps.engine, 'google_email_pages', [deps.sourceId]);
   const stale: Array<{ slug: string; source_path: string | null }> = [];
   for (const r of rows) {
     const fm =

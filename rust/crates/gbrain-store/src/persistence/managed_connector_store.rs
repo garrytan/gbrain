@@ -428,7 +428,8 @@ pub(super) fn read(
             text(p, 0)?;
             rows(vec![])
         }
-        _ => return Ok(None),
+        // Row 70a, the Google kind (managed_connector_google.rs).
+        _ => return super::managed_connector_google::read(read, env, name, p),
     }))
 }
 
@@ -519,6 +520,6 @@ pub(super) fn write(
             }
             rows(vec![])
         }
-        _ => return Ok(None),
+        _ => return super::managed_connector_google::write(tx, env, name, p),
     }))
 }

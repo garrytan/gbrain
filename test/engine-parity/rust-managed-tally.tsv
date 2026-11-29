@@ -69,7 +69,7 @@ test/engine-parity/concept-rebuild.test.ts	4	0
 test/engine-parity/config-ingest.test.ts	9	0
 test/engine-parity/connect-gate.test.ts	7	0
 test/engine-parity/connector-attempts.test.ts	2	0
-test/engine-parity/connector-kind-refusals.test.ts	0	2
+test/engine-parity/connector-kind-refusals.test.ts	0	1
 test/engine-parity/connector-retry-rerun.test.ts	1	0
 test/engine-parity/connector-statements-on-rust.test.ts	14	0
 test/engine-parity/connector-sync-stamp.test.ts	2	0
@@ -187,6 +187,7 @@ test/engine-parity/generation-write-parity.test.ts	4	0
 test/engine-parity/git-durability-credential.test.ts	1	0
 test/engine-parity/git-holds.test.ts	7	0
 test/engine-parity/github-connector-sync-end-to-end.test.ts	1	0
+test/engine-parity/google-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/graduation-catalog.test.ts	1	2
 test/engine-parity/guest-note-save.test.ts	2	0
 test/engine-parity/guest-sources.test.ts	6	0
