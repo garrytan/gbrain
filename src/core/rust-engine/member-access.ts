@@ -464,6 +464,10 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listQuestionEvidenceFacts', 'listSchemaPackSourceOverrides', 'probeSlugSources', 'readGuestDeleteCheck',
   'readGuestPromotionKept', 'readGuestRefPages', 'readLastSyncJob', 'readPageFileAliases',
   'readPageTombstoneSourcePath', 'readSharedSkillPackRow', 'selectClaimableLaneHead',
+  // The extract_atoms reads, the discovery refusal and the state-store gate (rust/docs/store/extract-atoms.md).
+  'assertAtomStateStore', 'listAtomSourceHashes', 'listConversationPageFrontmatter', 'listExtractablePages',
+  'listLiveTranscriptGenerations', 'listSourcePageAtomTitles', 'listTombstonedTranscripts', 'readAtomPageIdentity',
+  'readLiveGenerationLocator', 'readLivePageSourcePath',
 ]);
 
 
@@ -633,6 +637,9 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // Batch 17 folds after the writer gate: members that write or refresh store state.
   'chargeTransientInterruption', 'claimEffectRecovery', 'groupPublishStore', 'linkGuestPromotion',
   'reclaimReleasedWrite', 'refreshStore', 'runSyncStatement', 'stampLaneHeadClaim',
+  // The extract_atoms ledger writes and the partial-disposition release (rust/docs/store/extract-atoms.md).
+  'moveGenerationLocator', 'recordAtomPagePartial', 'recordAtomTranscriptPartial', 'releasePartialAtomDispositions',
+  'stampAtomTranscriptTombstone', 'strikeAtomTranscript', 'writeAtomPageState',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */
