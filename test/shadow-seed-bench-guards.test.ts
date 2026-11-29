@@ -7,7 +7,8 @@
  * Regression it catches: a failed run, even one that never reached its database, deleting an unrelated directory.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,4 +52,24 @@ describe('--resume-home', () => {
     expect(result.ok).toBe(false);
     expect(existsSync(join(home, '.gbrain', 'config.json'))).toBe(true);
   });
+
+  test('a refused home never touches the database server: the resume database is not dropped', async () => {
+    const work = scratch();
+    const unrelated = join(scratch(), 'my-notes');
+    mkdirSync(unrelated);
+    // A stand-in for the admin server that counts connections: the DROP of the resume database needs one.
+    let connections = 0;
+    const server = createServer(sock => { connections += 1; sock.destroy(); });
+    await new Promise<void>(res => server.listen(0, '127.0.0.1', res));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const child = spawn(process.execPath, [SCRIPT, '--mode', 'coverage', '--resume-home', unrelated, '--resume-database', 'gbrain_seedbench_cov_guard',
+        '--database-url', `postgres://postgres@127.0.0.1:${port}/postgres`, '--work-dir', work, '--run-id', 'guard'], { stdio: 'ignore' });
+      const code = await new Promise<number | null>(res => child.on('exit', res));
+      expect(code).toBe(1);
+      expect(connections).toBe(0);
+    } finally {
+      server.close();
+    }
+  }, 120_000);
 });

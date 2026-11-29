@@ -470,8 +470,10 @@ async function runCoverage(r: Run): Promise<Record<string, unknown>> {
   const t0 = performance.now();
   const secs = (): number => r1((performance.now() - t0) / 1000);
   r.stage = 'setup';
+  // A resumed home is checked before anything destructive is registered: a refusal must leave the resume database in place.
+  const resumed = r.a.resumeHome && r.a.resumeDatabase ? resumeHome(r, r.a.resumeHome, urlForDatabase(r.a.adminUrl, r.a.resumeDatabase)) : null;
   const db = r.a.resumeDatabase ? resumeRunDatabase(r, r.a.resumeDatabase) : await createRunDatabase(r);
-  const { home, config, dir } = r.a.resumeHome ? resumeHome(r, r.a.resumeHome, db.url) : makeHome(r, db.url);
+  const { home, config, dir } = resumed ?? makeHome(r, db.url);
   log(`run database ${db.name}; home ${home}${r.a.resumeHome ? ' (resumed run)' : ''}`);
   // What the stopped run left: the resumed seed must continue from here, not from the start.
   const resumeFrom = r.a.resumeHome ? progressSummary(dir) : null;
