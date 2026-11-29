@@ -2,7 +2,7 @@
 
 ### Fixed
 - A managed sync's last step and the atom upkeep's batch reads look rows up by an index instead of scanning every write receipt, so they stay fast on brains with hundreds of thousands of receipts (#10605).
-- Counting the atom backlog on a managed brain reads each page's last completion by an index; it took seconds on a few thousand pages and now takes milliseconds (GST-4137).
+- Counting the atom backlog on a managed brain finds each page's last completion with an index probe instead of scanning every completion for every page. At 6,000 pages that went from about 8 seconds to about 2 seconds on Postgres and to about 0.1 seconds on PGLite (GST-4137).
 - A withdrawal that applies to a whole source no longer sends every page back to the model. A page that holds none of the withdrawn claims keeps its earlier result (GST-4135).
 - Paging through a keyless Chinese, Japanese or Korean search no longer returns a page twice because a recency boost moved it across a page boundary, and pages holding every word still come before pages holding only some (GST-4141).
 - The migration that builds the request-window indexes stops with a clear message, instead of marking itself done, while another session is still building one of them (GST-4141).
