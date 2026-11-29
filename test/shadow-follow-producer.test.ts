@@ -45,7 +45,7 @@ const rows = (items: Invalidation[], relation: string) => items.filter((i) => i.
 const pageId = async (slug: string): Promise<string> => String((await engine.getPage(slug))!.id);
 
 describe('committed writes publish once after commit', () => {
-  test('a transaction publishes one batch with the rows its writes touched', async () => {
+  test('a transaction publishes one batch with the rows and tables its writes touched', async () => {
     const h = followHarness(engine);
     let insideCount = -1;
     await h.engine.transaction(async (tx) => {
@@ -59,18 +59,27 @@ describe('committed writes publish once after commit', () => {
     expect(insideCount).toBe(0);
     expect(h.batches).toHaveLength(1);
     const batch = h.batches[0]!;
-    const alice = await pageId('people/alice');
-    const acme = await pageId('companies/acme');
-    expect(rows(batch.items, 'pages').map((i) => i.selector)).toEqual(expect.arrayContaining([
-      { source_id: 'default', slug: 'people/alice' }, { source_id: 'default', slug: 'companies/acme' },
-    ]));
-    expect(rows(batch.items, 'links').map((i) => i.selector)).toEqual([{ from_page_id: alice, to_page_id: acme }]);
-    expect(rows(batch.items, 'tags').map((i) => i.selector)).toEqual([{ page_id: alice, tag: 'team' }]);
-    const facts = rows(batch.items, 'facts');
+    // A link or tag selector names a page, which would need a pre-read: inside a transaction none runs, so those tables are relation-level, and so is
+    // pages (a tag or link write also marks its page, and a relation item stands for its rows). A batch with such a table goes whole, so the fact
+    // (whose row needs no pre-read) is relation-level too: a row the follower applied at once could otherwise reach the store before its parent.
+    for (const relation of ['pages', 'links', 'tags', 'facts']) {
+      expect(rows(batch.items, relation)).toEqual([]);
+      expect(batch.items).toContainEqual({ kind: 'relation', relation, reason: 'pre_read_busy' });
+    }
+    expect(batch.items.filter((i) => i.kind === 'invalid')).toEqual([]);
+  });
+
+  test('a transaction whose writes need no pre-read keeps its row items', async () => {
+    const h = followHarness(engine);
+    await engine.putPage('people/alice', PAGE('Alice'));
+    await h.engine.transaction(async (tx) => {
+      await tx.insertFact({ fact: 'Alice likes tea', entity_slug: 'people/alice', source: 'mcp:remember' }, { source_id: 'default' });
+    });
+    expect(h.batches).toHaveLength(1);
+    const facts = rows(h.batches[0]!.items, 'facts');
     expect(facts).toHaveLength(1);
     expect(facts[0]!.selector.id).toMatch(/^\d+$/);
-    expect(batch.items.filter((i) => i.kind === 'invalid')).toEqual([]);
-    expect(rows(batch.items, 'pages').every((i) => i.before_keys === null)).toBe(true);
+    expect(h.batches[0]!.items.filter((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')).toEqual([]);
   });
 
   test('a standalone write publishes right after it resolves; seq rises by one', async () => {

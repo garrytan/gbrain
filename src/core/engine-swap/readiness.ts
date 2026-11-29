@@ -47,6 +47,8 @@ export interface ShadowStatus {
   };
   fingerprints?: {
     checked_rows?: number;
+    /** Fact writes followed relation-level this epoch (no fingerprint checks them); with zero checked rows, criterion 7 reads no evidence. */
+    relation_level_fact_writes?: number;
     mismatches?: number;
     probe?: { state?: 'pass' | 'fail' | 'not_run'; checked_at?: string; server_version?: string; collation?: string; mismatches?: number };
   };
@@ -350,7 +352,15 @@ function fingerprintsAndAllocators(r: Reader): Check {
     if (probe === 'fail') fails.push('the fingerprint probe failed (collation or server semantics differ)');
     if (mismatches > 0) fails.push(`${mismatches} fingerprint mismatches`);
     if (!allocators) fails.push('allocator verification has not passed');
-    return fails.length ? { state: 'fail', detail: fails.join('; ') } : { state: 'pass', detail: 'zero fingerprint mismatches, probe passed, allocators verified' };
+    if (fails.length) return { state: 'fail', detail: fails.join('; ') };
+    // Zero mismatches over zero checked rows proves nothing when the epoch's fact writes were rechecked only table-level.
+    const tableLevel = r.peek<unknown>('fingerprints.relation_level_fact_writes');
+    const checked = r.peek<unknown>('fingerprints.checked_rows');
+    if (tableLevel !== undefined && !num(tableLevel)) return { state: 'missing', detail: 'no evidence: fingerprints.relation_level_fact_writes is not a count' };
+    if (num(tableLevel) && tableLevel > 0 && !(num(checked) && checked > 0)) {
+      return { state: 'missing', detail: `no evidence: ${tableLevel} fact writes this epoch were rechecked table-level and no fact row was fingerprinted` };
+    }
+    return { state: 'pass', detail: 'zero fingerprint mismatches, probe passed, allocators verified' };
   });
 }
 

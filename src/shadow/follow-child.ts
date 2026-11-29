@@ -113,7 +113,7 @@ interface ApplyEvent {
   digests: Parameters<RustStore['replaceRelationRows']>[5]; fp?: (FingerprintPair | null)[];
 }
 export type FollowEvent = ApplyEvent
-  | { t: 'watermark'; valid: false; reason: string; relation?: string }
+  | { t: 'watermark'; valid: false; reason: string; relation?: string; committed_at?: number }
   | { t: 'depth'; queued: number }
   | { t: 'rpc'; id: number; method: string; args: Record<string, unknown> }
   | { t: 'seal'; db_at: string | null; refused?: string };
@@ -150,6 +150,10 @@ export class FollowChild {
   private lastWrite = 0;
   private fullAt: number | null = null;
   private readonly dirty = new Map<string, number>();
+  /** Relation-level marks not yet settled by a pass: the earliest commit time and how many. A pass that settles them adds one lag sample each, measured from that earliest commit (so a deferred write is never faster in the histogram than it was). */
+  private readonly deferred = new Map<string, { first: number; n: number }>();
+  /** Whether this child owned the store when it last looked: a false-to-true change is a promotion (`owner()`). */
+  private wasOwner = false;
   /** Counts everything that can change what the store holds or whether it is covered; a stable read needs it unmoved (`barrier`, `exclusive`). */
   private changes = 0;
   private foreignOffset = 0;
@@ -185,12 +189,14 @@ export class FollowChild {
     };
     delete this.file.seal; // only the owner start below may use it, and never twice
     if (!o.owner()) { delete this.file.continuity; return; }
+    this.wasOwner = true;
     // Why no seal is taken over, named in status: a close that would not seal left its own reason.
     const prior = keep?.seal_outcome;
     const refusal = !keep ? 'follower_state_reset' : !seal ? (prior?.outcome === 'not_sealed' && prior.reason ? prior.reason : 'no_seal') : this.takeSeal(keep, seal);
-    if (refusal === null) { this.syncEpoch(); return; }
+    if (refusal === null) { this.syncEpoch(); this.takePendingLag(); return; }
     this.outcome('refused', refusal);
     this.syncEpoch();
+    this.takePendingLag();
     // A new owner session proves nothing about the writes before it: only a full pass that starts after this settles it.
     this.invalidate(keep ? 'follower_session_start' : 'not_reconciled');
     this.continuity = randomUUID();
@@ -265,14 +271,53 @@ export class FollowChild {
    */
   private syncEpoch(): void {
     const file = this.file;
-    if (!file || !this.o.epochId || !this.o.owner()) return;
+    if (!file || !this.o.epochId || !this.owner()) return;
     const id = this.o.epochId();
     if ((file.evidence_epoch ?? null) === id && file.evidence_epoch !== undefined) return;
     file.evidence_epoch = id;
     file.lag = { epoch: [], hours: {} };
+    delete file.pending_lag; this.deferred.clear(); // a write of another epoch is that epoch's evidence
     file.fingerprints = { checked_rows: 0, mismatches: 0 };
     file.probe = NOT_RUN_PROBE;
     file.allocators = { verified: false, checked_at: null };
+  }
+
+  /** Whether this child owns the Rust store now; a child that becomes the owner first takes in the last owner's lag evidence (`promoted`). */
+  private owner(): boolean {
+    const owns = this.o.owner();
+    if (owns && !this.wasOwner) { this.wasOwner = true; this.promoted(); } else if (!owns) this.wasOwner = false;
+    return owns;
+  }
+
+  /**
+   * A child that started as a client and now owns the store: its copy of follower.json is from its start, so before its
+   * first owner write it takes the waiting lag samples and the lag histograms the last owner wrote since (same seed and
+   * evidence epoch only). Nothing else in the file is reread here.
+   */
+  private promoted(): void {
+    const file = this.file;
+    if (!file) return;
+    const disk = readFollowerFile(this.o.dir); // null for a missing or unreadable file: nothing to take in
+    if (!disk || disk.seed_id !== file.seed_id || (disk.evidence_epoch ?? null) !== (file.evidence_epoch ?? null)) return;
+    if (disk.lag && typeof disk.lag === 'object') file.lag = disk.lag;
+    this.deferred.clear(); // the file is the record of what is still waiting: a sample this child wrote before may since have been taken
+    file.pending_lag = disk.pending_lag;
+    this.takePendingLag();
+  }
+
+  /**
+   * Takes over the relation-level writes an earlier owner session of this epoch left waiting for their lag sample, with
+   * or without a seal: the first pass that settles each relation samples them from their commit. A malformed entry is
+   * dropped; the obligation to repair the relation is the watermark's, not this record's.
+   */
+  private takePendingLag(): void {
+    const pending = this.file?.pending_lag;
+    if (!pending || typeof pending !== 'object') return;
+    for (const [relation, mark] of Object.entries(pending)) {
+      if (!Number.isFinite(mark?.first) || !Number.isInteger(mark?.n) || mark.n <= 0) continue;
+      const have = this.deferred.get(relation);
+      if (have) { have.first = Math.min(have.first, mark.first); have.n += mark.n; } else this.deferred.set(relation, { first: mark.first, n: mark.n });
+    }
   }
 
   /** Queues one event; ordering is the order of calls. */
@@ -341,7 +386,7 @@ export class FollowChild {
     if (event.t === 'seal') { this.sealNow(event.db_at ?? null, event.refused); return; }
     this.revokeSeal(); // anything after a seal (an apply, an invalidation, a reconcile call) voids it, on disk first
     if (event.t === 'apply') await this.apply(event);
-    else if (event.t === 'watermark') this.invalidate(event.reason, event.relation);
+    else if (event.t === 'watermark') this.invalidate(event.reason, event.relation, undefined, Number.isFinite(event.committed_at) ? event.committed_at : undefined);
     else if (event.t === 'rpc') await this.rpc(event);
     this.write(false);
   }
@@ -353,7 +398,7 @@ export class FollowChild {
    */
   private sealNow(dbAt: string | null, refused?: string): void {
     const file = this.file;
-    if (!file || !this.o.owner() || this.continuity === null) return;
+    if (!file || !this.owner() || this.continuity === null) return;
     const notSealed = (reason: string): void => {
       const had = this.seal !== null;
       this.seal = null;
@@ -388,15 +433,24 @@ export class FollowChild {
     if (!this.write(true)) this.appendForeign('seal_revoked');
   }
 
-  /** `relation` makes only that relation dirty; `until` (default now) is the time a pass must start after to settle it. */
-  private invalidate(reason: string, relation?: string, until = this.now()): void {
+  /**
+   * `relation` makes only that relation dirty; `until` (default now) is the time a pass must start after to settle it.
+   * A relation mark also waits for a lag sample (from `committed`, else now) and, for `facts`, counts a fact write no
+   * fingerprint checks: readiness criterion 7 reads no evidence while those are the only fact writes of the epoch.
+   */
+  private invalidate(reason: string, relation?: string, until = this.now(), committed?: number): void {
     const w = this.file?.watermark;
     if (!w) return;
     this.changes++;
     this.revokeSeal();
-    if (!this.o.owner()) { this.noteForeign(reason); return; }
-    if (relation) this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
-    else this.fullAt = Math.max(this.fullAt ?? 0, until);
+    if (!this.owner()) { this.noteForeign(reason); return; }
+    if (relation) {
+      this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
+      const at = Math.min(committed ?? until, until);
+      const mark = this.deferred.get(relation);
+      if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
+      if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
+    } else this.fullAt = Math.max(this.fullAt ?? 0, until);
     // The first reason is kept, except a confirmation waiting for its commit: what invalidated it is the reason then.
     if (!w.valid && w.invalidated_reason !== SEAL_CONFIRM_PENDING) return;
     w.valid = false; w.through = null; w.invalidated_reason = reason;
@@ -426,7 +480,7 @@ export class FollowChild {
 
   /** The owner: takes in the lines other processes' children appended since it last looked. */
   private readForeign(): void {
-    if (!this.file || !this.o.owner()) return;
+    if (!this.file || !this.owner()) return;
     try {
       const path = join(this.o.dir, FOREIGN_FILE);
       const size = statSync(path).size;
@@ -456,18 +510,36 @@ export class FollowChild {
     if (!relations && this.fullAt !== null && this.fullAt < since) this.fullAt = null;
     if (!relations && this.provisionalAt !== null && this.provisionalAt < since) { this.provisionalAt = null; this.pendingSeal = null; this.confirmedPending = null; }
     for (const [relation, at] of this.dirty) if (at < since && (!relations || relations.includes(relation))) this.dirty.delete(relation);
+    const done = this.now();
+    for (const [relation, mark] of this.deferred) {
+      // A later mark is still open, or a full obligation covers every relation: the samples wait for the pass that settles it.
+      if (this.dirty.has(relation) || this.fullAt !== null || this.provisionalAt !== null) continue;
+      this.deferred.delete(relation);
+      this.sampleLag(done, done - mark.first, mark.n);
+    }
     if (this.fullAt === null && this.provisionalAt === null && this.dirty.size === 0 && !file.watermark.valid) {
       file.watermark = { valid: true, through: new Date(since).toISOString(), invalidated_reason: null };
     }
+  }
+
+  /** Adds `count` lag samples of `ms` to the epoch and hourly histograms (hours older than a day are dropped). */
+  private sampleLag(at: number, ms: number, count = 1): void {
+    const file = this.file!;
+    const bucket = lagBucket(Math.max(0, ms));
+    const hour = String(Math.floor(at / 3_600_000));
+    file.lag.epoch[bucket] = (file.lag.epoch[bucket] ?? 0) + count;
+    const hourly = file.lag.hours[hour] ??= [];
+    hourly[bucket] = (hourly[bucket] ?? 0) + count;
+    for (const h of Object.keys(file.lag.hours)) if (Number(h) < Number(hour) - 24) delete file.lag.hours[h];
   }
 
   private async apply(e: ApplyEvent): Promise<void> {
     const file = this.file;
     this.changes++;
     this.readForeign();
-    const store = this.o.owner() ? await this.o.store() : null;
+    const store = this.owner() ? await this.o.store() : null;
     const done = (): void => { const i = this.waiting.indexOf(e.committed_at); if (i >= 0) this.waiting.splice(i, 1); };
-    if (!file || !store) { done(); this.invalidate(`apply_failed:${this.o.owner() ? 'addon_unavailable' : 'not_owner'}`); return; }
+    if (!file || !store) { done(); this.invalidate(`apply_failed:${this.owner() ? 'addon_unavailable' : 'not_owner'}`); return; }
     let boundary = 'apply';
     try {
       const result = await store.replaceRelationRows(file.seed_id, e.relation, e.generation, e.keys, e.rows, e.digests);
@@ -475,12 +547,7 @@ export class FollowChild {
       file.last_seq = e.seq;
       if (result.displaced > 0) this.relationDisplaced(e.relation);
       const at = this.now();
-      const bucket = lagBucket(Math.max(0, at - e.committed_at));
-      const hour = String(Math.floor(at / 3_600_000));
-      file.lag.epoch[bucket] = (file.lag.epoch[bucket] ?? 0) + 1;
-      const hourly = file.lag.hours[hour] ??= [];
-      hourly[bucket] = (hourly[bucket] ?? 0) + 1;
-      for (const h of Object.keys(file.lag.hours)) if (Number(h) < Number(hour) - 24) delete file.lag.hours[h];
+      this.sampleLag(at, at - e.committed_at);
       if (file.watermark.valid) file.watermark.through = new Date(e.committed_at).toISOString();
       if (e.fp) {
         boundary = 'fingerprint';
@@ -507,7 +574,7 @@ export class FollowChild {
   private async call(method: string, a: Record<string, unknown>): Promise<unknown> {
     const file = this.file;
     if (!file) throw Object.assign(new Error('the store has no seed'), { code: 'not_seeded' });
-    if (!this.o.owner()) throw Object.assign(new Error('another process owns the Rust store'), { code: 'not_owner' });
+    if (!this.owner()) throw Object.assign(new Error('another process owns the Rust store'), { code: 'not_owner' });
     const store = await this.o.store();
     if (!store) throw Object.assign(new Error('the Rust addon is unavailable'), { code: 'addon_unavailable' });
     const id = file.seed_id;
@@ -627,12 +694,13 @@ export class FollowChild {
   /** False only when the write was attempted and failed. */
   private write(force: boolean): boolean {
     const file = this.file;
-    if (!file || !this.o.owner()) return true;
+    if (!file || !this.owner()) return true;
     const at = this.now();
     if (!force && at - this.lastWrite < WRITE_EVERY_MS) return true;
     this.lastWrite = at;
     file.updated_at = new Date(at).toISOString();
     if (this.seal) file.seal = { ...this.seal, at: file.updated_at }; else delete file.seal;
+    if (this.deferred.size) file.pending_lag = Object.fromEntries([...this.deferred].map(([relation, mark]) => [relation, { ...mark }])); else delete file.pending_lag;
     file.queue_depth = this.servingQueued + this.depth;
     file.lag_ms = this.waiting.length ? Math.max(0, at - Math.min(...this.waiting)) : 0;
     try { writeFollowerFile(this.o.dir, file); return true; } catch { return false; /* a full disk loses the status, never the follower */ }

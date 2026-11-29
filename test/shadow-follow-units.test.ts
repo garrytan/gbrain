@@ -509,7 +509,7 @@ describe('status --json', () => {
     });
     expect(json.reconcile.state).toBe('never_run');
     expect(json.write_comparisons).toEqual({ state: 'capability_missing', sample_rate: 0.05, comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
-    expect(json.fingerprints).toEqual({ checked_rows: 0, mismatches: 0, probe: {
+    expect(json.fingerprints).toEqual({ checked_rows: 0, mismatches: 0, relation_level_fact_writes: 0, probe: {
       state: 'not_run', checked_at: null, server_version: null, collation: null, mismatches: 0, ctype: null, locale_provider: null, locale: null,
       differing_code_points: [], differing_code_points_total: 0, corpus_mismatches: 0, corpus_mismatch_rows: [], facts_with_differing_code_points: 0,
     } });
@@ -666,5 +666,51 @@ describe('the follower\'s two write counts', () => {
     f.publish(batch(2, [rows('pages')]));
     expect([f.published, f.pageLinkWrites]).toEqual([2, 1]);
     expect(lost).toEqual(['published_after_close', 'published_after_close']);
+  });
+});
+
+/**
+ * A transaction the follower takes relation-level has no row apply, so before this its delay never reached the lag
+ * histogram and criterion 1 read only the row applies. Each relation-level write now adds one sample, from its commit to
+ * the pass that settles its relation; a fact write taken that way is counted, because no fingerprint checks its rows.
+ */
+describe('relation-level writes in the readiness evidence', () => {
+  test('each relation-level write adds a lag sample from its commit to the pass that settles it, and only then', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    const { child } = childOn(dir, {}, true, () => clock);
+    child.handle(rpc(1, 'watermark', { valid: true, since: 1_500 })); // the session start
+    clock = 2_000;
+    child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 1_900 });
+    child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 1_950 });
+    await child.close();
+    expect(readFollowerFile(dir)!.lag.epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(0); // not settled yet
+    clock = 92_000;
+    child.handle(rpc(2, 'watermark', { valid: true, since: 2_500, relations: ['pages'] }));
+    await child.close();
+    const file = readFollowerFile(dir)!;
+    expect(file.lag.epoch[lagBucket(90_100)]).toBe(2); // both, from the earlier commit
+    expect(lagP99(file.lag.epoch)!).toBeGreaterThanOrEqual(60_000);
+  });
+
+  test('a fact write taken relation-level is counted, and the status carries the count', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    const { child } = childOn(dir);
+    child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'facts', committed_at: 1 });
+    child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 1 });
+    await child.close();
+    expect(readFollowerFile(dir)!.fingerprints).toMatchObject({ checked_rows: 0, relation_level_fact_writes: 1 });
+    expect(buildFollowStatus(dir, STATE).fingerprints).toMatchObject({ checked_rows: 0, relation_level_fact_writes: 1 });
+  });
+
+  test('the follower sends a relation-level item with its commit time', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const plan = { relations: [{ relation: 'pages', key: ['id'] }], carried: [], not_copied: [], gap_columns: [] };
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => plan as never });
+    f.publish({ seq: 1, committed_at: 4_242, items: [{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }] });
+    await f.settle();
+    expect(sent.find((l) => l.t === 'watermark')).toEqual({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 4_242 });
   });
 });

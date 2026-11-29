@@ -2131,23 +2131,21 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
 - **Follow.** A seeded brain is followed while shadow mode is on. Each committed write through the wrapped engine is
   read back from the brain, in its own short read-only `REPEATABLE READ` transaction (on Postgres, a dedicated
   one-connection pool, so the serving pool is never used), and applied to the Rust store, so stored ids and fact
-  fingerprints stay identical. A rolled-back transaction changes nothing. Inside a transaction, the rows a write will
-  delete or re-key, and the page ids it names, are read first in a savepoint that only that read uses. A nested
-  transaction still running is waited for first (its own calls go on; the transaction's later calls are held, so none
-  is sent ahead of the write), then the transaction's other calls already running, each wait at most 2 seconds, and
-  later calls are held until the write is sent, so a failed read can never undo another statement of the transaction. A call that starts a callback during that wait makes the read skip at
-  once, and so does a call that does not finish in time: that write is described relation-level instead. The transaction's
-  end waits until no read holds the lane, and at most 2 seconds for calls it started and did not await. A statement sent
+  fingerprints stay identical. A rolled-back transaction changes nothing. Outside a transaction, the rows a write will delete or re-key, and the
+  page ids it names, are read first. Inside a transaction nothing is read first: such a write is described relation-level
+  (`pre_read_busy`), so each table it writes gets a table-level recheck, and when any write of a transaction is
+  described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
+  awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in
+  a savepoint beside the transaction's statements, so none can undo one of them or hold a call while its caller changes
+  the values; with write sampling on, the sampler's own savepoint read can still hold a call. The
+  transaction's end waits at most 2 seconds for calls it started and did not await. A statement sent
   on the transaction's driver handle (`tx.sql` as a tagged template or `unsafe`, `tx.db.query`, `tx.db.exec`, or on
   PGLite the `tx.db.sql` template) goes through the lane and the follower as `executeRaw` does, however it is started
   (awaited, `execute()`, `forEach()` or a cursor), as the text the driver sends. A structural value the shadow cannot
   render makes that write an invalidation, and `describe()` counts as a read. Such a write is followed; when it is
   sampled it counts as `capability_missing` in the `raw_sql` family and is not compared. The handle's other members
   are not seen, including ones that send a statement: postgres.js `begin` (its callback runs on a child handle that is
-  not wrapped), `savepoint`, `file` and `notify`, and PGLite `transaction` and `listen`. A nested transaction that
-  waits for a later call of its enclosing transaction while a read waits for it stalls until the 2-second bound; the
-  read then skips, the write is sent at once, described relation-level, and the later calls follow it, so the
-  transaction commits what it commits with shadow off. The coverage watermark says whether every
+  not wrapped), `savepoint`, `file` and `notify`, and PGLite `transaction` and `listen`. The coverage watermark says whether every
   committed write is in the store. It goes invalid on a shed, a gap in the write sequence, a failed read, a relation
   the follower cannot describe row by row (which then needs a pass for that relation), or rows the store had to
   displace. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
@@ -2296,12 +2294,13 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   returns a private page still reads `private_row_returned` and pauses comparison (it fails closed).
 - **Status fields.** `status --json` adds: `follower.state` (`not_seeded`, `needs_reseed`, `stopped`, `invalid`, `behind`,
   `following`), `follower.action` (the reseed steps, or `null`), `lag_ms`, `lag_ms_p99_24h` and `lag_ms_p99_epoch` (a power-of-two bucket upper bound, not an exact
-  value), `queue_depth`, `applied_rows`, `coverage_watermark`; `reconcile.state` (`never_run`, `ok`, `repaired`,
+  value; a write followed relation-level counts from its commit to the reconcile pass that settles its table, also across a handover between short sessions and when another process becomes the store owner), `queue_depth`, `applied_rows`, `coverage_watermark`; `reconcile.state` (`never_run`, `ok`, `repaired`,
   `error`), `last_pass` (with `repaired_rows`, `repaired_by_relation` and `follower_misses`: repaired rows found while the
   watermark claimed coverage), `consecutive_clean_full_passes`, `last_clean_full_pass_at` (when the newest full pass
   finished, if it was clean; `null` otherwise), `next_full_pass_due` (24 hours after the newest full pass finished, or
   its finish time when it was stopped: due at once); `fingerprints` (`checked_rows`,
-  `mismatches`, and a `probe`, described below); `allocators`;
+  `mismatches`, `relation_level_fact_writes`: fact writes followed relation-level, which no fingerprint checks, so
+  criterion 7 reads no evidence while they are counted and `checked_rows` is 0; and a `probe`, described below); `allocators`;
   `seed`; `primary_refreshes` (`nonterminal_rows`: primary `gbrain sources refresh` rows that are neither completed nor
   aborted, counted by the last full pass, with its `checked_at`; `null` before one; a swap must drain them first, and
   this is a reading, not the swap's own check); and `write_comparisons` (the pilot page and link writes only; `capability_missing` until a comparison has a verdict (`comparable` or `unexplained_difference`), and while any replay has none or a sample owed to a session is not yet settled, `outstanding_sessions`, and for the rest of the epoch once a write window is lost in a crash, `write_windows_lost`). The

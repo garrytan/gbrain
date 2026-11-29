@@ -52,9 +52,12 @@ export interface FollowerFile {
   lag_ms: number;
   last_seq: number | null;
   watermark: Watermark;
-  /** Apply lag histograms: log2 buckets (bucket i holds lags below 2^i ms), the epoch and one per hour (last 25). */
+  /** Apply lag histograms: log2 buckets (bucket i holds lags below 2^i ms), the epoch and one per hour (last 25). A relation-level write counts from its commit to the pass that settles it. */
   lag: { epoch: number[]; hours: Record<string, number[]> };
-  fingerprints: { checked_rows: number; mismatches: number };
+  /** `relation_level_fact_writes`: fact writes followed relation-level this epoch; a table recheck repairs them, but no fingerprint checks their rows. */
+  fingerprints: { checked_rows: number; mismatches: number; relation_level_fact_writes?: number };
+  /** Relation-level writes of this evidence epoch still waiting for their lag sample (follow-child.ts `deferred`): the earliest commit and how many, per relation. Any later owner session of the epoch samples them when a pass settles the relation, sealed or not. */
+  pending_lag?: Record<string, { first: number; n: number }>;
   probe: ProbeRecord;
   allocators: { verified: boolean; checked_at: string | null };
   /**
@@ -228,7 +231,7 @@ export interface FollowStatus {
     /** Write windows a crash of the serving process lost (`write_window_lost`): the samples they held are of unknown number, booked as one loss each and never compared or counted toward the write bar. State stays `capability_missing` for the rest of the epoch. */
     write_windows_lost?: number;
   };
-  fingerprints: { checked_rows: number; mismatches: number; probe: ProbeRecord };
+  fingerprints: { checked_rows: number; mismatches: number; relation_level_fact_writes?: number; probe: ProbeRecord };
   seed: { seed_id: string | null; finished_at: string | null; unseeded_gap_rows_total: number | null };
   allocators: { verified: boolean; checked_at: string | null };
   primary_refreshes: { nonterminal_rows: number | null; checked_at: string | null };
@@ -307,7 +310,10 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
       ...(windowsLost ? { write_windows_lost: windowsLost } : {}),
       ...(writes ? { capability_missing_by_family: writes.capability_missing_by_family, uncomparable_by_reason: writes.uncomparable_by_reason } : {}),
     },
-    fingerprints: { checked_rows: counted?.fingerprints.checked_rows ?? 0, mismatches: counted?.fingerprints.mismatches ?? 0, probe: counted?.probe ?? NOT_RUN_PROBE },
+    fingerprints: {
+      checked_rows: counted?.fingerprints.checked_rows ?? 0, mismatches: counted?.fingerprints.mismatches ?? 0,
+      relation_level_fact_writes: counted?.fingerprints.relation_level_fact_writes ?? 0, probe: counted?.probe ?? NOT_RUN_PROBE,
+    },
     seed: { seed_id: seed?.seed_id ?? null, finished_at: seed?.finished_at ?? null, unseeded_gap_rows_total: seed?.unseeded_gap_rows_total ?? null },
     allocators: counted?.allocators ?? { verified: false, checked_at: null },
     primary_refreshes: { nonterminal_rows: lastFullEver?.nonterminal_refresh_rows ?? null, checked_at: lastFullEver?.nonterminal_refresh_rows === undefined ? null : lastFullEver.finished_at },
