@@ -15,7 +15,7 @@ import { exportBodyLedger, inlineExportMarkdown, readExportPage, readExportWithd
 import { segmentedPageCeiling } from '../core/page-body/limits.ts';
 import { exportPolicyFiles } from '../core/access/policy-transfer.ts';
 import { isSegmentedPage } from '../core/page-body/page-shape.ts';
-import { replaceSignedStorageLinks, replaceSignedStorageLinksStream, type StableRefCount } from '../core/signed-storage-links.ts';
+import { replaceSignedStorageLinks, replaceSignedStorageLinksDeep, replaceSignedStorageLinksStream, type StableRefCount } from '../core/signed-storage-links.ts';
 
 function option(args: string[], name: string): string | undefined {
   const indices = args.flatMap((arg, i) => arg === name || arg.startsWith(name + '=') ? [i] : []);
@@ -140,19 +140,26 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
               if (existsSync(nativeFileTarget(repo, restoreFilePath(repo, key.slug, key.source_path, Number(key.source_path_bytes), await scannerSlugRootMode(tx, batchSource, repo))))) continue;
             }
             if (Number(key.bytes) > (key.segmented ? segmentedLimit : EXPORT_PAYLOAD_LIMIT)) throw new Error('Export page payload limit exceeded. No destination output was published.');
-            const snapshot = await readExportPage(tx, key, withdrawals);
-            const page = snapshot.page;
+            const read = await readExportPage(tx, key, withdrawals);
+            const page = read.page;
+            const exported = Object.defineProperties({}, Object.getOwnPropertyDescriptors(page)) as typeof page;
+            Object.assign(exported, { title: replaceSignedStorageLinks(page.title, signedLinks), frontmatter: replaceSignedStorageLinksDeep(page.frontmatter ?? {}, signedLinks) });
+            const snapshot = { ...read, page: exported };
             const label = `${page.source_id}:${page.slug}`;
             const raw = Number(key.raw_count) ? await tx.getRawData(page.slug, undefined, { sourceId: page.source_id, includeDeleted: true }) : [];
+            const head = segmentedExportHead(snapshot, target.escaped);
             try {
               if (isSegmentedPage(page)) {
                 streamedBytes += Number(key.bytes);
-                await staged.addStream(target.path, Number(key.bytes), segmentedLimit,
-                  replaceSignedStorageLinksStream(segmentedExportMarkdown(tx, page, exportBodyLedger(page.slug, withdrawals), segmentedExportHead(snapshot, target.escaped)), signedLinks));
-              } else staged.add(target.path, 'file', replaceSignedStorageLinks(inlineExportMarkdown(snapshot, target.escaped), signedLinks));
+                const body = replaceSignedStorageLinksStream(segmentedExportMarkdown(tx, page, exportBodyLedger(page.slug, withdrawals), ''), signedLinks);
+                await staged.addStream(target.path, Number(key.bytes), segmentedLimit, (async function* () { yield head; yield* body; })());
+              } else {
+                const markdown = inlineExportMarkdown(snapshot, target.escaped);
+                staged.add(target.path, 'file', markdown.startsWith(head) ? head + replaceSignedStorageLinks(markdown.slice(head.length), signedLinks) : replaceSignedStorageLinks(markdown, signedLinks));
+              }
               owners.set(target.path, { source_id: page.source_id, label });
               if (raw.length) {
-                staged.add(target.rawPath, 'file', replaceSignedStorageLinks(JSON.stringify(Object.fromEntries(raw.map(row => [row.source, row.data])), null, 2) + '\n', signedLinks));
+                staged.add(target.rawPath, 'file', JSON.stringify(Object.fromEntries(raw.map(row => [row.source, replaceSignedStorageLinksDeep(row.data, signedLinks)])), null, 2) + '\n');
                 owners.set(target.rawPath, { source_id: page.source_id, label });
               }
             } catch (error) {
@@ -181,7 +188,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     progress.finish();
     console.log(`${restoreOnly ? 'Restored' : 'Exported'} ${stage.pages} pages to ${outDir}/`);
     printEscaped(escaped);
-    if (signedLinks.replaced) console.log(`${signedLinks.replaced} signed storage link(s) were written as stable references (supabase://, s3:// or gs://), without their expiring credentials; gbrain files signed-url <path> makes a fresh link.`);
+    if (signedLinks.replaced) console.log(`${signedLinks.replaced} signed storage link(s) were written without their expiring credentials, as stable references (supabase://, s3:// or gs://) or as the link without its query; gbrain files signed-url <path> makes a fresh link.`);
     return { pages: stage.pages, escaped, signed_links_replaced: signedLinks.replaced };
   } catch (error) {
     console.error(`Error: Export failed: ${(error as Error).message}\nNo complete export was produced. If ${'.gbrain-export-status'} exists without a final COMPLETE line, the destination is incomplete. Preserve its files and retry into a fresh directory. See docs/storage-tiering.md#safe-export.`);

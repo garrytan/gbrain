@@ -89,11 +89,13 @@ export async function runProfileExport(args: string[], call: ImportCall): Promis
   if (!block) throw opError('unavailable', 'The brain did not return a profile: it may predate context_pack {profile: true}; nothing was exported.', 'Upgrade the brain with gbrain upgrade.');
   if (!block.entity) throw opError('profile_entity_not_self', 'profile export: this credential has no profile (it speaks for no member and is not the brain owner); nothing was exported.',
     'Export from the brain owner\'s CLI or a member credential.');
-  const { facts, private_left_out } = selectFacts(block, f.includePrivate);
+  const selection = selectFacts(block, f.includePrivate);
+  const { private_left_out } = selection;
+  const facts = selection.facts.map(fact => ({ ...fact, claim: replaceSignedStorageLinks(fact.claim) }));
   const privateIncluded = facts.filter(x => x.visibility === 'private').length;
   const withheld = block.withheld ?? 0;
   const cut = facts.filter(x => x.claim.length >= PROFILE_CLAIM_CAP).length;
-  const text = replaceSignedStorageLinks(f.format === 'memory-text' ? renderMemoryText(facts) : f.format === 'markdown' ? renderMarkdown(block, facts) : renderMuseBlock(facts));
+  const text = f.format === 'memory-text' ? renderMemoryText(facts) : f.format === 'markdown' ? renderMarkdown(block, facts) : renderMuseBlock(facts);
   const into = f.into === undefined ? undefined : destination(f.into);
   if (into && block.partial) {
     throw opError('unavailable', `profile export: the brain returned an incomplete profile (too many facts on your page, or a failed read), so ${into} was left as it is rather than replace its GBrain block with part of your profile.`,

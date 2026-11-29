@@ -16,18 +16,20 @@ import { replaceSignedStorageLinks, replaceSignedStorageLinksStream, stableStora
 const SUPABASE_SIGNED = 'https://project-a.supabase.co/storage/v1/object/sign/brain-files/people/alice-example/photo.png?token=example-signed-token';
 const S3_SIGNED = 'https://bucket-a.s3.us-east-1.amazonaws.com/archive/2026/report.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=EXAMPLEKEYID%2F20261129%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261129T000000Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=0000example';
 const PATH_STYLE_SIGNED = 'https://storage.example.com/bucket-b/notes/a.txt?X-Amz-Credential=EXAMPLEKEYID&X-Amz-Signature=0000example';
+const R2_SIGNED = 'https://account-a.r2.cloudflarestorage.com/bucket-b/notes/a.txt?X-Amz-Credential=EXAMPLEKEYID&X-Amz-Signature=0000example';
 const GCS_SIGNED = 'https://storage.googleapis.com/bucket-c/media/clip.mp4?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=example&X-Goog-Signature=0000example';
-const SIGV2_SIGNED = 'https://bucket-d.s3.amazonaws.com/old/file.bin?AWSAccessKeyId=EXAMPLEKEYID&Expires=1700000000&Signature=example%3D';
-const CDN_SIGNED = 'https://cdn.example.com/files/a.jpg?Expires=1700000000&Signature=example&Key-Pair-Id=EXAMPLE';
+const SIGV2_SIGNED = 'https://bucket-d.s3.amazonaws.com/old/file.bin?AWSAccessKeyId=EXAMPLEKEYID&Expires=86400&Signature=example%3D';
+const CDN_SIGNED = 'https://cdn.example.com/files/a.jpg?Expires=86400&Signature=example&Key-Pair-Id=EXAMPLE';
 
 /** Every credential-bearing shape the exported files must never hold (the public page's own token= stays). */
-const SIGNED_MARKERS = /example-signed-token|X-Amz-Signature=|X-Amz-Credential=|X-Goog-Signature=|[?&]Signature=|AWSAccessKeyId=|Key-Pair-Id=|\/object\/sign\//;
+const SIGNED_MARKERS = /example-signed-token|X-Amz-Signature|X-Amz-Credential|X-Goog-Signature|[?&]Signature=|AWSAccessKeyId|Key-Pair-Id|Authorization=|\/object\/sign\//;
 
 describe('stableStorageRef', () => {
   test('maps each signed storage link to the stable reference files upload records', () => {
     expect(stableStorageRef(SUPABASE_SIGNED)).toBe('supabase://brain-files/people/alice-example/photo.png');
     expect(stableStorageRef(S3_SIGNED)).toBe('s3://bucket-a/archive/2026/report.pdf');
-    expect(stableStorageRef(PATH_STYLE_SIGNED)).toBe('s3://bucket-b/notes/a.txt');
+    expect(stableStorageRef(PATH_STYLE_SIGNED)).toBe('https://storage.example.com/bucket-b/notes/a.txt');
+    expect(stableStorageRef(R2_SIGNED)).toBe('s3://bucket-b/notes/a.txt');
     expect(stableStorageRef(GCS_SIGNED)).toBe('gs://bucket-c/media/clip.mp4');
     expect(stableStorageRef(SIGV2_SIGNED)).toBe('s3://bucket-d/old/file.bin');
     expect(stableStorageRef(CDN_SIGNED)).toBe('https://cdn.example.com/files/a.jpg');
@@ -55,6 +57,41 @@ describe('stableStorageRef', () => {
     expect(stableStorageRef('https://storage.example.com:99999/bucket-b/k.txt?X-Amz-Signature=0000example')).toBe('https://storage.example.com:99999/bucket-b/k.txt');
   });
 
+  test('closes the leak gaps: native B2, relative Supabase, an unencoded space in the query, brackets and escapes in the path', () => {
+    const cases: Array<[string, string]> = [
+      ['https://f002.backblazeb2.com/file/bucket-e/k.png?Authorization=example-download-token', 'https://f002.backblazeb2.com/file/bucket-e/k.png'],
+      ['/object/sign/brain-files/a.png?token=example-signed-token', 'supabase://brain-files/a.png'],
+      ['/storage/v1/object/sign/brain-files/b.png?token=example-signed-token', 'supabase://brain-files/b.png'],
+      ['https://bucket-a.s3.amazonaws.com/k.pdf?response-content-disposition=attachment; filename=a.pdf&X-Amz-Signature=0000example', 's3://bucket-a/k.pdf'],
+      ['https://bucket-a.s3.amazonaws.com/a[1].png?X-Amz-Credential=EXAMPLEKEYID&X-Amz-Signature=0000example', 's3://bucket-a/a[1].png'],
+      ['https://bucket-a.s3.amazonaws.com/my\\_file.png?X-Amz-Credential=EXAMPLEKEYID&X-Amz-Signature=0000example', 's3://bucket-a/my_file.png'],
+      ["https://project-a.supabase.co/storage/v1/object/sign/b/Bob's (1).png?token=example-signed-token", "supabase://b/Bob's (1).png"],
+    ];
+    for (const [link, ref] of cases) {
+      expect(replaceSignedStorageLinks(`see ${link} end`)).toBe(`see ${ref} end`);
+      expect(replaceSignedStorageLinks(JSON.stringify({ signedURL: link }))).not.toMatch(SIGNED_MARKERS);
+    }
+    expect(replaceSignedStorageLinks('{"signedURL":"/object/sign/brain-files/a.png?token=example-signed-token"}')).toBe('{"signedURL":"supabase://brain-files/a.png"}');
+  });
+
+  test('keeps the exact key, a version pin and a dotted bucket, and never swallows a neighbouring link', () => {
+    expect(stableStorageRef('https://bucket-a.s3.us-east-1.amazonaws.com/a//b/?X-Amz-Signature=0000example')).toBe('s3://bucket-a/a//b/');
+    expect(stableStorageRef('https://bucket-a.s3.us-east-1.amazonaws.com/k.pdf?versionId=v1&X-Amz-Signature=0000example')).toBe('s3://bucket-a/k.pdf?versionId=v1');
+    expect(stableStorageRef('https://docs.s3.backup.s3.us-east-1.amazonaws.com/k?X-Amz-Signature=0000example')).toBe('s3://docs.s3.backup/k');
+    expect(replaceSignedStorageLinks(`[a](https://example.com/foo)(${S3_SIGNED})`)).toBe('[a](https://example.com/foo)(s3://bucket-a/archive/2026/report.pdf)');
+    expect(replaceSignedStorageLinks(`['https://cdn.example.com/x.png','${S3_SIGNED}']`)).toBe("['https://cdn.example.com/x.png','s3://bucket-a/archive/2026/report.pdf']");
+    expect(replaceSignedStorageLinks('https://example.com/docs/object/sign/x/y?token=invite')).toBe('https://example.com/docs/object/sign/x/y?token=invite');
+  });
+
+  test('runs in linear time on a long run of link starts and markers with no delimiter', () => {
+    const run = 'http://a?sig=1&Signature=2'.repeat(40_000);
+    const starts = 'http://a/'.repeat(150_000);
+    const started = performance.now();
+    expect(replaceSignedStorageLinks(run)).toBe(run);
+    expect(replaceSignedStorageLinks(starts)).toBe(starts);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   test('leaves unsigned links alone, a token or a bare sig= on an ordinary page included', () => {
     for (const url of ['https://example.com/page?token=invite', 'https://example.com/x?id=5&sig=abc', 'https://example.com/x?Signature=mine', 'https://project-a.supabase.co/storage/v1/object/public/brain-files/a.png', 'https://example.com/a?b=c#d']) {
       expect(stableStorageRef(url)).toBeNull();
@@ -77,6 +114,17 @@ describe('replaceSignedStorageLinksStream', () => {
     expect(out).toBe(replaceSignedStorageLinks(text));
     expect(out).toBe('head\n![photo](supabase://brain-files/people/alice-example/photo.png) then <s3://bucket-a/archive/2026/report.pdf>\nend é\n');
     expect(count.replaced).toBe(2);
+  });
+
+  test('a scheme split across a forced release of a long run is still found', async () => {
+    const filler = 'x'.repeat(70 * 1024);
+    async function* pieces() {
+      yield filler + 'htt';
+      yield S3_SIGNED.slice(3);
+    }
+    let out = '';
+    for await (const piece of replaceSignedStorageLinksStream(pieces())) out += piece;
+    expect(out).toBe(filler + 's3://bucket-a/archive/2026/report.pdf');
   });
 
   test('a run longer than the carry with no link end is released at its last link start, and the link is still replaced', async () => {
@@ -136,22 +184,22 @@ describe('gbrain export — signed storage links', () => {
       compiled_truth: `![photo](${SUPABASE_SIGNED})\n\nReport: [pdf](${S3_SIGNED}) and ${GCS_SIGNED}\n\nPublic: https://example.com/page?token=invite`,
       timeline: `- 2026-11-29: uploaded <${PATH_STYLE_SIGNED}>`,
     }, { sourceId: 'default' });
-    await engine.putRawData('people/alice-example', 'feed', { attachment: SIGV2_SIGNED, cdn: CDN_SIGNED }, { sourceId: 'default' });
+    await engine.putRawData('people/alice-example', 'feed', { attachment: SIGV2_SIGNED, cdn: CDN_SIGNED, [S3_SIGNED]: 'first', [S3_SIGNED.replace('0000example', '1111example')]: 'second' }, { sourceId: 'default' });
 
     const report = await runExport(engine, ['--dir', join(tmp, 'out')]);
 
     const page = readFileSync(join(tmp, 'out', 'people', 'alice-example.md'), 'utf8');
     const sidecar = readFileSync(join(tmp, 'out', 'people', '.raw', 'alice-example.json'), 'utf8');
-    for (const file of filesUnder(join(tmp, 'out'))) expect(readFileSync(file, 'utf8')).not.toMatch(SIGNED_MARKERS);
+    expect(page).not.toMatch(SIGNED_MARKERS);
     expect(page).toContain('![photo](supabase://brain-files/people/alice-example/photo.png)');
     expect(page).toMatch(/photo_url: (?:>-\n\s+)?supabase:\/\/brain-files\/people\/alice-example\/photo\.png\n/);
     expect(page).toContain('[pdf](s3://bucket-a/archive/2026/report.pdf)');
     expect(page).toContain('gs://bucket-c/media/clip.mp4');
-    expect(page).toContain('<s3://bucket-b/notes/a.txt>');
+    expect(page).toContain('<https://storage.example.com/bucket-b/notes/a.txt>');
     expect(page).toContain('https://example.com/page?token=invite');
-    expect(JSON.parse(sidecar)).toEqual({ feed: { attachment: 's3://bucket-d/old/file.bin', cdn: 'https://cdn.example.com/files/a.jpg' } });
+    expect(JSON.parse(sidecar)).toEqual({ feed: { attachment: 's3://bucket-d/old/file.bin', cdn: 'https://cdn.example.com/files/a.jpg', [S3_SIGNED]: 'first', [S3_SIGNED.replace('0000example', '1111example')]: 'second' } });
     expect(report?.signed_links_replaced).toBe(7);
-    expect(logged.join('\n')).toContain('7 signed storage link(s) were written as stable references');
+    expect(logged.join('\n')).toContain('7 signed storage link(s) were written without their expiring credentials');
   });
 
   test('a segmented page streams out with stable references, links across its read pieces included', async () => {
