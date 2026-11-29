@@ -74,6 +74,7 @@ on:
       - 'test/shadow-follow*.test.ts'
       - 'test/e2e/shadow-seed*.test.ts'
       - 'test/e2e/shadow-follow*.test.ts'
+      - 'test/e2e/shadow-serve*.test.ts'
       - 'test/helpers/shadow-*.ts'
       - 'test/helpers/follow-*.ts'
       - '.github/workflows/rust-engine.yml'
@@ -478,7 +479,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts
-          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=200000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=200000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts
       - name: Fail the shadow lanes when no test ran
         shell: bash
         run: |

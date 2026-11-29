@@ -10,6 +10,122 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.785.0] - 2026-11-28
+
+**CI unit tests run in 46 shards with the slow setup-layout suite split by shape, the nightly race hunt can use 36 shards, the shard-timing miner refreshes from a median of recent runs, and four tests that failed at random are fixed at the cause.**
+
+### Fixed
+- Shadow mode's status check could read a write-comparison tally as unchanged when it was saved again within one file-timestamp tick and kept its size and inode. It now compares the file's bytes too, so such a read is retried and then reported unresolved, never measured.
+- Four tests that failed at random on busy CI runners no longer depend on how fast the runner is. Two timer tests (the shadow keeper's refusal burst, #10584, and the bounded write waiters) run on a test clock, the shadow tally test above is deterministic, and the owner-contact enrich budget at 100k pages is measured in thread CPU time, the same 500 ms budget.
+
+### Changed
+- `test/setup-brain-layout.test.ts` (up to 595 s, nearly a whole 600 s shard) is split into personal, company, transcripts and member-transcripts files with a shared fixture; every test moved unchanged. The unit matrix grows from 42 to 46 shards so a full timing refresh fits the shard budget.
+- Unit shards no longer stack memory-heavy test files on one 16 GB runner. Packing by time alone put files that each peak at 2.5 GB or more in shards 11 and 12, and that runner was killed (exit 143). The twelve such files now go to different runners first, and the 100k-page owner-contact perf test runs in the perf job instead of a unit shard.
+- The nightly race hunt (every Postgres-arm test file, at least 3 times) may now use up to 36 shards of 55 minutes instead of 24, so the 971 files it covers run again instead of failing "race hunt over budget" with 2 left out. It still uses only as many shards as the files need.
+- `bun run weights:mine` takes `--latest N` (the newest N successful master runs that ran the lane, as a median) and `--coverage-only` (keep every existing weight and add only files the map lacks). The weight-coverage check prints those commands.
+
+**`gbrain config get` prints a known switch's default instead of "not found", writer status shows whether the write owner is alive, doctor stops counting sync failures a later write already settled, and two random test failures are fixed.**
+
+### Fixed
+- `gbrain config get` on a registered key that nothing sets now prints the value in effect, resolved the way the runtime resolves it, and says where it comes from, for the write switches (`persistence.single_consumer` and the rest), the preparation budgets and the terminal-failure thresholds. `persistence.single_consumer` prints `false` and exits 0, with stderr naming the built-in default, or the `GBRAIN_SINGLE_CONSUMER` override when one is set. A known key with no built-in default still exits 1, now saying it is a known key, and an unknown key is unchanged.
+- `gbrain sources writer status --json` no longer prints a worktree's claim stamp as if it were a heartbeat. Each worktree now carries `owner_live` (a consumer of the owner host renewed its heartbeat recently) and `owner_last_active` (the owner's newest heartbeat or committed receipt), and the raw column is renamed `owner_stamped_at`, since it changes only when a host claims the worktree or a consumer stops cleanly. The troubleshooting table has a row for it.
+- Doctor's `persistence_terminal_failures` and `gbrain sources writer failures` count a refused managed-sync page import or delete as settled once a later write of that page's content commits, such as the sync that imported the file again or a page edit. A later tag, link or take write does not count. Before, a burst of such refusals stayed unresolved for the whole window and kept the spike warning on after its fix ran. The 24-hour and daily counts behind the spike leave out rows a committed write replaced, and still count a failure whose retry has not committed yet.
+- On a stdio MCP server, `request_tools {surface}` now tells a client that opens a new session for every call (or never re-reads tools/list) that it keeps the wider tools only when gbrain is registered with them, with `--surface <surface> --advertise <surface>`, since a narrower `--advertise` or `mcp.advertised_surface` still hides them from tools/list. Widening on stdio stays session-only, since stdio has no client identity to save it under. An OAuth client's widening already reaches every later session of that client, and a new test pins it.
+- Two tests that failed at random under load now wait on the right event. The import-provenance test compared against `HEAD`, which the managed Git commit moves on its own schedule, and the suggestion-deadline test started its 60 ms deadline before the existence check had answered.
+
+### Changed
+- Docs. The doctor registry entry in the key-files index now counts 182 checks and lists `schema-pack-active.ts`.
+
+<!-- behavior-change: config_get_unset_default_gst3449 -->
+<!-- behavior-change: writer_status_owner_liveness_gst3519 -->
+<!-- behavior-change: terminal_failures_sync_superseded_gst3450 -->
+
+**Eleven small fixes reported by outside contributors, covering link typing, fact dates, conversation parsing, search boosts, conversation facts, repair previews, the GitHub webhook, setup, doctor and embedding migrations.**
+
+<!-- behavior-change: source_boost_env_none_9876 -->
+<!-- behavior-change: calendar_fields_transcript_9885 -->
+<!-- behavior-change: fact_date_reference_9886 -->
+<!-- behavior-change: conversation_facts_since_window_9956 -->
+
+### Fixed
+- Role words such as founded, invested in and advises no longer type a link to a meeting, an email, a conversation, a source document, a note or an inbox item. Those links stay plain mentions, while people and companies keep the role. Contributed by @Masashi-Ono0611 (#9728, #9727).
+- The fact claim-date repair no longer moves a fact onto a date that only names a document the claim cites (a date inside a wiki link, a Markdown link target, or right before a quoted title). Doctor's dated-claim count leaves those facts out too. Contributed by @Kkkkkuro (#9886, #7247).
+- A meeting summary whose only clock times are calendar fields (start, end, time or date lines, in English or Chinese) no longer reads as a transcript, so doctor stops counting it as a parser miss. Contributed by @Kkkkkuro (#9885, #4193).
+- A bare none entry in GBRAIN_SOURCE_BOOST now drops the built-in source boosts, the same way it already did in search.source_boosts. The brain's own boost entries stay. Contributed by @aidenkt (#9876).
+- A conversation-facts run started with --since and stopped early by --segment-limit now keeps the facts it extracted on a page that already had facts, instead of paying for them and dropping them. A window whose page changed during the run still adds nothing and is retried. Contributed by @howardpark (#9956).
+- The managed release-held repair preview now refuses a held key the apply would refuse (any key that is not an atom page key), with the same reason, so the printed apply command can succeed. Contributed by @Masashi-Ono0611 (#9845, #9842).
+- The GitHub push webhook's source lookup now states the repository index's condition, so Postgres uses the index instead of scanning every source. Contributed by @Kkkkkuro (#10064).
+- Setup no longer rewrites an instruction file whose memory block is already current. A current file that links into a read-only folder now passes, and a stale one still fails. Contributed by @javieraldape (#10203, #10096).
+- Doctor's source_routing_health no longer warns about the conversation archive's source (or its owner-only twin) while the archive has nothing in it yet. Every other empty source still warns. Contributed by @Masashi-Ono0611 (#10152, #10151).
+- An embedding migration whose stored-vector check runs long no longer stops as lease-lost. The lease rows are now locked after that check and right before the schema change or config write, so the heartbeat can refresh the lease while the check runs. Contributed by @JMHendon (#9864).
+- The unlinked_facts warning now says to keep running the free conversation relink without --slugs, which takes the next untried pages each time, until a pass reports no pages, and that a real pass records what it tried even when it links nothing. Reported by @cupit01 (#10039).
+
+**Keyword search on a small Postgres brain stops timing out behind the write bookkeeping's own maintenance reads, date-filtered vector search on large brains gets faster and more complete, and paging through Chinese, Japanese or Korean keyword results no longer repeats or skips pages.**
+
+### Fixed
+- The segmented-storage gate's evidence read (doctor and the maintenance tick) scanned the whole write-receipt table on each call, about 270 MB of reads at 200,000 receipts in the report. On a small managed database that pushed the search data out of the cache, so hybrid search's keyword arm kept timing out. Migration `persistence_request_window_indexes` adds an index on each receipt's admission time and one on the publication time of committed receipts, built online on Postgres and inline on PGLite, and the read now touches only the receipts inside its window. `gbrain repair request-indexes` rebuilds either index. Part of #10605. Reported by @thebergerking91.
+- Doctor's `keyword_plan` warning on a brain under 500,000 chunks now says a slow keyword statement is more often waiting on disk reads than ranking matches, names `pg_stat_statements` ordered by `shared_blks_read` as the way to find what evicts the search data, and sets `cache_contention_suspected` in its details. The troubleshooting guide has a new section for this case, including how to give back the disk space compacted receipts leave behind (`pg_repack`, or `VACUUM FULL` with writers stopped).
+- Paging through CJK keyword results with the OR fallback (`limit` and `offset`) could repeat a page or skip one. A long page with many matching chunks filled the candidate pool before results were grouped by page, which pushed shorter pages past a later offset, and the strict pass and its any-term retry ordered pages differently with OR alternatives. Page-grain CJK search now keeps the best chunk of each page before cutting the page window, and a multi-term strict pass ranks pages exactly as the retry does, so every offset page is a slice of one fixed order. Display columns are read for the returned rows only.
+
+### Changed
+- On a Postgres brain of at least 375,000 chunks (the planner's estimate, read at most once a minute and only for date-bounded searches), a vector search with a date bound, alone or with a type filter, runs with materialization off. On 1% date filters this returned all of the true top 20 pages instead of 60% to 87%, with no measured slowdown (gbrain-evals#671). Smaller brains, frontmatter filters, slug or slug-prefix exclusions, language, symbol-kind and low-detail filters, and narrow source scopes keep today's plan, and the sort setting and exact-fallback routing of searches that use the index walk are unchanged. Fixes #9817.
+
+**Atom extraction catches up after withdrawals and renames, doctor stops warning about atoms its repair can't touch, consolidation keeps undated facts in order, and an embedding spend refusal stops every path cleanly.**
+
+### Fixed
+- A world withdrawal now reaches the atoms of the page it names. A managed source offers that page again after the withdrawal, and offers every page again after a source-wide one, as an unmanaged source already did. Atoms on other pages that quote the same claim are not reached yet. A rescan that finds nothing retires the old atom whose verified quote the withdrawal removed (only that atom, and only for a withdrawal recorded since the page's last scan). A withdrawal recorded while a run is busy with an earlier page is read before a later page goes to the model, and one recorded during a managed page's own model call offers that page again. (GST-4061)
+- A page renamed into a restricted folder with its text unchanged is extracted again, and the world atoms still named after its old slug retire, on managed sources through the managed writer. A rename that keeps the page world stays settled, so a bulk move spends no model calls. A retirement planned against an older atom generation than the live one now changes nothing and leaves the page offered for the next run. (GST-4061)
+- `gbrain sync` no longer says a normalized facts or takes fence was committed when the rewrite stayed in the database because sync writes no file back to that checkout. The result counts those files in `fences_normalized.database_only`. (GST-4061)
+- Doctor's `atom_provenance_drift` warns only when enough atoms are ones `gbrain repair stale-atoms` can retire. Atoms of edited pages that extract_atoms has not read again are listed as `awaiting_reextraction`, so after the advertised repair the check reports ok. (#8848)
+- Consolidation places a fact with no `valid_from` in the `valid_until` chain at the time it was saved. An undated fact never ends a dated one, undated facts saved together never end each other, a close never extends an earlier `--ttl` end, and the managed path keeps sub-second precision. (GST-4049)
+- An embedding spend refusal now stops the segmented page path, the stale-takes path and the retry loop at once instead of being retried or logged as an ordinary failure. Vectors a sibling batch already paid for are still installed. (GST-4106)
+
+<!-- behavior-change: managed_atoms_reextract_after_withdrawal_gst4061 -->
+
+**The shard-timing miner picks runs by whether their test jobs passed, the PostgreSQL-arm shards are rebalanced from measured times, tonight's unit and E2E weight refresh is in, and two tests that failed at random on busy runners are fixed at the cause.**
+
+### Fixed
+- `bun run weights:mine --latest N` now takes the newest master runs whose jobs for that lane all passed, whatever the rest of the run concluded. Before, it listed only runs whose whole workflow succeeded, so a nightly that turned red on a later check (the weight-coverage check itself, or the race hunt) was skipped even though its unit and serial jobs had recorded every timing. It now also reads past runs that skipped the lane (a master push that reused an earlier full run) up to 500 runs back, and skips a run that ran the lane only in part instead of stopping.
+- A coverage-only refresh of a map last written from one full E2E run says it merged files in and keeps that run's hashes under `baseline`, so the metadata no longer claims the merged map came from that run alone.
+- The weight-coverage warning for the unit lane says the coverage-only command only adds missing files, and names the full refresh to run after a large test wave or when a shard runs 25% past the mean.
+- `test/large-pages/remember-cost.test.ts` failed at random on loaded runners when a `remember` reply came back before its write committed. The shared test helper meant to send the same request again until the write settled, but it looked for the wrong field in the reply, so it never did. It now replays such a reply with the same request id, and a new test forces a reply before the write runs and checks the fact is saved once.
+- The Hermes hook test that feeds a 5 MB conversation history failed at random on busy runners (51.8 ms against a 50 ms bound). It compared two wall-clock turn times, which a loaded machine stretches by however long the process waits for a CPU. It now times the lane's own read of the same bytes in thread CPU time, under the same 50 ms bound (about 8 ms whether the machine is idle or busy), and still runs the 5 MB turn through the real hook to check it is delivered.
+
+### Changed
+- `scripts/postgres-arm-weights.json` is re-mined from the per-file timings of the four newest 32-shard master Test runs, each file's median. 132 listed files had no weight and were packed at the 75th-percentile estimate, and on measured times the old packing put one shard at 579 s, over the 570 s budget. The new weights cover all 968 listed files and bring the largest shard to 441 s.
+- Unit and E2E shard weights are refreshed from tonight's runs (35 new unit files, and a full E2E refresh from the nightly), keeping each lane's unweighted share under half a percent.
+
+**Gmail sources can turn ingest tiers on when they are added, long GitHub sweeps that keep hitting their time limit now finish, plain-directory syncs take the source's sync lock, and the Git history read behind direction evidence asks only for the pages it needs in ancestry order.**
+
+### Added
+- `gbrain sources add --kind google` takes `--ingest-tiers` or `--no-ingest-tiers`. A source that reads Gmail through your own Google connection can now sort promotions and newsletters out before they become pages, and a gbrain.io source can turn sorting off. With neither flag nothing changes, so existing sources and new sources keep the default (on for gbrain.io, off otherwise). Contributed by @akinduroifedayo (#10570, #10571).
+
+### Fixed
+- A GitHub sweep that stops at its job deadline now records the items it finished, and the next run under the same cursor picks up from there. Before, every stopped run started the sweep over and re-read every page it had already handled, so a large source whose reads alone filled the time limit never finished and never stamped its freshness. The record is kept beside the cursor and never moves it, a changed or failed item is checked again from scratch, a damaged record is ignored, and a completed sweep clears it. A stopped request no longer counts as a failure of the item it was fetching, and a newly added repository with a failed item is listed in full again on the next run instead of being treated as caught up. Contributed by @jack60612 (#10578).
+- A plain-directory sync now waits for the same locks as a Git sync of that source (the source's sync lease, and on a classic brain the folder's writer lock), so an autopilot sync and a manual one can no longer import the same folder at once. A dry run still takes no lock. Contributed by @javieraldape (#10592, item 2 of #8362).
+- The history read that decides which side of a Git and database disagreement changed last lists commits in ancestry order, so a skewed commit clock across a merge can no longer make an older state look newer. When it judges a few dozen pages or fewer, it asks Git only for their paths, so one page no longer streams the whole history of its source. Contributed by @javieraldape (#10553, #10535, item 1 of #8693).
+
+**Refreshing shared skills clears a moved policy epoch, old slugs show page history after a merge, free conversation relinks use the page's own links, and the local reranker guide sets its batch sizes.**
+
+<!-- behavior-change: shared_skills_rejoin_renews_6797 -->
+
+### Fixed
+- `gbrain bootstrap harness --refresh-skills` now clears `requirements_changed` after a source's skill policy moves its epoch. An approved `join_brain` on an active enrollment renews the pin of each source it already follows when the policy asks for no new tool, file class or audience, and moves the enrollment epoch. A new tool, class or audience, a new source, a recreated source, or an enrollment made before this release still needs the owner's approval of a new enrollment. On PostgreSQL the batch a narrowing or renewing join issues can now be acknowledged; before, its acknowledgment always read as historical. Reported by @benswinney (#6797). Contributed by @benswinney (#10585) and @javieraldape (#9409).
+- `get_versions` on an old slug that a merge or rename alias points at, with no page left at that slug, now lists the surviving page's history, as `get_page` opens it. The alias is read in the caller's scope and privacy, a page that holds the slug keeps its own history, and readers and `visibility: private` apply to the surviving page, so an old slug never shows more than the surviving page's own slug. Reported by @liuwenyong1985 (#10586). Contributed by @Masashi-Ono0611 (#10587).
+- `gbrain facts relink --conversation` now links a fact that names a participant by first name when the conversation page links that person. Among the people the page itself links, a first name names one person. A fact that names two of them, or another person who shares the first name, stays unlinked, and a project or company is matched only by its full title. A page the relink already tried is picked again once it gains a link its author wrote, so links added after extraction no longer need a paid re-extraction. Reported by @speech115 (#10588). Contributed by @Masashi-Ono0611 (#10590).
+
+### Docs
+- The local llama-server reranker guide and setup hint launch the server with `-b 2048 -ub 2048`, explain the HTTP 500 a 512-token physical batch gives on longer documents, and add a long-document check, since the doctor probe sends only short passages. Reported by @HirotakeMachiyama (#10614). Contributed by @Masashi-Ono0611 (#10615).
+
+**A Rust engine shadow seed of a large brain can now be given more time, and a seed that stopped can start over with one command.**
+
+### Added
+- `gbrain engine shadow seed` takes `--budget-minutes <n>` (or `GBRAIN_SHADOW_SEED_BUDGET_MINUTES`; `0` or `none` means no limit) and `--batch-rows <n>`. The defaults stay 30 minutes and 500 rows. Before, a seed that ran past 30 minutes always stopped, so a brain too large to copy in 30 minutes could not be seeded.
+- `gbrain engine shadow seed --restart` deletes the partial Rust store that a stopped seed left and seeds again from the start. Before, every rerun refused that store and the only way back was `gbrain engine shadow stop --delete`. It refuses a finished seed, a store another process holds and a store path that is a symbolic link. A seed still never resumes part-way, because every row it copies must come from one snapshot of the brain.
+
+### Changed
+- When a seed runs past its budget, the message names the flag that raises it and the `--restart` command to run.
+
 ## [0.60.784.0] - 2026-11-28
 
 **A Rust brain now stores link writes that carry a link kind or a resolution type, instead of refusing them.**
