@@ -338,6 +338,21 @@ describe('the budget covers sizing', () => {
   });
 });
 
+describe('the printed cleanup command', () => {
+  withAddon('quotes a retired path that holds a space, so it names one directory', async () => {
+    const spaced = mkdtempSync(join(tmpdir(), 'gbrain spaced home '));
+    dirs.push(spaced);
+    await withEnv({ TMPDIR: spaced }, () => inHome(async (_dir, run) => {
+      expect((await run(['seed'])).code).toBe(0);
+      const r = await run(['seed', '--reseed', '--yes']);
+      expect(r.code).toBe(0);
+      const line = r.errLines.find(l => l.includes('To free that space later:'))!;
+      const cmd = line.slice(line.indexOf('To free that space later: ') + 'To free that space later: '.length);
+      expect(cmd).toMatch(/^rm -r '.*gbrain spaced home .*\/retired\/[^']+'$/);
+    }));
+  });
+});
+
 describe('--json refusals', () => {
   const asJson = (r: Run) => {
     const doc = JSON.parse(r.out) as { ok: boolean; error: { code: string; reason: string; message: string; suggestion: string }; seed: { effects: { confirmed: string[] } } };
