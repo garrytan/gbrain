@@ -154,6 +154,7 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       if (shed > 0) d.tally.note('uncomparable', 'send_shed', shed, false, shed, shedQ);
       // The serving process can only report what it saw itself; a verdict (`comparable`, `unexplained_difference`) is made here, from a replay.
       if (event.outcome === 'capability_missing' || event.outcome === 'uncomparable') { d.tally.note(event.outcome, event.family ?? event.reason, 1, false, 1, ownQ); return; }
+      if (typeof event.op !== 'string') { d.tally.note('uncomparable', 'no_sample', 1, false, 1, ownQ); return; } // a malformed record never stops the child
       if (!PILOT_WRITES.has(event.op)) { d.tally.note('capability_missing', writeFamily(event.op), 1, false, 1, ownQ); return; } // an op this build does not compare (an older build's pilot list) is never counted
       if (!event.pre || !event.args) { d.tally.note('uncomparable', 'no_sample', 1, false, 1, ownQ); return; }
       // A sample another build made (older or newer) reads back other fields: compared, an identical write would read as a difference.

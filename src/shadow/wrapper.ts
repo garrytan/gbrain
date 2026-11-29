@@ -243,8 +243,8 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
       try {
         const routed = query.onlyDescribe ? asRaw(DESCRIBED_SQL, [], send) : asRaw(text, params, send);
         // Held (not sent yet): postgres.js reads the values one microtask after the query is sent, so they are copied then; a caller that changes them while the
-        // statement waits changes nothing it sends. Values the copy cannot take (a fragment of another query, a class instance) are sent as they are then.
-        if (!sent) void Promise.resolve().then(() => { if (sent || !Array.isArray(query.args)) return; const copied = copyArgs(query.args, true); if (copied.complete) values = copied.args; });
+        // statement waits changes nothing it sends. A value the copy cannot take (a fragment of another query, a class instance) alone is sent as it is then.
+        if (!sent) void Promise.resolve().then(() => { if (sent || !Array.isArray(query.args)) return; values = copyArgs(query.args, true).args; });
         // The wrapping's own outcome is the query's, which its caller holds; a wrapping that failed before the statement went out still sends it.
         if (isThenable(routed)) routed.then(undefined, () => { send(); }); else send();
       } catch { send(); }

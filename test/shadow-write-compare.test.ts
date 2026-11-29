@@ -2065,9 +2065,9 @@ describe('the argument copy a held call waits with', () => {
       }
     }
   });
-  test('a plain buffer, typed array, subarray and DataView are copied with intrinsics: same prototype, same bytes, a new object over their own range', () => {
+  test('a plain buffer, typed array and subarray are copied with intrinsics: same prototype, same bytes, a new object over their own range', () => {
     const base = new Uint8Array([1, 2, 3, 4, 5]);
-    const cases: ArrayBufferView[] = [Buffer.from([1, 2]), new Uint16Array([1, 2, 3]).subarray(1), new DataView(base.buffer, 1, 3), base.subarray(2)];
+    const cases: ArrayBufferView[] = [Buffer.from([1, 2]), new Uint16Array([1, 2, 3]).subarray(1), base.subarray(2)];
     for (const v of cases) {
       const copied = copyArgs([v]);
       expect(copied.complete).toBe(true);
@@ -2077,6 +2077,53 @@ describe('the argument copy a held call waits with', () => {
       expect(Buffer.from(out.buffer, out.byteOffset, out.byteLength).equals(Buffer.from(v.buffer, v.byteOffset, v.byteLength))).toBe(true);
       expect(out.buffer).not.toBe(v.buffer);
     }
+  });
+});
+
+describe('a DataView argument is never copied: it stays the caller\'s own, and the values around it are copied', () => {
+  test('a DataView with an own data property arrives unchanged, so a JSON write of it keeps that property', () => {
+    const v = new DataView(new ArrayBuffer(1)); (v as unknown as { note: string }).note = 'kept';
+    const arg = { meta: { blob: v } };
+    const copied = copyArgs(['a', arg], true);
+    expect(copied.complete).toBe(false);
+    expect(JSON.stringify(copied.args[1])).toBe(JSON.stringify(arg)); // {"meta":{"blob":{"note":"kept"}}}
+    expect((copied.args[1] as typeof arg).meta.blob).toBe(v);
+  });
+  test('copying the arguments never runs a DataView buffer\'s species constructor', () => {
+    let calls = 0;
+    const own = new ArrayBuffer(4);
+    Object.defineProperty(own, 'constructor', { value: { [Symbol.species]: function (n: number) { calls++; return new ArrayBuffer(n); } } });
+    class Species extends ArrayBuffer { static get [Symbol.species]() { calls++; return ArrayBuffer; } }
+    for (const v of [new DataView(own, 1, 2), new DataView(new Species(4), 1, 2)]) {
+      const copied = copyArgs([v], true);
+      expect(copied.complete).toBe(false);
+      expect(copied.args[0]).toBe(v);
+    }
+    expect(calls).toBe(0);
+  });
+  test('a DataView over shared memory does not throw and does not fall back to the whole original list: the values around it are copied', () => {
+    const shared = new SharedArrayBuffer(2);
+    const plain = { slug: 'people/alice-example' }; const v = new DataView(shared);
+    const args: unknown[] = [plain, v];
+    const copied = copyArgs(args, true);
+    expect(copied.complete).toBe(false);
+    expect(copied.args).not.toBe(args);
+    expect(copied.args[0]).not.toBe(plain); expect(copied.args[0]).toEqual(plain);
+    expect(copied.args[1]).toBe(v);
+  });
+});
+
+describe('a malformed write record never stops the comparison child', () => {
+  test('a write record with no op, or a non-string op, is booked uncomparable and the next sample still settles', async () => {
+    const dir = tmp();
+    const comparer = fakeComparer(dir);
+    const pre = { sources: [], pages: [], links: [] };
+    await settle(comparer, [
+      { t: 'write', v: WRITE_SAMPLE_FORMAT, args: [], pre, post: { pages: [], links: [] } } as never,
+      { t: 'write', op: 7, v: WRITE_SAMPLE_FORMAT, args: [], pre, post: { pages: [], links: [] } } as never,
+      { t: 'write', op: 'softDeletePages', v: WRITE_SAMPLE_FORMAT, args: encodeArgs([['notes/a-example']]) as unknown[], pre, post: { pages: [null], links: [] } },
+    ]);
+    expect(comparer.counts()).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, capability_missing: 1 });
   });
 });
 

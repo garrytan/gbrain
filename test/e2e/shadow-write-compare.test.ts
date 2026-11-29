@@ -487,6 +487,25 @@ const ACME = 'companies/acme-example';
     }
   }, 120_000);
 
+  test('(c4) a write whose arguments hold a DataView is never sampled (uncopyable_args): the primary writes the DataView the caller passed, own data included', async () => {
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
+        const blob = new DataView(new ArrayBuffer(1)); (blob as unknown as { note: string }).note = 'kept';
+        await wrapped.putPage(ALICE, { type: 'person', title: 'Alice Example', compiled_truth: 'body', timeline: '', frontmatter: { blob } } as never);
+        if (rate) await until(() => ofOp(inbox, 'putPage').length >= 1);
+        const row = (await f.e.executeRaw<{ fm: unknown }>('SELECT frontmatter AS fm FROM pages WHERE slug = $1', [ALICE]))[0]!;
+        const fm = (typeof row.fm === 'string' ? JSON.parse(row.fm) : row.fm) as Record<string, unknown>;
+        return { blob: fm.blob, samples: ofOp(inbox, 'putPage').map((e) => [e.outcome ?? 'sample', e.reason ?? '']) };
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off.blob).toEqual({ note: 'kept' });
+    expect(on.blob).toEqual(off.blob);
+    expect(on.samples).toEqual([['uncomparable', 'uncopyable_args']]);
+  }, 120_000);
+
   // The named residual (ruling EMBER-lane12:1457-PST, census: no production call passes a class instance to an engine member in a transaction): a class instance is
   // never copied, so a call made while the sampled write ahead of it reads its preimage waits with the caller's own object, and a change made before that read ends
   // reaches the primary. The window is the running read, at most its 2-second limit (measured by p7s-3).
@@ -616,6 +635,33 @@ const ACME = 'companies/acme-example';
           if (rate) await untilAsync(lock.reading);
           const params: unknown[] = [ALICE, '0.75'];
           const sent = (tx as unknown as { sql: { unsafe: (t: string, p: unknown[]) => Promise<unknown> } }).sql.unsafe('UPDATE pages SET emotional_weight = $2 WHERE slug = $1', params);
+          const done = Promise.resolve(sent); // sent now: postgres.js reads the values one microtask later
+          await new Promise((r) => setTimeout(r, 0));
+          params[0] = ACME;
+          lock.release();
+          await Promise.all([gate, done]);
+        });
+        await lock.locker;
+        return weightsOf(f.e);
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
+    expect(on).toEqual(off);
+  }, 120_000);
+
+  test('(r4) a driver statement queued while the sampled write ahead of it reads its preimage, with a buffer the copy cannot take beside its row selector, changed during the wait, sends what sampling off sends', async () => {
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
+        const lock = await lockLinks(f.e, rate === 1);
+        await wrapped.transaction(async (tx: BrainEngine) => {
+          const gate = closeGate(tx);
+          if (rate) await untilAsync(lock.reading);
+          const blob = Buffer.from([1]); Object.defineProperty(blob, 'slice', { value: Buffer.prototype.slice, configurable: true }); // an own slice: never copied
+          const params: unknown[] = [ALICE, '0.75', blob];
+          const sent = (tx as unknown as { sql: { unsafe: (t: string, p: unknown[]) => Promise<unknown> } }).sql.unsafe('UPDATE pages SET emotional_weight = $2 WHERE slug = $1 AND $3::bytea IS NOT NULL', params);
           const done = Promise.resolve(sent); // sent now: postgres.js reads the values one microtask later
           await new Promise((r) => setTimeout(r, 0));
           params[0] = ACME;

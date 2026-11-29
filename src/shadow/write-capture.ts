@@ -335,9 +335,9 @@ export const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRe
 
 const EXACT_BUILT_INS: ReadonlySet<object> = new Set([Date.prototype, Map.prototype, Set.prototype, ArrayBuffer.prototype, DataView.prototype,
   ...[Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array].map((t) => t.prototype)]);
-// A view is copied with these intrinsics only, never its own methods; one with any own symbol or one of these own names is not copied (the driver would use them).
+// A view is copied with these intrinsics only, never its own methods; one with any own symbol or one of these own names is not copied (the driver would use them). A DataView is never copied.
 const VIEW_OWN = ['toJSON', 'toString', 'valueOf', 'slice', 'subarray', 'buffer', 'byteOffset', 'byteLength', 'length', 'constructor'];
-const TYPED_SLICE = Object.getPrototypeOf(Uint8Array.prototype).slice as (this: unknown) => unknown; const BUFFER_SLICE = ArrayBuffer.prototype.slice;
+const TYPED_SLICE = Object.getPrototypeOf(Uint8Array.prototype).slice as (this: unknown) => unknown;
 
 /**
  * The argument list as the caller passed it, copied when the call is made, and whether the copy is whole. A call the hold point queues, and a sampled write whose
@@ -364,10 +364,10 @@ export function copyArgs(args: unknown[], pin = false): { args: unknown[]; compl
     if (v instanceof Date || v instanceof Map || v instanceof Set || v instanceof ArrayBuffer || ArrayBuffer.isView(v) || v instanceof Promise) {
       const exact = Buffer.isBuffer(v) ? proto === Buffer.prototype : EXACT_BUILT_INS.has(proto);
       const view = ArrayBuffer.isView(v) && (Object.getOwnPropertySymbols(v).length > 0 || VIEW_OWN.some((k) => Object.hasOwn(v, k)));
-      if (!exact || view || (!ArrayBuffer.isView(v) && Reflect.ownKeys(v).length > 0)) { complete = false; return v; } // a view by its prototype and a closed list of own names, never its indexes
+      if (!exact || view || v instanceof DataView || (!ArrayBuffer.isView(v) && Reflect.ownKeys(v).length > 0)) { complete = false; return v; } // a view by its prototype and a closed list of own names, never its indexes
     }
     if (v instanceof Date) { const out = new Date(v.getTime()); seen.set(v, out); return out; }
-    if (ArrayBuffer.isView(v)) { const out = Buffer.isBuffer(v) ? Buffer.from(v) : v instanceof DataView ? new DataView(Reflect.apply(BUFFER_SLICE, v.buffer, [v.byteOffset, v.byteOffset + v.byteLength]) as ArrayBuffer) : Reflect.apply(TYPED_SLICE, v, []); seen.set(v, out); return out; }
+    if (ArrayBuffer.isView(v)) { const out = Buffer.isBuffer(v) ? Buffer.from(v) : Reflect.apply(TYPED_SLICE, v, []); seen.set(v, out); return out; }
     if (v instanceof ArrayBuffer) { const out = v.slice(0); seen.set(v, out); return out; }
     if (v instanceof Map) { const out = new Map(); seen.set(v, out); for (const [k, x] of v) out.set(copy(k), copy(x)); return out; }
     if (v instanceof Set) { const out = new Set(); seen.set(v, out); for (const x of v) out.add(copy(x)); return out; }
