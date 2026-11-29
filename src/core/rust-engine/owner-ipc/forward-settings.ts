@@ -8,16 +8,22 @@
  * runs, naming each setting that differs, so a second process with other settings gets a refusal instead of a write
  * that lands somewhere it did not configure.
  *
- * - schema_pack and content_checks: every write but the skill writes rewrites page markdown through page preparation
- *   (persistence/page-prepare.ts, page-append.ts), which applies the schema pack of the TARGET source (the write's
- *   `source_id`, else the caller's source) and the content checks (import-screen.ts `loadImportSanityConfig`:
- *   content_sanity, operator junk patterns, GBRAIN_NO_SANITY, the write gate). Both are read as that preparation reads
- *   them: the process's config file and environment over the brain's DB config plane.
- * - storage.*: delete_page only, whose purge deletes stored files (persistence/page-purge.ts `finishPagePurge`): the
- *   backend, bucket, prefix, region, endpoint and project URL, and a local directory as an absolute path.
- * - embedding.* and ai.provider_chat_options: remember only, the one forwarded write that calls a provider while its
- *   caller waits (facts/single-prepare.ts `prepareFactEmbedding`): whether it sends the fact text at all, and when it
- *   does, the embedding model, dimensions, the provider's endpoint and the provider chat options.
+ * - schema_pack, content_checks, env.GBRAIN_MAX_CHUNK_TOKENS and content_classifier: every write but the skill writes
+ *   rewrites page markdown through page preparation (persistence/page-prepare.ts, page-append.ts), which applies the
+ *   schema pack of the TARGET source (the write's `source_id`, else the caller's source; never a per-call pack, which
+ *   preparation does not read), the content checks (import-screen.ts `loadImportSanityConfig`: content_sanity,
+ *   operator junk patterns, GBRAIN_NO_SANITY, the write gate), the chunk size the environment sets and the content
+ *   classifier (GBRAIN_GUARDRAILS_MODULE and the providers registered). They are read as that preparation reads them:
+ *   the process's config file and environment over the brain's DB config plane. The chunk size compared is the raw
+ *   variable, not the effective cap, which also depends on the model and on caps the process learned. The page's
+ *   embedding is a job the owner's queue runs with the owner's settings, as any queued job does.
+ * - storage.*: a delete_page with `purge: true` only, which deletes stored files (persistence/page-purge.ts
+ *   `finishPagePurge`): the backend, bucket, prefix, region, endpoint and project URL, and a local directory as an
+ *   absolute path. A soft delete removes no stored file, so its storage is not compared.
+ * - embedding.*: remember only, the one forwarded write that calls a provider while its caller waits
+ *   (facts/single-prepare.ts `prepareFactEmbedding`): whether it sends the fact text at all, and when it does, the
+ *   embedding model, dimensions and the provider's endpoint. Provider chat options are not compared: the embedding
+ *   call builds its options from the dimensions (gateway.ts dimsProviderOptions), and only chat calls read them.
  */
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -69,11 +75,14 @@ async function storageValues(engine: BrainEngine, config: GBrainConfig | undefin
   return out;
 }
 
-/** The pack page preparation applies to the target source (or the code it fails with). */
-async function schemaPackValue(engine: BrainEngine, sourceId: string, perCall: unknown): Promise<unknown> {
+/**
+ * The pack page preparation applies to the target source (or the code it fails with). It loads the pack with no
+ * per-call choice (page-prepare.ts, page-append.ts), so a `schema_pack` parameter of the write is not read here either.
+ */
+async function schemaPackValue(engine: BrainEngine, sourceId: string): Promise<unknown> {
   try {
     const { loadActivePackForEngine, approvedSchemaIdentity } = await import('../../schema-pack/engine-resolution.ts');
-    const pack = await loadActivePackForEngine(engine, { remote: false, sourceId, ...(typeof perCall === 'string' ? { perCall } : {}) });
+    const pack = await loadActivePackForEngine(engine, { remote: false, sourceId });
     const { identity, resolvedManifestHash } = approvedSchemaIdentity(pack);
     return { identity, resolvedManifestHash };
   } catch (error) {
@@ -89,6 +98,12 @@ async function contentChecksValue(engine: BrainEngine): Promise<unknown> {
   } catch (error) {
     return { unresolved: (error as { code?: unknown }).code ?? (error as Error).name ?? 'error' };
   }
+}
+
+/** The content classifier import-file.ts runs on the page (guardrails.ts): the module the env names and the providers registered. */
+async function contentClassifierValue(): Promise<unknown> {
+  const { guardrailProviderIds } = await import('../../guardrails.ts');
+  return { module: process.env.GBRAIN_GUARDRAILS_MODULE?.trim() || null, providers: guardrailProviderIds() };
 }
 
 /** The source a page write targets, as pageMutationSource resolves it: its `source_id`, else the caller's. */
@@ -133,7 +148,7 @@ async function rememberValues(engine: BrainEngine, config: GBrainConfig | undefi
   // The preparation runs with this process's persistence consumer's config when one runs for the engine.
   const disabled = await factEmbeddingDisabled(engine, persistenceConsumerConfig(engine) ?? config);
   const sends = !disabled && withEngineScope(engine, () => gateway.isAvailable('embedding'));
-  if (!sends) return { 'embedding.sends': false, 'embedding.model': null, 'embedding.dimensions': null, 'embedding.endpoint': null, 'ai.provider_chat_options': null };
+  if (!sends) return { 'embedding.sends': false, 'embedding.model': null, 'embedding.dimensions': null, 'embedding.endpoint': null };
   let gw: AIGatewayConfig;
   try { gw = withEngineScope(engine, () => gateway.requireConfig()); } catch { gw = buildGatewayConfig(config ?? ({} as GBrainConfig)); }
   return {
@@ -141,7 +156,6 @@ async function rememberValues(engine: BrainEngine, config: GBrainConfig | undefi
     'embedding.model': withEngineScope(engine, () => gateway.getEmbeddingModel()),
     'embedding.dimensions': gw.embedding_dimensions,
     'embedding.endpoint': await embeddingEndpoint(gw),
-    'ai.provider_chat_options': gw.provider_chat_options,
   };
 }
 
@@ -163,14 +177,17 @@ async function withDbPlane(engine: BrainEngine, config: GBrainConfig | undefined
 export async function forwardedSettings(engine: BrainEngine, config: GBrainConfig | undefined, write: ForwardedWrite): Promise<ForwardedSettings> {
   const values: Record<string, unknown> = {};
   if (!SKILL_WRITES.has(write.name)) {
-    values.schema_pack = await schemaPackValue(engine, await targetSource(write), write.params.schema_pack);
+    values.schema_pack = await schemaPackValue(engine, await targetSource(write));
     values.content_checks = await contentChecksValue(engine);
+    values['env.GBRAIN_MAX_CHUNK_TOKENS'] = process.env.GBRAIN_MAX_CHUNK_TOKENS?.trim() || null;
+    values.content_classifier = await contentClassifierValue();
   }
-  if (write.name === 'delete_page' || write.name === 'remember') {
+  const purge = write.name === 'delete_page' && write.params.purge === true;
+  if (purge || write.name === 'remember') {
     // Both sides read the config with the brain's DB plane merged in, as the owner runs the handler (owner-ops.ts
     // effectiveConfig), so a setting stored only in the brain reads the same in both processes.
     const merged = await withDbPlane(engine, config);
-    if (write.name === 'delete_page') Object.assign(values, await storageValues(engine, merged, write.cwd));
+    if (purge) Object.assign(values, await storageValues(engine, merged, write.cwd));
     else Object.assign(values, await rememberValues(engine, merged));
   }
   return Object.fromEntries(Object.entries(values).map(([name, value]) => [name, digest(value)]));

@@ -2,9 +2,9 @@
  * Saves from a second process while another long-running gbrain process owns a Rust brain.
  *
  * 1. Protects: while `gbrain jobs work` (the worker autopilot starts) owns a Rust brain, a second `gbrain` process
- *    saves memory, tags, links, timeline entries, takes and page deletes with the same exit code and the same output
+ *    saves memory, tags, timeline entries, takes and page deletes with the same exit code and the same output
  *    a PGLite brain gives (src/core/operation-load.ts sends the trusted local CLI's journaled writes whole to the
- *    owner, owner-ipc/whole-op.ts). The same sequence under a Rust `gbrain serve` owner (the persistence-socket path)
+ *    owner, owner-ipc/whole-op.ts); its link and unlink refuse, naming the operation, and write nothing. The same sequence under a Rust `gbrain serve` owner (the persistence-socket path)
  *    gives the same output as under a PGLite `gbrain serve`, so that path is pinned against its own topology.
  * 2. Fails on: a second process that refuses a save with `engine_capability_missing` (reason `transactions`) because
  *    the owner is not a serve; output (JSON, exit code or stderr) that differs from PGLite for any save; a dry run sent
@@ -328,13 +328,20 @@ describeRust('a second process saves while another gbrain process owns a Rust br
     expect(pages(rows)).toEqual(pages(inProcess));
   }, 1_800_000);
 
-  // Value: protects=CLI saves (remember, forget, tag, link, timeline, takes, delete and the rest) while autopilot's jobs worker owns a Rust brain, under the caller's own writer grant, with the caller's storage directory, source and session; fails_when=a save refuses engine_capability_missing (transactions), runs under the owner's grant, deletes a blob relative to the owner's directory, or prints anything PGLite does not; why_new=no test ran a real CLI save against a real jobs-work owner; seam=none; no_claim=put_skill, delete_skill and import_skill_proposal (not in the sequence); extract_facts stays in process (the next test)
-  test('`gbrain jobs work` owns the Rust brain: output is identical to PGLite', async () => {
+  // Value: protects=CLI saves (remember, forget, tag, timeline, takes, delete and the rest) while autopilot's jobs worker owns a Rust brain, under the caller's own writer grant, with the caller's storage directory, source and session, and the link writes' named refusal; fails_when=a save refuses engine_capability_missing (transactions), runs under the owner's grant, deletes a blob relative to the owner's directory, prints anything PGLite does not, or a link write is sent to the owner; why_new=no test ran a real CLI save against a real jobs-work owner; seam=none; no_claim=put_skill, delete_skill and import_skill_proposal (not in the sequence); extract_facts stays in process (the next test)
+  test('`gbrain jobs work` owns the Rust brain: output is identical to PGLite, and link writes refuse by name', async () => {
     const [baseline, { arm, rows: all }] = await Promise.all([pglite(), armRun('rust-jobs', 'rust', 'jobs work')]);
     const rows = splitWriterLog(all);
     expect(arm.proc?.exitCode ?? null).toBeNull();
     expect(rows.logged).toEqual([]);
-    expect(rows.rows).toEqual(splitWriterLog(baseline).rows);
+    // link and unlink are not sent to a jobs-work owner (whole-op.ts OWNER_REFUSED_LINK_WRITES): each refuses, naming
+    // its operation, and writes nothing; with link refused, unlink has nothing to remove, so the brain ends the same.
+    const links: Record<string, string> = { link: 'add_link', unlink: 'remove_link' };
+    expect(rows.rows.filter(row => row.label in links).map(row => ({ label: row.label, exitCode: row.exitCode,
+      named: (row.stdout + row.stderr).includes(`${links[row.label]} cannot run from a second process`) })))
+      .toEqual(Object.keys(links).map(label => ({ label, exitCode: 1, named: true })));
+    const others = (all: Transcript) => all.filter(row => !(row.label in links));
+    expect(others(rows.rows)).toEqual(others(splitWriterLog(baseline).rows));
   }, 1_800_000);
 
   // Value: protects=a second process's plain saves while a jobs worker owns a Rust brain are not refused over settings they never read; fails_when=add_tag via `gbrain call` refuses owner_settings over a DB-only setting (review finding GPT 7, p5), `gbrain put` refuses over an extra STRIPE_API_KEY (GPT 8), or a plain put or tag fails; why_new=the settings gate compared every setting for every write; seam=none; no_claim=a provider call (no key reaches any child), so extract_facts' refusal at its write (it skips first here)

@@ -10,8 +10,9 @@
  * the in-process call would.
  *
  * Before the handler runs, the owner computes its own values of the settings that write reads (forward-settings.ts:
- * the target source's schema pack and the content checks for page writes, storage for delete_page with a relative
- * directory resolved against the caller's working directory, the fact embedding's provider settings for remember) and
+ * the target source's schema pack, the content checks, GBRAIN_MAX_CHUNK_TOKENS and the content classifier for page
+ * writes, storage for a purge with a relative directory resolved against the caller's working directory, the fact
+ * embedding's provider settings for remember) and
  * compares them with the hashes the caller sent. Any difference refuses the write
  * (`engine_capability_missing`, reason `owner_settings`, naming each setting); nothing is written and no provider is
  * called. The handler then runs with the owner's config, its local storage directory resolved against the caller's

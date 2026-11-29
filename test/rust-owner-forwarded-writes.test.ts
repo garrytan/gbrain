@@ -6,18 +6,19 @@
  * 1. Protects: a forwarded save whose caller stopped waiting (cancel, closed connection) carries a request id the error
  *    names, so a retry with that id gives exactly one take, timeline entry or fact; the reads that confirm it
  *    (get_write_request, get_page, the take list), and the retry itself, wait while the earlier call still runs. Each
- *    operation's advice names a command that really answers for it (put_pages' batch status, a remember batch replay, a
- *    link read where an unmanaged brain keeps no receipt). An owner that does not list an operation in its hello
- *    refuses it at the client, typed, and runs nothing; extract_facts is never sent. An owner whose settings for that
- *    write are not the caller's (the target source's schema pack, the content checks, a purge's storage, remember's
- *    embedding provider settings) refuses it, typed and naming the setting, and runs nothing; a setting the write never
- *    reads (another provider key, a DB-only setting) does not refuse it. A relative local_dir names the caller's
+ *    operation's advice names a command that really answers for it (put_pages' batch status, a remember batch replay).
+ *    An owner that does not list an operation in its hello refuses it at the client, typed, and runs nothing;
+ *    extract_facts is never sent, and the link writes are refused at the client, named. An owner whose settings for
+ *    that write are not the caller's (the target source's schema pack, whatever pack the call names, the content checks,
+ *    the chunk size, the content classifier, a purge's storage, remember's embedding provider settings) refuses it,
+ *    typed and naming the setting, and runs nothing; a setting the write never reads (another provider key, a DB-only
+ *    setting, chat options for remember, storage for a soft delete) does not refuse it. A relative local_dir names the caller's
  *    directory; put_pages without a request id refuses as in process.
  * 2. Fails on: an `outcome_unknown` error with no request id, a retry that writes a second row, a confirming read that
  *    answers while the abandoned write can still commit, advice whose command does not answer for the write, a write
  *    run by an owner that did not say it runs it or that has other settings for it, a write refused over a setting it
- *    never reads, extract_facts reaching the owner, a relative local_dir sent as is, or a put_pages call the owner gives
- *    a request id the caller never sent.
+ *    never reads, extract_facts or a link write reaching the owner, a relative local_dir sent as is, or a put_pages
+ *    call the owner gives a request id the caller never sent.
  * 3. Existing coverage: test/rust-owner-ipc-orphans.test.ts holds store-member reads behind a store-member write; no
  *    test covered a registry operation sent whole. test/rust-owner-client-writes.serial.test.ts runs the saves end to
  *    end with real processes but cannot stop a call halfway.
@@ -38,6 +39,7 @@ import { OWNER_FORWARDED_OPERATIONS, OWNER_RUN_OPERATION } from '../src/core/rus
 import { forwardedSettings } from '../src/core/rust-engine/owner-ipc/forward-settings.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { registerGuardrailProvider, unregisterGuardrailProvider } from '../src/core/guardrails.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
@@ -257,20 +259,6 @@ describe('a forwarded write whose caller stopped waiting', () => {
     expect(facts).toEqual(['batch fact one', 'batch fact two']);
   }, 60_000);
 
-  test('add_link on a brain without managed persistence: the advice promises no replay and reads the links', async () => {
-    const requestId = crypto.randomUUID();
-    const error = await abandonedThenEnded('add_link', { from: 'advice/from', to: 'advice/to', link_type: 'mentions', request_id: requestId });
-    expect(error.suggestion).toContain('keeps no receipt');
-    expect(error.suggestion).not.toContain('never writes it twice');
-    expect(error.fix?.argv).toEqual(['gbrain', 'links', 'advice/from']);
-    expect(JSON.stringify(await runFix(error.fix as never))).toContain('advice/to');
-    const client = await clientOf(served.socketPath);
-    try {
-      const receipt = await operations.get_write_request!(localCtx(client.engine), { request_id: requestId }).then(() => null, e => e as OperationError);
-      expect(receipt?.code).toBe('not_found');
-    } finally { client.close(); }
-  }, 60_000);
-
   // Value: protects=a relative local_dir names the caller's directory, as in process; fails_when=it reaches the owner as is and the owner resolves it in its own working directory; why_new=a forwarded write sent its params unchanged; seam=gated runOperation keeps the params it received; no_claim=the take's own local_dir check
   test('a relative local_dir reaches the owner resolved against the caller\'s directory', async () => {
     const before = gated.state.args.length;
@@ -372,6 +360,22 @@ describe('an owner that does not say it runs an operation', () => {
       expect(gated.state.ran).toBe(0);
     } finally { client.close(); }
   }, 60_000);
+
+  // Value: protects=a link write from a second process is never sent to the owner, where a lost answer on a brain without managed persistence could not be read back or replayed; fails_when=the client sends add_link or remove_link to the owner (the owner ran it), or the refusal does not name the operation; why_new=link writes were forwarded with advice that could promise no replay (review round p6, ruling D); seam=real owner socket whose hello lists both; no_claim=a gbrain serve's persistence socket (the serial test runs links there)
+  test('add_link and remove_link are refused at the client, named, even by an owner whose hello lists them: the owner runs nothing', async () => {
+    const { server, gated } = await serveWith('links', [...OWNER_FORWARDED_OPERATIONS, 'add_link', 'remove_link']);
+    const client = await clientOf(server.socketPath);
+    try {
+      for (const op of ['add_link', 'remove_link']) {
+        const error = await operations[op]!(localCtx(client.engine), { from: 'old/page', to: 'old/new', link_type: 'mentions', request_id: crypto.randomUUID() })
+          .then(() => null, e => e as OperationError);
+        expect({ op, code: error?.code, reason: error?.reason, named: String(error?.message).startsWith(`${op} cannot run from a second process`),
+          detail: String(error?.detail ?? '').includes(`member=${op}`) && String(error?.detail ?? '').includes('written=nothing') })
+          .toEqual({ op, code: 'engine_capability_missing', reason: 'owner_link_writes', named: true, detail: true });
+      }
+      expect(gated.state.ran).toBe(0);
+    } finally { client.close(); }
+  }, 60_000);
 });
 
 describe('an owner whose settings are not the caller\'s', () => {
@@ -421,6 +425,18 @@ describe('an owner whose settings are not the caller\'s', () => {
       expect(String(refused!.detail)).toContain('written=nothing');
       expect(refused!.message).toContain('storage.bucket');
       expect(await owner.getPage('settings/purged')).not.toBeNull();
+    } finally { client.close(); }
+  }, 60_000);
+
+  // Value: protects=a soft delete, which removes no stored file, runs from a process whose storage differs; fails_when=it refuses owner_settings over storage it never reads (review round p6, ruling E); why_new=storage was compared for every delete_page; seam=real owner socket, owner and caller storage configs that differ; no_claim=a purge (the test above)
+  test('a soft delete whose caller names another bucket runs: storage is compared only for a purge', async () => {
+    await operations.put_page!(localCtx(owner), { slug: 'settings/soft', content: page('Soft'), request_id: crypto.randomUUID() });
+    const client = await clientOf(served.socketPath);
+    try {
+      const deleted = await operations.delete_page!(localCtx(client.engine, s3('caller-bucket')), { slug: 'settings/soft', force: true, request_id: crypto.randomUUID() })
+        .then(() => null, e => e as OperationError);
+      expect(deleted).toBeNull();
+      expect(await owner.getPage('settings/soft')).toBeNull();
     } finally { client.close(); }
   }, 60_000);
 
@@ -497,6 +513,19 @@ describe('an owner whose settings are not the caller\'s', () => {
     } finally { await owner.unsetConfig('schema_pack.source.side'); }
   }, 60_000);
 
+  // Value: protects=the pack compared is the one page preparation applies, which reads no per-call pack; fails_when=a schema_pack parameter makes both sides hash the same named pack and the owner writes with its own, other pack (review round p6, ruling A); why_new=the comparison loaded the pack with the write's schema_pack parameter; seam=real owner socket, the target source's pack changed while the owner holds the call; no_claim=what either pack does to the page
+  test('a put_page naming schema_pack gbrain-base into a source whose pack differs in the owner refuses, naming schema_pack', async () => {
+    await owner.executeRaw(`INSERT INTO sources (id, name) VALUES ('side', 'side') ON CONFLICT DO NOTHING`);
+    await owner.setConfig('schema_pack.source.side', 'gbrain-creator');
+    try {
+      const refused = await heldCall('put_page', { slug: 'settings/per-call', source_id: 'side', schema_pack: 'gbrain-base', content: page('Per call'), request_id: crypto.randomUUID() },
+        start => start(), () => owner.setConfig('schema_pack.source.side', 'gbrain-investor'));
+      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+      expect(String(refused!.detail)).toContain('setting=schema_pack');
+      expect(await owner.getPage('settings/per-call', { sourceId: 'side' })).toBeNull();
+    } finally { await owner.unsetConfig('schema_pack.source.side'); }
+  }, 60_000);
+
   // Value: protects=a put_page whose content checks differ between caller and owner (GBRAIN_NO_SANITY, content_sanity, the write gate) refuses; fails_when=the owner screens the page with checks the caller did not have (review finding GPT 6, p5); why_new=content checks were not compared; seam=real owner socket, the caller's environment differs while it computes its settings; no_claim=what the checks reject
   test('a put_page whose caller had the content checks off refuses, naming content_checks, and writes nothing', async () => {
     const refused = await heldCall('put_page', { slug: 'settings/unchecked', content: page('Unchecked'), request_id: crypto.randomUUID() },
@@ -504,6 +533,28 @@ describe('an owner whose settings are not the caller\'s', () => {
     expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
     expect(String(refused!.detail)).toContain('setting=content_checks');
     expect(await owner.getPage('settings/unchecked')).toBeNull();
+  }, 60_000);
+
+  // Value: protects=a put_page from a process with another chunk size refuses; fails_when=the owner chunks the page with its own GBRAIN_MAX_CHUNK_TOKENS (review round p6, ruling C); why_new=the chunk size was not compared; seam=real owner socket, the caller's environment differs while it computes its settings; no_claim=the effective cap (model and learned caps)
+  test('a put_page whose caller set GBRAIN_MAX_CHUNK_TOKENS refuses, naming it, and writes nothing', async () => {
+    const refused = await heldCall('put_page', { slug: 'settings/chunked', content: page('Chunked'), request_id: crypto.randomUUID() },
+      start => withEnv({ GBRAIN_MAX_CHUNK_TOKENS: '256' }, start), () => {});
+    expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+    expect(String(refused!.detail)).toContain('setting=env.GBRAIN_MAX_CHUNK_TOKENS');
+    expect(await owner.getPage('settings/chunked')).toBeNull();
+  }, 60_000);
+
+  // Value: protects=a put_page refuses when the owner runs a content classifier the caller does not; fails_when=the owner sends the page to a classifier the caller never registered (review round p6, ruling C); why_new=the GBRAIN_GUARDRAILS_MODULE classifier was not compared; seam=real owner socket, a provider registered while the owner holds the call; no_claim=what the classifier does
+  test('a put_page whose owner registered a content classifier the caller did not refuses, naming content_classifier, and writes nothing', async () => {
+    let classified = 0;
+    try {
+      const refused = await heldCall('put_page', { slug: 'settings/classified', content: page('Classified'), request_id: crypto.randomUUID() },
+        start => start(), () => registerGuardrailProvider({ id: 'test-owner-classifier', classify: () => { classified++; } }));
+      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+      expect(String(refused!.detail)).toContain('setting=content_classifier');
+      expect(classified).toBe(0);
+      expect(await owner.getPage('settings/classified')).toBeNull();
+    } finally { unregisterGuardrailProvider('test-owner-classifier'); }
   }, 60_000);
 
   // Value: protects=add_tag from a caller whose config lacks a setting the owner reads from the brain's DB runs; fails_when=the owner refuses it over embedding_multimodal, a setting no tag write reads (review finding GPT 7, p5); why_new=multimodal settings were compared for every write, from configs merged differently; seam=real owner socket, a DB-only setting in the owner's merged config; no_claim=multimodal embedding
@@ -518,19 +569,20 @@ describe('an owner whose settings are not the caller\'s', () => {
     } finally { client.close(); await owner.unsetConfig('embedding_multimodal'); }
   }, 60_000);
 
-  // Value: protects=remember refuses when the owner's provider chat options are not the caller's; fails_when=the owner runs it with other provider_chat_options (review finding A, p5); why_new=provider_chat_options was not hashed; seam=real owner socket, the gateway's options changed while the owner holds the call, a counting embed transport; no_claim=what the options change
-  test('remember whose provider chat options differ in the owner refuses, naming ai.provider_chat_options, with no provider call', async () => {
+  // Value: protects=remember runs when only the provider chat options differ, which its embedding never reads; fails_when=it refuses owner_settings over ai.provider_chat_options (review round p6, ruling B); why_new=provider_chat_options was compared for remember; seam=real owner socket, the gateway's chat options changed while the owner holds the call, an embed transport that answers; no_claim=chat calls, which do read the options
+  test('remember whose provider chat options differ in the owner, with the same embedding settings, runs and saves the fact', async () => {
     const gateway = (options: Record<string, unknown>) => configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536,
       env: { OPENAI_API_KEY: 'test' }, provider_chat_options: { openai: options } } as never);
     gateway({ a: 1 });
+    __setEmbedTransportForTests((async ({ values }: { values: string[] }) => { embedCalls++; return { embeddings: values.map(() => new Array(1536).fill(0.01)) }; }) as never);
     try {
-      const calls = embedCalls;
-      const refused = await heldCall('remember', { fact: 'a fact with other options', entity: 'settings/fact', content_origin: 'user_said', provenance: 'test' },
+      const ran = await heldCall('remember', { fact: 'a fact with other chat options', entity: 'settings/fact', content_origin: 'user_said', provenance: 'test', request_id: crypto.randomUUID() },
         start => start(), () => gateway({ a: 2 }));
-      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
-      expect(String(refused!.detail)).toContain('setting=ai.provider_chat_options');
-      expect(embedCalls).toBe(calls);
-      expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).not.toContain('a fact with other options');
-    } finally { resetGateway(); }
+      expect(ran).toBeNull();
+      expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).toContain('a fact with other chat options');
+    } finally {
+      __setEmbedTransportForTests((async () => { embedCalls++; throw new Error('no provider call is expected'); }) as never);
+      resetGateway();
+    }
   }, 60_000);
 });

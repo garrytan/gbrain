@@ -110,6 +110,11 @@ export function hasGuardrails(): boolean {
   return providers.size > 0;
 }
 
+/** The ids of the registered providers, sorted: which content classifier this process runs on a write. */
+export function guardrailProviderIds(): string[] {
+  return [...providers.keys()].sort();
+}
+
 /**
  * Consult every registered guardrail for this boundary. Returns `void` — the
  * result is never surfaced to the caller, by design (observe-only invariant).
