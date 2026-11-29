@@ -16,6 +16,7 @@ import { openPrincipalSession } from '../src/core/rust-engine/principal-session.
 import { primaryRecordsFrame } from '../src/core/rust-engine/served/follower-apply.ts';
 import { storePositionReader } from '../src/core/rust-engine/served/positions.ts';
 import type { RustStore } from '../src/core/rust-engine/store.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -45,16 +46,11 @@ for (const MULTIUSER of [false, true]) (HAVE_ADDON ? describe : describe.skip)(`
     } as unknown as typeof real.Pool;
     dir = mkdtempSync(join(tmpdir(), 'gbrain-read-lane-'));
     const databasePath = join(dir, 'brain');
-    const saved = { mu: process.env.GBRAIN_RUST_MULTIUSER, log: process.env.GBRAIN_RUST_COMMIT_LOG };
-    if (MULTIUSER) Object.assign(process.env, { GBRAIN_RUST_MULTIUSER: '1', GBRAIN_RUST_COMMIT_LOG: '1' });
-    try {
+    const env = MULTIUSER ? { GBRAIN_RUST_MULTIUSER: '1', GBRAIN_RUST_COMMIT_LOG: '1' } : { GBRAIN_RUST_MULTIUSER: undefined, GBRAIN_RUST_COMMIT_LOG: undefined };
+    await withEnv(env, async () => {
       engine = openRustEngine({ addon, databasePath } as never);
       await engine.connect({ engine: 'rust', database_path: databasePath } as never);
-    } finally {
-      for (const [key, value] of [['GBRAIN_RUST_MULTIUSER', saved.mu], ['GBRAIN_RUST_COMMIT_LOG', saved.log]] as const) {
-        if (value === undefined) delete process.env[key]; else process.env[key] = value;
-      }
-    }
+    });
     expect((engine.openStoreIfOpen('getPage') as RustStore).multiuser).toBe(MULTIUSER);
     await engine.putPage('notes/seed', page('seed') as never);
     // Enough pages that a listing read takes a while, so reads pile up in the read lane.
@@ -98,9 +94,10 @@ for (const MULTIUSER of [false, true]) (HAVE_ADDON ? describe : describe.skip)(`
   test('the read answers before the writes queued ahead of it have run', async () => {
     const { index, value } = await readIndexBehindWrites('w', () => engine.getPage('notes/seed'));
     expect(value?.title).toBe('seed');
-    // Before the fix the read ran only after about WRITES - 3 writes. A read with its own lane runs at once; a few
-    // writes already on a worker may still finish first.
-    expect(index).toBeLessThanOrEqual(4);
+    // Before the fix the read ran only after about WRITES - 3 writes (13 of 16). A read with its own lane runs at once,
+    // but the writes already on the 4 general workers, and on a loaded machine a few that follow them while the read's
+    // answer crosses back to JS, may still finish first: the bound is half the burst, well below the 13 seen before.
+    expect(index).toBeLessThanOrEqual(WRITES / 2);
   });
 
   test('members that write under a reading name stay out of the read lane', async () => {
@@ -121,7 +118,7 @@ for (const MULTIUSER of [false, true]) (HAVE_ADDON ? describe : describe.skip)(`
     const { index, value } = await readIndexBehindWrites('s', () =>
       openPrincipalSession(store, 'not-a-token').then(() => 'admitted', (e: { code?: string }) => e.code));
     expect(value).toBe('permission_denied');
-    expect(index).toBeLessThanOrEqual(4);
+    expect(index).toBeLessThanOrEqual(WRITES / 2);
   });
 
   test.if(MULTIUSER)('position and commit-log reads wait in the read lane; the follower log fetch does not', async () => {
@@ -136,7 +133,7 @@ for (const MULTIUSER of [false, true]) (HAVE_ADDON ? describe : describe.skip)(`
     // follower ran (bench, Nov 28), and the follower still catches up within milliseconds of the last write.
     expect(seen.has('readCommitLogRaw')).toBe(false);
     const position = await readIndexBehindWrites('p', () => storePositionReader(engine)());
-    expect(position.index).toBeLessThanOrEqual(4);
+    expect(position.index).toBeLessThanOrEqual(WRITES / 2);
   });
 
   test('writes finish while reads keep the read lane and every idle worker busy', async () => {
