@@ -2,6 +2,16 @@
 
 This records what each gbrain-evals release changed and what its measurements meant at the time. Versions follow `VERSION` and `package.json`. Historical scores keep their original dates; later corrections do not turn them into measurements of today's code.
 
+## [0.10.282] - 2026-11-29
+
+- cs1-load refuses a world whose cell declares an idle window but wrote no idle record, for example after a cell died during its idle sleep and a resume skipped it, instead of pricing idle from the other worlds ([eval/runner/cs1-load.ts](eval/runner/cs1-load.ts)). The published cost-and-speed results rebuild unchanged.
+
+- Results for turning off Postgres materialization in gbrain's filtered vector searches. At gbrain v0.60.776.0 it makes most of untrusted callers' date-filtered searches on brains of at least 375,000 chunks several times faster with no recall loss, and returns all of the true top 20 pages to those callers on 1% date filters where today's plan returns 60% to 72% on generated data and 85% to 87% on Wikipedia, on pgvector 0.8.7, confirmed on a fresh corpus; every other search should keep today's plan, because broad filters slow down at 75,000 chunks and cold type and frontmatter filters at 20% on 375,000 chunks run into gbrain's 8 s vector budget. The page also reports that budget's incomplete results, pgvector 0.7.4's slowness and PGLite's default index failing to build at 375,000 chunks ([docs/benchmarks/2026-11-26-filtered-vector-material.md](docs/benchmarks/2026-11-26-filtered-vector-material.md)).
+
+- Results of checking three judges against people's labels on 736 judged answers and page items. LongMemEval's official judge grades like people (kappa 0.91 and 0.81) and four of the five LongMemEval verdicts on the README hold; people's labels put W10c's Sonnet 5.5 non-inferiority result on its line (p = 0.0505 against 0.05), and the 500-question whole-history row now gives the people's count. The changing-facts judges match people except on withdrawn facts, so this check can't rule out that judge error changes the current-facts results against the extract-first server. People couldn't agree on the session-page rubric, so that judge is checked by a model panel instead. Labels and a recount script are committed beside the page ([docs/benchmarks/2026-11-29-human-labelled-judge-check.md](docs/benchmarks/2026-11-29-human-labelled-judge-check.md)).
+
+- W10c's whole-history comparison re-judged on all 600 answers by gemini-4-neon as a sensitivity check: gbrain stays within the preregistered 7-point margin for both readers under it, while the Sonnet 5.5 result stays on its line under the preregistered judge with people's labels. The W10c page, the human-labelled judge check and the README row say so, and the verdicts are committed beside the check ([docs/benchmarks/2026-11-29-human-labelled-judge-check.md](docs/benchmarks/2026-11-29-human-labelled-judge-check.md)).
+
 ## [0.10.281] - 2026-11-27
 
 - Results: delivering long documents by section (`search.long_page_unit=section`) answers more questions where sources disagree on six unseen worlds, with no harm elsewhere ([section delivery confirmation](docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation.md)).
