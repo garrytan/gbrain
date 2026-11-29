@@ -87,7 +87,7 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `slug_aliases`, `page_aliases` | the alias; a derived page alias (`declared`, `subject`) keeps `case_sensitive` and `alias_text` | a held alias is skipped |
 | `facts` | the fact, its tier, its write receipt and its embedding | an id already held is skipped |
 | `takes` | the take, its tier and origin, its write receipt and its row key | `claim_rev` starts at 0. The vector is kept only when it is current (hash equals the md5 of the claim, model and `embedded_at` set) |
-| `owner_only_marks` | the mark of a page | a mark on another table is dropped (`owner_only_mark_not_a_page`); the page need not exist (a hard delete leaves the mark), and the page id counter is raised past the marked id so no new page takes it |
+| `owner_only_marks` | the mark of a page | a mark on another table is dropped (`owner_only_mark_not_a_page`) but leaves a sticky record: a `('*', 'unguarded')` or `('*', 'row_security')` mark sets `closed` or `rowSecurity` in `owner_only_mark_state`, any other dropped mark sets an unseeded flag, and each turns `held` on, so shadow reads that cannot honour them refuse (a store seeded before this needs a reseed); the page need not exist (a hard delete leaves the mark), and the page id counter is raised past the marked id so no new page takes it |
 | `slug_rename_history` | the old-to-new pair | alias rows are not touched |
 | `fact_withdrawals` | the withdrawal, with the primary's `fact_hash` and `withdrawn_at` | the hash is not computed again |
 | `page_purges` | the purge tombstone (slug, request id, time) | |
@@ -239,7 +239,7 @@ ids, chunk `created_at`). `losses` counts, by reason, the rows dropped and the v
 | `vector_without_embedded_at` | the embed time of a vector with none (stored as time 0) |
 | `take_vector_not_current` | a take vector that is not current |
 | `frontmatter_alias_columns` | `case_sensitive` or `alias_text` on a `frontmatter` page alias (the store keeps both columns for the derived origins only) |
-| `owner_only_mark_not_a_page` | an owner-only mark on a table other than `pages` (the store marks pages only) |
+| `owner_only_mark_not_a_page` | an owner-only mark on a table other than `pages` (the store marks pages only; the seed keeps a sticky record of it, see `owner_only_marks` above) |
 | `spend_hold_job_dropped` | the job of a spend hold (stored as null: jobs are not copied) |
 | `segmented_version_body` | the segments a segmented page version references (its generation and size are kept) |
 | `legacy_version_columns` | a page version with NULL `title`, `type`, `tags`, `knowledge_revision` or `is_deleted`: the store holds an empty value |

@@ -948,18 +948,21 @@ describe('#3583 review: --dry-run must not mutate persistent brain state', () =>
     await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     expect(await engine.getPage('people/carol')).not.toBeNull();
 
-    // Modify + commit so the file enters manifest.modified; under
+    // Modify + commit so the file enters manifest.modified; under a stored
     // strategy=code it is then "modified but un-syncable" — the cleanup
-    // class that used to be hard-deleted BEFORE the dry-run return.
+    // class that used to be hard-deleted BEFORE the dry-run return. (#10649:
+    // a one-off --strategy override no longer retires pages the source keeps,
+    // so the source's own strategy is narrowed.)
     writeFileSync(join(repo, 'people/carol.md'), personMd('Carol', 'Carol updated body.'));
     execSync('git add -A && git commit -m "update carol"', { cwd: repo, stdio: 'pipe' });
+    await engine.executeRaw(`UPDATE sources SET config = coalesce(config, '{}'::jsonb) || '{"strategy":"code"}'::jsonb WHERE id = $1`, [SYNC_OPTS.sourceId]);
 
-    const dry = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'code', dryRun: true });
+    const dry = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, dryRun: true });
     expect(dry.status).toBe('dry_run');
     expect(await engine.getPage('people/carol')).not.toBeNull();
 
     // Control: the real run keeps the pre-existing cleanup behavior.
-    await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'code' });
+    await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     expect(await engine.getPage('people/carol')).toBeNull();
   });
 });

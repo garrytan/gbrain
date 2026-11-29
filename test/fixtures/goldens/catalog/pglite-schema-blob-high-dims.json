@@ -153,6 +153,15 @@
       "minion_jobs.minion_jobs_parent_job_id_fkey": "f FOREIGN KEY (parent_job_id) REFERENCES minion_jobs(id) ON DELETE SET NULL",
       "minion_jobs.minion_jobs_pkey": "p PRIMARY KEY (id)",
       "minion_jobs.minion_jobs_private_queue_owner_job_id_fkey": "f FOREIGN KEY (private_queue_owner_job_id) REFERENCES minion_jobs(id) ON DELETE SET NULL",
+      "model_batch_attempts.model_batch_attempts_batch_id_fkey": "f FOREIGN KEY (batch_id) REFERENCES model_batches(id) ON DELETE CASCADE",
+      "model_batch_attempts.model_batch_attempts_item_id_fkey": "f FOREIGN KEY (item_id) REFERENCES model_batch_items(id) ON DELETE SET NULL",
+      "model_batch_attempts.model_batch_attempts_pkey": "p PRIMARY KEY (batch_id, custom_id)",
+      "model_batch_items.model_batch_items_phase_source_id_origin_kind_origin_key_re_key": "u UNIQUE (phase, source_id, origin_kind, origin_key, request_hash)",
+      "model_batch_items.model_batch_items_pkey": "p PRIMARY KEY (id)",
+      "model_batch_items.model_batch_items_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
+      "model_batch_source_grants.model_batch_source_grants_pkey": "p PRIMARY KEY (source_id)",
+      "model_batch_source_grants.model_batch_source_grants_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
+      "model_batches.model_batches_pkey": "p PRIMARY KEY (id)",
       "needs_rederive.needs_rederive_pkey": "p PRIMARY KEY (derived_table, derived_id)",
       "needs_rederive.needs_rederive_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "oauth_clients.oauth_clients_pkey": "p PRIMARY KEY (client_id)",
@@ -600,6 +609,18 @@
       "minion_jobs": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "model_batch_attempts": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "model_batch_items": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "model_batch_source_grants": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "model_batches": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "needs_rederive": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -1022,6 +1043,14 @@
       "minion_attachments_pkey": "CREATE UNIQUE INDEX minion_attachments_pkey ON public.minion_attachments USING btree (id)",
       "minion_inbox_pkey": "CREATE UNIQUE INDEX minion_inbox_pkey ON public.minion_inbox USING btree (id)",
       "minion_jobs_pkey": "CREATE UNIQUE INDEX minion_jobs_pkey ON public.minion_jobs USING btree (id)",
+      "model_batch_attempts_item_idx": "CREATE INDEX model_batch_attempts_item_idx ON public.model_batch_attempts USING btree (item_id)",
+      "model_batch_attempts_pkey": "CREATE UNIQUE INDEX model_batch_attempts_pkey ON public.model_batch_attempts USING btree (batch_id, custom_id)",
+      "model_batch_items_phase_source_id_origin_kind_origin_key_re_key": "CREATE UNIQUE INDEX model_batch_items_phase_source_id_origin_kind_origin_key_re_key ON public.model_batch_items USING btree (phase, source_id, origin_kind, origin_key, request_hash)",
+      "model_batch_items_pkey": "CREATE UNIQUE INDEX model_batch_items_pkey ON public.model_batch_items USING btree (id)",
+      "model_batch_items_state_idx": "CREATE INDEX model_batch_items_state_idx ON public.model_batch_items USING btree (phase, source_id, state)",
+      "model_batch_source_grants_pkey": "CREATE UNIQUE INDEX model_batch_source_grants_pkey ON public.model_batch_source_grants USING btree (source_id)",
+      "model_batches_open_idx": "CREATE INDEX model_batches_open_idx ON public.model_batches USING btree (phase, source_id, state)",
+      "model_batches_pkey": "CREATE UNIQUE INDEX model_batches_pkey ON public.model_batches USING btree (id)",
       "needs_rederive_pkey": "CREATE UNIQUE INDEX needs_rederive_pkey ON public.needs_rederive USING btree (derived_table, derived_id)",
       "oauth_clients_pkey": "CREATE UNIQUE INDEX oauth_clients_pkey ON public.oauth_clients USING btree (client_id)",
       "oauth_codes_pkey": "CREATE UNIQUE INDEX oauth_codes_pkey ON public.oauth_codes USING btree (code_hash)",
@@ -1228,6 +1257,7 @@
       "minion_attachments_id_seq": "integer start=1 min=1 max=2147483647 increment=1 cycle=false cache=1 owned_by=minion_attachments.id",
       "minion_inbox_id_seq": "integer start=1 min=1 max=2147483647 increment=1 cycle=false cache=1 owned_by=minion_inbox.id",
       "minion_jobs_id_seq": "integer start=1 min=1 max=2147483647 increment=1 cycle=false cache=1 owned_by=minion_jobs.id",
+      "model_batch_items_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=model_batch_items.id",
       "oauth_grant_audit_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=oauth_grant_audit.id",
       "open_loops_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=open_loops.id",
       "page_aliases_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=page_aliases.id",
@@ -2160,6 +2190,72 @@
           "41 started_at timestamp with time zone/timestamptz NULL",
           "42 finished_at timestamp with time zone/timestamptz NULL",
           "43 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=false force_rls=false"
+      },
+      "model_batch_attempts": {
+        "columns": [
+          "1 batch_id text/text NOT NULL",
+          "2 custom_id text/text NOT NULL",
+          "3 item_id bigint/int8 NULL",
+          "4 request_hash text/text NOT NULL",
+          "5 reserved_usd double precision/float8 NOT NULL DEFAULT 0",
+          "6 outcome text/text NULL",
+          "7 usage text/text NULL",
+          "8 settled_usd double precision/float8 NULL"
+        ],
+        "flags": "relkind=r rls=false force_rls=false"
+      },
+      "model_batch_items": {
+        "columns": [
+          "1 id bigint/int8 NOT NULL DEFAULT nextval('model_batch_items_id_seq'::regclass)",
+          "2 phase text/text NOT NULL",
+          "3 source_id text/text NOT NULL",
+          "4 origin_kind text/text NOT NULL",
+          "5 origin_key text/text NOT NULL",
+          "6 request_hash text/text NOT NULL",
+          "7 generation integer/int4 NOT NULL DEFAULT 1",
+          "8 state text/text NOT NULL",
+          "9 batch_attempts integer/int4 NOT NULL DEFAULT 0",
+          "10 result_body text/text NULL",
+          "11 publication_ref text/text NULL",
+          "12 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "13 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "14 applied_at timestamp with time zone/timestamptz NULL"
+        ],
+        "flags": "relkind=r rls=false force_rls=false"
+      },
+      "model_batch_source_grants": {
+        "columns": [
+          "1 source_id text/text NOT NULL",
+          "2 source_incarnation text/text NOT NULL",
+          "3 warning_version integer/int4 NOT NULL",
+          "4 granted_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=false force_rls=false"
+      },
+      "model_batches": {
+        "columns": [
+          "1 id text/text NOT NULL",
+          "2 provider text/text NOT NULL DEFAULT 'anthropic'::text",
+          "3 provider_batch_id text/text NULL",
+          "4 phase text/text NOT NULL",
+          "5 source_id text/text NOT NULL",
+          "6 source_incarnation text/text NULL",
+          "7 model text/text NOT NULL",
+          "8 scope_fingerprint text/text NOT NULL",
+          "9 state text/text NOT NULL",
+          "10 request_count integer/int4 NOT NULL",
+          "11 manifest_hash text/text NOT NULL",
+          "12 reserved_usd double precision/float8 NOT NULL DEFAULT 0",
+          "13 settled_usd double precision/float8 NOT NULL DEFAULT 0",
+          "14 spend_reservations text/text NULL",
+          "15 last_error text/text NULL",
+          "16 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "17 expires_at timestamp with time zone/timestamptz NULL",
+          "18 ended_at timestamp with time zone/timestamptz NULL",
+          "19 collected_at timestamp with time zone/timestamptz NULL",
+          "20 deleted_at timestamp with time zone/timestamptz NULL"
         ],
         "flags": "relkind=r rls=false force_rls=false"
       },
