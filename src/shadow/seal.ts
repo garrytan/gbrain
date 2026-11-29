@@ -113,6 +113,8 @@ export interface SealDeps {
 export interface OwnSealWrites {
   note(mark: string): void;
   since(mark: string): ReadonlyMap<string, readonly [bigint, bigint, bigint]> | null;
+  /** The relation oid a name meant when the count started (its counts are that relation's), or null. */
+  oid(name: string): string | null;
 }
 
 /**
@@ -136,6 +138,7 @@ export async function countSealWrites(d: Pick<SealDeps, 'dir' | 'postgres' | 'pr
   return {
     note: (mark) => { marks.set(mark, ledger.mark()); }, // noted again: the later point wins, which can only count fewer
     since: (mark) => { const k = marks.get(mark); return k === undefined ? null : ledger.since(k); },
+    oid: (name) => ledger.oids.get(name) ?? null,
   };
 }
 
@@ -394,7 +397,7 @@ function changed(mark: Mark, now: Observed): string | null {
  * The counters a mark allows now: the mark's, plus this process's own committed writes since it (`OwnSealWrites`),
  * read before and after the database read (`observe` in `read`). Refused as `writes_since_verified` when an own
  * transaction was counted in between (the read may or may not hold it) or holds rows of a relation the mark has none
- * of. Only the reading before counts: whatever the ledger holds then is already in the counters (a count enters it
+ * of, and as `relation_oid_changed` when a credited name meant another relation when the count started. Only the reading before counts: whatever the ledger holds then is already in the counters (a count enters it
  * only after its commit forced the statistics flush), so a foreign write cannot hide behind an own one booked later.
  */
 async function withOwn(d: Pick<SealDeps, 'own'>, token: string, was: Mark, read: () => Promise<Observed | { refused: string }>): Promise<{ expected: Mark; seen: Observed } | { refused: string }> {
@@ -410,6 +413,9 @@ async function withOwn(d: Pick<SealDeps, 'own'>, token: string, was: Mark, read:
     if (!(name in rels) || (ins === 0n && upd === 0n && del === 0n)) continue;
     const r = rels[name];
     if (!r) return { refused: WRITES_SINCE_VERIFIED };
+    // Counted on the relation the name meant when the count started: renamed away or replaced since, the credit is
+    // another relation's writes, and could hide a foreign write to the one the mark reads.
+    if (d.own!.oid(name) !== r.oid) return { refused: 'relation_oid_changed' };
     rels[name] = { ...r, ins: String(BigInt(r.ins) + ins), upd: String(BigInt(r.upd) + upd), del: String(BigInt(r.del) + del) };
   }
   return { expected: { ...was, rels }, seen };

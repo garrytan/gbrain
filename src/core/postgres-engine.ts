@@ -965,7 +965,9 @@ export class PostgresEngine implements BrainEngine {
           return rows as unknown as R[];
         },
       };
-      return await fn(Object.assign(conn, { transaction: async <R>(run: (engine: BrainEngine) => Promise<R>, opts?: TransactionOptions) => { await counted?.idle(); return this.transactionOn(this.counted(reservedTransactions(reserved)), run, opts); } } satisfies ReservedTransactions));
+      // Own-write count: a reserved transaction is left out (the shadow follower is not sent its writes, so the seal must
+      // not credit them), and the connection's raw statements join it uncounted while it runs (`outside`).
+      return await fn(Object.assign(conn, { transaction: async <R>(run: (engine: BrainEngine) => Promise<R>, opts?: TransactionOptions) => { const open = () => this.transactionOn(reservedTransactions(reserved), run, opts); return counted ? counted.outside(open) : open(); } } satisfies ReservedTransactions));
     } finally {
       // Counter/gauge decrements run regardless of release() throwing
       // (double-release or socket error must not permanently leak a permit

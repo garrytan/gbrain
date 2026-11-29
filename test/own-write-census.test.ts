@@ -38,7 +38,7 @@ const DECIDED: Record<string, string> = {
   'src/core/postgres-engine.ts transactionDirect ddl': 'counted: transactions on the direct pool',
   'src/core/postgres-engine.ts executeRawDirect ddl': 'counted: lock heartbeats and claims on the direct pool',
   'src/core/postgres-engine.ts withReservedConnection ddl': 'the direct pool a long hold reserves from; the reserve site counts the reservation',
-  'src/core/postgres-engine.ts withReservedConnection reserve': 'counted: conn.executeRaw through this._ownWrites?.reserved(...), conn.transaction through this.counted(reservedTransactions(...))',
+  'src/core/postgres-engine.ts withReservedConnection reserve': 'counted: conn.executeRaw through this._ownWrites?.reserved(...); conn.transaction left out (counted.outside: its writes are not sent to the shadow follower, so the seal refuses on them)',
   'src/core/postgres-engine.ts runUnsafe reserve': 'counted: a statement with a signal runs alone on its own reserved connection, through this._ownWrites.reservedStatement(...)',
   'src/core/postgres-engine/cancellation.ts reserveWithCancellation reserve': 'the cancellable reserve helper the sites above call',
   'src/core/postgres-engine/bounded-statement.ts runBoundedStatement reserve': 'executeRaw with timeoutMs: bounded preparation reads; a write here is left out',
@@ -87,8 +87,9 @@ function countedWrap(n: ts.Node): boolean {
     let body: ts.Node | undefined = n;
     while (body && !ts.isMethodDeclaration(body)) body = body.parent;
     const text = body?.getText() ?? '';
-    // Driven by the caller: both its raw statements and its transactions go through the count.
-    if (new RegExp(`_ownWrites\\?\\.reserved\\(${held}\\b`).test(text) && new RegExp(`this\\.counted\\(reservedTransactions\\(${held}\\)\\)`).test(text)) return true;
+    // Driven by the caller: its raw statements go through the count, and its transactions run through the count's
+    // `outside` (left out on purpose, with the raw statements inside them joining them uncounted).
+    if (new RegExp(`_ownWrites\\?\\.reserved\\(${held}\\b`).test(text) && /\bcounted\.outside\(/.test(text)) return true;
     // Reserved for one statement alone: that statement goes through the count.
     if (new RegExp(`_ownWrites\\.reservedStatement\\(${held}\\b`).test(text)) return true;
   }

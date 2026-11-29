@@ -9,8 +9,10 @@
  * the counters would let another client's write hide behind ours; the tests assert equality where the count is exact
  * and "ledger never above the counters" where a write is left out (a failed statement, a reserved connection's text
  * that mixes transaction control with other statements). Also: a write on another database whose relations share the
- * counted oids (a clone of the same template) is left out, and a write is never sent when its BEGIN fails (it would
- * run in autocommit). Regression it catches: an own write the seal refuses, or a foreign write the ledger absorbs.
+ * counted oids (a clone of the same template) is left out, a write is never sent when its BEGIN fails (it would run in
+ * autocommit) whether or not the pool pipelines, a raw write inside a reserved connection's conn.transaction joins that
+ * transaction (left out, it rolls back with it), and a write under SET LOCAL ROLE to a role that may not force a stats
+ * flush commits and is left out. Regression it catches: an own write the seal refuses, or a foreign write the ledger absorbs.
  * Needs DATABASE_URL (Postgres 15+); skips without it.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -200,7 +202,7 @@ d('the own-write count on Postgres', () => {
     expect(stats().dropped).toBe(0);
   });
 
-  test('a reserved connection: autocommit writes, the caller\'s own BEGIN and COMMIT, and conn.transaction are counted', async () => {
+  test('a reserved connection: autocommit writes and the caller\'s own BEGIN and COMMIT are counted; conn.transaction is left out', async () => {
     await engine.executeRaw(`ALTER TABLE own_child ADD COLUMN sib int, ADD CONSTRAINT own_child_sib FOREIGN KEY (sib) REFERENCES own_child(id) DEFERRABLE INITIALLY DEFERRED`);
     const before = await counters();
     const k = ledger.mark();
@@ -214,6 +216,7 @@ d('the own-write count on Postgres', () => {
       await conn.executeRaw('ROLLBACK TO SAVEPOINT s1');
       const done = await conn.executeRaw('COMMIT') as unknown as { command?: string };
       expect(done.command).toBe('COMMIT');
+      // Left out: the shadow follower is not sent a reserved transaction's writes, so the seal must not credit them.
       await (conn as typeof conn & ReservedTransactions).transaction(async (tx) => { await tx.executeRaw(`DELETE FROM own_parent WHERE id = 2`); });
       // A deferred check that fails at the caller's COMMIT still fails it with its own error, and nothing is booked.
       await conn.executeRaw('BEGIN');
@@ -228,8 +231,8 @@ d('the own-write count on Postgres', () => {
     // The rolled-back rows still move the server's insert counter: compare the relations they did not touch.
     const moved = diff(before, await counters());
     expect(own(k).own_child).toEqual(['1', '0', '0']); // child 10; child 11 failed its deferred check at COMMIT
-    expect(own(k).own_parent).toEqual(['3', '1', '1']); // 1, 2 and the rolled-back savepoint row 3; not row 4
-    expect(own(k).own_log).toEqual(['5', '0', '0']);
+    expect(own(k).own_parent).toEqual(['3', '1', '0']); // 1, 2 and the rolled-back savepoint row 3; not row 4, not conn.transaction's delete
+    expect(own(k).own_log).toEqual(['4', '0', '0']);
     for (const n of NAMES) for (let i = 0; i < 3; i++) expect(BigInt(own(k)[n]![i]!)).toBeLessThanOrEqual(BigInt(moved[n]![i]!));
     expect(stats().dropped).toBe(0);
   });
@@ -381,8 +384,11 @@ d('the own-write count on Postgres', () => {
       await (conn as typeof conn & ReservedTransactions).transaction(async (tx) => { await tx.executeRaw('SELECT 1'); });
       await conn.executeRaw(`INSERT INTO own_parent (id, v) VALUES (22, 'after the transaction')`);
     });
-    expect(diff(before, await counters())).toEqual(own(k));
-    expect(own(k).own_parent).toEqual(['1', '0', '0']);
+    // The rolled-back rows 20 and 21 may reach the counters only now (their backend flushes with row 22): at least.
+    const moved = diff(before, await counters());
+    expect([own(k).own_parent, own(k).own_log]).toEqual([['1', '0', '0'], ['1', '0', '0']]);
+    for (const n of NAMES) for (let i = 0; i < 3; i++) expect(BigInt(own(k)[n]![i]!)).toBeLessThanOrEqual(BigInt(moved[n]![i]!));
+    expect(Number((await observer`SELECT count(*)::int AS n FROM own_parent WHERE id = 22`)[0]!.n)).toBe(1);
   }, 60_000);
 
   test('a pool that does not pipeline: a write whose BEGIN fails is never sent, it gets BEGIN\'s error and the table is untouched', async () => {

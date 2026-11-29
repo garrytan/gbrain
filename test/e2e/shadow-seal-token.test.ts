@@ -261,6 +261,9 @@ d('the seal change token on Postgres', () => {
       await (conn as typeof conn & { transaction: PostgresEngine['transaction'] }).transaction(async (tx) => {
         await tx.executeRaw(`INSERT INTO config (key, value) VALUES ('reserved-transaction', '1')`);
       });
+      // Not counted, so nothing forced its flush: flushed here, as it is when the connection goes idle.
+      await conn.executeRaw('SELECT pg_stat_force_next_flush()');
+      await conn.executeRaw('SELECT 1');
     });
     expect(await sealOwn(d, basis)).toEqual({ refused: 'writes_since_verified' });
   }, 60_000);

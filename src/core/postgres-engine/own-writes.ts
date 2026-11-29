@@ -15,7 +15,8 @@
  *   writes on other relations are in both the transaction counters and the global ones.
  * - END runs `SET CONSTRAINTS ALL IMMEDIATE` first, so deferred triggers fire before it, not at COMMIT.
  * - END asks for the next stats flush to be forced (`pg_stat_force_next_flush`, Postgres 15+); the backend flushes it
- *   before it answers COMMIT, so a count enters the ledger only once the global counters already hold it.
+ *   before it answers COMMIT, so a count enters the ledger only once the global counters already hold it. Where the
+ *   role at END may not force it (SET LOCAL ROLE), END skips it and the transaction is left out, never failed.
  *
  * A count enters the ledger only when START, every statement, END and COMMIT succeeded on one backend in one transaction
  * (same pid and `now()` at START and END) of the database the counter was activated on, and no difference is negative. Everything else is left out: a rolled-back
@@ -46,6 +47,12 @@ export function physicalPool<T extends object>(pool: T): T {
 export class OwnWriteLedger {
   private marks = 0;
   private readonly buckets = new Map<number, Map<string, Counts>>();
+
+  /**
+   * `oids`: the relation each name meant when the count started, by name. Counts are read by these oids, so a name
+   * renamed away or dropped and created again since still collects the old relation's counts: the seal compares.
+   */
+  constructor(readonly oids: ReadonlyMap<string, string> = new Map()) {}
 
   /** The bucket a transaction opening now belongs to. */
   open(): number { return this.marks; }
@@ -160,7 +167,17 @@ const COUNTS_SELECT = `SELECT pg_catalog.pg_backend_pid()::text AS pid, pg_catal
 const COUNTS_FROM = ' FROM pg_catalog.unnest(';
 const COUNTS_TAIL = '::text::oid[]) WITH ORDINALITY AS u(r, o)';
 const START_STRINGS = template([`${COUNTS_SELECT}${COUNTS_FROM}`, COUNTS_TAIL]);
-const END_STRINGS = template([`${COUNTS_SELECT}, pg_catalog.pg_stat_force_next_flush()::text AS f${COUNTS_FROM}`, COUNTS_TAIL]);
+/**
+ * The forced stats flush, or null where the current role may not force one (a body that ran SET LOCAL ROLE to such a
+ * role): Postgres checks EXECUTE when it plans a call, even one a CASE never reaches, so the call is planned only when
+ * the role may make it, inside query_to_xml. A refused flush would fail END and roll back the caller's write; a
+ * skipped one leaves the transaction out of the ledger instead (`book`), so a seal refuses on it.
+ */
+// engine-sql-ok: Postgres statistics reads for the own-write count; PGLite keeps no write counters and never counts
+const FORCED_FLUSH = `CASE WHEN pg_catalog.has_function_privilege('pg_catalog.pg_stat_force_next_flush()', 'EXECUTE')
+    AND pg_catalog.has_function_privilege('pg_catalog.query_to_xml(text, boolean, boolean, text)', 'EXECUTE')
+  THEN pg_catalog.query_to_xml('SELECT pg_catalog.pg_stat_force_next_flush()', false, false, '')::text END`;
+const END_STRINGS = template([`${COUNTS_SELECT}, ${FORCED_FLUSH} AS f${COUNTS_FROM}`, COUNTS_TAIL]);
 const IMMEDIATE_STRINGS = template(['SET CONSTRAINTS ALL IMMEDIATE']);
 
 function template(strings: string[]): TemplateStringsArray {
@@ -173,7 +190,7 @@ function statementText(strings: readonly string[]): string {
 }
 const OWN_TEXTS = new Set([statementText(START_STRINGS), statementText(END_STRINGS), statementText(IMMEDIATE_STRINGS)]);
 
-interface Reading { pid: string; at: string; db: string; c: string | null }
+interface Reading { pid: string; at: string; db: string; c: string | null; f?: string | null }
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
 function sameTransaction(start: unknown, end: unknown): boolean {
@@ -219,7 +236,7 @@ function enqueueNow(via: Sql, strings: TemplateStringsArray, args: unknown[]): P
  * Counts this process's own writes on the pools it wraps. Instance state only: one counter per engine.
  */
 export class OwnWriteCounter {
-  readonly ledger = new OwnWriteLedger();
+  readonly ledger: OwnWriteLedger;
   /** Diagnostics: transactions whose counts entered the ledger, and ones that wrote but were left out. */
   counted = 0;
   dropped = 0;
@@ -234,6 +251,7 @@ export class OwnWriteCounter {
    */
   constructor(private readonly relations: ReadonlyArray<readonly [name: string, oid: string]>, private readonly database: string) {
     this.oidList = `{${relations.map(([, oid]) => oid).join(',')}}`;
+    this.ledger = new OwnWriteLedger(new Map(relations));
   }
 
   /** The counting pool over `pool` (cached; the same pool object always gets the same counting pool). */
@@ -273,7 +291,8 @@ export class OwnWriteCounter {
   private book(bucket: number, start: unknown, end: unknown): void {
     const a = (start as Reading[] | undefined)?.[0], b = (end as Reading[] | undefined)?.[0];
     const from = this.parse(a), to = this.parse(b);
-    if (!from || !to || !sameTransaction(start, end)) { this.dropped++; return; }
+    // END's flush skipped (`FORCED_FLUSH`): the global counters may not hold the counts yet, so they are left out.
+    if (!from || !to || !sameTransaction(start, end) || typeof b?.f !== 'string') { this.dropped++; return; }
     const diff = new Map<string, Counts>();
     for (const [name, x] of to) {
       const y = from.get(name)!;
@@ -304,7 +323,7 @@ export class OwnWriteCounter {
     const send = q.handler;
     q.handler = (self) => {
       if (!countable(self)) return send(self);
-      this.wrapStatement(pool, self, send);
+      this.wrapStatement(pool, self);
       return undefined;
     };
     return q;
@@ -313,12 +332,13 @@ export class OwnWriteCounter {
   /**
    * Runs `q` as BEGIN, START, q, IMMEDIATE, END, COMMIT. Where the pool pipelines, START goes out right behind BEGIN
    * (`early` accepts only the count's own reads); `q` and everything after it wait for BEGIN's answer, so a BEGIN that
-   * fails never leaves `q` running in autocommit: `q` is rejected unsent with BEGIN's error. Plain
+   * fails never leaves `q` running in autocommit: `q` is rejected unsent with BEGIN's error, whether or not the pool
+   * pipelines. Plain
    * BEGIN, as an autocommit statement had: a read-only session default still refuses the write (25006), which
    * retryReadOnlyAutocommit answers with a counted read-write transaction. `q` settles as it would have alone, after
    * the transaction settles; it is booked only when the whole transaction committed.
    */
-  private wrapStatement(pool: Sql, q: PendingQuery, send: (q: PendingQuery) => unknown): void {
+  private wrapStatement(pool: Sql, q: PendingQuery): void {
     const resolve = q.resolve, reject = q.reject;
     let answered!: (s: Settled<unknown>) => void;
     const own = new Promise<Settled<unknown>>(r => answered = r);
@@ -340,10 +360,10 @@ export class OwnWriteCounter {
     void (async () => {
       const opened = await settle((pool.begin as unknown as Begin)({ early: (text: string) => OWN_TEXTS.has(text) }, run));
       if (!entered) {
-        // The transaction never opened, so `q` was never sent: it runs alone, as it would have without the count.
-        q.resolve = resolve; q.reject = reject; q.handler = send;
-        send(q);
-        return;
+        // The transaction never opened (BEGIN failed, on a pool that waits for its answer before the body): `q` was
+        // never sent, and is not sent now. Sent alone it would run in autocommit, where a pooler that refused BEGIN
+        // could commit it outside any transaction; it is rejected with BEGIN's error, as a pipelined BEGIN rejects it.
+        return reject(opened.ok ? Object.assign(new Error('own-write count: the transaction did not open'), { code: '08006' }) : opened.error);
       }
       const mine = await own;
       const start = await settle(st.start!), end = await settle(endOf(st));
@@ -428,11 +448,12 @@ export class OwnWriteCounter {
    * text in call order: inside the caller's transaction START goes ahead of the first write and IMMEDIATE and END
    * ahead of its COMMIT; an autocommit write runs as BEGIN, START, write, IMMEDIATE, END, COMMIT, the write held until
    * BEGIN answers (`alone`). Statements go on the connection in call order: one the caller sends while an autocommit
-   * write waits for its BEGIN waits behind it, so nothing lands among them (`idle` gates conn.transaction too). Left out (uncounted, so a seal refuses):
-   * a connection that does not pipeline (a transaction-mode pooler can refuse BEGIN and run the rest in autocommit),
-   * and everything after a text that mixes transaction control with other statements.
+   * write waits for its BEGIN waits behind it, so nothing lands among them. Left out (uncounted, so a seal refuses): a
+   * connection that does not pipeline (a transaction-mode pooler can refuse BEGIN and run the rest in autocommit),
+   * everything after a text that mixes transaction control with other statements, and everything inside a transaction
+   * the caller runs by another route (`outside`: conn.transaction, whose writes the shadow follower is not sent).
    */
-  reserved(reserved: Sql, pool: Sql): ((query: string, params?: unknown[], prepare?: boolean) => Promise<unknown>) & { idle: () => Promise<void> } {
+  reserved(reserved: Sql, pool: Sql): ((query: string, params?: unknown[], prepare?: boolean) => Promise<unknown>) & { outside: <T>(fn: () => Promise<T>) => Promise<T> } {
     const counter = this;
     // A reserved handle has no options of its own: the pool it came from says whether its connections pipeline.
     const pipelines = Number((pool.options as { max_pipeline?: number } | undefined)?.max_pipeline) > 0;
@@ -503,9 +524,19 @@ export class OwnWriteCounter {
       }));
       return result.then(s => { if (s.ok) return s.value; throw s.error; });
     };
-    // `idle`: settles once every statement sent so far is on the connection; a transaction the caller opens on the same
-    // connection (conn.transaction) waits for it, so its BEGIN never lands inside a counted write's transaction.
-    return Object.assign(counted, { idle: (): Promise<void> => tail ?? Promise.resolve() });
+    // `outside`: runs a transaction the caller opens on the same connection by another route (conn.transaction), which
+    // sends its own BEGIN and COMMIT. It starts once every statement sent so far is on the connection, so its BEGIN never
+    // lands inside a counted write's transaction. While it runs, a raw statement here goes out as it is, inside that
+    // transaction: a write is not wrapped in a BEGIN and COMMIT of its own (that would commit the caller's transaction
+    // early and keep its writes when it rolls back), and it is not counted, so a seal refuses on it. After it the
+    // connection counts again, from outside any transaction.
+    const outside = async <T>(fn: () => Promise<T>): Promise<T> => {
+      while (tail) await tail;
+      const was = state;
+      state = 'unknown'; st = null;
+      try { return await fn(); } finally { state = was === 'idle' ? 'idle' : 'unknown'; }
+    };
+    return Object.assign(counted, { outside });
   }
 
   /**
@@ -612,6 +643,8 @@ const ACTIVATION_SQL = `SELECT current_setting('server_version_num')::int AS ver
   pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_stat_force_next_flush()')::oid, 'EXECUTE') AS flush,
   ${DATABASE_IDENTITY} AS db`;
 // engine-sql-ok: Postgres statistics reads for the own-write count; PGLite keeps no write counters and never counts
+const FLUSH_PROBE_SQL = `SELECT (${FORCED_FLUSH}) IS NOT NULL AS forced`;
+// engine-sql-ok: Postgres statistics reads for the own-write count; PGLite keeps no write counters and never counts
 const RELATIONS_SQL = `SELECT c.relname::text AS name, c.oid::text AS oid
   FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = current_schema() AND c.relkind = 'r' AND c.relname::text = ANY($1::text[]) ORDER BY 1`;
@@ -625,6 +658,10 @@ const RELATIONS_SQL = `SELECT c.relname::text AS name, c.oid::text AS oid
 export async function ownWriteCounter(pool: Sql, names: readonly string[]): Promise<OwnWriteCounter | null> {
   const [facts] = await pool.unsafe(ACTIVATION_SQL) as unknown as Array<{ version?: unknown; flush?: unknown; db?: unknown }>;
   if (!facts || typeof facts.version !== 'number' || facts.version < 150_000 || facts.flush !== true || typeof facts.db !== 'string') return null;
+  // END's flush form must run here (query_to_xml can be missing from a build): one that fails would fail every write.
+  // silent-read-ok: a failed probe turns the count off, and with no count the seal refuses: it fails closed, never open
+  const [probe] = await pool.unsafe(FLUSH_PROBE_SQL).catch(() => []) as unknown as Array<{ forced?: unknown }>;
+  if (probe?.forced !== true) return null;
   const rels = await pool.unsafe(RELATIONS_SQL, [[...names]] as never) as unknown as Array<{ name: string; oid: string }>;
   return new OwnWriteCounter(rels.map(r => [r.name, r.oid] as const), facts.db);
 }
