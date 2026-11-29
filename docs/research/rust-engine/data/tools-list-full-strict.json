@@ -104,6 +104,10 @@
           "type": "string",
           "description": "Typed claim period, e.g. monthly."
         },
+        "facet": {
+          "type": "string",
+          "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, other); no entity: your own profile."
+        },
         "_meta": {
           "type": "object",
           "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
@@ -371,7 +375,7 @@
         },
         "grep": {
           "type": "string",
-          "description": "Only the paragraphs containing this text (case-insensitive substring, not a regex), with line numbers and total_matches."
+          "description": "Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner \"a|b\" also matches either side), with line numbers and total_matches."
         },
         "context": {
           "type": "number",
@@ -4598,6 +4602,611 @@
     }
   },
   {
+    "name": "check_claims",
+    "description": "Check the numbers in a draft against allowed-claims pages (type: facts, claims: allowed) before stating them. Per claim: supported (with the cited dated line), conflicts (lines that say another number) or not_found, which means no allowed claim covers it, not that it is false.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The draft to check (max 20000 characters)."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "One source, or '__all__'."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "correct",
+    "description": "Only when the user corrects a wrong fact or asks for a standing rule: saves the rule and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Anything else to save: call remember. Branch on state and next.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "rule": {
+          "type": "string",
+          "description": "The rule, in the user's words."
+        },
+        "fact_id": {
+          "type": "string",
+          "description": "The wrong fact."
+        },
+        "corrected_fact": {
+          "type": "string",
+          "description": "The right fact."
+        },
+        "entity": {
+          "type": "string",
+          "description": "Subject slug."
+        },
+        "receipt_id": {
+          "type": "string",
+          "description": "Alone: that receipt's status."
+        },
+        "scope": {
+          "type": "string",
+          "description": "me (default) or team.",
+          "enum": [
+            "me",
+            "team"
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "description": "Regression checks for gbrain rules check: [{question, expect[], reject[]}].",
+          "items": {
+            "type": "object",
+            "properties": {
+              "question": {
+                "type": "string"
+              },
+              "expect": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "reject": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          }
+        },
+        "provenance": {
+          "type": "string",
+          "description": "Where the user said it."
+        },
+        "content_origin": {
+          "type": "string",
+          "description": "user_said only; tool_output and inferred are refused.",
+          "enum": [
+            "user_said",
+            "tool_output",
+            "inferred"
+          ]
+        },
+        "resume": {
+          "type": "boolean",
+          "description": "With receipt_id: run the steps not yet committed."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Write source."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Reuse only to retry."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "correct",
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "policy_check",
+    "description": "Before you send, spend, delete, sign up, call or publish on the user's behalf outside this brain, ask whether the user's agent policy allows it. Advisory: allow, ask, deny or none (no policy), with requires_approval and any day, week or month budget left. To hold budget for a spend, call policy_reserve instead.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "description": "The outside action.",
+          "enum": [
+            "send",
+            "publish",
+            "spend",
+            "delete",
+            "sign_up",
+            "call",
+            "book",
+            "cancel",
+            "dispute",
+            "submit",
+            "return",
+            "use",
+            "renew",
+            "remind",
+            "other"
+          ]
+        },
+        "amount": {
+          "type": "number",
+          "description": "Money involved, with currency."
+        },
+        "currency": {
+          "type": "string",
+          "description": "Three-letter currency code for amount, like USD."
+        },
+        "merchant": {
+          "type": "string",
+          "description": "Merchant or service, when a rule may name it."
+        },
+        "to": {
+          "type": "string",
+          "description": "Who it reaches: self, household, known or new.",
+          "enum": [
+            "self",
+            "household",
+            "known",
+            "new"
+          ]
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [
+        "verb"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "policy_check (advisory)",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "agent_policy",
+    "description": "The user's agent policy rules that apply to you, as rows, with its state and revision. Advisory; call policy_check for one action.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "agent_policy (advisory)",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "capabilities",
+    "description": "Which gbrain ops this installation serves and this connection can call now, listed or not, with the fix for each one that is not callable.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ops": {
+          "type": "array",
+          "description": "Op names to check (default: policy_check, agent_policy, capabilities).",
+          "items": {
+            "type": "string"
+          }
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "capabilities (what this connection can call)",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "log_action",
+    "description": "After you act on the user's behalf outside this brain (send, spend, cancel, sign up...), record it. An amount needs evidence (the slug of a saved page that shows it) or estimated: true. Pass action_id to settle a policy_reserve hold or move a proposed action on. Keep request_id and retry with the same arguments.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "description": "The outside action.",
+          "enum": [
+            "send",
+            "publish",
+            "spend",
+            "delete",
+            "sign_up",
+            "call",
+            "book",
+            "cancel",
+            "dispute",
+            "submit",
+            "return",
+            "use",
+            "renew",
+            "remind",
+            "other"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "description": "What was done, at most 200 characters (required for a new action)."
+        },
+        "status": {
+          "type": "string",
+          "description": "Default done.",
+          "enum": [
+            "proposed",
+            "approved",
+            "done",
+            "failed",
+            "cancelled",
+            "reversed"
+          ]
+        },
+        "purpose": {
+          "type": "string",
+          "description": "For spend: buy or pay.",
+          "enum": [
+            "buy",
+            "pay"
+          ]
+        },
+        "counterparty": {
+          "type": "string",
+          "description": "The merchant, service or person on the other side."
+        },
+        "harness": {
+          "type": "string",
+          "description": "The agent or harness that acted."
+        },
+        "at": {
+          "type": "string",
+          "description": "When it happened (ISO time; default now)."
+        },
+        "currency": {
+          "type": "string",
+          "description": "Three-letter code for spent or saved."
+        },
+        "spent": {
+          "type": "number",
+          "description": "Money spent."
+        },
+        "saved": {
+          "type": "number",
+          "description": "Money saved, with saved_period."
+        },
+        "saved_period": {
+          "type": "string",
+          "description": "one_time, monthly or yearly (never annualized).",
+          "enum": [
+            "one_time",
+            "monthly",
+            "yearly"
+          ]
+        },
+        "estimated": {
+          "type": "boolean",
+          "description": "true when the amount is an estimate with no evidence."
+        },
+        "minutes_saved": {
+          "type": "number",
+          "description": "Estimated minutes saved (recorded, never totalled)."
+        },
+        "evidence": {
+          "type": "array",
+          "description": "Refs to evidence: a page slug (counts as evidence when you can read it) or a URL.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          }
+        },
+        "approval_by": {
+          "type": "string",
+          "description": "Who approved it: owner, policy or none.",
+          "enum": [
+            "owner",
+            "policy",
+            "none"
+          ]
+        },
+        "approval_rule": {
+          "type": "string",
+          "description": "The policy rule id that allowed it."
+        },
+        "policy_revision": {
+          "type": "string",
+          "description": "The policy revision policy_check returned."
+        },
+        "cost_usd": {
+          "type": "number",
+          "description": "What the agent run cost, as reported by the harness."
+        },
+        "supersedes": {
+          "type": "string",
+          "description": "The action_id this entry corrects."
+        },
+        "action_id": {
+          "type": "string",
+          "description": "An action you logged or reserved, to move it on (settles a hold)."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "A UUID; reuse it only to replay the same call."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [
+        "verb"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "log_action (action ledger)"
+    }
+  },
+  {
+    "name": "ledger",
+    "description": "Totals of the outside actions you can read for a window: spent and saved per currency, split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "since": {
+          "type": "string",
+          "description": "Start: <n>d (default 30d) or an ISO date, at most 3660 days back."
+        },
+        "verb": {
+          "type": "string",
+          "description": "Only this verb.",
+          "enum": [
+            "send",
+            "publish",
+            "spend",
+            "delete",
+            "sign_up",
+            "call",
+            "book",
+            "cancel",
+            "dispute",
+            "submit",
+            "return",
+            "use",
+            "renew",
+            "remind",
+            "other"
+          ]
+        },
+        "counterparty": {
+          "type": "string",
+          "description": "Only this counterparty."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "ledger (action totals)",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "policy_reserve",
+    "description": "Before a spend, check the agent policy with its day, week and month budgets and hold the amount for 24 hours, in one step, so two agents cannot both use the last of a budget. Returns the policy_check answer and the reservation; settle it with log_action {action_id, status: \"done\", spent} after you act (with no amount the held amount is recorded as an estimate). A deny holds nothing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "description": "The outside action.",
+          "enum": [
+            "send",
+            "publish",
+            "spend",
+            "delete",
+            "sign_up",
+            "call",
+            "book",
+            "cancel",
+            "dispute",
+            "submit",
+            "return",
+            "use",
+            "renew",
+            "remind",
+            "other"
+          ]
+        },
+        "amount": {
+          "type": "number",
+          "description": "The amount to hold."
+        },
+        "currency": {
+          "type": "string",
+          "description": "Three-letter currency code, like USD."
+        },
+        "summary": {
+          "type": "string",
+          "description": "What the agent is about to do, at most 200 characters."
+        },
+        "merchant": {
+          "type": "string",
+          "description": "Merchant or service, when a rule may name it."
+        },
+        "to": {
+          "type": "string",
+          "description": "Who it reaches: self, household, known or new.",
+          "enum": [
+            "self",
+            "household",
+            "known",
+            "new"
+          ]
+        },
+        "purpose": {
+          "type": "string",
+          "description": "For spend: buy or pay.",
+          "enum": [
+            "buy",
+            "pay"
+          ]
+        },
+        "harness": {
+          "type": "string",
+          "description": "The agent or harness that will act."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "A UUID; reuse it only to replay the same call."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [
+        "verb",
+        "amount",
+        "currency",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "policy_reserve (advisory budget hold)"
+    }
+  },
+  {
     "name": "submit_job",
     "description": "Submit a background job. Remote callers may submit sync, import, lint or lint-fix for their authenticated filesystem source. Other kinds require local CLI or a dedicated operation.",
     "inputSchema": {
@@ -4661,7 +5270,7 @@
   },
   {
     "name": "get_job",
-    "description": "Get job status and details by ID. Agent-scoped tokens (no admin) see only jobs they own.",
+    "description": "Get job status and details by ID. Remote callers see only the jobs they submitted, unless bound to the brain owner.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4695,7 +5304,7 @@
   },
   {
     "name": "wait_job",
-    "description": "Wait until a job is completed, failed, dead or cancelled (at most 55 s per call), then return it like get_job plus terminal. terminal: false means it is still running: call again. Agent-scoped tokens (no admin) wait only on jobs they own.",
+    "description": "Wait until a job is completed, failed, dead or cancelled (at most 55 s per call), then return it like get_job plus terminal. terminal: false means it is still running: call again. Remote callers wait only on the jobs they submitted, unless bound to the brain owner.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4733,7 +5342,7 @@
   },
   {
     "name": "list_jobs",
-    "description": "List background jobs with optional status/queue/name filters; pass fields to project each job to the columns you need. Use when checking queued or failed work. Needs admin scope (agent-scoped tokens see only jobs they own).",
+    "description": "List background jobs with optional status/queue/name filters; pass fields to project each job to the columns you need. Use when checking queued or failed work. Needs admin scope; remote callers (agent-scoped tokens too) see only the jobs they submitted, unless bound to the brain owner.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4860,7 +5469,7 @@
   },
   {
     "name": "get_job_progress",
-    "description": "Get structured progress for a running job. Agent-scoped tokens (no admin) see only jobs they own.",
+    "description": "Get structured progress for a running job. Remote callers see only the jobs they submitted, unless bound to the brain owner.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5173,7 +5782,7 @@
   },
   {
     "name": "watch_job",
-    "description": "This tool notifies you: it has gbrain wake this conversation through Wakeshift when job id finishes (completed, failed, dead or cancelled), so you can stop polling. Call it right after submitting a long job, then end your turn or keep working. The wake names the job and says to call get_job for the result; it carries no page text. Agent-scoped tokens watch only jobs they own. If no wake arrives, call wait_job.",
+    "description": "This tool notifies you: it has gbrain wake this conversation through Wakeshift when job id finishes (completed, failed, dead or cancelled), so you can stop polling. Call it right after submitting a long job, then end your turn or keep working. The wake names the job and says to call get_job for the result; it carries no page text. Remote callers watch only the jobs they submitted, unless bound to the brain owner. If no wake arrives, call wait_job.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7155,7 +7764,7 @@
         },
         "valid_from": {
           "type": "string",
-          "description": "#4206: ISO 8601 event time for the extracted facts — use when the turn is historical (importing an old transcript) so facts do not get stamped with import time. Fallback only: a date the extractor derives from the turn itself wins. Default: now()."
+          "description": "#4206: ISO 8601 event time for the extracted facts — use when the turn is historical (importing an old transcript) so facts do not get stamped with import time. Fallback only: a date the extractor derives from the turn itself wins. Omitted: the event date stays unknown."
         },
         "source_slug": {
           "type": "string",
@@ -7206,7 +7815,7 @@
         },
         "query": {
           "type": "string",
-          "description": "Also search pages (results[])."
+          "description": "Search pages and rank facts."
         },
         "budget_tokens": {
           "type": "number",
@@ -7234,6 +7843,10 @@
         "since": {
           "type": "string",
           "description": "ISO 8601 or \"8 hours ago\"."
+        },
+        "include_undated": {
+          "type": "boolean",
+          "description": "With since: also facts with no event date saved inside the window."
         },
         "session_id": {
           "type": "string",
@@ -7391,6 +8004,14 @@
         "prefer_source_id": {
           "type": "string",
           "description": "Source to try first (thin clients send .gbrain-source here); never narrows."
+        },
+        "profile": {
+          "type": "boolean",
+          "description": "true: add your own profile (facets, constraints, relationships, preferences)."
+        },
+        "include_rules": {
+          "type": "boolean",
+          "description": "true: add your confirmed standing rules (rules field)."
         },
         "_meta": {
           "type": "object",
@@ -8981,6 +9602,317 @@
     }
   },
   {
+    "name": "household_due",
+    "description": "Household items overdue, at risk or coming up (bills, supplies, birthdays, school dates, returns, credits), ranked, each with a reason, its slug and a proposed action. Every action needs the user's yes: never buy, pay, book, call or send without it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "window_days": {
+          "type": "number",
+          "description": "Days ahead (default 7)."
+        },
+        "kinds": {
+          "type": "array",
+          "description": "Only these kinds.",
+          "items": {
+            "type": "string",
+            "enum": [
+              "supply",
+              "birthday",
+              "bill",
+              "deadline",
+              "appointment",
+              "return",
+              "credit"
+            ]
+          }
+        },
+        "include": {
+          "type": "string",
+          "description": "Default due.",
+          "enum": [
+            "at_risk",
+            "due",
+            "all"
+          ]
+        },
+        "about": {
+          "type": "string",
+          "description": "Only records about this page slug."
+        },
+        "handled_by": {
+          "type": "string",
+          "description": "Only records handled by this person."
+        },
+        "as_of": {
+          "type": "string",
+          "description": "YYYY-MM-DD (default today)."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max items (default 20, max 100)."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "One source."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "household_add",
+    "description": "Add one household record (supply, birthday, bill, deadline, appointment, return or credit). The placement table picks its folder and who may read it; a record about a child is adults only. Refuses full account or card numbers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "Record kind.",
+          "enum": [
+            "supply",
+            "birthday",
+            "bill",
+            "deadline",
+            "appointment",
+            "return",
+            "credit"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "description": "Short title, e.g. \"Water bill\"."
+        },
+        "slug": {
+          "type": "string",
+          "description": "Name within its folder (default: from the title)."
+        },
+        "about": {
+          "type": "array",
+          "description": "Subject page slugs, e.g. people/alice-example.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "about_role": {
+          "type": "string",
+          "description": "Marks every about subject's household_role (child keeps the record adults only).",
+          "enum": [
+            "adult",
+            "child",
+            "helper",
+            "pet",
+            "home",
+            "other"
+          ]
+        },
+        "child": {
+          "type": "boolean",
+          "description": "Same as about_role child."
+        },
+        "handled_by": {
+          "type": "string",
+          "description": "Who usually handles it."
+        },
+        "due": {
+          "type": "string",
+          "description": "Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment)."
+        },
+        "recurs": {
+          "type": "string",
+          "description": "How the due date repeats.",
+          "enum": [
+            "none",
+            "weekly",
+            "monthly",
+            "quarterly",
+            "yearly"
+          ]
+        },
+        "cadence": {
+          "type": "string",
+          "description": "Supply or appointment cadence, e.g. 30d, 6m."
+        },
+        "last_done": {
+          "type": "string",
+          "description": "When it was last bought or done (YYYY-MM-DD)."
+        },
+        "on": {
+          "type": "string",
+          "description": "Birthday MM-DD."
+        },
+        "lead_days": {
+          "type": "number",
+          "description": "Days before the date it turns at risk."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Amount (with currency)."
+        },
+        "currency": {
+          "type": "string",
+          "description": "Three-letter currency, e.g. USD."
+        },
+        "gift": {
+          "type": "string",
+          "description": "Birthday gift state.",
+          "enum": [
+            "none",
+            "ideas",
+            "bought",
+            "given"
+          ]
+        },
+        "proposed_verb": {
+          "type": "string",
+          "description": "The action to propose when due (send, spend, book, ...)."
+        },
+        "proposed_note": {
+          "type": "string",
+          "description": "One line describing that action."
+        },
+        "audience": {
+          "type": "string",
+          "description": "Keep this record to adults even when its kind is shared.",
+          "enum": [
+            "adults"
+          ]
+        },
+        "school": {
+          "type": "boolean",
+          "description": "A school deadline (goes under household/school/)."
+        },
+        "note": {
+          "type": "string",
+          "description": "Body text."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Write source."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Idempotency key for a retry."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [
+        "kind",
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "household_mark",
+    "description": "Record what happened to a household record: done, bought, paid, booked, submitted, returned, used, gift_ideas, gift_bought, given, skip, pause, resume or archive. Adds a timeline line and updates the state in one write; never deletes. Use it for what the user says was done, never for what you plan to do.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "description": "The record (from household_due)."
+        },
+        "event": {
+          "type": "string",
+          "description": "What happened.",
+          "enum": [
+            "done",
+            "bought",
+            "paid",
+            "booked",
+            "submitted",
+            "returned",
+            "used",
+            "gift_ideas",
+            "gift_bought",
+            "given",
+            "skip",
+            "pause",
+            "resume",
+            "archive"
+          ]
+        },
+        "on": {
+          "type": "string",
+          "description": "Day it happened (YYYY-MM-DD); default today."
+        },
+        "due": {
+          "type": "string",
+          "description": "For booked: the booked date."
+        },
+        "note": {
+          "type": "string",
+          "description": "One line for the timeline."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Write source."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Idempotency key for a retry."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [
+        "slug",
+        "event"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false
+    }
+  },
+  {
     "name": "questions_pin",
     "description": "Pin a question: gbrain keeps a cited answer current from your notes and flags sentences whose evidence changed. Idempotent. Pins made over MCP stay inactive (paid refresh) until the owner activates them; returns the first answer when a key and consent exist, else awaiting_refresh with next_action.",
     "inputSchema": {
@@ -9279,6 +10211,217 @@
     },
     "annotations": {
       "readOnlyHint": true
+    }
+  },
+  {
+    "name": "learned_keep",
+    "description": "Keep items from the learned note: mark what the brain learned as right. Writes only the note's own record (no page or fact changes). Takes item ids from learned (comma separated), or all for every pending change you can read from the last 7 days (up to 100). Questions (facts that disagree, possible duplicate people) are answered, not kept.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "string",
+          "description": "Item ids from learned, comma separated (e.g. 12,15), or all."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "learned_undo",
+    "description": "Undo items from the learned note through the operation that owns each change: a new fact is forgotten (withdrawn; history kept), a promise is dropped, a filled-in page is reverted to the version before it was filled (refused when the page was edited since, with the commands to choose a version). For facts that disagree it rejects the newer fact on the brain host; for possible duplicate people it returns the gbrain dedupe reject command for the brain host. Each result says what happened.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "string",
+          "description": "Item ids from learned, comma separated (e.g. 12,15)."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why it was wrong; recorded on the reversal (forget reason, loop note or revert reason)."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "onboarding_status",
+    "description": "Whether the first-session suggestion is armed on this brain, and why not when it is off: not_new_install, not_personal, window_expired, sessions_exhausted or stopped. On this machine it also names the newest startup session's outcome (delivered, not_due, serve_not_ready, no_ipc, deadline, trimmed and the rest). Reads only; onboarding_off turns it off.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "onboarding_off",
+    "description": "Turn the first-session suggestion off for this install (the owner only). Writes only the suggestion's own record, then reads it back: say it stopped only when verified is true. First-run settings and safety notices are not affected.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "propose_jobs",
+    "description": "Jobs your agent could take on, found in data already in the brain with no model call: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a count, the pages it rests on, a sentence, and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "type": "number",
+          "description": "How many days back to look (1-90, default 7)."
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "propose_decide",
+    "description": "Record the user's answer to one proposed job (the owner only): accepted or declined, by signal. A declined job is not offered again at session start. Writes only the first-session record, then reads it back: say it was recorded only when verified is true.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "signal": {
+          "type": "string",
+          "description": "The job's signal, as propose_jobs returns it.",
+          "enum": [
+            "waiting_on_you",
+            "owe_reply",
+            "meeting_prep",
+            "repeat_question",
+            "bulk_senders"
+          ]
+        },
+        "decision": {
+          "type": "string",
+          "description": "The user's answer.",
+          "enum": [
+            "accepted",
+            "declined"
+          ]
+        },
+        "_meta": {
+          "type": "object",
+          "description": "MCP client metadata passthrough (e.g. session id); not an operation parameter."
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "room": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Set by the harness: who is in the shared chat this answer goes to. Hints only; never changes what is read."
+        }
+      },
+      "required": [
+        "signal",
+        "decision"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "idempotentHint": true
     }
   }
 ]

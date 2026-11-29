@@ -9,7 +9,7 @@ import type { EngineConfig } from '../core/types.ts';
 import { buildDrillStatus } from './drill-status.ts';
 import { buildBenchStatus } from './bench.ts';
 import { buildEligibilityStatus } from './eligibility.ts';
-import { buildEvidenceStatus, type EvidenceStatus } from './evidence.ts';
+import { buildEvidenceStatus, swapReadinessMinimum, type EvidenceStatus } from './evidence.ts';
 import { readEpoch, readEpochState } from './evidence-epoch.ts';
 import { buildFollowStatus } from './follow-status.ts';
 import { readFaults, readShadowSummary } from './ledger.ts';
@@ -44,7 +44,7 @@ export async function shadowStatusDocument(brain: { key: string; dir: string }, 
       const epoch = readEpoch(brain.dir);
       const before = epoch?.epoch_id ?? null;
       const follow = buildFollowStatus(brain.dir, state, now);
-      const evidence = buildEvidenceStatus({ dir: brain.dir, now });
+      const evidence = buildEvidenceStatus({ dir: brain.dir, now, ...swapReadinessMinimum(now, state?.storage?.managed) });
       const drills = buildDrillStatus(brain.dir, epoch);
       const after = readEpoch(brain.dir)?.epoch_id ?? null;
       if (before === after && follow.epoch_id === after && (evidence.evidence?.epoch_id ?? null) === after) return { follow, evidence, drills };
@@ -79,6 +79,18 @@ export function seedStatus(record: SeedRecord | null): {
     seed_id: record?.seed_id ?? null, finished_at: record?.finished_at ?? null, unseeded_gap_rows_total: record?.unseeded_gap_rows_total ?? null,
     storage: storageReport(record?.storage),
   };
+}
+
+/** The evidence epoch id the configured brain's epoch file names, read synchronously from that file alone (no database,
+ * no wait); null when no shadow runs for the brain or no readable manifest exists, as the status document's `epoch_id`.
+ * The swap plan re-checks it after its last storage-mode query. */
+export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'> | null): string | null {
+  const c = config();
+  const key = c ? shadowBrainKey(c) : null;
+  if (!key) return null;
+  const dir = shadowDirFor(key);
+  if (!existsSync(shadowStatePath(dir))) return null;
+  return readEpoch(dir)?.epoch_id ?? null;
 }
 
 /**

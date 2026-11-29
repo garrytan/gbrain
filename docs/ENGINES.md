@@ -1169,8 +1169,9 @@ brain as broken. A failed probe returns a classified diagnosis (reason +
 remediation), not a raw error.
 
 A probe that reaches the brain also prints `brain_ref` (JSON `probe.brain_ref`, human line `Ref:`): a 16-character
-one-way digest of the brain's persistence identity (`persistence_brain.brain_id`), which a reviewed policy uses to
-name one brain, such as the engine swap's dated readiness override. The digest cannot be turned back into the
+one-way digest of the brain's persistence identity (`persistence_brain.brain_id`), which a reviewed policy can use to
+name one brain. The engine swap's dated readiness override names no brain (its `brain_ref` is null, so it covers every
+brain without managed storage), and the swap plan reads no brain identity. The digest cannot be turned back into the
 identity, and the command never prints the identity itself. While `gbrain serve` holds a PGLite brain, the probe
 reads the reference that serve recorded at start and after each reconnect (`<data dir>.gbrain-brain-ref.json`, 0600, holding the reference and
 a digest of the serve's lock token, never the identity); a file another lock holder wrote is refused
@@ -2330,7 +2331,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   finished, if it was clean; `null` otherwise), `next_full_pass_due` (24 hours after the newest full pass finished, or
   its finish time when it was stopped: due at once); `fingerprints` (`checked_rows`,
   `mismatches`, `relation_level_fact_writes`: fact writes followed relation-level, which the follower does not fingerprint; the
-  reconcile pass that repairs their rows fingerprint-checks them into `checked_rows` and `mismatches`, and criterion 7 reads no evidence while they are counted and `checked_rows` is 0; and a `probe`, described below); `allocators`;
+  reconcile pass that repairs their rows fingerprint-checks them into `checked_rows` and `mismatches`; criterion 7 reads no
+  evidence while `checked_rows` is 0, and names these writes when they are counted; and a `probe`, described below); `allocators`;
   `seed`; `primary_refreshes` (`nonterminal_rows`: primary `gbrain sources refresh` rows that are neither completed nor
   aborted, counted by the last full pass, with its `checked_at`; `null` before one; a swap must drain them first, and
   this is a reading, not the swap's own check); and `write_comparisons` (the pilot page and link writes only; `capability_missing` until a comparison has a verdict (`comparable` or `unexplained_difference`), and while any replay has none or a sample owed to a session is not yet settled, `outstanding_sessions`, and for the rest of the epoch once a write window is lost in a crash, `write_windows_lost`). The

@@ -24,7 +24,8 @@ import type { SwapPlan } from '../src/core/engine-swap/plan.ts';
 import { NOT_RUN_PROBE, writeFollowerFile, type FollowerFile } from '../src/shadow/follow-status.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
-import { readConfiguredShadowStatus, shadowStatusDocument } from '../src/shadow/status-document.ts';
+import { readConfiguredEpochId, readConfiguredShadowStatus, shadowStatusDocument } from '../src/shadow/status-document.ts';
+import { capabilitySetHash, ensureEpoch } from '../src/shadow/evidence-epoch.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const CONFIG = { engine: 'pglite' as const, database_path: '/brains/example.pglite' };
@@ -63,6 +64,7 @@ async function swapPlan(now: Date): Promise<{ code: number; plan: SwapPlan; text
     const code = await runEngineSwap(['--to', 'rust', '--plan', ...(json ? ['--json'] : [])], {
       openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
       readShadowStatus: async () => (await readConfiguredShadowStatus(() => CONFIG, now)) as ShadowStatus | null, resolveBrain: () => 'host', env: {}, home: '', now,
+      readEpochId: () => readConfiguredEpochId(() => CONFIG),
       out: t => { stdout += t; },
       writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
     });
@@ -85,6 +87,23 @@ describe('the engine swap reads the shadow status document', () => {
       const doc = await shadowStatusDocument({ key: shadowBrainKey(CONFIG)!, dir }, now);
       expect(JSON.parse(printed)).toEqual(JSON.parse(JSON.stringify(doc)));
       expect(await readConfiguredShadowStatus(() => CONFIG, now)).toEqual(doc as never);
+    });
+  });
+
+  // The swap plan's epoch re-check reads the epoch file alone, after its last storage-mode query; it must name the same
+  // epoch the status document does, or every plan on an open epoch would refuse evidence_epoch_changed.
+  test('the epoch re-check names the epoch the status document names, and none when no epoch or no shadow', async () => {
+    const h = home();
+    await withEnv({ GBRAIN_HOME: h }, async () => {
+      expect(readConfiguredEpochId(() => CONFIG)).toBeNull();
+      const now = new Date();
+      const dir = writeShadow(now, { ...NOT_RUN_PROBE, state: 'pass', checked_at: now.toISOString(), server_version: '16', collation: 'C' });
+      expect(readConfiguredEpochId(() => CONFIG)).toBe((await readConfiguredShadowStatus(() => CONFIG, now))!.epoch_id ?? null);
+      ensureEpoch(dir, { seed_id: SEED.seed_id, rust_addon_sha256: 'a'.repeat(64), comparator_version: 1, adapter_version: 'abi1.catalog3', capability_set_hash: capabilitySetHash(['pages']), readiness_policy_hash: 'p' }, now.getTime());
+      const id = readConfiguredEpochId(() => CONFIG);
+      expect(id).toMatch(/^[0-9a-f]{16}$/);
+      expect((await readConfiguredShadowStatus(() => CONFIG, now))!.epoch_id).toBe(id);
+      expect((await swapPlan(now)).plan.verdict).toBe('NOT READY'); // the re-check agrees, so the plan is read, not refused
     });
   });
 

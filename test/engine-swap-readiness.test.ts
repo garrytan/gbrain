@@ -8,7 +8,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
-import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
+import { policyHash, policyInForce, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 
 const NOW = new Date('2026-12-01T00:00:00Z');
 
@@ -248,9 +248,82 @@ describe('criterion 7 with relation-level fact writes', () => {
     expect(row(v, 7).detail).toContain('3 fact writes this epoch were rechecked table-level');
   });
 
-  test('an unreadable count is missing; fingerprinted rows, or no relation-level fact write, still pass', () => {
+  test('an unreadable count is missing; fingerprinted rows still pass', () => {
     expect(row(evaluateReadiness(edit(d => { (d.fingerprints as Record<string, unknown>).relation_level_fact_writes = '3'; }), NOW), 7).state).toBe('missing');
     expect(row(evaluateReadiness(edit(d => { d.fingerprints!.relation_level_fact_writes = 3; }), NOW), 7).state).toBe('pass');
-    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.relation_level_fact_writes = 0; }), NOW), 7).state).toBe('pass');
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.relation_level_fact_writes = 0; }), NOW), 7).state).toBe('pass');
+  });
+});
+
+/**
+ * Zero mismatches over zero checked rows proves nothing, whatever else the epoch did: a follower killed before it wrote
+ * its counts, or an epoch with no fingerprinted fact write, shows zero checked rows. Criterion 7 never passes on that.
+ */
+describe('criterion 7 at zero checked rows', () => {
+  test('zero checked rows and no relation-level fact write: missing, not pass, and the verdict is NOT READY', () => {
+    const v = evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.relation_level_fact_writes = 0; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 7).state).toBe('missing');
+    expect(row(v, 7).detail).toBe('no evidence: zero fact rows were fingerprinted this epoch');
+  });
+
+  test('an absent or unreadable checked-row count is missing too', () => {
+    expect(row(evaluateReadiness(edit(d => { delete d.fingerprints!.checked_rows; }), NOW), 7).state).toBe('missing');
+    expect(row(evaluateReadiness(edit(d => { (d.fingerprints as Record<string, unknown>).checked_rows = '900'; }), NOW), 7).state).toBe('missing');
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = -1; }), NOW), 7).state).toBe('missing');
+  });
+
+  test('one fingerprinted row is enough to pass when nothing else fails', () => {
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 1; }), NOW), 7).state).toBe('pass');
+  });
+
+  test('a mismatch or a failed probe still fails at zero checked rows: fail outranks no evidence', () => {
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.mismatches = 1; }), NOW), 7).state).toBe('fail');
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.probe!.state = 'fail'; }), NOW), 7).state).toBe('fail');
+  });
+});
+
+/**
+ * The 5-day override is the minimum in force for every brain without managed storage until the end of Dec 8 PST
+ * (2026-12-09T08:00Z); after that, and for a managed brain at any time, criterion 1 needs 14 days. The plan passes the
+ * minimum in force; the evaluator never uses a fixed 14 when it is given one.
+ */
+describe('criterion 1 uses the minimum in force (override c1-dec1-swap)', () => {
+  // An epoch that started on Dec 3: 5.5 days old at the first time, 6.3 days at the second, never 14.
+  const LAST_DAY = new Date('2026-12-08T12:00:00Z');
+  const AFTER = new Date('2026-12-09T08:00:00Z');
+  const fiveDays = (now: Date): ShadowStatus => edit(d => {
+    d.epoch_started_at = '2026-12-03T00:00:00Z';
+    d.reconcile!.last_clean_full_pass_at = new Date(now.getTime() - 3_600_000).toISOString();
+  });
+  const crit1 = (now: Date, managed: boolean) =>
+    row(evaluateReadiness(fiveDays(now), now, policyInForce(READINESS_POLICY, null, now, { managed })), 1);
+
+  test('a brain without managed storage and 5 shadow days passes on Dec 8 PST and fails once the override expires', () => {
+    expect(crit1(LAST_DAY, false).state).toBe('pass');
+    expect(crit1(AFTER, false).state).toBe('fail');
+    expect(crit1(AFTER, false).detail).toContain('6.3 of 14 days in the epoch');
+  });
+
+  test('a managed brain fails at both times: the override never applies to it', () => {
+    expect(crit1(LAST_DAY, true).state).toBe('fail');
+    expect(crit1(LAST_DAY, true).detail).toContain('5.5 of 14 days in the epoch');
+    expect(crit1(AFTER, true).state).toBe('fail');
+  });
+
+  test('the criterion 1 row prints the minimum in force and where it comes from', () => {
+    expect(crit1(LAST_DAY, false).lines).toEqual(['minimum in force: 5 days, from override c1-dec1-swap until 2026-12-09T08:00:00.000Z']);
+    expect(crit1(AFTER, false).lines).toEqual(['minimum in force: 14 days, the default (override c1-dec1-swap does not apply: it has expired)']);
+    expect(crit1(LAST_DAY, true).lines).toEqual(['minimum in force: 14 days, the default (override c1-dec1-swap does not apply: this brain uses managed storage)']);
+  });
+
+  test.each([[5 * 86_400_000 - 1, 'fail'], [5 * 86_400_000, 'pass']] as const)('while the override applies, an epoch %i ms old gives %s: the five days are still checked', (age, expected) => {
+    const doc = fiveDays(LAST_DAY);
+    doc.epoch_started_at = new Date(LAST_DAY.getTime() - age).toISOString();
+    expect(row(evaluateReadiness(doc, LAST_DAY, policyInForce(READINESS_POLICY, null, LAST_DAY, { managed: false })), 1).state).toBe(expected);
+  });
+
+  test('the fix opens no evidence epoch: policyHash of the shipped policy is unchanged', () => {
+    expect(policyHash(READINESS_POLICY)).toBe('69c02b309b037f6b');
   });
 });
