@@ -216,7 +216,8 @@ const BURST_IN_FLIGHT = 4;
     const { wrapShadowEngine } = await import('../../src/shadow/wrapper.ts');
     const { newMirrorCounters } = await import('../../src/shadow/mirror.ts');
     const inbox: Array<Record<string, unknown>> = [];
-    const sampler = createWriteSampler({ rate: 1, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true } as never);
+    // Tag and alias compares ship turned off (tag_alias_family_deferred); these tests keep the code the follow-up turns back on honest.
+    const sampler = createWriteSampler({ rate: 1, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, tagAliasFamily: true } as never);
     const wrapped = wrapShadowEngine(engine, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as typeof engine;
     return { inbox, wrapped, settle: () => sampler.settle(10_000) };
   }
