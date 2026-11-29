@@ -314,7 +314,7 @@ readEmbeddingStateCounts	chunks	yes	2	no	yes	yes	serves
 listEmbeddingStateRows	chunks	yes	2	no	yes	yes	serves
 deleteChunks	chunks	yes	3	no	yes	yes	serves
 deleteChunksExcept	chunks	yes	1	no	yes	yes	refuses:chunks
-setChunkerVersion	chunks	yes	1	no	yes	yes	refuses:chunks
+setChunkerVersion	chunks	yes	1	no	yes	yes	serves
 writeTextProjectionSeal	chunks	yes	1	no	yes	yes	refuses:chunks
 moveChunkIndexes	chunks	yes	1	no	yes	yes	refuses:chunks
 getChunkReuseRows	chunks	yes	1	no	yes	yes	refuses:chunks
