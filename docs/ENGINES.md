@@ -1855,9 +1855,8 @@ that is not connected refuses `engine_closed`. These members run on the store (`
 - Segmented pages (a page over 1 MiB, stored in segments): `allocateBodyOccurrenceIds`, `stageSegmentTexts`,
   `readSegmentTexts`, `stageManifestRows`, `readManifest`, `stageSegmentChunks`, `createSegmentedPageShell`,
   `flipBodyGeneration`, `openBodyStaging`, `setBodyStagingState`, `readSegmentDerivations`, `upsertSegmentDerivations`,
-  `retireSegmentDerivations`, `sealSegmentedPage` and `refreshPageBody`. `sweepSegments` still refuses, and so does
-  a segmented page written inside `transaction` (the member refuses on a Rust brain; the store has a native
-  `beginTransaction` that no TypeScript member exposes), so the `page_body` capability stays unreported.
+  `retireSegmentDerivations`, `sealSegmentedPage` and `refreshPageBody`. `sweepSegments` still refuses, so the
+  `page_body` capability stays unreported.
   A whole-body `putPage` over a segmented page refuses, as on PGLite (`rust/docs/store/page_body.md`), and so does a
   plain (unsealed) `upsertChunks`, `invalid_state` before it writes.
 
@@ -1919,17 +1918,38 @@ another outcome does not count); any other case must return what PGLite returns,
 passes, and a row that stops being true fails the run). The suite
 runs on PGLite alone without the flag.
 
-**Transactions and the belief ledger.** Both stay refused on the Rust engine, on purpose.
+**Transactions and the belief ledger.** Transactions are served. The belief ledger stays refused, on purpose.
 
-- `transaction`, `transactionDirect` and `lockPageKeys` refuse `transactions`, and so do `readTransactionSettings`,
-  `applyTransactionSettings`, `beginSnapshotRead`, `declarePersistence` and `requireSynchronousCommit`
-  (`src/core/rust-engine/members.ts`; `store-members/transactions.ts` exports nothing). The store has a native
-  transaction handle that spans several calls (`brain.beginTransaction`, `rust/crates/gbrain-napi/src/families/transactions.rs:24`);
-  no TypeScript member exposes it. `lockPageKeys` throws outside a transaction on PGLite. Code that passes settings into a
-  transaction (the write attribution, trust and maintenance settings in `src/core/persistence/context.ts`) reads and
-  applies them with the typed members `readTransactionSettings` and `applyTransactionSettings` (`context.ts:35,46`); the
-  SQL engines run them as `current_setting` and `set_config` (`src/core/engine-sql/transaction-settings.ts`), and a Rust
-  brain refuses both.
+- `transaction`, `transactionDirect` (the same transaction: the store has one route), `lockPageKeys`,
+  `readTransactionSettings` and `applyTransactionSettings` run on the store
+  (`src/core/rust-engine/store-members/transactions.ts`; contract `rust/docs/store/transactions.md`). `transaction(fn)`
+  opens the store's write transaction and passes `fn` an engine whose served members run on that transaction's handle, so
+  they read their own writes. It commits when `fn` resolves and rolls back, rethrowing the error, when `fn` throws. A
+  `transaction` call on that engine is a savepoint: kept when it resolves, dropped when it throws. `readOnly: true`
+  refuses a write with the Postgres read-only error (`25006`) and writes nothing. `lockPageKeys` holds exact page keys
+  until the transaction or savepoint ends, and throws outside a transaction, as on PGLite.
+- **The writer gate** (`RustEngine._admit`, `src/core/rust-engine.ts`). One transaction holds the writer at a time. A
+  write waits while a transaction is open, and a transaction waits for the writes already admitted. While it waits, new
+  writes wait behind it (a write made inside one it waits for does not), so a steady stream of writes cannot keep it
+  waiting forever. Reads (the member list in `src/core/rust-engine/member-access.ts`) and the snapshot operations never
+  wait. A call on the engine itself
+  from inside its own `transaction(fn)` refuses `internal_error` reason `transaction_reentry` instead of waiting forever:
+  call the engine `fn` is given. A transaction that returns while a nested one is still running, or whose nested
+  rollback or release the store refused, rolls back whole. `disconnect` waits up to 5 seconds for the open transaction,
+  then rolls it back.
+- **Settings.** The write trust and attribution settings (`gbrain.write_trust_tier` and the other `gbrain.write_*`
+  names the store's write context keeps) live on the transaction's store handle. The source scope, protocol and writer
+  quiescence settings, `plan_cache_mode` and any other custom `gbrain.*` name no schema SQL reads stay on the
+  transaction. All of them end with it, and a savepoint rollback restores them. A name schema SQL reads that no store
+  writer reads yet, and any other name, refuses `engine_capability_missing` reason `transactions`.
+- `beginSnapshotRead`, `declarePersistence` and `requireSynchronousCommit` still refuse `transactions`, so that capability
+  is not reported (`src/core/rust-engine/members.ts`). A client process, which forwards to the owner, still refuses
+  `transaction` and `transactionDirect`. The write attribution, trust and maintenance settings in
+  `src/core/persistence/context.ts` pass through `readTransactionSettings` and `applyTransactionSettings`
+  (`context.ts:35,46`); the SQL engines run them as `current_setting` and `set_config`
+  (`src/core/engine-sql/transaction-settings.ts`). `readLocalWriterRow` and `insertLocalWriterRow`, the local writer
+  registration every CLI write checks, run on the store too (`store-members/persistence.ts`); `persistence_journal`
+  stays unreported.
 - `belief_ledger` is a subsystem, not a `BrainEngine` member: `src/core/belief/` appends and reads belief events through
   `executeRaw`. The Rust engine never reports `raw_sql` (design D18), so the ledger refuses until its reads and appends
   have typed members. Nothing in the Rust engine writes belief events today.
