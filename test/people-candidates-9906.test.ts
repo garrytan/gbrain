@@ -301,6 +301,42 @@ for (const backend of testBackends()) {
       expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE slug = 'people/alice-example' AND deleted_at IS NULL`)).toHaveLength(1);
     });
 
+    test('a deleted page at the target blocks the dry run unless it is the empty tombstone an undo of this candidate left', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      await engine.putPage('people/alice-example', { type: 'person' as never, title: 'Alice Example', compiled_truth: '', timeline: '', frontmatter: {} }, { sourceId: SRC });
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = 'people/alice-example'`);
+      expect((await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true })).plan!.blocked?.reason).toBe('target_exists');
+    });
+
+    test('a page the owner edited after an undo kept it, then deleted, is never overwritten by a new promote', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      const done = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest }));
+      await engine.putPage('people/alice-example', { type: 'person' as never, title: 'Alice Example', compiled_truth: 'Met at the design meetup.', timeline: '',
+        frontmatter: { visibility: 'private', promoted_from_candidate: id } }, { sourceId: SRC });
+      expect((await quiet(() => undoPromote(ctx(), done.receipt_id!))).page).toBe('kept_changed');
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = 'people/alice-example'`);
+      expect((await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true })).plan!.blocked?.reason).toBe('target_exists');
+    });
+
+    test('a resume after the owner edited the created page records no revision, so undo keeps the edit', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      const done = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest }));
+      await engine.executeRaw(`UPDATE people_promotion_receipts SET state = 'pending', step = 'page', page_revision = NULL WHERE id = $1`, [done.receipt_id]);
+      await engine.putPage('people/alice-example', { type: 'person' as never, title: 'Alice Example', compiled_truth: 'Met at the design meetup.', timeline: '',
+        frontmatter: { visibility: 'private', promoted_from_candidate: id } }, { sourceId: SRC });
+      const resumed = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest }));
+      expect([resumed.status, resumed.resumed]).toEqual(['promoted', true]);
+      expect((await readReceipt(engine, done.receipt_id!))!.page_revision).toBeNull();
+      const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+      expect([undone.restored.length, undone.page]).toEqual([9, 'kept_changed']);
+      expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE slug = 'people/alice-example' AND deleted_at IS NULL`)).toHaveLength(1);
+    });
+
     test('an alias must appear in a fact the promote moves, not only in a row left out by --facts', async () => {
       await buildChatBrain();
       await engine.putPage('people/alice-example-design', { type: 'person' as never, title: 'Alice Example (design)', compiled_truth: '# Alice', timeline: '',

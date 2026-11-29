@@ -6,7 +6,7 @@
  *
  * Rules the plan enforces before anything is written:
  * - create needs the target slug absent (no page, live or deleted, except a page an undone promote of this candidate
- *   created and soft-deleted); --into needs a live person page, bound to the revision the preview read;
+ *   created, soft-deleted and left empty: UNDONE_TOMBSTONE_SQL); --into needs a live person page, bound to the revision the preview read;
  * - a first name or a relationship needs --slug and --name; a merge suggestion or an ambiguous name needs --into or --slug;
  *   a duplicate check that did not finish blocks;
  * - a held (mixed-name) candidate moves only the rows --facts names, and never to a page that would adopt the held key
@@ -77,6 +77,11 @@ export interface PromotePlan {
 }
 
 export const PROMOTE_NOTE = 'entity promoted from candidate';
+
+/** SQL: page `p` is the tombstone an undo of candidate $3 left at its target: soft-deleted, still empty, with an undone receipt for it. */
+export const UNDONE_TOMBSTONE_SQL = `p.deleted_at IS NOT NULL AND COALESCE(btrim(p.compiled_truth), '') = '' AND COALESCE(btrim(p.timeline), '') = ''
+  AND COALESCE(p.body_bytes, 0) = 0 AND COALESCE(p.frontmatter->>'promoted_from_candidate', '') = $3
+  AND EXISTS (SELECT 1 FROM people_promotion_receipts u WHERE u.source_id = p.source_id AND u.candidate_id = $3 AND u.target_slug = p.slug AND u.state = 'undone')`;
 
 /** A uuid-shaped request id from a digest of its parts (the conversation relink's shape), stable across a resume. */
 export function stableRequestId(parts: unknown[]): string {
@@ -163,8 +168,7 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
     if (!target || !title) block(refuse('needs_slug_and_name', `${c.name} is a ${c.kind === 'relationship' ? 'relationship' : 'first name'} only, so gbrain will not name a page from it.`,
       'Pass --slug people/<name> and --name "<Full Name>" for the person it is, or --into an existing page.'));
     else if (!target.includes('/') || target.startsWith('.') || target.includes('..')) block(refuse('needs_slug_and_name', `${target} is not a page slug under a folder.`, 'Pass --slug people/<name>.'));
-    else if ((await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2
-        AND NOT (deleted_at IS NOT NULL AND frontmatter->>'promoted_from_candidate' = $3)`, [opts.sourceId, target, c.candidate_id])).length) {
+    else if ((await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND NOT (${UNDONE_TOMBSTONE_SQL})`, [opts.sourceId, target, c.candidate_id])).length) {
       block(refuse('target_exists', `A page ${target} already exists in source ${opts.sourceId} (live or deleted).`, `Merge into it with --into ${target}, or pass another --slug.`));
     }
     if (!opts.slug && (c.duplicate.status === 'merge_suggestion' || c.duplicate.status === 'ambiguous')) {
