@@ -1,0 +1,302 @@
+# Preregistration: does an auto-built ontology help frontier agents answer business questions in SQL, and what does gbrain add? (ontology-sql)
+
+Written 2026-11-29. The file freezes when its pull request merges, before the first paid request. Values that don't
+exist yet (dataset hashes not yet downloaded, the harness commit that runs the cells, the judge checks' results, the
+ledger run ids) are appended under "Recorded before cells" before the first counted cell. Any other change after the
+merge is a dated amendment at the end, never an edit.
+
+## Question
+
+NVIDIA's Auto-Ontology reads a database and writes a map of it for AI agents: what each table and column means, which
+tables join, which values a column takes, and named calculations such as revenue. NVIDIA reports it first on the BEAVER
+text-to-SQL leaderboard (14.1% against the runner-up's 14.0%, both on Opus 5.5) and ships an evaluation repository with
+WWI, BIRD Mini-Dev and FDABench-Lite, but publishes no scores for those three, and its control is a single model call
+with no tools while Auto-Ontology loops and probes the database.
+
+**The questions:** (1) with matched models, does Auto-Ontology answer more questions correctly than NVIDIA's own
+control on NVIDIA's own evaluation datasets; (2) does it answer more than a fair agent that sees the schema and can run
+SQL; (3) what does gbrain add on top of that agent; and (4) how does gbrain, given the same documentation, compare with
+Auto-Ontology like for like? A second lane asks whether Auto-Ontology's graph built from chat history beats gbrain on
+BEAM, the long-conversation memory test this repository already runs. The answers decide which Auto-Ontology ideas
+gbrain's maintainers (GBRA-108) build, and this category becomes the frozen yardstick those changes are measured on.
+
+## Public lesson
+
+- If the ontology helps: "We learned that an auto-built map of a database (meanings, joins, valid values, named
+  calculations) lifts a frontier agent's correct answers by X points over the same agent with only the schema. You
+  should give agents that work on business data a documented map, not just the schema."
+- If it doesn't: "We learned that a frontier agent that can read the schema and run SQL already gets what an auto-built
+  ontology adds (difference X, interval Y to Z). You should test a plain agent with SQL before you build an ontology
+  layer."
+- For gbrain either way: "gbrain on top of a schema agent changed correct answers by X points (interval Y to Z)," stated
+  plainly, losses included.
+
+## Evidence class
+
+Held-out confirmation on public data, labelled with its limits. Every dataset is public and may have been seen in model
+training. BIRD Mini-Dev comes from BIRD Dev, which NVIDIA tuned Auto-Ontology's BIRD-specific extra prompts against
+(they stay off here, as NVIDIA's default). WWI's gold queries were written by NVIDIA, and 11 of its 41 are near copies of
+saved analyses only the ontology arm could retrieve in NVIDIA's setup (handled under Arms). BEAVER's public dw split is
+not the leaderboard's hidden test set. None of the gbrain arms were tuned on any of these datasets.
+
+## Build and data
+
+- **gbrain build.** The newest release on gbrain's master at launch; today v0.60.786.0 (`586d1faab`), the pin this
+  pull request moves package.json to. If a newer release lands before the first counted gbrain cell, a dated amendment
+  re-pins before that cell. The build freezes once counted gbrain cells start.
+- **Upstreams.** NVIDIA auto-ontology-eval at `871bb9244ae8efc57a950721e4496dbb4c3adbb5`, auto-ontology at
+  `e83ea37c74408bf1babdc6a2f75a0abd9f85f7a7` (the commit the evaluation repository pins), NeMo Gym at
+  `5d6429f5b1362af47954d8cf72f03cbe443ff941`, Python 3.13. NVIDIA's source runs unpatched.
+- **Datasets** (`eval/runner/ontology-sql/datasets.lock.json` pins each download by SHA-256; a mismatch refuses with
+  `DATASET_HASH_MISMATCH`):
+  - WWI, 41 questions from the evaluation repository (MIT, Microsoft's sample database), on Postgres 17.
+  - BIRD Mini-Dev, 500 questions, the corrected package of 2025-07-04 (Google Drive file id
+    `13VLWIwpw5E3d5DUkMvzw7hvHE67a4XkG`; the older Aliyun archive has duplicate and wrong gold rows), SQLite.
+  - FDABench-Lite, its 169 SQL tasks as the evaluation repository seeds them.
+  - BEAVER dw, 100 questions drawn with seed 77 as the evaluation repository draws them, from Hugging Face
+    `beaverbench/beaver-query` and `beaverbench/beaver-table` (MIT; access needs a Hugging Face account that accepts the
+    authors' contact-sharing condition), on MySQL 8. BEAVER never blocks the rest: without access at launch it is
+    reported as left out.
+  - No dataset content is committed. The keyless CI slice uses a small synthetic database written for this repository
+    (`eval/runner/ontology-sql/fixtures/ci-slice/`).
+- **Licences.** BIRD is CC BY-SA 4.0, so nothing derived from it is committed. NVIDIA's `exec_match.py` is vendored by
+  hash with its Apache-2.0 notice. The other datasets' licences are recorded before cells.
+- **Harness.** The gbrain-evals commit that carries this file. Runner: `eval/runner/ontology-sql/`. NVIDIA's harness
+  runs through `ao-arm.sh` with every model, embedding and rerank endpoint pointed at the repository's metering proxy
+  (`eval/runner/harness-metering-proxy.ts`, AO route profile); a preflight refuses with `AO_ENDPOINT_UNSET` unless
+  every endpoint variable points at the proxy, because an unset one silently routes to NVIDIA's gateway.
+
+## Arms
+
+SQL lane, one sample per question per arm per model:
+
+| Arm | What the model gets | Source |
+|---|---|---|
+| C1, NVIDIA's control | Question, evidence and schema dump (plus BIRD's column descriptions); one call, no tools | NVIDIA `schema_only_sql`, unchanged |
+| C2, agent control | The same text as C1 plus the dataset's saved analyses, in the prompt; tools `run_sql` and `submit` | this repository |
+| AO, Auto-Ontology | Question and evidence; its own pipeline retrieves from its ontology and probes values | NVIDIA `auto_ontology_sql`, every model role set to the model under test |
+| GB, gbrain | Question and evidence; gbrain's read tools over the exported documentation pages, `run_sql` and `submit`; no schema in the prompt | this repository |
+| GB+, gbrain on the agent control | C2's exact prompt plus gbrain's read tools | this repository, Opus only |
+
+- **Agent loop (C2, GB, GB+).** One loop, budgets of 24 tool calls and 10 SQL runs (Auto-Ontology's own), `run_sql`
+  returns at most 100 rows with a 30-second timeout, plain prompt, no gstack anywhere (R44). Prompts are recorded by
+  hash before cells.
+- **gbrain loading.** A deterministic exporter (`to-pages.ts`, no model and no value profiling) writes one page per
+  table with its columns, types, declared keys and the dataset's own descriptions (the same text the controls get),
+  declared foreign keys as typed links, and each saved analysis as a page. gbrain imports them with its shipped
+  features only. Anything gbrain doesn't do yet shows as a lower score.
+- **gbrain's query expansion** (which calls a Haiku model inside gbrain) is removed from the tool schema and forced off,
+  as `eval/runner/tool-bridge.ts` does for every agent arm, so no model outside the models list runs.
+- **WWI leak.** The headline WWI score uses the 30 questions whose gold query is not a near copy of a saved analysis;
+  all 41 are shown and labelled. Every arm except C1 gets the same saved analyses.
+- **Auto-Ontology's ontology** is built once per database with Opus 5.5 and reused for every reader model. Its rows for
+  Sol and particle-1 are labelled "Opus-built ontology", with the build's cost amortised into their cost per correct
+  answer. Embeddings and rerank go to Voyage through the proxy (2,048 dimensions, `passage` sent as `document`), a
+  stated deviation from NVIDIA's Nemotron embedder. BIRD-specific extra prompts are off and BIRD-Interact is off.
+- **Sensitivity row.** Auto-Ontology as NVIDIA's code ships it (Opus for SQL, Sonnet 5.5 for its helper calls; role
+  system-internal), Opus only, on WWI and BIRD Mini-Dev. Descriptive.
+- **BIRD no-evidence run.** On Opus, C2, AO, GB and GB+ on BIRD Mini-Dev with the evidence field removed. BIRD's
+  evidence hands every arm the definitions an ontology would supply, so this is the in-version ceiling-raise attempt
+  (R61). Secondary and descriptive.
+- **BEAVER dw** runs every SQL-lane arm and model and is reported as its own table.
+
+BEAM lane: three arms as cells of the existing BEAM harness at the 100K tier (20 conversations, 400 questions): gbrain
+(its existing adapter), AO-graph (Auto-Ontology's conversation graph and its semantic node and path search) and AO-vector
+(its plain turn-vector search, the graph's own ablation). Every arm delivers to the harness's 8,000-token target with
+the same reader prompt, and must pass the harness's delivered-context gate (mean and p95 within ±10%,
+[CONTRACTS.md](../../eval/harness-provider/CONTRACTS.md)). Readers: claude-opus-5-5, particle-1 and gpt-6.2-sol.
+
+**Why the Claude Code and Codex rule (R110) does not apply.** Every model here runs through its provider's API inside
+the same harness for every arm, and no coding agent product is under test.
+
+## Readers and judges
+
+| Model | Role |
+|---|---|
+| claude-opus-5-5 | under test; builds Auto-Ontology's ontology and AO-graph's graph, and extracts gbrain's facts in the BEAM lane (extractor); BEAM co-judge for Sol and particle-1 rows |
+| particle:particle-1 | under test; never a judge |
+| gpt-6.2-sol | under test; BEAM co-judge for Claude rows |
+| gemini-3.5-flash | BEAM protocol judge, fixed by the harness |
+| voyage:voyage-4-large, voyage:rerank-2.5 | Auto-Ontology's embedder and reranker in place of NVIDIA's (system-internal replacement) |
+| voyage:voyage-4, voyage:rerank-3-lite | gbrain's shipped embedder and reranker at the pinned release (system-internal; read again before cells) |
+| claude-sonnet-5-5 | Auto-Ontology's helper model as shipped, sensitivity row only (system-internal) |
+
+Each model runs at one fixed reasoning setting in every arm (`eval/runner/ontology-sql/models.ts`): Opus at the
+API's default thinking with output room from `withThinkingRoom`, Sol at `reasoning_effort: medium`, particle-1 at
+`reasoning_effort: high`. Anthropic requests use the native Messages API with tool-based structured output.
+
+The SQL lane has no model judge: NVIDIA's `exec_match.py` runs the predicted and gold SQL and compares the result rows
+(BIRD's rule; BEAVER's string-normalised rule for BEAVER). The BEAM lane's three judges are each checked before any
+counted unit on 100 outputs labelled blind by a model panel (gemini-4-neon, gemini-4-carbon, gpt-6.2-astra and
+claude-opus-5-5, less the judge's own model, by majority; R131); each must reach kappa of at least 0.6, and the report
+says "checked by a model panel, not people". No judge grades its own family's rows.
+
+## Metric and denominator
+
+- **SQL lane.** Correct answers (execution match) over the questions in the analysis set, per arm and model, paired by
+  question. The confirmatory endpoint pools WWI's 30 clean questions, BIRD Mini-Dev's 500 and FDABench-Lite's 169,
+  weighted by question; WWI's full 41, BEAVER and the no-evidence run are reported apart. Cost per correct answer comes
+  from the proxy's metered usage.
+- **Failures.** NeMo Gym's in-harness metrics, which count a failed or missing rollout as zero, are ignored; the scorer
+  (`score.py`) runs offline and serially on every arm's SQL. A transport or harness failure is typed apart from model
+  output and never counted wrong: the unit is retried once under a named rule (particle-1 only when the failure is
+  proven to have happened before anything was sent), and a failure that persists drops that question for every arm,
+  reported per arm. No output is a miss. A provider's safety stop is a miss reported on its own (R38, R95). A gold query
+  that fails or times out drops its question for every arm. The proxy caps concurrency per provider and passes
+  Retry-After back to the client.
+- **Read-only data.** Postgres through a role with `default_transaction_read_only` and a statement timeout, Auto-Ontology's
+  catalog in its own database, SQLite opened with `mode=ro&immutable=1`, MySQL in a read-only session; database files are
+  hashed before and after.
+- **BEAM lane.** The protocol judge's score over 400 questions, per arm and reader, with a paired bootstrap clustered by
+  conversation (20 clusters). The abilities (knowledge update, contradiction resolution, event ordering, abstention) are
+  descriptive.
+
+## Decision rule
+
+- **Confirmatory family (Opus, SQL lane), Holm across four contrasts:** P1 AO − C1, P2 AO − C2, P3a GB+ − C2, P3b GB − AO.
+  Sol and particle-1 rows are descriptive with unadjusted intervals.
+- Each contrast reads its Holm-adjusted 95% interval from a 10,000-resample bootstrap stratified by dataset, with exact
+  McNemar beside it. "Helps" only when the lower bound is above 0; "hurts" when the upper bound is below 0; "matches"
+  only when the whole interval lies inside ±5 points (two one-sided tests); otherwise "no measurable difference at this
+  sample size". The same wording applies to the particle-1 gap to Opus and to the BEAM lane.
+- **Smallest detectable difference,** stated in advance: about 5.6 points for each confirmatory contrast (699 paired
+  questions, about 20% discordant pairs, 80% power, Holm's strictest step). BEAM lane, overall: about 5 to 7 points; if
+  the pilot puts it above 6, 500K-tier conversations are added on Opus only by dated amendment before counted cells.
+
+## What each outcome changes
+
+| Outcome | What we do |
+|---|---|
+| P2 helps and P3b shows GB behind AO | The ontology ideas help on business data. GBRA-108 builds the portable ones first (confirmed links, named calculations, answerability checks, valid-value facts through an exporter recipe, not core database connectors). A roadmap item counts as done only when GB+ − C2 grows by at least half of AO − C2 on this frozen category. |
+| P2 matches or shows no measurable difference | The SQL ontology adds nothing a frontier agent with schema and SQL can't do. The BIRD no-evidence run is read as the ceiling-raise (R61), then one "Why null?" cycle (R48) ends in KEEP, FIX-METHOD or CUT-CANDIDATE. GBRA-108 takes only the memory-graph ideas, judged on the BEAM lane, and adds no SQL features. |
+| P2 hurts | Reported plainly; GBRA-108 adds no SQL features. |
+| P3b matches, or GB ahead of AO | gbrain already matches Auto-Ontology like for like: no SQL roadmap items, and the page says so. |
+| P3a helps | gbrain adds value on top of a schema agent; the page says so with the interval. |
+| P3a matches or shows no measurable difference | gbrain adds nothing measurable on top of a schema agent; the page says so. |
+| P3a hurts (GB+ below C2) | GBRA-108 investigates gbrain's tool selection before any roadmap item, and the page reports the loss. |
+| P1 helps | NVIDIA's advantage over its own control reproduces with matched models. |
+| P1 does not help (AO at or below C1) | The page says plainly that NVIDIA's advantage did not reproduce with matched models and our proxy, with every deviation listed. |
+| BEAM: AO-graph helps over gbrain overall | GBRA-108 prioritises statement revisions, semantic edges, path embeddings and the prose note, with this lane as their acceptance test. |
+| BEAM: matches or no measurable difference | Those ideas move down GBRA-108's roadmap. |
+| BEAM: gbrain ahead | The page says so. |
+| particle-1 on GB costs at most a fifth of Opus per correct answer and its gap to Opus matches inside ±5 points | We recommend it for structured-data development loops; otherwise we don't. |
+
+Later reruns of only the gbrain arms on a new gbrain release are marked as not run at the same time as the other arms.
+
+## Pilot per arm
+
+Each arm's pilot spends at most a tenth of that arm's budget: 20 questions per dataset per model (WWI's pilot uses only
+the 11 leaked questions, so the headline 30 stay unseen). It must show:
+
+- **C1:** NVIDIA's control produced SQL for every question through the proxy, with no NVIDIA endpoint called.
+- **C2:** the trace shows `run_sql` calls and a `submit`.
+- **AO:** the trace has Auto-Ontology's retrieve and value-validation nodes, every model, embedding and rerank call went
+  through the proxy, and no NVIDIA endpoint was called.
+- **GB and GB+:** the trace shows gbrain tool calls returning exported pages.
+- **Every arm:** every task is supplied with usable gold, the proxy routed every role, no more than 5% no output, and
+  the planned concurrency holds without a rate-limit stop.
+- **BEAM arms:** graph nodes and edges retrieved (AO-graph), the delivered-context gate passing, and each judge's
+  check passing before any counted unit (the judge checks run in their own paid stage, sized to what they need).
+
+An arm that fails is fixed or left out and reported as left out. If particle-1 can't do Auto-Ontology's structured
+output or tool calling, that is reported as a result.
+
+## Judge check
+
+SQL lane: no model judge (execution match). BEAM lane: gemini-3.5-flash (protocol judge, all rows), gpt-6.2-sol
+(Claude rows) and claude-opus-5-5 (Sol and particle-1 rows), each checked on 100 outputs labelled blind by the model
+panel above, kappa of at least 0.6, errors read per arm.
+
+## Interim look
+
+One look at half the confirmatory questions (stratified by dataset, in a seeded random run order), with O'Brien-Fleming
+bounds at two-sided alpha 0.05: stop for a difference only when every decision contrast crosses |z| ≥ 2.80; the final
+look uses 1.98. Stop for futility only when conditional power under the planned effect is below 10% for every contrast.
+No other look counts. A run that stops early says so and reports its estimates as possibly overstated.
+
+## Budget
+
+Ledger: the shared budget ledger (`eval/runner/budget-ledger.ts`), one budget run per paid window, with every request
+priced and reserved by the metering proxy before it is sent. A cap is set in the ledger; reaching it pauses the run at
+the cell boundary until the cap is extended, and the run resumes from its output directory. Particle runs in a single
+paid window covering every particle-1 cell. Dollar amounts live in the tracking issue (GST-4169).
+
+## Harness details fixed before any cell
+
+These are choices the harness makes that a reader needs to judge the numbers. Each is tested keyless in this pull
+request unless it says otherwise.
+
+**Datasets and ids.** Task ids map to the evaluation repository's names (`wwi-<id>` to `wideworldimporters-<id>`,
+`bird-minidev-<id>` to `bird-<id>`, `fdabench-lite-<id>` to `fdabench-<id>`, `beaver-dw-<id>` to
+`beaverbench-<id>`). FDABench's database files and descriptions and BEAVER's three artifacts are not hashed yet (no
+download without access here); their hashes are recorded below before cells, and the loader refuses them until then.
+
+**Scoring.** Each gold query runs once with the full time limit before any prediction is scored, and a gold that fails
+or times out drops its question for every arm. This departs from NVIDIA in two places, both so that one slow arm can't
+remove a question for that arm alone: NVIDIA's BIRD scorer shares one time limit between the prediction and the gold
+and counts a failed gold as a miss, and its BEAVER scorer treats a failed gold as an empty result. On BEAVER, an answered
+query that errors or times out counts as an empty result (NVIDIA's rule), so it matches an empty gold. No output and a
+provider refusal are misses everywhere. SQLite runs under an authorizer that allows reads only. A question drops for
+every arm of the same model and evidence condition, so an Opus failure never drops a Sol row; missing and
+budget-refused rows drop the same way, and each drop is counted against the arm that caused it. Cost per correct answer
+counts every attempt, retries included.
+
+**Statistics.** Holm uses four contrasts even if one is missing, ordered by exact McNemar p. Each interval is a
+percentile bootstrap at Holm's level for its step. "Helps" and "hurts" are read before "matches", and "matches" needs
+the Holm-adjusted 95% interval strictly inside ±5 points (stricter than a 90% two-one-sided interval). The interim z is
+McNemar's normal statistic and a crossing counts in either direction; conditional power uses the B-value formula under
+a planned effect of 5.6 points; a missing confirmatory contrast blocks both stops; after the interim look the final
+two-sided level is the one the 1.98 bound spends (about 0.0477). The BEAM comparison needs all 20 conversations.
+
+**Agent arms.** The exporter's pages are imported with gbrain's file importer, so gbrain treats them as curated pages
+rather than quoted chat, and declared foreign keys become `references` links. In a paid run gbrain embeds and reranks
+with its shipped models through the metering proxy; the keyless CI slice runs keyword-only and says so in its receipt.
+Opus uses the Messages API with `max_tokens` from `withThinkingRoom` at 16,000 and its thinking blocks sent back each
+turn; Sol and particle-1 use Chat Completions with `max_completion_tokens` 32,000. `run_sql` admits one read statement
+(SELECT, WITH, VALUES, EXPLAIN, SHOW, DESCRIBE, or a SQLite PRAGMA without `=`), because a read-only SQLite connection
+still allows `VACUUM INTO`; results stop at 100 rows and 20,000 characters. A model turn with no tool call gets one
+nudge and a second ends the unit as no output; `submit` counts toward the 24 calls. GB+ sends C2's exact prompts, so
+their prompt hashes match. Units run in a seeded shuffle (seed 1). A failure counts as proven before sending only for a
+connection that never opened or the proxy's `mpw_proxy_upstream_unreachable`; a particle-1 rate limit therefore drops
+its question rather than being resent.
+
+**NVIDIA's harness.** Auto-Ontology's ontology is built once per database by claude-opus-5-5 and reused by every reader
+and by the as-shipped row. Its Anthropic calls are translated to the Messages API: a `json_schema` response format
+becomes a tool with automatic tool choice and an instruction (Claude 5 rejects a forced tool), and `strict` is
+dropped; an Anthropic request that asks to stream is refused. The proxy raises a particle-1 request's output limit to
+particle-1's floor of 16,000 tokens, the counterpart of `withThinkingRoom` for Opus. NVIDIA's discarded policy call
+stays on the helper model at its own 1,024-token limit. NeMo Gym's client retries rate limits and 503s for up to an
+hour; the proxy never retries but meters each retried request. Concurrency is 8 per provider at the proxy and 3 in Gym
+(NVIDIA's default). Two parts are not wired yet and are wired by dated amendment before their cells, or left out and
+reported as left out: C1 and AO on BEAVER (MySQL through NVIDIA's harness) and AO in the BIRD no-evidence run (NVIDIA's
+task builder has no switch for it).
+
+**BEAM lane.** All 20 BEAM-100K conversations include the 14 sealed ones. GBRA-49's ruling of 2026-10-10 reopened them as
+regression and descriptive evidence and records that P4's reservations on them are spent; so the BEAM lane is
+descriptive, not held-out, and its rows for those 14 conversations stay aggregates-only in git and on Drive until Q1's
+sealed wave S2a has run. The gbrain arm uses the newest BEAM run's combined settings with three changes: facts
+extraction on claude-opus-5-5 (the same model that builds Auto-Ontology's graph, in place of gbrain's Haiku default),
+gbrain's shipped reranker (rerank-3-lite) and query expansion off; so it is not identical to the published BEAM row.
+Each cell's ledger cap is a placeholder until set in the tracking issue.
+
+## Known limitations
+
+- Public data, possibly in training data; BIRD Dev was used in Auto-Ontology's tuning.
+- Voyage replaces NVIDIA's Nemotron embedder and reranker, and our proxy translates Auto-Ontology's model calls; both are
+  deviations from NVIDIA's setup, listed on the results page.
+- The ontology is built once with Opus for every reader.
+- gbrain runs on PGLite, its shipped default; the Rust engine joins when it serves search and links.
+
+## Recorded before cells
+
+Nothing yet.
+
+## Amendments
+
+None yet.
+
+## Disclosures
+
+gbrain is Garry Tan's own project. Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, which
+makes particle-1. Disclosure: OpenAI began through YC Research, which was started by Sam Altman, a former president of
+Y Combinator. Garry Tan runs Y Combinator.

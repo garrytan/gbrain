@@ -1,0 +1,54 @@
+{
+  "descriptions": {
+    "customers": {
+      "description": "Customers who buy from the wholesaler.",
+      "columns": {
+        "customer_id": "Customer key",
+        "customer_name": "Trading name of the customer",
+        "city": "City of the delivery address",
+        "credit_limit": "Credit limit in dollars; NULL means no limit recorded"
+      }
+    },
+    "stock_items": {
+      "description": "Products the wholesaler sells.",
+      "columns": {
+        "stock_item_id": "Stock item key",
+        "stock_item_name": "Product name",
+        "unit_price": "List price per unit before tax",
+        "is_chiller_stock": "1 when the item must be kept chilled"
+      }
+    },
+    "orders": {
+      "description": "Customer orders.",
+      "columns": {
+        "order_id": "Order key",
+        "customer_id": "The customer who placed the order",
+        "order_date": "Date the order was placed (YYYY-MM-DD)",
+        "is_backorder": "1 when the order was placed as a backorder"
+      }
+    },
+    "order_lines": {
+      "description": "One line per stock item on an order.",
+      "columns": {
+        "order_line_id": "Order line key",
+        "order_id": "The order this line belongs to",
+        "stock_item_id": "The item ordered",
+        "quantity": "Units ordered",
+        "unit_price": "Price per unit charged on this line",
+        "tax_rate": "Tax rate as a fraction, 0.15 = 15%"
+      }
+    }
+  },
+  "analyses": [
+    {
+      "name": "Customers without a credit limit",
+      "description": "Lists customers whose credit limit is not recorded, for the credit team's monthly review.",
+      "sql": "SELECT customer_name FROM customers WHERE credit_limit IS NULL"
+    },
+    {
+      "name": "Revenue by city",
+      "description": "Revenue including tax per delivery city: quantity times unit price times one plus the tax rate, summed over order lines.",
+      "sql": "SELECT c.city, ROUND(SUM(l.quantity * l.unit_price * (1 + l.tax_rate)), 2) AS revenue FROM order_lines l JOIN orders o ON o.order_id = l.order_id JOIN customers c ON c.customer_id = o.customer_id GROUP BY c.city"
+    }
+  ]
+}

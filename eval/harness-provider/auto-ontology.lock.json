@@ -1,0 +1,21 @@
+{
+  "format": "gbrain-evals-auto-ontology-lock",
+  "schema_version": 1,
+  "note": "Auto-Ontology (NVIDIA) at the commit the ontology-sql preregistration pins, installed for the BEAM lane's ao-graph and ao-vector harness providers (mpw/ao_provider.py). Nothing is vendored: bun run harness:ao install fetches the commit into .harness/auto-ontology/<commit>/src and installs its own uv.lock there with uv sync --frozen (hash-checked), plus the embedded Postgres wheel below, the same pinned wheel the comparator lock uses.",
+  "repo": "https://github.com/NVIDIA/auto-ontology",
+  "commit": "e83ea37c74408bf1babdc6a2f75a0abd9f85f7a7",
+  "python": "3.12",
+  "install": "uv sync --frozen --no-dev",
+  "extra_requirements": [
+    {
+      "name": "pg0-embedded",
+      "version": "0.15.2",
+      "hashes": [
+        "aaf89e3c4cfe8affb87910f13dd1e8604596f5f3da7efff5a5eb812bd8b4437c",
+        "c55f43e36de626d4d1cd1ea2f8897e17779c3b5a38cba0107329a149dddfae18",
+        "cbfb988ef6ad39009835f7d1f734b6df5bc05db944050f932e08465bcc6bfe2d"
+      ],
+      "why": "Embedded PostgreSQL 18 with pgvector for Auto-Ontology's store and vectors, started by mpw/ao_worker.py on loopback under an isolated HOME"
+    }
+  ]
+}

@@ -50,6 +50,8 @@ function makeFakeEngine(responses: Record<string, unknown> = {}): {
           if (prop === 'getConfig') return null;
           // Raw SQL reads (get_page's trust and hidden-page check, v0.60.299.0) expect an array of rows.
           if (prop === 'executeRaw') return [];
+          // Trust-row reads (guest-note stamping, v0.60.786.0) expect an array of rows.
+          if (prop === 'readPageTrustRows' || prop === 'readRowTrustRows') return [];
           if (prop === 'readPageSnapshot' && ('getPage' in responses || '__default__' in responses)) {
             const page = 'getPage' in responses ? responses.getPage : responses.__default__;
             return page ? { page: { id: 1, slug: args[0], source_id: 'default', frontmatter: {}, compiled_truth: '', timeline: '', ...(page as Record<string, unknown>) }, tags: responses.getTags ?? [], revision: null } : null;

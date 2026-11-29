@@ -190,7 +190,7 @@ export class SyntheticBrain {
         }
       };
       walk(dir);
-      const recalled = await this.must(['recall', '--since', '2000-01-01', '--limit', '1000', '--json']);
+      const recalled = await this.must(['recall', '--limit', '1000', '--json']);
       const parsed = JSON.parse(recalled.stdout.slice(recalled.stdout.indexOf('{'))) as { facts?: Array<Record<string, unknown>> };
       const facts = (parsed.facts ?? []).map(f => ({ id: String(f.id ?? f.fact_id ?? ''), entity: String(f.entity_slug ?? f.entity ?? ''), fact: String(f.fact ?? f.text ?? '') }));
       return { pages, facts };

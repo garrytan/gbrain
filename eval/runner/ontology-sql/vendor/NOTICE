@@ -1,0 +1,22 @@
+ontology-sql vendored code
+
+exec_match.py
+  Source:   https://github.com/NVIDIA/auto-ontology-eval
+  Path:     ontology_sql_eval/gym/exec_match.py
+  Commit:   871bb9244ae8efc57a950721e4496dbb4c3adbb5
+  SHA-256:  79ce14cfa7ce132cbbdc79969f3f40918ee4ace42497760e16c8516fd81c0d89 (upstream)
+            f3e2a05e1c0552e6203409b132fe725428b5674e4aad44f4836a1e8be5a0ef3f (this copy)
+  License:  Apache License 2.0 (full text in LICENSE beside this file)
+  Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+The file is copied from upstream with one change: the docstring of _mysql_params
+(a helper score.py never calls) no longer spells out a sample user:password URI,
+which repository secret scanners flag. No code line differs. score.py imports its
+result comparison (matcher_for, result_sets_match, beaver_result_match),
+timeout_for and ERRORS_AS_EMPTY, so every ontology-sql arm is graded by
+NVIDIA's own execution-match rule. test/eval/ontology-sql-score.test.ts checks
+the SHA-256 above, and eval/runner/ontology-sql/test_score.py replays the cases of
+NVIDIA's tests/gym/test_beaver_match.py and tests/gym/test_bird_official.py
+(same commit, Apache-2.0) through this copy. The official BEAVER outcomes in
+that replay were computed once with NVIDIA's tests/gym/beaver_reference.py,
+which needs pandas, so the replay carries them as fixed values.

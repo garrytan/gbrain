@@ -57,7 +57,7 @@ import {
 } from '../generators/n2-contradiction-gen.ts';
 
 export const CATEGORY = 'n2-contradiction-surfacing';
-export const JUDGE_MODEL = 'anthropic:claude-haiku-4-5-20251001';
+export const JUDGE_MODEL = 'anthropic:claude-haiku-5-5';
 export const PAID_ESTIMATE_USD = 8;
 /** Raised from $6 ($1.50 per shard) to $10 ($2.50 per shard) on 2026-10-03, preregistered in docs/benchmarks/2026-10-03-wave7-repin-preregistration.md before the prompt v4 run. */
 export const PROBE_BUDGET_USD = 10;

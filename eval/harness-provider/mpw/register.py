@@ -3,7 +3,8 @@
 `install()` must run before any harness module that reads `.env`:
   - replaces `dotenv.load_dotenv` with a no-op (the harness CLI calls it with
     override=True, which would let a stray `.env` beat the resolved models);
-  - adds `gbrain` and `comparator` to the harness memory-provider registry;
+  - adds `gbrain`, `comparator`, `full-context` and Auto-Ontology's `ao-graph` and `ao-vector`
+    (mpw/ao_provider.py) to the harness memory-provider registry;
   - adds an `anthropic` answer/judge LLM to the harness LLM registry;
   - replaces the `agentic-rag` mode with a subclass whose constructor works
     (at the pin `AgenticRAGMode.__init__` passes `k` to `RAGMode`, which
@@ -117,6 +118,10 @@ def install() -> None:
     from .fullcontext_provider import FullContextProvider
 
     memory_pkg.REGISTRY["full-context"] = FullContextProvider
+    from .ao_provider import AoGraphMemoryProvider, AoVectorMemoryProvider
+
+    memory_pkg.REGISTRY["ao-graph"] = AoGraphMemoryProvider
+    memory_pkg.REGISTRY["ao-vector"] = AoVectorMemoryProvider
     _installed = True
 
 

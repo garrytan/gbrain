@@ -113,13 +113,17 @@ usage blocks) for keyless tests, the mode smoke and the quickstart fixture.
 
 Cell gates (`summary.json`): `complete` (every scheduled question has a typed outcome and no judge failure or incomplete ingest), `no_answer_or_retrieval_failures`, `delivered_context` (mean and p95 within ±10% of `target_tokens`) and `no_remote_clamp` (gbrain's `budget_clamped` never set). A reader refusal is scored as an answer and kept in the record's `error`.
 
+Co-judge: a cell may name `models.co_judge` (`<llm>:<model>`, never particle-1, never the answer model's family). On open-ended datasets that model judges every answer with the dataset's own judge prompts after the protocol judge, its requests tagged `<cell>/cojudge/<question>`, and its JudgeRecord is stored as `co_judge` on the protocol judge's receipt. `summary.json` gains a `co_judge` block (model, aggregate, paired count, agreement with the protocol judge) and the gate `co_judge_complete`. The protocol judge's score stays the cell's score.
+
+Reasoning effort: a cell may name `models.reasoning_effort.answer` and `models.reasoning_effort.co_judge` (minimal, low, medium, high or xhigh). For an OpenAI model the cell runner then uses `mpw/openai_llm.py`, which sends the harness client's request plus `reasoning_effort`; particle-1's client always sends `high`, so only `high` is accepted for it, and any other client refuses. A cell that names none keeps the harness's own clients and requests.
+
 ## Cell directory and records
 
 See `mpw/records.py`. Stage files: `stages/{ingest,retrieve,answer,judge}/<id>.json`.
 
-## Providers (`mpw/gbrain_provider.py`, `mpw/comparator_provider.py`)
+## Providers (`mpw/gbrain_provider.py`, `mpw/comparator_provider.py`, `mpw/ao_provider.py`)
 
-Both subclass the harness `MemoryProvider`. Config comes from the
+All subclass the harness `MemoryProvider`. Config comes from the
 constructor argument or, when absent, `MPW_PROVIDER_CONFIG` (JSON). The cell
 runner hands providers projected documents only: opaque ids
 (`d-<hex>`), opaque units (`u-<hex>`), content/messages and the timestamp
@@ -133,6 +137,38 @@ returning provider metadata (delivered tokens, clamp flags, knob values)
 separately from `raw_response`, because the LongMemEval, LoCoMo and LifeBench
 prompt builders substitute `json.dumps(raw_response)` for the context
 whenever it is non-None.
+
+## Auto-Ontology providers (`mpw/ao_provider.py`, `mpw/ao_worker.py`, `auto-ontology.lock.json`)
+
+`ao-graph` and `ao-vector` run NVIDIA's Auto-Ontology conversation memory, installed unmodified at the commit in
+`auto-ontology.lock.json` by `bun run harness:ao install` into `.harness/auto-ontology/<commit>/` (its own venv, plus
+pg0's embedded PostgreSQL with pgvector). Nothing from Auto-Ontology is vendored. A provider refuses with
+`AO_NOT_INSTALLED` when that install is missing.
+
+- **Process.** The provider starts `ao_worker.py` in Auto-Ontology's venv, which starts an embedded PostgreSQL bound to
+  127.0.0.1 under the cell store's `auto-ontology/` directory, runs Auto-Ontology's migrations and answers JSON lines
+  on stdin and stdout (`ingest`, `search_turns`, `search_semantic`, `reset`, `shutdown`). Cleanup stops PostgreSQL even
+  when the worker died.
+- **Ingest.** Each unit is one BEAM conversation, ingested through Auto-Ontology's conversation path; `ao-graph` also
+  builds its graph (`builder_model`, default claude-opus-5-5). Ingest keys: `builder_model`, `embed_model`,
+  `window_chars`, `relate`, `verify`, `subject_agent` (revision `ao-ingest-1`).
+- **Retrieve.** Fills to `token_budget` (default 8000) delivered cl100k tokens, counted as the harness renders the
+  context. `ao-graph` takes the turns its semantic node and path search cites, breadth first, and a prose note of the
+  nodes and edges (at most `note_share` of the budget), then fills the rest from turn-vector search; `ao-vector` uses
+  turn-vector search only. Metadata: `delivered_tokens_cl100k`, `turns_delivered`, `nodes_retrieved`,
+  `edges_retrieved`, `edges_by_layer`, `nodes_via_paths`, `node_route_turns_delivered`, `vector_turns_delivered`.
+- **Endpoints, fail closed.** The worker's environment is built from scratch: `HOME` inside the store, `PATH`, and
+  Auto-Ontology's role variables from `MPW_CHILD_ENV_AO`, checked against `MPW_PROXY_URL`. `REASONING_*` and
+  `EMBED_*` (`ENDPOINT`, `API_KEY`, `MODEL`) are required; every endpoint must be on the proxy's loopback origin and
+  every key an `mpwp-` proxy token, and the models must match the cell's (last path segment). Unused roles and
+  `DEFAULT_MODELS_*` point at a dead loopback port. Refusal codes: `AO_PROXY_UNSET`, `AO_PROXY_NOT_LOOPBACK`,
+  `AO_ENDPOINT_UNSET`, `AO_ENDPOINT_NOT_PROXY`, `AO_KEY_NOT_PROXY_TOKEN`, `AO_MODEL_MISMATCH`, each with a fix line.
+- **Launcher.** For an AO cell, `harness:cell` starts the metering proxy with its Auto-Ontology route profile
+  (`aoProfile`) and passes `MPW_PROXY_URL` and `MPW_CHILD_ENV_AO` from `aoCellEnv`: ao-env.ts `buildAoEnv` (matched
+  mode, the cell's `builder_model` or claude-opus-5-5 as the reasoning role), refused unless `aoPreflight` finds every
+  endpoint on the proxy, then filtered by `aoChildEnv` to the role variables.
+- **Tests.** `tests/test_ao_provider.py` runs both providers end to end against a keyless loopback fake
+  (`tests/ao_fake_upstream.py`), including a 60-turn conversation that must pass the delivered-context gate at 8,000.
 
 ## Comparator server (`mpw/comparator_server.py`, `comparator.lock.json`)
 

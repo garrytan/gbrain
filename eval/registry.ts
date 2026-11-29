@@ -564,6 +564,23 @@ export const REGISTRY: readonly CategoryEntry[] = [
     contract: 'Runs the same queries with graph ranking signals on and off; only that knob differs. Four probes; a no-op can still pass.',
   },
   {
+    id: 'ontology-sql-ci', legacy_alias: 'ontology-sql-ci', name: 'ontology-sql keyless slice: agent control, gbrain and gbrain on the agent control over a synthetic database',
+    family: 'relationships', tier: 'H', script: 'eval/runner/ontology-sql/run.ts', run: { kind: 'dispatched', args: ['--ci-slice'], outputFlag: '--output' },
+    cost_estimate: FREE, receipt_path: '<output>/receipt.json',
+    headline: { metric: 'pipeline gates passed (every unit answered, each arm\'s pilot check, gbrain tool calls returning exported pages, scorer ran)', denominator: '6 questions x 3 agent arms on a scripted fake model' },
+    gate: 'report-only', promotion: REPORT_ONLY, evidence_maturity: 'regression-only',
+    contract: 'Runs the ontology-sql agent loop (C2, GB, GB+) end to end on a six-question synthetic wholesale database with a scripted fake model, no keys and no network, then scores with NVIDIA\'s exec_match rule. It proves the plumbing (exporter, gbrain tools, run_sql, scorer); its accuracy says nothing about any model.',
+  },
+  {
+    id: 'ontology-sql', legacy_alias: 'ontology-sql', name: 'Auto-Ontology replication and gbrain arms on business-database questions (text to SQL) and BEAM',
+    family: 'relationships', tier: 'P', script: 'eval/runner/ontology-sql/run.ts',
+    run: { kind: 'listed', reason: 'paid campaign run in granted paid windows on a Ubicloud VM: the agent arms through run.ts, NVIDIA\'s harness through ao-arm.sh, the BEAM lane as harness cells', command: 'bun eval/runner/ontology-sql/run.ts --dataset <id> --arm C2|GB|GBPLUS --model <id> --output <dir> --paid --budget-run-id <id> --budget-ledger <path>; bash eval/runner/ontology-sql/ao-arm.sh --arm C1|AO ...; bun run harness:cell run eval/harness-provider/cells/ontology-sql/<cell>.json' },
+    cost_estimate: UNMEASURED, receipt_path: 'the --output path (receipt.json, scored.jsonl)',
+    headline: { metric: 'execution-match accuracy and cost per correct answer per arm and model; paired contrasts AO-C1, AO-C2, GB+-C2, GB-AO on Opus with Holm-adjusted 95% intervals', denominator: 'WWI 30 clean questions, BIRD Mini-Dev 500 and FDABench-Lite 169, pooled by question; BEAVER dw 100 and the BEAM-100K lane reported apart' },
+    gate: 'report-only', evidence_maturity: 'regression-only',
+    contract: 'Measures whether NVIDIA Auto-Ontology beats NVIDIA\'s own control and a fair schema-plus-SQL agent with matched models, what gbrain adds on top of that agent, and how gbrain compares with Auto-Ontology like for like, scored by execution match (no model judge). The labels were written by others but the data is public, may be in model training, and BIRD Dev was used in Auto-Ontology\'s own tuning, so the rows are not held-out evidence. A transport or harness failure is never scored wrong: it is retried once and, if it persists, drops the question for every arm. Preregistration: docs/benchmarks/2026-11-29-ontology-sql-preregistration.md.',
+  },
+  {
     id: 'federated-sync-latency', legacy_alias: '28', name: 'Federated sync latency',
     family: 'performance', tier: 'H', script: 'eval/runner/cat28-federated-sync-latency.ts', run: { kind: 'dispatched', exclusive: true },
     cost_estimate: FREE, receipt_path: receipt('cat28-federated-sync-latency'),
@@ -1587,6 +1604,7 @@ export const RUNNER_HELPERS: Readonly<Record<string, RunnerHelper>> = {
   'harness-dev.ts': { role: 'public agent-memory benchmark harness: dev-phase driver (ingest once, tune knobs per target, one cell per target)' },
   'harness-ledger.ts': { role: 'public agent-memory benchmark harness: rebuilds the cell ledger from measured acceptance-cell usage' },
   'harness-smoke.ts': { role: 'public agent-memory benchmark harness: free protocol smoke for every dataset x mode x provider on the stub upstream' },
+  'harness-ao.ts': { role: 'public agent-memory benchmark harness: pinned Auto-Ontology install for the ontology-sql BEAM lane providers' },
   'harness-env.ts': { role: 'public agent-memory benchmark harness: pinned harness venv install (CPU wheels)' },
   'harness-test.ts': { role: 'public agent-memory benchmark harness: Python test runner for eval/harness-provider' },
   'coding-spike.ts': { role: 'public agent-memory benchmark harness: coding-agent memory spike (sdebench coding mode) behind the metering proxy' },
@@ -1611,4 +1629,4 @@ export const RUNNER_HELPERS: Readonly<Record<string, RunnerHelper>> = {
 };
 
 /** Subdirectories of eval/runner/ holding helper modules only. */
-export const RUNNER_HELPER_DIRS: readonly string[] = ['adapters', 'batch', 'bg1', 'bn10', 'budgeted-delivery', 'cat40', 'cat41', 'decisions', 'engine-bench', 'entity-h2h', 'evaluator', 'evidence-delivery', 'external-ideas-wave-a', 'facts-absorb', 'failure-causes', 'filtered-vector', 'graph-backend', 'lifecycle', 'lifecycle-lite', 'live-recall', 'lme-redis', 'memory-proof-wave', 'memory-qa', 'memory-trust', 'messy-company', 'miss-mining', 'multi-evidence', 'nightly', 'outcomes', 'p4-stream', 'pilot', 'power', 'predictive', 'providers', 'q1', 'q2', 'queries', 'refresh-barrier', 'rs1', 'skillopt-method', 'sota', 'stats', 'strict-pageless', 'system-one', 'systems', 't0', 'takes-bootstrap', 'weekly-line'];
+export const RUNNER_HELPER_DIRS: readonly string[] = ['adapters', 'batch', 'bg1', 'bn10', 'budgeted-delivery', 'cat40', 'cat41', 'decisions', 'engine-bench', 'entity-h2h', 'evaluator', 'evidence-delivery', 'external-ideas-wave-a', 'facts-absorb', 'failure-causes', 'filtered-vector', 'graph-backend', 'lifecycle', 'lifecycle-lite', 'live-recall', 'lme-redis', 'memory-proof-wave', 'memory-qa', 'memory-trust', 'messy-company', 'miss-mining', 'multi-evidence', 'nightly', 'ontology-sql', 'outcomes', 'p4-stream', 'pilot', 'power', 'predictive', 'providers', 'q1', 'q2', 'queries', 'refresh-barrier', 'rs1', 'skillopt-method', 'sota', 'stats', 'strict-pageless', 'system-one', 'systems', 't0', 'takes-bootstrap', 'weekly-line'];

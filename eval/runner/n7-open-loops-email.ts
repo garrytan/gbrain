@@ -701,7 +701,7 @@ async function runN7Hermetic(opts: { gut: GbrainUnderTest; seed?: number; log?: 
 // ─── Paid extractor arm ──────────────────────────────────────────────────
 
 export const EXTRACTOR_CATEGORY = 'n7-open-loops-email-extractor';
-export const EXTRACTOR_MODEL = 'anthropic:claude-sonnet-4-6';
+export const EXTRACTOR_MODEL = 'anthropic:claude-sonnet-5-5';
 export const EXTRACTOR_ESTIMATE_USD = 0.6;
 const PROMISE_OPEN: readonly ThreadClass[] = ['promise_pending', 'promise_then_thanks', 'promise_to_me'];
 

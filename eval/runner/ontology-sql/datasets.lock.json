@@ -1,0 +1,1006 @@
+{
+  "_doc": "Pins every ontology-sql dataset artifact by sha256; the shape and the fetch/pin rules are in the header of eval/runner/ontology-sql/datasets.ts. A null sha256 refuses until 'bun eval/runner/ontology-sql/datasets.ts fetch --dataset <id> --cache <dir> --pin' records it.",
+  "datasets": {
+    "wwi": {
+      "source": "NVIDIA auto-ontology-eval datasets/wideworldimporters at 871bb9244ae8efc57a950721e4496dbb4c3adbb5 (MIT, Microsoft sample database); data CSVs are seeded into Postgres by the caller with AOE's scripts/seed/seed_wwi.py",
+      "artifacts": [
+        {
+          "path": "evaluation.json",
+          "kind": "download",
+          "url": "https://raw.githubusercontent.com/NVIDIA/auto-ontology-eval/871bb9244ae8efc57a950721e4496dbb4c3adbb5/datasets/wideworldimporters/evaluation.json",
+          "sha256": "ec01b149754146bb7fdf5b8d63192bae12206487be4c0bf0f0cb14cea8dcd4dd",
+          "bytes": 21888
+        },
+        {
+          "path": "custom_analyses.json",
+          "kind": "download",
+          "url": "https://raw.githubusercontent.com/NVIDIA/auto-ontology-eval/871bb9244ae8efc57a950721e4496dbb4c3adbb5/datasets/wideworldimporters/custom_analyses.json",
+          "sha256": "b3316b15a57805a618ab27d060e5660551e60f7c03248ead062e8646c8cd79d7",
+          "bytes": 13109
+        },
+        {
+          "path": "ddl/01_schemas.sql",
+          "kind": "download",
+          "url": "https://raw.githubusercontent.com/NVIDIA/auto-ontology-eval/871bb9244ae8efc57a950721e4496dbb4c3adbb5/datasets/wideworldimporters/ddl/01_schemas.sql",
+          "sha256": "a4c541d84b352ebfa79b5a912ac914b90029c453c57163fd331721e9c3c7e0ef",
+          "bytes": 460
+        },
+        {
+          "path": "ddl/02_sequences.sql",
+          "kind": "download",
+          "url": "https://raw.githubusercontent.com/NVIDIA/auto-ontology-eval/871bb9244ae8efc57a950721e4496dbb4c3adbb5/datasets/wideworldimporters/ddl/02_sequences.sql",
+          "sha256": "4b8c06683dea8f47520914a84202ce07aa64f88f4c6270216518cedbd6f9bc49",
+          "bytes": 3928
+        },
+        {
+          "path": "ddl/03_tables.sql",
+          "kind": "download",
+          "url": "https://raw.githubusercontent.com/NVIDIA/auto-ontology-eval/871bb9244ae8efc57a950721e4496dbb4c3adbb5/datasets/wideworldimporters/ddl/03_tables.sql",
+          "sha256": "97f6e54a6e92cc60efaebd7b3a953ad91660177740170b349a64ef1ee64df004",
+          "bytes": 23103
+        },
+        {
+          "path": "ddl/04_indexes.sql",
+          "kind": "download",
+          "url": "https://raw.githubusercontent.com/NVIDIA/auto-ontology-eval/871bb9244ae8efc57a950721e4496dbb4c3adbb5/datasets/wideworldimporters/ddl/04_indexes.sql",
+          "sha256": "00af2cb675420bbc784a04c5d2e364377e79e9c3893b71e004476d636168c977",
+          "bytes": 12569
+        },
+        {
+          "path": "ddl/05_fkeys.sql",
+          "kind": "download",
+          "url": "https://raw.githubusercontent.com/NVIDIA/auto-ontology-eval/871bb9244ae8efc57a950721e4496dbb4c3adbb5/datasets/wideworldimporters/ddl/05_fkeys.sql",
+          "sha256": "12bdac34b01fe9e7a3ce0aa6cb5c0fe8fe745dced4c9b8f69b831d0c3b4d9e06",
+          "bytes": 17865
+        },
+        {
+          "path": "ddl/06_views.sql",
+          "kind": "download",
+          "url": "https://raw.githubusercontent.com/NVIDIA/auto-ontology-eval/871bb9244ae8efc57a950721e4496dbb4c3adbb5/datasets/wideworldimporters/ddl/06_views.sql",
+          "sha256": "371fbe132952af8c903c5f1ca63958c266d83c4199c23789aefe74f995ec7cda",
+          "bytes": 3073
+        }
+      ]
+    },
+    "bird-minidev": {
+      "source": "BIRD Mini-Dev complete package of 2025-07-04 (Google Drive file 13VLWIwpw5E3d5DUkMvzw7hvHE67a4XkG, CC BY-SA 4.0), laid out as AOE's scripts/seed/seed_bird.py --splits mini-dev lays it out",
+      "artifacts": [
+        {
+          "path": "minidev_0703.zip",
+          "kind": "download",
+          "url": "https://drive.usercontent.google.com/download?id=13VLWIwpw5E3d5DUkMvzw7hvHE67a4XkG&export=download&confirm=t",
+          "gdrive": true,
+          "archive": true,
+          "sha256": "aeb211c0e39010bbdae3838bb5e8bd27dc446ed77495b1709f85ccc9bf67f2be",
+          "bytes": 799944582
+        },
+        {
+          "path": "evaluation.json",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/mini_dev_sqlite.json",
+          "sha256": "def4b2b43a9b06955193418f24c9be170eb6d83763ab702311790e0cdda8c791",
+          "bytes": 278499
+        },
+        {
+          "path": "dev/california_schools/california_schools.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/california_schools/california_schools.sqlite",
+          "sha256": "c0903eec662e63068fd1d14403d3d6c1d473287fc10c4356333ea58f878db983",
+          "bytes": 11116544
+        },
+        {
+          "path": "dev/california_schools/database_description/frpm.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/california_schools/database_description/frpm.csv",
+          "sha256": "f2c3fa53a02c5d711866a192f580c6a545389192a096441767f40d72ffa41334",
+          "bytes": 1651
+        },
+        {
+          "path": "dev/california_schools/database_description/satscores.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/california_schools/database_description/satscores.csv",
+          "sha256": "a44145158100894387d05a96987c487e3c83742892b13127b486de309bb8f138",
+          "bytes": 1057
+        },
+        {
+          "path": "dev/california_schools/database_description/schools.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/california_schools/database_description/schools.csv",
+          "sha256": "f18d96abf47892e4bd8094dd47d6978ea6bbc11821eccdf91f3f54dd1685979f",
+          "bytes": 11957
+        },
+        {
+          "path": "dev/card_games/card_games.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/card_games/card_games.sqlite",
+          "sha256": "c98bdb57fe7474da798b407785544b9af0daaad5d61fd21e2a73309493bc1227",
+          "bytes": 261820416
+        },
+        {
+          "path": "dev/card_games/database_description/cards.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/card_games/database_description/cards.csv",
+          "sha256": "41bc566e91e165f43f7484a1d3d3f17e66094e2c0cc3092829366f6e2f019d23",
+          "bytes": 9101
+        },
+        {
+          "path": "dev/card_games/database_description/foreign_data.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/card_games/database_description/foreign_data.csv",
+          "sha256": "ac254726eeb2d0fd574ec64bac31617ac233842623f692469b7569febe9f3310",
+          "bytes": 514
+        },
+        {
+          "path": "dev/card_games/database_description/legalities.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/card_games/database_description/legalities.csv",
+          "sha256": "223def1785f0f6f277db07a7881e8938e4314382697da47c080d14b52f1253e9",
+          "bytes": 272
+        },
+        {
+          "path": "dev/card_games/database_description/rulings.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/card_games/database_description/rulings.csv",
+          "sha256": "c50c64dd4d882a17d1a8478cd48b889103a39464c78f3da5dd904fde966bd3d4",
+          "bytes": 205
+        },
+        {
+          "path": "dev/card_games/database_description/set_translations.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/card_games/database_description/set_translations.csv",
+          "sha256": "d6f172ff2add8a399176cdb9ef32a5d60c8cf11186363e6142bb48a09debb2ff",
+          "bytes": 260
+        },
+        {
+          "path": "dev/card_games/database_description/sets.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/card_games/database_description/sets.csv",
+          "sha256": "3679c8051713f1574d40ff6793eaebf590705915d20f086ffe3ee930a4ddbb0e",
+          "bytes": 2351
+        },
+        {
+          "path": "dev/codebase_community/codebase_community.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/codebase_community/codebase_community.sqlite",
+          "sha256": "92101be6d2a9f6adceea59d38f6d1c556087f9eea1432432a21268cb1348036d",
+          "bytes": 481419264
+        },
+        {
+          "path": "dev/codebase_community/database_description/badges.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/codebase_community/database_description/badges.csv",
+          "sha256": "a1a7fc9783f11107c6b80adc54d0404a31d7bc162a1f5ae5e246e4852dc41a09",
+          "bytes": 264
+        },
+        {
+          "path": "dev/codebase_community/database_description/comments.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/codebase_community/database_description/comments.csv",
+          "sha256": "bd8de09b3eab2b4a1f69d9298460b0f39d919504d5dfb34d00de302b77e520eb",
+          "bytes": 629
+        },
+        {
+          "path": "dev/codebase_community/database_description/postHistory.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/codebase_community/database_description/postHistory.csv",
+          "sha256": "053779c106b3bc61da71744e918b321a2436180e5c57ad2a706e9c29fef11e94",
+          "bytes": 592
+        },
+        {
+          "path": "dev/codebase_community/database_description/postLinks.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/codebase_community/database_description/postLinks.csv",
+          "sha256": "789fefbd5b9b8db2653f8079c78325d6e3fd23a2ceff69ed7ee8959674ff014c",
+          "bytes": 343
+        },
+        {
+          "path": "dev/codebase_community/database_description/posts.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/codebase_community/database_description/posts.csv",
+          "sha256": "33e6883bbadc4fe77b5f4f593f7f23d74c2bc2bc45c8f2086c328beeefeb28e2",
+          "bytes": 1823
+        },
+        {
+          "path": "dev/codebase_community/database_description/tags.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/codebase_community/database_description/tags.csv",
+          "sha256": "27bc5022eeb20e18dc588a1f3cb63ac2c23720670f003fdd776ae9a5aad0a0d7",
+          "bytes": 381
+        },
+        {
+          "path": "dev/codebase_community/database_description/users.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/codebase_community/database_description/users.csv",
+          "sha256": "69d3297922932d9b39eb56e673606ba56fb3474a650fe417ea32d4d627160014",
+          "bytes": 924
+        },
+        {
+          "path": "dev/codebase_community/database_description/votes.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/codebase_community/database_description/votes.csv",
+          "sha256": "9c3856469bc9fd563d86f7062bfb9d632c6e98ae42fd7c52117e0be15e9e7ccf",
+          "bytes": 389
+        },
+        {
+          "path": "dev/debit_card_specializing/debit_card_specializing.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/debit_card_specializing/debit_card_specializing.sqlite",
+          "sha256": "b3d149ad05746dbbe5116e229e17e18f09c39db43cf117d9ef3441753608b691",
+          "bytes": 34635776
+        },
+        {
+          "path": "dev/debit_card_specializing/database_description/customers.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/debit_card_specializing/database_description/customers.csv",
+          "sha256": "fd1ff06796da13f6331801dba2a24536fd0aed887cde2a8d08cd03530de88f2d",
+          "bytes": 208
+        },
+        {
+          "path": "dev/debit_card_specializing/database_description/gasstations.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/debit_card_specializing/database_description/gasstations.csv",
+          "sha256": "4e44804b860c9fe412dd8872a4f53fc0e1094035ecc027fac4d9477d05766199",
+          "bytes": 233
+        },
+        {
+          "path": "dev/debit_card_specializing/database_description/products.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/debit_card_specializing/database_description/products.csv",
+          "sha256": "b61419d9b6481b170230a302c313fd787b5f0291f9a1a15fb3a55eb6d4f5f538",
+          "bytes": 158
+        },
+        {
+          "path": "dev/debit_card_specializing/database_description/transactions_1k.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/debit_card_specializing/database_description/transactions_1k.csv",
+          "sha256": "08bed279bc784952f1e17c97b290cf869ede6f9ea0914641052546408626b0af",
+          "bytes": 445
+        },
+        {
+          "path": "dev/debit_card_specializing/database_description/yearmonth.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/debit_card_specializing/database_description/yearmonth.csv",
+          "sha256": "7faf48ff08295935610dc07b33596028483f8270dd1ace0c6a512ae65f8a2e16",
+          "bytes": 179
+        },
+        {
+          "path": "dev/european_football_2/european_football_2.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/european_football_2/european_football_2.sqlite",
+          "sha256": "f72f5c9b990371417288a67b27a02e601ef904d45525c2c9f7931fb01001c536",
+          "bytes": 597754880
+        },
+        {
+          "path": "dev/european_football_2/database_description/Country.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/european_football_2/database_description/Country.csv",
+          "sha256": "e74aa65527321782a69ec5fdc68c3993aa6e1e5684426724776b81d12bcbe437",
+          "bytes": 149
+        },
+        {
+          "path": "dev/european_football_2/database_description/League.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/european_football_2/database_description/League.csv",
+          "sha256": "d44bbef373f44c16dee4729012375c1bf901664f1097e3af4bb3dfc973067437",
+          "bytes": 206
+        },
+        {
+          "path": "dev/european_football_2/database_description/Match.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/european_football_2/database_description/Match.csv",
+          "sha256": "2facc86ec5e869e7bb61b67fa660591c0a4f6291da79125dc2777a2bdafdd4dd",
+          "bytes": 2962
+        },
+        {
+          "path": "dev/european_football_2/database_description/Player.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/european_football_2/database_description/Player.csv",
+          "sha256": "a7a3cdc5c995227bbfcddf88d789f9244ffcfe0f6aed8aa69fcbef084149b92c",
+          "bytes": 588
+        },
+        {
+          "path": "dev/european_football_2/database_description/Player_Attributes.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/european_football_2/database_description/Player_Attributes.csv",
+          "sha256": "d01a00206b4ec6e94435f3af7e5153abca01931c4e93a519bb86ca5bbd42b46c",
+          "bytes": 4808
+        },
+        {
+          "path": "dev/european_football_2/database_description/Team.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/european_football_2/database_description/Team.csv",
+          "sha256": "104e03607f09cb41deddcb24a96add08aa2e9d8fc169454c3091a792df9f81ef",
+          "bytes": 408
+        },
+        {
+          "path": "dev/european_football_2/database_description/Team_Attributes.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/european_football_2/database_description/Team_Attributes.csv",
+          "sha256": "3fbad7950903c65a467c291282ab90d773a9e517802e0fffad5c5abfa7390840",
+          "bytes": 3145
+        },
+        {
+          "path": "dev/financial/financial.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/financial/financial.sqlite",
+          "sha256": "d15d89cdb068a202b6f2b99342af44dffc1d52545b39ceaf62efdc0ba570101e",
+          "bytes": 71294976
+        },
+        {
+          "path": "dev/financial/database_description/account.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/financial/database_description/account.csv",
+          "sha256": "98f9b72619c30593fadc013efc668d081193f34f2bda1353214c48c8013f03b3",
+          "bytes": 480
+        },
+        {
+          "path": "dev/financial/database_description/card.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/financial/database_description/card.csv",
+          "sha256": "1dd79bf48c7696a5e6c3fc4835c9994b129f58307ad75c2f874f9cd1078fe300",
+          "bytes": 415
+        },
+        {
+          "path": "dev/financial/database_description/client.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/financial/database_description/client.csv",
+          "sha256": "d1ef6f74b4730737517307c2f3b219496af264d83fe3e34f435c078b368dd800",
+          "bytes": 252
+        },
+        {
+          "path": "dev/financial/database_description/disp.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/financial/database_description/disp.csv",
+          "sha256": "3b7ade14650a78e7122fdf4f423c4dae241e923d73039c65e5e85b7ac7919ffe",
+          "bytes": 423
+        },
+        {
+          "path": "dev/financial/database_description/district.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/financial/database_description/district.csv",
+          "sha256": "6da804294fe9e7f9f8285759b842e39e0c5c8cb10390a93d5e292c2cb28fdc48",
+          "bytes": 1095
+        },
+        {
+          "path": "dev/financial/database_description/loan.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/financial/database_description/loan.csv",
+          "sha256": "e6f4c7393d3973c9647913206ec4da2b9480bca4a8fb1ed45f4d42c433112756",
+          "bytes": 630
+        },
+        {
+          "path": "dev/financial/database_description/order.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/financial/database_description/order.csv",
+          "sha256": "d01db89f3121b96a8c5876108d835ad0ab8d8bd5e132d9d823d384ae12706476",
+          "bytes": 602
+        },
+        {
+          "path": "dev/financial/database_description/trans.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/financial/database_description/trans.csv",
+          "sha256": "59efafabbb4347853f29ebfc14fdd18633f724a669e7e26cb7b2ecd628d6c4a2",
+          "bytes": 1155
+        },
+        {
+          "path": "dev/formula_1/formula_1.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/formula_1.sqlite",
+          "sha256": "79770caf966707e35516fa566e24b40ae515c74ec1ec4631235245645b87b24d",
+          "bytes": 22360064
+        },
+        {
+          "path": "dev/formula_1/database_description/circuits.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/circuits.csv",
+          "sha256": "fd69591f97ae0cb3b36b2d35524f03e5ec250c52358a71b2e41d435f3b2b658d",
+          "bytes": 556
+        },
+        {
+          "path": "dev/formula_1/database_description/constructorResults.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/constructorResults.csv",
+          "sha256": "b446078a76a422e9fbbb3246acf18a36bc75a441fac5f907555ac7031834f7d5",
+          "bytes": 289
+        },
+        {
+          "path": "dev/formula_1/database_description/constructorStandings.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/constructorStandings.csv",
+          "sha256": "d7df8f78744b244375278bb092f8b6d05c9cf4964bdc9cd41eb60261678db861",
+          "bytes": 543
+        },
+        {
+          "path": "dev/formula_1/database_description/constructors.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/constructors.csv",
+          "sha256": "79eb5ffde214702c1465ffa8584d59d3fc2e6a43fd8c41db91c02402af239dd4",
+          "bytes": 542
+        },
+        {
+          "path": "dev/formula_1/database_description/driverStandings.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/driverStandings.csv",
+          "sha256": "3cc467154abbf10dfc7f8ea5fdec512b5674f0683d36b893085a04de5d9aca5e",
+          "bytes": 548
+        },
+        {
+          "path": "dev/formula_1/database_description/drivers.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/drivers.csv",
+          "sha256": "0444a1610c97dcc1cb1af25a8aed4dc3ca585a0b27f8326d1bb9ffaa6f4e8635",
+          "bytes": 553
+        },
+        {
+          "path": "dev/formula_1/database_description/lapTimes.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/lapTimes.csv",
+          "sha256": "6fc86f0867ca9fc350b8583c18a74784d7a2e78afb1bc6462f83e3b7cddf5573",
+          "bytes": 410
+        },
+        {
+          "path": "dev/formula_1/database_description/pitStops.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/pitStops.csv",
+          "sha256": "6c1c7eb14a445b617710ac286e1f5a303e8b808062fa760c2054c276b2b79fab",
+          "bytes": 410
+        },
+        {
+          "path": "dev/formula_1/database_description/qualifying.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/qualifying.csv",
+          "sha256": "35b7e1ce9def76a653407a54f2b18901768392d92d1ef2484d24c20077c77e0e",
+          "bytes": 1824
+        },
+        {
+          "path": "dev/formula_1/database_description/races.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/races.csv",
+          "sha256": "a8e61de0c7e966c5198c701475d80276065f3a1cf96c3b79051c3541d8fd60d3",
+          "bytes": 393
+        },
+        {
+          "path": "dev/formula_1/database_description/results.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/results.csv",
+          "sha256": "7f7cde75b468b8ea135c6ed0872ef30ff715fda691786ca58e70d783b0a23b5d",
+          "bytes": 1748
+        },
+        {
+          "path": "dev/formula_1/database_description/seasons.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/seasons.csv",
+          "sha256": "6a87681dcc94db3f6c81879c8569ec29a966eccc7277aa1d9ad59b16e314e5c9",
+          "bytes": 215
+        },
+        {
+          "path": "dev/formula_1/database_description/status.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/formula_1/database_description/status.csv",
+          "sha256": "78725236cee342600f862cea296e87a4ea2e047d64d365f594526363f8acde57",
+          "bytes": 200
+        },
+        {
+          "path": "dev/student_club/student_club.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/student_club/student_club.sqlite",
+          "sha256": "eb89bcfe97eefa386a27904ec5aa15159811a7eac894ec659a36e48fa9f76b77",
+          "bytes": 2641920
+        },
+        {
+          "path": "dev/student_club/database_description/Attendance.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/student_club/database_description/Attendance.csv",
+          "sha256": "33a5d912e8fea231ecd73d1ee3847433ced7d1768b91866bd1403fb7fd88ea22",
+          "bytes": 319
+        },
+        {
+          "path": "dev/student_club/database_description/Budget.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/student_club/database_description/Budget.csv",
+          "sha256": "b9000d8f18b4a1613ea3c1877a41823375c2405647756a694591722ba86e60cd",
+          "bytes": 1307
+        },
+        {
+          "path": "dev/student_club/database_description/Event.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/student_club/database_description/Event.csv",
+          "sha256": "1bf99aa2ce4ae79886eb0d4204e3edd1f0c8c0e44ed427c166f3a1a1af0aec04",
+          "bytes": 641
+        },
+        {
+          "path": "dev/student_club/database_description/Expense.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/student_club/database_description/Expense.csv",
+          "sha256": "b323e60df3ebfa3ec64686a1d76bece0bb94d81cfe5b642a54b6763b67be302d",
+          "bytes": 738
+        },
+        {
+          "path": "dev/student_club/database_description/Income.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/student_club/database_description/Income.csv",
+          "sha256": "573755cd0f41a5dce3a053eb877a52f101bf21af745aaf83170093aa5a4d0579",
+          "bytes": 522
+        },
+        {
+          "path": "dev/student_club/database_description/Major.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/student_club/database_description/Major.csv",
+          "sha256": "baca5c68fa1b1c9a427445bd60a1c8702cbdab9d27d5eb0a4304fb7f2ef32e0d",
+          "bytes": 331
+        },
+        {
+          "path": "dev/student_club/database_description/Member.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/student_club/database_description/Member.csv",
+          "sha256": "1b9dda90d5fdccc4f70f057bf594a6935975e55a9f81d333714d74d1f4d9674a",
+          "bytes": 888
+        },
+        {
+          "path": "dev/student_club/database_description/Zip_Code.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/student_club/database_description/Zip_Code.csv",
+          "sha256": "1c903324ec3ff9decd6abb10ac96e3746e1c1b776a26d3a8d4bf5244c8620ecb",
+          "bytes": 673
+        },
+        {
+          "path": "dev/superhero/superhero.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/superhero.sqlite",
+          "sha256": "75e94a2c3236ee3bb2c01fb97a1c4b4c1c269bcefd4eab1d04be323d2d0825b1",
+          "bytes": 237568
+        },
+        {
+          "path": "dev/superhero/database_description/alignment.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/database_description/alignment.csv",
+          "sha256": "ebff59e5832b2870c298d2bbc85607e0f6b93c4921ff4d3265803d02a8796dce",
+          "bytes": 1024
+        },
+        {
+          "path": "dev/superhero/database_description/attribute.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/database_description/attribute.csv",
+          "sha256": "3c6bac9176d61e05ba059e8be6a3d5c5aa6eb743f526f07a1570f172cdbf6c72",
+          "bytes": 482
+        },
+        {
+          "path": "dev/superhero/database_description/colour.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/database_description/colour.csv",
+          "sha256": "ba732eddb938dc077cbc3f038057f566f9f12ccb53cc131168a5da538514b9cf",
+          "bytes": 191
+        },
+        {
+          "path": "dev/superhero/database_description/gender.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/database_description/gender.csv",
+          "sha256": "7311f964c77b6319184bbfc9ce8cc0ef87a103106bb1d6967461a5c681a3fe08",
+          "bytes": 173
+        },
+        {
+          "path": "dev/superhero/database_description/hero_attribute.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/database_description/hero_attribute.csv",
+          "sha256": "65af1dfdb96e4ddaba6262f3dffe9f61ea240c31d0ea2122e974d769827f039b",
+          "bytes": 628
+        },
+        {
+          "path": "dev/superhero/database_description/hero_power.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/database_description/hero_power.csv",
+          "sha256": "54eb40baa6b5b726bff28c872478caa8da8500f195239f8c6c3c552797c3794f",
+          "bytes": 453
+        },
+        {
+          "path": "dev/superhero/database_description/publisher.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/database_description/publisher.csv",
+          "sha256": "232e8656107f426beb3c7a25f1833afb295dbfa2ae3981b2a200f08ed4f1f000",
+          "bytes": 182
+        },
+        {
+          "path": "dev/superhero/database_description/race.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/database_description/race.csv",
+          "sha256": "8eb79fe0d1fc7d5641eff43d34e0e10b89fa726360d913bbee31dd55191064c7",
+          "bytes": 355
+        },
+        {
+          "path": "dev/superhero/database_description/superhero.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/database_description/superhero.csv",
+          "sha256": "503f0a71acd1766923c571865277f81accbf79b2c9d8df4a18439dfe01ec6f44",
+          "bytes": 1438
+        },
+        {
+          "path": "dev/superhero/database_description/superpower.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/superhero/database_description/superpower.csv",
+          "sha256": "4edef8900f158238382843e348ff9842991c83f1d384c53bef5dd8cb1e613ee2",
+          "bytes": 183
+        },
+        {
+          "path": "dev/thrombosis_prediction/thrombosis_prediction.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/thrombosis_prediction/thrombosis_prediction.sqlite",
+          "sha256": "87583183c3dc472fba04de702965560a9d7c0a548836613f242317e0eeb83f00",
+          "bytes": 7327744
+        },
+        {
+          "path": "dev/thrombosis_prediction/database_description/Examination.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/thrombosis_prediction/database_description/Examination.csv",
+          "sha256": "b563c9030159bf169236e4582b653386bd34706e309227bf5eceb63b91eb0a89",
+          "bytes": 1187
+        },
+        {
+          "path": "dev/thrombosis_prediction/database_description/Laboratory.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/thrombosis_prediction/database_description/Laboratory.csv",
+          "sha256": "cf9704e56cf3aca75e38de09277c307a7f0f726301b472254ce66ff4a352ff9f",
+          "bytes": 3676
+        },
+        {
+          "path": "dev/thrombosis_prediction/database_description/Patient.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/thrombosis_prediction/database_description/Patient.csv",
+          "sha256": "519838a9f2592760bb26d1fb4f074bc304eee4e7aeaf46d03f652c370230e175",
+          "bytes": 560
+        },
+        {
+          "path": "dev/toxicology/toxicology.sqlite",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/toxicology/toxicology.sqlite",
+          "sha256": "35ef27ae6bdfda530e125ed369666ac0abb8bc8c0bcc0ad09407f547ecb61a93",
+          "bytes": 2678784
+        },
+        {
+          "path": "dev/toxicology/database_description/atom.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/toxicology/database_description/atom.csv",
+          "sha256": "9de75492701c77c1229242e8c3b688ced9eb9095ac59d37361dfb0ec34300245",
+          "bytes": 538
+        },
+        {
+          "path": "dev/toxicology/database_description/bond.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/toxicology/database_description/bond.csv",
+          "sha256": "7d200d38b0dcc07e8fe22718bd6bdb1bdf4b6522b7a84a5d0c95340b6d8cb4bc",
+          "bytes": 382
+        },
+        {
+          "path": "dev/toxicology/database_description/connected.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/toxicology/database_description/connected.csv",
+          "sha256": "589b24206b9f884863ca57f3e339abcb2409a15feeaff0b08afcd955cd211036",
+          "bytes": 238
+        },
+        {
+          "path": "dev/toxicology/database_description/molecule.csv",
+          "kind": "extracted",
+          "from": "minidev_0703.zip",
+          "member": "minidev/MINIDEV/dev_databases/toxicology/database_description/molecule.csv",
+          "sha256": "a6ff2966916d03b07fd3ce275823d9ec65abb0b55158e871b07c40972b292d70",
+          "bytes": 293
+        }
+      ]
+    },
+    "fdabench-lite": {
+      "source": "Hugging Face FDAbench2026/Fdabench-Lite at revision 0c341fce466132eeb9840379580c27b59e820ba1 (AOE's seed reads resolve/main, which was this revision on 2026-11-29); SQLite databases seeded by the caller with AOE's scripts/seed/seed_fdabench.py",
+      "artifacts": [
+        {
+          "path": "report.jsonl",
+          "kind": "download",
+          "url": "https://huggingface.co/datasets/FDAbench2026/Fdabench-Lite/resolve/0c341fce466132eeb9840379580c27b59e820ba1/report/data.jsonl",
+          "hf": {
+            "repo": "FDAbench2026/Fdabench-Lite",
+            "file": "report/data.jsonl",
+            "revision": "0c341fce466132eeb9840379580c27b59e820ba1"
+          },
+          "sha256": "8e91c8823e1ef1ec9979eb9b20bab5137d3072813a5cf4a78500db33e81e1f96",
+          "bytes": 3163213
+        },
+        {
+          "path": "single.jsonl",
+          "kind": "download",
+          "url": "https://huggingface.co/datasets/FDAbench2026/Fdabench-Lite/resolve/0c341fce466132eeb9840379580c27b59e820ba1/single/data.jsonl",
+          "hf": {
+            "repo": "FDAbench2026/Fdabench-Lite",
+            "file": "single/data.jsonl",
+            "revision": "0c341fce466132eeb9840379580c27b59e820ba1"
+          },
+          "sha256": "358d7c30b4e595727b70716b74658957ce65d42ab57599a06693c77c8da7df32",
+          "bytes": 678842
+        },
+        {
+          "path": "multiple.jsonl",
+          "kind": "download",
+          "url": "https://huggingface.co/datasets/FDAbench2026/Fdabench-Lite/resolve/0c341fce466132eeb9840379580c27b59e820ba1/multiple/data.jsonl",
+          "hf": {
+            "repo": "FDAbench2026/Fdabench-Lite",
+            "file": "multiple/data.jsonl",
+            "revision": "0c341fce466132eeb9840379580c27b59e820ba1"
+          },
+          "sha256": "565b010bbd908ed46608fcda3509a929afc5442af4a36ab85c64c0a978334e84",
+          "bytes": 370194
+        },
+        {
+          "path": "Brazilian_E_Commerce/Brazilian_E_Commerce.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "app_store/app_store.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "app_store/database_description",
+          "kind": "local",
+          "tree": true,
+          "sha256": null
+        },
+        {
+          "path": "bank_sales_trading/bank_sales_trading.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "customers_and_invoices/customers_and_invoices.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "customers_card_transactions/customers_card_transactions.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "education_business/education_business.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "genes/genes.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "genes/database_description",
+          "kind": "local",
+          "tree": true,
+          "sha256": null
+        },
+        {
+          "path": "movielens/movielens.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "movielens/database_description",
+          "kind": "local",
+          "tree": true,
+          "sha256": null
+        },
+        {
+          "path": "music_tracker/music_tracker.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "music_tracker/database_description",
+          "kind": "local",
+          "tree": true,
+          "sha256": null
+        },
+        {
+          "path": "professional_basketball/professional_basketball.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "professional_basketball/database_description",
+          "kind": "local",
+          "tree": true,
+          "sha256": null
+        },
+        {
+          "path": "regional_sales/regional_sales.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "regional_sales/database_description",
+          "kind": "local",
+          "tree": true,
+          "sha256": null
+        },
+        {
+          "path": "shooting/shooting.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "shooting/database_description",
+          "kind": "local",
+          "tree": true,
+          "sha256": null
+        },
+        {
+          "path": "soccer_2016/soccer_2016.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "soccer_2016/database_description",
+          "kind": "local",
+          "tree": true,
+          "sha256": null
+        },
+        {
+          "path": "superstore/superstore.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "superstore/database_description",
+          "kind": "local",
+          "tree": true,
+          "sha256": null
+        },
+        {
+          "path": "world_development_indicators/world_development_indicators.sqlite",
+          "kind": "local",
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "world_development_indicators/database_description",
+          "kind": "local",
+          "tree": true,
+          "sha256": null
+        }
+      ]
+    },
+    "beaver-dw": {
+      "source": "Hugging Face beaverbench/beaver-query split dw (rows API, revision 3c8eb607) and beaverbench/beaver-table beaver_db.zip (revision 86f2c4ec), gated: HF_TOKEN for an account that accepted the authors' condition",
+      "artifacts": [
+        {
+          "path": "dw.rows.jsonl",
+          "kind": "download",
+          "auth": "hf",
+          "hfRows": {
+            "dataset": "beaverbench/beaver-query",
+            "split": "dw",
+            "revision": "3c8eb607ee2b7709ad4b1d53243e04af1b9eda4b"
+          },
+          "sha256": null,
+          "bytes": null
+        },
+        {
+          "path": "beaver_db.zip",
+          "kind": "download",
+          "auth": "hf",
+          "archive": true,
+          "url": "https://huggingface.co/datasets/beaverbench/beaver-table/resolve/86f2c4ec45990ac30677dfdfec9826f28171000a/beaver_db.zip",
+          "hf": {
+            "repo": "beaverbench/beaver-table",
+            "file": "beaver_db.zip",
+            "revision": "86f2c4ec45990ac30677dfdfec9826f28171000a"
+          },
+          "sha256": null,
+          "bytes": 261603612
+        },
+        {
+          "path": "dumps/dw.sql",
+          "kind": "extracted",
+          "from": "beaver_db.zip",
+          "member": "beaver_db/dw.sql",
+          "sha256": null,
+          "bytes": null
+        }
+      ]
+    }
+  }
+}

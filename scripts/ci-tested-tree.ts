@@ -34,7 +34,10 @@ export const BUN_TEST_ROOTS = ['test/eval', 'eval'];
 export const PYTHON_TESTS = ['test/retrieval_refresh_orchestrator_test.py'];
 export const HARNESS_DIR = 'eval/harness-provider';
 /** Python test files a Bun test runs as a child process, each with the Bun test file that runs it and fails when it fails. */
-export const SPAWNED_PYTHON_TESTS: Readonly<Record<string, string>> = { 'eval/runner/lme-redis/test_lme_redis.py': 'test/eval/lme-redis.test.ts' };
+export const SPAWNED_PYTHON_TESTS: Readonly<Record<string, string>> = {
+  'eval/runner/lme-redis/test_lme_redis.py': 'test/eval/lme-redis.test.ts',
+  'eval/runner/ontology-sql/test_score.py': 'test/eval/ontology-sql-score.test.ts',
+};
 /** The spawned Python test files whose Bun test is among `ran`. */
 export const spawnedPythonTests = (ran: readonly string[]) => Object.entries(SPAWNED_PYTHON_TESTS).filter(([, by]) => ran.includes(by)).map(([py]) => py);
 /** A harness pytest report among the tested files: pytest.xml, or pytest-<n>.xml when the suite runs as several processes (eval/runner/harness-test.ts --junit-dir). */

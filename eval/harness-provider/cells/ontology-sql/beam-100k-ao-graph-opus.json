@@ -1,0 +1,56 @@
+{
+ "dataset": "beam",
+ "split": "100k",
+ "provider": "ao-graph",
+ "mode": "rag",
+ "lane": "raw",
+ "seal": "sealed",
+ "target_tokens": 8000,
+ "models": {
+  "answer": "anthropic:claude-opus-5-5",
+  "judge": "gemini:gemini-3.5-flash",
+  "co_judge": "openai:gpt-6.2-sol",
+  "reasoning_effort": {
+   "co_judge": "medium"
+  }
+ },
+ "budget_usd": 1,
+ "questions": {
+  "units": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7",
+   "8",
+   "9",
+   "10",
+   "11",
+   "12",
+   "13",
+   "14",
+   "15",
+   "16",
+   "17",
+   "18",
+   "19",
+   "20"
+  ]
+ },
+ "k": 10,
+ "provider_config": {
+  "token_budget": 8000,
+  "builder_model": "claude-opus-5-5",
+  "embed_model": "voyage-4-large",
+  "relate": true,
+  "vector_top_k": 100,
+  "node_k": 8,
+  "path_k": 10,
+  "node_turns": 60,
+  "ontology_block": "note",
+  "note_share": 0.5
+ },
+ "note": "ontology-sql BEAM lane, arm beam-ao-graph, reader anthropic:claude-opus-5-5: Auto-Ontology's conversation graph (built by claude-opus-5-5, embedded by voyage-4-large) with its semantic node and path search, filled to the 8,000-token target; lane raw is a placeholder, since lanes are gbrain's and mean nothing to Auto-Ontology; budget_usd is a runaway stop that pauses the cell at its first boundary; the real cap is set by a dated amendment to the ontology-sql preregistration before any counted run (GST-4169)"
+}

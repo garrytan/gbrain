@@ -1,0 +1,49 @@
+{
+ "dataset": "beam",
+ "split": "100k",
+ "provider": "ao-vector",
+ "mode": "rag",
+ "lane": "raw",
+ "seal": "sealed",
+ "target_tokens": 8000,
+ "models": {
+  "answer": "particle:particle-1",
+  "judge": "gemini:gemini-3.5-flash",
+  "co_judge": "anthropic:claude-opus-5-5",
+  "reasoning_effort": {
+   "answer": "high"
+  }
+ },
+ "budget_usd": 1,
+ "questions": {
+  "units": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7",
+   "8",
+   "9",
+   "10",
+   "11",
+   "12",
+   "13",
+   "14",
+   "15",
+   "16",
+   "17",
+   "18",
+   "19",
+   "20"
+  ]
+ },
+ "k": 10,
+ "provider_config": {
+  "token_budget": 8000,
+  "embed_model": "voyage-4-large",
+  "vector_top_k": 100
+ },
+ "note": "ontology-sql BEAM lane, arm beam-ao-vector, reader particle:particle-1: Auto-Ontology's plain turn-vector search (embedded by voyage-4-large, no graph), filled to the 8,000-token target; the graph arm's own ablation; lane raw is a placeholder, since lanes are gbrain's and mean nothing to Auto-Ontology; budget_usd is a runaway stop that pauses the cell at its first boundary; the real cap is set by a dated amendment to the ontology-sql preregistration before any counted run (GST-4169)"
+}

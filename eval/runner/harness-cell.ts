@@ -32,11 +32,20 @@ import { requirePaidArm } from './paid-arm.ts';
 import { scrubMachinePaths } from './receipt.ts';
 import { gbrainSpecFrom, resolveGbrainUnderTest, productIdentityFor, type GbrainUnderTest } from './gbrain-under-test.ts';
 import { ensureHarness, harnessProcessEnv, PROVIDER_DIR, REPO_ROOT, type HarnessInstall } from './harness-env.ts';
+import { assertAoPreflight, buildAoEnv } from './ontology-sql/ao-env.ts';
+import { ONTOLOGY_BUILDER_MODEL, type ModelUnderTest } from './ontology-sql/models.ts';
 
 export const DEFAULT_CELLS_DIR = join(REPO_ROOT, 'eval/reports/harness-cells');
 export const CELL_SCHEMA = 'mpw-cell-v1';
-export const PROVIDERS = ['gbrain', 'comparator', 'bm25', 'qdrant', 'vanilla', 'full-context'] as const;
+export const PROVIDERS = ['gbrain', 'comparator', 'bm25', 'qdrant', 'vanilla', 'full-context', 'ao-graph', 'ao-vector'] as const;
+/** Auto-Ontology's chat-history memory (eval/harness-provider/mpw/ao_provider.py), installed by `bun run harness:ao install`. */
+export const AO_PROVIDERS: readonly string[] = ['ao-graph', 'ao-vector'];
+/** The only variables of the proxy's AO route profile that reach Auto-Ontology's worker; the provider checks each one. */
+export const AO_ROLE_ENV = /^(REASONING|NON_REASONING|EMBED|RERANK)_(ENDPOINT|API_KEY|MODEL)$/;
 export const MODES = ['rag', 'agentic-rag', 'agent', 'retrieval'] as const;
+/** Efforts mpw/openai_llm.py sends; particle-1's client always sends high, and the Anthropic client sends none. */
+export const REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 export const SEALS = ['public', 'dev', 'validation', 'sealed', 'fixture'] as const;
 
 export interface CellSpec {
@@ -48,7 +57,9 @@ export interface CellSpec {
   seal: (typeof SEALS)[number];
   /** Delivered-context target in cl100k tokens, or null for the system's own default (reported, not gated). */
   target_tokens: number | null;
-  models: { answer: string; judge: string | null };
+  /** co_judge: a second judge of another family than the answer model, recorded beside the protocol judge's verdict (mpw/cell.py).
+   * reasoning_effort: a fixed effort the reader or co-judge sends (plan F10); a cell without it sends what the harness client sends. */
+  models: { answer: string; judge: string | null; co_judge?: string; reasoning_effort?: { answer?: ReasoningEffort; co_judge?: ReasoningEffort } };
   budget_usd: number;
   questions: { limit?: number; ids?: string[]; units?: string[]; per_unit?: number };
   provider_config?: Record<string, unknown>;
@@ -102,6 +113,19 @@ export function validateSpec(raw: unknown): CellSpec {
   if (!s.models || !/^[a-z-]+:.+/.test(s.models.answer ?? '') && s.mode !== 'retrieval') problems.push('models.answer must be "<llm>:<model>"');
   if (s.models?.judge !== null && s.models?.judge !== undefined && !/^[a-z-]+:.+/.test(s.models.judge)) problems.push('models.judge must be "<llm>:<model>" or null');
   if (/(^|:)particle/.test(s.models?.judge ?? '')) problems.push('particle-1 never judges');
+  if (s.models?.co_judge !== undefined) {
+    if (!/^[a-z-]+:.+/.test(s.models.co_judge)) problems.push('models.co_judge must be "<llm>:<model>"');
+    else if (/(^|:)particle/.test(s.models.co_judge)) problems.push('particle-1 never judges');
+    else if (splitModel(s.models.co_judge).llm === splitModel(s.models.answer ?? '').llm) problems.push("models.co_judge must come from another family than the answer model");
+  }
+  for (const [role, effort] of Object.entries(s.models?.reasoning_effort ?? {})) {
+    const model = role === 'answer' ? s.models.answer : role === 'co_judge' ? s.models.co_judge : undefined;
+    const llm = model ? splitModel(model).llm : null;
+    if (role !== 'answer' && role !== 'co_judge') problems.push(`models.reasoning_effort.${role}: only answer and co_judge take one`);
+    else if (!model) problems.push(`models.reasoning_effort.${role} needs models.${role}`);
+    else if (!(REASONING_EFFORTS as readonly string[]).includes(effort as string)) problems.push(`models.reasoning_effort.${role} must be one of ${REASONING_EFFORTS.join(', ')}`);
+    else if (llm === 'particle' ? effort !== 'high' : llm !== 'openai') problems.push(`models.reasoning_effort.${role}: the harness client for ${model} cannot send ${effort}`);
+  }
   if (!(typeof s.budget_usd === 'number' && s.budget_usd > 0)) problems.push('budget_usd must be a positive number');
   if (!s.questions || typeof s.questions !== 'object') problems.push('questions selection is required');
   if (s.reuse_store !== undefined && !(/^[A-Za-z0-9-]+$/.test(s.reuse_store?.store_id ?? '') && s.reuse_store?.reason?.trim())) problems.push('reuse_store needs a store_id and a reason');
@@ -216,10 +240,24 @@ export function estimateCell(spec: CellSpec, resolved: ResolvedCell, assumptions
     add('ingest: gbrain embeddings', emb, docTokens * assumptions.embed_token_ratio, 0, p === null ? null : { input: p, output: 0 },
       `${docTokens} cl100k document tokens x ${assumptions.embed_token_ratio} (provider tokenizer and chunk overlap)`);
     add('retrieve: gbrain query embeddings', emb, q * 64, 0, p === null ? null : { input: p, output: 0 }, '64 tokens per question');
+    const extractor = (spec.provider_config ?? {}).extraction_model;
+    if (extractor) add('ingest: gbrain facts extraction', String(extractor), 0, 0, null, 'not estimated: no measured token ratio for gbrain\'s facts extraction yet; the pilot measures it');
   } else if (spec.provider === 'comparator') {
     const model = String((spec.provider_config ?? {}).extraction_model ?? assumptions.comparator_extraction_model);
     add('ingest: comparator extraction', model, docTokens * assumptions.comparator_extract_in, docTokens * assumptions.comparator_extract_out, chatPrice(model),
       `${docTokens} document tokens x ${assumptions.comparator_extract_in} in / x ${assumptions.comparator_extract_out} out (extraction passes)`);
+  } else if (AO_PROVIDERS.includes(spec.provider)) {
+    const cfg = spec.provider_config ?? {};
+    const emb = `voyage:${String(cfg.embed_model ?? 'voyage-4-large')}`;
+    const p = embeddingPrice(emb);
+    add('ingest: Auto-Ontology turn embeddings', emb, docTokens * assumptions.embed_token_ratio, 0, p === null ? null : { input: p, output: 0 },
+      `${docTokens} cl100k document tokens x ${assumptions.embed_token_ratio} (gbrain's measured Voyage ratio, assumed)`);
+    add('retrieve: Auto-Ontology query embeddings', emb, q * 64, 0, p === null ? null : { input: p, output: 0 }, '64 tokens per question');
+    if (spec.provider === 'ao-graph') {
+      const model = `anthropic:${String(cfg.builder_model ?? 'claude-opus-5-5')}`;
+      add('ingest: Auto-Ontology graph build', model, docTokens * assumptions.ao_graph_in, docTokens * assumptions.ao_graph_out, chatPrice(model),
+        `${docTokens} document tokens x ${assumptions.ao_graph_in} in / x ${assumptions.ao_graph_out} out (extraction, subjects, keys, relate; assumed until the pilot measures it)`);
+    }
   }
   if (spec.mode !== 'retrieval') {
     const ctx = spec.target_tokens ?? assumptions.default_context_tokens;
@@ -233,6 +271,11 @@ export function estimateCell(spec: CellSpec, resolved: ResolvedCell, assumptions
     add('judge', judge, calls * assumptions.judge_in_tokens, calls * assumptions.judge_out_tokens, judge ? chatPrice(judge) : null,
       `${calls} judge calls x ${assumptions.judge_in_tokens} in / ${assumptions.judge_out_tokens} out`);
   }
+  if (resolved.task_type === 'open' && spec.mode !== 'retrieval' && spec.models.co_judge) {
+    const calls = resolved.judge_calls ?? q;
+    add('co-judge', spec.models.co_judge, calls * assumptions.judge_in_tokens, calls * assumptions.judge_out_tokens, chatPrice(spec.models.co_judge),
+      `${calls} judge calls x ${assumptions.judge_in_tokens} in / ${assumptions.judge_out_tokens} out (the protocol judge's measured rate, assumed)`);
+  }
   const usd = lines.reduce((s, l) => s + (l.usd ?? 0), 0);
   return { usd: Number(usd.toFixed(4)), lines, unpriced, note: 'list-price estimate from token volumes; the run is enforced by the metering proxy, not by this number' };
 }
@@ -240,7 +283,7 @@ export function estimateCell(spec: CellSpec, resolved: ResolvedCell, assumptions
 export interface EstimateAssumptions {
   embed_token_ratio: number; comparator_extraction_model: string; comparator_extract_in: number; comparator_extract_out: number;
   default_context_tokens: number; prompt_overhead_tokens: number; answer_output_tokens: number; agentic_calls: number;
-  judge_in_tokens: number; judge_out_tokens: number;
+  judge_in_tokens: number; judge_out_tokens: number; ao_graph_in: number; ao_graph_out: number;
 }
 
 export const DEFAULT_ASSUMPTIONS: EstimateAssumptions = {
@@ -248,6 +291,8 @@ export const DEFAULT_ASSUMPTIONS: EstimateAssumptions = {
   embed_token_ratio: 1.59, comparator_extraction_model: 'openai:gpt-4o-mini', comparator_extract_in: 6.14, comparator_extract_out: 0.73,
   default_context_tokens: 16000, prompt_overhead_tokens: 350, answer_output_tokens: 2200, agentic_calls: 4,
   judge_in_tokens: 730, judge_out_tokens: 330,
+  // Assumed, not measured: Auto-Ontology reads each turn once to extract and again in its subject, key and relate passes.
+  ao_graph_in: 3, ao_graph_out: 0.6,
 };
 
 // ─── plan / run / resume ─────────────────────────────────────────────
@@ -281,6 +326,7 @@ function pinsFor(ctx: Ctx, spec: CellSpec): Record<string, unknown> {
     const lock = join(PROVIDER_DIR, 'comparator.lock.json');
     pins.comparator_lock_sha256 = existsSync(lock) ? sha256(readFileSync(lock)) : null;
   }
+  if (AO_PROVIDERS.includes(spec.provider)) pins.auto_ontology_lock_sha256 = sha256(readFileSync(join(PROVIDER_DIR, 'auto-ontology.lock.json')));
   return pins;
 }
 
@@ -347,7 +393,7 @@ function stageReceiptCount(dir: string): number {
 const LLM_PROVIDER: Record<string, string> = { gemini: 'gemini', openai: 'openai', anthropic: 'anthropic', groq: 'groq', particle: 'particle' };
 
 export function harnessCredentials(spec: CellSpec, resolved: ResolvedCell): string[] {
-  const models = [spec.models.answer, spec.models.judge, resolved.dataset_judge_model].filter((m): m is string => !!m);
+  const models = [spec.models.answer, spec.models.judge, spec.models.co_judge, resolved.dataset_judge_model].filter((m): m is string => !!m);
   return [...new Set(models.map(m => LLM_PROVIDER[splitModel(m).llm]).filter(Boolean))];
 }
 
@@ -364,7 +410,25 @@ function pick(env: Record<string, string>, providers: string[]): Record<string, 
   return Object.fromEntries(Object.entries(env).filter(([k]) => names.has(k)));
 }
 
-const PROVIDER_FILES: Record<string, string> = { gbrain: 'gbrain_provider.py', comparator: 'comparator_provider.py' };
+const PROVIDER_FILES: Record<string, string> = { gbrain: 'gbrain_provider.py', comparator: 'comparator_provider.py', 'ao-graph': 'ao_provider.py', 'ao-vector': 'ao_provider.py' };
+
+/** The child environment for Auto-Ontology's worker: the proxy's AO route profile, role variables only. */
+export function aoChildEnv(profile: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(profile).filter(([k]) => AO_ROLE_ENV.test(k)));
+}
+
+/**
+ * MPW_CHILD_ENV_AO for an AO cell: the AO route profile's environment (ao-env.ts buildAoEnv, matched mode, the cell's
+ * builder model as the reasoning role), refused unless aoPreflight finds every endpoint on the proxy, then filtered to
+ * the role variables. The provider checks the result again (mpw/ao_provider.py ao_child_env).
+ */
+export function aoCellEnv(spec: CellSpec, proxy: { url: string; aoBaseUrl: string | null; tokens: Record<string, string> }): Record<string, string> {
+  if (!proxy.aoBaseUrl) throw new Error(`cell provider ${spec.provider} needs the metering proxy's AO route profile (startMeteringProxy aoProfile)`);
+  const model = String((spec.provider_config ?? {}).builder_model ?? ONTOLOGY_BUILDER_MODEL) as ModelUnderTest;
+  const env = buildAoEnv({ aoBaseUrl: proxy.aoBaseUrl, token: proxy.tokens.ao, model, mode: 'matched', arm: 'AO' });
+  assertAoPreflight(env, proxy.url);
+  return aoChildEnv(env);
+}
 
 /**
  * Cells whose ingest inputs are equal share one store: same dataset split,
@@ -421,6 +485,7 @@ export async function runCell(ctx: Ctx, target: string, resume: boolean, tuneGri
   if (remaining <= 0.0001) throw new Error(`cell ${cell.cell_id} has spent its $${cell.spec.budget_usd.toFixed(2)} budget. Inspect it with \`bun eval/runner/budget-ledger.ts status\`; a larger budget is a new cell.`);
 
   const { startMeteringProxy } = await import('./harness-metering-proxy.ts');
+  const aoCell = AO_PROVIDERS.includes(cell.spec.provider);
   let stub: Awaited<ReturnType<typeof import('./stub-upstream.ts')['startStubUpstream']>> | null = null;
   let ledgerPath = budgetOptionsFrom(ctx.argv).ledgerPath;
   if (ctx.stub) {
@@ -436,8 +501,19 @@ export async function runCell(ctx: Ctx, target: string, resume: boolean, tuneGri
   const realKeys = stub ? Object.fromEntries(['openai', 'anthropic', 'gemini', 'groq', 'voyage', 'particle'].map(p => [p, 'stub-upstream-key'])) : undefined;
   const proxy = await startMeteringProxy({
     run, cellId: cell.cell_id, requestLogPath: join(proxyDir, 'requests.jsonl'), bodiesDir: join(proxyDir, 'bodies'),
-    labels: ['harness', 'gbrain', 'comparator'], upstreams, realKeys,
+    labels: ['harness', 'gbrain', 'comparator', ...(aoCell ? ['ao'] : [])], upstreams, realKeys,
+    ...(aoCell ? { aoProfile: {} } : {}),
   });
+  let aoEnv: Record<string, string> = {};
+  try {
+    if (aoCell) aoEnv = { MPW_CHILD_ENV_AO: JSON.stringify(aoCellEnv(cell.spec, proxy)), MPW_PROXY_URL: proxy.url };
+  } catch (error) {
+    await proxy.close();
+    stub?.close();
+    run.close();
+    closeLedgers();
+    throw error;
+  }
   const exhaustedFlag = join(proxyDir, 'exhausted');
   const answer = cell.spec.models.answer ? splitModel(cell.spec.models.answer) : null;
   const judge = cell.spec.models.judge ? splitModel(cell.spec.models.judge) : null;
@@ -454,6 +530,7 @@ export async function runCell(ctx: Ctx, target: string, resume: boolean, tuneGri
     // gbrain reads GOOGLE_GENERATIVE_AI_BASE_URL (builds with the Google base-URL override) and appends /v1beta itself.
     MPW_CHILD_ENV_GBRAIN: JSON.stringify(pick({ ...proxy.envFor('gbrain'), VOYAGE_BASE_URL: proxy.baseUrls.voyage, GOOGLE_GENERATIVE_AI_BASE_URL: proxy.baseUrls.gemini }, cell.spec.gbrain_credentials ?? ['voyage'])),
     MPW_CHILD_ENV_COMPARATOR: JSON.stringify(proxy.envFor('comparator')),
+    ...aoEnv,
     MPW_REPO_ROOT: REPO_ROOT,
   };
   const built = storeIdentity(cell.spec, pinsFor(ctx, cell.spec));

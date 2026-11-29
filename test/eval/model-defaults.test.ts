@@ -60,6 +60,7 @@ import { MODEL as CONDITIONS_PARAPHRASER } from '../../eval/runner/live-recall/p
 import { DEFAULT_PLAIN_MODEL } from '../../eval/runner/plain-baseline.ts';
 import { TIERS as NIGHTLY_TIERS } from '../../eval/runner/nightly/run.ts';
 import { cat40JudgeFor, judgeFor as nightlyQaJudgeFor } from '../../eval/runner/nightly/adapters.ts';
+import { BEAM_CO_JUDGE_FOR as OSQL_CO_JUDGES, BEAM_PROTOCOL_JUDGE as OSQL_PROTOCOL_JUDGE, MODELS_UNDER_TEST as OSQL_MODELS, ONTOLOGY_BUILDER_MODEL as OSQL_BUILDER } from '../../eval/runner/ontology-sql/models.ts';
 
 /** `test` holds the models under test: agents, readers, answer, think and extraction models, optimizers and optimization targets. */
 interface Registered { test?: readonly string[]; judge?: readonly string[] }
@@ -70,6 +71,8 @@ const NIGHTLY_READERS = [...new Set(Object.values(NIGHTLY_TIERS).flatMap(t => t.
 const DEFAULTS: Record<string, Registered> = {
   'shared judge (judge.ts)': { judge: [SHARED_JUDGE] },
   'Cat 5 judge': { judge: [CAT5_JUDGE] },
+  'ontology-sql models, ontology builder and BEAM co-judges': { test: [...OSQL_MODELS, OSQL_BUILDER], judge: Object.values(OSQL_CO_JUDGES) },
+  'ontology-sql BEAM protocol judge': { judge: [OSQL_PROTOCOL_JUDGE] },
   'Cat 8/9 agent': { test: [DEFAULT_AGENT_MODEL] },
   'Cat 9 judge': { judge: [CAT9_JUDGE] },
   'Cat 14 think and judge': { test: [CAT14_THINK], judge: [CAT14_JUDGE] },

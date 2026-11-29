@@ -129,12 +129,16 @@ export const DEFAULT_MODEL_EXCEPTIONS: Readonly<Record<string, DefaultModelExcep
     reason: 'evidence-delivery E1 decision manifest: preregistered readers',
   },
   'N2 contradiction judge': {
-    models: ['anthropic:claude-haiku-4-5-20251001'], kind: 'product-default-mirror',
+    models: ['anthropic:claude-haiku-5-5'], kind: 'product-default-mirror',
     reason: "the N2 preregistration measures gbrain's contradiction judge with the model gbrain picks by default (TIER_DEFAULTS.utility); it moves when gbrain's default moves",
   },
   'harness dev lane BEAM judge': {
     models: ['gemini:gemini-3.5-flash'], kind: 'pinned-harness',
     reason: "the pinned agent-memory harness fixes BEAM's rubric judge to gemini-3.5-flash, and harness-cell.ts refuses a BEAM cell whose spec names another judge",
+  },
+  'ontology-sql BEAM protocol judge': {
+    models: ['gemini-3.5-flash'], kind: 'pinned-harness',
+    reason: "the ontology-sql BEAM lane runs as cells of the pinned agent-memory harness, which fixes BEAM's rubric judge to gemini-3.5-flash; per-row cross-family co-judges sit beside it (docs/benchmarks/2026-11-29-ontology-sql-preregistration.md)",
   },
   'T0 counted readers': {
     models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.1-sol'], kind: 'frozen-protocol',
@@ -181,7 +185,7 @@ export const DEFAULT_MODEL_EXCEPTIONS: Readonly<Record<string, DefaultModelExcep
     reason: 'docs/benchmarks/2026-10-08-facts-extraction-model/PREREGISTRATION.md names the newest cheap model of each family as the candidate extraction arms',
   },
   'N7 open-loop extractor': {
-    models: ['anthropic:claude-sonnet-4-6'], kind: 'product-default-mirror',
+    models: ['anthropic:claude-sonnet-5-5'], kind: 'product-default-mirror',
     reason: "the N7 extractor-arm preregistration measures gbrain's default chat model (the gateway default); it moves when gbrain's default moves",
   },
 };

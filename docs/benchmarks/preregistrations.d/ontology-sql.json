@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "experiments": [
+    {
+      "id": "ontology-sql",
+      "preregistration": "docs/benchmarks/2026-11-29-ontology-sql-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-11-29-ontology-sql/**",
+        "docs/benchmarks/2026-11-29-ontology-sql.md"
+      ],
+      "results_page": "docs/benchmarks/2026-11-29-ontology-sql.md",
+      "registered": "2026-11-29",
+      "paid_tier": "over-500",
+      "decision": [
+        {
+          "if": "P2 (AO minus C2, Opus) helps and P3b (GB minus AO) shows gbrain behind Auto-Ontology",
+          "then": "GBRA-108 builds the portable ontology ideas first (confirmed links, named calculations, answerability checks, valid-value facts through an exporter recipe); a roadmap item counts as done only when GB+ minus C2 grows by at least half of AO minus C2 on this category"
+        },
+        {
+          "if": "P2 matches or shows no measurable difference",
+          "then": "the BIRD no-evidence run is read as the ceiling-raise, one Why-null cycle ends in KEEP, FIX-METHOD or CUT-CANDIDATE, and GBRA-108 takes only the memory-graph ideas, judged on the BEAM lane, and adds no SQL features"
+        },
+        {
+          "if": "P2 hurts",
+          "then": "reported plainly; GBRA-108 adds no SQL features"
+        },
+        {
+          "if": "P3b matches, or gbrain is ahead of Auto-Ontology",
+          "then": "no SQL roadmap items for gbrain, and the results page says gbrain already matches Auto-Ontology like for like"
+        },
+        {
+          "if": "P3a (GB+ minus C2) helps",
+          "then": "the results page says gbrain adds value on top of a schema agent, with the interval"
+        },
+        {
+          "if": "P3a matches or shows no measurable difference",
+          "then": "the results page says gbrain adds nothing measurable on top of a schema agent"
+        },
+        {
+          "if": "P3a hurts",
+          "then": "GBRA-108 investigates gbrain's tool selection before any roadmap item, and the results page reports the loss"
+        },
+        {
+          "if": "P1 (AO minus C1) does not help",
+          "then": "the results page says NVIDIA's advantage did not reproduce with matched models and our proxy, listing every deviation"
+        },
+        {
+          "if": "P1 helps",
+          "then": "the results page says NVIDIA's advantage over its own control reproduces with matched models"
+        },
+        {
+          "if": "BEAM: AO-graph helps over gbrain overall",
+          "then": "GBRA-108 prioritises statement revisions, semantic edges, path embeddings and the prose note, with this lane as their acceptance test"
+        },
+        {
+          "if": "BEAM: AO-graph matches gbrain, shows no measurable difference, or trails it",
+          "then": "those ideas move down GBRA-108's roadmap, and the page reports the result"
+        },
+        {
+          "if": "particle-1 on GB costs at most a fifth of Opus per correct answer and its gap to Opus matches inside 5 points",
+          "then": "recommend particle-1 for structured-data development loops; otherwise don't"
+        }
+      ],
+      "arms": [
+        "C1",
+        "C2",
+        "AO",
+        "GB",
+        "GB+",
+        "beam-gbrain",
+        "beam-ao-graph",
+        "beam-ao-vector"
+      ],
+      "models": [
+        {
+          "model": "claude-opus-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "particle:particle-1",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "role": "under-test"
+        },
+        {
+          "model": "claude-opus-5-5",
+          "role": "extractor"
+        },
+        {
+          "model": "gemini-3.5-flash",
+          "role": "protocol-fixed"
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "role": "judge"
+        },
+        {
+          "model": "claude-opus-5-5",
+          "role": "judge"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "judge"
+        },
+        {
+          "model": "gemini-4-carbon",
+          "role": "judge"
+        },
+        {
+          "model": "gpt-6.2-astra",
+          "role": "judge"
+        },
+        {
+          "model": "voyage:voyage-4-large",
+          "role": "system-internal",
+          "system": "Auto-Ontology (our replacement for NVIDIA's Nemotron embedder, at 2,048 dimensions)"
+        },
+        {
+          "model": "voyage:rerank-2.5",
+          "role": "system-internal",
+          "system": "Auto-Ontology (our replacement for NVIDIA's Nemotron reranker)"
+        },
+        {
+          "model": "claude-sonnet-5-5",
+          "role": "system-internal",
+          "system": "Auto-Ontology as NVIDIA's code ships it (helper calls), sensitivity row only"
+        },
+        {
+          "model": "voyage:voyage-4",
+          "role": "system-internal",
+          "system": "gbrain (its shipped embedder at the pinned release)"
+        },
+        {
+          "model": "voyage:rerank-3-lite",
+          "role": "system-internal",
+          "system": "gbrain (its shipped reranker at the pinned release)"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "C1",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "NVIDIA's schema_only_sql control produced SQL for every pilot question through the metering proxy, and the proxy log shows no NVIDIA endpoint",
+          "judge_passes": "no model judge: execution match by NVIDIA's exec_match.py",
+          "units_supplied_at_rate": "20 questions per dataset per model with usable gold, at most 5% no output, no rate-limit stop at the planned concurrency"
+        },
+        {
+          "arm": "C2",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "every pilot trace shows run_sql calls and a submit",
+          "judge_passes": "no model judge: execution match by NVIDIA's exec_match.py",
+          "units_supplied_at_rate": "20 questions per dataset per model with usable gold, at most 5% no output, no rate-limit stop at the planned concurrency"
+        },
+        {
+          "arm": "AO",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "every pilot trace has Auto-Ontology's retrieve and value-validation nodes, every model, embedding and rerank call went through the proxy, and no NVIDIA endpoint was called",
+          "judge_passes": "no model judge: execution match by NVIDIA's exec_match.py",
+          "units_supplied_at_rate": "20 questions per dataset per model with usable gold, at most 5% no output, no rate-limit stop at the planned concurrency"
+        },
+        {
+          "arm": "GB",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "every pilot trace shows gbrain tool calls returning exported pages",
+          "judge_passes": "no model judge: execution match by NVIDIA's exec_match.py",
+          "units_supplied_at_rate": "20 questions per dataset per model with usable gold, at most 5% no output, no rate-limit stop at the planned concurrency"
+        },
+        {
+          "arm": "GB+",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "every pilot trace shows gbrain tool calls returning exported pages beside run_sql",
+          "judge_passes": "no model judge: execution match by NVIDIA's exec_match.py",
+          "units_supplied_at_rate": "20 questions per dataset on Opus with usable gold, at most 5% no output, no rate-limit stop at the planned concurrency"
+        },
+        {
+          "arm": "beam-gbrain",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "gbrain retrieval delivered context in every pilot unit and the delivered-context gate passed",
+          "judge_passes": "each judge reached kappa of at least 0.6 on 100 model-panel-labelled outputs in its own paid stage before any counted unit",
+          "units_supplied_at_rate": "pilot conversations ingested and answered at the planned concurrency with no rate-limit stop"
+        },
+        {
+          "arm": "beam-ao-graph",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "Auto-Ontology's graph built with nodes and edges, retrieval returned graph nodes and path edges, and the delivered-context gate passed",
+          "judge_passes": "each judge reached kappa of at least 0.6 on 100 model-panel-labelled outputs in its own paid stage before any counted unit",
+          "units_supplied_at_rate": "pilot conversations ingested and answered at the planned concurrency with no rate-limit stop"
+        },
+        {
+          "arm": "beam-ao-vector",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "Auto-Ontology's turn-vector search returned turns and the delivered-context gate passed",
+          "judge_passes": "each judge reached kappa of at least 0.6 on 100 model-panel-labelled outputs in its own paid stage before any counted unit",
+          "units_supplied_at_rate": "pilot conversations ingested and answered at the planned concurrency with no rate-limit stop"
+        }
+      ],
+      "judge_check": {
+        "judges": [
+          {
+            "model": "gemini-3.5-flash",
+            "grades": [
+              "claude-opus-5-5",
+              "particle:particle-1",
+              "gpt-6.2-sol"
+            ],
+            "labelled_outputs": 100,
+            "kappa_min": 0.6
+          },
+          {
+            "model": "gpt-6.2-sol",
+            "grades": [
+              "claude-opus-5-5"
+            ],
+            "labelled_outputs": 100,
+            "kappa_min": 0.6
+          },
+          {
+            "model": "claude-opus-5-5",
+            "grades": [
+              "gpt-6.2-sol",
+              "particle:particle-1"
+            ],
+            "labelled_outputs": 100,
+            "kappa_min": 0.6
+          }
+        ],
+        "read_per_arm": true
+      },
+      "interim_look": {
+        "at_units_fraction": 0.5,
+        "bounds": "obrien-fleming",
+        "alpha": 0.05,
+        "futility_stop": "stop only when conditional power under the planned effect (5.6 points) is below 10% for every confirmatory contrast (P1, P2, P3a, P3b on Opus); an efficacy stop needs every decision contrast to cross |z| of at least 2.80, final look at 1.98"
+      }
+    }
+  ]
+}

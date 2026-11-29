@@ -1,0 +1,61 @@
+{
+  "db_id": "ci_wholesale",
+  "pages": [
+    {
+      "slug": "analyses/customers-without-a-credit-limit",
+      "kind": "analysis",
+      "title": "Customers without a credit limit",
+      "content": "---\ntype: concept\ntitle: \"Customers without a credit limit\"\n---\n\n# Customers without a credit limit\n\nA saved analysis for the ci_wholesale database (SQLite).\n\nLists customers whose credit limit is not recorded, for the credit team's monthly review.\n\n```sql\nSELECT customer_name FROM customers WHERE credit_limit IS NULL\n```\n"
+    },
+    {
+      "slug": "analyses/revenue-by-city",
+      "kind": "analysis",
+      "title": "Revenue by city",
+      "content": "---\ntype: concept\ntitle: \"Revenue by city\"\n---\n\n# Revenue by city\n\nA saved analysis for the ci_wholesale database (SQLite).\n\nRevenue including tax per delivery city: quantity times unit price times one plus the tax rate, summed over order lines.\n\n```sql\nSELECT c.city, ROUND(SUM(l.quantity * l.unit_price * (1 + l.tax_rate)), 2) AS revenue FROM order_lines l JOIN orders o ON o.order_id = l.order_id JOIN customers c ON c.customer_id = o.customer_id GROUP BY c.city\n```\n"
+    },
+    {
+      "slug": "tables/customers",
+      "kind": "table",
+      "title": "customers",
+      "content": "---\ntype: concept\ntitle: \"customers\"\n---\n\n# customers\n\nTable `customers` in the ci_wholesale database (SQLite).\n\nCustomers who buy from the wholesaler.\n\n## Columns\n\n| Column | Type | Key | Description |\n|---|---|---|---|\n| customer_id | INTEGER | primary key | Customer key |\n| customer_name | TEXT not null |  | Trading name of the customer |\n| city | TEXT not null |  | City of the delivery address |\n| credit_limit | REAL |  | Credit limit in dollars; NULL means no limit recorded |\n"
+    },
+    {
+      "slug": "tables/order-lines",
+      "kind": "table",
+      "title": "order_lines",
+      "content": "---\ntype: concept\ntitle: \"order_lines\"\n---\n\n# order_lines\n\nTable `order_lines` in the ci_wholesale database (SQLite).\n\nOne line per stock item on an order.\n\n## Columns\n\n| Column | Type | Key | Description |\n|---|---|---|---|\n| order_line_id | INTEGER | primary key | Order line key |\n| order_id | INTEGER not null | foreign key to orders.order_id | The order this line belongs to |\n| stock_item_id | INTEGER not null | foreign key to stock_items.stock_item_id | The item ordered |\n| quantity | INTEGER not null |  | Units ordered |\n| unit_price | REAL not null |  | Price per unit charged on this line |\n| tax_rate | REAL not null |  | Tax rate as a fraction, 0.15 = 15% |\n\n## Foreign keys\n\n- (stock_item_id) references stock_items (stock_item_id), page tables/stock-items\n- (order_id) references orders (order_id), page tables/orders\n"
+    },
+    {
+      "slug": "tables/orders",
+      "kind": "table",
+      "title": "orders",
+      "content": "---\ntype: concept\ntitle: \"orders\"\n---\n\n# orders\n\nTable `orders` in the ci_wholesale database (SQLite).\n\nCustomer orders.\n\n## Columns\n\n| Column | Type | Key | Description |\n|---|---|---|---|\n| order_id | INTEGER | primary key | Order key |\n| customer_id | INTEGER not null | foreign key to customers.customer_id | The customer who placed the order |\n| order_date | TEXT not null |  | Date the order was placed (YYYY-MM-DD) |\n| is_backorder | INTEGER not null |  | 1 when the order was placed as a backorder |\n\n## Foreign keys\n\n- (customer_id) references customers (customer_id), page tables/customers\n"
+    },
+    {
+      "slug": "tables/stock-items",
+      "kind": "table",
+      "title": "stock_items",
+      "content": "---\ntype: concept\ntitle: \"stock_items\"\n---\n\n# stock_items\n\nTable `stock_items` in the ci_wholesale database (SQLite).\n\nProducts the wholesaler sells.\n\n## Columns\n\n| Column | Type | Key | Description |\n|---|---|---|---|\n| stock_item_id | INTEGER | primary key | Stock item key |\n| stock_item_name | TEXT not null |  | Product name |\n| unit_price | REAL not null |  | List price per unit before tax |\n| is_chiller_stock | INTEGER not null |  | 1 when the item must be kept chilled |\n"
+    }
+  ],
+  "links": [
+    {
+      "from": "tables/order-lines",
+      "to": "tables/orders",
+      "type": "references",
+      "context": "order_lines (order_id) references orders (order_id)"
+    },
+    {
+      "from": "tables/order-lines",
+      "to": "tables/stock-items",
+      "type": "references",
+      "context": "order_lines (stock_item_id) references stock_items (stock_item_id)"
+    },
+    {
+      "from": "tables/orders",
+      "to": "tables/customers",
+      "type": "references",
+      "context": "orders (customer_id) references customers (customer_id)"
+    }
+  ]
+}

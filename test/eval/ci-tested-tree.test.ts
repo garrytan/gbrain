@@ -109,7 +109,7 @@ describe('ci-tested-tree record', () => {
       expect(isBunTestFile(by)).toBe(true);
       expect(by.startsWith('test/eval/') || by.startsWith('eval/')).toBe(true);
     }
-    expect(Object.keys(SPAWNED_PYTHON_TESTS)).toEqual(['eval/runner/lme-redis/test_lme_redis.py']);
+    expect(Object.keys(SPAWNED_PYTHON_TESTS)).toEqual(['eval/runner/lme-redis/test_lme_redis.py', 'eval/runner/ontology-sql/test_score.py']);
   });
 
   test('a push run records its own commit as the head; a pull_request run records the merge commit and the head', () => {

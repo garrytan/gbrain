@@ -111,6 +111,7 @@ class JudgeRecord:
     requests: list[dict] = field(default_factory=list)
     error: str | None = None
     details: dict = field(default_factory=dict)  # dataset metrics, e.g. PrecisionMemBench precision/recall
+    co_judge: dict | None = None  # the cell's co-judge (spec models.co_judge) on the same answer: its own JudgeRecord
 
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
