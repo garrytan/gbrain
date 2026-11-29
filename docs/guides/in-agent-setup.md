@@ -355,6 +355,12 @@ and the restore output names the manual steps: run `gbrain` with
 `GBRAIN_HOME=<the new root>` and reattach the agent harness by hand. A launcher
 that recreates a Rust runtime is a follow-up.
 
+If the brain is in place but the final receipt cannot be written (a full disk, say),
+the Rust restore still succeeds and its first reconnect line says so; the receipt
+may still read `restoring`. The brain is complete and was not rolled back, so verify
+it before use. An unreadable purge mirror (a permission or I/O error, not a missing
+file) refuses the restore as `purge_mirror_unreadable`.
+
 Read the reconnect inventory, restore excluded credentials using the platform's
 secure entry mechanism, and explicitly reattach external sources. Re-run the
 randomized memory test against the new launcher before updating the native

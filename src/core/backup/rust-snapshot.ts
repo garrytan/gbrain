@@ -11,7 +11,7 @@
  *   phase 2: `restoreQuarantine` (one transaction) -> clean-close check -> publish.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { VERSION } from '../../version.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
@@ -231,12 +231,27 @@ function rustMetadataOf(manifest: ArchiveManifest): RustBackupMetadata {
   return value;
 }
 
+/** True only when the path is not there (ENOENT). A permission or I/O error is thrown: a mirror that cannot be searched is not a mirror that never existed. */
+function isAbsentFile(path: string): boolean {
+  try { statSync(path); return false; } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true; throw error; }
+}
+
+/** The archive's source inventory against the sources of the verified restored store: an omitted, duplicated or different source is an archive that was not made from this store. */
+function bindSourceInventory(archived: RustSourceInventory[], actual: SnapshotSource[]): void {
+  const key = (s: { id: string; incarnation?: unknown; local_path?: string | null }): string => JSON.stringify([s.id, s.incarnation, s.local_path ?? null]);
+  const want = actual.map(key).sort();
+  const have = archived.map(key).sort();
+  if (want.length !== have.length || want.some((k, i) => k !== have[i]) || new Set(archived.map(s => s.id)).size !== archived.length) {
+    throw new AgentInstallError('invalid_backup', 'The archive\'s source inventory does not match the sources of its verified store. Preserve the archive and use a verified backup.');
+  }
+}
+
 type MirrorRead = { state: 'ok'; lines: PurgeMirrorLine[] } | { state: 'unavailable' } | { state: 'corrupt' };
 
 /** The purge mirror, with the three outcomes kept apart: absent (the root is gone), readable, or damaged. */
 export function readMirrorForRestore(path: string): MirrorRead {
-  if (!existsSync(path)) return existsSync(join(dirname(path), 'config.json')) ? { state: 'ok', lines: [] } : { state: 'unavailable' };
   try {
+    if (isAbsentFile(path)) return isAbsentFile(join(dirname(path), 'config.json')) ? { state: 'unavailable' } : { state: 'ok', lines: [] };
     const lines = readFileSync(path, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as PurgeMirrorLine);
     const intents = new Set(lines.filter(l => l && l.kind === 'intent').map(l => (l as PurgeMirrorIntent).request));
     const whole = lines.every(l => l && typeof l === 'object' && typeof l.request === 'string'
@@ -266,6 +281,8 @@ export interface RustRestoreResult {
   root: string; quarantined_jobs: number; reconnect_required: string[]; shared_skills: null; purge_replay: PurgeReplayResult;
   /** The brain id the archive held and the fresh one the restored brain has: the two are never equal. */
   brain_id: { archived: string; restored: string };
+  /** False when the brain was published but the ready receipt could not be written: the restore is committed, not failed. */
+  receipt_finalized?: false;
 }
 
 export async function restoreRustBackup(options: { archive: string; into: string; purgeMirror?: string; addon?: RustAddon } & SharedSkillRestoreOptions): Promise<RustRestoreResult> {
@@ -319,11 +336,13 @@ export async function restoreRustBackup(options: { archive: string; into: string
 
     // Purges, by request id: a committed purge the snapshot lacks would come back (F2).
     const mirror = readMirrorForRestore(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE));
-    const toCheck = mirror.state === 'ok' ? purgesToCheck(mirror.lines, metadata.sources) : { committed: [], intentOnly: [] };
     // Phase 2: one writable open for the census and the quarantine; the generation moves once, by the quarantine.
     const store = await openRustStore(addon, dbPath);
     let census: RestoreCensus, quarantine, unverified: PurgeMirrorIntent[] = [];
     try {
+      // The purge check trusts source identities only from the verified store: the archive's own inventory must say the same, source for source.
+      bindSourceInventory(metadata.sources, await store.brain.listAllSources({ includeArchived: true }) as SnapshotSource[]);
+      const toCheck = mirror.state === 'ok' ? purgesToCheck(mirror.lines, metadata.sources) : { committed: [], intentOnly: [] };
       census = await store.restoreCensus(toCheck.committed.map(i => i.request));
       checkStoreIdentity(metadata, { ...census.store, generation: phase1.generation ?? census.store.generation });
       const refusal = restoreRefusalFor({ census, mode, mirror: mirror.state === 'corrupt' ? 'corrupt' : mirror.state === 'unavailable' ? 'unavailable' : 'ok' });
@@ -375,6 +394,8 @@ export async function restoreRustBackup(options: { archive: string; into: string
       if (existsSync(join(root, name))) throw new AgentInstallError('restore_collision', 'New content appeared in the reserved restore root.');
       renameSync(join(restored, name), join(root, name));
     }
+    // From here the brain is published: staging goes, and nothing below reports this restore as failed.
+    published = true;
     // As on PGLite, a purge the snapshot already holds is not a replay; one it lacks and never confirmed is `unverified`.
     const replays = unverified.map(i => record(i, 'unverified'));
     const purgeReplay: PurgeReplayResult = { state: mirror.state === 'unavailable' ? 'unavailable' : replayState(replays), replays };
@@ -386,10 +407,15 @@ export async function restoreRustBackup(options: { archive: string; into: string
       ...(metadata.installation ? [launcherNotRestored(root)] : []), REISSUE_ACCESS, ...replayWarning, 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
     const result: RustRestoreResult = { root, quarantined_jobs: quarantine.jobs_cancelled, reconnect_required: reconnect, shared_skills: null, purge_replay: purgeReplay,
       brain_id: { archived: quarantine.previous_brain_id, restored: quarantine.brain_id } };
-    privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'ready', original_root: metadata.original_root, engine: 'rust', quarantined_jobs: result.quarantined_jobs,
+    try {
+      privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'ready', original_root: metadata.original_root, engine: 'rust', quarantined_jobs: result.quarantined_jobs,
       reconnect_required: reconnect, purge_replay: purgeReplay, store: { archived: metadata.store, generation_restored: phase2.generation }, brain_id: result.brain_id, launcher_ready: false, setup_required: false, native_automation_started: false }, null, 2) + '\n');
-    syncDirectory(root);
-    published = true;
+      syncDirectory(root);
+    } catch (cause) {
+      // The brain is already in place, so this is no failed restore: it is reported as a committed one whose receipt is not final.
+      result.receipt_finalized = false;
+      result.reconnect_required.unshift(`The restore published the brain at ${root}, but its receipt could not be finalized (${(cause as NodeJS.ErrnoException).code ?? (cause as Error).message}). restore-receipt.json may still say restoring. The brain is complete and was not rolled back: verify it before use.`);
+    }
     return result;
   } catch (error) {
     const e = error as { code?: unknown; reason?: unknown };

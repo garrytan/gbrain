@@ -8,10 +8,11 @@
  * changes it, a restore step that changes more than it reports, an unfinished request or a missing purge that is
  * published, a refusal that leaves the retry in the dark.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as installState from '../src/core/agent-install/state.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
@@ -211,6 +212,28 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
       expect(reserved(into)).toMatchObject({ state: 'ready', launcher_ready: false, setup_required: false });
     });
 
+    test('a receipt that cannot be finalized after the brain is published is a committed restore, reported as such, never a failed one', async () => {
+      const { archive } = await backedUp();
+      const into = fresh('restored');
+      const real = installState.privateWrite;
+      const written: string[] = [];
+      const spy = spyOn(installState, 'privateWrite').mockImplementation((path: string, contents: string | Uint8Array, mode?: number) => {
+        const state = path === join(into, 'restore-receipt.json') ? JSON.parse(String(contents)).state : null;
+        if (state) written.push(state);
+        if (state === 'ready') throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+        real(path, contents, mode);
+      });
+      try {
+        const result = await restoreBackup({ archive, into, addon });
+        expect(result.receipt_finalized).toBe(false);
+        expect(result.reconnect_required[0]).toContain('receipt could not be finalized (ENOSPC)');
+        expect(written).toEqual(['restoring', 'ready']); // the ready write was attempted and failed; no failed receipt followed
+        expect(existsSync(join(into, '.gbrain', 'config.json'))).toBe(true);
+        expect(readdirSync(into).filter(name => name.startsWith('.restore-'))).toHaveLength(0);
+        expect(reserved(into).state).toBe('restoring');
+      } finally { spy.mockRestore(); }
+    });
+
     test('recovery mode and an addon without the restore step refuse before any folder is reserved', async () => {
       const root = fresh('home'); makeHome(root); await seedBrain(addon, root);
       const archive = `${root}.gbrain-backup`;
@@ -292,6 +315,34 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
         expect((await refusal(noIncarnation.archive)).error.reason).toBe('purge_mirror_unreadable');
         const orphan = await withMirror(() => [{ kind: 'committed', request: PURGE, recorded_at: new Date().toISOString() }]);
         expect((await refusal(orphan.archive)).error.reason).toBe('purge_mirror_unreadable');
+      });
+      test('an archive whose source inventory is not the verified store\'s (a source omitted, swapped or repeated) is refused invalid_backup, whatever the mirror says', async () => {
+        const variants: Array<[string, (sources: Array<Record<string, any>>) => Array<Record<string, any>>]> = [
+          ['omitted', () => []],
+          ['swapped incarnation', sources => sources.map(s => ({ ...s, incarnation: '11111111-1111-4111-8111-111111111111' }))],
+          ['repeated', sources => [...sources, sources[0]!]],
+        ];
+        for (const [name, change] of variants) {
+          const root = fresh('home'); makeHome(root); await seedBrain(addon, root);
+          const real = `${root}.real.gbrain-backup`;
+          await forgeArchive(addon, root, real);
+          const sources = (readBackupManifest(real) as Record<string, any>).sources as Array<Record<string, any>>;
+          writeFileSync(join(root, '.gbrain', PURGE_MIRROR_FILE), [{ ...intent(PURGE, sources as Array<{ id: string; incarnation: string }>), recorded_at: '2000-01-01T00:00:00.000Z' }, { kind: 'committed', request: PURGE }].map(l => JSON.stringify(l)).join('\n') + '\n');
+          const forged = `${root}.forged.gbrain-backup`;
+          await forgeArchive(addon, root, forged, metadata => { metadata.sources = change(metadata.sources); });
+          const { into, error } = await refusal(forged);
+          expect({ name, code: error.code }).toEqual({ name, code: 'invalid_backup' });
+          expect(existsSync(join(into, '.gbrain'))).toBe(false);
+        }
+      });
+      (process.getuid?.() === 0 ? test.skip : test)('a purge mirror that cannot be searched (EACCES) is unreadable, never absent: restore refuses purge_mirror_unreadable', async () => {
+        const { root, archive } = await withMirror(s => [{ ...intent(PURGE, s), recorded_at: '2000-01-01T00:00:00.000Z' }, { kind: 'committed', request: PURGE }]);
+        chmodSync(join(root, '.gbrain'), 0o000);
+        try {
+          const { into, error } = await refusal(archive);
+          expect(error).toMatchObject({ code: 'restore_step_unsupported', reason: 'purge_mirror_unreadable' });
+          expect(existsSync(join(into, '.gbrain'))).toBe(false);
+        } finally { chmodSync(join(root, '.gbrain'), 0o700); }
       });
       test('an intent that never committed publishes, named unverified, as PGLite does', async () => {
         const { archive } = await withMirror(s => [intent(PURGE, s)]);
