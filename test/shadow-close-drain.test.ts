@@ -19,7 +19,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
-import { Reconciler } from '../src/shadow/reconcile.ts';
+import { DRAIN_AT_CLOSE_MS, Reconciler } from '../src/shadow/reconcile.ts';
 import { envForFile, withEnv } from './helpers/with-env.ts';
 import { gate, SEED, sleep, startRig, until, type Rig } from './helpers/shadow-stable-harness.ts';
 
@@ -241,6 +241,22 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     expect(dirtyPassesFor(s.dir, 'timeline_entries')).toHaveLength(0);
   }, 60_000);
 
+  // The cost line: a close with unrepaired relations takes up to 2 s longer. A pass blocked on the held store cannot end by
+  // waiting (it ends when the supervisor stops), so once the drain has hit its bound the close must not wait again for it
+  // (attach.ts `idle`): the whole stuck close stays inside the bound plus a small margin.
+  test('a stuck-store close returns within the drain bound plus a small margin (no second wait for the blocked pass)', async () => {
+    const never = gate();
+    const s = await open(() => never.wait);
+    cleanups.push(() => never.open());
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    const started = Date.now();
+    await s.primary.disconnect();
+    const took = Date.now() - started;
+    expect(took).toBeGreaterThanOrEqual(DRAIN_AT_CLOSE_MS - 100); // it did wait the bound
+    expect(took).toBeLessThan(DRAIN_AT_CLOSE_MS + 500);
+  }, 60_000);
+
   // PR 10623's `exit_cap` record (src/shadow/reconcile.ts `drainDirty`), field for field and in its key order: one dirty line
   // whose start and finish are the same instant, no repaired rows, `error: 'exit_cap'`, and the relations left owed.
   test('a drain that hits its bound appends one exit_cap record naming the owed relations, in PR 10623\'s format', async () => {
@@ -310,6 +326,20 @@ describe('Reconciler.drainThenStop (no database)', () => {
     await running.drainThenStop(100);
     expect(capRecords(dir2)).toHaveLength(0);
     hold.open();
+  });
+
+  test('drainThenStop says whether it hit its bound: true on the deadline, false when the pass ended or nothing was owed', async () => {
+    const held = quiet();
+    const hold = gate();
+    (held as unknown as { run: Reconciler['run'] }).run = (() => hold.wait.then(() => ({ error: undefined }))) as never;
+    held.markDirty('timeline_entries');
+    expect(await held.drainThenStop(100)).toBe(true);
+    hold.open();
+    const done = quiet();
+    (done as unknown as { run: Reconciler['run'] }).run = (() => Promise.resolve({})) as never;
+    done.markDirty('timeline_entries');
+    expect(await done.drainThenStop(1_000)).toBe(false);
+    expect(await quiet().drainThenStop(1_000)).toBe(false);
   });
 
   test('with nothing dirty or scheduled it returns at once and runs no pass', async () => {
