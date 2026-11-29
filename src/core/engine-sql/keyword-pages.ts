@@ -26,7 +26,9 @@ export async function countKeywordPages(
 ): Promise<number> {
   const statement = buildKeywordCountStatement(query, opts);
   if (!statement) return 0;
-  const timeout = dialect.statementTimeout && dialect.timeoutMs ? `${Math.max(1, Math.floor(dialect.timeoutMs))}ms` : dialect.statementTimeout;
+  // A caller's bound (the wait left for a count) only shortens the configured keyword statement timeout, never lengthens it.
+  const timeout = dialect.statementTimeout && dialect.timeoutMs
+    ? `${Math.max(1, Math.min(Math.floor(dialect.timeoutMs), parseInt(dialect.statementTimeout, 10) || Infinity))}ms` : dialect.statementTimeout;
   const rows = await scoped(async exec => (await exec.unsafe<{ n: number }>(statement.sql, statement.params)).rows,
     timeout ? { statement_timeout: timeout, ...dialect.statementSettings } : undefined);
   return Number(rows[0]?.n ?? 0);
