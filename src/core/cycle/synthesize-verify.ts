@@ -638,11 +638,11 @@ function resolvedRelativeDates(content: string, name: string): string[] {
   if (/\btoday\b/.test(lower)) offsets.add(0);
   if (/\btomorrow\b/.test(lower)) offsets.add(1);
   const dow = new Date(base).getUTCDay();
-  for (const m of lower.matchAll(/(?:\b(last|previous)\s+)?\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)s?\b/g)) {
+  for (const m of lower.matchAll(/(?:\b(last|previous)\s+)?\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/g)) {
     const ahead = ((WEEKDAYS.indexOf(m[2]!) - dow + 6) % 7) + 1;
     offsets.add(m[1] ? (ahead === 7 ? -7 : ahead - 7) : ahead);
   }
-  return [...offsets].map(d => new Date(base + d * 86_400_000).toISOString().slice(0, 10));
+  return [...offsets].map(d => new Date(base + d * 86_400_000).toISOString().split('T')[0]!);
 }
 
 /** Prepare one transcript for verification. */
