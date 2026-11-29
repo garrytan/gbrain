@@ -78,10 +78,11 @@ export class AnthropicBatches {
     return (await this.call('GET', `/messages/batches/${encodeURIComponent(id)}`, undefined, signal)).json() as Promise<ProviderBatch>;
   }
 
-  /** The most recent batches under this key, newest first (one page). */
-  async list(limit = 100, signal?: AbortSignal): Promise<ProviderBatch[]> {
-    const page = await (await this.call('GET', `/messages/batches?limit=${limit}`, undefined, signal)).json() as { data?: ProviderBatch[] };
-    return page.data ?? [];
+  /** One page of the batches under this key, newest first; pass the previous page's `last_id` to read the next, older page. */
+  async listPage(afterId?: string, signal?: AbortSignal): Promise<{ data: ProviderBatch[]; has_more: boolean; last_id: string | null }> {
+    const query = afterId ? `limit=100&after_id=${encodeURIComponent(afterId)}` : 'limit=100';
+    const page = await (await this.call('GET', `/messages/batches?${query}`, undefined, signal)).json() as { data?: ProviderBatch[]; has_more?: boolean; last_id?: string | null };
+    return { data: page.data ?? [], has_more: page.has_more === true, last_id: page.last_id ?? null };
   }
 
   /** Every result line of an ended batch, in the provider's order (which is not the request order). */

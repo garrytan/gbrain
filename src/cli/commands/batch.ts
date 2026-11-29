@@ -20,6 +20,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     engine = await ctx.connectEngine();
     if (sub === 'status') await batch.batchStatus(engine, args);
     else if (sub === 'cancel') await batch.batchCancel(engine, args);
+    else if (sub === 'release') await batch.batchRelease(engine, args);
     else if (sub === 'allow') await batch.batchAllow(engine, args);
     else if (sub === 'revoke') await batch.batchRevoke(engine, args);
     else { process.stderr.write(`Unknown subcommand: gbrain batch ${sub}\n`); batch.printUsage(); setCliExitVerdict(2); }

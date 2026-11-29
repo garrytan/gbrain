@@ -31,7 +31,7 @@ async function runModelBatchesStuckCheck(ctx: DoctorContext): Promise<Check[]> {
       ...unapplied.map(u => `${u.items} stored answer(s) on ${u.source_id} unapplied for over 3 days`),
     ];
     checks.push({ name: 'model_batches_stuck', status: 'warn', details,
-      message: `Batch route needs attention: ${parts.join('; ')}. gbrain batch pickup collects ended batches, reconciles unconfirmed sends and applies stored answers; a quarantined or never-sent batch keeps its hold until reviewed.`,
+      message: `Batch route needs attention: ${parts.join('; ')}. gbrain batch pickup collects ended batches, reconciles unconfirmed sends and applies stored answers; an unconfirmed send is released after 25 hours with no match; gbrain batch release <id> --yes frees a quarantined or unconfirmed batch now.`,
       fix: { argv: ['gbrain', 'batch', 'status', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Read-only: lists every batch with its state, money held and next step; then run the step it names (gbrain batch pickup spends nothing new).',
         verify: doctorVerify('model_batches_stuck') } });

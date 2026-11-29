@@ -55,7 +55,7 @@ You don't have to wait for the next scheduled run:
 
 ```bash
 gbrain batch pickup               # collect ended batches and apply their answers now
-gbrain batch pickup --wait 3600   # keep checking every 30 seconds for up to an hour
+gbrain batch pickup --wait 600    # keep checking every 30 seconds for up to ten minutes
 ```
 
 `pickup` calls no model and sends nothing new. It runs even when the route is
@@ -108,6 +108,7 @@ any stored answer for it.
 | `gbrain batch status [--source <id>] [--json]` | Lists batches with their state, request outcomes, money held and spent, and the next step. |
 | `gbrain batch pickup [--source <id>] [--wait <seconds>] [--json]` | Collects ended batches and applies stored answers. |
 | `gbrain batch cancel <id>` | Asks Anthropic to cancel a batch. Requests it confirms unbilled release their hold; those pages run again later. |
+| `gbrain batch release <id> [--yes]` | Frees an unconfirmed or quarantined batch: deletes it at Anthropic if it is there, frees its hold, and asks its requests again later. Without `--yes` it only previews. |
 | `gbrain batch allow <source-id> [--yes]` | Lets a private source batch, after the retention warning. |
 | `gbrain batch revoke <source-id>` | Stops batching that source. |
 
@@ -118,11 +119,16 @@ These are local commands for the brain owner. There is no MCP tool for them.
 `gbrain doctor --only model_batches_stuck --json` warns about:
 
 - **A send that never confirmed** (`unknown_submission`): the connection
-  dropped while sending. gbrain never sends those requests again. `pickup`
-  matches the batch once Anthropic finishes it, by its exact request ids.
+  dropped while sending. gbrain never resends the batch as is. `pickup`
+  matches it once Anthropic finishes it, by its exact request ids. If after
+  25 hours no batch under the key matches, Anthropic never received it:
+  `pickup` frees its hold and its pages are asked again on a later run.
+  `gbrain batch release <id> --yes` does that now (if Anthropic did receive
+  it, those requests are paid twice).
 - **A quarantined batch**: its results did not match what was sent (an
-  unknown or missing request id). Nothing from it is applied or deleted; its
-  hold stays until you look at it with `gbrain batch status`.
+  unknown or missing request id). Nothing from it is applied. Look at it with
+  `gbrain batch status`, then `gbrain batch release <id> --yes` deletes it at
+  Anthropic, counts its hold as spent and asks its pages again.
 - **A batch that was never sent** (`preparing`): the process stopped
   between writing the record and sending. Its hold stays until reviewed.
 - **A batch past its expiry** that no pickup collected, and **stored answers

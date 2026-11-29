@@ -166,14 +166,19 @@ export function atomBatchRecheck(engine: BrainEngine, sourceId: string, run: Ato
   };
 }
 
-/** After the loop: send what was captured. A failure is reported, never thrown: the items are asked again next run. */
+/**
+ * After the loop: send what was captured. A failure is reported, never thrown: the items are asked again next run.
+ * Only requests now in a batch stay counted as waiting on one.
+ */
 export async function submitAtomBatch(engine: BrainEngine, sourceId: string, run: AtomBatchRun, signal?: AbortSignal): Promise<void> {
   if (!run.lane || run.lane.capturedCount === 0) return;
+  const captured = run.lane.capturedCount;
   try {
     run.submit = await run.lane.submit(atomBatchRecheck(engine, sourceId, run), signal);
   } catch (err) {
     console.error(`[extract_atoms] batch submit failed (items are asked again next run): ${err instanceof Error ? err.message : String(err)}`);
   }
+  run.pending = Math.max(0, run.pending - (captured - (run.submit?.waiting ?? 0)));
 }
 
 /** The report's batch block, present only when the batch route or a pickup did something. */

@@ -15,6 +15,7 @@ import * as ledger from '../../src/core/ai/batch/ledger.ts';
 import { runExtractAtomsDrain } from '../../src/core/cycle/extract-atoms-drain.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { FakeBatches, anthropicMessage } from '../helpers/fake-anthropic-batches.ts';
+import { BatchProviderError } from '../../src/core/ai/batch/anthropic-batches.ts';
 
 const MODEL = 'anthropic:claude-haiku-5-5';
 const ATOMS = JSON.stringify({ atoms: [{ title: 'A durable insight', atom_type: 'insight', body: 'The insight body prose.', concepts: ['durable-insight'] }] });
@@ -75,6 +76,16 @@ describe('extract_atoms batch route (#9820)', () => {
     const sync = await run({ _chat: syncReply });
     expect(sync.details.pages_processed).toBe(1);
     expect(await atoms()).toEqual(viaBatch);
+  });
+
+  test('a refused send leaves nothing waiting on a batch, so the run does not report it as pending', async () => {
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+    await seed('notes/one');
+    fake.createError = new BatchProviderError(400, 'invalid_request_error');
+    const first = await run();
+    expect((first.details.model_batch as { submit: { refused: string | null } }).submit.refused).toContain('400');
+    expect(first.details.model_batch_pending).toBe(0);
+    expect(first.summary).not.toContain('waiting on a batch');
   });
 
   test('a replay-only run (gbrain batch pickup) applies stored answers and captures nothing, with the route off', async () => {

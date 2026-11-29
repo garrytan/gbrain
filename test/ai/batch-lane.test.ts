@@ -22,7 +22,8 @@ import { chat, configureGateway, resetGateway, type ChatOpts } from '../../src/c
 import { BudgetTracker } from '../../src/core/budget/budget-tracker.ts';
 import { ANTHROPIC_BATCH_MULT, canonicalLookup, pricingForRoute } from '../../src/core/model-pricing.ts';
 import { FakeBatches, anthropicMessage } from '../helpers/fake-anthropic-batches.ts';
-import { openBatchLane, pickupBatches, worstCaseBatchUsd, settledBatchUsd, type BatchLane } from '../../src/core/ai/batch/lane.ts';
+import { MAX_BATCH_ATTEMPTS, openBatchLane, pickupBatches, releaseBatch, worstCaseBatchUsd, settledBatchUsd, type BatchLane } from '../../src/core/ai/batch/lane.ts';
+import { BatchProviderError, BatchScopeRefused } from '../../src/core/ai/batch/anthropic-batches.ts';
 import * as ledger from '../../src/core/ai/batch/ledger.ts';
 
 const MODEL = 'anthropic:claude-haiku-5-5';
@@ -226,6 +227,96 @@ describe('unconfirmed submissions and results', () => {
     await pickupBatches(engine, { phase: 'extract_atoms', sourceId: 'default', deps: { transport: () => fake } });
     const third = await lane();
     expect(await third.chat(page('2'), opts('b'), { private: false })).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
+  });
+});
+
+describe('exits for batches that cannot finish', () => {
+  const deps = () => ({ transport: () => fake });
+  const pickup = () => pickupBatches(engine, { phase: 'extract_atoms', sourceId: 'default', deps: deps() });
+
+  test('a send Anthropic never received is released once the provider window has passed: its request is asked again and its hold is freed', async () => {
+    fake.createError = new Error('connect ECONNREFUSED');
+    const l = await lane();
+    await l.chat(page('1'), opts('a'), { private: false });
+    await l.submit(allow);
+    fake.status.clear();
+    fake.createError = null;
+    expect((await pickup()).unknown_released).toBe(0);
+    expect((await ledger.listBatches(engine))[0]!.state).toBe('unknown_submission');
+    await engine.executeRaw(`UPDATE model_batches SET created_at = now() - interval '26 hours'`);
+    expect((await pickup()).unknown_released).toBe(1);
+    expect((await ledger.listBatches(engine))[0]!.state).toBe('failed');
+    expect(await ledger.heldUsd(engine, 'default')).toBe(0);
+    const again = await lane();
+    expect(await again.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'pending' });
+    expect(again.capturedCount).toBe(1);
+  });
+
+  test('reconciliation pages back past newer batches to the one it sent', async () => {
+    fake.createError = new Error('socket hang up');
+    const l = await lane();
+    await l.chat(page('1'), opts('a'), { private: false });
+    await l.submit(allow);
+    fake.createError = null;
+    fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
+    for (const n of [1, 2, 3]) {
+      fake.status.set(`msgbatch_x${n}`, { id: `msgbatch_x${n}`, processing_status: 'in_progress', created_at: new Date().toISOString(), request_counts: { processing: 1, succeeded: 0, errored: 0, canceled: 0, expired: 0 } });
+    }
+    fake.pageSize = 2;
+    expect(await pickup()).toMatchObject({ unknown_adopted: 1, answers_stored: 1, deleted: 1 });
+  });
+
+  test('gbrain batch release previews, then frees a quarantined batch: deleted at Anthropic, its request asked again, its hold freed', async () => {
+    const l = await lane();
+    await l.chat(page('1'), opts('a'), { private: false });
+    await l.submit(allow);
+    fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
+    fake.resultsFor.set('msgbatch_0', []);
+    await pickup();
+    const [b] = await ledger.listBatches(engine);
+    expect(b!.state).toBe('quarantined');
+    expect(await releaseBatch(engine, b!.id, { apply: false, deps: deps() })).toMatchObject({ ok: true, applied: false, requests: 1 });
+    expect((await ledger.listBatches(engine))[0]!.state).toBe('quarantined');
+    expect(fake.deleted).toEqual([]);
+    expect(await releaseBatch(engine, b!.id, { apply: true, deps: deps() })).toMatchObject({ ok: true, applied: true });
+    expect(fake.deleted).toEqual(['msgbatch_0']);
+    expect((await ledger.listBatches(engine))[0]!.state).toBe('failed');
+    expect(await ledger.heldUsd(engine, 'default')).toBe(0);
+    expect((await ledger.itemsInState(engine, 'extract_atoms', 'default', ['queued'])).length).toBe(1);
+    expect((await releaseBatch(engine, b!.id, { apply: true, deps: deps() })).ok).toBe(false);
+  });
+
+  test('a send Anthropic refuses outright counts as an attempt, so the request reaches the normal route instead of being asked forever', async () => {
+    fake.createError = new BatchProviderError(400, 'invalid_request_error');
+    for (let n = 0; n < MAX_BATCH_ATTEMPTS; n++) {
+      const l = await lane();
+      expect(await l.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'pending' });
+      expect((await l.submit(allow)).refused).toContain('400');
+    }
+    const last = await lane();
+    expect(await last.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
+  });
+
+  test('a key refused at token counting is handled like a refused send: counted, so the request reaches the normal route', async () => {
+    fake.countRefused = true;
+    fake.createError = new BatchScopeRefused(403);
+    for (let n = 0; n < MAX_BATCH_ATTEMPTS; n++) {
+      const l = await lane();
+      expect(await l.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'pending' });
+      expect((await l.submit(allow)).refused).toContain('403');
+    }
+    const last = await lane();
+    expect(await last.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
+  });
+
+  test('a key refused while deleting keeps the batch collected', async () => {
+    const l = await lane();
+    await l.chat(page('1'), opts('a'), { private: false });
+    await l.submit(allow);
+    fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
+    fake.deleteError = new BatchScopeRefused(403);
+    expect(await pickup()).toMatchObject({ collected: 1, held_scope: 1, deleted: 0 });
+    expect((await ledger.listBatches(engine))[0]!.state).toBe('collected');
   });
 });
 

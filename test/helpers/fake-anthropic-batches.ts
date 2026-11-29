@@ -1,5 +1,5 @@
 /** An in-memory Anthropic Message Batches API for the batch route's tests (#9820): records every call, never reaches the network. */
-import { AnthropicBatches, BatchProviderError, type BatchRequest, type ProviderBatch, type ProviderResult, type ProviderResultLine } from '../../src/core/ai/batch/anthropic-batches.ts';
+import { AnthropicBatches, BatchProviderError, BatchScopeRefused, type BatchRequest, type ProviderBatch, type ProviderResult, type ProviderResultLine } from '../../src/core/ai/batch/anthropic-batches.ts';
 
 export class FakeBatches extends AnthropicBatches {
   calls: string[] = [];
@@ -8,6 +8,9 @@ export class FakeBatches extends AnthropicBatches {
   resultsFor = new Map<string, ProviderResultLine[]>();
   createError: Error | null = null;
   countError = false;
+  countRefused = false;
+  deleteError: Error | null = null;
+  pageSize = 100;
   deleted: string[] = [];
   constructor() { super('sk-test'); }
   override async create(requests: readonly BatchRequest[]): Promise<ProviderBatch> {
@@ -21,11 +24,17 @@ export class FakeBatches extends AnthropicBatches {
     return batch;
   }
   override async retrieve(id: string): Promise<ProviderBatch> { this.calls.push('retrieve'); return this.status.get(id)!; }
-  override async list(): Promise<ProviderBatch[]> { this.calls.push('list'); return [...this.status.values()].reverse(); }
+  override async listPage(afterId?: string): Promise<{ data: ProviderBatch[]; has_more: boolean; last_id: string | null }> {
+    this.calls.push('list');
+    const all = [...this.status.values()].reverse();
+    const start = afterId ? all.findIndex(b => b.id === afterId) + 1 : 0;
+    const data = all.slice(start, start + this.pageSize);
+    return { data, has_more: start + this.pageSize < all.length, last_id: data.at(-1)?.id ?? null };
+  }
   override async results(id: string): Promise<ProviderResultLine[]> { this.calls.push('results'); return this.resultsFor.get(id) ?? []; }
   override async cancel(id: string): Promise<ProviderBatch> { this.calls.push('cancel'); return this.status.get(id)!; }
-  override async delete(id: string): Promise<void> { this.calls.push('delete'); this.deleted.push(id); }
-  override async countTokens(): Promise<number> { this.calls.push('count'); if (this.countError) throw new BatchProviderError(500, 'api_error'); return 50; }
+  override async delete(id: string): Promise<void> { this.calls.push('delete'); if (this.deleteError) throw this.deleteError; this.deleted.push(id); }
+  override async countTokens(): Promise<number> { this.calls.push('count'); if (this.countRefused) throw new BatchScopeRefused(403); if (this.countError) throw new BatchProviderError(500, 'api_error'); return 50; }
   end(id: string, answer: (r: BatchRequest) => ProviderResult): void {
     const reqs = this.created[Number(id.split('_')[1])]!;
     this.status.set(id, { ...this.status.get(id)!, processing_status: 'ended', ended_at: new Date().toISOString(),

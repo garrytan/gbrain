@@ -3,6 +3,7 @@
  *
  *   gbrain batch status [--source <id>] [--json]
  *   gbrain batch cancel <id>
+ *   gbrain batch release <id> [--yes]
  *   gbrain batch pickup [--source <id>] [--wait <seconds>] [--json]
  *   gbrain batch allow <source-id> [--yes]
  *   gbrain batch revoke <source-id>
@@ -15,9 +16,11 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
-import { RETENTION_WARNING, RETENTION_WARNING_VERSION, cancelBatch, pickupBatches, type BatchLaneDeps, type PickupReport } from '../core/ai/batch/lane.ts';
+import { RETENTION_WARNING, RETENTION_WARNING_VERSION, cancelBatch, pickupBatches, releaseBatch, type BatchLaneDeps, type PickupReport } from '../core/ai/batch/lane.ts';
 import * as ledger from '../core/ai/batch/ledger.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+
+export { BATCH_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
 
 export const BATCH_POLL_MS = 30_000;
 
@@ -26,6 +29,7 @@ export function printUsage(): void {
     'gbrain batch — the opt-in Anthropic batch route (half the per-token price, answers within a day)',
     '  status  [--source <id>] [--json]       batches with phase, source, request outcomes, money held and spent, next step',
     '  cancel  <id>                           ask Anthropic to cancel one batch; confirmed unbilled requests release their hold',
+    '  release <id> [--yes]                   free an unconfirmed or quarantined batch: delete it at Anthropic, ask its requests again',
     '  pickup  [--source <id>] [--wait <s>]   collect ended batches and apply stored answers; spends nothing new',
     '  allow   <source-id> [--yes]            let a private source batch (prints the 29-day retention warning first)',
     '  revoke  <source-id>                    stop batching that private source',
@@ -44,8 +48,8 @@ function nextStep(b: ledger.BatchRow): string {
     case 'in_progress': return 'waiting on Anthropic (usually within an hour, at most a day); gbrain batch pickup collects it';
     case 'ended': return 'answers are ready: gbrain batch pickup';
     case 'collected': return 'answers stored; gbrain batch pickup deletes the batch at Anthropic';
-    case 'unknown_submission': return 'the send did not confirm; gbrain batch pickup reconciles it once Anthropic ends it (nothing is resent)';
-    case 'quarantined': return `held: ${b.last_error ?? 'its results did not match its manifest'}; nothing is applied or deleted, see gbrain doctor`;
+    case 'unknown_submission': return `the send did not confirm; gbrain batch pickup adopts it once Anthropic ends it, or after 25 hours with no match asks its requests again; gbrain batch release ${b.id} --yes does that now`;
+    case 'quarantined': return `held: ${b.last_error ?? 'its results did not match its manifest'}; nothing is applied; gbrain batch release ${b.id} --yes deletes it at Anthropic and asks its requests again`;
     case 'preparing': return 'never sent (a crash before the send); its hold is kept until reviewed';
     default: return '';
   }
@@ -74,6 +78,21 @@ export async function batchCancel(engine: BrainEngine, args: string[]): Promise<
   const res = await cancelBatch(engine, id);
   if (!res.ok) { process.stderr.write(`gbrain batch cancel: ${res.reason}\n`); setCliExitVerdict(1); return; }
   process.stdout.write(`Asked Anthropic to cancel ${res.batch.id}. Requests it confirms unbilled release their hold when gbrain batch pickup collects the batch; those pages run again later.\n`);
+}
+
+export async function batchRelease(engine: BrainEngine, args: string[], deps?: BatchLaneDeps): Promise<void> {
+  const id = args[1];
+  if (!id) { process.stderr.write('Usage: gbrain batch release <id> [--yes]\n'); setCliExitVerdict(2); return; }
+  const apply = args.includes('--yes');
+  const res = await releaseBatch(engine, id, { apply, deps });
+  if (!res.ok) { process.stderr.write(`gbrain batch release: ${res.reason}\n`); setCliExitVerdict(1); return; }
+  const what = `${res.batch.id} (${res.batch.state}, ${res.requests} request(s), $${Math.max(res.batch.reserved_usd - res.batch.settled_usd, 0).toFixed(4)} held)`;
+  if (!apply) {
+    process.stdout.write(`Would release ${what}: ${res.batch.provider_batch_id ? 'delete it at Anthropic, ' : ''}free its hold and ask its requests again on a later run.` +
+      (res.batch.state === 'unknown_submission' ? ' If Anthropic did receive it, those requests are paid twice.' : '') + `\nNothing changed. To release it: gbrain batch release ${res.batch.id} --yes\n`);
+    return;
+  }
+  process.stdout.write(`Released ${what}. Its requests are asked again on a later run.\n`);
 }
 
 /** One pickup pass: collect, then apply stored answers for every source that has them. */

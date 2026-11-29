@@ -83,16 +83,17 @@ export async function insertAttempt(db: Raw, a: Pick<AttemptRow, 'batch_id' | 'c
     [a.batch_id, a.custom_id, a.item_id, a.request_hash, a.reserved_usd]);
 }
 
-export async function setBatchState(db: Raw, id: string, state: BatchState, patch: { provider_batch_id?: string; last_error?: string | null; expires_at?: string | null; ended_at?: string | null; settled_usd?: number } = {}): Promise<void> {
+/** Move a batch to `state` and apply `patch`; a null state keeps the current one (recording why a batch is held). */
+export async function setBatchState(db: Raw, id: string, state: BatchState | null, patch: { provider_batch_id?: string; last_error?: string | null; expires_at?: string | null; ended_at?: string | null; settled_usd?: number } = {}): Promise<void> {
   await db.executeRaw(
-    `UPDATE model_batches SET state=$2,
+    `UPDATE model_batches SET state=COALESCE($2::text, state),
         provider_batch_id = COALESCE($3, provider_batch_id),
         last_error = CASE WHEN $4::boolean THEN $5 ELSE last_error END,
         expires_at = COALESCE($6::timestamptz, expires_at),
         ended_at = COALESCE($7::timestamptz, ended_at),
         settled_usd = COALESCE($8::double precision, settled_usd),
-        collected_at = CASE WHEN $2='collected' THEN now() ELSE collected_at END,
-        deleted_at = CASE WHEN $2='deleted' THEN now() ELSE deleted_at END
+        collected_at = CASE WHEN $2::text='collected' THEN now() ELSE collected_at END,
+        deleted_at = CASE WHEN $2::text='deleted' THEN now() ELSE deleted_at END
       WHERE id=$1`,
     [id, state, patch.provider_batch_id ?? null, 'last_error' in patch, patch.last_error ?? null, patch.expires_at ?? null, patch.ended_at ?? null, patch.settled_usd ?? null]);
 }
@@ -104,10 +105,13 @@ export async function markItemsInBatch(db: Raw, batchId: string): Promise<void> 
        FROM model_batch_attempts a WHERE a.batch_id=$1 AND a.item_id=i.id AND i.state='queued' AND i.request_hash=a.request_hash`, [batchId]);
 }
 
-/** Items of a batch the provider definitively refused go back to queued, for the next run; that attempt does not count. */
+/**
+ * Items of a batch that will never answer (refused, never received, released) go back to queued for the next run.
+ * The attempt still counts, so a request that keeps failing reaches the normal route after MAX_BATCH_ATTEMPTS.
+ */
 export async function requeueItemsOfBatch(db: Raw, batchId: string): Promise<void> {
   await db.executeRaw(
-    `UPDATE model_batch_items i SET state='queued', batch_attempts=GREATEST(i.batch_attempts-1, 0), updated_at=now()
+    `UPDATE model_batch_items i SET state='queued', updated_at=now()
        FROM model_batch_attempts a WHERE a.batch_id=$1 AND a.item_id=i.id AND i.state IN ('queued','in_batch') AND i.request_hash=a.request_hash`, [batchId]);
 }
 
