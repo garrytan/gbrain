@@ -1,0 +1,57 @@
+# Traced on rust-engine/mu-access-lift b373fc7f24 (2 commits on rust-engine/multiuser 48db258734; the owner-ipc remote lists, remote-member-policy.ts and a1-arg-guards.tsv are byte-identical to 48db258734) with an uncommitted scratch tracer on served/client.ts that logged every engine member a served client sent with remote true, for owner-example and alice-example MCP calls over serve --http.
+# Command: bun /var/tmp/l4/classify.ts > docs/research/l4-classify-out.tsv (classifies each traced member against OWNER_IPC_REMOTE_HAND_READS / _TYPED_READS / _SIDE_WRITES, served/remote-member-policy.ts guards and a1-arg-guards.tsv).
+# Columns: member, class (hand = the 35 reads refused under fallback C; typed, guarded, whole = kept; NOT-REMOTE = on no remote list), a1 row (empty for all), flows that called it (who:tool case). Reference only; this branch never merges.
+aliasCanonicalRefs	hand		alice:search; alice:query
+beginSnapshotRead	NOT-REMOTE		owner:get_page fuzzy; alice:get_page fuzzy
+bumpPageRetrievals	guarded		owner:get_page public; owner:get_page fuzzy; owner:get_page own new; alice:get_page public; alice:get_page fuzzy; alice:search; alice:query; alice:recall
+countEmbeddingHeldPages	hand		owner:search; owner:query; alice:search; alice:query
+countKeywordPages	hand		owner:search; owner:query; alice:search; alice:query
+countPendingProjectionPages	hand		owner:search; owner:query
+findPages	hand		owner:find_pages; alice:find_pages
+findPagesByTitles	hand		owner:search; owner:query; alice:search; alice:query
+generatedPagesIn	hand		alice:search; alice:query
+getAdjacencyBoosts	hand		alice:search; alice:query
+getAllConfig	hand		owner:search; owner:query; alice:search; alice:query
+getBacklinkCounts	hand		alice:search; alice:query
+getBacklinks	hand		owner:get_backlinks; alice:get_backlinks
+getConfig	hand		owner:whoami; owner:get_page public; owner:get_page fuzzy; owner:search; owner:query; owner:get_backlinks; owner:get_links; owner:get_timeline; owner:recall; owner:get_page own new; alice:whoami; alice:get_page public; alice:get_page fuzzy; alice:search; alice:query; alice:get_backlinks; alice:get_links; alice:get_timeline; alice:recall
+getContentFlagsByPageIds	hand		alice:search; alice:query; alice:recall
+getLinks	hand		owner:get_links; alice:get_links
+getPage	hand		owner:get_page private; owner:get_page missing; alice:get_page private; alice:get_page missing; alice:get_page own new
+getTags	hand		owner:get_tags; alice:get_tags
+getTimeline	hand		owner:get_timeline; alice:get_timeline
+getUnverifiedExtractionPageIds	hand		alice:search; alice:query
+getVersions	hand		owner:get_versions; alice:get_versions
+hasGuestSource	typed		owner:get_page public; owner:get_page fuzzy; owner:list_pages; owner:find_pages; owner:get_page own new; alice:get_page public; alice:get_page fuzzy; alice:search; alice:query; alice:list_pages; alice:find_pages; alice:recall
+hasNotifierCoverage	hand		owner:search; owner:query; alice:search; alice:query
+hasSupersedeEdges	hand		alice:search; alice:query
+hasUnsealedPages	hand		owner:search; owner:query; alice:search; alice:query
+listAppliedPolicyRevisions	NOT-REMOTE		owner:whoami; alice:whoami
+listFactsForRelevance	typed		owner:query; alice:query
+listFactsSince	hand		owner:recall; alice:recall
+listFenceHoldRows	typed		owner:get_page public; owner:get_page fuzzy; owner:get_page own new; alice:get_page public; alice:get_page fuzzy
+listPages	hand		owner:list_pages; alice:list_pages
+listPagesTitledIn	typed		owner:query; alice:query
+matchSavedFacts	typed		owner:search; owner:query; alice:search; alice:query
+ok	NOT-REMOTE		owner:recall; alice:recall
+pageAwaitsRederive	typed		owner:get_page public; owner:get_page fuzzy; owner:get_page own new; alice:get_page public; alice:get_page fuzzy
+pageCollapseFacts	hand		alice:search; alice:query
+projectionRebuildProgress	hand		owner:search; owner:query
+readHeldCoverageRows	hand		owner:search; owner:query; alice:search; alice:query
+readHeldPageRows	typed		owner:get_page public; owner:get_page fuzzy; owner:get_page own new; alice:get_page public; alice:get_page fuzzy
+readPageSnapshot	hand		owner:get_page public; owner:get_page private; owner:get_page missing; owner:get_page fuzzy; owner:get_page own new; alice:get_page public; alice:get_page private; alice:get_page missing; alice:get_page fuzzy; alice:get_page own new
+readPageTrustRows	typed		owner:get_page public; owner:get_page fuzzy; owner:get_page own new; alice:get_page public; alice:get_page fuzzy; alice:search; alice:query; alice:recall
+readPrivateOnlySlugs	typed		owner:get_page fuzzy; alice:get_page fuzzy
+readProjectionReadiness	hand		owner:search; owner:query; alice:search; alice:query
+readProjectionReadinessGeneration	hand		owner:search; owner:query; alice:search; alice:query
+readStoredSlugSpellings	typed		owner:get_page private; owner:get_page missing; alice:get_page private; alice:get_page missing; alice:get_page own new
+resolveAliases	hand		owner:search; owner:query; alice:search; alice:query
+resolveCaseSensitiveAliases	hand		owner:search; owner:query; alice:search; alice:query
+resolveSlugs	hand		owner:get_page fuzzy; alice:get_page fuzzy
+runOperation:add_link	whole		owner:add_link; alice:add_link
+runOperation:add_tag	whole		owner:add_tag; alice:add_tag
+runOperation:add_timeline_entry	whole		owner:add_timeline_entry; alice:add_timeline_entry
+runOperation:put_page	whole		owner:put_page new; owner:put_page rewrite; alice:put_page new; alice:put_page rewrite
+searchKeyword	hand		owner:search; owner:query; owner:recall; alice:search; alice:query; alice:recall
+searchTitles	hand		owner:search; owner:query; alice:search; alice:query
+wordLexemes	typed		owner:query; alice:query
