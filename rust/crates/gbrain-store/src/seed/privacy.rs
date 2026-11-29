@@ -41,8 +41,14 @@ static OWNER_ONLY_MARKS: Relation = Relation {
 
 /// The store marks pages only (`M owner_only_mark/pages/<id>`): a mark of any other table is dropped
 /// as `owner_only_mark_not_a_page`. The mark's time is not kept.
+///
+/// A dropped mark still leaves a sticky record (`owner_only_marks::seed_unported_mark`): the brain held
+/// owner-only data, and a `('*', 'unguarded')` or `('*', 'row_security')` mark closes owner-only lineage.
+/// Reads that cannot honour either refuse instead of serving an answer the primary would hide.
 fn import_owner_only_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
-    if row.req("row_table")? != "pages" {
+    let table = row.req("row_table")?;
+    if table != "pages" {
+        crate::owner_only_marks::seed_unported_mark(tx, &table, &row.req("row_id")?)?;
         return Ok(Outcome::Dropped("owner_only_mark_not_a_page"));
     }
     let id = row.req_id("row_id")?;

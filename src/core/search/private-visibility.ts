@@ -23,7 +23,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { embeddedKey, embeddedKeyInScope, engineScopeStore, unscopedWithOpenEmbeddedEngines } from '../engine-scope-store.ts';
-import { schemaVersionSeen } from '../migrate-pending.ts';
+import { noteSchemaVersion, schemaVersionSeen } from '../migrate-pending.ts';
 import { requestConfigRows } from '../config-snapshot.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { asciiLower, asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
@@ -784,8 +784,23 @@ export const CONCEPT_INPUTS_PRIVATE_SINCE = 311;
 /** The read's schema version: the one its remote, scope or attested caller record carries, else the one the engine in scope recorded (schemaVersionSeen); undefined when neither. */
 function readSchemaVersion(): number | undefined {
   const { remotePolicy } = currentCallerAccess();
+  return remotePolicy ? remotePolicy.schemaVersion : scopedSchemaVersion();
+}
+
+/** The schema version a read with no remote policy renders by: its engine scope's, else undefined (the `closed` owner-only form). */
+export function scopedSchemaVersion(): number | undefined {
   const scoped = engineScopeStore.getStore();
-  return remotePolicy ? remotePolicy.schemaVersion : scoped ? schemaVersionSeen(scoped) : undefined;
+  return scoped ? schemaVersionSeen(scoped) : undefined;
+}
+
+/**
+ * Runs `fn` as a read that renders by schema version `version`, in a fresh scope that belongs to no engine: the shadow
+ * child, which has no engine scope, replays a read the serving process ran with no caller record under the version it saw.
+ */
+export function withSchemaVersion<T>(version: number, fn: () => T): T {
+  const scope = {};
+  noteSchemaVersion(scope, version);
+  return engineScopeStore.run(scope, fn);
 }
 
 function derivedOriginPrivateSql(p: string, shadowedPages: boolean): string {

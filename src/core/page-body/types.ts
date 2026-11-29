@@ -181,6 +181,8 @@ export interface BodyStagingInput {
 
 export interface SegmentSweepOptions {
   sourceId?: string;
+  /** #10644: several sources in one sweep (the resident sweep of a managed host's owned sources). */
+  sourceIds?: readonly string[];
   pageId?: number;
   /** Texts younger than this are never swept. Defaults to SEGMENT_TEXT_GC_GRACE_MS. */
   graceMs?: number;

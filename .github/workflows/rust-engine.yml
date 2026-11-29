@@ -363,6 +363,19 @@ jobs:
       - name: Fail the withdrawn-lead lane when no test ran
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-store
+      # The page, link, timeline and keyword-count reads serve excludePrivate on a real Rust store, and the shadow
+      # compares them instead of writing capability_missing. GBRAIN_TEST_REQUIRE_RUST_ADDON makes a missing addon an
+      # error instead of a skip, and the next step fails the lane when no test ran. This job owns the file, so the
+      # stress gate does not stress it where no addon exists.
+      - name: Private-page reads on a Rust store match PGLite and are compared
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-private-reads private-reads -- bun test --timeout=60000 test/rust-engine-private-reads.test.ts
+      - name: Fail the private-reads lane when no test ran
+        shell: bash
+        run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-private-reads
       # Each read command runs through the real CLI on a PGLite brain and a Rust brain. A command
       # that is equal, refused with engine_capability_missing, or has no Rust engine passes; a
       # diverged command (another answer, an untyped error) fails. The source-target file checks

@@ -26,6 +26,25 @@ export function capabilityMissing(capability: Capability, member: string, outcom
 }
 
 /**
+ * The named refusals: why a served member refused this one call, as a bounded code. The shadow child records it beside
+ * the capability (shadow/classify.ts), so the swap report counts each by name (evidence.ts `uncomparable_by_reason`).
+ */
+export type NamedRefusal = 'suppress_flagged_unseeded' | 'owner_only_lineage' | 'owner_only_closed' | 'withdrawal_overlay'
+  | 'private_grant' | 'folder_rules_unseeded';
+const NAMED_REFUSAL = Symbol('gbrain.namedRefusal');
+
+/** Marks `error` with its named refusal, as a hidden symbol key: the error's text, envelope and JSON stay as they are. */
+export function nameRefusal<E extends object>(error: E, refusal: NamedRefusal): E {
+  Object.defineProperty(error, NAMED_REFUSAL, { value: refusal, enumerable: false });
+  return error;
+}
+
+/** The named refusal of `error`, if a member named one. */
+export function namedRefusalOf(error: unknown): NamedRefusal | undefined {
+  return error !== null && typeof error === 'object' ? (error as { [NAMED_REFUSAL]?: NamedRefusal })[NAMED_REFUSAL] : undefined;
+}
+
+/**
  * True when `e` is a capability refusal (`engine_capability_missing`). Fail-soft reads that turn other errors into an
  * empty answer rethrow this one, so a brain whose engine cannot serve the read refuses instead of answering. PGLite and
  * Postgres never raise it.

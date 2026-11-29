@@ -291,10 +291,41 @@ describe('reads', () => {
     const { dir, epoch } = epochDir();
     put(dir, [...rowsOf(epoch, 'getPage', { match: 2 }), ...rowsOf('older-epoch', 'getPage', { match: 500, error: 5, inconclusive: 5 }), ...rowsOf(undefined, 'getPage', { match: 500, error: 5 })]);
     const s = status(dir);
-    expect(s.reads).toEqual({ ops: [{ op: 'getPage', successful: 2, minimum: 100 }], capability_missing_7d: 0, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0 });
+    expect(s.reads).toEqual({ ops: [{ op: 'getPage', successful: 2, minimum: 100 }], capability_missing_7d: 0, uncomparable_by_reason: {}, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0 });
     // A new epoch starts every count over.
     ensureEpoch(dir, { ...INPUTS, rust_addon_sha256: 'e'.repeat(64) }, STARTED + 3 * DAY);
     expect(status(dir).reads).toBeUndefined();
+  });
+
+  test('an adapter bump closes the private reads the old adapter could not compare: privacy_diverged returns and capability_missing_7d is 0', () => {
+    // The old adapter refused excludePrivate on the page, link and timeline reads, so each such read was written capability_missing
+    // with the private-read marker, which holds the privacy question open for 7 days. The adapter that serves them is a new epoch.
+    const { dir, epoch } = epochDir();
+    const priv = (rows: ShadowLedgerRow[]): ShadowLedgerRow[] => rows.map((r) => ({ ...r, private_read: true }));
+    const ops = ['getLinks', 'getBacklinks', 'getTimeline', 'getPage', 'countKeywordPages', 'listPages'];
+    put(dir, [...rowsOf(epoch, 'searchKeyword', { match: 3 }), ...ops.flatMap((op) => priv(rowsOf(epoch, op, { capability_missing: 2 })))]);
+    const before = status(dir);
+    expect(before.reads).toMatchObject({ capability_missing_7d: 12 });
+    expect(before.privacy_diverged).toBeUndefined(); // open, so criterion 6 reads as missing
+    const next = ensureEpoch(dir, { ...INPUTS, adapter_version: 'abi1.catalog4' }, STARTED + 3 * DAY).epoch_id;
+    expect(next).not.toBe(epoch);
+    put(dir, ops.flatMap((op) => priv(rowsOf(next, op, { match: 1 }))));
+    const after = status(dir);
+    expect(after.reads).toMatchObject({ capability_missing_7d: 0, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0 });
+    expect(after.reads!.ops.map((o) => o.op)).toEqual([...ops].sort());
+    expect(after.privacy_diverged).toBe(0);
+  });
+
+  test('capability_missing rows count by reason, a named refusal apart from its capability, and the report prints them', () => {
+    // A served member that refuses one call names the case (rust-engine/errors.ts NamedRefusal); the swap report counts it apart, never silently.
+    const { dir, epoch } = epochDir();
+    const why = (reason: string | undefined, n: number): ShadowLedgerRow[] => rowsOf(epoch, 'getTimeline', { capability_missing: n }).map((r) => (reason ? { ...r, reason } : r));
+    put(dir, [...why('timeline:owner_only_lineage', 2), ...why('timeline:suppress_flagged_unseeded', 1), ...why('pages:withdrawal_overlay', 1), ...why('timeline', 3), ...why(undefined, 1),
+      ...rowsOf(epoch, 'getTimeline', { capability_missing: 4 }, new Date(NOW.getTime() - 8 * DAY).toISOString()).map((r) => ({ ...r, reason: 'timeline:owner_only_lineage' }))]);
+    const s = status(dir);
+    expect(s.reads).toMatchObject({ capability_missing_7d: 8, uncomparable_by_reason: { 'pages:withdrawal_overlay': 1, timeline: 3, 'timeline:owner_only_lineage': 2, 'timeline:suppress_flagged_unseeded': 1, unknown: 1 } });
+    expect(Object.keys(s.reads!.uncomparable_by_reason)).toEqual(['pages:withdrawal_overlay', 'timeline', 'timeline:owner_only_lineage', 'timeline:suppress_flagged_unseeded', 'unknown']);
+    expect(renderEvidenceStatus(s)).toContain('    capability_missing by reason: pages:withdrawal_overlay 1, timeline 3, timeline:owner_only_lineage 2, timeline:suppress_flagged_unseeded 1, unknown 1');
   });
 
   test('the 7-day windows use each row\'s own time, even inside one day file', () => {
@@ -364,6 +395,7 @@ describe('search arms', () => {
 describe('child health', () => {
   test('panics are internal errors plus SIGABRT exits; faults are exits and failed spawns; the whole history counts', () => {
     const { dir, epoch } = epochDir();
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 the display tail length, not the adapter version
     for (let i = 0; i < 40; i++) fault(dir, { kind: 'mirroring_disabled', detail: 'x', epoch_id: epoch }); // pushes the first lines out of the 20-line display tail
     fault(dir, { kind: 'child_exit', detail: 'code=1 signal=none', epoch_id: epoch });
     expect(status(dir).child).toEqual({ panics: 0, faults: 1 });
@@ -596,7 +628,7 @@ describe('adapter identity', () => {
     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the fingerprint under test; a change must bump the epoch input
     for (const f of files) digest.update(`${f}\0${readFileSync(join(root, f), 'utf8')}\0`);
     // When this fails, the adapter's mapping changed: bump SHADOW_ADAPTER_VERSION (a new evidence epoch) and set both values here.
-    expect([SHADOW_ADAPTER_VERSION, digest.digest('hex')]).toEqual([20, '6c42af4101587e7b801739a0be8040ddbb1eaa414489ce57a4fee04d4cf2c6be']);
+    expect([SHADOW_ADAPTER_VERSION, digest.digest('hex')]).toEqual([36, '85000d4e26fb3f449f2a1e72e92cc364360b0eb6158d473e29d646e3c0444680']);
   });
 });
 

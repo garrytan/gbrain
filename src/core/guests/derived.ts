@@ -38,6 +38,7 @@ export const GUEST_DERIVED_PRODUCERS = {
   calibration_profile: { guest: 'none', reason: NO_ROWS },
   edge_contradictions: { guest: 'none', reason: NO_ROWS },
   claim_conflicts: { guest: 'none', reason: NO_ROWS },
+  synthesize_people: { guest: 'none', reason: NO_ROWS },
   drift: { guest: 'none', reason: NO_ROWS },
   standing_questions: { guest: 'none', reason: 'Answers through search like any reader; its evidence pointers name pages and copy no text.' },
   chronicle: { guest: 'skip', sites: ['src/core/cycle/chronicle.ts'] },
