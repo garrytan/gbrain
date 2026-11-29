@@ -321,7 +321,12 @@ can hold the brain, so setup also issues the owner a key
 `gbrain mcp expose`) on this computer and keep it running: your agent and every
 member connect to it. When a second computer will run gbrain on this brain, move it
 to Postgres first (`gbrain migrate --to postgres`). On a Postgres brain setup ties
-your harness entry to the owner over stdio instead.
+your harness entry to the owner over stdio instead. Where OpenClaw or Hermes is
+installed, setup refuses the HTTP wiring (`setup_team_unbound`), because the sessions
+they start for other people would inherit the owner's key. An earlier `gbrain setup`
+connection of this install under the same name, hooks included, is removed and replaced
+by the HTTP one, and `--no-instructions` carries through to it. A brain chosen with
+`--brain` or `GBRAIN_BRAIN_ID` keeps the stdio wiring.
 
 It only sets up brand-new brains. Before it writes anything it checks that the brain
 holds no pages (soft-deleted ones count), no facts or page history, that no source
@@ -331,7 +336,7 @@ or credential bound to no member exists beyond its own. Any of these refuses wit
 harness entry. To share a brain that already holds notes, label it with `--members`
 as above. `--guests`, `--transcripts`, `--shape` and `--history` are refused
 with `--template team`, and so is a `--source` other than `default` on a brand-new
-brain. `gbrain access team` runs the brain part alone (`--owner-key` adds the
+brain, or a source that is neither `default` nor federated. `gbrain access team` runs the brain part alone (`--owner-key` adds the
 owner's key).
 
 ### A member's key into their harness

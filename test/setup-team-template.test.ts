@@ -151,6 +151,50 @@ describe('setup --template team', () => {
     expect(readFileSync(hooks, 'utf8')).not.toContain('session-end');
   }, 400_000);
 
+  test("an earlier gbrain setup codex with capture is retired, so its SessionEnd capture hook goes when capture is declined", async () => {
+    const b = box();
+    expect((await gbrain(b, ['init', '--pglite', '--no-embedding', '--json'])).exitCode).toBe(0);
+    expect((await setup(b, ['codex', '--capture', '--yes'])).exitCode).toBe(0);
+    const hooks = join(b.home, '.codex', 'hooks.json');
+    expect(readFileSync(hooks, 'utf8')).toContain('GBRAIN_HOOK_LANE=setup');
+    expect(readFileSync(hooks, 'utf8')).toContain('session-end');
+    const r = await setup(b, [...TEAM, '--yes']);
+    expect(r.exitCode).toBe(0);
+    expect(r.doc.steps.some((s: any) => s.detail.includes("setup's stdio connection, replaced by the HTTP one"))).toBe(true);
+    expect(readFileSync(hooks, 'utf8')).not.toContain('session-end');
+    expect(readFileSync(hooks, 'utf8')).not.toContain('GBRAIN_HOOK_LANE=setup');
+    expect(existsSync(join(b.home, '.codex', '.gbrain-connection-codex-gbrain.json'))).toBe(false);
+    expect(readFileSync(entry(b), 'utf8')).toContain(HTTP_ENTRY);
+  }, 600_000);
+
+  test('a harness that starts sessions for several people (Hermes) is refused before anything is written', async () => {
+    const b = box();
+    mkdirSync(join(b.home, '.hermes'), { recursive: true });
+    const r = await setup(b, [...TEAM, '--yes']);
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('setup_team_unbound');
+    expect(r.stdout + r.stderr).toContain('Hermes');
+    expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
+    expect(existsSync(entry(b))).toBe(false);
+  }, 120_000);
+
+  test('--no-instructions reaches the wiring, so no brain-first block is written', async () => {
+    const b = box();
+    const preview = await setup(b, [...TEAM, '--no-instructions']);
+    expect(preview.doc.steps.find((s: any) => s.step === 'mcp').detail).toContain('--no-instructions');
+    const r = await setup(b, [...TEAM, '--no-instructions', '--yes']);
+    expect(r.exitCode).toBe(0);
+    const agents = join(b.home, '.codex', 'AGENTS.md');
+    expect(existsSync(agents) ? readFileSync(agents, 'utf8') : '').not.toContain('gbrain');
+  }, 400_000);
+
+  test('a brain chosen with GBRAIN_BRAIN_ID is not wired as this computer\'s team server', async () => {
+    const b = box();
+    const r = await runCli(['setup', ...TEAM, '--json', '--gbrain-bin', b.bin], { env: { ...envOf(b), GBRAIN_BRAIN_ID: 'mount-example' }, timeoutMs: 120_000 });
+    expect(r.stdout + r.stderr).not.toContain('bootstrap harness');
+    expect(existsSync(entry(b))).toBe(false);
+  }, 120_000);
+
   test('a source other than default on a brand-new brain is refused before anything is written', async () => {
     const b = box();
     const r = await setup(b, [...TEAM, '--source', 'nope', '--yes']);

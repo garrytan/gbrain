@@ -64,7 +64,7 @@ import { readHarnessReceiptState } from '../core/bootstrap/format.ts';
 import { smokeStdioRegistration } from './doctor/checks/harness-wiring.ts';
 import { finishFreshSetupMigrations } from './setup-migrations.ts';
 import { parseTeamRoster, teamBlocked, teamPreflight, teamRules } from './access-team.ts';
-import { runTeamServerSetup } from './setup-team-server.ts';
+import { hostBrainChosen, runTeamServerSetup } from './setup-team-server.ts';
 import { loginOwnerId, readServesStatus, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import {
@@ -541,7 +541,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const consentNotes: string[] = [];
     const consent = resolveConsent(flags, null, cfg, 'user', consentNotes);
     return runTeamServerSetup({ harness, label: HARNESS_LABEL[harness], name: flags.name, scope: flags.scope ?? 'user', launcher, source: teamSource, fresh: !cfg, dryRun: flags.dryRun, plugin,
-      hooks: consent.wiring_scope.value.hooks !== 'none', capture: consent.capture.value === 'accepted', consentNotes }, {
+      hooks: consent.wiring_scope.value.hooks !== 'none', capture: consent.capture.value === 'accepted', consentNotes, noInstructions: flags.instructions === false, shared: sharedStdioHarness(), brainHome }, {
       layout: () => layoutFor(harness, withKey, launcher, null, !cfg, teamSource),
       init: () => runBrainInit([launcher, 'init', '--pglite', '--no-embedding', '--json'], out, harness),
       finish: (doc) => finish(out, { ...doc, harness, launcher }),
@@ -770,7 +770,7 @@ async function runHouseholdReceipt(flags: SetupFlags, launcher: string, out: Out
 }
 
 /** Design 2 (GST-3989): a team brain on local PGLite runs as one server on this computer (setup-team-server.ts). */
-const teamOnOneServer = (flags: SetupFlags, cfg: GBrainConfig | null): boolean => !!flags.teamRun && (!cfg || (!!liveOwnerOf(cfg, false).dataDir && !cfg.remote_mcp));
+const teamOnOneServer = (flags: SetupFlags, cfg: GBrainConfig | null): boolean => !!flags.teamRun && hostBrainChosen() && (!cfg || (!!liveOwnerOf(cfg, false).dataDir && !cfg.remote_mcp));
 
 /** Run the `gbrain init --json` child that creates a new keyless brain; returns setup's form of its first-run bundle. */
 function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId): Notice[] {

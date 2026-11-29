@@ -47,6 +47,7 @@ import { addFolderRules, currentFolderRules } from './access-rules.ts';
 import { appliedRules } from '../core/access/policy.ts';
 import { mintToken } from './auth-mint.ts';
 import { readSharedFromColumns } from '../core/grants/model.ts';
+import { noGrantFloorReads } from '../core/source-resolver.ts';
 import { DEFAULT_SHARED_PACK_ID, packagedSharedSkills } from '../core/shared-skills/setup-bundle.ts';
 import { gitRootAbove, memberKeyDir, memberKeyName, writeKeyFile } from './access-serves.ts';
 
@@ -201,6 +202,7 @@ async function contentProblems(engine: BrainEngine): Promise<FreshProblem[]> {
 /** Access checks: anything beyond what this roster's template writes is a conflict. */
 async function accessProblems(engine: BrainEngine, roster: TeamRoster, source: string, rules: FolderRule[]): Promise<FreshProblem[]> {
   const out: FreshProblem[] = [];
+  if (!await noGrantFloorReads(engine, source)) out.push({ what: `source ${source}`, detail: `source ${source} is neither default nor federated, so a member's new page there would get no writer label and a labelled-only member could not create one`, remedy: `Use the default source, or federate this one first (gbrain sources federate ${source})` });
   const people = [roster.owner, ...roster.members];
   const view = await ownerView(engine);
   if (view.inactive) out.push({ what: 'owner', detail: `the configured owner ${view.inactive.value} is not usable (${view.inactive.reason})`, remedy: 'Use a new brain for the team' });
@@ -294,14 +296,15 @@ async function plan(engine: BrainEngine, opts: TeamOpts): Promise<TeamResult> {
     const name = memberKeyName(m);
     const path = join(keyDir, `${m}.key`);
     const k = (action: TeamKey['action'], detail?: string): TeamKey => ({ member: m, token_name: name, path, action, ...(detail ? { detail } : {}) });
-    const [token] = await engine.executeRaw<{ member_id: string | null; token_hash: string; scopes: string[] | null; source_grant: string | null; source_id: string | null; read_shared_revision: unknown; grant_revision: unknown; private_pages: string | null; private_facts: string | null }>(
-      'SELECT member_id, token_hash, scopes, source_grant, source_id, read_shared_revision, grant_revision, private_pages, private_facts FROM access_tokens WHERE name = $1 AND revoked_at IS NULL', [name]);
+    const [token] = await engine.executeRaw<{ member_id: string | null; token_hash: string; scopes: string[] | null; source_grant: string | null; source_id: string | null; read_shared_revision: unknown; grant_revision: unknown; private_pages: string | null; private_facts: string | null; takes_holders: string[] | null; held: unknown }>(
+      "SELECT member_id, token_hash, scopes, source_grant, source_id, read_shared_revision, grant_revision, private_pages, private_facts, takes_holders, permissions->'takes_holders' AS held FROM access_tokens WHERE name = $1 AND revoked_at IS NULL", [name]);
     if (!token && existsSync(path)) keys.push(k('blocked', `a key file is already at ${path} but no live key is named ${name}; move or delete the file, then run this again`));
     else if (!token) keys.push(k('mint'));
     else if (token.member_id !== m) keys.push(k('blocked', `a token named ${name} exists but is not bound to ${m}; revoke it (gbrain auth revoke ${name}), then run this again`));
     else if (!existsSync(path)) keys.push(k('blocked', `the key ${name} exists but its file is gone, and a key is shown only once; revoke it (gbrain auth revoke ${name}) and run this again to issue a new one`));
     else if (hashToken(readFileSync(path, 'utf8').trim()) !== token.token_hash) keys.push(k('blocked', `the file does not hold the live key ${name}; revoke it (gbrain auth revoke ${name}), delete ${path} and run this again`));
-    else if (token.source_grant !== 'scalar' || token.source_id !== source || !token.scopes || !sameSet(token.scopes, KEY_SCOPES) || readSharedFromColumns(token.read_shared_revision, token.grant_revision) || token.private_pages === 'granted_sources' || token.private_facts === 'granted_sources') keys.push(k('blocked', `the key ${name} has another grant than read+write on source ${source} only; revoke it (gbrain auth revoke ${name}), delete ${path} and run this again`));
+    else if (token.source_grant !== 'scalar' || token.source_id !== source || !token.scopes || !sameSet(token.scopes, KEY_SCOPES) || readSharedFromColumns(token.read_shared_revision, token.grant_revision) || token.private_pages === 'granted_sources' || token.private_facts === 'granted_sources'
+      || (token.takes_holders !== null && !sameSet(token.takes_holders, ['world'])) || (token.held != null && !(Array.isArray(token.held) && sameSet(token.held as string[], ['world'])))) keys.push(k('blocked', `the key ${name} has another grant than read+write on source ${source} only; revoke it (gbrain auth revoke ${name}), delete ${path} and run this again`));
     else keys.push(k('keep'));
   }
   steps.push({ id: 'keys', actions: keys.map(x => ({ what: x.member, action: x.action, command: `gbrain auth create ${x.token_name} --member ${x.member} --scopes ${KEY_SCOPES.join(',')} --sources ${source}`, ...(x.detail ? { detail: x.detail } : {}) })) });

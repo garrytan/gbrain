@@ -234,6 +234,25 @@ describe('team template refuses a brain that is not fresh, before any write', ()
     expect((await run({ apply: false })).keys.find(k => k.member === ALICE)!.action).toBe('blocked');
   });
 
+  test('a kept member key that reads private takes of other holders is blocked, not handed out again', async () => {
+    expect((await run()).error).toBeUndefined();
+    expect((await run({ apply: false })).keys.find(k => k.member === ALICE)!.action).toBe('keep');
+    await engine.executeRaw("UPDATE access_tokens SET takes_holders = ARRAY['world','brain'] WHERE name = 'member-alice-example'");
+    expect((await run({ apply: false })).keys.find(k => k.member === ALICE)!.action).toBe('blocked');
+    await engine.executeRaw("UPDATE access_tokens SET takes_holders = ARRAY['world'], permissions = jsonb_build_object('takes_holders', jsonb_build_array('world', 'people/olivia-example')) WHERE name = 'member-alice-example'");
+    expect((await run({ apply: false })).keys.find(k => k.member === ALICE)!.action).toBe('blocked');
+  });
+
+  test('a source that is neither default nor federated is refused before any write, since its members could not create pages', async () => {
+    await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('side-example', 'side-example', '{}'::jsonb)");
+    const r = await run({ source: 'side-example' });
+    expect(r.fresh.ok).toBe(false);
+    expect(r.fresh.problems.map(p => p.detail).join(' ')).toContain('neither default nor federated');
+    await expectNothingWritten();
+    await engine.executeRaw("UPDATE sources SET config = jsonb_build_object('federated', true) WHERE id = 'side-example'");
+    expect((await run({ source: 'side-example', apply: false })).fresh.problems.map(p => p.detail).join(' ')).not.toContain('neither default nor federated');
+  });
+
   test('a member taken off labelled-only while it runs stops it before any member key is issued', async () => {
     const original = engine.setConfig.bind(engine);
     const spy = spyOn(engine, 'setConfig').mockImplementation(async (k: string, v: string) => {
