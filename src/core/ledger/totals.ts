@@ -2,7 +2,9 @@
  * Ledger arithmetic (L2), computed by core and never by a model: totals over a window split by
  * claim basis, verb and counterparty, the spend a budget window has used, and the weekly digest.
  * Money is summed per currency (no exchange rates) and saved money per period (never annualized).
- * minutes_saved is never totalled. A superseded action, or one that failed, was cancelled or was
+ * Minutes saved are totalled in two buckets: confirmed (the owner confirmed that number, minutes_confirmed)
+ * and estimated (everything else, older actions included); one action adds at most MINUTES_CAP_PER_ACTION
+ * to either bucket, and the totals say how many were capped. A superseded action, or one that failed, was cancelled or was
  * reversed, counts nothing; a live hold counts toward budgets, an expired one counts nothing. Sums run in millionths
  * of a unit (policy/evaluate.ts toMicros), so decimal amounts add exactly.
  */
@@ -39,8 +41,14 @@ export function countedActions(rows: readonly StoredAction[]): StoredAction[] {
   return rows.filter(r => r.record.action.status === 'done' && !superseded.has(r.slug));
 }
 
+/** The most one action adds to a minutes total (8 hours); a larger estimate is counted at this and reported as capped. */
+export const MINUTES_CAP_PER_ACTION = 480;
+
+export interface MinutesTotals { confirmed: number; estimated: number; confirmed_actions: number; estimated_actions: number; capped: number }
+
 export interface LedgerTotals {
   actions: number;
+  minutes: MinutesTotals;
   spent: ByBasis;
   saved: Record<SavedPeriod, ByBasis>;
   by_verb: Record<string, { actions: number; spent: ByCurrency }>;
@@ -53,7 +61,7 @@ const MAX_COUNTERPARTIES = 20;
 /** Totals over rows; `keep` filters after corrections are resolved, so a filter never brings back a corrected action. */
 export function ledgerTotals(rows: readonly StoredAction[], now: Date, keep: (row: StoredAction) => boolean = () => true): LedgerTotals {
   const counted = countedActions(rows).filter(keep);
-  const out: LedgerTotals = { actions: counted.length, spent: emptyBasis(), saved: { one_time: emptyBasis(), monthly: emptyBasis(), yearly: emptyBasis() }, by_verb: {}, by_counterparty: [], holds: { live: 0, held: {}, expired_unconfirmed: 0 } };
+  const out: LedgerTotals = { actions: counted.length, minutes: { confirmed: 0, estimated: 0, confirmed_actions: 0, estimated_actions: 0, capped: 0 }, spent: emptyBasis(), saved: { one_time: emptyBasis(), monthly: emptyBasis(), yearly: emptyBasis() }, by_verb: {}, by_counterparty: [], holds: { live: 0, held: {}, expired_unconfirmed: 0 } };
   const parties = new Map<string, { counterparty: string; actions: number; spent: ByCurrency; saved: ByCurrency }>();
   for (const { record: a } of counted) {
     const verb = (out.by_verb[a.action.verb] ??= { actions: 0, spent: {} });
@@ -61,6 +69,12 @@ export function ledgerTotals(rows: readonly StoredAction[], now: Date, keep: (ro
     const key = a.action.counterparty?.trim().toLowerCase();
     const party = key ? (parties.get(key) ?? parties.set(key, { counterparty: a.action.counterparty!.trim(), actions: 0, spent: {}, saved: {} }).get(key)!) : null;
     if (party) party.actions++;
+    if (a.minutes_saved !== undefined && a.minutes_saved > 0) {
+      const confirmed = a.minutes_confirmed === true;
+      if (a.minutes_saved > MINUTES_CAP_PER_ACTION) out.minutes.capped++;
+      out.minutes[confirmed ? 'confirmed' : 'estimated'] = Math.round((out.minutes[confirmed ? 'confirmed' : 'estimated'] + Math.min(a.minutes_saved, MINUTES_CAP_PER_ACTION)) * 100) / 100;
+      out.minutes[confirmed ? 'confirmed_actions' : 'estimated_actions']++;
+    }
     const m = a.money;
     if (!m) continue;
     if (m.spent !== undefined) { add(out.spent[a.claim_basis], m.currency, m.spent); add(verb.spent, m.currency, m.spent); if (party) add(party.spent, m.currency, m.spent); }
@@ -93,6 +107,29 @@ export function windowUsage(rows: readonly StoredAction[], q: { verb: AgentVerb;
 
 const money = (bucket: ByCurrency) => Object.entries(bucket).map(([c, n]) => `${n.toFixed(2)} ${c}`).join(', ') || 'none';
 
+/** 45 min, 2 h, 2 h 5 min. */
+export function formatMinutes(minutes: number): string {
+  const whole = Math.round(minutes);
+  const h = Math.floor(whole / 60);
+  const m = whole % 60;
+  return h === 0 ? `${m} min` : m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+/**
+ * The one-line value summary: minutes you confirmed first, then what agents estimate on top, then saved money by
+ * claim basis. Deterministic text from the totals, no model call.
+ */
+export function valueLine(t: LedgerTotals): string {
+  const m = t.minutes;
+  const plural = (n: number) => (n === 1 ? 'action' : 'actions');
+  let line = m.confirmed > 0 ? `Time saved: ${formatMinutes(m.confirmed)} confirmed by you` : 'Time saved: none confirmed by you yet';
+  if (m.estimated_actions > 0) line += `; agents estimate ${formatMinutes(m.estimated)} more over ${m.estimated_actions} ${plural(m.estimated_actions)}`;
+  if (m.capped > 0) line += ` (${m.capped} ${plural(m.capped)} counted at most ${formatMinutes(MINUTES_CAP_PER_ACTION)} each)`;
+  const saved = (basis: ClaimBasis) => (['one_time', 'monthly', 'yearly'] as const)
+    .flatMap(p => Object.entries(t.saved[p][basis]).map(([c, n]) => `${n.toFixed(2)} ${c} ${p.replace('_', ' ')}`)).join(', ') || 'none';
+  return `${line}. Money saved: with evidence ${saved('evidenced')}; confirmed by you ${saved('user_confirmed')}; estimated ${saved('estimated')}.`;
+}
+
 /** The weekly digest: deterministic text from the same totals, no model call. */
 export function renderDigest(rows: readonly StoredAction[], since: Date, until: Date, now: Date): string {
   const t = ledgerTotals(rows, now);
@@ -102,6 +139,8 @@ export function renderDigest(rows: readonly StoredAction[], since: Date, until: 
     `# What your agents did: ${since.toISOString().slice(0, 10)} to ${until.toISOString().slice(0, 10)}`,
     '',
     `${t.actions} outside actions done.`,
+    '',
+    valueLine(t),
     '',
     `Spent with evidence: ${spent.evidenced}. Confirmed by you: ${spent.user_confirmed}. Estimated: ${spent.estimated}.`,
   ];

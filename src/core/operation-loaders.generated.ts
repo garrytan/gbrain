@@ -174,6 +174,8 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "capabilities": [load_policy, "policyOperations"],
   "log_action": [load_ledger, "ledgerOperations"],
   "ledger": [load_ledger, "ledgerOperations"],
+  "get_action": [load_ledger, "ledgerOperations"],
+  "ledger_entries": [load_ledger, "ledgerOperations"],
   "policy_reserve": [load_ledger, "ledgerOperations"],
   "submit_job": [load_jobs, "jobsOperations"],
   "get_job": [load_jobs, "jobsOperations"],

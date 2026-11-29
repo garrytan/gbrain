@@ -1,7 +1,8 @@
 /**
  * Action ledger ops (L2): log_action records an outside action an agent took (or moves a proposed
- * one on), ledger reads the caller's totals, and policy_reserve checks the agent policy with its
- * budget windows and holds the amount in one locked step. Advisory, like the policy: a budget is
+ * one on), ledger reads the caller's totals, get_action reads one action back and ledger_entries
+ * lists them, and policy_reserve checks the agent policy with its budget windows and holds the
+ * amount in one locked step. Advisory, like the policy: a budget is
  * shown as advice, never enforced.
  */
 import type { Operation, OperationContext } from './contract.ts';
@@ -9,7 +10,7 @@ import { AGENT_VERBS, RECIPIENT_CLASSES, SPEND_PURPOSES, isAgentVerb, isRecipien
 import { invalidParam } from './op-fix.ts';
 import { parseLimit } from '../policy/fence.ts';
 import { ACTION_STATUSES, APPROVERS, SAVED_PERIODS } from '../ledger/action.ts';
-import { ledgerReader, ledgerReport, logAction, parseSince, policyReserve, type LogActionInput } from '../ledger/store.ts';
+import { decodeEntriesCursor, getLedgerAction, ledgerReader, ledgerReport, listLedgerEntries, logAction, parseSince, policyReserve, type LogActionInput } from '../ledger/store.ts';
 
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 const num = (v: unknown) => (typeof v === 'number' ? v : undefined);
@@ -35,7 +36,7 @@ const log_action: Operation = {
     saved: { type: 'number', description: 'Money saved, with saved_period.' },
     saved_period: { type: 'string', enum: [...SAVED_PERIODS], description: 'one_time, monthly or yearly (never annualized).' },
     estimated: { type: 'boolean', description: 'true when the amount is an estimate with no evidence.' },
-    minutes_saved: { type: 'number', description: 'Estimated minutes saved (recorded, never totalled).' },
+    minutes_saved: { type: 'number', description: 'Minutes saved. Totalled as an estimate until the user confirms the number (gbrain ledger confirm --minutes).' },
     evidence: { type: 'array', items: { type: 'object', properties: { ref: { type: 'string' }, note: { type: 'string' } } }, description: 'Refs to evidence: a page slug (counts as evidence when you can read it) or a URL.' },
     approval_by: { type: 'string', enum: [...APPROVERS], description: 'Who approved it: owner, policy or none.' },
     approval_rule: { type: 'string', description: 'The policy rule id that allowed it.' },
@@ -68,7 +69,7 @@ const log_action: Operation = {
 
 const ledger: Operation = {
   name: 'ledger',
-  description: 'Totals of the outside actions you can read for a window: spent and saved per currency, split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.',
+  description: 'Totals of the outside actions you can read for a window: minutes saved (confirmed by the user vs estimated), spent and saved per currency split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.',
   params: {
     since: { type: 'string', description: 'Start: <n>d (default 30d) or an ISO date, at most 3660 days back.' },
     verb: { type: 'string', enum: [...AGENT_VERBS], description: 'Only this verb.' },
@@ -122,4 +123,61 @@ const policy_reserve: Operation = {
   },
 };
 
-export const ledgerOperations: Operation[] = [log_action, ledger, policy_reserve];
+const ENTRIES_MAX = 200;
+
+const get_action: Operation = {
+  name: 'get_action',
+  description: 'Read back one outside action you logged or can read, by the action_id log_action or policy_reserve returned, or by the request_id you sent. Writes nothing. After a lost response, call this with the same request_id instead of acting again.',
+  params: {
+    action_id: { type: 'string', description: 'The action_id (actions/YYYY/MM/<id>).' },
+    request_id: { type: 'string', description: 'The request_id you sent with log_action or policy_reserve.' },
+  },
+  callShape: '{"request_id":"<the uuid you sent with log_action>"}',
+  scope: 'read',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: { exempt: 'derived ledger fields of one action the caller can read (its verb, status, amounts, minutes, claim basis, approval, evidence refs and summary); no page body' },
+  cliHints: { name: 'get-action', hidden: true },
+  annotations: { title: 'get_action (read one ledger action)', readOnlyHint: true },
+  handler: async (ctx, p) => {
+    const action_id = str(p.action_id);
+    const request_id = str(p.request_id);
+    if (!action_id === !request_id) throw invalidParam(ctx, 'get_action', action_id ? 'request_id' : 'action_id', 'Pass exactly one of action_id or request_id.', { example: 'actions/2026/11/<id>' });
+    return getLedgerAction(ctx, { action_id, request_id });
+  },
+};
+
+const ledger_entries: Operation = {
+  name: 'ledger_entries',
+  description: 'List the outside actions you can read in a window, newest first: verb, status, amounts, minutes saved, claim basis and approval per action. Filter by verb, status, counterparty or harness; pass next_cursor back for the next page. A window too large to read returns state partial and the narrower call.',
+  params: {
+    since: { type: 'string', description: 'Start: <n>d (default 30d) or an ISO date, at most 3660 days back.' },
+    verb: { type: 'string', enum: [...AGENT_VERBS], description: 'Only this verb.' },
+    status: { type: 'string', enum: [...ACTION_STATUSES], description: 'Only this status.' },
+    counterparty: { type: 'string', description: 'Only this counterparty.' },
+    harness: { type: 'string', description: 'Only actions this agent or harness logged.' },
+    limit: { type: 'number', description: `Entries per page, 1 to ${ENTRIES_MAX} (default 50).` },
+    cursor: { type: 'string', description: 'next_cursor from the previous page.' },
+  },
+  scope: 'read',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: { exempt: 'derived ledger fields of actions the caller can read (verb, status, amounts, minutes, claim basis, approval, evidence refs and summary); no page body' },
+  cliHints: { name: 'ledger-entries', hidden: true },
+  annotations: { title: 'ledger_entries (list ledger actions)', readOnlyHint: true },
+  handler: async (ctx, p) => {
+    const now = new Date();
+    const since = parseSince(p.since, now);
+    if (!since) throw invalidParam(ctx, 'ledger_entries', 'since', 'since must be a number of days like 30d, or an ISO date.', { example: '30d' });
+    if (p.verb !== undefined) verbOf(ctx, 'ledger_entries', p.verb);
+    if (p.status !== undefined && !(ACTION_STATUSES as readonly unknown[]).includes(p.status)) throw invalidParam(ctx, 'ledger_entries', 'status', `status must be one of ${ACTION_STATUSES.join(', ')}.`, { choices: ACTION_STATUSES });
+    const limit = p.limit === undefined ? 50 : p.limit;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > ENTRIES_MAX) throw invalidParam(ctx, 'ledger_entries', 'limit', `limit must be a whole number from 1 to ${ENTRIES_MAX}.`, { example: 50 });
+    const cursor = str(p.cursor);
+    if (cursor && !decodeEntriesCursor(cursor)) throw invalidParam(ctx, 'ledger_entries', 'cursor', 'cursor must be the next_cursor a previous ledger_entries call returned.', { example: '<next_cursor>' });
+    return listLedgerEntries(ctx.engine, ledgerReader(ctx.remote !== false, ctx), { since, until: new Date(now.getTime() + 1), verb: p.verb as never, status: p.status as never,
+      counterparty: str(p.counterparty), harness: str(p.harness), limit, cursor });
+  },
+};
+
+export const ledgerOperations: Operation[] = [log_action, ledger, get_action, ledger_entries, policy_reserve];

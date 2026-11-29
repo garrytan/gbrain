@@ -4453,7 +4453,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "minutes_saved": {
         "type": "number",
-        "description": "Estimated minutes saved (recorded, never totalled)."
+        "description": "Minutes saved. Totalled as an estimate until the user confirms the number (gbrain ledger confirm --minutes)."
       },
       "evidence": {
         "type": "array",
@@ -4522,7 +4522,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
   },
   {
     "name": "ledger",
-    "description": "Totals of the outside actions you can read for a window: spent and saved per currency, split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.",
+    "description": "Totals of the outside actions you can read for a window: minutes saved (confirmed by the user vs estimated), spent and saved per currency split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.",
     "params": {
       "since": {
         "type": "string",
@@ -4569,6 +4569,108 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "action-ledger"
+  },
+  {
+    "name": "get_action",
+    "description": "Read back one outside action you logged or can read, by the action_id log_action or policy_reserve returned, or by the request_id you sent. Writes nothing. After a lost response, call this with the same request_id instead of acting again.",
+    "params": {
+      "action_id": {
+        "type": "string",
+        "description": "The action_id (actions/YYYY/MM/<id>)."
+      },
+      "request_id": {
+        "type": "string",
+        "description": "The request_id you sent with log_action or policy_reserve."
+      }
+    },
+    "callShape": "{\"request_id\":\"<the uuid you sent with log_action>\"}",
+    "scope": "read",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": {
+      "exempt": "derived ledger fields of one action the caller can read (its verb, status, amounts, minutes, claim basis, approval, evidence refs and summary); no page body"
+    },
+    "cliHints": {
+      "name": "get-action",
+      "hidden": true
+    },
+    "annotations": {
+      "title": "get_action (read one ledger action)",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "ledger_entries",
+    "description": "List the outside actions you can read in a window, newest first: verb, status, amounts, minutes saved, claim basis and approval per action. Filter by verb, status, counterparty or harness; pass next_cursor back for the next page. A window too large to read returns state partial and the narrower call.",
+    "params": {
+      "since": {
+        "type": "string",
+        "description": "Start: <n>d (default 30d) or an ISO date, at most 3660 days back."
+      },
+      "verb": {
+        "type": "string",
+        "enum": [
+          "send",
+          "publish",
+          "spend",
+          "delete",
+          "sign_up",
+          "call",
+          "book",
+          "cancel",
+          "dispute",
+          "submit",
+          "return",
+          "use",
+          "renew",
+          "remind",
+          "other"
+        ],
+        "description": "Only this verb."
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "proposed",
+          "approved",
+          "done",
+          "failed",
+          "cancelled",
+          "reversed"
+        ],
+        "description": "Only this status."
+      },
+      "counterparty": {
+        "type": "string",
+        "description": "Only this counterparty."
+      },
+      "harness": {
+        "type": "string",
+        "description": "Only actions this agent or harness logged."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Entries per page, 1 to 200 (default 50)."
+      },
+      "cursor": {
+        "type": "string",
+        "description": "next_cursor from the previous page."
+      }
+    },
+    "scope": "read",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": {
+      "exempt": "derived ledger fields of actions the caller can read (verb, status, amounts, minutes, claim basis, approval, evidence refs and summary); no page body"
+    },
+    "cliHints": {
+      "name": "ledger-entries",
+      "hidden": true
+    },
+    "annotations": {
+      "title": "ledger_entries (list ledger actions)",
+      "readOnlyHint": true
+    }
   },
   {
     "name": "policy_reserve",

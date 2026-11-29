@@ -117,6 +117,8 @@ export const STARTER_OPS: ReadonlySet<string> = new Set([
   'household_due',
   // Agent platform C2: the user's correction saves a standing rule and fixes the fact (a direct literal, so subagents gain nothing).
   'correct',
+  // Value ledger (GST-4183): read one action back by action_id or request_id, the reconciliation step after a lost response (read-only, a direct literal).
+  'get_action',
 ]);
 
 /**

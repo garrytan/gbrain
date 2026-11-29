@@ -1,17 +1,19 @@
 # Action ledger
 
-The action ledger records what your agents did for you outside the brain: a message sent, a subscription cancelled, a bill paid, a sign-up. Each entry says what was done, what it cost or saved, and whether there is evidence. gbrain adds up the totals itself, so a weekly summary never depends on a model doing arithmetic.
+The action ledger records what your agents did for you outside the brain: a message sent, a subscription cancelled, a bill paid, a sign-up. Each entry says what was done, what it cost or saved in money and minutes, and whether there is evidence. gbrain adds up the totals itself, so a weekly summary never depends on a model doing arithmetic.
 
 ## Quick start
 
 ```bash
-gbrain ledger                         # totals for the last 30 days
+gbrain ledger                         # totals for the last 30 days, time saved first
 gbrain ledger --since 7d --verb spend # one verb, one week
 gbrain ledger add cancel --summary "Cancelled the acme-example trial" --saved 12 --currency USD --period monthly --estimated
+gbrain ledger entries --since 7d      # the actions themselves, newest first
+gbrain ledger confirm <action_id> --minutes 20   # you confirm the amounts and the 20 minutes it saved
 gbrain ledger digest --week --save    # the week as text, kept as a private page
 ```
 
-Agents log actions with the `log_action` tool after they act, and read totals with the `ledger` tool.
+Agents log actions with the `log_action` tool after they act, read one back with `get_action`, list them with `ledger_entries` and read totals with the `ledger` tool.
 
 ## What an entry holds
 
@@ -21,7 +23,8 @@ Each action is a private page at `actions/YYYY/MM/<id>` (type `agent_action`). I
 |---|---|
 | `action` | The verb (the same verbs as the [agent policy](agent-policy.md)), status, time, a summary of at most 200 characters, the counterparty, the harness and the actor. gbrain records the actor from the connection; a caller cannot set it. |
 | `money` | Currency, `spent`, `saved` with `saved_period` (`one_time`, `monthly` or `yearly`; never converted to a yearly figure) and `estimated`. |
-| `minutes_saved` | An estimate. It is stored but never added up or shown in a total. |
+| `minutes_saved` | Minutes the action saved, as the agent estimated them. Totals count them as estimated until you confirm that number. |
+| `minutes_confirmed` | Set by gbrain when you run `gbrain ledger confirm <action_id> --minutes <n>` with the number the action records. A caller cannot set it. |
 | `evidence` | Refs to what shows the action happened: a page slug, or a URL. |
 | `approval` | Who approved it (`owner`, `policy` or `none`), the policy rule and its revision. |
 | `claim_basis` | Set by gbrain: `evidenced` when an evidence ref is a page the writer can read, `user_confirmed` after `gbrain ledger confirm`, otherwise `estimated`. |
@@ -30,11 +33,37 @@ Each action is a private page at `actions/YYYY/MM/<id>` (type `agent_action`). I
 
 An amount logged as done needs evidence gbrain can read, or `estimated: true`; otherwise it is refused (`money_unevidenced`).
 
+## Time saved
+
+The `ledger` totals and the weekly digest add up `minutes_saved` in two buckets:
+
+- **Confirmed**: actions whose minutes you confirmed with `gbrain ledger confirm <action_id> --minutes <n>`, where `<n>` is the number the action records. Confirming the amounts alone (`gbrain ledger confirm <action_id>`) leaves the minutes estimated, and so does every action confirmed before `minutes_confirmed` existed.
+- **Estimated**: every other done action with minutes.
+
+One action adds at most 480 minutes (8 hours) to either bucket; `minutes.capped` says how many actions were cut to that. The totals report `minutes: {confirmed, estimated, confirmed_actions, estimated_actions, capped}`, and the text leads with one line such as:
+
+```
+Time saved: 45 min confirmed by you; agents estimate 2 h 10 min more over 6 actions. Money saved: with evidence none; confirmed by you 12.00 USD monthly; estimated 30.00 USD one time.
+```
+
+Minutes are added up as minutes: never converted to money and never projected over a year. Money is added up per currency, with no exchange rates.
+
 Statuses move forward only: proposed, then approved, then done, failed or cancelled. A done action can become reversed, and is never edited. To correct one, log a new action with `supersedes` set to the old `action_id`; once the correction is done, totals count only the correction. A correction that is still proposed, or that failed or was cancelled, leaves the old action counted. A correction that was done and then reversed still replaces the old action, and counts nothing itself.
 
 ## Who reads what
 
 The owner, local commands and the owner's own agents read every action. A member's actions are labelled readable by that member and the owner, so a member reads its own actions and their totals. A guest, a group or an audience of several people reads none. No caller sees a count of actions it cannot read. Remote callers record actions only through `log_action` and `policy_reserve`; a direct page write to an action page is refused (`ledger_log_action_only`). The ledger lives in the `default` source, so a connection whose write grant is another source records nothing and gets `permission_denied`, and a connection that cannot read `default` reads no actions.
+
+## Reading actions back
+
+`get_action` returns one action by its `action_id`, or by the `request_id` you sent with `log_action` or `policy_reserve`. `ledger_entries` lists the actions you can read in a window (`since`, default 30 days), newest first, filtered by `verb`, `status`, `counterparty` or `harness`, up to `limit` (default 50, at most 200) per page; pass the `next_cursor` it returns as `cursor` for the next page. Both return the action's fields (verb, status, time, summary, counterparty, harness, actor, amounts, minutes, claim basis, approval, evidence refs, supersedes, hold) and never the page body or gbrain's call fingerprints, and both write nothing. They read only actions you may read, by the rules above: a missing action and one you cannot read both answer `ledger_action_not_found`. `get_action` is on the starter tool list.
+
+When a `log_action` or `policy_reserve` response is lost, do not act again. Read the action back with the same `request_id`:
+
+1. Call `get_action {request_id}`.
+2. If it answers `write_pending`, wait a few seconds and call it again, at most five times.
+3. If it returns the action, the call landed: carry on with its `action_id`.
+4. If it answers `ledger_action_not_found`, the call did not land: send the same `log_action` again with the same `request_id` (a replay never records twice). Never repeat the outside effect itself.
 
 ## Budget holds
 
@@ -50,7 +79,9 @@ Budgets are advice. The harness, for example gskills' guard, stays the place tha
 |---|---|
 | `gbrain ledger [--since 30d] [--verb <verb>] [--counterparty <name>] [--json]` | Totals: spent and saved per currency (`--since` reaches back at most 3660 days), split into with evidence, confirmed by you and estimated; counts by verb and counterparty; live and expired holds. |
 | `gbrain ledger add <verb> --summary <text> [options]` | Records an action yourself. Options: `--spent <n>` or `--saved <n> --period one_time\|monthly\|yearly`, `--currency USD`, `--estimated`, `--evidence <slug>` (repeatable), `--counterparty <name>`, `--status`, `--at <iso>`. |
-| `gbrain ledger confirm <action_id>` | Marks a done action's amounts as confirmed by you. Runs only in your own terminal, never from an agent session. |
+| `gbrain ledger get <action_id> [--json]` | One action: verb, status, amounts, minutes saved, claim basis, approval and evidence. |
+| `gbrain ledger entries [--since 30d] [--verb <verb>] [--status <status>] [--counterparty <name>] [--harness <name>] [--limit 50] [--cursor <c>] [--json]` | The actions in a window, newest first, a page at a time. |
+| `gbrain ledger confirm <action_id> [--minutes <n>]` | Marks a done action's amounts as confirmed by you, and prints its minutes saved. `--minutes <n>`, the number the action records, confirms the minutes too; a different number is refused. Runs only in your own terminal, never from an agent session. |
 | `gbrain ledger digest --week [--save]` | The last 7 days as text, with no model call; `--save` keeps it as a private page under `actions/weekly/`. |
 
 ## Repo-less brains
@@ -67,6 +98,10 @@ The entry did not have the `agent_action` shape: an unknown field, a bad status,
 
 The `action_id` names no action this caller logged or can read. Use the `action_id` that `log_action` or `policy_reserve` returned.
 
+### ledger_action_not_found
+
+`get_action` found no action with that `action_id` or `request_id` that you can read. A missing action and another member's action answer the same. A `request_id` finds only the calls this connection made. Use the `action_id` that `log_action` or `policy_reserve` returned, or list what you can read with `ledger_entries`. After a lost response this means the call did not land: send the same `log_action` again with the same `request_id`.
+
 ### action_transition_invalid
 
 The action cannot move to that status. A done action is never edited, and a failed, cancelled or reversed one is final. Log a new action with `supersedes`.
@@ -81,7 +116,7 @@ A remote caller tried to write an action page directly. Use `log_action` or `pol
 
 ### ledger_scan_too_large
 
-The window holds more actions you can read than one read totals (5,000), or more than 50,000 actions in all. Other people's actions never count toward the 5,000. The answer has `state: partial`, no totals, and the narrower call to make instead.
+The window holds more actions you can read than one read totals (5,000), or more than 50,000 actions in all. Other people's actions never count toward the 5,000. The answer has `state: partial`, no totals (or, from `ledger_entries`, no entries), and the narrower call to make instead.
 
 ### ledger_busy
 
