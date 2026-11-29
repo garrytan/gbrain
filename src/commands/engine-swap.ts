@@ -393,6 +393,14 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       const opened = await openRecordedPrimary(config, resumed.record);
       engine = opened.engine;
       releaseCustody = opened.release;
+      // The record was read before the old primary's lock was ours: read it again now, so a run another process moved
+      // on in between is continued from where it is, and a record replaced by another run is not resumed at all.
+      const now = readSwapRecord(resumed.path);
+      if (!now || now.run_id !== resumed.record.run_id) {
+        throw swapRefusal('brain_in_use', 'another process changed this swap\'s run record while this resume started.',
+          'Read gbrain engine swap --status, then run gbrain engine swap --to rust --resume again if the run is not finished.');
+      }
+      resumed.record = now;
     } else {
       engine = await (deps.openEngine ?? openConfiguredEngine)();
     }
