@@ -67,8 +67,18 @@ never a pass. With no shadow running, every criterion is `missing`.
 4. The search arms agree: trigram exactly; keyword and title exactly under the `ts_rank` ranker (or E1 and E2 at
    least equal to PGLite and Postgres under the default ranker); vector recall@10 at least 0.98 and at least the
    primary's.
-5. Zero unexplained differences on at least 1,000 comparable write comparisons. A shadow that cannot compare writes
-   (`capability_missing`) has no evidence. **A criterion 5 pass covers the pilot page and link writes only.** For a sampled
+5. Zero unexplained differences on at least the brain's own write bar of compared writes:
+   `min(1000, max(100, window x W))`. The window is criterion 1's shadow minimum in force (5 days while the opt-in
+   override applies, until the end of Tue 2026-12-08 PST; 14 days after). W is the brain's qualifying writes a day
+   (`putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`), from the shadow's own call counts with
+   sampled-out calls included, over the window (a shorter call history is scaled to a per-day rate). The plan names
+   the bar, the window, how W was computed and the compared count. Below the floor of 100 the check stays closed. A
+   shadow that cannot compare writes (`capability_missing`) has no evidence. A brain that can opt in (one without
+   managed storage) shadows with every write compared (rate 1.0), so the bar is reachable in 5 days; each save is
+   about 2x slower while that shadow runs. A brain with fewer than 20 qualifying writes a day cannot reach the floor
+   in a 5-day shadow.
+
+   **A criterion 5 pass covers the pilot page and link writes only.** For a sampled
    `putPage`, `deletePage`, `addLink`, `addLinksBatch` or `removeLink`, shadow mode copies the rows the write touches from
    your brain, applies the same write to a throwaway Rust store built from that copy (never the live shadow store, never
    your brain), and compares the changed pages and links. The throwaway store holds copies of page content, which may be
@@ -103,7 +113,7 @@ never a pass. With no shadow running, every criterion is `missing`.
    fixed evidence epoch; a client of another process's store has none. A client child records no write comparison at all: it adds no
    evidence and can never make criterion 5 pass (it drops its sampled writes and replays nothing), and `gbrain engine
    shadow status` and the swap plan say "client shadow children record no write comparisons". The cost is fewer comparable writes,
-   so criterion 5 reaches 1,000 later. Because the owner's epoch never changes during its life, an epoch change while a replay is
+   so criterion 5 reaches its bar later. Because the owner's epoch never changes during its life, an epoch change while a replay is
    running cannot count that replay's result in the new epoch.
 
    **How the counts are kept.** Counts live in `write-comparisons.json` in the shadow directory, per evidence epoch, and
