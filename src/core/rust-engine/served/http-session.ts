@@ -63,14 +63,16 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
  * The owner-only gate (A1) on a front with no store to open a principal session in: a served client, or a second
  * process on the brain host that is the owner's client. The request's credential gets in only when it is bound to the
  * brain's owner member (`access.owner_member`, read from the store's owner). The owner's calls then go on as they did
- * before (a served client sends them as remote calls under the owner's narrowing record); every other credential gets
- * the session's one `permission_denied` before a tool runs. Without this gate an owner's client served every key with
+ * before: a served client sends them as remote calls under the owner's narrowing record, and an owner's client runs
+ * them with no session (undefined), so the dispatcher still builds the owner's caller record and sends it over the
+ * owner socket; an empty session there would drop that record and leave the owner only world pages. Every other
+ * credential gets the session's one `permission_denied` before a tool runs. Without this gate an owner's client served every key with
  * no session, and another member's reads crossed the owner socket unscoped.
  */
 async function ownerOnlyGate(engine: { getConfig(key: string): Promise<string | null> }, front: 'served' | 'owner_client',
-  member: { id?: unknown } | null | undefined): Promise<SessionLike> {
+  member: { id?: unknown } | null | undefined): Promise<SessionLike | undefined> {
   const owner = await engine.getConfig('access.owner_member');
-  if (owner && typeof member?.id === 'string' && member.id === owner) return { run: (_member, _opts, fn) => fn() };
+  if (owner && typeof member?.id === 'string' && member.id === owner) return front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() };
   const { denied } = await import('../principal-session.ts');
   const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`);
   return { run: () => Promise.reject(refusal) };
