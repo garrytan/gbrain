@@ -17,9 +17,10 @@
  *    - the hand reads that read across every caller with no scope a server can narrow, and that no remote operation
  *      reaches, are refused for a remote caller (UNSCOPED_UNREACHED);
  *    - a remote request's config snapshot on the served client never asks for the whole table (the client would refuse
- *      it), so the request reads config per key with no refusal on its way; a local caller's snapshot still takes it.
+ *      it), so the request reads config per key with no refusal on its way; a local caller's snapshot still takes it;
+ *    - a remote request still reads the brain's decide settings (search mode and decide config), the same as a local one.
  * 2. Fails on: a server that runs getPage with the privacy flag or sources the client sent, that reads every source for
- *    a scalar grant or for a call with no claim, a client whose remote operation sends no claim, or a server that serves getAllConfig or an
+ *    a scalar grant or for a call with no claim, a client whose remote operation sends no claim, a remote request that drops the decide settings, or a server that serves getAllConfig or an
  *    UNSCOPED_UNREACHED member to a remote caller; a config snapshot that sends getAllConfig for a remote caller.
  * 3. Seam: none below the engine: a real owner, a real v3 listener, a real served client, raw frames through the client.
  */
@@ -40,6 +41,8 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { loadConfigSnapshot } from '../src/core/config-snapshot.ts';
+import { loadSearchModeConfig } from '../src/core/search/mode.ts';
+import { loadDecideConfig } from '../src/core/ai/decide/index.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
 import { finalizeOperation } from '../src/core/operation-load.ts';
 import type { Operation } from '../src/core/ops/contract.ts';
@@ -134,6 +137,8 @@ describeAddon('served hand reads with hostile scope arguments', () => {
     await owner.putPage('notes/secret', NOTE('Secret', 'Private text.', { visibility: 'private' }));
     await owner.putPage('notes/bob', NOTE('Bob', 'Bob text.', { readable_by: ['bob-example'] }));
     await owner.setConfig('h0.snapshot_key', 'snapshot-value');
+    await owner.setConfig('decide.slots.intent.mode', 'shadow');
+    await owner.setConfig('decide.timeout_ms', '900');
     await owner.putPage('notes/alice', NOTE('Alice', 'Alice text.', { readable_by: ['alice-example'] }));
     await createRustSource(owner, 'team', {});
     await owner.putPage('notes/team', NOTE('Team', 'Team text.'), { sourceId: 'team' });
@@ -225,5 +230,16 @@ describeAddon('served hand reads with hostile scope arguments', () => {
     const local = await loadConfigSnapshot(watched as never);
     expect({ remote, remoteAsked, local: local?.['h0.snapshot_key'] ?? null, localAsked: asked })
       .toEqual({ remote: null, remoteAsked: [], local: 'snapshot-value', localAsked: ['getAllConfig'] });
+  });
+
+  test('a remote request on the served client reads the same decide settings as a local one', async () => {
+    const read = async () => {
+      const search = await loadSearchModeConfig(client);
+      const cfg = await loadDecideConfig(client);
+      return { search: search.decide ?? null, intent: cfg.slots.intent.mode, timeoutMs: cfg.timeoutMs };
+    };
+    const local = await read();
+    expect(local).toEqual({ search: { 'decide.slots.intent.mode': 'shadow', 'decide.timeout_ms': '900' }, intent: 'shadow', timeoutMs: 900 });
+    expect(await asAlice(read)).toEqual(local);
   });
 });
