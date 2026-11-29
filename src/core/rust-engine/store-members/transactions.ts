@@ -219,7 +219,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
       } catch (error) {
         leftPending();
         // A call `fn` made and left pending ends inside this savepoint, so the rollback drops its writes.
-        await cloneCallsSettled(inner);
+        await settleLeftCalls(scope, inner);
         try {
           await brain.rollbackSavepoint(depth);
         } catch (rollbackError) {
@@ -237,7 +237,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
       }
       leftPending();
       // A call `fn` made and left pending ends inside this savepoint, so the release keeps its writes.
-      await cloneCallsSettled(inner);
+      await settleLeftCalls(scope, inner);
       try {
         await storeCall({ member: 'transaction' }, () => brain.releaseSavepoint(depth));
       } catch (releaseError) {
@@ -253,6 +253,15 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     siblings.count--;
     finished();
   }
+}
+
+/**
+ * Waits for the calls a nested transaction's callback left pending on its clone before its savepoint ends, unless the
+ * whole transaction already must roll back (`savepointRollbackFailed`): then nothing it holds can commit, and a call
+ * queued behind a nested transaction that never ends would otherwise keep the transaction from ever ending.
+ */
+async function settleLeftCalls(scope: RustTransactionScope, inner: BoundEngine): Promise<void> {
+  if (scope.savepointRollbackFailed === undefined) await cloneCallsSettled(inner);
 }
 
 /**

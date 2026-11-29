@@ -255,6 +255,36 @@ describe('Rust engine writer gate', () => {
     expect(await within(brain.engine.putPage('rel/after', NOTE), 5_000)).toBe('resolved');
   }, 60_000);
 
+  for (const ending of ['fails', 'returns'] as const) {
+    withAddon(`a nested transaction that ${ending} with a write queued behind its own open nested one rolls back the whole transaction`, async () => {
+      const brain = await openRustBrain();
+      brains.push(brain);
+      let hold!: () => void;
+      const held = new Promise<void>((resolve) => { hold = resolve; });
+      releases.push(hold);
+      let ready!: () => void;
+      const grandchildOpen = new Promise<void>((resolve) => { ready = resolve; });
+      const outer = brain.engine.transaction(async (tx) => {
+        await tx.putPage(`queued-${ending}/outer`, NOTE);
+        try {
+          await tx.transaction(async (child) => {
+            const grandchild = child.transaction(async (g) => { await g.putPage(`queued-${ending}/grand`, NOTE); ready(); await held; });
+            grandchild.catch(() => undefined);
+            await grandchildOpen;
+            // Queued behind the open grandchild: it cannot run until the grandchild ends, which here it never does.
+            child.putPage(`queued-${ending}/child`, NOTE).catch(() => undefined);
+            if (ending === 'fails') throw new Error('child fails');
+          });
+        } catch { /* the caller believes the failed nested transaction wrote nothing */ }
+      });
+      outer.catch(() => undefined);
+      expect(await within(outer, 10_000)).toBe('rejected:internal_error');
+      hold();
+      for (const slug of ['outer', 'grand', 'child']) expect(await brain.engine.getPage(`queued-${ending}/${slug}`)).toBeNull();
+      expect(await within(brain.engine.putPage(`queued-${ending}/after`, NOTE), 5_000)).toBe('resolved');
+    }, 60_000);
+  }
+
   withAddon('a nested transaction that fails before its own nested one opens rolls back the whole transaction', async () => {
     const brain = await openRustBrain();
     brains.push(brain);
