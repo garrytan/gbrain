@@ -447,14 +447,12 @@ weights of the pages they may read and store their retrieval event for the claim
   (for example `excludePrivate`, `sourceIds`, page or fact ids). Each such member is a row of
   `test/fixtures/served-member-lists/a1-arg-guards.tsv` with its hazard in one line.
 - Denied: an entry of `OWNER_IPC_REMOTE_DENY` with a one-line reason (a member that reads across all callers with no
-  scope argument, for example `listSourceRecords`, `readSharedSourceRows`, `getJob`, `readOauthClient`). Two denies are
-  caught on the way of an answer:
-  - `readOwnerOnlySourcesPresent`: the caller counts the refusal as an owner-only source, so it fails closed. On a served
-    route a remote caller on a relaxed brain then takes the caller-scoped reads (no pinned-question list, caller-scoped
-    name variants).
-  - `findFuzzyEntityCandidates`: the refusal ends the remote entity resolution that reached the fuzzy step, so a
-    relational question skips its seed by title.
-  Their cases, whose answers stay the same, are pinned in `test/rust-stop-pins/l3-served-denies.tsv`; the harness checks
+  scope argument, for example `listSourceRecords`, `readSharedSourceRows`, `getJob`, `readOauthClient`). One deny is
+  caught on the way of an answer: `readOwnerOnlySourcesPresent`. The caller counts the refusal as an owner-only source,
+  so it fails closed. On a served route a remote caller on a relaxed brain then takes the caller-scoped reads (no
+  pinned-question list, caller-scoped name variants). `findFuzzyEntityCandidates` is never sent for a remote caller:
+  entity resolution sees the refusal first and skips its fuzzy step, as on a brain with no fuzzy index.
+  Caught denies, whose answers stay the same, are pinned in `test/rust-stop-pins/l3-served-denies.tsv`; the harness checks
   a remote-deny pin on served routes only, and a case lists in `servedSkips` the members its pinned refusal skips there.
   A remote `open_loops` reads its Google source freshness through `listAllSources`, which is served. Its withheld senders
   and held coverage still read `listSourceRecords`, `readSourceIncarnation` and the managed connector cursor, which stay
@@ -508,6 +506,30 @@ counts include pages the caller may not read in a granted source (no slug crosse
 completion lists the slugs its run could not key or baseline (`unkeyable_slugs`, `unbaselined_slugs`), as in process;
 and a scope source outside the read grant reads as unmarked, so a remote `memory_write` to it is refused
 `source_not_attested`.
+
+Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1-cap:1313-PST):
+- The claim bound. A member claim names at most 4096 sources (`MAX_CLAIM_SOURCES`, member-claim.ts). A source id is at
+  most 32 characters (`SOURCE_ID_RE`), so the widest claim is about 143 KB of JSON, far under the 128 MiB frame cap. The
+  claim rides on each call frame, not on the hello. Measured on one machine with the env route: a claim of 4096 ids
+  of 32 characters is 143,426 bytes (4096 `wide-N` ids: 48,101 bytes), the hello takes about 1.3 ms whatever the claim
+  size, and a `listOpenLoops` call takes a median of 3.1 ms under 4096 sources against 0.5 ms under 2. A claim over
+  the bound, or not the claim shape, is refused `owner_ipc_protocol` (reason `claim_invalid`) and never read as no
+  claim. `test/rust-served-claim-sources.serial.test.ts` pins 4096 and 4097 on both served routes.
+- Guest notes. `readGuestMarks` admits a soft-deleted page the caller may read (the guest-promote path reads the marks
+  of a page it is about to restore). `readGuestRefPages` is served for a remote caller with the caller's page policy
+  forced and the claim's grant applied to its ids and refs (`ARG_SCOPES`), so another member's private page and a page
+  labelled for another reader do not cross (`test/rust-served-guest-refs.serial.test.ts`, both routes). A guest marks
+  read the brain refuses to the caller (`permission_denied`) now fails `loadGuestMarks` instead of answering no marks,
+  so guest words never read unmarked (`test/guest-marks-refused-read.test.ts`).
+- `readGuestMarks` stays unscoped in process: the engine member reads the marks of the ids it is given. Its callers
+  (eligibility/stamp.ts, eligibility/activation.ts) pass only ids of rows they already read under the caller's policy,
+  and on a served route a page id the caller may not read refuses the whole call, which now fails loudly.
+- Fuzzy entity resolution. `findFuzzyEntityCandidates` stays denied for remote callers; a remote entity resolution
+  checks the refusal before it reaches the fuzzy step (`refusesMember`, entities/resolve.ts), so a fact read never
+  names a private page's title through a fuzzy match (`test/entity-resolve-fuzzy-refused.test.ts`).
+- Residual (fail-closed while the A1 lock holds): `PAGE_ID_GUARDS` check the caller's page policy, not the claim's
+  source grant, so a readable page id in a source outside the grant passes the guard. Only the owner is admitted while
+  a1-arg-guards.tsv has rows; slice g2 adds the grant check and keeps the default-source exception of the core block.
 
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
