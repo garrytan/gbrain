@@ -5,13 +5,17 @@
  * parsed a claim with more than 256 sources as no claim, so every guarded read answered empty: the caller lost its
  * data with no error.
  *
- * Mode: the owner opens with GBRAIN_RUST_MULTIUSER=1 set in-run (after the preload), as the other served files do.
+ * Mode: each block runs on one route that turns multi-user mode on: `env` sets GBRAIN_RUST_MULTIUSER=1 in-run (after the
+ * preload), as the other served files do; `config` leaves it unset and writes the brain's own config row
+ * engine.rust.multiuser = true before the owner opens (coordinator ruling EMBER-L3-g1-cap:1313-PST, note 1).
  *
  * 1. Protects (both served routes: an ordinary call frame and a call in a transaction the caller holds):
  *    - a claim with 300 sources that include `team` reads the `team` rows, as a claim with two sources does
  *      (an open loop list with no source list, and the reflex pages of a source list), and still no private page;
  *    - a claim with more sources than the brain server reads is refused with a named error
  *      (owner_ipc_protocol, reason claim_invalid), never answered empty;
+ *    - the bound is exact: a claim with 4096 sources (MAX_CLAIM_SOURCES) reads its sources, and one with 4097 is refused
+ *      by name;
  *    - a claim that is not the claim shape (an empty client id, an unknown key) is refused the same way;
  *    - a call with no claim still reads nothing (a missing claim is not a refusal).
  * 2. Fails on: a server that parses a wide claim as no claim (empty answers), or that answers a claim it cannot read
@@ -29,7 +33,7 @@ import { servedConnectionOf } from '../src/core/rust-engine/served/store-returni
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
-import { createRustSource, loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
@@ -73,10 +77,17 @@ const claimOf = (allowedSources: string[]): MemberClaim => ({ clientId: 'wide-cl
 const SLUGS = ['notes/open', 'notes/secret', 'notes/team'];
 const REFLEX_ARGS = [{ sourceIds: ['default', 'team'], privacy: 'none' }, { kind: 'slugs', slugs: SLUGS }];
 
-describeAddon('served calls under a member claim with many sources', () => {
+for (const route of ['env', 'config'] as const) describeAddon(`served calls under a member claim with many sources (${route} route)`, () => {
   beforeAll(async () => {
-    process.env.GBRAIN_RUST_MULTIUSER = '1';
-    dir = mkdtempSync(join(tmpdir(), 'gbrain-claim-sources-'));
+    dir = mkdtempSync(join(tmpdir(), `gbrain-claim-sources-${route}-`));
+    if (route === 'env') process.env.GBRAIN_RUST_MULTIUSER = '1';
+    else {
+      delete process.env.GBRAIN_RUST_MULTIUSER;
+      const seed = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir });
+      await seed.connect({ engine: 'rust', database_path: dir } as never);
+      await seed.setConfig(RUST_MULTIUSER_CONFIG_KEY, 'true');
+      await seed.disconnect();
+    }
     owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: {
       verify: {
         verify: async (_engine, t) => { if (t !== TOKEN) throw new Error('Invalid token'); return { principal: { kind: 'legacy_token', id: 'owner' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null }; },
@@ -84,6 +95,7 @@ describeAddon('served calls under a member claim with many sources', () => {
       },
     } });
     await owner.connect({ engine: 'rust', database_path: dir } as never);
+    expect(owner.multiuser).toBe(true);
     await createRustSource(owner, 'team', {});
     await owner.putPage('notes/open', NOTE('Open', 'Open text.'), { sourceId: 'default' });
     await owner.putPage('notes/secret', NOTE('Secret', 'Private text.', { visibility: 'private' }), { sourceId: 'default' });
@@ -133,6 +145,16 @@ describeAddon('served calls under a member claim with many sources', () => {
     }
     const refused = { frame: REFUSED, txn: REFUSED };
     expect(got).toEqual({ 'more sources than the server reads': refused, 'an empty client id': refused, 'an unknown key': refused });
+  });
+
+  test('the bound is exact: a claim with 4096 sources reads its sources, and one with 4097 is refused by name', async () => {
+    const got: Record<string, unknown> = {};
+    for (const n of [4096, 4097]) {
+      const loops = await sendMember('listOpenLoops', [{}], claimOf(sources(n)));
+      got[`${n} sources`] = { frame: view(loops.frame, field('source_id')), txn: view(loops.txn, field('source_id')) };
+    }
+    const REFUSED = 'owner_ipc_protocol:claim_invalid';
+    expect(got).toEqual({ '4096 sources': { frame: ['default', 'team'], txn: ['default', 'team'] }, '4097 sources': { frame: REFUSED, txn: REFUSED } });
   });
 
   test('a call with no claim still reads nothing, on both routes', async () => {
