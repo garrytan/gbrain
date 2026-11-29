@@ -323,6 +323,25 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(await w.primary.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
   }, 120_000);
 
+  test('A2: a record write that fails as the run records its switch removes the probe token it just minted', async () => {
+    let fail = true;
+    const fs: SwapFs = { ...REAL_FS, rename: (from, to) => { if (fail && to.endsWith('run.json') && readFileSync(from, 'utf8').includes('"state": "switched"')) { fail = false; throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); } REAL_FS.rename(from, to); } };
+    const w = await open({ fs });
+    w.deps.probeCredential = rigCredential(w);
+    let probed = false;
+    w.deps.prober = async () => { probed = true; return { effective_engine: 'rust', database_path: w.deps.rustStore, ok: true }; };
+    const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
+    expect((error as { code?: string }).code).toBe('ENOSPC');
+    expect(probed).toBe(false);
+    const runId = readSwapRecord(w.deps.recordPath)!.run_id;
+    // The token was minted, then removed: its row is revoked and both owner keys are gone.
+    const rows = await probeRows(w, runId);
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.revoked_at).not.toBeNull();
+    expect(await w.rig.rust.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
+    expect(await w.rig.rust.getConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY)).toBeNull();
+  }, 120_000);
+
   test('failback never carries a probe token row or the owner token keys back to the old engine', async () => {
     const w = await open();
     w.deps.probeCredential = rigCredential(w);
