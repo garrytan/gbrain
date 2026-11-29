@@ -920,6 +920,9 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     if stored.format_version < legacy_postings::DROPPED_AT_FORMAT {
         legacy_postings::delete_all(&mut *tx)?;
     }
+    // Format 15 keeps core edit notices (`core_edit_notices.rs`, `core_edit_notices::ADDED_AT_FORMAT`). No earlier
+    // format holds one, so the family starts empty and the step writes no record; the number keeps a build without
+    // the family from opening the brain.
     stored.format_version = target;
     put_json(&mut *tx, &keys::meta("format"), &stored)?;
     tx.commit()?;
@@ -1357,10 +1360,10 @@ mod older_build_tests {
             assert_refused(&dir, &known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list: every format from 1 to 9, then 12, 13 and its own (formats 10 and
-        // 11 belong to other lanes and are not opened).
+        // This build's own list: every format from 1 to 9, then 12, 13, 14 and its own (formats 10
+        // and 11 belong to other lanes and are not opened).
         let mut own: Vec<u32> = (1..=9).collect();
-        own.extend([12, 13, FORMAT_VERSION]);
+        own.extend([12, 13, 14, FORMAT_VERSION]);
         assert_eq!(FORMAT_VERSIONS, own.as_slice());
     }
 }

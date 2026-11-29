@@ -41,6 +41,10 @@ const BY_PAGE: u8 = 0x02;
 const PENDING: u8 = 0x01;
 /// The index value of an acknowledged row.
 const ACKED: u8 = 0x00;
+/// The store format that added this family (rust/docs/store/format.md, row 15). The family starts empty, so the
+/// upgrade to it writes no record; the number keeps a build without the family from opening a brain whose writes and
+/// purges must keep the notices in step. A renumber at merge changes this and `FORMAT_VERSION` together.
+pub const ADDED_AT_FORMAT: u32 = 15;
 /// The id counter (`core_edit_notices_id_seq`).
 pub(crate) const COUNTER: &str = "next_core_edit_notices_id";
 /// `LIMIT 50` of `listPendingCoreEditNotices`.
@@ -534,6 +538,10 @@ impl Store {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "core_edit_notices/format_tests.rs"]
+mod format_tests;
 
 #[cfg(test)]
 mod tests {

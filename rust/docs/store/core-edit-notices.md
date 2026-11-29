@@ -51,9 +51,10 @@ An id is never reused: the counter only goes up, also after a delete.
 Byte order of the index is the order the SQL asks for: `ORDER BY source_id COLLATE "C", slug COLLATE "C"`. A source or slug
 that is a prefix of another sorts first, because the NUL that ends its part sorts below every other byte.
 
-Format. The family writes nothing until a notice is filed, and an older build ignores tag `2`. Format 15 is allotted to this
-family so that an older build refuses a brain that holds notices ([format.md](format.md), row 15, `reserved`); `FORMAT_VERSION`
-is not changed here, and the step that ships 15 only moves the number (it creates nothing and rewrites nothing).
+Format. Store format 15 adds this family ([format.md](format.md), row 15; `core_edit_notices::ADDED_AT_FORMAT`). No earlier
+format holds a notice, so the upgrade to 15 creates nothing and rewrites nothing: it moves only the number, and the family starts
+empty. A build that stops at format 14 would ignore tag `2` in its writes and purges, so it refuses a format-15 brain with
+`format_unknown` and changes nothing (`core_edit_notices/format_tests.rs` pins the upgrade from 14 and from 8 and the refusal).
 
 ## Members
 

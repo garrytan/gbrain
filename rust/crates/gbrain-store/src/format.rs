@@ -61,11 +61,16 @@ use std::path::Path;
 ///   upgrade deletes every one in its one write transaction (`legacy_postings.rs`); a format-13
 ///   brain keeps its pending keyword records, which live under `R`, not `T`. The addon's
 ///   `searchKeyword` answers as `searchKeywordArm` (`search.rs`). A build that stops at format 13
-///   refuses a format-14 brain. The trunk may renumber this at merge by landing order: change this
-///   constant only; every test and the upgrade read it.
-pub const FORMAT_VERSION: u32 = 14;
+///   refuses a format-14 brain (`legacy_postings::DROPPED_AT_FORMAT` is 14).
+/// - 15 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): the store keeps core edit notices (tag `2`, `core_edit_notices.rs`). The family starts
+///   empty, so the upgrade writes no record and moves only the number. A build that stops at format
+///   14 would leave the notices out of its writes and purges, so it refuses a format-15 brain with
+///   `format_unknown` and changes nothing. The trunk may renumber this at merge by landing order:
+///   change this constant and `core_edit_notices::ADDED_AT_FORMAT` together.
+pub const FORMAT_VERSION: u32 = 15;
 /// Every format version this build can open. Addon exports list these as `formatVersions`.
-pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, FORMAT_VERSION];
+pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, FORMAT_VERSION];
 
 pub const FORMAT_FILE: &str = "FORMAT";
 pub const RECORDS_FILE: &str = "records.redb";

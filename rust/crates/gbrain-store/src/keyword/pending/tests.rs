@@ -1,5 +1,5 @@
 //! Pending keyword postings: reads answer as the scan while records are pending, a failed fold
-//! keeps the store as it was, a brain at format 8, 9, 12 or 13 opens at this build's format with the
+//! keeps the store as it was, a brain at format 8, 9, 12, 13 or 14 opens at this build's format with the
 //! same answers, an older build refuses a brain this build wrote, and a damaged pending record is
 //! refused.
 
@@ -130,11 +130,11 @@ fn a_fold_that_fails_keeps_the_store_as_it_was() {
     });
 }
 
-/// A brain at every format this build opens from 8 on (8, 9, 12 and 13) opens at this build's format
+/// A brain at every format this build opens from 8 on (8, 9, 12, 13 and 14) opens at this build's format
 /// with the same answers, and its next writes stage pending records that every read applies.
 #[test]
 fn a_brain_at_each_earlier_format_from_8_opens_at_this_format_with_the_same_answers() {
-    assert_eq!(earlier_formats(), [8, 9, 12, 13]);
+    assert_eq!(earlier_formats(), [8, 9, 12, 13, 14]);
     for version in earlier_formats() {
         let kv = mem_kv();
         let store = open(&kv).unwrap();
@@ -235,10 +235,10 @@ fn a_format_12_brain_upgrades_writing_only_the_format_record() {
 }
 
 /// A build that stops at any earlier format this build opens from 8 on (its list ends there: 8,
-/// 9, 12 or 13) refuses a brain this build wrote, before it changes anything.
+/// 9, 12, 13 or 14) refuses a brain this build wrote, before it changes anything.
 #[test]
 fn every_build_that_stops_before_this_format_refuses_a_brain_this_build_wrote() {
-    assert_eq!(earlier_formats(), [8, 9, 12, 13]);
+    assert_eq!(earlier_formats(), [8, 9, 12, 13, 14]);
     let kv = mem_kv();
     let store = open(&kv).unwrap();
     with_fold_at(i64::MAX, || {
