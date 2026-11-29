@@ -784,18 +784,14 @@ export async function submitAutoDrains(
       // which would otherwise over-count the daily cap). The
       // single-instance autopilot lock + the unique idempotency
       // index make this pre-check race-free.
-      const dupe = await engine.executeRaw<{ one: number }>(
-        `SELECT 1 AS one FROM minion_jobs WHERE idempotency_key = $1 LIMIT 1`,
+      // A job that finished cleanly at its window with backlog left does not close the day: the next
+      // continuation key (`<day key>:<n>`) reopens the source, still bounded by the daily cap above.
+      const prior = await engine.executeRaw<{ status: string; stopped: string | null; failures: number | null }>(
+        `SELECT status, result->>'stopped' AS stopped, (result->>'failure_count')::int AS failures FROM minion_jobs
+          WHERE idempotency_key = $1 OR left(idempotency_key, length($1::text) + 1) = $1::text || ':' ORDER BY id DESC`,
         [dayKey],
       );
-      if (dupe.length > 0) {
-        // A job that finished cleanly at its window with backlog left does not close the day: the next
-        // continuation key (`<day key>:<n>`) reopens the source, still bounded by the daily cap above.
-        const prior = await engine.executeRaw<{ status: string; stopped: string | null; failures: number | null }>(
-          `SELECT status, result->>'stopped' AS stopped, (result->>'failure_count')::int AS failures FROM minion_jobs
-            WHERE idempotency_key = $1 OR left(idempotency_key, length($1::text) + 1) = $1::text || ':' ORDER BY id DESC`,
-          [dayKey],
-        );
+      if (prior.length > 0) {
         const last = prior[0]!;
         if (last.status !== 'completed' || last.stopped !== 'window' || Number(last.failures ?? 0) > 0) continue; // queued/drained/failed today
         idemKey = `${dayKey}:${prior.length}`;
