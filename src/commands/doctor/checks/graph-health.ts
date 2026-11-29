@@ -405,6 +405,7 @@ export const timelineHistoryEntry: DoctorEntry = {
     'facts_redaction_marker',
     'fact_bulk_dates',
     'loop_facts_drift',
+    'people_promotions_pending',
     'ontology_facts_fenced',
     'stale_frontmatter_keys',
     'maintenance_write_drift',

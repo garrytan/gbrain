@@ -177,6 +177,7 @@ SOURCES (multi-repo / multi-brain)
   sources purge [<id>]               Permanently delete archived sources
   sources status                     Per-source dashboard (sync lag, embed coverage)
   guests init [--writer <w>] [--yes] Set up a guest source for outside guests' notes
+  people candidates                  People your chats keep mentioning who have no page yet
   sources --help                     Full subcommand list (rename, default, attach,
                                      current, federate, set-cr-mode, webhook, harden, ...)
   sync --all                         Sync all sources with a local_path
