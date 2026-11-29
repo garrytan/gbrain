@@ -291,14 +291,30 @@ export class FollowChild {
 
   /**
    * A child that started as a client and now owns the store: its copy of follower.json is from its start, so before its
-   * first owner write it takes the waiting lag samples and the lag histograms the last owner wrote since (same seed and
-   * evidence epoch only). Nothing else in the file is reread here.
+   * first owner write it takes what the last owner wrote since: the waiting lag samples, the lag histograms and the
+   * fingerprint evidence (mismatch counts, probe, allocator check), from a file of the same seed and of its own or the
+   * current evidence epoch. A missing or unreadable file, or one of another seed or epoch, may have held mismatches:
+   * the probe and allocator check start over and coverage is invalid, so criterion 7 cannot pass until a full pass
+   * earns them again. Nothing else in the file is reread here.
    */
   private promoted(): void {
     const file = this.file;
     if (!file) return;
-    const disk = readFollowerFile(this.o.dir); // null for a missing or unreadable file: nothing to take in
-    if (!disk || disk.seed_id !== file.seed_id || (disk.evidence_epoch ?? null) !== (file.evidence_epoch ?? null)) return;
+    const disk = readFollowerFile(this.o.dir); // null for a missing or unreadable file
+    const epoch = disk?.evidence_epoch ?? null;
+    const current = this.o.epochId ? this.o.epochId() : (file.evidence_epoch ?? null);
+    const isObject = (v: unknown): boolean => typeof v === 'object' && v !== null;
+    if (!disk || disk.seed_id !== file.seed_id || (epoch !== (file.evidence_epoch ?? null) && epoch !== current)
+      || !isObject(disk.fingerprints) || !isObject(disk.probe) || !isObject(disk.allocators)) {
+      file.probe = NOT_RUN_PROBE;
+      file.allocators = { verified: false, checked_at: null };
+      this.invalidate('promoted_evidence_unreadable');
+      return;
+    }
+    if (epoch !== (file.evidence_epoch ?? null)) file.evidence_epoch = epoch; // the last owner already moved to the current epoch
+    file.fingerprints = disk.fingerprints;
+    file.probe = disk.probe;
+    file.allocators = disk.allocators;
     if (disk.lag && typeof disk.lag === 'object') file.lag = disk.lag;
     this.deferred.clear(); // the file is the record of what is still waiting: a sample this child wrote before may since have been taken
     file.pending_lag = disk.pending_lag;
@@ -553,8 +569,11 @@ export class FollowChild {
         boundary = 'fingerprint';
         const rust = await store.factFingerprints(e.rows.map((r) => r.fact ?? ''));
         const pairs = e.fp.filter((p): p is FingerprintPair => p !== null);
+        const bad = countFingerprintMismatches(pairs, rust);
         file.fingerprints.checked_rows += pairs.length;
-        file.fingerprints.mismatches += countFingerprintMismatches(pairs, rust);
+        file.fingerprints.mismatches += bad;
+        // A mismatch is on disk before the next event, or coverage waits for a full pass (which reruns the fact check).
+        if (bad > 0 && !this.write(true, true)) this.invalidate('fingerprint_unrecorded');
       }
     } catch (error) {
       this.o.onRustError?.(boundary, error);
@@ -614,8 +633,13 @@ export class FollowChild {
         const texts = a.texts as string[];
         const sql = a.sql as FingerprintPair[];
         const rust = await store.factFingerprints(texts);
+        const bad = sql.length === texts.length ? countFingerprintMismatches(sql, rust) : texts.length;
         file.fingerprints.checked_rows += texts.length;
-        file.fingerprints.mismatches += sql.length === texts.length ? countFingerprintMismatches(sql, rust) : texts.length;
+        file.fingerprints.mismatches += bad;
+        // A mismatch is on disk, durably, before it is acknowledged: a worker killed after the answer keeps it. When that
+        // write fails the check is refused, so reconcile keeps the facts queued; the count stays in memory (it may be
+        // counted again by the retry, which can only hold criterion 7 failed, never pass it).
+        if (bad > 0 && !this.write(true, true)) throw Object.assign(new Error('the fingerprint mismatch was not recorded'), { code: 'fingerprint_unrecorded' });
         return { checked: texts.length };
       }
       case 'watermark': {
@@ -700,8 +724,8 @@ export class FollowChild {
     return { ...this.file!.watermark };
   }
 
-  /** False only when the write was attempted and failed. */
-  private write(force: boolean): boolean {
+  /** False only when the write was attempted and failed. `durable`: flushed to disk before it returns (`writeFollowerFile`). */
+  private write(force: boolean, durable = false): boolean {
     const file = this.file;
     if (!file || !this.owner()) return true;
     const at = this.now();
@@ -712,6 +736,6 @@ export class FollowChild {
     if (this.deferred.size) file.pending_lag = Object.fromEntries([...this.deferred].map(([relation, mark]) => [relation, { ...mark }])); else delete file.pending_lag;
     file.queue_depth = this.servingQueued + this.depth;
     file.lag_ms = this.waiting.length ? Math.max(0, at - Math.min(...this.waiting)) : 0;
-    try { writeFollowerFile(this.o.dir, file); return true; } catch { return false; /* a full disk loses the status, never the follower */ }
+    try { writeFollowerFile(this.o.dir, file, { durable }); return true; } catch { return false; /* a full disk loses the status, never the follower */ }
   }
 }
