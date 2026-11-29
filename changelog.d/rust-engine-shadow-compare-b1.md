@@ -3,7 +3,7 @@
 ### Changed
 - The write comparison now covers 11 writes: the five from before plus `refreshPageBody`, `setEmotionalWeightBatch`, `removeLinksByPagesAndSource`, `markPagesExtractedBatch`, `markPagesAttendanceBlocked` and `setPageEmbeddingSignature`. Each of them counts toward criterion 5 like the first five. The comparison also reads three page columns it could not see before (`links_extracted_at`, `links_attendance_blocked_revision`, `embedding_signature`).
 - The swap report and the guide name the page and link writes that are still not compared (18 of them, down from 24), including `restorePage`, `purgeDeletedPages` and `sealSegmentedPage`.
-- The shadow evidence starts a new epoch (adapter version 40): comparisons counted under the old rules no longer count, so criterion 5 counts again from zero after the upgrade.
+- The shadow evidence starts a new epoch (adapter version 47): comparisons counted under the old rules no longer count, so criterion 5 counts again from zero after the upgrade.
 - Where writes are sampled (tests, and later builds), a sampled write of the six new kinds does one more read before it saves, as the first five already did. The read that turns page ids into pages has the same 2-second database time limit as the other sampling reads, so a lookup stuck behind a lock gives up instead of holding a database connection.
 - The soft deletes (`softDeletePage`, `softDeletePages`) and `stripStaleFrontmatterKeys` stay out of the comparison and are counted `capability_missing`, a named loss. The comparison cannot see a soft-deleted page's links, and two of them hand their slug or id list to the database driver, which reads it just after the call, so no copy taken at the call can match a list the caller changes right after it.
 
