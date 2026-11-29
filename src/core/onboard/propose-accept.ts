@@ -2,8 +2,9 @@
  * propose-accept.ts: answering a proposed job and seeing what came of it (onboard --propose, PR 1a).
  *
  *   - Every `gbrain propose` listing on the owner's terminal stores what it printed (onboarding.first_session's
- *     propose_last_list: per entry the signal and the estimate shown), so `accept <rank> --expect <signal>` resolves
- *     against what the owner read and keeps the estimate they saw. MCP propose_jobs stores nothing.
+ *     propose_last_list: an id, the window, per entry the signal and the estimate shown), so
+ *     `accept <rank> --expect <signal>@<list id>` resolves against the exact list the owner read and keeps the estimate they
+ *     saw. MCP propose_jobs stores nothing; propose_decide takes the window the caller listed with.
  *   - Accepting is a transition: the first accept stores the estimate and the job's own items, unchanged by repeats.
  *   - Accept returns a read-only first-unit brief (page refs and an instruction, never page text) on the CLI and MCP.
  *   - Status measures progress on the accepted job's own items only, then lists the ledger actions an agent logged with
@@ -35,12 +36,23 @@ export type ProposeTarget =
   | { ok: true; signal: ProposeSignal; rank: number | null; days: number; estimate: Estimate | null; list_id: string | null }
   | { ok: false; code: 'invalid_params' | 'propose_list_stale' | 'propose_list_changed'; message: string; suggestion: string };
 
-/** Resolve `accept|decline <signal|rank> [--expect <signal>]` against the last printed list. Reads only. */
-export async function resolveProposeTarget(engine: BrainEngine, raw: string | undefined, expect?: string, now = new Date()): Promise<ProposeTarget> {
+/**
+ * Resolve `accept|decline <signal|rank> [--expect <signal>[@<list id>]]` against the last printed list. Reads only.
+ * With a list id, the answer binds to that exact listing (window, rate and estimate), not just to the signal at that rank.
+ */
+export async function resolveProposeTarget(engine: BrainEngine, raw: string | undefined, expectArg?: string, now = new Date()): Promise<ProposeTarget> {
   const signals = PROPOSE_SIGNALS.join(', ');
-  if (expect !== undefined && !isProposeSignal(expect)) return { ok: false, code: 'invalid_params', message: `--expect needs a signal; nothing was recorded.`, suggestion: `Pass one of ${signals}.` };
+  const [expect, expectList] = expectArg === undefined ? [undefined, undefined] : expectArg.split('@', 2) as [string, string | undefined];
+  if (expect !== undefined && (!isProposeSignal(expect) || (expectArg!.includes('@') && !/^[0-9a-f]{8}$/.test(expectList ?? '')))) {
+    return { ok: false, code: 'invalid_params', message: `--expect needs a signal, optionally with the list id the listing printed (owe_reply@1a2b3c4d); nothing was recorded.`, suggestion: `Pass one of ${signals}.` };
+  }
   const list = await readProposeListReceipt(engine);
   const fresh = !!list && now.getTime() - Date.parse(list.at) <= PROPOSE_LIST_MAX_AGE_MS;
+  if (expectList && (!fresh || list!.list_id !== expectList)) {
+    return fresh
+      ? { ok: false, code: 'propose_list_changed', message: `The list you read (${expectList}) was replaced by a newer listing (${list!.list_id}), so its window, rate or estimate may differ. Nothing was recorded.`, suggestion: `Run gbrain propose --days ${list!.days} and choose again.` }
+      : { ok: false, code: 'propose_list_stale', message: `The list you read (${expectList}) is not the stored list from the last 3 days; nothing was recorded.`, suggestion: 'Run gbrain propose, then answer from the list it prints.' };
+  }
   if (isProposeSignal(raw)) {
     if (expect && expect !== raw) return { ok: false, code: 'invalid_params', message: `${raw} and --expect ${expect} name different jobs; nothing was recorded.`, suggestion: `Pass the signal once, for example gbrain propose accept ${raw}.` };
     const entry = fresh ? list!.entries.find(e => e.signal === raw) : undefined;
@@ -97,17 +109,20 @@ export async function answerProposal(engine: BrainEngine, opts: {
   const days = opts.days ?? PROPOSE_DEFAULT_DAYS;
   let estimate: Estimate | null = opts.estimate ?? null;
   let items: Cite[] = [];
+  let current: Estimate | null = null;
   if (opts.decision === 'accepted') {
     const r = await proposeJobs(engine, { days, now: opts.now, sourceIds: opts.sourceIds, forCaller: opts.forCaller });
     const job = r.jobs.find(j => j.signal === opts.signal);
     estimate ??= job?.estimate ?? null;
-    items = await firstUnitItems(engine, opts.signal, job?.cites ?? [], { days, now: opts.now, sourceIds: opts.sourceIds, forCaller: opts.forCaller, limit: ACCEPT_ITEMS_MAX });
+    current = job?.estimate ?? null;
+    items = await firstUnitItems(engine, opts.signal, job?.cites ?? [], { days, now: opts.now, sourceIds: opts.sourceIds, forCaller: opts.forCaller, limit: ACCEPT_ITEMS_MAX, dedupeWaiting: !r.off.includes('waiting_on_you') });
   }
   const d = await decideProposal(engine, { signal: opts.signal, decision: opts.decision, by: opts.by, now: opts.now, estimate, items });
   const state = d.state;
   const out: ProposalAnswer = {
     signal: opts.signal, decision: opts.decision, verified: d.verified, already: d.already, rank: opts.rank ?? null,
-    estimate: state?.decision === 'accepted' ? state.estimate ?? null : null, accepted_at: state?.decision === 'accepted' ? state.at : null,
+    // A remote caller sees the estimate under its own scope, never one stored from the owner's wider view or rate.
+    estimate: state?.decision !== 'accepted' ? null : opts.forCaller ? current : state.estimate ?? null, accepted_at: state?.decision === 'accepted' ? state.at : null,
   };
   if (opts.decision === 'accepted') out.brief = { preview: true, signal: opts.signal, action: BRIEF_ACTION[opts.signal], items: items.slice(0, opts.signal === 'meeting_prep' ? 1 : 3), command: CORE_COMMAND[opts.signal] };
   return out;
@@ -117,14 +132,15 @@ export type Measured =
   | { status: 'measured'; done: number; of: number; what: string }
   | { status: 'not_measured'; why: string }
   | { status: 'unavailable'; why: string };
-export type Logged = { status: 'logged'; actions: number } | { status: 'unavailable'; why: string };
+/** partial: the ledger scan hit its bound, so actions is a floor. */
+export type Logged = { status: 'logged'; actions: number; partial: boolean } | { status: 'unavailable'; why: string };
 export interface StatusRow { signal: ProposeSignal; accepted_at: string; estimate: Estimate | null; items: number; measured: Measured; logged: Logged }
 export interface ProposeStatus { schema: 'gbrain.propose_status'; schema_version: 1; as_of: string; jobs: StatusRow[] }
 
 const MEASURE_WHAT: Partial<Record<ProposeSignal, string>> = {
   owe_reply: 'threads whose reply loop closed as done since you accepted',
   waiting_on_you: 'promises or decisions closed as done since you accepted',
-  meeting_prep: 'meetings that gained a linked prep page since you accepted',
+  meeting_prep: 'meetings that gained a linked page written before the meeting started, since you accepted',
 };
 
 const refs = (items: Cite[]) => items.map(i => `${i.source_id}/${i.slug}`).join('\u001f');
@@ -144,6 +160,7 @@ async function measure(engine: BrainEngine, signal: ProposeSignal, st: ProposalS
       : await engine.executeRaw<{ ref: string }>(
         `SELECT DISTINCT (t.source_id || '/' || t.slug) AS ref FROM links k JOIN pages f ON f.id = k.from_page_id JOIN pages t ON t.id = k.to_page_id
           WHERE f.deleted_at IS NULL AND t.deleted_at IS NULL AND f.type NOT IN ('meeting', 'email', 'conversation') AND f.created_at >= $2::timestamptz
+            AND to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS') < t.frontmatter->>'start'
             AND (t.source_id || '/' || t.slug) = ANY(string_to_array($1::text, chr(31)))`, [refs(items), st.at]);
     return { status: 'measured', done: rows.length, of: items.length, what };
   } catch (e) {
@@ -157,7 +174,7 @@ async function logged(engine: BrainEngine, signal: ProposeSignal, since: string,
     const [{ scanActions }, { countedActions }] = await Promise.all([import('../ledger/store.ts'), import('../ledger/totals.ts')]);
     const scan = await scanActions(engine, { kind: 'brain' }, new Date(since), now);
     const rows = countedActions(scan.rows).filter(r => r.record.action.status === 'done' && r.record.approval?.rule === `propose:${signal}`);
-    return { status: 'logged', actions: rows.length };
+    return { status: 'logged', actions: rows.length, partial: scan.partial };
   } catch (e) {
     rethrowCapabilityRefusal(e);
     return { status: 'unavailable', why: `the ledger read failed (${e instanceof Error ? e.name : 'error'}); run gbrain doctor --json` };

@@ -1665,6 +1665,7 @@
     "promote_guest_note.slug",
     "promote_guest_note.source_id",
     "promote_guest_note.to",
+    "propose_decide.days",
     "propose_decide.decision",
     "propose_decide.signal",
     "propose_jobs.days",

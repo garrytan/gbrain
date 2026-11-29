@@ -101,7 +101,7 @@ export interface ProposeResult {
   empty?: { code: 'propose_nothing_found'; fix: { next: 'run'; argv: string[] } | { next: 'tell_user_to_run'; command: string; where: string } };
 }
 
-interface Found { count: number; cites: Cite[]; units: number; capped: boolean; threads?: Set<string> }
+interface Found { count: number; cites: Cite[]; units: number; capped: boolean; threads?: Set<string>; keyThreads?: Array<string | null> }
 type Scope = string[] | null;
 /** The page read filter: everything for the owner's local lanes, the caller's own read policy for a remote call. */
 type Vis = ((alias: string) => string) | null;
@@ -125,15 +125,16 @@ async function loopSignal(engine: BrainEngine, scope: Scope, vis: Vis, since: Da
        FROM open_loops l
       WHERE l.status = 'open' AND l.loop_type = ANY(string_to_array($2::text, ',')) AND l.last_activity_at >= $3::timestamptz AND ${srcSql('l', 1)} AND ${gate}
       ORDER BY l.last_activity_at DESC, l.id LIMIT ${ROW_CAP}`, [srcParam(scope), types.join(','), since.toISOString()]);
-  const keys = new Set<string>();
+  const keys = new Map<string, string | null>();
   const threads = new Set<string>();
   const cites: Cite[] = [];
   for (const r of rows) {
-    keys.add(key(r));
-    if (r.thread_id) threads.add(`${r.source_id}/${r.thread_id}`);
+    const thread = r.thread_id ? `${r.source_id}/${r.thread_id}` : null;
+    if (!keys.has(key(r))) keys.set(key(r), thread);
+    if (thread) threads.add(thread);
     if (r.page_slug) addCite(cites, { source_id: r.source_id, slug: r.page_slug });
   }
-  return { count: keys.size, cites, units: keys.size, capped: rows.length >= ROW_CAP, threads };
+  return { count: keys.size, cites, units: keys.size, capped: rows.length >= ROW_CAP, threads, keyThreads: [...keys.values()] };
 }
 interface LoopRow { source_id: string; loop_type: string; counterparty_email: string | null; counterparty_slug: string | null; thread_id: string | null; page_slug: string | null; id: number }
 
@@ -142,7 +143,7 @@ const likeEscape = (s: string) => s.replace(/[\\%_]/g, m => '\\' + m);
 
 async function meetingPrep(engine: BrainEngine, scope: Scope, vis: Vis, now: Date, days: number): Promise<Found> {
   const from = new Date(now.getTime() - 4 * days * 86_400_000);
-  const to = new Date(now.getTime() + days * 86_400_000);
+  const to = new Date(now.getTime() + Math.max(days, 7) * 86_400_000);
   const rows = await engine.executeRaw<{ source_id: string; slug: string; title: string; start: string | null }>(
     `SELECT p.source_id, p.slug, p.title, p.frontmatter->>'start' AS start
        FROM pages p
@@ -177,7 +178,9 @@ async function meetingPrep(engine: BrainEngine, scope: Scope, vis: Vis, now: Dat
     if (prep.length) continue;
     count++;
     upcoming += s.starts.filter(t => t > now.getTime() && t <= weekAhead).length;
-    addCite(cites, s.pages[0]!);
+    // Cite the next occurrence (the one a prep brief is for), else the latest one seen.
+    const next = s.starts.reduce((best, t, i) => (t > now.getTime() && (best < 0 || t < s.starts[best]!) ? i : best), -1);
+    addCite(cites, s.pages[next < 0 ? 0 : next]!);
   }
   return { count, cites, units: upcoming, capped: false };
 }
@@ -272,16 +275,17 @@ export const LOOP_TYPES: Partial<Record<ProposeSignal, string[]>> = { waiting_on
  * The pages a first unit of an accepted job works on: for loop jobs the oldest open items in the window (explicit
  * order, stable tie-break, the caller's own read policy), for the others the job's first cited pages.
  */
-export async function firstUnitItems(engine: BrainEngine, signal: ProposeSignal, cites: Cite[], opts: { days?: number; now?: Date; sourceIds?: string[] | null; forCaller?: boolean; limit?: number } = {}): Promise<Cite[]> {
+export async function firstUnitItems(engine: BrainEngine, signal: ProposeSignal, cites: Cite[], opts: { days?: number; now?: Date; sourceIds?: string[] | null; forCaller?: boolean; limit?: number; dedupeWaiting?: boolean } = {}): Promise<Cite[]> {
   const limit = opts.limit ?? 3;
   const types = LOOP_TYPES[signal];
   if (!types) return cites.slice(0, limit);
-  // A thread that also holds a promise belongs to waiting_on_you, as in the count.
-  const overlap = signal === 'owe_reply'
-    ? `AND NOT EXISTS (SELECT 1 FROM open_loops w WHERE w.source_id = l.source_id AND w.thread_id = l.thread_id AND w.status = 'open'
-         AND w.loop_type = ANY(string_to_array('${LOOP_TYPES.waiting_on_you!.join(',')}', ',')) AND w.last_activity_at >= $3::timestamptz)`
-    : '';
   const vis: Vis = opts.forCaller ? privatePagesFilterForCaller : null;
+  // A thread that also holds a promise the caller can see belongs to waiting_on_you, as in the count.
+  const overlap = signal === 'owe_reply' && opts.dedupeWaiting !== false
+    ? `AND NOT EXISTS (SELECT 1 FROM open_loops w WHERE w.source_id = l.source_id AND w.thread_id = l.thread_id AND w.status = 'open'
+         AND w.loop_type = ANY(string_to_array('${LOOP_TYPES.waiting_on_you!.join(',')}', ',')) AND w.last_activity_at >= $3::timestamptz
+         ${vis ? `AND EXISTS (SELECT 1 FROM pages wp WHERE wp.source_id = w.source_id AND wp.slug = w.page_slug AND wp.deleted_at IS NULL AND ${vis('wp')})` : ''})`
+    : '';
   const since = new Date((opts.now ?? new Date()).getTime() - clampDays(opts.days ?? PROPOSE_DEFAULT_DAYS) * 86_400_000);
   const gate = vis ? `EXISTS (SELECT 1 FROM pages vp WHERE vp.source_id = l.source_id AND vp.slug = l.page_slug AND vp.deleted_at IS NULL AND ${vis('vp')})` : 'TRUE';
   const rows = await engine.executeRaw<Cite>(
@@ -334,7 +338,7 @@ export async function proposeJobs(engine: BrainEngine, opts: { days?: number; no
   // A thread both owed a reply and holding a promise counts once, toward the job with more minutes per unit.
   const owe = found.get('owe_reply');
   const waiting = found.get('waiting_on_you');
-  if (owe?.threads && waiting?.threads) owe.count = owe.units = [...owe.threads].filter(t => !waiting.threads!.has(t)).length;
+  if (owe?.keyThreads && waiting?.threads) owe.count = owe.units = owe.keyThreads.filter(t => !t || !waiting.threads!.has(t)).length;
   const ranked: Array<Omit<ProposedJob, 'rank'>> = [];
   const quiet: ProposeSignal[] = [];
   let resolverError: string | undefined;
@@ -369,7 +373,7 @@ const ANSI = /\u001b\[[0-9;?]*[ -\/]*[@-~]/g;
 
 /** A page title as inert one-line data: escape sequences, bidi controls and markup delimiters removed, capped. */
 export function exampleTitle(title: string): string {
-  return quoteTitle(title.replace(ANSI, ' ').replace(BIDI, ''));
+  return quoteTitle(title.replace(ANSI, ' ').replace(BIDI, '').replace(/[\u0080-\u009f]/g, ''));
 }
 
 /** Titles for the first cited pages of each job, for the owner's own terminal only (never a remote caller). */

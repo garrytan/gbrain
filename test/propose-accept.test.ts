@@ -17,7 +17,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
 import { FIRST_SESSION_KEY } from '../src/core/onboard/first-session.ts';
-import { PROPOSE_MAX_JOBS, PROPOSE_SIGNALS, proposeJobs } from '../src/core/onboard/propose.ts';
+import { PROPOSE_MAX_JOBS, PROPOSE_SIGNALS, exampleTitle, proposeJobs } from '../src/core/onboard/propose.ts';
 import { HOURLY_USD_KEY, MINUTES_PER_UNIT, SIGNALS_OFF_KEY, describeEstimate, estimateFor, minutesKey, readEstimateSettings, roundMinutes } from '../src/core/onboard/propose-estimate.ts';
 import { PROPOSE_LIST_MAX_AGE_MS, answerProposal, proposeStatus, recordProposeList, resolveProposeTarget } from '../src/core/onboard/propose-accept.ts';
 import { proposeOperations } from '../src/core/ops/propose.ts';
@@ -111,8 +111,17 @@ describe('priced job proposals and answers (repo-less PGLite)', () => {
 
   test('accept by rank resolves against the printed list, with --expect guarding against a replaced list', async () => {
     const r = await proposeJobs(engine, { now: NOW, settings: await readEstimateSettings(engine, PROPOSE_SIGNALS, { hourlyUsd: 200 }) });
-    expect(await recordProposeList(engine, r, NOW)).toBeTruthy();
+    const listId = await recordProposeList(engine, r, NOW);
+    expect(listId).toMatch(/^[0-9a-f]{8}$/);
     const first = r.jobs[0]!;
+    expect(await resolveProposeTarget(engine, '1', `${first.signal}@${listId}`, NOW)).toMatchObject({ ok: true, signal: first.signal, list_id: listId });
+    // A newer listing with the same job at the same rank still replaces the offer the owner read (its rate differs).
+    const newer = await recordProposeList(engine, await proposeJobs(engine, { now: NOW, settings: await readEstimateSettings(engine, PROPOSE_SIGNALS, { hourlyUsd: 50 }) }), NOW);
+    expect(await resolveProposeTarget(engine, '1', `${first.signal}@${listId}`, NOW)).toMatchObject({ ok: false, code: 'propose_list_changed' });
+    expect(await resolveProposeTarget(engine, first.signal, `${first.signal}@${listId}`, NOW)).toMatchObject({ ok: false, code: 'propose_list_changed' });
+    expect(await resolveProposeTarget(engine, '1', `${first.signal}@zz`, NOW)).toMatchObject({ ok: false, code: 'invalid_params' });
+    expect(await resolveProposeTarget(engine, '1', `${first.signal}@${newer}`, NOW)).toMatchObject({ ok: true, estimate: { hourly_usd: 50 } });
+    await recordProposeList(engine, r, NOW);
     expect(await resolveProposeTarget(engine, '1', first.signal, NOW)).toMatchObject({ ok: true, signal: first.signal, rank: 1, estimate: { hourly_usd: 200 } });
     const other = r.jobs[1]!.signal;
     expect(await resolveProposeTarget(engine, '1', other, NOW)).toMatchObject({ ok: false, code: 'propose_list_changed' });
@@ -178,12 +187,28 @@ describe('priced job proposals and answers (repo-less PGLite)', () => {
       const s = await proposeStatus(engine, NOW);
       const owe = s.jobs.find(j => j.signal === 'owe_reply')!;
       expect(owe.measured).toMatchObject({ status: 'measured', done: 1, of: 6 });
-      expect(owe.logged).toEqual({ status: 'logged', actions: 0 });
+      expect(owe.logged).toEqual({ status: 'logged', actions: 0, partial: false });
       expect(owe.estimate?.units).toBe(6);
       expect(s.jobs.find(j => j.signal === 'bulk_senders')!.measured.status).toBe('not_measured');
       expect(JSON.stringify(s)).not.toMatch(/"total/);
     } finally {
       await engine.executeRaw(`UPDATE open_loops SET status = 'open', closed_at = NULL WHERE dedup_key IN ('r6', 'r5', 'shared-promise')`, []);
+    }
+  });
+
+  test('meeting prep counts a linked page written before the meeting, not a recap written after it', async () => {
+    const a = await answerProposal(engine, { signal: 'meeting_prep', decision: 'accepted', by: 'cli', now: new Date(NOW.getTime() - 60_000) });
+    const meeting = a.brief!.items[0]!;
+    expect(meeting.slug).toBe('calendar/sync-1');
+    await page(engine, 'notes/sync-recap', { type: 'note', title: 'Notes' }, '# Notes');
+    await engine.addLink('notes/sync-recap', meeting.slug, '', 'mentions', undefined, undefined, undefined, { fromSourceId: 'mail', toSourceId: meeting.source_id });
+    const measured = async () => (await proposeStatus(engine, NOW)).jobs.find(j => j.signal === 'meeting_prep')!.measured;
+    try {
+      expect(await measured()).toMatchObject({ status: 'measured', done: 1, of: 1 });
+      await engine.executeRaw(`UPDATE pages SET created_at = $1::timestamptz WHERE slug = 'notes/sync-recap'`, [day(2)]);
+      expect(await measured()).toMatchObject({ status: 'measured', done: 0, of: 1 });
+    } finally {
+      await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/sync-recap'`, []);
     }
   });
 
@@ -206,6 +231,25 @@ describe('priced job proposals and answers (repo-less PGLite)', () => {
     expect(err.code).toBe('propose_unexpected');
     expect(err.message).toMatch(/reference [0-9a-f-]{12}/);
     expect(err.message).not.toContain('/secret/path');
+  });
+
+  test('a trust-floored remote owner gets the brief without page refs; example titles lose C1 controls', async () => {
+    const decide = proposeOperations.find(o => o.name === 'propose_decide')!;
+    const floored = { engine, remote: true, transport: 'stdio', auth: { minTrust: 'owner_confirmed' } } as never;
+    const r = await decide.handler(floored, { signal: 'owe_reply', decision: 'accepted' }) as { verified: boolean; brief: { items: unknown[]; items_withheld?: string } };
+    expect(r.verified).toBe(true);
+    expect(r.brief).toMatchObject({ items: [], items_withheld: 'trust_floor' });
+    await expect(decide.handler(floored, { signal: 'owe_reply', decision: 'accepted', days: 0 })).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(exampleTitle('Invoice \u009b31mred\u009d0;x')).not.toMatch(/[\u0080-\u009f]/);
+  });
+
+  test('an owed reply with no thread id still counts beside the overlap dedupe', async () => {
+    await upsertOpenLoop(engine, { sourceId: 'mail', dedupKey: 'no-thread', loopType: 'unanswered_inbound', counterpartyEmail: 'q@acme-example.com', summary: 'x', evidence: [], threadId: null as never, pageSlug: 'email/no-thread', detector: 'manual', lastActivityAt: day(-1), openedAt: day(-1) });
+    try {
+      expect((await proposeJobs(engine, { now: NOW })).jobs.find(j => j.signal === 'owe_reply')!.count).toBe(7);
+    } finally {
+      await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key = 'no-thread'`, []);
+    }
   });
 
   test('the help names every signal', () => {

@@ -12,12 +12,12 @@ Jobs your agent could take on (last 7 days, ranked by estimated minutes saved in
    about 25 min, one-time (9 threads × 3 min; estimate)
    Pages: email/intro-acme-example, email/hiring-loop, email/offsite-dates ...
    Do it with: skill reply-drafter (claude-code-user); or: gbrain loops list --type unanswered_inbound
-   Take it: gbrain propose accept 1 --expect owe_reply
+   Take it: gbrain propose accept 1 --expect owe_reply@1a2b3c4d
 2. 2 people are waiting on you for something you promised or a decision you owe.
    about 8 min, one-time (2 people × 4 min; estimate)
    Pages: email/launch-follow-up, email/contract-question
    Do it with: gbrain waiting
-   Take it: gbrain propose accept 2 --expect waiting_on_you
+   Take it: gbrain propose accept 2 --expect waiting_on_you@1a2b3c4d
 Nothing found for: meeting_prep, repeat_question, bulk_senders.
 Estimates are assumptions, not measurements, and jobs overlap, so there is no total. Change one with
 gbrain config set propose.minutes_per_unit.<signal> <minutes>; see dollars with gbrain config set value.hourly_usd <rate>.
@@ -72,23 +72,25 @@ it. Every job keeps that command as `fallback_command` in `--json`.
 
 ## Answering a job
 
-`gbrain propose accept <rank> --expect <signal>` takes the job at that rank in the list you just read; every listing
-prints this exact line. The rank resolves against the last list `gbrain propose` printed for a person on this brain
+`gbrain propose accept <rank> --expect <signal>@<list id>` takes the job at that rank in the exact list you just read;
+every listing prints this line with its own list id. The rank resolves against the last list `gbrain propose` printed for a person on this brain
 (a `--json` run stores nothing, so an agent's listing never moves your ranks), for 3 days:
 
-- `propose_list_changed`: a newer listing put a different job at that rank. Nothing was recorded; run `gbrain propose`
-  and choose again, or pass the signal.
+- `propose_list_changed`: a newer listing replaced the one you read (even with the same job at that rank, its window,
+  rate or estimate can differ). Nothing was recorded; run `gbrain propose` and choose again, or pass the signal.
+  `--expect <signal>` without the list id checks only the job at that rank.
 - `propose_list_stale`: there is no list from the last 3 days. Nothing was recorded; run `gbrain propose` first.
 
 `gbrain propose accept <signal>` and `gbrain propose decline <rank|signal>` work too. Agents call `propose_decide`
-with `{"signal": "...", "decision": "accepted"|"declined"}`.
+with `{"signal": "...", "decision": "accepted"|"declined"}`, plus `days` when they listed with `propose_jobs` over a
+window other than 7 days, so the stored estimate and pages come from the same window.
 
 Accepting keeps the estimate you were shown (your rate included) and the job's pages, and repeating the accept
 changes neither; declining and accepting again starts a new record. Accept then prints a first unit of work, a preview
 that sends, writes and changes nothing:
 
 ```text
-$ gbrain propose accept 1 --expect owe_reply
+$ gbrain propose accept 1 --expect owe_reply@1a2b3c4d
 owe_reply (rank 1): accepted (verified in the stored state).
 Estimate kept: about 25 min, one-time (9 threads × 3 min; estimate).
 First unit (a preview: accepting sent, wrote and changed nothing):
@@ -100,7 +102,9 @@ First unit (a preview: accepting sent, wrote and changed nothing):
 Track it: gbrain propose status
 ```
 
-`propose_decide` returns the same brief as `brief` (page refs only, never titles or text). The answer is stored in the
+`propose_decide` returns the same brief as `brief` (page refs only, never titles or text); a connection with a trust
+floor gets it without page refs (`items_withheld: trust_floor`), and a remote caller sees the estimate under its own
+sources. The answer is stored in the
 first-session record (`onboarding.first_session` in the database config, on a brain with or without a git repository)
 and read back before it is reported: `verified: true` means the store holds it. When the read-back does not match,
 the CLI exits 1 and MCP returns `propose_answer_unverified`; run `gbrain propose --json` to see what is stored.
@@ -112,9 +116,11 @@ the CLI exits 1 and MCP returns `propose_answer_unverified`; run `gbrain propose
 - **Estimate**: the estimate kept at accept.
 - **Measured**: progress on the job's own pages since you accepted. For `owe_reply` and `waiting_on_you`, a page counts
   when one of its loops closed as done (a mute, a drop or an expiry does not count). For `meeting_prep`, a meeting
-  counts when a prep page linked to it was created. `bulk_senders` and `repeat_question` say "not measured" rather
+  counts when a page linking to it was created after you accepted and before the meeting started (a note written
+  afterwards is a recap, not prep). `bulk_senders` and `repeat_question` say "not measured" rather
   than 0. A read that fails says "unavailable", never 0.
-- **Logged**: actions agents logged to the [action ledger](action-ledger.md) with approval rule `propose:<signal>`.
+- **Logged**: actions agents logged to the [action ledger](action-ledger.md) with approval rule `propose:<signal>`
+  ("at least N" when the ledger read hit its bound).
 
 There is no total.
 

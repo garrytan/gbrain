@@ -9090,6 +9090,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "declined"
         ],
         "description": "The user's answer."
+      },
+      "days": {
+        "type": "number",
+        "description": "The window propose_jobs listed with (1-90, default 7), so the kept estimate and pages match what the user saw."
       }
     },
     "scope": "write",

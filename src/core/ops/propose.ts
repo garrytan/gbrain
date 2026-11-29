@@ -33,13 +33,13 @@ async function requireOwner(ctx: OperationContext, action: string): Promise<void
  * Known refusals and classified failures (typed gbrain errors, database faults the dispatcher maps to a repair step)
  * pass through; anything else is logged on the host under a reference id the caller gets instead.
  */
-async function guarded<T>(op: string, fn: () => Promise<T>): Promise<T> {
+async function guarded<T>(op: string, effects: string, fn: () => Promise<T>): Promise<T> {
   try { return await fn(); } catch (e) {
     if (e instanceof OperationError || e instanceof StructuredAgentError || e instanceof GBrainError) throw e;
     if (classifyPgAccessError(e).reason !== 'unknown') throw e;
     const ref = randomUUID().slice(0, 12);
     console.error(`[gbrain ${op} ref=${ref}] ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
-    throw opError('propose_unexpected', `${op} failed unexpectedly (reference ${ref}); nothing was changed that the result does not report.`, `Try again; if it repeats, give the brain owner reference ${ref}.`);
+    throw opError('propose_unexpected', `${op} failed unexpectedly (reference ${ref}); ${effects}`, `Call propose_jobs to read the stored state before trying again; if it repeats, give the brain owner reference ${ref}.`);
   }
 }
 
@@ -68,7 +68,7 @@ const propose_jobs: Operation = {
   cliHints: { name: 'propose-jobs', hidden: true },
   handler: async (ctx, p) => {
     await requireOwner(ctx, 'read');
-    return guarded('propose_jobs', async () => {
+    return guarded('propose_jobs', 'nothing was changed.', async () => {
       const { proposeJobs } = await import('../onboard/propose.ts');
       return proposeJobs(ctx.engine, { days: p.days as number | undefined, sourceIds: await sourceIdsOf(ctx), forCaller: ctx.remote !== false });
     });
@@ -87,6 +87,7 @@ const propose_decide: Operation = {
   params: {
     signal: { type: 'string', required: true, enum: [...PROPOSE_SIGNALS], description: 'The job\'s signal, as propose_jobs returns it.' },
     decision: { type: 'string', required: true, enum: ['accepted', 'declined'], description: 'The user\'s answer.' },
+    days: { type: 'number', description: 'The window propose_jobs listed with (1-90, default 7), so the kept estimate and pages match what the user saw.' },
   },
   scope: 'write',
   annotations: { idempotentHint: true },
@@ -94,20 +95,23 @@ const propose_decide: Operation = {
   handler: async (ctx, p) => {
     await requireOwner(ctx, 'answer');
     const { isProposeSignal } = await import('../onboard/propose.ts');
-    if (!isProposeSignal(p.signal) || (p.decision !== 'accepted' && p.decision !== 'declined')) {
-      throw opError('invalid_params', `signal must be one of ${PROPOSE_SIGNALS.join(', ')}, and decision accepted or declined; nothing was recorded.`,
-        'Pass the signal propose_jobs returned and the user\'s answer.');
+    const days = p.days;
+    if (!isProposeSignal(p.signal) || (p.decision !== 'accepted' && p.decision !== 'declined') || (days !== undefined && !(Number.isInteger(days) && (days as number) >= 1 && (days as number) <= 90))) {
+      throw opError('invalid_params', `signal must be one of ${PROPOSE_SIGNALS.join(', ')}, decision accepted or declined, and days a whole number from 1 to 90; nothing was recorded.`,
+        'Pass the signal propose_jobs returned, the user\'s answer and the days you listed with.');
     }
     const signal = p.signal;
     const decision = p.decision;
-    const r = await guarded('propose_decide', async () => {
+    const r = await guarded('propose_decide', 'whether the answer was stored is unknown (each job in propose_jobs shows its stored decision).', async () => {
       const { answerProposal } = await import('../onboard/propose-accept.ts');
-      return answerProposal(ctx.engine, { signal, decision, by: ctx.remote === false ? 'cli' : 'mcp', sourceIds: await sourceIdsOf(ctx), forCaller: ctx.remote !== false });
+      return answerProposal(ctx.engine, { signal, decision, days: days as number | undefined, by: ctx.remote === false ? 'cli' : 'mcp', sourceIds: await sourceIdsOf(ctx), forCaller: ctx.remote !== false });
     });
     if (!r.verified) {
       throw opError('propose_answer_unverified', `${signal}: the answer did not show up in the stored state, so it is not confirmed (effects unknown).`,
         'Call propose_jobs to read what is stored (each job shows its decision), then answer again.');
     }
+    // The brief's page refs are a read: a connection with a trust floor cannot have them checked against it, so it gets none.
+    if (ctx.remote !== false && ctx.auth?.minTrust && r.brief) return { ...r, brief: { ...r.brief, items: [], items_withheld: 'trust_floor' } };
     return r;
   },
 };

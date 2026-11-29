@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 336583,
-    "stdoutSha256": "7c4e26e02a2e2548ef71ad6e524e2d461c7f3124de969934ea807366e62b439b",
+    "stdoutBytes": 336803,
+    "stdoutSha256": "476498f720358cccb948fd5765d36c0cea95a2b0539dc547c7aa06a9278d462d",
     "toolNames": [
       "remember",
       "entity",
@@ -10449,12 +10449,17 @@
         "mutating": true,
         "name": "propose_decide",
         "parameters": {
+          "days": "number?",
           "decision": "string",
           "signal": "string"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
+            "days": {
+              "description": "The window propose_jobs listed with (1-90, default 7), so the kept estimate and pages match what the user saw.",
+              "type": "number"
+            },
             "decision": {
               "description": "The user's answer.",
               "enum": [
