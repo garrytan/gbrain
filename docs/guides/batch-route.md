@@ -80,9 +80,8 @@ the budget stay unsent and are tried on a later run. When the results arrive,
 gbrain records what Anthropic actually billed, at the batch price, in the same
 usage log the normal route writes to, priced with the same `gbrain pricing set`
 prices the send used (a model with no price counts its hold as spent). When the
-phase runs under an agent's
-daily spending cap, that cap holds the worst case until the results arrive and
-then counts what was actually billed.
+phase runs under an agent's daily spending cap, that cap holds the worst case
+until the results arrive and then counts what was actually billed.
 
 The hold counts against that run's phase budget only. There is no separate
 brain-wide or daily cap for batches; `gbrain batch status` shows the money
