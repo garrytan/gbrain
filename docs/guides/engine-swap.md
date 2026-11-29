@@ -118,6 +118,11 @@ the store fence first: no fence (a run recorded before the fence existed) means 
 place means probe again; a fence the probe already lifted means the probe passed, so the run only finishes and never
 rolls back. The probe on resume is the same fresh-process probe; a config change before `--resume` does not change it.
 
+A run switched by a build without the store fence may already have writes on the Rust store. Its resume records
+that (`unfenced_switch` in the run record) before it fences the store. If the probe then fails, the switch is not
+undone: the config keeps naming the Rust store, every write stays refused, and the run stops `verification_incomplete`
+(`unfenced_switch_probe_failed`). Fix what the probe names, then run `--resume` again.
+
 <a id="write-fence"></a>
 ### The write fence on the Rust store
 
@@ -125,6 +130,10 @@ From just before the switch until the route probe passes, the Rust store refuses
 `engine_swap_write_fenced`, in every process that opens it: a cron sync, a served writer or a second `gbrain`.
 Reads still work, and the probe only reads. The fence is a marker inside the store, bound to the run, so it survives
 a kill and a restart.
+
+The run sets, reads and lifts the fence through the process that has the store open, when one does (a
+`gbrain serve`, the swap's own shadow process), so a long-running server never blocks the fence. When no process has
+the store open, the run opens it for that one call. It never creates a missing store.
 
 - After the probe passes, the run marks the fence `accepted` (writes are admitted again) before it marks the old
   engine cut over. `accepted` is the proof the probe passed.
