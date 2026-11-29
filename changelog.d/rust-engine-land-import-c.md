@@ -1,6 +1,6 @@
 **A Rust brain can read an image page's seal and a page's chunker version, which an image re-import checks.**
 
-`gbrain import` of an unchanged image reads the page's seal and its chunker version before it decides to skip the file. Both reads are now typed engine members: the Rust store answers them, and PGLite and Postgres run the same SQL as before. A Rust brain reaches this check on a re-import only after the next part serves the first import's writes.
+`gbrain import` of an unchanged image reads the page's seal and its chunker version before it decides to skip the file. Both reads are now typed engine members. The Rust store answers them, and PGLite and Postgres run the same SQL as before. A Rust brain reaches this check on a re-import only after the next part serves the first import's writes.
 
 ### Fixed
 - On Postgres and PGLite, both reads stop at a cancelled sync and at the sync's deadline, as the raw statements they replace did.
