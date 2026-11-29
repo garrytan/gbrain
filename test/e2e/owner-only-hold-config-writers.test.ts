@@ -6,7 +6,7 @@
  *    checkpoint or attach writes the config of an owner-only source the primary never held for (a restore with triggers
  *    off). Once that source opens, Postgres stays held; the Rust store must hold the same way.
  * 2. Fails when: one of these writers stops naming `config` in its SET list, so the trigger no longer runs for it, and the
- *    Rust writer's hold no longer matches.
+ *    Rust writer's hold no longer matches; or an attach with a taken name stops rolling the hold back.
  * 3. Real seams: `softDeleteSource`, `restoreSource` and `engine.attachSourcePath` as shipped, and the sync checkpoint's UPDATE
  *    copied from `src/core/persistence/sync-prepare.ts` (it is not exported), against the v322+ trigger. A writer that
  *    changes no row holds nothing.
@@ -84,6 +84,21 @@ const VAULT = 'vault-example';
     await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"owner_only": true}'::jsonb)`, [VAULT]);
     await openVault();
     expect(await held()).toBe(true);
+  });
+
+  test('an attach with a name another source has fails and rolls back the hold', async () => {
+    await engine.executeRaw('DELETE FROM sources WHERE id = $1', ['taken-example']);
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $2, '{}'::jsonb)`, ['taken-example', 'Taken']);
+    try {
+      await unflaggedVault(false);
+      await expect(engine.attachSourcePath(VAULT, '/srv/vault', { name: 'Taken' })).rejects.toThrow();
+      const [row] = await engine.executeRaw<{ name: string; local_path: string | null }>('SELECT name, local_path FROM sources WHERE id = $1', [VAULT]);
+      expect(row).toEqual({ name: VAULT, local_path: null });
+      await openVault();
+      expect(await held()).toBe(false);
+    } finally {
+      await engine.executeRaw('DELETE FROM sources WHERE id = $1', ['taken-example']);
+    }
   });
 
   test('a writer that changes no row holds nothing', async () => {

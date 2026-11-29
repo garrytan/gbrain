@@ -287,6 +287,43 @@ fn inserting_an_owner_only_source_holds_as_sql_does() {
     assert_eq!(flags(&s), (false, false, false), "a refused insert held");
 }
 
+/// `attachSourcePath` with a name another source has fails as the unique name index fails the SQL UPDATE: the whole
+/// statement rolls back, the trigger's hold with it, so the store stays unheld and the row keeps its path and name.
+/// Renaming a source to its own name is not a duplicate and holds as any attach of an owner-only source does.
+#[test]
+fn an_attach_with_a_taken_name_rolls_back_the_hold_as_sql_does() {
+    let open: serde_json::Map<String, Value> =
+        serde_json::from_str(r#"{"owner_only": false}"#).unwrap();
+    let s = store();
+    s.import_relation_with_digests(SEED, "sources", vec![source(true)], &[dig(1)])
+        .unwrap();
+    s.insert_source("other", "Taken", None, &open).unwrap();
+    let refused = s.attach_source_path("vault", "/srv/vault", Some("Taken"), None);
+    assert!(
+        refused.is_err(),
+        "attached a name another source has: {refused:?}"
+    );
+    let vault = s.get_source_by_id("vault").unwrap().unwrap();
+    assert_eq!(vault.name.as_deref(), Some("Vault"));
+    assert_eq!(vault.local_path, None);
+    assert!(s.update_source_config("vault", &open).unwrap());
+    assert_eq!(
+        flags(&s),
+        (false, false, false),
+        "a refused attach held the store"
+    );
+
+    let s = store();
+    s.import_relation_with_digests(SEED, "sources", vec![source(true)], &[dig(1)])
+        .unwrap();
+    assert!(
+        s.attach_source_path("vault", "/srv/vault", Some("Vault"), None)
+            .unwrap()
+    );
+    assert!(s.update_source_config("vault", &open).unwrap());
+    assert_eq!(flags(&s), (true, false, false), "a same-name attach");
+}
+
 /// A refused checkpoint, an archive of an archived source and a restore of an active one change no row, so the sources
 /// trigger does not run and nothing holds.
 #[test]
