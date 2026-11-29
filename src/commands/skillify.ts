@@ -285,7 +285,8 @@ export async function runSkillifyScaffold(args: string[]): Promise<void> {
     throw err;
   }
 
-  const skillDir = join(skillsDir, flags.name);
+  // flags.name passed planScaffold's SKILL_NAME_PATTERN (lowercase kebab-case), so it cannot leave skillsDir.
+  const skillDir = join(skillsDir, flags.name); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
   let recorded = true;
   try {
     recordSkillSave({ saver: 'skillify-scaffold', event: 'pending', dir: skillDir, extra: { skill: flags.name, save_dir_source: target.source, harness: target.harness, agent: target.agent } });

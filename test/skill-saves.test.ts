@@ -249,6 +249,10 @@ describe('gbrain skills save-dir|saved|saves (CLI)', () => {
     expect(routeCommand('skills', ['--json']).command).toBe('skills');
   });
 
+  test('both JSON schemas are checked in', () => {
+    for (const f of ['docs/schemas/skill-save-dir.v1.json', 'docs/schemas/skill-saves.v1.json']) expect(JSON.parse(readFileSync(join(ROOT, f), 'utf8')).$schema).toContain('json-schema.org');
+  });
+
   test('save-dir prints only the folder; --json carries the contract; usage errors exit 2', () => {
     const b = box();
     const env = { ...b.env, CLAUDECODE: '1' };
