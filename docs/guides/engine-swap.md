@@ -265,6 +265,8 @@ A read that differs from the main engine while a table the follower marked dirty
 reason `relation_dirty`: the Rust store is known to be behind there, so the read counts neither as a match nor against
 check 3, and it is not counted as compared. The mark is per process, not per table the read touched, so while any table
 is dirty every differing exact read in that process is set aside this way; a read that matches still counts as a match.
+On a read made under `excludePrivate`, such a row also leaves the privacy question open, so check 6 waits as for any
+unsettled privacy check.
 A read that starts while the same process still holds a committed write it has not yet handed to the Rust copy is
 marked as behind, and a difference on it is `stale` (no reason), the same as other measured lag.
 

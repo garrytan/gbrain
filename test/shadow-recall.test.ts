@@ -373,6 +373,16 @@ describe('a read made under excludePrivate is unsettled by default', () => {
     expect(r).toEqual({ unsettled: 0, diverged: 1 });
   });
 
+  test('a mismatch of such a read taken while a relation was dirty (stale, reason relation_dirty) leaves the privacy question open: the store was known to differ, so it settles nothing', () => {
+    // The child judges privacy before it turns a mismatch stale, so only a clean verdict reaches this row; the row still proves no
+    // compared answer, and a check that could not identify every row also says clean (child-checks.ts privacyVerdict, complete false).
+    expect(unsettled((e) => [priv(e, 'stale', { reason: 'relation_dirty', mismatch: 'diff' })])).toEqual({ unsettled: 1, diverged: undefined });
+    expect(unsettled((e) => [priv(e, 'stale', { reason: 'relation_dirty', mismatch: 'order_diff' })])).toEqual({ unsettled: 1, diverged: undefined });
+    // A completed rerun still settles it, as for every outcome; the same row without the private-read marker opens nothing.
+    expect(unsettled((e) => [priv(e, 'stale', { reason: 'relation_dirty', mismatch: 'diff', rerun: 'matched', sid: 'd.1' })])).toEqual({ unsettled: 0, diverged: 0 });
+    expect(unsettled((e) => [row(e, 'getStats', 'stale', { reason: 'relation_dirty', mismatch: 'diff' })])).toEqual({ unsettled: 0, diverged: 0 });
+  });
+
   test('a brain with no excludePrivate reads never reads as unsettled: its skipped, pending and timed-out rows are about other things, and status, report and the readiness verdict stay as they were', async () => {
     const { dir, epoch } = epochDir();
     appendLedgerRows(dir, [
