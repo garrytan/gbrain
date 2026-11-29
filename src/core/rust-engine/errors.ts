@@ -29,7 +29,8 @@ export function capabilityMissing(capability: Capability, member: string, outcom
  * The named refusals: why a served member refused this one call, as a bounded code. The shadow child records it beside
  * the capability (shadow/classify.ts), so the swap report counts each by name (evidence.ts `uncomparable_by_reason`).
  */
-export type NamedRefusal = 'suppress_flagged_unseeded' | 'owner_only_lineage' | 'withdrawal_overlay';
+export type NamedRefusal = 'suppress_flagged_unseeded' | 'owner_only_lineage' | 'owner_only_closed' | 'withdrawal_overlay'
+  | 'private_grant' | 'folder_rules_unseeded';
 const NAMED_REFUSAL = Symbol('gbrain.namedRefusal');
 
 /** Marks `error` with its named refusal, as a hidden symbol key: the error's text, envelope and JSON stay as they are. */

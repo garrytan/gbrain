@@ -231,7 +231,7 @@ export class MirrorQueue {
       let sid: string | undefined;
       try {
         // The child names this sample by `sid` alone when it asks the serving process about it (samples.ts).
-        sid = this.samples?.add({ op: read.op, args: read.args, result: read.result, access: read.access, at: read.at, gen: read.gen, lsn: read.lsn }, 1024);
+        sid = this.samples?.add({ op: read.op, args: read.args, result: read.result, access: read.access, ...(read.schema_version !== undefined ? { schema_version: read.schema_version } : {}), at: read.at, gen: read.gen, lsn: read.lsn }, 1024);
         line = JSON.stringify({
           t: 'read', id: nextId++, sid, at: read.at, op: read.op, primary_ms: read.primary_ms,
           args: read.args, result: read.result, access: read.access, ...(read.schema_version !== undefined ? { schema_version: read.schema_version } : {}),

@@ -33,7 +33,7 @@ import { titleWholeVectorCandidates } from '../../search/title-statement.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 type FuzzyHit = { slug: string; similarity: number } | null;
 
@@ -104,7 +104,7 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   if (PRIVATE_PAGES_MEMBERS.includes(member) && o.excludePrivate) {
     // `buildVisibilityClause`: the page policy, and the safe-chunks rule unless `requireSafeChunks` says otherwise. A caller
     // whose policy is wider than the store's refuses (private-provenance.ts).
-    out.excludePrivate = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' ? { callerReaders: true, callerRecord: true } : {});
+    out.excludePrivate = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' ? CALLER_RECORD : {});
     out.requireSafeChunks = o.requireSafeChunks ?? true;
   }
   if (o.detail === 'low') out.detailLow = true;
@@ -214,6 +214,7 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
   const options = keywordOptions('countKeywordPages', query, opts);
   if (query.trim() === '') return 0;
+  await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
   options.handles = slugHandles(query, true) ?? [];
   return Number(await storeCall({ member: 'countKeywordPages' }, () => brain.countKeywordPages(query, options)));
 };

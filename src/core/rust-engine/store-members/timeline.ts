@@ -4,7 +4,7 @@ import type { TimelineEntry, TimelineInput, TimelineOpts } from '../../types.ts'
 import { toTimelineEntry } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
-import { storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 export const addTimelineEntry: StoreMember<[slug: string, entry: TimelineInput, opts?: { skipExistenceCheck?: boolean; sourceId?: string }], boolean> =
   (brain, slug, entry, opts) => {
@@ -31,7 +31,7 @@ export const addTimelineEntriesBatch: StoreMember<[entries: TimelineBatchInput[]
 function timelineOptions(opts: TimelineOpts | undefined): Record<string, unknown> {
   const scope = takeOptions('getTimeline', opts, ['limit', 'after', 'before', 'sourceId', 'sourceIds'],
     ['excludePrivate', 'eligibility', 'requireSafeChunks', 'takesHoldersAllowList']);
-  const excludePrivate = storePagePolicy('getTimeline', opts?.excludePrivate, { callerReaders: true, callerRecord: true });
+  const excludePrivate = storePagePolicy('getTimeline', opts?.excludePrivate, CALLER_RECORD);
   const eligibility = opts?.eligibility;
   if (eligibility?.suppressFlagged) refuseMember('getTimeline', 'eligibility.suppressFlagged: the store holds no write-gate receipts of a seeded brain', 'suppress_flagged_unseeded');
   return {
@@ -46,18 +46,12 @@ function timelineOptions(opts: TimelineOpts | undefined): Record<string, unknown
  * Under the lineage form of the owner-only rule, the SQL also hides a row whose own recorded inputs reach owner-only data
  * (`ownerOnlyTimelineAllowedSql`: `derivation_inputs` and the row's `owner_only_marks`). The store keeps neither for a
  * timeline row (owner_only.rs, owner_only_marks.rs), so it serves that form only on a brain that holds no owner-only
- * data (no owner-only source and no mark: the SQL guard is off and the row test hides nothing); otherwise it refuses.
- * The closed form needs no such read: it hides every page while the guard is on, the holding page included.
+ * data (no owner-only source and no mark, a mark the seed dropped included: the SQL guard is off and the row test hides
+ * nothing); otherwise it refuses (`refuseUnmodelledLineage`, `rowLineage`).
  */
-async function refuseUnjudgedLineage(brain: StoreBrain, slug: string, policy: StorePrivacyPolicy | undefined): Promise<void> {
-  if (policy?.ownerOnly !== 'lineage') return;
-  const state: { held?: boolean } = await storeCall({ member: 'getTimeline', slug }, () => brain.ownerOnlyMarkState());
-  if (state.held !== false) refuseMember('getTimeline', 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage', 'owner_only_lineage');
-}
-
 export const getTimeline: StoreMember<[slug: string, opts?: TimelineOpts], TimelineEntry[]> = async (brain, slug, opts) => {
   const scope = timelineOptions(opts);
-  await refuseUnjudgedLineage(brain, slug, scope.excludePrivate as StorePrivacyPolicy | undefined);
+  await refuseUnmodelledLineage(brain, 'getTimeline', scope.excludePrivate as StorePrivacyPolicy | undefined, { slug, rowLineage: true });
   const rows: TimelineEntry[] = await storeCall({ member: 'getTimeline', slug }, () => brain.getTimeline(slug, scope));
   return rows.map((row) => toTimelineEntry(row));
 };

@@ -246,21 +246,23 @@ describe('a shadow sample of each read under excludePrivate', () => {
   }
 });
 
-describe('a shadow sample of each read by a remote caller', () => {
+describe('a shadow sample of each read by a remote caller on a restricted brain', () => {
   // A remote read (MCP) runs inside the caller record remoteCallerAccess builds, under the primary's engine scope, and
-  // the child replays the Rust read under that same record. An unbound credential's record (no member, no grant) must
-  // compare like a read with no record.
+  // the child replays the Rust read under that same record. This brain is restricted (a page names readers), and the
+  // shadow seed copies no folder rules, so the store cannot judge any caller record here: each sample refuses by name.
+  // A remote caller on an unrestricted brain compares (the owner-only describe below).
   for (const read of READS) {
-    withAddon(`${read.op}: an unbound remote caller's sample is a match with the private-read marker`, async () => {
+    withAddon(`${read.op}: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded)`, async () => {
       const rig = await startRig({ primary, isolatedChild: true });
       try {
         rig.rust[read.op] = (...args: unknown[]) => (rust as unknown as Record<string, (...a: unknown[]) => unknown>)[read.op]!(...args);
         await withEngineScope(primary, async () => {
           const access = await remoteCallerAccess(primary, undefined, undefined, 'http', null, undefined, true);
+          expect(access.restricted).toBe(true);
           await withCallerAccess(access, () => read.run(rig.engine, { excludePrivate: true, ...UNREAD }));
         });
         const [row] = await rig.finish(1);
-        expect(row).toMatchObject({ op: read.op, outcome: 'match', private_read: true });
+        expect(row).toMatchObject({ op: read.op, outcome: 'capability_missing', private_read: true, reason: expect.stringMatching(/:folder_rules_unseeded$/) });
         expect(rig.stoppedBy).toBeNull();
       } finally { rig.cleanup(); }
     });
@@ -309,10 +311,11 @@ describe('a read with no private-page policy sends the store what it sent before
   });
 });
 
-describe('a remote MCP read on a brain with members: the shadow compares it, and a non-owner caller sees no page it may not read', () => {
-  // Runs last: adding members makes the brain restricted for every later remote record. Each call goes through the real
-  // MCP dispatch (remoteCallerAccess, withCallerAccess), on the shadow-wrapped primary; the child replays each read on the
-  // Rust brain under the caller's record, schema version included.
+describe('a remote MCP read on a brain with members: a non-owner caller sees no page it may not read, and the Rust side refuses, never serves', () => {
+  // Each call goes through the real MCP dispatch (remoteCallerAccess, withCallerAccess), on the shadow-wrapped primary;
+  // the child replays each read on the Rust brain under the caller's record. A brain with members is restricted, and the
+  // shadow seed copies no folder rules or folder-rule stamps, so the store would show a member a page a folder rule keeps
+  // from them: every member read refuses by name (folder_rules_unseeded) until the seed carries them.
   const call = async (rig: Awaited<ReturnType<typeof startRig>>, tool: string, params: Record<string, unknown>, member?: string) => {
     const out = await dispatchToolCall(rig.engine, tool, params, { remote: true, transport: 'stdio', sourceId: 'default', ...(member ? { stdioMember: member } : {}) });
     return out.content.map((c) => c.text).join('\n');
@@ -329,7 +332,7 @@ describe('a remote MCP read on a brain with members: the shadow compares it, and
     __resetPrivateVisibilityCacheForTests();
   });
 
-  withAddon('bob-example reads neither alice-example\'s page nor a private page, and the Rust brain hides them too (match)', async () => {
+  withAddon('bob-example reads neither alice-example\'s page nor a private page, and each Rust replay refuses by name', async () => {
     const rig = await rigFor();
     try {
       expect(await call(rig, 'get_page', { slug: ALICE_ONLY }, 'bob-example')).not.toContain('canaryalicepage');
@@ -339,37 +342,40 @@ describe('a remote MCP read on a brain with members: the shadow compares it, and
       for (const slug of [ALICE_ONLY, SECRET, ATOM]) expect({ slug, listed: listed.includes(slug) }).toEqual({ slug, listed: false });
       expect(listed).toContain(OPEN);
       const rows = await rig.finish(4);
-      expect(rows.map((r) => ({ op: r.op, outcome: r.outcome, private_read: r.private_read }))).toEqual([
-        { op: 'getPage', outcome: 'match', private_read: true }, { op: 'getPage', outcome: 'match', private_read: true },
-        { op: 'getTimeline', outcome: 'match', private_read: true },
+      expect(rows.map((r) => ({ op: r.op, outcome: r.outcome, private_read: r.private_read, reason: r.reason }))).toEqual([
+        { op: 'getPage', outcome: 'capability_missing', private_read: true, reason: 'pages:folder_rules_unseeded' },
+        { op: 'getPage', outcome: 'capability_missing', private_read: true, reason: 'pages:folder_rules_unseeded' },
+        { op: 'getTimeline', outcome: 'capability_missing', private_read: true, reason: 'timeline:folder_rules_unseeded' },
         // list_pages asks for list columns only (listColumnsOnly), which the store does not build yet: refused, not served.
-        { op: 'listPages', outcome: 'capability_missing', private_read: true },
+        { op: 'listPages', outcome: 'capability_missing', private_read: true, reason: expect.any(String) },
       ]);
       expect(rig.stoppedBy).toBeNull();
     } finally { rig.cleanup(); }
   });
 
-  withAddon('under bob-example\'s record the Rust brain itself returns no page bob may not read', async () => {
+  withAddon('under bob-example\'s record the Rust brain itself serves no page: it refuses each read (folder_rules_unseeded)', async () => {
     const access = await withEngineScope(primary, () => remoteCallerAccess(primary, undefined, undefined, 'stdio', null, 'bob-example', true));
     expect(access.identity).toContain('member:bob-example');
     expect(access.owner).toBe(false);
-    for (const slug of [ALICE_ONLY, SECRET, ATOM]) {
-      const got = await withCallerAccess(access, () => rust.getPage(slug, { excludePrivate: true }));
-      expect({ slug, got }).toEqual({ slug, got: null });
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
+    const refusal = (fn: () => Promise<unknown>) => fn().then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e)}`);
+    for (const slug of [ALICE_ONLY, SECRET, ATOM, OPEN]) {
+      expect({ slug, got: await refusal(() => withCallerAccess(access, () => rust.getPage(slug, { excludePrivate: true }))) })
+        .toEqual({ slug, got: 'engine_capability_missing:folder_rules_unseeded' });
     }
-    const listed = await withCallerAccess(access, () => rust.listPages({ limit: 100, sort: 'slug', excludePrivate: true }));
-    expect(listed.map((p) => p.slug)).not.toEqual(expect.arrayContaining([ALICE_ONLY]));
-    expect(bytes(listed)).toBe(bytes(await withEngineScope(primary, () => withCallerAccess(access, () => primary.listPages({ limit: 100, sort: 'slug', excludePrivate: true })))));
+    expect(await refusal(() => withCallerAccess(access, () => rust.listPages({ limit: 100, sort: 'slug', excludePrivate: true }))))
+      .toBe('engine_capability_missing:folder_rules_unseeded');
   });
 
-  withAddon('alice-example reads her own page\'s timeline on both engines (match), and no private page\'s', async () => {
+  withAddon('alice-example reads her own page\'s timeline and no private page\'s; each Rust replay refuses by name', async () => {
     const rig = await rigFor();
     try {
       expect(await call(rig, 'get_timeline', { slug: ALICE_ONLY }, 'alice-example')).toContain('canaryaliceevent');
       expect(await call(rig, 'get_timeline', { slug: SECRET }, 'alice-example')).not.toContain('first event of');
       const rows = await rig.finish(2);
-      expect(rows.map((r) => ({ op: r.op, outcome: r.outcome, private_read: r.private_read }))).toEqual([
-        { op: 'getTimeline', outcome: 'match', private_read: true }, { op: 'getTimeline', outcome: 'match', private_read: true },
+      expect(rows.map((r) => ({ op: r.op, outcome: r.outcome, reason: r.reason }))).toEqual([
+        { op: 'getTimeline', outcome: 'capability_missing', reason: 'timeline:folder_rules_unseeded' },
+        { op: 'getTimeline', outcome: 'capability_missing', reason: 'timeline:folder_rules_unseeded' },
       ]);
     } finally { rig.cleanup(); }
   });
@@ -382,6 +388,7 @@ describe('a brain with an owner-only source: the child renders the caller\'s own
   // render `closed` there and the Rust brain would hide a public page the primary serves.
   const VAULT = 'notes/vault-only';
   const PUBLIC = 'notes/public';
+  const PUBLIC_TWO = 'notes/public-two';
   let dir2 = '';
   let primary2: PGLiteEngine;
   let rust2: RustEngine;
@@ -394,6 +401,7 @@ describe('a brain with an owner-only source: the child renders the caller\'s own
     await primary2.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', $1::text::jsonb) ON CONFLICT (id) DO NOTHING`, [JSON.stringify({ owner_only: true })]);
     const put = (slug: string, sourceId: string) => seedPage(primary2, { slug, input: { type: 'note', title: slug, compiled_truth: `${slug} ${Q} ledger`, timeline: '', frontmatter: {} }, chunks: [chunk(0, `${slug} ${Q} ledger`)] }, { sourceId });
     await put(PUBLIC, 'default');
+    await put(PUBLIC_TWO, 'default');
     await put(VAULT, 'vault');
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(primary2, addon, dir2, 'pglite');
@@ -454,6 +462,36 @@ describe('a brain with an owner-only source: the child renders the caller\'s own
       } finally { rig.cleanup(); }
     });
   }
+  // A local caller record (CLI `--as`, any record with no remote policy) renders by the engine scope's schema version, as a
+  // callerless read does; the child has no scope, so the wrapper must send the version for it too, or the child renders
+  // the closed form and hides the public page the primary serves.
+  withAddon('getPage: a local caller record with no remote policy compares under the primary\'s owner-only form (match)', async () => {
+    const rig = await startRig({ primary: primary2, isolatedChild: true });
+    try {
+      rig.rust.getPage = (...args: unknown[]) => (rust2.getPage as (...a: unknown[]) => unknown)(...args);
+      const served = await withEngineScope(primary2, () =>
+        withCallerAccess({ identity: ['member:bob-example'], hidePrivate: true, applyRemoteReadPolicy: true, restricted: false }, () => rig.engine.getPage(PUBLIC, { excludePrivate: true })));
+      expect(served?.slug).toBe(PUBLIC);
+      const [row] = await rig.finish(1);
+      expect(row).toMatchObject({ op: 'getPage', outcome: 'match', private_read: true });
+    } finally { rig.cleanup(); }
+  });
+
+  // The serving process judges a Rust row the primary did not return by its own policy, outside the read's engine scope:
+  // the sample must keep the version the read rendered by, or the check renders the closed form and reads a public page
+  // as a leak (pausing the shadow).
+  withAddon('listPages: a public row only the Rust side returned is judged under the read\'s owner-only form, never as a leak', async () => {
+    const rig = await startRig({ primary: primary2, isolatedChild: true });
+    try {
+      rig.rust.listPages = (...args: unknown[]) => rust2.listPages({ ...(args[0] as object), limit: 100 } as never);
+      const served = await withEngineScope(primary2, () => rig.engine.listPages({ limit: 1, sort: 'slug', excludePrivate: true }));
+      expect(pages(served)).toEqual([PUBLIC]);
+      const [row] = await rig.finish(1);
+      expect(row!.outcome).not.toBe('privacy_diverged');
+      expect(row).toMatchObject({ op: 'listPages', private_read: true });
+      expect(rig.stoppedBy).toBeNull();
+    } finally { rig.cleanup(); }
+  });
 });
 
 describe('a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses', () => {
@@ -522,6 +560,142 @@ describe('a page with a withdrawal or a purge: the Rust brain does not overlay t
         expect(row).toMatchObject({ op: 'getPage', mismatch: 'diff' });
         expect(row!.outcome).not.toBe('match');
       } finally { rig.cleanup(); }
+    });
+  }
+});
+
+describe('owner-only marks the store does not judge: a private read under the lineage form refuses, never serves', () => {
+  // The SQL reads every derived row and synthesized concept or question as owner-only while a global ('*', 'unguarded') or
+  // ('*', 'row_security') mark stands, and a timeline row by its own recorded marks. The store follows neither: the seed
+  // carries the global marks and a sticky record of the marks it drops (owner_only_marks.rs), and the members refuse.
+  const PAGE = 'notes/plain';
+  const OTHER = 'notes/plain-two';
+  type Brain = { dir: string; primary: PGLiteEngine; rust: RustEngine };
+  const brains = new Map<string, Brain>();
+  const MARKS: Record<string, Array<[string, string]>> = {
+    unguarded: [['*', 'unguarded']], row_security: [['*', 'row_security']], row: [['timeline_entries', '1']], none: [],
+  };
+  beforeAll(async () => {
+    if (!HAVE_ADDON) return;
+    for (const [name, marks] of Object.entries(MARKS)) brains.set(name, await brainWith(marks));
+  });
+  async function brainWith(marks: Array<[string, string]>): Promise<Brain> {
+    const d = mkdtempSync(join(tmpdir(), 'gbrain-rust-private-reads-marks-'));
+    const p = new PGLiteEngine();
+    await p.connect({ engine: 'pglite', database_path: join(d, 'primary') } as never);
+    await p.initSchema();
+    for (const slug of [PAGE, OTHER]) {
+      await seedPage(p, { slug, input: { type: 'note', title: slug, compiled_truth: `${slug} ${Q} ledger`, timeline: '', frontmatter: {} }, chunks: [chunk(0, `${slug} ${Q} ledger`)] });
+      await p.addTimelineEntry(slug, { date: '2026-03-01', source: 'meeting', summary: `event of ${slug}` });
+    }
+    await p.addLink(PAGE, OTHER, 'plain to two', 'mentions');
+    for (const [table, id] of marks) await p.executeRaw('INSERT INTO owner_only_marks (row_table, row_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [table, id]);
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const { storePath } = await seedInto(p, addon, d, 'pglite');
+    const r = openRustEngine({ addon, databasePath: storePath });
+    await r.connect({ engine: 'pglite', database_path: storePath } as never);
+    return { dir: d, primary: p, rust: r };
+  }
+  afterAll(async () => {
+    for (const b of brains.values()) {
+      await b.rust.disconnect().catch(() => undefined);
+      await b.primary.disconnect().catch(() => undefined);
+      rmSync(b.dir, { recursive: true, force: true });
+    }
+  });
+  const sample = async (b: Brain, op: string, run: (e: BrainEngine) => Promise<unknown>) => {
+    const rig = await startRig({ primary: b.primary, isolatedChild: true });
+    try {
+      rig.rust[op] = (...args: unknown[]) => (b.rust as unknown as Record<string, (...a: unknown[]) => unknown>)[op]!(...args);
+      await withEngineScope(b.primary, () => run(rig.engine));
+      const [row] = await rig.finish(1);
+      expect(rig.stoppedBy).toBeNull();
+      return row!;
+    } finally { rig.cleanup(); }
+  };
+  const MARK_READS: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
+    ['getPage', (e) => e.getPage(PAGE, { excludePrivate: true })],
+    ['listPages', (e) => e.listPages({ limit: 100, sort: 'slug', excludePrivate: true })],
+    ['getLinks', (e) => e.getLinks(PAGE, { excludePrivate: true })],
+    ['getBacklinks', (e) => e.getBacklinks(OTHER, { excludePrivate: true })],
+    ['countKeywordPages', (e) => e.countKeywordPages(Q, { excludePrivate: true })],
+    ['getTimeline', (e) => e.getTimeline(PAGE, { excludePrivate: true })],
+  ];
+
+  for (const global of ['unguarded', 'row_security']) {
+    for (const [op, run] of MARK_READS) {
+      withAddon(`${op}: a global ('*', '${global}') mark refuses the callerless sample under its own name (owner_only_closed)`, async () => {
+        const b = brains.get(global)!;
+        const row = await sample(b, op, run);
+        expect(row).toMatchObject({ op, outcome: 'capability_missing', private_read: true, reason: expect.stringMatching(/:owner_only_closed$/) });
+      });
+    }
+  }
+
+  withAddon('getTimeline: a timeline-row mark the seed drops still holds the guard, so the sample refuses (owner_only_lineage); a page read still compares', async () => {
+    const b = brains.get('row')!;
+    const timeline = await sample(b, 'getTimeline', MARK_READS[5]![1]);
+    expect(timeline).toMatchObject({ op: 'getTimeline', outcome: 'capability_missing', private_read: true, reason: expect.stringMatching(/:owner_only_lineage$/) });
+    const page = await sample(b, 'getPage', MARK_READS[0]![1]);
+    expect(page).toMatchObject({ op: 'getPage', outcome: 'match', private_read: true });
+  });
+
+  withAddon('with no mark at all, every read compares (match): the refusals above come from the marks', async () => {
+    const b = brains.get('none')!;
+    for (const [op, run] of MARK_READS) {
+      const row = await sample(b, op, run);
+      expect({ op, outcome: row.outcome }).toEqual({ op, outcome: 'match' });
+    }
+  });
+});
+
+describe('caller records the store cannot judge refuse by name (no addon)', () => {
+  // A recording brain stands in for the store: the refusal comes before any store read.
+  const recording = () => {
+    const calls: string[] = [];
+    const brain = new Proxy({}, { get: (_t, prop) => async () => {
+      calls.push(String(prop));
+      return prop === 'ownerOnlyMarkState' ? { closed: false, rowSecurity: false, held: false } : prop === 'readPageSnapshot' ? null : prop === 'countKeywordPages' ? 0 : [];
+    } });
+    return { brain: brain as never, calls };
+  };
+  const members = STORE_MEMBERS as unknown as Record<string, (b: never, ...a: unknown[]) => Promise<unknown>>;
+  const refusalOf = async (fn: () => Promise<unknown>) => {
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
+    return fn().then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e) ?? 'unnamed'}`);
+  };
+  const RECORD = { identity: ['member:bob-example'], hidePrivate: true, applyRemoteReadPolicy: true };
+  const CALLS: Array<[string, unknown[]]> = [
+    ['getPage', [OPEN, { excludePrivate: true }]],
+    ['listPages', [{ limit: 10, sort: 'slug', excludePrivate: true }]],
+    ['getLinks', [HUB, { excludePrivate: true }]],
+    ['getBacklinks', [OPEN, { excludePrivate: true }]],
+    ['getTimeline', [OPEN, { excludePrivate: true }]],
+    ['countKeywordPages', [Q, { excludePrivate: true }]],
+  ];
+  for (const [member, args] of CALLS) {
+    test(`${member}: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store`, async () => {
+      const restricted = recording();
+      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(restricted.brain, ...args))))
+        .toBe('engine_capability_missing:folder_rules_unseeded');
+      expect(restricted.calls).toEqual([]);
+      const open = recording();
+      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false }, () => members[member]!(open.brain, ...args)))).toBe('served');
+      expect(open.calls.length).toBeGreaterThan(0);
+    });
+  }
+  for (const [member, args] of CALLS.slice(0, 2)) {
+    test(`${member}: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak`, async () => {
+      const brain = recording();
+      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args))))
+        .toBe('engine_capability_missing:private_grant');
+      expect(brain.calls).toEqual([]);
+    });
+  }
+  for (const [member, args] of CALLS.slice(2)) {
+    test(`${member}: a caller with a private-readable grant reads the store (no page rows to misjudge)`, async () => {
+      const brain = recording();
+      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args)))).toBe('served');
     });
   }
 });

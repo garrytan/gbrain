@@ -320,9 +320,9 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
       return fn.apply(engine, args);
     }
     const access = callerAccessRecord() ?? undefined; // frozen; none outside a caller's record, and then Rust runs under none (a record changes the page policy text Rust serves)
-    // With no record, the engine scope's schema version picks the owner-only form the page policy renders; the child has no scope, so it gets the version.
+    // With no remote policy (no record, or a local `--as` record), the engine scope's schema version picks the owner-only form the page policy renders; the child and the serving process's checks have no scope, so they get the version.
     let schemaVersion: number | undefined;
-    try { schemaVersion = access ? undefined : scopedSchemaVersion(); } catch { /* fail open: the child renders the closed form and refuses or differs */ }
+    try { schemaVersion = access?.remotePolicy ? undefined : scopedSchemaVersion(); } catch { /* fail open: the child renders the closed form and refuses or differs */ }
     let token: { gen?: number; lsn?: string } = {};
     try { token = sink.token?.() ?? {}; } catch { /* no token: the sample is never proven unchanged */ } // taken BEFORE the call: never newer than the snapshot the answer is read from
     const started = now();

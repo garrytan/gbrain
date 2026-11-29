@@ -427,12 +427,12 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const sids = new WeakMap<ReadEvent, string>();
   const sidOf = (event: ReadEvent): string => event.sid ?? sids.get(event) ?? (sids.set(event, `${childId}.${event.id ?? ++localSid}`), sids.get(event)!);
 
-  /** The Rust read of `op`, under the caller access the primary read ran under, else the schema version it rendered by. */
+  /** The Rust read of `op`, under the caller access of the primary read and the schema version it rendered by, if sent. */
   const callRust = (op: string, args: unknown[], as: ReplayAs, ms: number, onCall?: (call: Promise<unknown>) => void) => {
     const run = (): unknown => (engine![op] as (...a: unknown[]) => unknown).apply(engine, args);
     const version = as.schema_version;
-    const call = Promise.resolve(as.access ? withCallerAccess(as.access, run)
-      : typeof version === 'number' && Number.isInteger(version) ? withSchemaVersion(version, run) : run());
+    const scoped = typeof version === 'number' && Number.isInteger(version) ? () => withSchemaVersion(version, run) : run;
+    const call = Promise.resolve(as.access ? withCallerAccess(as.access, scoped) : scoped());
     call.catch((error) => recordRustError('read', error)); // seen even when it rejects after the timeout; one failure is recorded once
     onCall?.(call);
     return withTimeout(call, ms);
