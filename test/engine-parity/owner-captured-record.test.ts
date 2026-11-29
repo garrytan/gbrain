@@ -16,6 +16,8 @@
  *    record, with every pending prefix already in it.
  *  - Seam: members through createMember; the pending prefix through restrictFolder; the record is the one remoteCallerAccess
  *    builds. Each case runs with access.members_read_lineage on and off and asserts the exact facts read, as literals.
+ *  - Both owner forms: listFactsSince serves the first form (the provenance policy) and readBriefWorldFacts the second (the
+ *    plain caller fact filter), so the case reads the owner's records through both.
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -79,15 +81,22 @@ async function underRecords(engine: BrainEngine, backend: ParityBackend, lineage
       engine.listFactsSince('default', new Date(0), { excludePrivate: true, visibility: ['world'], limit: 100 } as never));
     return (rows as Array<{ fact: string }>).map(x => x.fact).filter(f => f.startsWith('zzowncap')).sort();
   });
-  return { ownerBefore: await read(ownerBefore), ownerAfter: await read(ownerAfter), danaBefore: await read(danaBefore) };
+  const all = await engine.listFactsSince('default', new Date(0), { visibility: ['world'], limit: 100 } as never) as Array<{ id: number; fact: string }>;
+  const ids = all.filter(x => x.fact.startsWith('zzowncap')).map(x => Number(x.id));
+  const brief = (r: Record<string, unknown>) => answer(async () => {
+    const rows = await withCallerAccess(r as never, () => engine.readBriefWorldFacts(ids));
+    return (rows as Array<{ fact: string }>).map(x => x.fact).filter(f => f.startsWith('zzowncap')).sort();
+  });
+  return { ownerBefore: await read(ownerBefore), ownerAfter: await read(ownerAfter), danaBefore: await read(danaBefore),
+    briefOwnerBefore: await brief(ownerBefore), briefOwnerAfter: await brief(ownerAfter) };
 }
 
-const EXPECTED = { ownerBefore: [OUT, UNDER], ownerAfter: [OUT], danaBefore: [OUT, UNDER] };
+const EXPECTED = { ownerBefore: [OUT, UNDER], ownerAfter: [OUT], danaBefore: [OUT, UNDER], briefOwnerBefore: [OUT, UNDER], briefOwnerAfter: [OUT] };
 
 describe('engine parity: the owner\'s fact reads under a caller record captured before and after a folder prefix became pending (row 32e-b-7)', () => {
   for (const lineage of [true, false]) {
     parityTest(`the owner's record captured before a folder prefix became pending reads the fact under it, and one captured after does not (members_read_lineage ${lineage ? 'on' : 'off'})`, {
-      methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 300_000,
+      methods: ['putPage', 'insertFacts', 'listFactsSince', 'readBriefWorldFacts'], timeout: 300_000,
     }, async (engine, backend) => {
       const out = await underRecords(engine, backend, lineage);
       // danaBefore lineage off = G5 shape (storePrivacyPolicy drops callerRecord); proven on 32e-b-5's merged tree, row 32e-b-5
