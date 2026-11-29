@@ -174,6 +174,13 @@ the store open, the run opens it for that one call. It never creates a missing s
 - When the probe fails, the config goes back to the old engine and the store fence stays. The old engine is fenced
   too, so no write lands anywhere until `--resume` finishes the run.
 - A store that another run still fences refuses the switch; nothing changes.
+- A process that already holds a lease or a consumer row keeps renewing it through the probe wait; a new lease or row
+  waits until the fence is accepted.
+- A `gbrain serve` started on the fenced store (the brain server the probe checks) starts and answers reads. It prints
+  one line saying its local writer registration waits, and makes that registration about a second after the fence is
+  accepted (a second line says so). Until then a local command or a caller of that serve gets the retryable
+  `writer_registration_pending` and nothing is written: run the same command again in a few seconds. Do not register
+  or replace a writer for it.
 
 A refused write wrote nothing (a compound operation may have made earlier writes). The error names the operation and
 the run. Read the run on the brain's host with `gbrain engine swap --status --json`, then finish it there with
@@ -605,8 +612,9 @@ the listen address and the store's brain id. The swap run checks the live server
 its route probe: the server must answer over verified TLS (the certificate in `GBRAIN_RUST_SERVER_TLS_CERT` is trusted),
 accept the run's probe token, run its brain in multi-user mode and serve the store's brain id. No owner server token can
 exist in the new store before the switch, so the run makes its own: the run writes one short-lived probe token into
-the Rust store after the final check and before the store's write fence goes up (the fence refuses every store write); it
-is removed once the fence is lifted, or at once when the check fails. The token is named `engine-swap-probe-<run id>`,
+the Rust store after the final check and before the store's write fence goes up (the fence refuses every store write
+but the swap run's own, so a resumed run mints it as the run); it is removed once the fence is lifted, or at once
+when the check fails. The token is named `engine-swap-probe-<run id>`,
 expires within minutes, is never printed or written to the run record, and failback never carries it (or the store's
 owner token lists) back to the old engine. If the run cannot remove it, it prints the `gbrain auth revoke` command to
 run. If the server's certificate is signed by a private CA, the file in `GBRAIN_RUST_SERVER_TLS_CERT` must also hold that
@@ -617,6 +625,9 @@ writes stay refused for up to 60 seconds longer (the plan's write pause includes
 that to open its store makes the run give authority back to Postgres; start it, then run `--resume`. When the check
 fails, the run names the reason (`unreachable`, `tls_failed`, `not_served`, `refused`, `not_multi_writer` or
 `wrong_brain`); `--status` shows it and `--resume` runs the check again.
+The run record keeps the address and brain id the check uses, bound to the plan hash, so `--resume` checks the same
+server after a config change; a record whose plan hash differs refuses `verification_incomplete`. A record written by
+an older build has no such entry: `--resume` then reads this host's configuration and prints a line that says so.
 
 **Say to your agent:** *"Check whether my brain, written from two machines, can move to the Rust server."*
 
