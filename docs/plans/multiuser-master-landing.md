@@ -8,9 +8,9 @@ This is the first cut. A recut follows against the synced head of the branch (th
 - The branch differs from master in 4,422 files. 3,577 of them (+324,401/-30,336, 28.78 MB of diff) are trunk content: they are byte-identical to `rust-engine/main` at the last sync or to master. They land with the trunk landings (rust-engine/main to master), not with this plan.
 - The multi-user work is 845 files. This plan cuts it into 11 parts: 3 Rust parts, 4 TS layer parts, 2 test parts, one registry/fixture part and one docs/CI part. Each part was applied cumulatively on top of the last trunk sync and compiled by itself (`cargo check --locked --tests` for the Rust parts, `tsc --noEmit` for the TS parts).
 - The TS side cannot be split by area (CLI, MCP, persistence, served client) without import cycles. It splits cleanly by dependency layer. The `BrainEngine` interface, its member fragments in `src/core/engine-members/` and the PGLite, Postgres and Rust engines must move in one part, because a new interface member breaks every engine that does not implement it yet. They land in part L3.
-- The TS top layer (part L3, 233 source files) does not split further without a code change. A second fix pass with L3 cut in three by internal depth deferred every source file to the last of the three: the Rust engine shell imports the served client and store members, and every engine must implement each new `BrainEngine` member in the same part as the interface. L3 is over the 110-source-file cap; it is under the shared-TS cap (3,822 post-trunk) and the 2 MB diff cap (1.60 MB post-trunk). This needs a cap waiver or a code change (see part L3).
+- The TS top layer (part L3, 233 source files) stays whole. A second fix pass with L3 cut in three by internal depth deferred every source file to the last of the three: the Rust engine shell imports the served client and store members, and every engine must implement each new `BrainEngine` member in the same part as the interface. L3 is 1.60 MB post-trunk, under the 2 MB single-review limit, so it takes one ship receipt at its final head.
 - No Rust-only part is stable at this head. Every Rust part holds files that the pending trunk sync changes, and R1 and R2 hold files that active multi-user lanes still edit. Part (b), the per-part ship receipts, waits for the recut.
-- Every part needs the trunk on master first. Measured against the master merge-base, R1 is over the 40K Rust-line cap; measured against the trunk sync (what master will hold after the trunk lands) it fits.
+- Every part needs the trunk on master first. Measured against the master merge-base, parts carry trunk lines in the same files; the review sizes below are post-trunk.
 
 ## Base commits
 
@@ -34,9 +34,17 @@ The Monday recut reruns the same scripts against the synced head and these bases
 5. Line counts per part come from the same numstat. Categories: Rust = `rust/**` source; Rust tests = `rust/**/tests` and `*_tests.rs`; shared TS = `src/**` outside `src/core/rust-engine*`; Rust-engine TS = `src/core/rust-engine*`; tests = `test/**` code; fixtures = `test/fixtures/**` and non-code test data.
 6. Bytes = size of `git diff` for the part paths, against the merge-base (MB) and against the trunk sync (post-trunk).
 
-## Caps used
+## Landing size
 
-Per landing: at most 110 source files, 6K added shared-TS lines (behaviour under about 2K, the rest proven moves), 40K Rust-engine lines, a review diff under 2 MB, and up to 3 neighbouring Rust heads per bundle. These are the caps the trunk landings use. The merge bot has not confirmed whether they still apply to this branch.
+There is no file cap and no line cap on a Rust landing. The maintainer ruled: "Uncap the landing size please" (5:16 AM PST Wed Nov 25, Slack channel C0CJDTJG5PE, thread 13d536a7, message 1795612594.465559). The merge bot confirmed it at about 6:05 AM PST Sun Nov 29.
+
+One limit stays: a single `/ship` review reads at most 2 MB of diff. So:
+
+- A part of 2 MB or less (post-trunk) takes one `SHIP_RECEIPT` at its final head.
+- A part over 2 MB that holds shared TS takes one receipt per area, plus a final check on the combined head.
+- A Rust-only part over 2 MB takes the sliced review (`SHIP_REVIEW_SLICED`).
+
+Line counts in this plan (for example the 3,822 added shared-TS lines in part L3) are review-size facts, not limits.
 
 ## Parts in order
 
@@ -56,23 +64,23 @@ Lines are added lines against the merge-base; the number in brackets is the mult
 | 10 | X: Residual tests, fixtures and generated registries | 23 (1) | 0 (0) | 0 (0) | 8 (6) | 0 (0) | 428 (391) | 22,731 (405) | 459 (93) | 2.74 MB | 0.52 MB | T2 | late |
 | 11 | D: Docs, CI workflows and scripts | 53 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 4,497 (2,509) | 1.44 MB | 0.68 MB | L3, X | late |
 
-### Cap fit
+### Review size
 
-| Part | Source files | Shared TS added (MB / post-trunk) | Rust-engine lines added (MB / post-trunk) | Diff (MB / post-trunk) | Fits after the trunk lands |
+| Part | Source files | Shared TS added (MB / post-trunk) | Rust-engine lines added (MB / post-trunk) | Diff (MB / post-trunk) | Review |
 |---|---:|---:|---:|---:|---|
-| R1 | 89 | 0 / 0 | 41,345 / 32,403 | 1.91 MB / 1.57 MB | yes |
-| R2 | 26 | 0 / 0 | 3,151 / 2,185 | 0.16 MB / 0.12 MB | yes |
-| R3 | 0 | 0 / 0 | 15,349 / 14,991 | 0.68 MB / 0.63 MB | yes |
-| L0 | 80 | 3,191 / 913 | 3,281 / 1,621 | 0.87 MB / 0.40 MB | yes |
-| L1 | 40 | 3,973 / 1,186 | 1,938 / 865 | 0.53 MB / 0.28 MB | yes |
-| L2 | 8 | 10 / 10 | 924 / 344 | 2.18 MB / 0.66 MB | yes |
-| L3 | 233 | 16,399 / 3,822 | 11,253 / 5,064 | 4.34 MB / 1.60 MB | no: source files |
-| T1 | 0 | 0 / 0 | 0 / 0 | 1.10 MB / 0.79 MB | yes |
-| T2 | 0 | 0 / 0 | 0 / 0 | 1.13 MB / 0.99 MB | yes |
-| X | 1 | 8 / 6 | 0 / 0 | 2.74 MB / 0.52 MB | yes |
-| D | 0 | 0 / 0 | 0 / 0 | 1.44 MB / 0.68 MB | yes |
+| R1 | 89 | 0 / 0 | 41,345 / 32,403 | 1.91 MB / 1.57 MB | one receipt |
+| R2 | 26 | 0 / 0 | 3,151 / 2,185 | 0.16 MB / 0.12 MB | one receipt |
+| R3 | 0 | 0 / 0 | 15,349 / 14,991 | 0.68 MB / 0.63 MB | one receipt |
+| L0 | 80 | 3,191 / 913 | 3,281 / 1,621 | 0.87 MB / 0.40 MB | one receipt |
+| L1 | 40 | 3,973 / 1,186 | 1,938 / 865 | 0.53 MB / 0.28 MB | one receipt |
+| L2 | 8 | 10 / 10 | 924 / 344 | 2.18 MB / 0.66 MB | one receipt |
+| L3 | 233 | 16,399 / 3,822 | 11,253 / 5,064 | 4.34 MB / 1.60 MB | one receipt |
+| T1 | 0 | 0 / 0 | 0 / 0 | 1.10 MB / 0.79 MB | one receipt |
+| T2 | 0 | 0 / 0 | 0 / 0 | 1.13 MB / 0.99 MB | one receipt |
+| X | 1 | 8 / 6 | 0 / 0 | 2.74 MB / 0.52 MB | one receipt |
+| D | 0 | 0 / 0 | 0 / 0 | 1.44 MB / 0.68 MB | one receipt |
 
-Against the merge-base no TS part fits, because files the multi-user work changed also carry trunk changes. The caps can be met only after the trunk is on master. Parts that do not fit after the trunk lands need a second split (named in the part section) or a cap waiver.
+Against the merge-base, files the multi-user work changed also carry trunk changes, so several parts exceed 2 MB there. Post-trunk, every part is under 2 MB and takes one receipt.
 
 ## Part R1: Rust store crate
 
@@ -87,7 +95,6 @@ Against the merge-base no TS part fits, because files the multi-user work change
   - Test `rust/crates/gbrain-store/src/persistence/claim_fence_tests.rs:595, 907` (`with_multiuser_off_and_no_fence_the_calls_are_what_they_were_and_write_no_lease_key`).
   - The Rust store is not reached on master unless `engine: rust` is set (`src/core/config.ts:756-758`). With multi-user mode off (the default open option), the in-crate tests above prove the clock, the records and the fence calls are unchanged. Run: `cargo test -p gbrain-store` (and the CI step with `GBRAIN_RUST_CONCURRENT_WRITES=1`).
 - Status: **late**: 42 file(s) that `rust-engine/main` changed after the last sync (the pending sync rewrites them); 10 file(s) that active lanes edit: `rust-engine/mu-access-lift` (last commit Sun Nov 29 4:09 AM PST), `rust-engine/row70a-connectors` (last commit Sun Nov 29 3:37 AM PST), `vorflux/l5-followups` (last commit Sun Nov 29 3:48 AM PST), `vorflux/l5-swap-fence-mu` (last commit Sun Nov 29 2:24 AM PST); 1 file(s) that master changed after the merge-base.
-- Cap: over 40K Rust lines against the merge-base (trunk lines in the same files), under it post-trunk. If the cap must hold against the merge-base, split the in-crate tests (`*_tests.rs`) into their own head.
 - Content digest at this head: `8ff00c3a99bb4f20`.
 
 ## Part R2: Rust addon and smoke cases
@@ -168,7 +175,7 @@ Against the merge-base no TS part fits, because files the multi-user work change
   - `src/core/rust-engine/store.ts:362`: the store open passes `multiuser: true` only when the switch is on.
   - The shared-TS lines in this part (3,822 added post-trunk) are not behind the switch: they run on PGLite and Postgres on master. The proof that a master build behaves as master is the behaviour gates: the export, CLI and SQL-text goldens (`test/export-surface-golden.test.ts`, `test/cli-goldens.test.ts`, `test/fixtures/goldens/`) and the parity suite on PGLite and Postgres must pass unchanged, with no golden edit in the part. A golden or parity edit in this part is a behaviour change and needs its own review line.
 - Status: **late**: 121 file(s) that `rust-engine/main` changed after the last sync (the pending sync rewrites them); 32 file(s) that active lanes edit: `rust-engine/mu-a1-guards` (last commit Sun Nov 29 3:57 AM PST), `rust-engine/mu-access-lift` (last commit Sun Nov 29 4:09 AM PST), `rust-engine/mu-close-l3` (last commit Fri Nov 27 7:38 PM PST), `rust-engine/mu-connector-admitted-rerun` (last commit Sat Nov 28 8:02 AM PST), `rust-engine/mu-owner-client-gate` (last commit Sun Nov 29 4:33 AM PST), `rust-engine/mu-served-reasons` (last commit Sat Nov 28 3:46 PM PST), `rust-engine/row70a-connectors` (last commit Sun Nov 29 3:37 AM PST), `vorflux/l5-followups` (last commit Sun Nov 29 3:48 AM PST), `vorflux/l5-swap-fence-mu` (last commit Sun Nov 29 2:24 AM PST); 62 file(s) that master changed after the merge-base.
-- Cap: 233 source files against a cap of 110. Under the shared-TS cap and the diff cap post-trunk. The fix pass could not split it: when the top layer was cut in three by internal depth, every source file failed `tsc` until the engine shell and the `BrainEngine` interface were present, so all of them moved back into one part. Options: (A) a source-file cap waiver for this one part; (B) a code change that lets the interface members arrive before the Rust engine shell (for example, optional members for one landing), which is a product-code change for its own lane. Recommended: (A).
+- Kept whole. The fix pass could not split it: with the top layer cut in three by internal depth, every source file needed the engine shell or the new `BrainEngine` interface to compile, so all of them moved to the last of the three. No product-code split is planned. Review: one `SHIP_RECEIPT` at its final head (1.60 MB post-trunk).
 - Content digest at this head: `c7549d9482b95697`.
 
 ## Part T1: Parity tests (test/engine-parity)
@@ -240,7 +247,7 @@ Against the merge-base no TS part fits, because files the multi-user work change
 
 None yet. At this head no Rust-only part is stable: each holds files that the pending trunk sync rewrites, and R1 and R2 hold files that active lanes edit. The receipts follow the recut against the synced head, one batch at a time.
 
-Dates: the deadline reads "before Thu Dec 6 PST". Dec 6 2026 is a Sunday; Thursday is Dec 3. This plan treats the earlier date, Thu Dec 3, as the deadline for the receipts until the maintainer says otherwise.
+Dates: the outer date is before Sun Dec 6 PST (the brief says "before Thu Dec 6"; Dec 6 2026 is a Sunday, and the date stands). The working target for the receipts is Thu Dec 3.
 
 ## (c) Shared-TS files outside `rust/` and the Rust-engine dirs
 
