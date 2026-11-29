@@ -24,6 +24,11 @@ const SRC = join(REPO_ROOT, 'src');
 
 /** `file|ORDER BY clause start` → why the sort may stay in the server collation. */
 const EXEMPT: Record<string, string> = {
+  // Master fc6e317c7d (#9906): the people label consent lists the live sources for its disclosure text and records
+  // them; eligibleSources matches them by id, so the order changes only the printed list. The statement is raw SQL,
+  // which the Rust engine refuses, and keeps master's text.
+  'src/core/people/synthesize.ts|ORDER BY id':
+    'peopleLabelDisclosure lists the sources for display and the consent check matches them by id; the order picks nothing.',
   'src/core/engine-sql/synopsis-tier.ts|ORDER BY id':
     'sorts the union output column id, which the first branch already selects as `id COLLATE "C"`.',
   'src/core/engine-sql/sources.ts|ORDER BY id LIMIT 2':

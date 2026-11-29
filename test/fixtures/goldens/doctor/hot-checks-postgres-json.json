@@ -532,7 +532,7 @@
                 "explicit_retention_days": null,
                 "over_target": false,
                 "target_bytes": 8589934592,
-                "used_bytes": 202423
+                "used_bytes": 202451
               },
               "inspected": 2,
               "outstanding": [],
@@ -542,7 +542,7 @@
               "verify": "gbrain doctor --only persistence_capacity --json"
             },
             "elapsed_ms": "<volatile>",
-            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 202423 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 202451 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
             "name": "persistence_capacity",
             "status": "ok"
           },
@@ -1516,6 +1516,13 @@
             "status": "ok"
           },
           {
+            "category": "meta",
+            "elapsed_ms": "<volatile>",
+            "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 17 link verbs)",
+            "name": "schema_pack_active",
+            "status": "ok"
+          },
+          {
             "category": "ops",
             "elapsed_ms": "<volatile>",
             "message": "Auto-RLS event trigger installed",
@@ -1895,6 +1902,22 @@
                 },
                 {
                   "name": "persistence_requests_source_slug_c",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_created",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_committed_seen",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_pass",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_atom_run",
                   "state": "valid"
                 }
               ],
@@ -6270,7 +6293,7 @@
                 "explicit_retention_days": null,
                 "over_target": false,
                 "target_bytes": 8589934592,
-                "used_bytes": 202423
+                "used_bytes": 202451
               },
               "inspected": 2,
               "outstanding": [],
@@ -6280,7 +6303,7 @@
               "verify": "gbrain doctor --only persistence_capacity --json"
             },
             "elapsed_ms": "<volatile>",
-            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 202423 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 202451 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
             "name": "persistence_capacity",
             "status": "ok"
           },
@@ -7254,6 +7277,13 @@
             "status": "ok"
           },
           {
+            "category": "meta",
+            "elapsed_ms": "<volatile>",
+            "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 17 link verbs)",
+            "name": "schema_pack_active",
+            "status": "ok"
+          },
+          {
             "category": "ops",
             "elapsed_ms": "<volatile>",
             "message": "Auto-RLS event trigger installed",
@@ -7633,6 +7663,22 @@
                 },
                 {
                   "name": "persistence_requests_source_slug_c",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_created",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_committed_seen",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_pass",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_atom_run",
                   "state": "valid"
                 }
               ],
