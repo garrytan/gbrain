@@ -15,7 +15,7 @@
  * The addon is loaded with process.dlopen from a computed path: a literal `require('x.node')` would be bundled
  * into compiled executables, and the addon must not be inside them.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { VERSION } from '../../version.ts';
@@ -109,8 +109,23 @@ interface Expected {
   manifest?: RustAddonManifest;
 }
 
-function load(path: string, expected: Expected, deps: RustAddonLoaderDeps): RustAddon {
+/**
+ * The identity of the file at `path` (device, inode, size, change and modify times, to the nanosecond), or null when it cannot be read.
+ * Two equal identities mean the same file with the same bytes, as far as one process can tell without reading it again.
+ */
+export function addonFileIdentity(path: string): string | null {
+  try {
+    const st = statSync(path, { bigint: true });
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch { return null; } // silent-read-ok: null is the typed marker; a caller that needs the identity treats the file as unreadable
+}
+
+/** The file an addon was loaded from and that file's identity ({@link addonFileIdentity}) while it was loaded. */
+export interface LoadedAddonFile { path: string; identity: string }
+
+function load(path: string, expected: Expected, deps: RustAddonLoaderDeps): { addon: RustAddon; file: LoadedAddonFile | null } {
   let addon: RustAddon;
+  const before = addonFileIdentity(path);
   try {
     addon = deps.dlopen(path) as RustAddon;
   } catch (err) {
@@ -125,7 +140,8 @@ function load(path: string, expected: Expected, deps: RustAddonLoaderDeps): Rust
   if (expected.manifest && addon.engineBuild !== expected.manifest.engine_build) {
     throw addonMismatch('engine_build', `The Rust engine addon at ${path} is engine_build ${String(addon.engineBuild)}; the gbrain v${expected.manifest.gbrain_version} release names ${expected.manifest.engine_build}.`);
   }
-  return addon;
+  const after = addonFileIdentity(path); // a file that changed while it was loaded names no identity: its bytes may not be the code loaded
+  return { addon, file: before !== null && before === after ? { path, identity: before } : null };
 }
 
 /**
@@ -138,6 +154,10 @@ export async function loadRustAddon(overrides: Partial<RustAddonLoaderDeps> = {}
 
 /** {@link loadRustAddon} for a caller that cannot wait (the shadow status reader checks an evidence epoch against the addon this build would load). */
 export function loadRustAddonSync(overrides: Partial<RustAddonLoaderDeps> = {}): RustAddon {
+  return loadAddonAndFile(overrides).addon;
+}
+
+function loadAddonAndFile(overrides: Partial<RustAddonLoaderDeps>): { addon: RustAddon; file: LoadedAddonFile | null } {
   const deps: RustAddonLoaderDeps = { ...defaultRustAddonLoaderDeps(), ...overrides };
 
   const override = deps.env.GBRAIN_RUST_ENGINE_ADDON?.trim();
@@ -178,7 +198,11 @@ export type RustEngineAddonRefusalCode = 'rust_engine_addon_missing' | 'rust_eng
 
 /** What {@link loadRustEngineAddon} returns: the loaded addon, or the refusal it raised before touching the brain. */
 export type RustEngineAddonLoad =
-  | { ok: true; addon: RustAddon }
+  /**
+   * `file`: the file the addon was loaded from and its identity at load time; null (or unset, for a load a caller built) when the file
+   * changed during the load. A caller that hashes the file compares that identity with the file's identity now (shadow epoch-inputs.ts).
+   */
+  | { ok: true; addon: RustAddon; file?: LoadedAddonFile | null }
   | { ok: false; code: RustEngineAddonRefusalCode; reason: string; message: string };
 
 /**
@@ -192,7 +216,7 @@ export async function loadRustEngineAddon(overrides: Partial<RustAddonLoaderDeps
 /** {@link loadRustEngineAddon} without the wait: the same refusals as a result, anything else re-thrown. */
 export function loadRustEngineAddonSync(overrides: Partial<RustAddonLoaderDeps> = {}): RustEngineAddonLoad {
   try {
-    return { ok: true, addon: loadRustAddonSync(overrides) };
+    return { ok: true, ...loadAddonAndFile(overrides) };
   } catch (err) {
     if (err instanceof OperationError) {
       const code = err.code as string;

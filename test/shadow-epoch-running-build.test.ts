@@ -19,7 +19,7 @@ import { RUST_ENGINE_ABI } from '../src/core/rust-engine/addon-manifest.ts';
 import { buildEpochInputs, computeRunningInputs, setRunningInputsForTests } from '../src/shadow/epoch-inputs.ts';
 import { adapterIdentity, capabilitySetHash, ensureEpoch, epochWatch, readEpoch, readEpochRaw, readEpochState, SHADOW_ADAPTER_VERSION, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
 import { SHADOW_COMPARATOR_VERSION } from '../src/shadow/exactness.ts';
-import { NOT_RUN_PROBE, writeFollowerFile } from '../src/shadow/follow-status.ts';
+import { appendPass, NOT_RUN_PROBE, writeFollowerFile } from '../src/shadow/follow-status.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { writeTallyPath } from '../src/shadow/write-compare.ts';
@@ -92,6 +92,32 @@ describe('an evidence epoch an older build opened is no evidence for this build'
     const now = await statusOf(shadowWith(RUNNING, 0, twoDaysAgo).dir);
     expect(now.epoch_started_at).toBe(new Date(twoDaysAgo).toISOString());
     expect(shadowDays(now).detail).toMatch(/2\.0 of \d+ days in the epoch/);
+  });
+
+  /** The older build's follower evidence: a passing probe, verified allocators, no fingerprint mismatch, and three clean full passes, all tagged with `epoch`. */
+  function passingFollowEvidence(dir: string, epoch: string): void {
+    writeFollowerFile(dir, {
+      version: 1, epoch_id: 'seed-1', seed_id: 'seed-1', evidence_epoch: epoch, epoch_started_at: new Date(STARTED).toISOString(), updated_at: NOW.toISOString(), applied_rows: 40, queue_depth: 0, lag_ms: 0,
+      last_seq: 7, watermark: { valid: true, through: NOW.toISOString(), invalidated_reason: null }, lag: { epoch: [5], hours: {} },
+      fingerprints: { checked_rows: 900, mismatches: 0 }, probe: { ...NOT_RUN_PROBE, state: 'pass', checked_at: NOW.toISOString() }, allocators: { verified: true, checked_at: NOW.toISOString() },
+    } as never);
+    for (const n of [1, 2, 3]) appendPass(dir, { id: `full-${n}`, kind: 'full', started_at: new Date(STARTED + n * 3_600_000).toISOString(), finished_at: new Date(STARTED + n * 3_600_000 + 60_000).toISOString(), repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, epoch_id: epoch } as never);
+  }
+  const fingerprintsAndAllocators = (doc: ShadowStatus): { state: string; detail: string } => evaluateReadiness(doc, NOW).criteria.find((c) => c.n === 7)!;
+
+  test('an older build\'s follower evidence does not pass criterion 7 or count clean passes (outside-voice p18 finding 5)', async () => {
+    const { dir, epoch } = shadowWith({ ...RUNNING, adapter_version: V27 }, 0);
+    passingFollowEvidence(dir, epoch);
+    const doc = await statusOf(dir);
+    expect(doc.epoch_id ?? null).toBeNull();
+    expect(fingerprintsAndAllocators(doc).state).toBe('missing');
+    expect(doc.reconcile?.consecutive_clean_full_passes).toBe(0);
+    // control: the same evidence under this build's epoch passes criterion 7 and counts its three clean passes
+    const current = shadowWith(RUNNING, 0);
+    passingFollowEvidence(current.dir, current.epoch);
+    const now = await statusOf(current.dir);
+    expect(fingerprintsAndAllocators(now).state).toBe('pass');
+    expect(now.reconcile?.consecutive_clean_full_passes).toBe(3);
   });
 
   test('a manifest that differs only in rust_addon_sha256 is missing evidence too', async () => {

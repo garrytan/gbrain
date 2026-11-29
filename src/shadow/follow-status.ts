@@ -13,7 +13,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PENDING_MARKER_STEP, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_PGLITE_LIMIT } from '../core/engine-swap/readiness.ts';
-import { readEpoch, readEpochRaw } from './evidence-epoch.ts';
+import { readEpoch, readEpochRaw, readEpochStateRaw } from './evidence-epoch.ts';
 import { readSeedRecord, RESEED_STEPS } from './seed.ts';
 import { writeSampleRate, type ShadowState } from './state.ts';
 import { readFaults } from './ledger.ts';
@@ -247,9 +247,12 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
   // The status's epoch is the evidence epoch (evidence-epoch.ts), not the seed; null until a child has opened one.
   const epoch = readEpoch(dir);
   // Readiness inputs count only under the current evidence epoch: the follower's probe, fingerprint totals, allocator result
-  // and lag histograms must be tagged with it, and a reconcile pass must have started and finished in it. With no epoch
-  // yet nothing is filtered (the status carries no epoch_id, so readiness reads it as missing).
-  const counted = live && (!epoch || live.evidence_epoch === epoch.epoch_id) ? live : null;
+  // and lag histograms must be tagged with it, and a reconcile pass must have started and finished in it. With no manifest
+  // on disk yet nothing is filtered (the status carries no epoch_id, so readiness reads it as missing). A manifest that is
+  // on disk but not current (another build's, or unreadable) counts nothing: an older build's probe, allocator result and
+  // clean passes never pass criterion 7 or count as clean passes for this build.
+  const filtered = epoch !== null || readEpochStateRaw(dir).kind !== 'absent';
+  const counted = live && (!filtered || (epoch && live.evidence_epoch === epoch.epoch_id)) ? live : null;
   // The tally, then the lost lines it has not folded, then the owed files, then the tally's identity again (write-compare.ts readWriteSnapshot): a settled sample can only hide an unsettled one if the owed files are read first.
   const snapshot = readWriteSnapshot(dir, epoch?.epoch_id ?? null);
   const writes = snapshot.writes;
@@ -264,7 +267,7 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
   let owed: PassRecord | null; // a stopped repair only the resume point holds counts as the stopped pass it was
   try { owed = unrecordedStoppedPass(dir, logged); } catch { owed = { id: 'unreadable-resume-point', kind: 'full', started_at: now.toISOString(), finished_at: now.toISOString(), repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'pending_repair_unrecorded', ...(epoch ? { epoch_id: epoch.epoch_id } : {}) }; } // silent-read-ok: an unreadable resume point counts as a stopped full pass
   const everyPass = owed ? [...logged, owed] : logged;
-  const passes = epoch ? everyPass.filter((p) => p.epoch_id === epoch.epoch_id && Date.parse(p.started_at) >= Date.parse(epoch.started_at)) : everyPass;
+  const passes = !filtered ? everyPass : epoch ? everyPass.filter((p) => p.epoch_id === epoch.epoch_id && Date.parse(p.started_at) >= Date.parse(epoch.started_at)) : [];
   const last = passes.at(-1) ?? null;
   const fulls = passes.filter((p) => p.kind === 'full');
   let clean = 0;
