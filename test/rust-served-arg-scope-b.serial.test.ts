@@ -18,7 +18,9 @@
  *      locked read (FOR SHARE, FOR UPDATE) is refused;
  *    - the fact cache watermark of a source outside the grant is the empty watermark;
  *    - the pinned questions are refused on a brain that hides private pages from remote callers (question_owner_only,
- *      as in process), and the belief coverage events, which no remote path reads, are refused;
+ *      as in process);
+ *    - the belief coverage events (a remote delta places its window with them) answer for a granted source and are
+ *      empty for a source outside the grant;
  *    - a call with no member claim reads nothing (NO_CLAIM);
  *    - a local caller's call over the same served client still runs with the arguments it sent;
  * 2. Fails on: a server that runs any of these members with the sources, page policy or lock the client sent; that
@@ -44,6 +46,7 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
+import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -96,7 +99,8 @@ const CASES: ReadonlyArray<[string, string, unknown[], ((v: unknown) => unknown)
   ['listOpenLoops: no sources', 'listOpenLoops', [{}], field('source_id'), ['default']],
   ['listOpenLoops: a source outside the grant', 'listOpenLoops', [{ sourceIds: ['team'] }], field('source_id'), []],
   ['listPinnedQuestions: a brain that hides private pages', 'listPinnedQuestions', [{ sourceIds: ['default'] }], undefined, 'permission_denied'],
-  ['readBeliefCoverageEvents: no remote reader', 'readBeliefCoverageEvents', ['default'], undefined, 'permission_denied'],
+  ['readBeliefCoverageEvents: a granted source', 'readBeliefCoverageEvents', ['default'], field('event_type'), ['coverage.complete', 'coverage.started']],
+  ['readBeliefCoverageEvents: a source outside the grant', 'readBeliefCoverageEvents', ['team'], field('event_type'), []],
   ['readFactCacheWatermark: a source outside the grant', 'readFactCacheWatermark', ['team'], watermark, '0:null:'],
   ['readNotifierStatusRows: every source', 'readNotifierStatusRows', [null], notifier, ['default:remote-host:null:null']],
   ['readNotifierStatusRows: a source outside the grant', 'readNotifierStatusRows', [['team']], notifier, []],
@@ -111,6 +115,7 @@ const CASES: ReadonlyArray<[string, string, unknown[], ((v: unknown) => unknown)
 /** Members sent with no member claim: each reads nothing. */
 const NO_CLAIM: ReadonlyArray<[string, unknown[], ((v: unknown) => unknown) | undefined, unknown]> = [
   ['listOpenLoops', [{}], undefined, []],
+  ['readBeliefCoverageEvents', ['default'], undefined, []],
   ['readFactCacheWatermark', ['default'], watermark, '0:null:'],
   ['readNotifierStatusRows', [null], undefined, []],
   ['readReflexPages', [OPEN, { kind: 'slugs', slugs: SLUGS }], undefined, []],
@@ -144,6 +149,7 @@ describeAddon('served A1 members (group B) with hostile scope arguments', () => 
       { source_id: 'default', slug: 'notes/open', confidence: 1, match_arm: 'title', rationale: 'x', channel: 'mcp' },
       { source_id: 'team', slug: 'notes/team', confidence: 1, match_arm: 'teamarm', rationale: 'x', channel: 'mcp' },
     ]);
+    for (const sourceId of ['default', 'team']) await enableBeliefLedger(owner, sourceId);
     expect(await owner.insertFactWithdrawal('team', 'world', 'A team claim', '*', null)).toBe(true);
     await addMember(owner, 'dana-member');
     await setOwner(owner, 'dana-member');
@@ -193,8 +199,10 @@ describeAddon('served A1 members (group B) with hostile scope arguments', () => 
     const rows = await settle(conn.request('call', 'readNotifierStatusRows', [['team']]));
     const keys = await settle(conn.request('call', 'readReflexLiveKeys', [{ sourceIds: ['team'], privacy: 'none' }, SLUGS]));
     const configsRead = await settle(conn.request('call', 'readScopeSourceConfigs', [['scopex', 'team']]));
-    expect({ loops: view(loops, field('source_id')), rows: view(rows, notifier), keys: view(keys, field('source_id', 'slug')), configs: view(configsRead, configs) })
+    const coverage = await settle(conn.request('call', 'readBeliefCoverageEvents', ['team']));
+    expect({ loops: view(loops, field('source_id')), rows: view(rows, notifier), keys: view(keys, field('source_id', 'slug')), configs: view(configsRead, configs),
+      coverage: view(coverage, field('event_type')) })
       .toEqual({ loops: ['default', 'team'], rows: ['team:host-team:4242:/var/log/team.trace'], keys: ['team:notes/team'],
-        configs: ['scopex:{"qm_scope":true,"federated":false}', 'team:{}'] });
+        configs: ['scopex:{"qm_scope":true,"federated":false}', 'team:{}'], coverage: ['coverage.complete', 'coverage.started'] });
   });
 });
