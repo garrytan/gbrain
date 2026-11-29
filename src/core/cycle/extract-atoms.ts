@@ -96,7 +96,7 @@ import { effectiveVisibility, folderRestricted } from '../search/private-visibil
 import { OperationError } from '../ops/contract.ts';
 import { isOpPageSlug } from '../ops/context.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
-import { atomBatchAnswered, atomBatchApplied, atomBatchChat, atomBatchDetails, atomBatchOrigin, atomBatchSummary, discoverAroundAtomBatches, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch-route.ts';
+import { atomBatchAnswered, atomBatchApplied, atomBatchChat, atomBatchKeepsTranscript, atomBatchDetails, atomBatchOrigin, atomBatchSummary, discoverAroundAtomBatches, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch-route.ts';
 import type { BatchLaneDeps } from '../ai/batch/lane.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
@@ -735,10 +735,9 @@ export async function runPhaseExtractAtoms(
   // Configured transcript paths are brain-global: every source walks the session
   // corpus and keeps only the files #6268 resolves to it (#7846); the meeting
   // transcripts dir stays default's.
-  // #9820: a pickup (replay-only) run reads the corpus when this source holds stored transcript answers.
   if (
     transcripts.length === 0
-    && (opts.brainDir !== undefined || batchRun.readyTranscriptKeys.size > 0)
+    && (opts.brainDir !== undefined || batchRun.readyTranscriptKeys.size > 0) // #9820: a pickup reads the corpus for stored transcript answers
     && opts._transcripts === undefined
   ) {
     try {
@@ -783,9 +782,6 @@ export async function runPhaseExtractAtoms(
   //    instead of N per-hash round trips. Page-side idempotency lives in
   //    the discovery SQL's NOT EXISTS subquery (already batched).
   const transcriptKeys = await resolveTranscriptKeys(engine, sourceId, transcripts, opts.dryRun === true);
-  if (batchRun.replayOnly) { // #9820: a pickup applies stored answers only, so it skips every transcript without one
-    transcripts = transcripts.filter(t => batchRun.readyTranscriptKeys.has(atomBatchOrigin({ kind: 'transcript', filePath: t.filePath, transcriptKey: transcriptKeys.get(t.filePath) }).key));
-  }
   const transcriptsLive: typeof transcripts = [];
   let duplicatesSkipped = 0;
   const allHashes16 = transcripts.map(t => t.contentHash.slice(0, 16));
@@ -842,7 +838,7 @@ export async function runPhaseExtractAtoms(
 
   const seenHashes = new Set<string>();
   const transcriptItems: WorkItem[] = [];
-  for (const t of transcriptsLive) {
+  for (const t of transcriptsLive.filter(t => atomBatchKeepsTranscript(batchRun, t, transcriptKeys))) {
     if (seenHashes.has(t.contentHash)) { duplicatesSkipped++; continue; }
     seenHashes.add(t.contentHash);
     transcriptItems.push({ kind: 'transcript', filePath: t.filePath, content: t.content, contentHash: t.contentHash, transcriptKey: transcriptKeys.get(t.filePath) });

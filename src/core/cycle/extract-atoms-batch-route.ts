@@ -137,6 +137,11 @@ export async function atomBatchChat(engine: BrainEngine, sourceId: string, run: 
   return run.replayOnly ? null : normal(chatOpts);
 }
 
+/** A replay-only run (gbrain batch pickup) works only the transcripts that have a stored answer. */
+export function atomBatchKeepsTranscript(run: AtomBatchRun, transcript: { filePath: string }, keys: ReadonlyMap<string, string>): boolean {
+  return !run.replayOnly || run.readyTranscriptKeys.has(atomBatchOrigin({ kind: 'transcript', filePath: transcript.filePath, transcriptKey: keys.get(transcript.filePath) }).key);
+}
+
 /** Whether this item's answer came from a batch (no provider call, so no pacing). */
 export function atomBatchAnswered(run: AtomBatchRun, item: AtomBatchItem): boolean {
   return run.answered.has(atomBatchOrigin(item).key);
