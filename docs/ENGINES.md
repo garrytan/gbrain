@@ -2233,7 +2233,10 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   also needs the newest clean full pass to have finished under 24 hours ago (`reconcile.last_clean_full_pass_at`), so a
   brain that ran its three clean passes and then stopped reconciling is not ready. A pass that
   displaced rows does not restore the watermark; the relation gets another pass and the full restore waits for the
-  next full pass. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
+  next full pass. A `facts` interval the pass repairs is fingerprint-checked before it is rewritten (the counts go
+  into `fingerprints`); if that check fails, the pass reports `fact_fingerprint:<code>`, leaves the interval unrewritten
+  for the next pass, and restores no coverage, and a dirty pass that failed this way runs again by itself after 2
+  seconds, then after a doubling delay of at most 15 minutes. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
   matches is still rewritten, so its generation fence stops a follower read that began before the pass from
   overwriting what the pass verified; every full pass therefore rewrites rows that were already correct.
   **A seed written before follow existed has no digest entries**, so nothing is followed and `reconcile` refuses it:
