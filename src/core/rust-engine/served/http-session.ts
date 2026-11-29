@@ -11,16 +11,17 @@ import { storeMultiuser } from '../access-self-check.ts';
 import { servedMultiuserClient } from './remote-whole-ops.ts';
 
 type HttpEngine = { kind?: unknown; openStoreIfOpen?: (member: string) => object | null; capabilities?: ReadonlySet<string>;
-  ownerRole?: unknown; brainMultiuser?: unknown; storeFor?: (member: string) => Promise<object> };
+  ownerRole?: unknown; ownerStoreMultiuser?: unknown; storeFor?: (member: string) => Promise<object> };
 
 /**
  * Which front with no store of its own serves this multi-user Rust brain over HTTP: `served` for a client of a brain
- * server, `owner_client` for a second process on the brain host that reaches the owning process over owner-ipc (its
- * `brainMultiuser` is the owner's answer). Null when this process owns the store, or the brain is not multi-user.
+ * server, `owner_client` for a second process on the brain host that reaches the owning process over owner-ipc when the
+ * owner's store is multi-user (`ownerStoreMultiuser`: the owner's hello alone, so the client's own environment switch
+ * does not gate a single-user brain). Null when this process owns the store, or the brain is not multi-user.
  */
 function storelessFront(engine: HttpEngine): 'served' | 'owner_client' | null {
   if (servedMultiuserClient(engine)) return 'served';
-  if (engine.ownerRole === 'client' && engine.brainMultiuser === true) return 'owner_client';
+  if (engine.ownerRole === 'client' && engine.ownerStoreMultiuser === true) return 'owner_client';
   return null;
 }
 
@@ -69,7 +70,8 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
  * The owner-only gate (A1) on a front with no store to open a principal session in: a served client, or a second
  * process on the brain host that is the owner's client. The request's credential gets in only when it is bound to the
  * brain's owner member (`access.owner_member`, read from the store's owner and normalized as every other owner check
- * reads it: trimmed, ill-formed is no owner). The owner's calls then go on as they did
+ * reads it: trimmed, ill-formed is no owner; a fault reading it refuses with that fault, so a retryable error never
+ * reads as `permission_denied`). The owner's calls then go on as they did
  * before: a served client sends them as remote calls under the owner's narrowing record, and an owner's client runs
  * them with no session (undefined), so the dispatcher still builds the owner's caller record and sends it over the
  * owner socket; an empty session there would drop that record and leave the owner only world pages. Every other
@@ -78,8 +80,9 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
  */
 async function ownerOnlyGate(engine: { getConfig(key: string): Promise<string | null> }, front: 'served' | 'owner_client',
   member: { id?: unknown } | null | undefined): Promise<SessionLike | undefined> {
-  const { ownerMemberId } = await import('../../access/owner.ts');
-  const owner = await ownerMemberId(engine);
+  const { readOwnerMemberId } = await import('../../access/owner.ts');
+  let owner: string | null;
+  try { owner = await readOwnerMemberId(engine); } catch (error) { return { run: () => Promise.reject(error) }; }
   if (owner && typeof member?.id === 'string' && member.id === owner) return front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() };
   const { denied } = await import('../principal-session.ts');
   const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`);

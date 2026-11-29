@@ -9,11 +9,17 @@
  * stray whitespace, as it does on the store-owning process; an empty or ill-formed owner still admits nobody, and
  * another member's key is still refused. A call during a takeover of a multi-user brain gets the store's gate; one on a
  * single-user brain runs as before; a store that fails to open refuses with its own error.
+ * An owner's client follows the owner's store alone: the client's own environment switch on a single-user brain does
+ * not turn the gate on. A fault reading the owner id reaches the caller as that fault, never as `permission_denied`.
  * Fails on: the gate comparing the raw config string, which refused the owner's own key on these fronts only; a call
- * during a takeover running with no gate because neither a store nor a storeless front was there to decide.
+ * during a takeover running with no gate because neither a store nor a storeless front was there to decide; an owner's
+ * client counting its own environment switch and refusing every key of a single-user brain; the owner-id read
+ * swallowing a fault so a retryable error read as a refusal.
  */
 import { describe, expect, test } from 'bun:test';
 import { withHttpPrincipalSession } from '../src/core/rust-engine/served/http-session.ts';
+import { RustEngine } from '../src/core/rust-engine.ts';
+import { ownerEngineCapabilities } from '../src/core/rust-engine/owner-ipc/remote-check.ts';
 
 type Front = 'served' | 'owner_client';
 
@@ -21,7 +27,7 @@ function fakeEngine(front: Front, ownerValue: string | null) {
   const base = { kind: 'rust', openStoreIfOpen: () => null, getConfig: async (key: string) => (key === 'access.owner_member' ? ownerValue : null) };
   return front === 'served'
     ? { ...base, capabilities: new Set(['served', 'multi_writer']) }
-    : { ...base, capabilities: new Set<string>(), ownerRole: 'client', brainMultiuser: true };
+    : { ...base, capabilities: new Set<string>(), ownerRole: 'client', brainMultiuser: true, ownerStoreMultiuser: true };
 }
 
 /** 'admitted' when the gate lets the call run, else the refusal's code. */
@@ -87,4 +93,55 @@ describe('a call during a takeover waits for the store', () => {
   test('a store that fails to open refuses with its own error', async () => {
     expect(await run(takingOver(Object.assign(new Error('store failed'), { code: 'store_open_failed' })), 'owner-example')).toBe('store_open_failed');
   });
+});
+
+describe('an owner\'s client follows the owner\'s store', () => {
+  test('a single-user owner: the client\'s own environment switch does not turn the gate on', async () => {
+    // brainMultiuser is true here only through the client's environment; the owner's hello says its store is single-user.
+    const engine = { kind: 'rust', openStoreIfOpen: () => null, getConfig: async () => 'owner-example', capabilities: new Set<string>(),
+      ownerRole: 'client', brainMultiuser: true, ownerStoreMultiuser: false };
+    expect(await run(engine, 'bob-example')).toBe('admitted');
+    expect(await run(engine, undefined)).toBe('admitted');
+  });
+});
+
+/** A real RustEngine that is a client of its owner, whose hello listed `capabilities`; no addon or store is loaded. */
+function ownerClientOf(capabilities: string[]): RustEngine {
+  const engine: object = Object.create(RustEngine.prototype);
+  // As the owner-ipc client does: the engine reports the owner's capabilities less the hello-only remote check.
+  return Object.assign(engine, { kind: 'rust', capabilities: new Set(ownerEngineCapabilities(capabilities)), _store: null, _claiming: false,
+    _owner: { role: 'client', connection: { hello: { capabilities } } },
+    getConfig: async (key: string) => (key === 'access.owner_member' ? 'owner-example' : null) }) as unknown as RustEngine;
+}
+
+describe('an owner\'s client reads the owner\'s mode from its hello (the real RustEngine getter)', () => {
+  const saved = process.env.GBRAIN_RUST_MULTIUSER;
+  for (const [label, capabilities, gated] of [
+    ['a multi-user owner (remote_check)', ['remote_check', 'multi_writer'], true],
+    ['an older multi-user owner (multi_writer only)', ['multi_writer'], true],
+    ['a single-user owner', ['served'], false],
+  ] as const) {
+    test(`${label}: ${gated ? 'another member is refused' : 'the client\'s own environment switch does not gate it'}`, async () => {
+      process.env.GBRAIN_RUST_MULTIUSER = '1';
+      try {
+        const engine = ownerClientOf([...capabilities]);
+        expect(engine.brainMultiuser).toBe(true);
+        expect(await run(engine, 'bob-example')).toBe(gated ? 'permission_denied' : 'admitted');
+        expect(await run(engine, 'owner-example')).toBe('admitted');
+      } finally {
+        if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
+      }
+    });
+  }
+});
+
+describe('a fault reading the owner id', () => {
+  for (const front of ['served', 'owner_client'] as const) {
+    test(`${front}: reaches the caller as that fault, not as permission_denied`, async () => {
+      const fault = Object.assign(new Error('owner socket closed'), { code: 'owner_unavailable' });
+      const engine = { ...fakeEngine(front, null), getConfig: async () => { throw fault; } };
+      expect(await run(engine, 'owner-example')).toBe('owner_unavailable');
+      expect(await run(engine, 'bob-example')).toBe('owner_unavailable');
+    });
+  }
 });
