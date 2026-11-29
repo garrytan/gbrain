@@ -484,7 +484,8 @@ fn the_shared_worktree_hold_answers_an_existing_worktree_only() {
     let s = store();
     let held = |id: &str| rows(&s, "worktree_shared", json!([id]));
     assert!(held(WT).is_empty());
-    s.write(|tx| put_worktree(tx, WT, Some(HOST), "active")).unwrap();
+    s.write(|tx| put_worktree(tx, WT, Some(HOST), "active"))
+        .unwrap();
     assert_eq!(held(&WT.to_uppercase()), vec![json!({ "id": WT })]);
     assert!(held("a0000000-0000-4000-8000-0000000000ff").is_empty());
 }
