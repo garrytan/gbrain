@@ -196,8 +196,12 @@ describe('engine parity: file-publishing writes whose transaction runs again', (
   }, async (engine, backend) => inCheckout(engine, backend, async root => {
     const slug = 'people/alice-example';
     const file = join(root, `${slug}.md`);
-    const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { encoding: 'utf8' });
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
     git('init', '-q', '-b', 'main');
+    // The identity goes in the checkout's config: the label write's own commit runs git without one, and a CI runner has
+    // no global identity, so with only `-c` flags here that commit failed (best-effort, silently) and left the file dirty.
+    git('config', 'user.name', 'Example');
+    git('config', 'user.email', 'example@example.invalid');
     // A hardened checkout (the durability hook's banner, a no-op body): the label write commits its file, so a lost run leaves a commit too.
     writeFileSync(join(root, '.git', 'hooks', 'post-commit'), '#!/usr/bin/env bash\n# gbrain brain-durability post-commit hook (v0.42.44+)\nexit 0\n', { mode: 0o755 });
     await filePage(engine, root, slug, `---\ntitle: Alice Example\ntype: person\n---\n\n# Alice Example\n\nWorks at acme-example.\n`);
