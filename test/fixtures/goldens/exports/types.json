@@ -2936,6 +2936,13 @@
       },
       {
         "kind": "function",
+        "name": "batchLaneEligibility",
+        "signature": [
+          "(modelStr: string) => { ok: true; apiKey: string; modelId: string; } | { ok: false; reason: string; }"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "capBatchItems",
         "signature": [
           "(texts: string[], maxItems: number) => string[][]"
@@ -2946,6 +2953,13 @@
         "name": "chat",
         "signature": [
           "(opts: ChatOpts) => Promise<ChatResult>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "chatOnBatchLane",
+        "signature": [
+          "(opts: ChatOpts, laneFetch: typeof fetch) => Promise<ChatResult>"
         ]
       },
       {
@@ -3348,7 +3362,8 @@
           "maxInputTokens?: number | undefined",
           "maxOutputTokens?: number | undefined",
           "model: string",
-          "operation: string"
+          "operation: string",
+          "route?: \"batch\" | undefined"
         ],
         "name": "AIInvocation"
       },
@@ -3881,6 +3896,13 @@
     "./core/model-pricing": [
       {
         "kind": "variable",
+        "name": "ANTHROPIC_BATCH_MULT",
+        "signature": [
+          "0.5"
+        ]
+      },
+      {
+        "kind": "variable",
         "name": "ANTHROPIC_CACHE_READ_MULT",
         "signature": [
           "0.1"
@@ -3937,6 +3959,13 @@
         "name": "ModelPricing"
       },
       {
+        "kind": "type",
+        "name": "PricingRoute",
+        "signature": [
+          "\"sync\" | \"batch\""
+        ]
+      },
+      {
         "kind": "function",
         "name": "canonicalLookup",
         "signature": [
@@ -3948,6 +3977,13 @@
         "name": "priceAtPromptSize",
         "signature": [
           "(pricing: ModelPricing, inputTokens: number | null | undefined) => ModelPricing"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "pricingForRoute",
+        "signature": [
+          "(pricing: ModelPricing, route: PricingRoute) => ModelPricing"
         ]
       }
     ],

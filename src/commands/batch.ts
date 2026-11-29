@@ -17,6 +17,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { RETENTION_WARNING, RETENTION_WARNING_VERSION, cancelBatch, pickupBatches, type BatchLaneDeps, type PickupReport } from '../core/ai/batch/lane.ts';
 import * as ledger from '../core/ai/batch/ledger.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 
 export const BATCH_POLL_MS = 30_000;
 
@@ -69,9 +70,9 @@ export async function batchStatus(engine: BrainEngine, args: string[]): Promise<
 
 export async function batchCancel(engine: BrainEngine, args: string[]): Promise<void> {
   const id = args[1];
-  if (!id) { process.stderr.write('Usage: gbrain batch cancel <id>\n'); process.exitCode = 2; return; }
+  if (!id) { process.stderr.write('Usage: gbrain batch cancel <id>\n'); setCliExitVerdict(2); return; }
   const res = await cancelBatch(engine, id);
-  if (!res.ok) { process.stderr.write(`gbrain batch cancel: ${res.reason}\n`); process.exitCode = 1; return; }
+  if (!res.ok) { process.stderr.write(`gbrain batch cancel: ${res.reason}\n`); setCliExitVerdict(1); return; }
   process.stdout.write(`Asked Anthropic to cancel ${res.batch.id}. Requests it confirms unbilled release their hold when gbrain batch pickup collects the batch; those pages run again later.\n`);
 }
 
@@ -109,9 +110,9 @@ export async function batchPickup(connect: () => Promise<BrainEngine>, release: 
 
 export async function batchAllow(engine: BrainEngine, args: string[]): Promise<void> {
   const sourceId = args[1];
-  if (!sourceId) { process.stderr.write('Usage: gbrain batch allow <source-id> [--yes]\n'); process.exitCode = 2; return; }
+  if (!sourceId) { process.stderr.write('Usage: gbrain batch allow <source-id> [--yes]\n'); setCliExitVerdict(2); return; }
   const incarnation = await ledger.sourceIncarnation(engine, sourceId);
-  if (!incarnation) { process.stderr.write(`gbrain batch allow: no source ${sourceId}\n`); process.exitCode = 1; return; }
+  if (!incarnation) { process.stderr.write(`gbrain batch allow: no source ${sourceId}\n`); setCliExitVerdict(1); return; }
   process.stdout.write(`${RETENTION_WARNING}\nAllowing source ${sourceId} lets its private and owner-only text (transcripts included) go into batches.\n`);
   if (!args.includes('--yes')) { process.stdout.write(`Nothing changed. To allow it: gbrain batch allow ${sourceId} --yes\n`); return; }
   await ledger.setSourceGrant(engine, sourceId, incarnation, RETENTION_WARNING_VERSION);
@@ -120,7 +121,7 @@ export async function batchAllow(engine: BrainEngine, args: string[]): Promise<v
 
 export async function batchRevoke(engine: BrainEngine, args: string[]): Promise<void> {
   const sourceId = args[1];
-  if (!sourceId) { process.stderr.write('Usage: gbrain batch revoke <source-id>\n'); process.exitCode = 2; return; }
+  if (!sourceId) { process.stderr.write('Usage: gbrain batch revoke <source-id>\n'); setCliExitVerdict(2); return; }
   const removed = await ledger.revokeSourceGrant(engine, sourceId);
   process.stdout.write(removed ? `Revoked. Private text from ${sourceId} no longer batches; requests already sent finish and are deleted at Anthropic once collected.\n` : `Source ${sourceId} had no batch grant.\n`);
 }
