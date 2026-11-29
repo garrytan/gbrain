@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 336173,
-    "stdoutSha256": "16b97302f64d2b48eaba0eb5b2909720a5549e3acd315dd7ae560f39be62939d",
+    "stdoutBytes": 339328,
+    "stdoutSha256": "b8fbf909becf418f3062cb8b5ef6c23bf95f6404148685be53b3e86b641858aa",
     "toolNames": [
       "remember",
       "entity",
@@ -107,6 +107,8 @@
       "capabilities",
       "log_action",
       "ledger",
+      "get_action",
+      "ledger_entries",
       "policy_reserve",
       "submit_job",
       "get_job",
@@ -5143,7 +5145,7 @@
               "type": "string"
             },
             "minutes_saved": {
-              "description": "Estimated minutes saved (recorded, never totalled).",
+              "description": "Minutes saved. Totalled as an estimate until the user confirms the number (gbrain ledger confirm --minutes).",
               "type": "number"
             },
             "policy_revision": {
@@ -5229,7 +5231,7 @@
         "scope": "write"
       },
       {
-        "description": "Totals of the outside actions you can read for a window: spent and saved per currency, split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.",
+        "description": "Totals of the outside actions you can read for a window: minutes saved (confirmed by the user vs estimated), spent and saved per currency split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -5248,6 +5250,110 @@
             },
             "since": {
               "description": "Start: <n>d (default 30d) or an ISO date, at most 3660 days back.",
+              "type": "string"
+            },
+            "verb": {
+              "description": "Only this verb.",
+              "enum": [
+                "send",
+                "publish",
+                "spend",
+                "delete",
+                "sign_up",
+                "call",
+                "book",
+                "cancel",
+                "dispute",
+                "submit",
+                "return",
+                "use",
+                "renew",
+                "remind",
+                "other"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Read back one outside action you logged or can read, by the action_id log_action or policy_reserve returned, or by the request_id you sent. Writes nothing. After a lost response, call this with the same request_id instead of acting again.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "get_action",
+        "parameters": {
+          "action_id": "string?",
+          "request_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "action_id": {
+              "description": "The action_id (actions/YYYY/MM/<id>).",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "The request_id you sent with log_action or policy_reserve.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "List the outside actions you can read in a window, newest first: verb, status, amounts, minutes saved, claim basis and approval per action. Filter by verb, status, counterparty or harness; pass next_cursor back for the next page. A window too large to read returns state partial and the narrower call.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "ledger_entries",
+        "parameters": {
+          "counterparty": "string?",
+          "cursor": "string?",
+          "harness": "string?",
+          "limit": "number?",
+          "since": "string?",
+          "status": "string?",
+          "verb": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "counterparty": {
+              "description": "Only this counterparty.",
+              "type": "string"
+            },
+            "cursor": {
+              "description": "next_cursor from the previous page.",
+              "type": "string"
+            },
+            "harness": {
+              "description": "Only actions this agent or harness logged.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Entries per page, 1 to 200 (default 50).",
+              "type": "number"
+            },
+            "since": {
+              "description": "Start: <n>d (default 30d) or an ISO date, at most 3660 days back.",
+              "type": "string"
+            },
+            "status": {
+              "description": "Only this status.",
+              "enum": [
+                "proposed",
+                "approved",
+                "done",
+                "failed",
+                "cancelled",
+                "reversed"
+              ],
               "type": "string"
             },
             "verb": {

@@ -4597,7 +4597,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "annotations": {
       "title": "get_action (read one ledger action)",
       "readOnlyHint": true
-    }
+    },
+    "area": "action-ledger"
   },
   {
     "name": "ledger_entries",
@@ -4670,7 +4671,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "annotations": {
       "title": "ledger_entries (list ledger actions)",
       "readOnlyHint": true
-    }
+    },
+    "area": "action-ledger"
   },
   {
     "name": "policy_reserve",

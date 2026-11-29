@@ -126,7 +126,7 @@ const OP_AREAS: Record<string, string> = {
   // agent policy (advisory rules for outside actions)
   policy_check: 'agent-policy', agent_policy: 'agent-policy', policy_reserve: 'agent-policy',
   // action ledger (what agents did outside the brain, with evidence)
-  log_action: 'action-ledger', ledger: 'action-ledger',
+  log_action: 'action-ledger', ledger: 'action-ledger', get_action: 'action-ledger', ledger_entries: 'action-ledger',
   // first-session suggestion (onboarding PR 2)
   onboarding_status: 'onboarding', onboarding_off: 'onboarding', propose_jobs: 'onboarding', propose_decide: 'onboarding',
 };
