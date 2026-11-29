@@ -90,6 +90,14 @@ export const CONNECTOR_SYNC_STATEMENTS = {
   // Whether the source is strict (canonical: git); the shared form holds the row inside a publication (git-door.ts).
   source_canonical_git: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1` },
   source_canonical_git_shared: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1 FOR SHARE` },
+  // Row 70a, the API connector kinds (slack, imessage, apple-contacts): the source row with its incarnation as text, read
+  // before the managed or unmanaged branch (slack-source.ts, imessage-source.ts, apple-contacts-source.ts).
+  connector_source_text_row: { kind: 'read', sql: 'SELECT incarnation::text AS incarnation,local_path,config FROM sources WHERE id=$1' },
+  // Whether a live page holds the slug in the source (slack-source.ts rebuildDay, before deleting a held day found empty).
+  live_page_count: { kind: 'read', sql: 'SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL' },
+  // The days of a Slack channel with a live page that is not private yet (slack-source.ts makeChannelPrivate, T23).
+  slack_public_channel_days: { kind: 'read', sql: `SELECT DISTINCT frontmatter->>'date' AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'slack_channel_id'=$2
+        AND COALESCE(frontmatter->>'visibility','') <> 'private' AND frontmatter->>'date' IS NOT NULL ORDER BY 1` },
 } as const;
 
 export type ConnectorStatementName = keyof typeof CONNECTOR_SYNC_STATEMENTS;

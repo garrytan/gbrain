@@ -16,7 +16,7 @@ import { capabilityMissing, type KnownStop } from '../rust-engine/errors.ts';
 export const MANAGED_CONNECTOR_KIND_STOP: KnownStop = { owner: 'lane LM (row 70a)', due: '2026-12-18' };
 
 /** The kinds a managed sync serves on a Rust brain. */
-export const RUST_MANAGED_CONNECTOR_KINDS: ReadonlySet<ConnectorKind> = new Set<ConnectorKind>(['github', 'meetings']);
+export const RUST_MANAGED_CONNECTOR_KINDS: ReadonlySet<ConnectorKind> = new Set<ConnectorKind>(['github', 'meetings', 'slack']);
 
 /** The kinds a managed sync on a Rust brain refuses, in CONNECTOR_SOURCE_KINDS order. */
 export function unservedManagedConnectorKinds(): ConnectorKind[] {

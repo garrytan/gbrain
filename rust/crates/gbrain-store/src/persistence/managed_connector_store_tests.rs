@@ -489,3 +489,98 @@ fn the_shared_worktree_hold_answers_an_existing_worktree_only() {
     assert_eq!(held(&WT.to_uppercase()), vec![json!({ "id": WT })]);
     assert!(held("a0000000-0000-4000-8000-0000000000ff").is_empty());
 }
+
+/// Row 70a: puts a live page on `default` with the frontmatter `fm`.
+fn put_fm_page(s: &Store, slug: &str, fm: Value) {
+    use crate::pages::{PageInput, PutPageOptions};
+    let input = PageInput {
+        page_type: "note".into(),
+        title: slug.into(),
+        compiled_truth: "body".into(),
+        frontmatter: fm.as_object().cloned(),
+        ..PageInput::default()
+    };
+    let options = PutPageOptions {
+        index: Some(false),
+        ..PutPageOptions::default()
+    };
+    s.put_page(slug, &input, &options).unwrap();
+}
+
+#[test]
+fn the_source_text_row_answers_the_incarnation_as_text() {
+    let s = store();
+    let found = rows(&s, "connector_source_text_row", json!(["default"]));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["incarnation"], incarnation(&s));
+    assert!(found[0]["incarnation"].is_string());
+    assert!(found[0]["config"].is_object());
+    assert!(found[0].get("local_path").is_some());
+    assert!(found[0].get("archived").is_none());
+    assert!(rows(&s, "connector_source_text_row", json!(["missing"])).is_empty());
+}
+
+#[test]
+fn the_live_page_count_counts_only_a_live_page_at_the_slug() {
+    let s = store();
+    let count = |slug: &str| rows(&s, "live_page_count", json!(["default", slug]));
+    assert_eq!(count("slack/c1/2026-06-14"), vec![json!({ "n": 0 })]);
+    put_fm_page(&s, "slack/c1/2026-06-14", json!({}));
+    assert_eq!(count("slack/c1/2026-06-14"), vec![json!({ "n": 1 })]);
+    assert_eq!(
+        rows(
+            &s,
+            "live_page_count",
+            json!(["other", "slack/c1/2026-06-14"])
+        ),
+        vec![json!({ "n": 0 })]
+    );
+    s.soft_delete_page("slack/c1/2026-06-14", Some("default"))
+        .unwrap();
+    assert_eq!(count("slack/c1/2026-06-14"), vec![json!({ "n": 0 })]);
+}
+
+#[test]
+fn the_public_channel_days_are_the_distinct_dates_of_live_pages_not_private_yet() {
+    let s = store();
+    let page = |slug: &str, fm: Value| put_fm_page(&s, slug, fm);
+    page(
+        "a/1",
+        json!({ "slack_channel_id": "C1", "date": "2026-06-14" }),
+    );
+    page(
+        "a/2",
+        json!({ "slack_channel_id": "C1", "date": "2026-06-13", "visibility": "public" }),
+    );
+    page(
+        "a/3",
+        json!({ "slack_channel_id": "C1", "date": "2026-06-13" }),
+    );
+    // Excluded: private, another channel, no date, a JSON null date, deleted.
+    page(
+        "a/4",
+        json!({ "slack_channel_id": "C1", "date": "2026-06-12", "visibility": "private" }),
+    );
+    page(
+        "a/5",
+        json!({ "slack_channel_id": "C2", "date": "2026-06-11" }),
+    );
+    page("a/6", json!({ "slack_channel_id": "C1" }));
+    page("a/7", json!({ "slack_channel_id": "C1", "date": null }));
+    page(
+        "a/8",
+        json!({ "slack_channel_id": "C1", "date": "2026-06-10" }),
+    );
+    s.soft_delete_page("a/8", Some("default")).unwrap();
+    // `->>` reads a non-string value as its JSON text; the caller drops what is not a day. Byte order puts it last.
+    page("a/9", json!({ "slack_channel_id": "C1", "date": 20260609 }));
+    assert_eq!(
+        rows(&s, "slack_public_channel_days", json!(["default", "C1"])),
+        vec![
+            json!({ "day": "2026-06-13" }),
+            json!({ "day": "2026-06-14" }),
+            json!({ "day": "20260609" }),
+        ]
+    );
+    assert!(rows(&s, "slack_public_channel_days", json!(["other", "C1"])).is_empty());
+}

@@ -63,7 +63,7 @@ function expectNamedLosses(losses: unknown): void {
   const named = (text: string) => CONNECTOR_SOURCE_KINDS.filter(kind => new RegExp(`\\b${connectorKindLabel(kind)}\\b`).test(text));
   expect({ refusing: named(refusing), syncing: named(syncing) }).toEqual({ refusing: unservedManagedConnectorKinds(),
     syncing: CONNECTOR_SOURCE_KINDS.filter(kind => !unservedManagedConnectorKinds().includes(kind)) });
-  expect(unservedManagedConnectorKinds()).toEqual(['google', 'slack', 'imessage', 'apple-contacts']);
+  expect(unservedManagedConnectorKinds()).toEqual(['google', 'imessage', 'apple-contacts']);
   expect(list[0]).toContain('connector-kind-stop.ts');
   expect(list[0]).toContain('nothing is fetched, admitted or written');
   expect(list[0]).toContain('Owner: lane LM, due 2026-12-18');
