@@ -4,6 +4,11 @@
  * (page-state/transactions.ts nestingGate). Needs DATABASE_URL; skips without it.
  */
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { hasDatabase } from './helpers.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
@@ -51,6 +56,29 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
       await nested;
       expect(await outer).toEqual([{ one: 1 }]);
     });
+  }, 60_000);
+  test('a file statement whose file is still being read when a nested transaction opens is not sent into it', async () => {
+    await engine.setConfig('outer.k', 'before');
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-tx-file-'));
+    const path = join(dir, 'unset.sql');
+    execFileSync('mkfifo', [path]); // the read finishes only when the test writes the pipe, after the nested transaction opened
+    try {
+      await engine.transaction(async (tx) => {
+        const sql = (tx as unknown as { sql: { file(p: string): Promise<unknown> } }).sql;
+        const write = Promise.resolve(sql.file(path)); // starts the read now
+        let entered!: () => void; const inside = new Promise<void>((r) => { entered = r; });
+        await new Promise((r) => setTimeout(r, 20));
+        const nested = tx.transaction(async (child) => {
+          await child.getConfig('outer.k'); entered();
+          await new Promise((r) => setTimeout(r, 150));
+          throw new Error('nested rolls back');
+        }).catch(() => 'rolled back');
+        await inside;
+        await writeFile(path, "DELETE FROM config WHERE key = 'outer.k'");
+        await Promise.all([write, nested]);
+      });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    expect(await engine.getConfig('outer.k')).toBeNull();
   }, 60_000);
   test('a native savepoint opened on the driver handle holds outer statements too', async () => {
     await engine.setConfig('outer.k', 'before');

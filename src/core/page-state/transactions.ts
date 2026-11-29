@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readFile } from 'node:fs/promises';
 import type { PGlite, Transaction } from '@electric-sql/pglite';
 import type postgres from '#postgres'
 
@@ -147,7 +148,14 @@ export function composablePostgresTransaction(handle: unknown): ReturnType<typeo
         })));
       };
       const value = Reflect.get(target, key, receiver);
-      if ((key === 'unsafe' || key === 'file') && typeof value === 'function') return (...args: unknown[]) => gated(gate, value.apply(target, args));
+      if (key === 'unsafe' && typeof value === 'function') return (...args: unknown[]) => gated(gate, value.apply(target, args));
+      // The driver's file() decides the send before it reads the file and then sends past any hold, so read the file
+      // here and send its text through the gate as unsafe(). The result is a promise of the rows, not a driver query.
+      if (key === 'file' && typeof value === 'function') return (path: string, params: unknown = [], options: Record<string, unknown> = {}) => {
+        const [args, opts] = Array.isArray(params) ? [params, options] : [[], params as Record<string, unknown>];
+        const unsafe = target.unsafe as (...a: unknown[]) => unknown;
+        return readFile(path, 'utf8').then(text => gated(gate, unsafe(text, args, { ...opts, simple: 'simple' in opts ? opts.simple : args.length === 0 })));
+      };
       return value;
     },
   });
