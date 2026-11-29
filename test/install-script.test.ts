@@ -48,13 +48,13 @@ function statement(name: string, digest: string, builder: string): string {
 
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), 'gbrain-install-sh-'));
-  const src = join(root, 'src');
-  mkdirSync(src);
-  writeFileSync(join(src, 'gbrain'), FAKE_GBRAIN);
-  chmodSync(join(src, 'gbrain'), 0o755);
-  files = { [ASSET]: readFileSync(join(src, 'gbrain')) };
+  const stage = join(root, 'stage');
+  mkdirSync(stage);
+  writeFileSync(join(stage, 'gbrain'), FAKE_GBRAIN);
+  chmodSync(join(stage, 'gbrain'), 0o755);
+  files = { [ASSET]: readFileSync(join(stage, 'gbrain')) };
   if (HAS_XZ) {
-    execFileSync('tar', ['-cJf', join(root, 'a.tar.xz'), '-C', src, 'gbrain']);
+    execFileSync('tar', ['-cJf', join(root, 'a.tar.xz'), '-C', stage, 'gbrain']);
     files[`${ASSET}.tar.xz`] = readFileSync(join(root, 'a.tar.xz'));
   }
   const names = Object.fromEntries(Object.entries(files).map(([n, b]) => [sha(b), n]));
@@ -69,7 +69,7 @@ beforeAll(() => {
       if (dl) {
         const name = dl[2]!;
         const allowed = name.endsWith('.tar.xz') ? mode.archive : mode.raw;
-        return allowed && files[name] ? new Response(files[name]) : new Response('Not Found', { status: 404 });
+        return allowed && files[name] ? new Response(new Uint8Array(files[name])) : new Response('Not Found', { status: 404 });
       }
       const at = path.match(/^\/attest\/sha256:([0-9a-f]{64})$/);
       if (at) {

@@ -430,19 +430,19 @@ describe('runBinarySelfUpdate: compressed archive', () => {
   test('defaultExtractArchive unpacks only the gbrain entry of a real tar.xz', async () => {
     if (!Bun.which('tar') || !Bun.which('xz')) return;
     await withTmp(async (dir) => {
-      const src = join(dir, 'src');
-      mkdirSync(src);
-      writeFileSync(join(src, 'gbrain'), 'REAL BYTES');
-      writeFileSync(join(src, 'extra'), 'IGNORED');
-      chmodSync(join(src, 'gbrain'), 0o755);
+      const stage = join(dir, 'stage');
+      mkdirSync(stage);
+      writeFileSync(join(stage, 'gbrain'), 'REAL BYTES');
+      writeFileSync(join(stage, 'extra'), 'IGNORED');
+      chmodSync(join(stage, 'gbrain'), 0o755);
       const archive = join(dir, 'a.tar.xz');
-      execFileSync('tar', ['-cJf', archive, '-C', src, 'gbrain', 'extra']);
+      execFileSync('tar', ['-cJf', archive, '-C', stage, 'gbrain', 'extra']);
       const dest = join(dir, 'out');
       defaultExtractArchive(archive, dest);
       expect(readFileSync(dest, 'utf8')).toBe('REAL BYTES');
-      expect(readdirSync(dir).sort()).toEqual(['a.tar.xz', 'out', 'src']);
+      expect(readdirSync(dir).sort()).toEqual(['a.tar.xz', 'out', 'stage']);
       expect(() => defaultExtractArchive(join(dir, 'missing.tar.xz'), join(dir, 'out2'))).toThrow();
-      expect(readdirSync(dir).sort()).toEqual(['a.tar.xz', 'out', 'src']);
+      expect(readdirSync(dir).sort()).toEqual(['a.tar.xz', 'out', 'stage']);
     });
   });
 });

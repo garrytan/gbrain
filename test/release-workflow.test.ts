@@ -93,7 +93,7 @@ describe('release.yml ↔ binary-self-update asset contract', () => {
 
   test('scripts/install.sh checks the same builder id and asset names as the self-updater', () => {
     const script = readFileSync(join(ROOT, 'scripts/install.sh'), 'utf8');
-    expect(EXPECTED_BUILDER_IDS).toEqual([script.match(/^BUILDER='([^']+)'$/m)?.[1]]);
+    expect([...EXPECTED_BUILDER_IDS]).toEqual([script.match(/^BUILDER='([^']+)'$/m)?.[1] ?? '']);
     expect(script).toContain('asset="gbrain-$target"');
     expect(script).toContain('"$asset.tar.xz"');
     for (const name of EXPECTED_ASSETS) expect(script).toContain(`target=${name.replace(/^gbrain-/, '')}`);

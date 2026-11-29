@@ -136,15 +136,11 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
     case 'binary': {
       // v0.42: real atomic self-update on the published targets
       // (darwin-arm64, linux-x64). Other platforms have no asset → notify.
-      const { runBinarySelfUpdate, HOMEBREW_UPGRADE_COMMAND } = await import('../core/binary-self-update.ts');
+      const { runBinarySelfUpdate } = await import('../core/binary-self-update.ts');
       console.log('Updating gbrain binary (atomic download + replace)...');
       const result = await runBinarySelfUpdate();
       if (result.ok) {
         upgraded = true;
-      } else if (result.reason === 'managed_by_homebrew') {
-        console.error('This gbrain was installed by Homebrew, so Homebrew upgrades it. Nothing was changed.');
-        console.error(`Run: ${HOMEBREW_UPGRADE_COMMAND}`);
-        setCliExitVerdict(1);
       } else if (result.reason === 'unsupported_platform' || result.reason === 'no_asset') {
         console.log('No published binary for this platform/arch.');
         console.log('Download the latest binary from GitHub Releases:');

@@ -122,22 +122,22 @@ for (let i = 0; i < runs; i++) {
   const t0 = performance.now();
   const install = await sh(['bash', SCRIPT, '--unattended', '--json', '--version', tag, ...(harness === 'none' ? [] : ['--setup', harness])], env);
   const tInstall = performance.now();
-  const row: Record<string, unknown> = { run: i + 1, install_exit: install.code };
+  const base = { run: i + 1, install_exit: install.code };
+  let row: Record<string, unknown>;
   try {
     if (install.code !== 0) throw new Error(`install exited ${install.code}: ${install.stdout.trim() || install.stderr.trim().split('\n').pop()}`);
     const doc = JSON.parse(install.stdout);
-    row.via = doc.via;
     const reg = registrationFor(home, doc.path);
     await session(home, reg, (c) => c.callTool({ name: 'remember', arguments: { fact: `The bench marker for this run is ${nonce}.`, entity: 'bench-example', provenance: 'install-to-first-value benchmark run' } }, undefined, { timeout: 60_000 }));
     const tRemember = performance.now();
     const hit = await session(home, reg, (c) => c.callTool({ name: 'search', arguments: { query: nonce } }, undefined, { timeout: 60_000 }));
     const tRecall = performance.now();
     if (!text(hit).includes(nonce)) throw new Error(`the recall session did not return ${nonce}: ${text(hit).slice(0, 300)}`);
-    Object.assign(row, { ok: true, install_s: (tInstall - t0) / 1000, remember_s: (tRemember - tInstall) / 1000, recall_s: (tRecall - tRemember) / 1000, total_s: (tRecall - t0) / 1000 });
+    row = { ...base, via: doc.via, ok: true, install_s: (tInstall - t0) / 1000, remember_s: (tRemember - tInstall) / 1000, recall_s: (tRecall - tRemember) / 1000, total_s: (tRecall - t0) / 1000 };
     if (last && !keep) rmSync(last.home, { recursive: true, force: true });
     last = { home, reg };
   } catch (e) {
-    Object.assign(row, { ok: false, error: e instanceof Error ? e.message : String(e) });
+    row = { ...base, ok: false, error: e instanceof Error ? e.message : String(e) };
     if (!keep) rmSync(home, { recursive: true, force: true });
   }
   results.push(row);
