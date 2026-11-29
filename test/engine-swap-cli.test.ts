@@ -17,6 +17,7 @@ import { renderCliError } from '../src/core/agent-output.ts';
 import { runEngineSwap, serviceDefinitions, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
 import { existsSync } from 'node:fs';
 import { withEnv } from './helpers/with-env.ts';
+import { isGraduationRunInProcess } from '../src/core/persistence/graduation-custody.ts';
 import { CODES } from '../src/core/error-registry.ts';
 import { SWAP_RECOVERY, SWAP_REFUSAL_REASONS } from '../src/core/engine-swap/refusals.ts';
 import { WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WRITE_COVERAGE_NAMED, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
@@ -201,6 +202,32 @@ describe('engine swap --plan opens only the host brain, and only if it exists', 
       expect(code).not.toBe(0);
       expect(JSON.parse(error).code).toBe('no_brain');
       expect(existsSync(missing)).toBe(false);
+    } finally { rmSync(gh, { recursive: true, force: true }); }
+  });
+
+  test('a resume from the Rust route whose recorded PGLite primary is gone is refused, creates nothing, and leaves no custody behind', async () => {
+    const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-gone-'));
+    const missing = join(gh, 'gone-brain.pglite');
+    const store = join(gh, 'shadow', 'store');
+    const runId = '00000000-0000-4000-8000-0000000000aa';
+    mkdirSync(join(gh, '.gbrain', 'engine-swap', 'pglite-gone'), { recursive: true });
+    writeFileSync(join(gh, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust', database_path: store }));
+    const at = new Date().toISOString();
+    writeFileSync(join(gh, '.gbrain', 'engine-swap', 'pglite-gone', 'run.json'), JSON.stringify({
+      version: 1, run_id: runId, plan_hash: 'p', policy_hash: 'q', brain: { key: 'pglite-gone', engine: 'pglite', database_path: missing },
+      rust_store: store, shadow_dir: join(gh, 'shadow'), state: 'switched', started_at: at, updated_at: at, error: null,
+      switch: { previous: { engine: 'pglite', database_path: missing }, at },
+    }));
+    try {
+      let error = '';
+      const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, () => runEngineSwap(['--to', 'rust', '--resume', '--json'], {
+        resolveBrain: () => 'host', env: {}, home: '', out: () => undefined, run: { brainInUse: () => false },
+        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+      }));
+      expect(code).not.toBe(0);
+      expect(JSON.parse(error).code).toBe('no_brain');
+      expect(existsSync(missing)).toBe(false);
+      expect(isGraduationRunInProcess(runId)).toBe(false);
     } finally { rmSync(gh, { recursive: true, force: true }); }
   });
 });

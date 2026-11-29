@@ -41,6 +41,10 @@ export interface SwapRecord {
     at: string;
   };
   switch?: { previous: PreviousAuthority; at: string };
+  /** Set when a resume found this run switched with no store fence for it (a build without the fence, or another
+   * run's accepted fence): writes may have reached the Rust store before the fence, so a failed probe never restores
+   * the old engine (that would strand them); the run stays switched and fenced until a probe passes. */
+  unfenced_switch?: { at: string };
   probe?: { effective_engine: string | null; database_path: string | null; ok: boolean; served?: ServedRouteCheck; at: string };
   /** The last failure: the state it stopped at, its code and a diagnostic id (never a value). */
   error?: { state: SwapState; code: string; reason: string | null; diagnostic_id: string; at: string } | null;

@@ -371,7 +371,7 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect((await w.rig.rust.getPage('notes/after-accept'))?.title).toBe('After');
   }, 120_000);
 
-  test('a run recorded switched before the store fence existed fences the store before it probes, and a failed probe keeps it', async () => {
+  test('a run recorded switched before the store fence existed fences the store before it probes, and a failed probe keeps the switch so earlier writes are not stranded', async () => {
     let armed = true;
     let write: unknown = 'not attempted';
     let ok = false;
@@ -391,12 +391,23 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
       writeSwapRecord(w.deps.recordPath, legacy);
     });
     expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toBeNull();
-    await inHome(w, async () => expectRefused(runSwapStates(legacy, w.deps), 'verification_incomplete'));
-    expect((write as { code?: string } | null)?.code).toBe('engine_swap_write_fenced');
-    expect(configEngine(w)).toBe('pglite');
-    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toEqual({ run_id: legacy.run_id, state: 'fenced' });
+    // That build acknowledged a write on the Rust store after its switch, before this build resumes the run.
+    await w.rig.rust.putPage('notes/legacy-acknowledged', { type: 'note', title: 'Acknowledged', compiled_truth: 'x', timeline: '' });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // Twice: the second resume finds this run's own fence and must still not undo the switch.
+      await inHome(w, async () => expectRefused(runSwapStates(readSwapRecord(w.deps.recordPath)!, w.deps), 'verification_incomplete'));
+      const stopped = readSwapRecord(w.deps.recordPath)!;
+      expect({ state: stopped.state, code: stopped.error?.code, unfenced: Boolean(stopped.unfenced_switch) })
+        .toEqual({ state: 'switched', code: 'unfenced_switch_probe_failed', unfenced: true });
+      expect((write as { code?: string } | null)?.code).toBe('engine_swap_write_fenced');
+      expect(configEngine(w)).toBe('rust');
+      expect((await w.rig.rust.getPage('notes/legacy-acknowledged'))?.title).toBe('Acknowledged');
+      expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toEqual({ run_id: legacy.run_id, state: 'fenced' });
+    }
     ok = true;
     expect((await inHome(w, async () => runSwapStates(readSwapRecord(w.deps.recordPath)!, w.deps))).state).toBe('succeeded');
+    expect(configEngine(w)).toBe('rust');
+    expect((await w.rig.rust.getPage('notes/legacy-acknowledged'))?.title).toBe('Acknowledged');
     expect(await w.rig.rust.getPage('notes/legacy-wait')).toBeNull();
   }, 120_000);
 

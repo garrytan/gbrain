@@ -18,6 +18,7 @@ import { remoteOperationContext, remoteWholeOperationForm } from '../served/remo
 import { verifyRemoteClaim } from '../served/remote-claim.ts';
 import { PERSISTENCE_CLOSING_MESSAGE } from '../../persistence/service.ts';
 import { snapshotStatus, snapshotStore, type SnapshotStoreOptions } from '../store-snapshot.ts';
+import { engineSwapFence, type SwapFenceOp } from '../swap-fence-op.ts';
 import type { OwnerWholeOperation } from './server.ts';
 import { IMPORT_CLIENT_FILE, importClientFile } from '../served/client-files.ts';
 import { SERVED_BRAIN_CALL, SERVED_STORE_CALL, SERVED_STORE_KEYS, STORE_RETURNING_MEMBERS, servedBrainMethod } from '../served/store-returning.ts';
@@ -115,5 +116,6 @@ export function ownerWholeOperations(opts: { config?: GBrainConfig } = {}): Read
       if (typeof fn !== 'function') throw ownerIpcRefusal(`${member}.${String(method)}`, 'its store has no such method');
       return (fn as (...a: unknown[]) => Promise<unknown>).apply(store, Array.isArray(args) ? args : []);
     },
+    engineSwapFence: (engine, op, runId) => engineSwapFence(engine, op as SwapFenceOp, String(runId)),
   };
 }

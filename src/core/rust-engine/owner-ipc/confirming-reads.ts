@@ -121,6 +121,7 @@ export const OWNER_IPC_WHOLE_OP_CONFIRMING_READS: Readonly<Record<string, string
   importManagedFiles: 'getPage for each slug the call named',
   snapshotStore: 'nothing: a snapshot writes only a new directory, so the brain is as it was; ask snapshotStatus for the operation id',
   snapshotStatus: 'nothing: it only reads what the owner remembers',
+  engineSwapFence: 'engineSwapFence with op read for the same run: install and accept are idempotent for one run, so run it again',
 };
 
 /**
