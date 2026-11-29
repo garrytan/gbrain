@@ -219,9 +219,12 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const o = obj(q);
     return typeof o.sourceId === 'string' && grant.has(o.sourceId) ? run({ ...o, remote: true, worldOnly: worldOnlyFacts(true) }, ...rest) : empty([]);
   },
+  // A caller bound to one source with no allowlist reads the default core block too, as in process (core-memory.ts
+  // sessionCoreSources); private core pages stay out either way.
   listCorePageRows: (_e, grant, [spec, ...rest]) => {
     const s = obj(spec);
-    const sourceIds = narrowList(Array.isArray(s.sourceIds) && s.sourceIds.length > 0 ? s.sourceIds : undefined, grant);
+    const core = currentMemberClaim()?.allowedSources?.length ? grant : new Set([...grant, 'default']);
+    const sourceIds = narrowList(Array.isArray(s.sourceIds) && s.sourceIds.length > 0 ? s.sourceIds : undefined, core);
     return sourceIds.length > 0 ? run({ ...s, sourceIds, excludePrivate: true, forCaller: true }, ...rest) : empty([]);
   },
   listEntityIdentityRows: (_e, grant, [filter, ...rest]) => {
