@@ -8,7 +8,7 @@
 - New refusals, all before anything is written: `folder_rules_unserved`, `remote_access_unserved`, `brain_in_use`, `verification_incomplete`, `checkpoint_unavailable` (a Postgres brain; this build swaps PGLite only), `swap_not_open` (before Thu 2026-12-03 00:00 Pacific) and `swap_build_floor` (shadow evidence from an adapter build older than the swap floor).
 
 ### Changed
-- The swap's write check now scales with how much the brain writes: it needs between 100 and 1,000 compared writes with zero unexplained differences, about 5 days of the brain's own page and link writes. Shadow mode counts every such write (compared or not) on disk before it sends a comparison, so the bar never trails the comparisons.
+- The swap's write check now scales with how much the brain writes. It needs between 100 and 1,000 compared writes with zero unexplained differences, about 5 days of the brain's own page and link writes. Shadow mode counts every such write (compared or not) on disk before it sends a comparison, so the bar never trails the comparisons.
 - `gbrain engine shadow start` on a brain without managed storage now compares every page and link write (rate 1) unless `--write-sample-rate` says otherwise, so the write check can finish inside the 5-day shadow. The plan says so; each save is about 2x slower while shadow mode runs.
 
 ### Fixed

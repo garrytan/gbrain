@@ -107,7 +107,7 @@ A run that stops (a kill, a full disk, a failed digest, a failed probe) keeps it
 ### The storage mode is read under a lock
 
 The Rust engine never holds managed storage, so a brain that turns it on between the plan and the fence would be
-fenced and then fail at the cutover. The run closes that gap: the plan the run re-reads takes its last storage-mode
+fenced and then fail at the cutover. The run closes that gap. The plan the run re-reads takes its last storage-mode
 read `FOR SHARE` inside a transaction, and the fence transaction and the verify and switch steps of a resume do the
 same. On Postgres the share lock waits out a concurrent activation (a `FOR UPDATE` of the row) and an activation
 waits for the run's transaction; the lock times out after 5 seconds with `brain_in_use`. `--plan` takes no lock and
@@ -167,7 +167,9 @@ never a pass. With no shadow running, every criterion is `missing`.
    `min(1000, max(100, window x W))`. The window is criterion 1's shadow minimum in force (5 days while the opt-in
    override applies, until the end of Tue 2026-12-08 PST; 14 days after). W is the brain's qualifying writes a day
    (`putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`), from the shadow's own call counts with
-   sampled-out calls included, over the window (a shorter call history is scaled to a per-day rate). The plan names
+   sampled-out calls included, over the window (a shorter call history is scaled to a per-day rate). Each call is
+   counted on disk as it happens, and the counts are flushed to disk before a comparison is sent, so a crash cannot keep
+   a comparison and lose the calls that set its bar. The plan names
    the bar, the window, how W was computed and the compared count. Below the floor of 100 the check stays closed. A
    shadow that cannot compare writes (`capability_missing`) has no evidence. A brain that can opt in (one without
    managed storage) shadows with every write compared (rate 1.0), so the bar is reachable in 5 days; each save is
@@ -444,7 +446,7 @@ the `access_control` capability; `gbrain engine swap --to rust --plan` then list
 <a id="remote_access_unserved"></a>
 ### `remote_access_unserved`
 
-Remote callers use the brain: an active access token, an OAuth client or remote MCP. The swap does not move such a
+Remote callers use the brain through an active access token, an OAuth client or remote MCP. The swap does not move such a
 brain yet. The refusal gives counts only, never a token name or hash. For a brain with an OAuth client the refusal also
 stays until the Rust engine keeps refresh-token families.
 
@@ -464,7 +466,7 @@ takes no checkpoint of a Postgres brain, so it writes nothing to one. The brain 
 <a id="verification_incomplete"></a>
 ### `verification_incomplete`
 
-The run could not prove the engines equal or could not finish a state: the checkpoint did not verify or changed, the
+The run could not prove the engines equal or could not finish a state, because the checkpoint did not verify or changed, the
 fence could not be put in place, a reconcile failed, the id counters did not pass, or the route probe did not see the
 Rust engine. The old engine keeps authority (a failed probe undoes the switch at once), the diagnostics are in the run
 record, and `--resume` retries the step, up to three times before you report it.
@@ -472,7 +474,7 @@ record, and `--resume` retries the step, up to three times before you report it.
 <a id="swap_not_open"></a>
 ### `swap_not_open`
 
-The opt-in swap is not open yet: it opens Thu 2026-12-03 00:00 Pacific (2026-12-03T08:00:00Z), after the swap safety
+The opt-in swap is not open yet. It opens Thu 2026-12-03 00:00 Pacific (2026-12-03T08:00:00Z), after the swap safety
 checks are in. Nothing was written. The plan and `--status` still work; run again after the open time.
 
 <a id="swap_build_floor"></a>
