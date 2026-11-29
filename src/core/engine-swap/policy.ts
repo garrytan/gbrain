@@ -82,10 +82,12 @@ export const SWAP_OPENS_AT = '2026-12-03T08:00:00.000Z';
 
 /**
  * The lowest shadow adapter number (the `adapter<N>` in the epoch's recorded adapter identity) whose evidence a swap
- * run accepts. It is one above this build's SHADOW_ADAPTER_VERSION, so this build refuses every swap run. Four fixes
- * must be in the adapter that produced the evidence: PR 10623, PR 10673, the privport owner-only flags fix and the D1
- * strict-mode fix. When they have landed, lower this to the first adapter number that carries all four (and drop the
- * `+ 1`); a floor above the current number is only ever raised or lowered here, with the ruling that names it.
+ * run accepts. It is one above this build's SHADOW_ADAPTER_VERSION, so this build refuses every swap run. Five fixes
+ * must be in the adapter that produced the evidence: PR 10623, PR 10673, the privport owner-only flags fix, the D1
+ * strict-mode fix and the privport Dec 4 privacy fix ("serve-time privacy gaps in a swapped Rust store": a deleted
+ * owner-only origin, old seeds that keep marked pages searchable, a source made owner-only then opened or deleted).
+ * When all five have landed, lower this to the first adapter number that carries all five (and drop the `+ 1`); a
+ * floor above the current number is only ever raised or lowered here, with the ruling that names it.
  */
 export const SWAP_MIN_ADAPTER_VERSION = SHADOW_ADAPTER_VERSION + 1;
 
