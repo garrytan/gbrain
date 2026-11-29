@@ -29,6 +29,7 @@
 
 import { FAILSAFE_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml as yamlLoad } from './data-frontmatter.ts';
+import { isDeprecated, yamlFields } from './skills/resolver/frontmatter.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -109,8 +110,8 @@ export function parseSkillFrontmatter(content: string): ParsedFrontmatter | null
   const mutMatch = raw.match(/^mutating:\s*(true|false)\s*$/m);
   if (mutMatch) out.mutating = mutMatch[1] === 'true';
 
-  const depMatch = raw.match(/^deprecated:\s*["']?(true|false)["']?\s*$/m);
-  if (depMatch) out.deprecated = depMatch[1] === 'true';
+  const fields = /^\s*["']?deprecated["']?\s*:/m.test(raw) ? yamlFields(raw) : null;
+  if (fields && 'deprecated' in fields) out.deprecated = isDeprecated(fields);
 
   // --- writes_to / tools / triggers (arrays, inline or block) ---
   out.writes_to = parseArrayField(raw, 'writes_to');
