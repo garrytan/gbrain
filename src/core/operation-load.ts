@@ -16,6 +16,7 @@ import type { Operation } from './ops/contract.ts';
 import { withOutputRedaction } from './search/output-redaction.ts';
 import { withEngineScope } from './engine-scope.ts';
 import { isRemoteCaller, withRemoteCaller } from './remote-caller.ts';
+import { currentMemberClaim, memberClaimOf, withMemberClaim } from './member-claim.ts';
 import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
@@ -164,8 +165,13 @@ export function finalizeOperation(op: Operation): void {
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
   const handler = withNormalizedSlugParams(op,
     withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }));
-  const scoped: Operation['handler'] = (ctx, params) => withEngineScope(ctx.engine,
-    () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
+  // A remote caller's engine calls carry its member claim (member-claim.ts; an outer claim wins), so a brain server
+  // narrows a served read to the caller's own sources (rust-engine/served/remote-arg-scope.ts).
+  const scoped: Operation['handler'] = (ctx, params) => withEngineScope(ctx.engine, () => {
+    const remote = isRemoteCaller() || ctx.remote !== false;
+    const run = () => handler(ctx, params);
+    return withRemoteCaller(remote, remote ? () => withMemberClaim(currentMemberClaim() ?? memberClaimOf(ctx), run) : run);
+  });
   // Multi-user Rust: a trusted local client of the brain's owner sends these writes whole (owner-ipc/forwarded-names.ts).
   const local = MULTIUSER_FORWARDED_OPERATIONS.has(op.name) ? forwardedToOwner(op.name, scoped) : scoped;
   // Multi-user Rust, served client: a remote caller's write crosses whole (rust-engine/served/remote-whole-ops.ts).

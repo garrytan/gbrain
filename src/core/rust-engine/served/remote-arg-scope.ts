@@ -5,9 +5,10 @@
  *  - the page privacy flag (`excludePrivate`) is the remote read policy of this brain for this caller
  *    (`resolveExcludePrivatePages(engine, true)`, under the caller access record the served session set), whatever the
  *    client sent or left out;
- *  - the sources are narrowed to the source grant of the call's member claim (member-claim.ts): a non-empty allowlist is
- *    the grant, and null names no grant, so no source is checked (retrieval-event-policy.ts reads it the same way). A
- *    scope that names no granted source answers the member's empty answer, and nothing is read.
+ *  - the sources are narrowed to the source grant of the call's member claim (member-claim.ts), read as in process
+ *    (ops/context.ts sourceScopeOpts): a non-empty allowlist is the grant, else the claim's scalar source is. A call
+ *    with no claim names no grant, so nothing is read (a remote operation on the client sends its caller's claim:
+ *    operation-load.ts). A scope that names no granted source answers the member's empty answer, and nothing is read.
  * A local caller's call runs unchanged. remote-member-policy.ts routes the members of ARG_SCOPES here on both served
  * call paths (a call frame and a call in a transaction the caller holds).
  */
@@ -18,19 +19,21 @@ import type { BrainEngine } from '../../engine.ts';
 type Member = (...args: unknown[]) => Promise<unknown>;
 type Raw = Record<string, unknown>;
 
-/** The source grant of the current claim, or null when it names none. */
+/** The source grant of the current claim: its non-empty allowlist, else its scalar source; null with no claim. */
 function grantedSources(): ReadonlySet<string> | null {
-  const allowed = currentMemberClaim()?.allowedSources;
-  return allowed && allowed.length > 0 ? new Set(allowed) : null;
+  const claim = currentMemberClaim();
+  if (!claim) return null;
+  const allowed = claim.allowedSources;
+  return new Set(allowed && allowed.length > 0 ? allowed : [claim.sourceId]);
 }
 
 /**
- * The `sourceId` / `sourceIds` of `opts` narrowed to the grant, or null when no granted source is left. A scope with
- * neither reads every source, so it is given the grant.
+ * The `sourceId` / `sourceIds` of `opts` narrowed to the grant, or null when no granted source is left (or the call
+ * has no claim). A scope with neither reads every source, so it is given the grant.
  */
 function narrowSources(opts: Raw): Raw | null {
   const grant = grantedSources();
-  if (!grant) return opts;
+  if (!grant) return null;
   const ids = Array.isArray(opts.sourceIds) && opts.sourceIds.length > 0 ? (opts.sourceIds as unknown[]) : null;
   if (ids) {
     const kept = ids.filter((id): id is string => typeof id === 'string' && grant.has(id));
