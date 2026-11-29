@@ -2365,6 +2365,16 @@ Override: reason `checkpoint_unavailable`: unavailable, exit 1, not retryable.
 
 More: [docs/guides/engine-swap.md#refusals](../../docs/guides/engine-swap.md#refusals)
 
+### engine_swap_write_fenced
+
+<a id="engine_swap_write_fenced"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| An engine swap is between its authority switch and its route probe, and it fences the brain's Rust store until the probe passes, so this write did not happen. | If the probe fails, authority goes back to the old engine; a write that landed only in the Rust store would be lost. Earlier writes of a compound operation may already have happened. | On the brain host, read the run with gbrain engine swap --status --json, then finish it with gbrain engine swap --to rust --resume; retry the write once after. Run: gbrain engine swap --status --json | user | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/engine-swap.md#write-fence](../../docs/guides/engine-swap.md#write-fence)
+
 ### entity_types_unavailable
 
 <a id="entity_types_unavailable"></a>

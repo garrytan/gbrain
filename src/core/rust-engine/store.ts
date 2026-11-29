@@ -131,8 +131,17 @@ export interface RustStore {
    * does not match the store and `invalid_state` for a restore id already applied; each leaves the store as it was.
    */
   restoreQuarantine(plan: RestoreQuarantinePlan): Promise<RestoreQuarantineReport>;
+  /**
+   * `gbrain engine swap --to rust` only (rust/docs/store/swap-fence.md): `install` fences every store write for the
+   * run until `accept` records that its route probe passed; `read` returns the marker, or null when no run ever
+   * fenced the store. Rejects `invalid_state` for another run's fence. Refused writes reject `engine_swap_write_fenced`.
+   */
+  swapFence(op: 'install' | 'accept' | 'read', runId?: string): Promise<SwapFenceMarker | null>;
   close(): Promise<void>;
 }
+
+/** The engine swap's fence record in a Rust store. */
+export interface SwapFenceMarker { run_id: string; state: 'fenced' | 'accepted' }
 
 /** What `snapshotTo` takes. The two test seams only slow a copy down so a test can reach its middle. */
 export interface StoreSnapshotOptions {
@@ -337,6 +346,7 @@ export async function openRustStore(
     },
     restoreCensus: (purgeRequestIds) => call('restoreCensus', () => brain.restoreCensus(purgeRequestIds)),
     restoreQuarantine: (plan) => call('restoreQuarantine', () => brain.restoreQuarantine(plan)),
+    swapFence: (op, runId) => call('swapFence', () => brain.swapFence(op, runId ?? null)),
     async close() {
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }
     },
