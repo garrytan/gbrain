@@ -22,8 +22,11 @@ What it deliberately does not take from NVIDIA's harness:
 Scoring runs offline and serially after the answers are in. Databases open read-only: SQLite through
 file:...?mode=ro&immutable=1 with an authorizer that allows only reads, Postgres with default_transaction_read_only
 and statement_timeout, MySQL in a read-only session and transaction with MAX_EXECUTION_TIME. Each SQLite file is
-hashed before and after scoring and the run refuses if any changed. Refusals are typed (ScoreError: a code, the
-problem and a fix line) and write nothing.
+hashed before and after scoring and the run refuses if any changed. A database that cannot be reached (a connection
+that fails or breaks, a SQLite file that will not open) is never read as a wrong or failed query: the whole pass
+refuses with OSQL_SCORE_DATABASE_UNAVAILABLE and writes nothing, so a gold query never drops a question and a
+prediction never scores wrong (or, on BEAVER, right against an empty gold) because the server went away. Refusals are
+typed (ScoreError: a code, the problem and a fix line) and write nothing.
 
 Python 3 standard library only. psycopg and pymysql are imported lazily, only when a Postgres or MySQL database is
 in the run.
@@ -51,7 +54,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
 import exec_match  # noqa: E402
 
 ResultSet = list[tuple[Any, ...]]
+# (rows, status): status "" with rows, else "error" (the query failed), "timeout", or "unavailable" (the database
+# could not be reached or the connection broke; never the query's fault).
 QueryResult = tuple[Optional[ResultSet], str]
+UNAVAILABLE = "unavailable"
 
 DEFAULT_TIMEOUT_S = 30.0
 
@@ -96,8 +102,9 @@ def run_sqlite(path: str, sql: str, timeout_s: float) -> QueryResult:
     """One query on a fresh read-only, immutable connection; interrupted at the limit. Mirrors NVIDIA's _run_sqlite."""
     try:
         conn = sqlite3.connect(f"file:{quote(path)}?mode=ro&immutable=1", uri=True)
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
     except Exception:
-        return None, "error"
+        return None, UNAVAILABLE
     fired = threading.Event()
 
     def interrupt() -> None:
@@ -122,17 +129,23 @@ def run_postgres(dsn: str, sql: str, timeout_s: float) -> QueryResult:
 
     options = f"-c default_transaction_read_only=on -c statement_timeout={int(timeout_s * 1000)}"
     try:
-        with psycopg.connect(dsn, options=options, connect_timeout=10) as conn:
-            try:
-                with conn.cursor() as cur:
-                    cur.execute(sql)
-                    return cur.fetchall(), ""
-            finally:
-                conn.rollback()
+        conn = psycopg.connect(dsn, options=options, connect_timeout=10)
+    except Exception:
+        return None, UNAVAILABLE
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+            return cur.fetchall(), ""
     except psycopg.errors.QueryCanceled:
         return None, "timeout"
     except Exception:
-        return None, "error"
+        return None, UNAVAILABLE if conn.broken or conn.closed else "error"
+    finally:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        conn.close()
 
 
 def run_mysql(dsn: str, sql: str, timeout_s: float) -> QueryResult:
@@ -141,7 +154,7 @@ def run_mysql(dsn: str, sql: str, timeout_s: float) -> QueryResult:
     try:
         conn = pymysql.connect(**exec_match._mysql_params(dsn), connect_timeout=10, read_timeout=int(timeout_s) + 5)
     except Exception:
-        return None, "error"
+        return None, UNAVAILABLE
     try:
         with conn.cursor() as cur:
             cur.execute("SET SESSION TRANSACTION READ ONLY")
@@ -151,14 +164,23 @@ def run_mysql(dsn: str, sql: str, timeout_s: float) -> QueryResult:
             return list(cur.fetchall()), ""
     except pymysql.err.MySQLError as e:
         code = e.args[0] if e.args else None
-        return None, "timeout" if code in (3024, 2013) else "error"
+        if code in (3024, 2013):
+            return None, "timeout"
+        return None, UNAVAILABLE if code in MYSQL_GONE or not conn.open else "error"
     except Exception:
-        return None, "error"
+        return None, UNAVAILABLE if not conn.open else "error"
     finally:
         try:
             conn.rollback()
+        except Exception:
+            pass
         finally:
             conn.close()
+
+
+# MySQL client errors that mean the server or the connection went away (CR_CONNECTION_ERROR, CR_CONN_HOST_ERROR,
+# CR_SERVER_GONE_ERROR, CR_SERVER_LOST_EXTENDED).
+MYSQL_GONE = frozenset({2002, 2003, 2006, 2055})
 
 
 RUNNERS: dict[str, Callable[[str, str, float], QueryResult]] = {
@@ -168,8 +190,12 @@ RUNNERS: dict[str, Callable[[str, str, float], QueryResult]] = {
 }
 
 
-def _run(dialect: str, dsn: str, sql: str, timeout_s: float) -> QueryResult:
-    return RUNNERS[dialect](dsn, sql, timeout_s)
+def _run(dialect: str, dsn: str, sql: str, timeout_s: float, db_id: str = "?") -> QueryResult:
+    rows, status = RUNNERS[dialect](dsn, sql, timeout_s)
+    _need(status != UNAVAILABLE, "OSQL_SCORE_DATABASE_UNAVAILABLE",
+          f"{dialect} database {db_id} could not be reached or its connection broke during scoring",
+          "bring the database back (check the container or file), then rescore the same inputs; no output was written")
+    return rows, status
 
 
 def file_sha256(path: str) -> str:
@@ -255,7 +281,7 @@ def score(tasks: list[dict], databases: list[dict], predictions: list[dict], def
     for key in used_tasks:
         t = task_index[key]
         d = used_dbs[t["db_id"]]
-        rows, _ = _run(d["dialect"], d["dsn"], t["gold_sql"], exec_match.timeout_for(NVIDIA_DATASET[t["dataset"]], default_timeout))
+        rows, _ = _run(d["dialect"], d["dsn"], t["gold_sql"], exec_match.timeout_for(NVIDIA_DATASET[t["dataset"]], default_timeout), d["db_id"])
         gold[key] = rows
 
     scored: list[dict] = []
@@ -271,7 +297,7 @@ def score(tasks: list[dict], databases: list[dict], predictions: list[dict], def
         elif p["outcome"] in MISS_OUTCOMES or not sql:
             correct = False
         else:
-            rows, _ = _run(d["dialect"], d["dsn"], sql, exec_match.timeout_for(name, default_timeout))
+            rows, _ = _run(d["dialect"], d["dsn"], sql, exec_match.timeout_for(name, default_timeout), d["db_id"])
             if rows is None:
                 correct = bool(exec_match.matcher_for(name)(gold_rows, [])) if name in exec_match.ERRORS_AS_EMPTY else False
             else:
