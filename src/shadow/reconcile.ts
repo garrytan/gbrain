@@ -13,8 +13,11 @@
  * coverage and was wrong. A pass that repaired everything restores the watermark by naming the time it started; the
  * child settles only the obligations older than that (follow-child.ts). A relation whose rewrite displaced rows
  * (the store moved a row off a natural key another row took) is marked dirty for another pass and is not restored by
- * this one. Not done: reconcile does not fingerprint-check the `facts` rows it rewrites, and it cannot see drift that
- * begins on the Rust side after an import (the digests it compares are the ones the store was given).
+ * this one. The `facts` rows an interval repairs (changed or missing in the store) are fingerprint-checked as the follower
+ * checks the rows it applies, into the same epoch counts, before the interval is rewritten; a failed check leaves the
+ * interval for the next pass (a resume point stays at or before it) and restores no coverage. Not done: reconcile
+ * cannot see drift that begins on the Rust side after an import (the digests it compares are the ones the store was
+ * given).
  *
  * A full pass saves its progress (`reconcile/progress.json`) after every interval. A process that closes in the middle
  * of one records no pass (closing is not a failed pass) and leaves the progress; the next process's first check resumes
@@ -29,7 +32,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { quoteIdent, readKeysetRows, type DigestPlan, type KeysetRow } from '../core/persistence/graduation-digest.ts';
 import type { SeedEntry, SeedFollowResult, SeedIntervalDigest, SeedPlan, SeedRelationPlan } from '../core/rust-engine/store.ts';
-import { hasFingerprintFunctions, probeOnPrimary } from './fingerprints.ts';
+import { hasFingerprintFunctions, probeOnPrimary, sqlFingerprints } from './fingerprints.ts';
 import { appendPass, NIGHTLY_MS, progressPath, readPasses, unrecordedStoppedPass, type PassRecord, type Watermark } from './follow-status.ts';
 import { intervalDigest, rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import { nextGeneration, type ShadowFollower } from './follower.ts';
@@ -43,6 +46,8 @@ export const RECONCILE_INTERVAL_ROWS = 500;
 const ENTRY_PAGE = 5000;
 const INVALID_RETRY_MS = 3_600_000;
 const DEBOUNCE_MS = 2_000;
+/** The retry of a dirty pass whose fact check failed: first after the debounce, then doubling, at most every 15 minutes. */
+const FACT_RETRY_MS = { first: DEBOUNCE_MS, max: 15 * 60_000 };
 const TICK_MS = 15 * 60_000;
 
 /**
@@ -87,6 +92,8 @@ export interface ReconcilerOptions {
   basis?: () => Promise<string | null>;
   /** Hands over a full pass's basis once its watermark restore was acknowledged: the session's verified point. */
   onBasis?: (token: string) => void;
+  /** The retry delay after a dirty pass's failed fact check (`FACT_RETRY_MS`); tests make it small. */
+  retryMs?: { first: number; max: number };
 }
 
 /** What the child's `state` call answers: the watermark, and the continuity a half-done pass may resume under. */
@@ -142,7 +149,14 @@ const pause = (ms: number): Promise<void> => (ms > 0 ? new Promise((resolve) => 
 export class Reconciler {
   private chain: Promise<unknown> = Promise.resolve();
   private readonly dirty = new Set<string>();
+  /** Whether the primary has the fact fingerprint functions; read once, at the first repaired fact. */
+  private fingerprintFunctions?: boolean;
+  /** Fingerprint checks of repaired fact rows that failed (the store or the primary refused); a pass with one restores no coverage. */
+  private factCheckFailures = 0;
   private debounce: ReturnType<typeof setTimeout> | null = null;
+  /** The pending retry of relations whose dirty pass failed its fact check, and how many retries in a row failed it. */
+  private retry: ReturnType<typeof setTimeout> | null = null;
+  private factRetries = 0;
   private nightly: ReturnType<typeof setInterval> | null = null;
   private firstCheck: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -174,13 +188,31 @@ export class Reconciler {
   markDirty(relation: string): void {
     this.dirty.add(relation);
     if (this.debounce) return;
-    this.debounce = setTimeout(() => {
-      this.debounce = null;
-      const relations = [...this.dirty];
-      this.dirty.clear();
-      void this.run('dirty', relations);
-    }, DEBOUNCE_MS);
+    this.debounce = setTimeout(() => { this.debounce = null; this.runDirty(); }, DEBOUNCE_MS);
     unref(this.debounce);
+  }
+
+  /** Runs one dirty pass for every relation marked so far; nothing when another timer already took them. */
+  private runDirty(): void {
+    if (this.dirty.size === 0) return;
+    const relations = [...this.dirty];
+    this.dirty.clear();
+    void this.run('dirty', relations);
+  }
+
+  /**
+   * Queues the relations of a dirty pass whose fact check failed for another pass, so a transient failure restores
+   * coverage without waiting for the next write or full pass. The delay doubles with each failure in a row, up to its
+   * cap, so a store that keeps refusing is retried a few times an hour, never in a loop.
+   */
+  private retryAfterFactFailure(relations: string[]): void {
+    for (const relation of relations) this.dirty.add(relation);
+    if (this.stopped || this.retry) return;
+    const { first, max } = this.o.retryMs ?? FACT_RETRY_MS;
+    const delay = Math.min(first * 2 ** Math.min(this.factRetries, 30), max);
+    this.factRetries++;
+    this.retry = setTimeout(() => { this.retry = null; this.runDirty(); }, delay);
+    unref(this.retry);
   }
 
   /**
@@ -231,8 +263,9 @@ export class Reconciler {
     this.stopped = true; // a pass in flight ends at its next read, so it cannot reopen what the caller is closing
     if (this.nightly) clearInterval(this.nightly);
     if (this.debounce) clearTimeout(this.debounce);
+    if (this.retry) clearTimeout(this.retry);
     if (this.firstCheck) clearTimeout(this.firstCheck);
-    this.nightly = this.debounce = this.firstCheck = null;
+    this.nightly = this.debounce = this.retry = this.firstCheck = null;
   }
 
   private readonly read: ReadSource['read'] = (fn) => (this.stopped ? Promise.reject(new Error('reconciler stopped')) : this.o.reads.read(fn));
@@ -254,6 +287,7 @@ export class Reconciler {
     let verified = true;
     let repairFailed = false;
     let probeFailed = false;
+    const factCheckFailuresAtStart = this.factCheckFailures;
     let passStart = Date.now();
     const settled: string[] = [];
     const resumable = kind === 'full' && !only;
@@ -338,6 +372,7 @@ export class Reconciler {
         if (sortKeyUnsupported(read.key)) { verified = false; done.add(rp.relation); save(null); continue; }
         const from = cursor?.relation === rp.relation ? cursor : null;
         cursor = null;
+        const factFailuresBefore = this.factCheckFailures;
         const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); });
         if (displaced > 0) { verified = false; this.markDirty(rp.relation); } else settled.push(rp.relation);
         const [k] = read.key;
@@ -345,6 +380,9 @@ export class Reconciler {
           const [row] = await this.read((_, query) => query(`SELECT max("id")::text AS m FROM ${quoteIdent(rp.relation)}`));
           if (typeof row?.m === 'string' && /^\d+$/.test(row.m)) maxima[rp.relation] = row.m;
         }
+        // A failed fact check leaves the relation not done, its resume point at or before the unrewritten interval
+        // (`relation` stops moving it), so a pass resumed by the next process repairs and checks those rows again.
+        if (this.factCheckFailures > factFailuresBefore) continue;
         done.add(rp.relation);
         save(null);
       }
@@ -399,9 +437,17 @@ export class Reconciler {
     // Allocator and full-pass probe failures are reported but do not decide whether the rows are covered; a failed probe of a dirty
     // pass for facts or purge tombstones does, because those rows are what it checks.
     // A full pass whose restore the child acknowledged hands its basis over: the session's verified point.
-    if (!repairFailed && !probeFailed && await this.restore(kind, passStart, verified, settled) && kind === 'full' && basis !== null) this.o.onBasis?.(basis);
+    // A repaired fact row whose fingerprint check failed is unverified: coverage is not restored, so the next full pass runs.
+    const factCheckFailed = this.factCheckFailures > factCheckFailuresAtStart;
+    if (!repairFailed && !probeFailed && !factCheckFailed && await this.restore(kind, passStart, verified, settled) && kind === 'full' && basis !== null) this.o.onBasis?.(basis);
     if (resumable) this.progressBasis = null; // finished (or failed): no pass in progress
     rec.finished_at = new Date().toISOString();
+    // A dirty pass whose fact check failed runs again by itself (capped backoff), and so does a dirty pass for facts
+    // that failed for any other reason (a call before its fact check, its repair, its probe): its relations are queued
+    // again, and nothing else may come to run them. A pass that checked facts cleanly starts the backoff over. A full
+    // pass that failed one leaves the watermark invalid, so the hourly retry covers it.
+    if (kind === 'dirty' && (factCheckFailed || ((repairFailed || probeFailed) && (only ?? []).includes('facts')))) this.retryAfterFactFailure(only ?? []);
+    else if (!factCheckFailed && !repairFailed && (kind === 'full' || only?.includes('facts'))) this.factRetries = 0;
     // The record first, then the resume point: removed only once the record landed. A record that could not be
     // appended and holds a repair or miss (its own, or one it continued) leaves the counts in the resume point instead,
     // counted from there until a later pass records them (`unrecordedStoppedPass`).
@@ -456,6 +502,7 @@ export class Reconciler {
     let lo: string | null = from?.lo ?? null;
     let after: readonly string[] | null = from?.after ?? null;
     let displaced = from?.displaced ?? 0;
+    let checkFailed = false;
     for (;;) {
       const generation = nextGeneration();
       const from: readonly string[] | null = after;
@@ -464,6 +511,7 @@ export class Reconciler {
       const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
       const result = await this.interval(rp.relation, lo, hi, read, rows, generation);
       displaced += result.displaced;
+      if (result.fingerprintError) { rec.error ??= result.fingerprintError; this.factCheckFailures++; checkFailed = true; }
       if (result.repaired) {
         rec.repaired_rows += result.repaired;
         rec.repaired_by_relation[rp.relation] = (rec.repaired_by_relation[rp.relation] ?? 0) + result.repaired;
@@ -473,13 +521,14 @@ export class Reconciler {
       if (hi === null) return displaced;
       lo = hi;
       after = rows[rows.length - 1]!.key;
-      onInterval?.(lo, [...after], displaced);
+      // Past a failed fact check the resume point stays where it was, so a resumed pass reads that interval again.
+      if (!checkFailed) onInterval?.(lo, [...after], displaced);
       await pause(this.o.reads.pauseMs);
     }
   }
 
   /** Repairs `[lo, hi)` when its digest differs; returns the rows changed, missing or extra, and the rows displaced. A clean interval is rewritten too, so its fence stops a follower read that started before this pass from overwriting what it verified. */
-  private async interval(relation: string, lo: string | null, hi: string | null, read: DigestPlan, rows: KeysetRow[], generation: number): Promise<{ repaired: number; displaced: number }> {
+  private async interval(relation: string, lo: string | null, hi: string | null, read: DigestPlan, rows: KeysetRow[], generation: number): Promise<{ repaired: number; displaced: number; fingerprintError?: string }> {
     const sorts = rows.map((r) => sortKey(read.key, r.key));
     const digests = rows.map((r) => rowDigest(r.values));
     const local = intervalDigest(sorts.map((sort, i) => ({ sort, digest: digests[i]! }))).toString('hex');
@@ -498,13 +547,39 @@ export class Reconciler {
     }
     let differing = 0;
     const seen = new Set<string>();
+    const repairedFacts: string[] = [];
     sorts.forEach((sort, i) => {
       const hex = sort.toString('hex');
       seen.add(hex);
       const e = entries.get(hex);
-      if (!e || (e.digest !== digests[i]!.toString('hex') && e.generation <= generation)) differing++;
+      if (!e || (e.digest !== digests[i]!.toString('hex') && e.generation <= generation)) {
+        differing++;
+        if (relation === 'facts') repairedFacts.push(rows[i]!.values.fact ?? '');
+      }
     });
     for (const e of entries.values()) if (!seen.has(e.sort) && e.generation <= generation) differing++;
+    // Before the rewrite (the check reads only the texts, not the store's rows), and never thrown. A failed check leaves the
+    // interval unrewritten, so its digest still differs and the next pass repairs and checks these rows again, after a
+    // restart too; a rewrite first would make the next pass see equal digests and skip the check for good. The pass records
+    // the error and restores no coverage.
+    if (repairedFacts.length) {
+      try { await this.checkFacts(repairedFacts); } catch (error) {
+        return { repaired: 0, displaced: 0, fingerprintError: `fact_fingerprint:${(error as { code?: string }).code ?? 'failed'}` };
+      }
+    }
     return { repaired: differing, displaced: (await replace()).displaced };
+  }
+
+  /**
+   * Fingerprint-checks the `facts` rows an interval rewrote, as the follower checks the rows it applies: the primary's
+   * `gbrain_fact_fingerprint*` of each fact text against the store's (follow-child.ts `factCheck`). A primary without the
+   * functions (an older schema) checks nothing. A row the store only had (deleted by the rewrite) has nothing to check.
+   */
+  private async checkFacts(texts: string[]): Promise<void> {
+    // Only a yes is kept: a primary upgraded while this runs gains the functions, and the facts repaired after are checked.
+    if (!this.fingerprintFunctions) this.fingerprintFunctions = await this.read((tx) => hasFingerprintFunctions(tx));
+    if (!this.fingerprintFunctions) return;
+    const sql = await this.read((tx) => sqlFingerprints(tx, texts));
+    await this.o.rpc('factCheck', { texts, sql }, 60_000);
   }
 }

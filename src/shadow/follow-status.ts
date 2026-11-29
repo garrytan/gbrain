@@ -10,8 +10,9 @@
  * in the last minute), invalid (the coverage watermark is invalid), behind (rows are queued or waiting), following.
  * reconcile: never_run, ok (the last pass found nothing to repair), repaired, error.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { flushDirectory } from '../core/fs-durable.ts';
 import { PENDING_MARKER_STEP, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_PGLITE_LIMIT } from '../core/engine-swap/readiness.ts';
 import { readEpoch } from './evidence-epoch.ts';
 import { readSeedRecord, RESEED_STEPS } from './seed.ts';
@@ -54,7 +55,7 @@ export interface FollowerFile {
   watermark: Watermark;
   /** Apply lag histograms: log2 buckets (bucket i holds lags below 2^i ms), the epoch and one per hour (last 25). A relation-level write counts from its commit to the pass that settles it. */
   lag: { epoch: number[]; hours: Record<string, number[]> };
-  /** `relation_level_fact_writes`: fact writes followed relation-level this epoch; a table recheck repairs them, but no fingerprint checks their rows. */
+  /** `relation_level_fact_writes`: fact writes followed relation-level this epoch; the follower fingerprints none of them; the reconcile pass that repairs their rows fingerprint-checks those rows (reconcile.ts). */
   fingerprints: { checked_rows: number; mismatches: number; relation_level_fact_writes?: number };
   /** Relation-level writes of this evidence epoch still waiting for their lag sample (follow-child.ts `deferred`): the earliest commit and how many, per relation. Any later owner session of the epoch samples them when a pass settles the relation, sealed or not. */
   pending_lag?: Record<string, { first: number; n: number }>;
@@ -147,10 +148,25 @@ export function readFollowerFile(dir: string): FollowerFile | null {
   try { const parsed = JSON.parse(readFileSync(followerPath(dir), 'utf8')) as FollowerFile; return parsed?.version === 1 ? { ...parsed, seed_id: parsed.seed_id ?? parsed.epoch_id } : null; } catch { return null; }
 }
 
-export function writeFollowerFile(dir: string, file: FollowerFile): void {
+/**
+ * Replaces follower.json in one rename. `durable` makes the new file survive power loss before this returns: the bytes
+ * are flushed through the descriptor that wrote them, then the directory after the rename (the follow child uses it
+ * before it acknowledges a fingerprint mismatch). Without it a crash can leave the previous file, never a torn one.
+ */
+export function writeFollowerFile(dir: string, file: FollowerFile, o: { durable?: boolean } = {}): void {
   const tmp = `${followerPath(dir)}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(file) + '\n', { mode: 0o600 });
+  const data = JSON.stringify(file) + '\n';
+  if (!o.durable) writeFileSync(tmp, data, { mode: 0o600 });
+  else {
+    const fd = openSync(tmp, 'w', 0o600);
+    try {
+      const bytes = Buffer.from(data, 'utf8');
+      for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at, bytes.length - at);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+  }
   renameSync(tmp, followerPath(dir));
+  if (o.durable) flushDirectory(dir);
 }
 
 /** Appends a pass record once: a record whose pass id is already in the log is not appended again (one scan, one count). */
