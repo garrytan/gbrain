@@ -1816,11 +1816,11 @@ that is not connected refuses `engine_closed`. These members run on the store (`
 - Pages: `getPage`, `readPageSnapshot`, `putPage`, `deletePage`, `softDeletePage`, `restorePage`, `listPages`,
   `resolveSlugs`. A stale `expectedRevision` refuses with `PageRevisionConflictError`, as on PGLite.
 - Versions, chunks and timeline: `createVersion`, `getVersions`, `revertToVersion`, `upsertChunks`, `sealChunks`,
-  `getChunks`, `getChunkPage`, `getChunkWindows`, `countChunklessPagesWithContent`, `listChunklessPagesWithContent`,
+  `setChunkerVersion`, `getChunks`, `getChunkPage`, `getChunkWindows`, `countChunklessPagesWithContent`, `listChunklessPagesWithContent`,
   `deleteChunks`, `addTimelineEntry`, `addTimelineEntriesBatch`, `getTimeline`, `getTimelineForDate`, `getSince`,
   `getOnThisDay`, `getLastSeen` and `upsertEventProjection`. `page_versions` is reported. `timeline` is not, because
   `removeTimelineRows`, `updateTimelineDetails`, `readRowTrustRows`, `listStoredTimelineRowsOrdered` and
-  `deleteTimelineRows` still refuse. `chunks` stays unreported, because `deleteChunksExcept`, `setChunkerVersion`, `writeTextProjectionSeal`, `moveChunkIndexes` and
+  `deleteTimelineRows` still refuse. `chunks` stays unreported, because `deleteChunksExcept`, `writeTextProjectionSeal`, `moveChunkIndexes` and
   `getChunkReuseRows` still refuse. Reads: `rust/docs/store/chunk_queries.md` and `timeline_queries.md`.
 - Links and graph: `addLink`, `addLinksBatch`, `removeLink`, `getLinks`, `getBacklinks`, `traverseGraph`,
   `traversePaths`, `traversePathsDetailed`, and the link reads in `rust/docs/store/link_queries.md` (`getBacklinkCounts`,

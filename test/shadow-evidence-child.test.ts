@@ -392,6 +392,7 @@ describe('evidence epoch in the child', () => {
   });
 
   test('records an epoch of comparator version 2 collected stay out of the epoch the current comparator opens: their recall and clearance do not count', async () => {
+    // pregate-literal: SHADOW_COMPARATOR_VERSION=4 a lower bound on purpose: records from version 2 stay out of any later comparator's epoch
     expect(SHADOW_COMPARATOR_VERSION).toBeGreaterThanOrEqual(4); // the privacy, rerun and recall rules changed what a record means
     const engine = () => ({ async connect() {}, async disconnect() {}, getPage: async () => ({ slug: 'a' }) }) as never;
     const probe = seeded();
