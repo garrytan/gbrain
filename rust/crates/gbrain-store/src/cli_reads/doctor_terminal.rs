@@ -257,7 +257,13 @@ fn historical_by_build(c: &Columns, r: &Request, rules: &TerminalRules) -> bool 
 /// GST-3450: the intent kinds of a managed-sync page import or delete, which a later committed write of the page settles.
 const SYNC_PAGE_WRITE_KINDS: [&str; 2] = ["managed_sync_import", "managed_sync_delete"];
 /// GST-3450: the caller operations that publish or remove a page's content (`PAGE_CONTENT_WRITES` of supersession-sql.ts).
-const SYNC_PAGE_CONTENT_WRITES: [&str; 5] = ["put_page", "edit_page", "append_page", "delete_page", "purge_page"];
+const SYNC_PAGE_CONTENT_WRITES: [&str; 5] = [
+    "put_page",
+    "edit_page",
+    "append_page",
+    "delete_page",
+    "purge_page",
+];
 
 /// The requests by `(source, slug)` and by `(principal, request id)`, for the supersession reads.
 struct Journal<'a> {

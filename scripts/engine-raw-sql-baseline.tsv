@@ -339,7 +339,7 @@ src/core/page-window/segmented.ts	execute_raw	2
 src/core/pages-upsert-arbiter.ts	execute_raw	6
 src/core/persistence/admin-lock.ts	execute_raw	1
 src/core/persistence/administration.ts	execute_raw	5
-src/core/persistence/atom-maintenance.ts	execute_raw	16
+src/core/persistence/atom-maintenance.ts	execute_raw	18	sync 22: master c2c04a57e0 adds two raw sites the trunk has not typed: GST-4061 reads the newest world withdrawal of the page's claims for the run key (readAtomOrigin, beside the typed generation read), and GST-4135 reuseManagedAtomCompletion copies a prior managed completion checkpoint under the new drain; 16 on the trunk, 18 after the merge
 src/core/persistence/authority.ts	execute_raw	3
 src/core/persistence/bounded-reads.ts	execute_raw	10
 src/core/persistence/capacity-view.ts	execute_raw	1
@@ -413,7 +413,7 @@ src/core/persistence/page-visibility.ts	execute_raw	1
 src/core/persistence/plain-directory-drift.ts	execute_raw	2	#8079: reads and records whether a page revision was written with its file in step (journal receipt join plus agreement checkpoint); persistence protocol state, no typed checkpoint methods yet.
 src/core/persistence/preadmit-cache.ts	execute_raw	3
 src/core/persistence/preparation-budget.ts	execute_raw	1
-src/core/persistence/prepared-maintenance.ts	execute_raw	13	batch 12 sync 14: master's maintenance reads (GST-3637, #10182) add raw sites the trunk typed elsewhere; 14 on master, 12 on trunk, 13 after the merge
+src/core/persistence/prepared-maintenance.ts	execute_raw	14	batch 12 sync 14: master's maintenance reads (GST-3637, #10182) add raw sites the trunk typed elsewhere; 14 on master, 12 on trunk, 13 after the merge; sync 22: 14 after merging master c2c04a57e0 (GST-3612: the think take preparer reads back the take row id its takes_add wrote)
 src/core/persistence/protocol.ts	execute_raw	1
 src/core/persistence/publication-deadline.ts	execute_raw	1
 src/core/persistence/purge-deleted.ts	execute_raw	1	#9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors
