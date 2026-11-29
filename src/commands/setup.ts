@@ -1044,7 +1044,7 @@ function entryBinding(flags: SetupFlags, previous: string | undefined): EntryBin
  * attendees. Never where a plugin serves the entry, a shared-stdio harness is installed, or --no-stdio-member is given.
  */
 function ownerTie(flags: SetupFlags, plan: ServesPlan, entry: EntryBinding, plugin: boolean): string | null {
-  if ((flags.householdRun || flags.teamRun) && !flags.noStdioMember && !entry.member && !plugin) return sharedStdioHarness() ? null : plan.status?.owner ?? flags.owner ?? loginOwnerId() ?? null;
+  if ((flags.householdRun || flags.teamRun) && !flags.noStdioMember && !entry.member && !plugin) return sharedStdioHarness() || (flags.teamRun && flags.harness === 'claude-code' && claudeCodeChannelPlugins().length) ? null : plan.status?.owner ?? flags.owner ?? loginOwnerId() ?? null;
   if (flags.serves !== 'several' || (flags.brain !== 'company' && flags.brain !== 'both') || flags.noStdioMember || entry.member || plugin || !plan.tie) return null;
   return sharedStdioHarness() ? null : plan.tie;
 }
@@ -1057,7 +1057,7 @@ function householdTieRefusal(flags: SetupFlags, plan: ServesPlan, entry: EntryBi
   const teamOwner = plan.status?.owner ?? flags.owner ?? loginOwnerId();
   if (flags.teamRun && !tie && (plugin || !teamOwner || entry.member !== teamOwner)) {
     const why = plugin ? `a gbrain plugin serves this host's ${harness} connection and binds it to no member` : entry.member ? `this host's ${harness} connection is already tied to ${entry.member}, not the owner ${teamOwner}`
-      : sharedStdioHarness() ? `${sharedStdioHarness()} is installed on this host, so setup ties no ${harness} connection to the owner` : 'no owner is named to tie it to';
+      : sharedStdioHarness() ? `${sharedStdioHarness()} is installed on this host, so setup ties no ${harness} connection to the owner` : harness === 'claude-code' && claudeCodeChannelPlugins().length ? `Claude Code's chat-channel plugin ${claudeCodeChannelPlugins()[0]} is enabled, so setup ties no ${harness} connection to the owner` : 'no owner is named to tie it to';
     return opError('setup_team_unbound', `The team template sets this brain to serve several people, but ${why}; the owner's own agent would then not read as the owner. Nothing was written.`,
       `Run the team template where setup can tie ${harness} to the owner, or set up the brain alone with gbrain access team and give the owner a key over HTTP (gbrain auth create ${teamOwner ?? 'owner'}-laptop --member ${teamOwner ?? 'owner'}).`);
   }

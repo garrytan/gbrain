@@ -190,6 +190,17 @@ describe('setup --template team', () => {
     expect(existsSync(join(b.home, '.claude.json'))).toBe(false);
   }, 120_000);
 
+  test("on the stdio lane too, Claude Code with a chat-channel plugin is not tied to the owner, and the team template is refused", async () => {
+    const b = box();
+    mkdirSync(join(b.home, '.claude'), { recursive: true });
+    writeFileSync(join(b.home, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'slack@claude-plugins-official': true } }));
+    const r = await runCli(['setup', 'claude-code', ...ROSTER, '--json', '--gbrain-bin', b.bin], { env: { ...envOf(b), GBRAIN_BRAIN_ID: 'mount-example' }, timeoutMs: 120_000 });
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('setup_team_unbound');
+    expect(r.stdout + r.stderr).toContain('chat-channel plugin slack@claude-plugins-official');
+    expect(existsSync(join(b.home, '.claude.json'))).toBe(false);
+  }, 120_000);
+
   test('--no-instructions reaches the wiring, so no brain-first block is written', async () => {
     const b = box();
     const preview = await setup(b, [...TEAM, '--no-instructions']);
