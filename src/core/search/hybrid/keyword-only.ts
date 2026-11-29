@@ -6,7 +6,7 @@
 import { type HybridRequest, applyIdentityBoosts, emitHybridMeta } from './request.ts';
 import type { LexicalArms } from './arms.ts';
 import { applyFeedbackStage } from '../feedback-boost.ts';
-import { type PostFusionOpts, RRF_K, rrfFusionWeighted, runPostFusionStages, stampContentFlags, stampUnverifiedExtractions } from '../hybrid.ts';
+import { type PostFusionOpts, PRE_FUSION_POOL_FLOOR, RRF_K, rrfFusionWeighted, runPostFusionStages, stampContentFlags, stampUnverifiedExtractions } from '../hybrid.ts';
 import { type RelationalEvidenceSlotDecision, ensureRelationalEvidenceSlot } from '../relational-recall.ts';
 import type { SearchResult } from '../../types.ts';
 import type { FusionListEntry } from '../fusion-lists.ts';
@@ -22,10 +22,39 @@ import { collapsePool, prioritize } from './rank.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
 import { warnOncePerProcess } from '../../utils.ts';
 import { hasCJK } from '../../cjk.ts';
+import { keywordTier, MATCHED_TERM_WEIGHT } from '../cjk-keyword-sql.ts';
 import { clampSearchLimit } from '../../engine.ts';
 import { searchLimitCap } from '../eval-pool-depth.ts';
 
 const pagesOf = (r: SearchResult) => [r.slug, ...(r.collapsed ?? []).map(c => c.slug), ...(r.redirect_to ? [r.redirect_to] : [])].map(slug => `${r.source_id ?? 'default'}:${slug}`);
+
+/**
+ * GST-4141: the CJK keyword arm's tiered rows score `MATCHED_TERM_WEIGHT * tier` plus a term-frequency part below one
+ * tier, so a full match outranks a partial one. The boost stages multiply the whole score, which let a recent partial
+ * match overtake an older full match, and as the pool grew with the offset a page moved across a page boundary and was
+ * returned twice. The stages now see only the part within the tier (each row's base_score keeps the arm's score); the
+ * tier is added back after them over that part squashed below one tier, so boosts reorder rows within a tier only.
+ * Null when the rows are not one tiered statement's own rows (a fused list carries rank scores and no tier).
+ */
+function separateKeywordTiers(rows: SearchResult[]): Map<SearchResult, number> | null {
+  const tiers = new Map<SearchResult, number>();
+  for (const r of rows) {
+    const tier = keywordTier(r);
+    if (tier === undefined) return null;
+    tiers.set(r, tier);
+  }
+  for (const r of rows) {
+    r.base_score ??= r.score;
+    r.score = Math.max(0, r.score - MATCHED_TERM_WEIGHT * tiers.get(r)!);
+  }
+  return tiers;
+}
+
+function rejoinKeywordTier(r: SearchResult, tier: number | undefined): number {
+  if (tier === undefined) return r.score;
+  const within = Math.max(0, r.score);
+  return MATCHED_TERM_WEIGHT * tier + (MATCHED_TERM_WEIGHT - 1) * within / (within + MATCHED_TERM_WEIGHT - 1);
+}
 
 /**
  * The keyless path's row stages, from the arms' rows to the pool the evidence
@@ -63,12 +92,28 @@ async function keylessRowStages(
     if (relationalList.length > 0) noEmbedLists.push({ list: relationalList, k: fk, arm: 'relational' });
     noEmbedResults = rrfFusionWeighted(noEmbedLists, ctBoost, opts?.explain === true || trace !== undefined);
   }
+  let pageBlock: Map<string, number> | undefined;
   if (noEmbedResults.length > 0) {
     const generatedRead = readGeneratedPages(engine, noEmbedResults);
+    const tiers = separateKeywordTiers(noEmbedResults);
+    // GST-4141: tiered rows are re-sorted one block of the arm's order (perArmPoolLimit's floor) at a time, so a deeper
+    // page, whose pool holds more blocks, ranks the earlier blocks exactly as a shallower page did: no page repeats.
+    const blockRows = Math.max(PRE_FUSION_POOL_FLOOR, resolvedMode.diverse_pool_depth);
+    const block = new Map(tiers ? noEmbedResults.map((r, i) => [r, Math.floor(i / blockRows)]) : []);
+    const blockOf = (r: SearchResult) => block.get(r) ?? 0;
+    if (tiers) {
+      pageBlock = new Map();
+      for (const [r, b] of block) if (!pageBlock.has(pagesOf(r)[0]!)) pageBlock.set(pagesOf(r)[0]!, b);
+    }
     await runPostFusionStages(engine, noEmbedResults, postFusionOpts, req.degraded);
     await applyIdentityBoosts(req, noEmbedResults, generatedRead);
-    noEmbedResults.sort((a, b) => b.score - a.score);
+    noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || b.score - a.score);
     noEmbedResults = await applyFeedbackStage(engine, noEmbedResults, { reranked: false });
+    if (tiers) {
+      for (const r of noEmbedResults) r.score = rejoinKeywordTier(r, tiers.get(r));
+      // Stable: the feedback order holds within each tier of each block.
+      noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || tiers.get(b)! - tiers.get(a)!);
+    }
   }
   // T3/T4 — alias hop + evidence stamp even without an embedding provider
   // (the named-thing fix is most valuable exactly when vector is unavailable).
@@ -77,12 +122,16 @@ async function keylessRowStages(
   const heldPages = new Set(held.flatMap(pagesOf));
   const own = (rows: SearchResult[]) => held.length ? rows.filter(r => !pagesOf(r).some(k => heldPages.has(k))) : rows;
   const pooled = held.length ? [...held, ...noEmbedResults] : noEmbedResults;
-  const noEmbedDeduped = prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled) }))));
+  // Dedup, collapse and the priors re-sort by score; a stable sort puts each row back in its block. An identity row (the
+  // exact-lookup tier or the alias hop, which find it at any depth) stays ahead of every block.
+  const blockAt = (r: SearchResult) => r.exact_lookup || r.alias_hit || r.qualified_alias_hit ? -1 : pageBlock!.get(pagesOf(r)[0]!) ?? 0;
+  const inBlocks = (rows: SearchResult[]) => pageBlock ? rows.sort((a, b) => blockAt(a) - blockAt(b)) : rows;
+  const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled) })))));
   trace?.observe('deduped', noEmbedDeduped);
   const noEmbedPreExact = await applyAliasHop(engine, noEmbedDeduped, query, aliasHopOpts);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
   const noEmbedExact = own(await applyExactLookupTier(engine, noEmbedPreExact, query, exactLookupOpts));
-  const noEmbedHopped = own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact));
+  const noEmbedHopped = inBlocks(own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact)));
   stampEvidence(noEmbedHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });
   return noEmbedHopped;
 }

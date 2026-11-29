@@ -21,7 +21,7 @@ import { STORAGE_ROLE } from '../storage-manifest/door.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
 import type { WriteReceipt } from './types.ts';
-import { MAX_DETERMINISTIC_FAILURES, writeAtomPageState } from '../cycle/extract-atoms-page-state.ts';
+import { MAX_DETERMINISTIC_FAILURES, withdrawnQuoteAtoms, writeAtomPageState, type AtomPageInput } from '../cycle/extract-atoms-page-state.ts';
 import { effectiveVisibility, withFolderRestricted } from '../search/private-visibility.ts';
 import { declareDerivation, deriveTrust, lowerToDerivedTier, recordTaintEdges } from '../trust/taint.ts';
 import { stampDerivedRetirement, type DerivedRetiredBy } from './derived-retirement-hold.ts';
@@ -46,6 +46,8 @@ export interface AtomOrigin {
   withdrawnAt?: string;
   /** GST-4061: when the page's content was read; its completed scan is stamped at it, so a withdrawal during the model call counts. */
   readAt?: string;
+  /** GST-4135: the digest of the complete model input, kept on the completion so an unchanged input is not extracted again. */
+  inputSha256?: string;
 }
 export interface ManagedAtomSession {
   sourceId: string;
@@ -483,6 +485,15 @@ async function resubmitMember(engine: BrainEngine, session: ManagedAtomSession, 
   return 'resubmitted';
 }
 
+/**
+ * A batch's rows: its atom requests (by run key), its completion and the children the completion names. #10605: each arm is
+ * indexed (persistence_requests_atom_run, the request id and the primary key), so the read no longer walks every receipt of
+ * the writer and its TOASTed intent.
+ */
+export const ATOM_BATCH_ROWS_SQL = `SELECT * FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid
+    AND principal_kind=$3 AND principal_id=$4 AND ((intent->>'runKey'=$5 AND intent->>'kind' LIKE 'managed_atom_%')
+      OR request_id=$6::uuid OR id=ANY($7::uuid[])) ORDER BY sequence`;
+
 async function atomBatchRows(engine: BrainEngine, session: ManagedAtomSession, key: string): Promise<WriteRequest[]> {
   const completionId = atomRequestId(key, '__managed_atom_complete__');
   const completion = await getWriteRequest(engine, session.authority.principal, completionId);
@@ -493,9 +504,7 @@ async function atomBatchRows(engine: BrainEngine, session: ManagedAtomSession, k
       { fix: receiptFix(completionId) });
   }
   const children = (completion?.intent as AtomIntent | null)?.children ?? [];
-  return engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid
-    AND principal_kind=$3 AND principal_id=$4 AND ((intent->>'runKey'=$5 AND intent->>'kind' LIKE 'managed_atom_%')
-      OR request_id=$6::uuid OR id=ANY($7::uuid[])) ORDER BY sequence`,
+  return engine.executeRaw<WriteRequest>(ATOM_BATCH_ROWS_SQL,
   [session.sourceId, session.incarnation, session.authority.principal.kind, session.authority.principal.id, key, completionId, children]);
 }
 
@@ -814,6 +823,7 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
       const attempts = p.attempts ?? (prior?.failure ? Number(prior.attempts ?? 1) : 0) + 1;
       const checkpoint = JSON.stringify([{ sourceId: row.source_id, incarnation: row.source_incarnation, requestId: row.request_id,
         kind: p.origin.kind, locator: p.origin.locator, pageId: p.origin.pageId, contentHash: p.origin.contentHash, withdrawnAt: p.origin.withdrawnAt ?? null,
+        ...(p.origin.inputSha256 ? { inputSha256: p.origin.inputSha256 } : {}),
         ...(p.failure ? { failure: p.failure, attempts, ...(attempts >= MAX_DETERMINISTIC_FAILURES ? { held: true } : {}) }
           : p.origin.partialInputChars ? { partial: p.origin.partialInputChars } : {}) }]);
       await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-atoms',$1,$2::text::jsonb)
@@ -904,6 +914,29 @@ export function managedAtomDiscoverySql(maxInputChars?: string): string {
 }
 
 export const MANAGED_ATOM_DISCOVERY_SQL = managedAtomDiscoverySql();
+
+/**
+ * GST-4135: a managed page offered again because a world withdrawal (subject '*' or the page) is newer than its completion
+ * needs no model call when the complete model input is the one its newest completion read (its `inputSha256`): the withdrawal
+ * changed nothing the model sees. The run records that completion again under its own key, at the newest withdrawal it
+ * read, so discovery settles the page and the drain treats the key as done. True when it did; a retry, a cut input, an
+ * input whose completion stored no digest, a page renamed since (its old-slug atoms retire through a model run), a page
+ * with an atom that quotes a claim the input no longer holds (an empty rescan retires it), and a key that already has a
+ * checkpoint (a failed attempt) run as before.
+ */
+export async function reuseManagedAtomCompletion(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
+  item: AtomPageInput, promptContent: string): Promise<boolean> {
+  if (session.retry || origin.kind !== 'page' || origin.pageId === null || !origin.inputSha256 || origin.partialInputChars) return false;
+  if ((await withdrawnQuoteAtoms(engine, session.sourceId, item, promptContent, true)).length) return false;
+  const rows = await engine.executeRaw<{ fingerprint: string }>(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+    SELECT 'managed-atoms',$1,jsonb_build_array(last.k || jsonb_build_object('withdrawnAt',$6::text))
+      FROM (SELECT ac.completed_keys->0 AS k FROM op_checkpoints ac WHERE ${managedAtomCompletedSql({ sourceId: '$2', pageId: '$3', contentHash: '$4' })}
+        ORDER BY ac.updated_at DESC LIMIT 1) last
+     WHERE last.k->>'locator'=$5 AND last.k->>'partial' IS NULL AND last.k->>'held' IS NULL AND last.k->>'inputSha256'=$7
+    ON CONFLICT(op,fingerprint) DO NOTHING RETURNING fingerprint`,
+  [drainKey(session, origin), session.sourceId, String(origin.pageId), origin.contentHash, origin.locator, origin.withdrawnAt ?? null, origin.inputSha256]);
+  return rows.length > 0;
+}
 
 export interface HeldManagedAtom {
   source_id: string;

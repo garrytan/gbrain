@@ -23,6 +23,10 @@ for (const backend of testBackends()) describe(`[${backend}] GST-4037 steady OFF
     await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: chunks.join('\n\n') }, { sourceId });
     await installFixtureChunks(engine, slug, chunks.map((text, i) => chunk(i, text)), { sourceId });
   };
+  const dated = async (slug: string, sourceId: string, chunks: string[], date: string) => {
+    await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: chunks.join('\n\n'), frontmatter: { date } }, { sourceId });
+    await installFixtureChunks(engine, slug, chunks.map((text, i) => chunk(i, text)), { sourceId });
+  };
   /** Every page of results at `limit`, until a page comes back empty. */
   const paged = async (query: string, sourceId: string, limit: number) => {
     const out: string[] = [];
@@ -38,7 +42,7 @@ for (const backend of testBackends()) describe(`[${backend}] GST-4037 steady OFF
   beforeAll(async () => {
     if (backend === 'pglite') { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }
     else { const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!); engine = pg.engine; closePostgres = pg.close; }
-    for (const id of ['long', 'alts', 'boost', 'hyb', 'tier']) await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING`, [id]);
+    for (const id of ['long', 'alts', 'boost', 'hyb', 'tier', 'rec', 'idt']) await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING`, [id]);
     // One long page whose 40 chunks each match both terms many times, beside short all-term and partial pages.
     await page('notes/long', 'long', Array.from({ length: 40 }, (_, i) => `${'席位升级'.repeat(6)} 段落${i}`));
     for (let i = 0; i < 5; i++) await page(`notes/both-${i}`, 'long', [`席位和升级 ${i}`]);
@@ -57,6 +61,13 @@ for (const backend of testBackends()) describe(`[${backend}] GST-4037 steady OFF
     // No explicit OR: an all-term page beside a boosted partial page that repeats one term twenty times.
     await page('notes/full', 'tier', ['席位和升级']);
     await page('notes/heavy', 'tier', ['席位'.repeat(20)]);
+    // GST-4141: 51 pages, old full matches beside recent partial matches that repeat their one term more often.
+    for (let i = 0; i < 26; i++) await dated(`notes/full-${String(i).padStart(2, '0')}`, 'rec', [`席位和升级 ${i}`], '2012-01-01');
+    for (let i = 0; i < 25; i++) await dated(`notes/part-${String(i).padStart(2, '0')}`, 'rec', [`${'席位'.repeat(3)} ${i}`], new Date().toISOString().slice(0, 10));
+    // An exact-title page that holds only one of the words, behind 60 full matches (past the first block of the arm's order).
+    for (let i = 0; i < 60; i++) await page(`notes/full-${String(i).padStart(2, '0')}`, 'idt', [`席位和升级 ${i}`]);
+    await engine.putPage('notes/title-hit', { type: 'note', title: '席位 升级', compiled_truth: '只有升级' }, { sourceId: 'idt' });
+    await installFixtureChunks(engine, 'notes/title-hit', [chunk(0, '只有升级')], { sourceId: 'idt' });
   }, 120_000);
   afterAll(async () => { await engine.disconnect(); await closePostgres?.(); }, 60_000);
 
@@ -97,6 +108,27 @@ for (const backend of testBackends()) describe(`[${backend}] GST-4037 steady OFF
     expect(seen).toHaveLength(80);
     expect(new Set(seen).size).toBe(80);
     expect(seen.slice(0, 40).every(slug => slug.startsWith('notes/both-'))).toBe(true);
+  }, 120_000);
+
+  test('GST-4141: keyless hybrid search with recency on pages full and partial matches without repeating, every full match first', async () => {
+    const seen: string[] = [];
+    for (let offset = 0; offset < 51; offset++) {
+      const rows = await hybridSearch(engine, '席位 升级', { sourceId: 'rec', limit: 1, offset, recency: 'on' });
+      seen.push(...rows.map(r => r.slug));
+    }
+    expect(seen).toHaveLength(51);
+    expect(new Set(seen).size).toBe(51);
+    expect(seen.slice(0, 26).every(slug => slug.startsWith('notes/full-'))).toBe(true);
+    const recent = await hybridSearch(engine, '席位 升级', { sourceId: 'rec', limit: 51, recency: 'on' });
+    expect(recent.some(r => (r.recency_boost ?? 1) > 1)).toBe(true);
+  }, 120_000);
+
+  test('GST-4141: an exact-title page past the first block still leads keyless hybrid search, and paging never repeats it', async () => {
+    expect((await hybridSearch(engine, '席位 升级', { sourceId: 'idt', limit: 10 }))[0]?.slug).toBe('notes/title-hit');
+    const seen: string[] = [];
+    for (let offset = 0; offset < 61; offset++) seen.push(...(await hybridSearch(engine, '席位 升级', { sourceId: 'idt', limit: 1, offset })).map(r => r.slug));
+    expect(seen).toHaveLength(61);
+    expect(new Set(seen).size).toBe(61);
   }, 120_000);
 
   test('the any-term retry without OR alternatives returns scores in its row order, so a re-sort by score keeps the full match first', async () => {
