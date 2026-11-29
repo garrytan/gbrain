@@ -496,12 +496,14 @@ the reflex reads narrow their sources; a reflex read's page policy is `caller` u
 `readScopeSourceConfigs` answers only a source's scope mark (`{ qm_scope: true }` or `{}`) and refuses its locked forms
 `permission_denied` (`scope_source_lock_refused`): a remote caller takes no row lock on the brain. `listPinnedQuestions`
 is refused (`question_owner_only`) while the brain hides private pages from remote callers, as in process.
-`readBeliefCoverageEvents` is refused (`local_only_member`): no remote path reads it, and its drift intervals name private
-slugs. `readFactCacheWatermark` answers the empty watermark for a source outside the grant. Residuals, each fail-closed or
-counts only: the server cannot see a slug fence or a delegation, which also refuse pinned questions in process; a granted
-source's watermark digest still covers the access rules of every source; the volunteer counts include pages the caller
-may not read in a granted source (no slug crosses); and a scope source outside the read grant reads as unmarked, so a
-remote `memory_write` to it is refused `source_not_attested`.
+`readBeliefCoverageEvents` answers a granted source's coverage marks, as in process (a remote delta places its window
+with them), and nothing for a source outside the grant. `readFactCacheWatermark` answers the empty watermark for a
+source outside the grant. Residuals: the server cannot see a slug fence or a delegation, which also refuse pinned
+questions in process; a granted source's watermark digest still covers the access rules of every source; the volunteer
+counts include pages the caller may not read in a granted source (no slug crosses); a granted source's coverage
+completion lists the slugs its run could not key or baseline (`unkeyable_slugs`, `unbaselined_slugs`), as in process;
+and a scope source outside the read grant reads as unmarked, so a remote `memory_write` to it is refused
+`source_not_attested`.
 
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:

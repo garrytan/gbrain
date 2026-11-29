@@ -306,11 +306,10 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     }
     return filterSources(engine, grant, args);
   },
-  // No remote path reads it (forecast journal, cycle and backfill run on the brain host), and its drift intervals name
-  // the slugs of private pages.
-  readBeliefCoverageEvents: () => {
-    throw refusedForm('readBeliefCoverageEvents', 'The belief coverage read', 'local_only_member', 'only the brain host reads belief coverage events');
-  },
+  // A remote delta places its window with these source-wide marks (belief/coverage-report.ts coverageAt), so a granted
+  // source answers them as in process; a source outside the grant has none.
+  readBeliefCoverageEvents: (_e, grant, [sourceId, ...rest]) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, ...rest) : empty([]),
   // The access-rules digest covers every source: a granted source still answers it whole.
   readFactCacheWatermark: (_e, grant, [sourceId, ...rest]) =>
     typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, ...rest) : empty({ withdrawals: 0, latest_withdrawn_at: null, access_rules: '' }),
