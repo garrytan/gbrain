@@ -47,7 +47,10 @@ export async function sweepUnsyncableModified(
   // delete the page. That's the same pre-fix behavior — removing the
   // page requires `gbrain pages purge-deleted` or a direct MCP delete.
   // Filed as v0.42+ follow-up for a `gbrain pages remove <slug>` surface.
-  const unsyncableModified = manifest.modified.filter(p => inScope(p) && !isSelectedForRun(p, syncOpts));
+  // #10649: a one-off --strategy narrows what this run imports; a page the source's stored strategy still selects is
+  // not stale, so it keeps its row.
+  const persisted = opts.persistedStrategy !== undefined ? { ...syncOpts, strategy: opts.persistedStrategy } : null;
+  const unsyncableModified = manifest.modified.filter(p => inScope(p) && !isSelectedForRun(p, syncOpts) && !(persisted && isSelectedForRun(p, persisted)));
   // v0.18.0+ multi-source: scope getPage + deletePage to opts.sourceId so
   // unsyncable cleanup in source A doesn't accidentally sweep same-slug
   // pages in sources B/C/D.
