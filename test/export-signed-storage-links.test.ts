@@ -34,6 +34,18 @@ describe('stableStorageRef', () => {
     expect(stableStorageRef(S3_SIGNED.replace(/&/g, '&amp;'))).toBe('s3://bucket-a/archive/2026/report.pdf');
   });
 
+  test('replaces the whole link when its path holds parentheses or an apostrophe, inline and streamed', async () => {
+    const supabase = "https://project-a.supabase.co/storage/v1/object/sign/brain-files/Screenshot%20(1)/Bob's%20photo.png?token=example-signed-token";
+    const s3 = "https://bucket-a.s3.us-east-1.amazonaws.com/shots/Screenshot%20(2).png?X-Amz-Credential=EXAMPLEKEYID&X-Amz-Signature=0000example";
+    const text = `see ![a](${supabase}) and (${s3}) end`;
+    const expected = "see ![a](supabase://brain-files/Screenshot%20(1)/Bob's%20photo.png) and (s3://bucket-a/shots/Screenshot%20(2).png) end";
+    expect(replaceSignedStorageLinks(text)).toBe(expected);
+    let streamed = '';
+    for await (const piece of replaceSignedStorageLinksStream((async function* () { for (let at = 0; at < text.length; at += 5) yield text.slice(at, at + 5); })())) streamed += piece;
+    expect(streamed).toBe(expected);
+    expect(replaceSignedStorageLinks("https://bucket-a.s3.amazonaws.com/k.png?X-Amz-Algorithm=AWS4&#38;X-Amz-Credential=EXAMPLEKEYID&#38;X-Amz-Signature=0000example")).toBe('s3://bucket-a/k.png');
+  });
+
   test('covers image-transform, Azure SAS, JSON-escaped, nested and unparsable signed links', () => {
     expect(stableStorageRef('https://project-a.supabase.co/storage/v1/render/image/sign/brain-files/a.png?token=example-signed-token&width=200')).toBe('supabase://brain-files/a.png');
     expect(stableStorageRef('https://account-a.blob.core.windows.net/container-a/b.pdf?sv=2022-11-02&se=2026-11-30&sp=r&sig=example')).toBe('https://account-a.blob.core.windows.net/container-a/b.pdf');

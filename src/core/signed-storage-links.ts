@@ -7,10 +7,14 @@
  * A fresh link comes from `gbrain files signed-url <path>` when someone needs to open the object.
  */
 
-/** A URL runs to the first character that ends a link in Markdown, HTML, YAML or JSON text (an escaped `\u0026` or `\\u0026` stays in it). */
-const URL_RE = /https?:\/\/(?:[^\s<>"'`()[\]{}\\]|\\{1,2}u0026)+/gi;
+/**
+ * A link with a query, the only kind a signature rides in. Its path may hold `(`, `)` and `'` (a file named
+ * `Screenshot (1).png` is signed unencoded); its query runs to the first character that ends a link in Markdown, HTML,
+ * YAML or JSON text, an escaped `\u0026` or `\\u0026` included.
+ */
+const URL_RE = /https?:\/\/[^\s<>"`?#\\{}[\]]*\?(?:[^\s<>"'`()[\]{}\\]|\\{1,2}u0026)*/gi;
 /** A character no URL_RE match holds, so text may be cut right after one without splitting a link. */
-const LINK_END = /[\s<>"'`()[\]{}]/;
+const LINK_END = /[\s<>"`{}[\]]/;
 /** Query parameters that carry a signature or a credential on their own. */
 const SIGNED_PARAM = /[?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Key-Pair-Id)=/i;
 const SUPABASE_SIGNED_PATH = /\/storage\/v1\/(?:object\/(?:upload\/)?|render\/image\/)sign\/([^/?#]+)\/([^?#]+)/i;
@@ -20,13 +24,13 @@ const STREAM_CARRY_MAX = 64 * 1024;
 export interface StableRefCount { replaced: number }
 
 /**
- * The stable reference for one URL, or null when it is not a signed storage link. `&amp;` and a JSON `\u0026` read as
- * `&`; a link whose query holds a percent-encoded signed link (an image proxy's `?url=`) loses its query.
+ * The stable reference for one URL, or null when it is not a signed storage link. `&amp;`, `&#38;` and a JSON `\u0026`
+ * read as `&`; a link whose query holds a percent-encoded signed link (an image proxy's `?url=`) loses its query.
  */
 export function stableStorageRef(url: string): string | null {
   const supabase = url.match(SUPABASE_SIGNED_PATH);
   if (supabase) return `supabase://${supabase[1]}/${supabase[2]}`;
-  const plain = url.replace(/&amp;|\\{1,2}u0026/gi, '&');
+  const plain = url.replace(/&(?:amp|#38|#x26);|\\{1,2}u0026/gi, '&');
   if (!signed(plain)) {
     let decoded = plain;
     try { decoded = decodeURIComponent(plain); } catch { /* not percent-encoded */ }
