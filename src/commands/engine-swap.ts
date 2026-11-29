@@ -25,7 +25,8 @@ import { loadConfig, loadConfigFileOnly, toEngineConfig, type GBrainConfig } fro
 import { getCliOptions } from '../core/cli-options.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { noBrainError } from '../core/engine-connect.ts';
-import { opError, type OperationError } from '../core/ops/contract.ts';
+import { opError, OperationError } from '../core/ops/contract.ts';
+import type { SwapFenceMarker } from '../core/rust-engine/store.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
 import { localHostId } from '../core/persistence/identity.ts';
 import { blockerRefusal } from '../core/engine-swap/gates.ts';
@@ -163,7 +164,7 @@ export interface EngineSwapCliDeps extends Pick<SwapPlanInputs, 'readShadowStatu
   err?: (text: string) => void;
   writeError?: (e: unknown, opts: { json: boolean }) => number;
   /** The run's seams (tests): the Rust side of state 3, the route probe, the addon check, the lock check. */
-  run?: Partial<Pick<SwapRunDeps, 'openRust' | 'prober' | 'fs' | 'beforeState' | 'onStep' | 'intervalRows'>> & {
+  run?: Partial<Pick<SwapRunDeps, 'openRust' | 'storeFence' | 'prober' | 'fs' | 'beforeState' | 'onStep' | 'intervalRows'>> & {
     addonCheck?: () => Promise<OperationError | null>;
     brainInUse?: (databasePath: string) => boolean;
     /** A Postgres brain: other gbrain sessions on its database (default: pg_stat_activity by application_name). */
@@ -182,13 +183,18 @@ function loadedConfig(): GBrainConfig {
   return config;
 }
 
-async function openConfiguredEngine(): Promise<BrainEngine> {
-  const engineConfig = toEngineConfig(loadedConfig());
-  // Read only: PGLite runs initdb on a directory with no PG_VERSION, so a missing store is refused, never made.
+/** Refuses a PGLite config whose data directory does not exist: PGLite runs initdb on a directory with no PG_VERSION,
+ * so connecting would make a fresh empty brain. A swap only reads and fences the brain it found, never makes one. */
+function refuseMissingPglite(engineConfig: ReturnType<typeof toEngineConfig>): void {
   if (!engineConfig.database_url && (!engineConfig.database_path || !existsSync(join(engineConfig.database_path, 'PG_VERSION')))) {
     throw opError('no_brain', `No brain exists at ${engineConfig.database_path ?? '(no path configured)'}; the swap plan creates nothing.`,
       'Check the configured path with `gbrain engine status --json`; nothing was created.', { docs: 'docs/guides/engine-swap.md#plan' });
   }
+}
+
+async function openConfiguredEngine(): Promise<BrainEngine> {
+  const engineConfig = toEngineConfig(loadedConfig());
+  refuseMissingPglite(engineConfig);
   const { createEngine } = await import('../core/engine-factory.ts');
   const engine = await createEngine(engineConfig);
   await engine.connect(engineConfig);
@@ -220,13 +226,19 @@ function recordedSourceConfig(config: GBrainConfig, record: SwapRecord): GBrainC
 
 /** Opens the old primary for a run resumed from the Rust route. A run past cutover is the only connection the old
  * primary's gate admits, so this process carries the run's custody first. */
-async function openRecordedPrimary(source: GBrainConfig, record: SwapRecord): Promise<BrainEngine> {
-  registerGraduationRunInProcess(record.run_id);
+async function openRecordedPrimary(source: GBrainConfig, record: SwapRecord): Promise<{ engine: BrainEngine; release: () => void }> {
   const engineConfig = toEngineConfig(source);
-  const { createEngine } = await import('../core/engine-factory.ts');
-  const engine = await createEngine(engineConfig);
-  await engine.connect(engineConfig);
-  return engine;
+  refuseMissingPglite(engineConfig);
+  const release = registerGraduationRunInProcess(record.run_id);
+  try {
+    const { createEngine } = await import('../core/engine-factory.ts');
+    const engine = await createEngine(engineConfig);
+    await engine.connect(engineConfig);
+    return { engine, release };
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 /** The brain key of the configured brain (the shadow directory name), without opening it. */
@@ -240,6 +252,44 @@ async function defaultAddonCheck(): Promise<OperationError | null> {
   const { loadRustEngineAddon } = await import('../core/rust-engine/addon-loader.ts');
   const load = await loadRustEngineAddon();
   return load.ok ? null : opError(load.code, load.message, 'Install the Rust engine addon for this gbrain release, then run the plan again.', { reason: load.reason });
+}
+
+/** How many times a fence call is tried when the store's owner went away under it (a shadow child that is exiting). */
+const STORE_FENCE_ATTEMPTS = 3;
+
+/**
+ * Production store-fence call (rust-engine/swap-fence-op.ts): a client of the process that owns the Rust store (a
+ * `gbrain serve`, a shadow child) sends it whole; with no owner, this process opens the store (never creating it), runs
+ * it and closes the store. Every op is idempotent for one run, so an owner that went away mid-call is tried again.
+ */
+export function defaultStoreFence(
+  rustStore: string,
+  deps: { sleep?: (ms: number) => Promise<void>; env?: Record<string, string | undefined> } = {},
+): NonNullable<SwapRunDeps['storeFence']> {
+  return async (op, runId) => {
+    const [{ loadRustAddon }, { openRustEngine }, { forwardWholeOperation }, { engineSwapFence }] = await Promise.all([
+      import('../core/rust-engine/addon-loader.ts'), import('../core/rust-engine.ts'),
+      import('../core/rust-engine/owner-ipc/whole-op.ts'), import('../core/rust-engine/swap-fence-op.ts'),
+    ]);
+    const addon = await loadRustAddon(deps.env ? { env: deps.env } : undefined);
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+    const once = async (): Promise<SwapFenceMarker | null> => {
+      const engine = openRustEngine({ addon, databasePath: rustStore, createStore: false });
+      try {
+        await engine.connect({ engine: 'rust', database_path: rustStore, create_store: false } as never);
+        return await (forwardWholeOperation<SwapFenceMarker | null>(engine, 'engineSwapFence', [op, runId]) ?? engineSwapFence(engine, op, runId));
+      } finally {
+        await engine.disconnect().catch(() => undefined);
+      }
+    };
+    const ownerWentAway = (error: unknown) => error instanceof OperationError && error.code === 'owner_unavailable';
+    const attempt = (n: number): Promise<SwapFenceMarker | null> => once().catch(async (error: unknown) => {
+      if (n >= STORE_FENCE_ATTEMPTS || !ownerWentAway(error)) throw error;
+      await sleep(250 * n);
+      return attempt(n + 1);
+    });
+    return attempt(1);
+  };
 }
 
 /** Production Rust side of state 3: the shadow child owns the store, the read source reads the primary. */
@@ -312,6 +362,8 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
   }
   const running = parsed.yes || parsed.resume;
   let engine: BrainEngine | null = null;
+  /** The graduation custody a run resumed from the Rust route carries in this process; released when the command ends. */
+  let releaseCustody: (() => void) | null = null;
   try {
     const loaded = running ? loadedConfig() : null;
     // A run killed after its switch was published resumes from the Rust route: the old engine, brain key, shadow
@@ -336,7 +388,13 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
           'The swap holds the brain for the whole run, so the writer must stop first. Stop it (gbrain serve stop, or end the command), then run the swap again.');
       }
     }
-    engine = resumed && config ? await openRecordedPrimary(config, resumed.record) : await (deps.openEngine ?? openConfiguredEngine)();
+    if (resumed && config) {
+      const opened = await openRecordedPrimary(config, resumed.record);
+      engine = opened.engine;
+      releaseCustody = opened.release;
+    } else {
+      engine = await (deps.openEngine ?? openConfiguredEngine)();
+    }
     const postgresSource = running && config && swapSourceKind(config) === 'postgres';
     if (postgresSource && (await (deps.run?.postgresSessions ?? postgresSessionsInUse)(engine)) > 0) {
       throw swapRefusal('brain_in_use', 'another gbrain process is connected to this brain\'s database (a gbrain serve, a worker, a shadow-serving process or a running command).',
@@ -375,6 +433,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       primary: engine, config, brainKey, shadowDir, rustStore: resumed ? resumed.record.rust_store : join(shadowDir, 'store'), hostId: localHostId(),
       ...(postgresSource && config?.database_url ? { postgres: { url: config.database_url, tools: deps.run?.pgTools } } : {}),
       openRust: deps.run?.openRust ?? defaultOpenRust(engine, shadowDir),
+      storeFence: deps.run?.storeFence ?? (defaultStoreFence(resumed ? resumed.record.rust_store : join(shadowDir, 'store'))),
       prober: deps.run?.prober ?? subprocessProber(),
       routeCheck: () => routeOverrideRefusal(envNames, services),
       recordPath, fs: deps.run?.fs, now: deps.now ? () => deps.now! : undefined,
@@ -418,5 +477,6 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     return writeError(e, parsed);
   } finally {
     if (engine) await engine.disconnect().catch(() => undefined);
+    releaseCustody?.();
   }
 }

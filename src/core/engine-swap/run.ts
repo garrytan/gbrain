@@ -16,7 +16,8 @@
  * The store fence (docs/guides/engine-swap.md#write-fence) refuses every write to the Rust store from before the switch
  * until the probe passes, in every process, so a failed probe and restore lose nothing. A failed probe keeps it (the
  * primary stays fenced too); `--resume` reads it: absent means fence and probe, `fenced` means probe again, `accepted`
- * for this run means the probe passed, so the run finishes and never rolls back.
+ * for this run means the probe passed, so the run finishes and never rolls back. A run a build without the fence left
+ * switched may already have writes on the Rust store, so its failed probe keeps the switch (fenced) instead of undoing it.
  */
 import { verifyPostgresCheckpoint, writePostgresCheckpoint, type PgTools } from './pg-checkpoint.ts';
 import { randomUUID } from 'node:crypto';
@@ -52,6 +53,9 @@ export interface SwapRunDeps {
   rustStore: string;
   hostId: string;
   openRust: () => Promise<RustSide>;
+  /** One store-fence call. Production goes through the store's owner, or opens the store when none runs
+   * (engine-swap.ts `defaultStoreFence`); unset, the call goes through `openRust` (tests). */
+  storeFence?: (op: 'read' | 'install' | 'accept', runId: string) => Promise<SwapFenceMarker | null>;
   prober: RouteProber;
   /** Re-checked right before the switch: a refusal when anything still selects the old engine. */
   routeCheck: () => OperationError | null;
@@ -71,8 +75,9 @@ export type SwapStep = 'store_fenced' | 'config_published' | 'store_accepted' | 
 
 const DIAG = (): string => randomUUID().slice(0, 8);
 
-/** One store-fence call through the Rust side (the shadow child holds the store), closed after. */
+/** One store-fence call: `deps.storeFence`, else through the Rust side, closed after. */
 async function storeFence(deps: SwapRunDeps, op: 'read' | 'install' | 'accept', runId: string): Promise<SwapFenceMarker | null> {
+  if (deps.storeFence) return deps.storeFence(op, runId);
   const rust = await deps.openRust();
   try {
     return (await rust.rpc<SwapFenceMarker | null>('swapFence', { op, runId })) ?? null;
@@ -218,9 +223,17 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       let marker: SwapFenceMarker | null;
       try {
         marker = await storeFence(deps, 'read', record.run_id);
-        // A run recorded before the store fence existed (or a kill before it) has no marker for this run: fence first,
-        // so the probe wait is fenced too. Another run's live fence refuses here.
-        if (marker?.run_id !== record.run_id) marker = await storeFence(deps, 'install', record.run_id);
+        // A run recorded switched by a build without the store fence has no marker for this run, so a writer may have
+        // reached the store since the switch. Record that first (so every later resume knows), then fence, so the probe
+        // wait is fenced too. Another run's live fence refuses here.
+        if (marker?.run_id !== record.run_id) {
+          if (!record.unfenced_switch) {
+            record.unfenced_switch = { at: (deps.now?.() ?? new Date()).toISOString() };
+            record.updated_at = record.unfenced_switch.at;
+            writeSwapRecord(deps.recordPath, record, fs);
+          }
+          marker = await storeFence(deps, 'install', record.run_id);
+        }
       } catch (error) {
         fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
         throw swapRefusal('verification_incomplete', `the Rust store fence could not be read or set (${message(error)}).`,
@@ -229,6 +242,13 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       if (marker?.state !== 'accepted') {
         const probe = await deps.prober();
         record.probe = { ...probe, at: (deps.now?.() ?? new Date()).toISOString() };
+        if (!probePassed(probe, deps.rustStore) && record.unfenced_switch) {
+          // Writes may have reached the Rust store before this run fenced it: restoring the old engine would strand
+          // them. Authority stays on the Rust store, fenced, so nothing more lands until a probe passes.
+          fail(record, deps, state, 'unfenced_switch_probe_failed', 'verification_incomplete');
+          throw swapRefusal('verification_incomplete', `a fresh process did not open the Rust engine at the store (it saw ${probe.effective_engine ?? 'no engine'}${probe.ok ? '' : ', probe failed'}).`,
+            'This run was switched by a build without the store fence, so writes may already be on the Rust store and the switch is not undone. The config still names the Rust store and every write stays refused. Fix what the probe names, then run --resume.');
+        }
         if (!probePassed(probe, deps.rustStore)) {
           // The store fence stays: a writer that reached the Rust store during the wait stays refused until --resume.
           restoreAuthority(recordedPrevious(record, deps), { runDir: swapRunDir(deps.brainKey), runId: record.run_id });

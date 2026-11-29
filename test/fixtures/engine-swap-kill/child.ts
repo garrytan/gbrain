@@ -11,7 +11,7 @@
  *                        production route probe (the first `gbrain` on PATH); only the store-fence calls are a seam,
  *                        opened on the store directly as the shadow child would;
  *   inspect <home>       prints the brain as each engine holds it (JSON on stdout): the config's engine, the record's
- *                        state, whether the primary is fenced, the store fence marker, whether a write to the store is
+ *                        state, whether the primary is fenced, its graduation row state, the store fence marker, whether a write to the store is
  *                        refused while it is fenced, and every live page slug with its row count on both sides.
  */
 import { existsSync, readFileSync } from 'node:fs';
@@ -26,6 +26,7 @@ import { HOST_BRAIN_ID } from '../../../src/core/brain-registry.ts';
 import { readSwapRecord, type SwapState } from '../../../src/core/engine-swap/record.ts';
 import { primaryFenced } from '../../../src/core/engine-swap/fence.ts';
 import { registerGraduationRunInProcess } from '../../../src/core/persistence/graduation-custody.ts';
+import { readGraduationRow } from '../../../src/core/persistence/graduation-schema.ts';
 import { readSeedRecord } from '../../../src/shadow/seed.ts';
 import { openFollowRig } from '../../helpers/follow-rig.ts';
 
@@ -77,16 +78,9 @@ async function resumeCli(): Promise<void> {
     out: (t) => { out.push(t); }, err: () => undefined,
     writeError: (e) => { errors.push(`${(e as { code?: string }).code ?? 'error'}: ${(e as Error).message}`); return 1; },
     resolveBrain: () => HOST_BRAIN_ID, cliBrain: null, home, env: { PATH: process.env.PATH ?? '' },
-    run: {
-      openRust: async () => ({
-        rpc: async <T,>(method: string, args?: Record<string, unknown>): Promise<T> => {
-          if (method !== 'swapFence') throw new Error(`resume-cli has no ${method}`);
-          const store = await openRustStore(addon, join(shadowDir, 'store'), undefined, { createMissing: false });
-          try { return await store.swapFence(args!.op as 'read', args!.runId as string) as T; } finally { await store.close(); }
-        },
-        reads: null as never, close: async () => undefined,
-      }),
-    },
+    // The fence calls go through the production path (engine-swap.ts defaultStoreFence): no owner runs, so this
+    // process opens the store for each call. Nothing else of the Rust side runs after the switch.
+    run: { openRust: async () => { throw new Error('resume-cli has no Rust side beyond the store fence'); } },
   });
   if (code !== 0) { process.stderr.write(`${errors.join('\n')}\n`); process.exit(code); }
   process.stdout.write(JSON.stringify({ state: (JSON.parse(out.join('')) as { run: { state: string } }).run.state }) + '\n');
@@ -99,6 +93,8 @@ async function inspect(): Promise<void> {
     Object.fromEntries((await e.executeRaw(`SELECT slug, count(*)::int AS n FROM pages WHERE deleted_at IS NULL GROUP BY slug ORDER BY slug`)).map(r => [r.slug, Number(r.n)]));
   const primaryPages = await count(primary as never);
   const fenced = record ? await primaryFenced(primary, record.run_id) : false;
+  // The primary's graduation row: `quiesced` from the fence, `cutover` only once the run marked it after the probe passed.
+  const graduation = (await readGraduationRow(primary))?.state ?? null;
   await primary.disconnect();
   let rustPages: Record<string, number> | null = null;
   let marker: SwapFenceMarker | null = null;
@@ -119,7 +115,7 @@ async function inspect(): Promise<void> {
     await rust.disconnect();
   }
   const config = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as { engine: string };
-  process.stdout.write(JSON.stringify({ engine: config.engine, state: record?.state ?? null, fenced, marker, rustWrite, primaryPages, rustPages }) + '\n');
+  process.stdout.write(JSON.stringify({ engine: config.engine, state: record?.state ?? null, fenced, graduation, marker, rustWrite, primaryPages, rustPages }) + '\n');
 }
 
 await (mode === 'run' ? swap(false) : mode === 'resume' ? swap(true) : mode === 'resume-cli' ? resumeCli() : inspect());

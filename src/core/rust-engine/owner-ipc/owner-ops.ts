@@ -14,6 +14,7 @@ import { importFromContent, importFromFile, importImageFile } from '../../import
 import { importManagedFiles } from '../../persistence/import-mutations.ts';
 import { ownerIpcRefusal } from './routes.ts';
 import { snapshotStatus, snapshotStore, type SnapshotStoreOptions } from '../store-snapshot.ts';
+import { engineSwapFence, type SwapFenceOp } from '../swap-fence-op.ts';
 import type { OwnerWholeOperation } from './server.ts';
 import {
   OWNER_FORWARDED_OPERATIONS, OWNER_RUN_OPERATION, type ForwardedOperationContext, type ForwardedOperationResult,
@@ -61,5 +62,6 @@ export function ownerWholeOperations(opts: { config?: GBrainConfig } = {}): Read
     [OWNER_RUN_OPERATION]: (engine, name, params, context) => runOperation(engine, opts.config, name, params, context),
     snapshotStore: (engine, target, options) => snapshotStore(engine, String(target), options as SnapshotStoreOptions),
     snapshotStatus: (_engine, opId) => Promise.resolve(snapshotStatus(String(opId))),
+    engineSwapFence: (engine, op, runId) => engineSwapFence(engine, op as SwapFenceOp, String(runId)),
   };
 }

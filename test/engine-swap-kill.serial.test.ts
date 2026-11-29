@@ -39,7 +39,7 @@ const CHILD = join(import.meta.dir, 'fixtures', 'engine-swap-kill', 'child.ts');
 const ORDER: SwapState[] = ['planned', 'checkpointed', 'fenced', 'verified', 'switched', 'succeeded'];
 
 interface Seen {
-  engine: string; state: SwapState | null; fenced: boolean; marker: { run_id: string; state: 'fenced' | 'accepted' } | null; rustWrite: string | null;
+  engine: string; state: SwapState | null; fenced: boolean; graduation: string | null; marker: { run_id: string; state: 'fenced' | 'accepted' } | null; rustWrite: string | null;
   primaryPages: Record<string, number>; rustPages: Record<string, number> | null }
 
 const homes: string[] = [];
@@ -122,12 +122,13 @@ function probeBin(home: string): { PATH: string; log: string } {
 }
 
 type Step = 'store_fenced' | 'probe_wait' | 'config_published' | 'store_accepted' | 'primary_cutover';
-const AFTER: Record<Step, { engine: string; state: SwapState; marker: 'fenced' | 'accepted' }> = {
-  store_fenced: { engine: 'pglite', state: 'verified', marker: 'fenced' },
-  config_published: { engine: 'rust', state: 'verified', marker: 'fenced' },
-  probe_wait: { engine: 'rust', state: 'switched', marker: 'fenced' },
-  store_accepted: { engine: 'rust', state: 'switched', marker: 'accepted' },
-  primary_cutover: { engine: 'rust', state: 'switched', marker: 'accepted' },
+const AFTER: Record<Step, { engine: string; state: SwapState; marker: 'fenced' | 'accepted'; graduation: 'quiesced' | 'cutover' }> = {
+  store_fenced: { engine: 'pglite', state: 'verified', marker: 'fenced', graduation: 'quiesced' },
+  config_published: { engine: 'rust', state: 'verified', marker: 'fenced', graduation: 'quiesced' },
+  probe_wait: { engine: 'rust', state: 'switched', marker: 'fenced', graduation: 'quiesced' },
+  // Accepted but not yet cut over: the resume must still mark the primary.
+  store_accepted: { engine: 'rust', state: 'switched', marker: 'accepted', graduation: 'quiesced' },
+  primary_cutover: { engine: 'rust', state: 'switched', marker: 'accepted', graduation: 'cutover' },
 };
 
 (HAVE_ADDON ? describe : describe.skip)('an engine swap killed around the Rust store fence', () => {
@@ -139,7 +140,7 @@ const AFTER: Record<Step, { engine: string; state: SwapState; marker: 'fenced' |
 
       const want = AFTER[at];
       const after = inspect(home);
-      expect({ engine: after.engine, state: after.state, fenced: after.fenced, marker: after.marker?.state }).toEqual({ engine: want.engine, state: want.state, fenced: true, marker: want.marker });
+      expect({ engine: after.engine, state: after.state, fenced: after.fenced, graduation: after.graduation, marker: after.marker?.state }).toEqual({ engine: want.engine, state: want.state, fenced: true, graduation: want.graduation, marker: want.marker });
       // Until the probe passed, a writer that reaches the store (any process) is refused and writes nothing.
       if (want.marker === 'fenced') expect(after.rustWrite).toBe('engine_swap_write_fenced');
       expect(after.primaryPages).toEqual(pages);
@@ -163,7 +164,7 @@ const AFTER: Record<Step, { engine: string; state: SwapState; marker: 'fenced' |
         expect(probes).toEqual(want.marker === 'accepted' ? [] : ['engine status --json --probe']);
       }
       const done = inspect(home);
-      expect({ engine: done.engine, state: done.state, fenced: done.fenced, marker: done.marker }).toEqual({ engine: 'rust', state: 'succeeded', fenced: true, marker: { run_id: after.marker!.run_id, state: 'accepted' } });
+      expect({ engine: done.engine, state: done.state, fenced: done.fenced, graduation: done.graduation, marker: done.marker }).toEqual({ engine: 'rust', state: 'succeeded', fenced: true, graduation: 'cutover', marker: { run_id: after.marker!.run_id, state: 'accepted' } });
       expect(done.primaryPages).toEqual(pages);
       expect(done.rustPages).toEqual(pages);
     }, 300_000);
