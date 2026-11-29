@@ -8,7 +8,13 @@
  * deadline-miss rate and how often a suggested skill was then read, split
  * by session class, by whether OpenClaw sent a memory audience and by the
  * skill's OpenClaw source, plus the p50, p95 and p99 turn durations against
- * each agent's deadline (50 ms, 100 ms on a catalog over 500 skills). A live agent on OpenClaw's shared main DM session
+ * each agent's deadline (50 ms, 100 ms on a catalog over 500 skills). Turn
+ * lines from plugin code 10 on say whether the sender was a verified owner
+ * sender (owner_sender, never an id); doctor counts them, the group turns
+ * from one, and every owner-only skill (by the catalog's audience and the
+ * agent's owner_skill_ids) suggested on a turn that was neither the owner's
+ * session nor a verified owner sender's group turn, which should stay 0.
+ * Older lines without the field count as unrecorded. A live agent on OpenClaw's shared main DM session
  * (session.dmScope main) with no owner sender set warns, unless every turn
  * it logged in that window carried OpenClaw's memory audience. An agent whose
  * OpenClaw prompt lists no skills (maxSkillsPromptChars 0) while the
@@ -25,7 +31,7 @@ import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warm
 import { logsDir } from '../../../core/skills/resolver/paths.ts';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../../../core/setup/openclaw-skill-plugin-code.ts';
 import { OPENCLAW_LOG_WINDOW_MS, readOpenclawLogTail, openclawAgentPolicy, openclawGuardRuns, openclawHostDrift, openclawLoaderVersion, openclawOwnerUnverified, openclawSkillLibDir, openclawSkillPluginDir, openclawSkillPluginRegistered, readOpenclawSkillState, type OpenclawPathReads } from '../../../core/setup/openclaw-skill-plugin.ts';
-import { catalogSkillIds } from '../../../core/setup/skill-pins.ts';
+import { catalogSkillIds, catalogSkills } from '../../../core/setup/skill-pins.ts';
 import { openclawConfigPath } from '../../../core/setup/brain-first.ts';
 
 /** A deadline-miss rate above this blocks go-live (the plan's bar) and warns here. */
@@ -34,6 +40,8 @@ export const OPENCLAW_MISS_RATE_WARN = 0.05;
 export const LISTING_OFF_RESOLVER_LIVE = 'listing off, resolver live';
 /** Turns that never get pins or suggestions, so they say nothing about whether OpenClaw sends a memory audience on user turns. */
 const SILENT = new Set(['relay', 'cron', 'heartbeat', 'webhook', 'internal']);
+/** The owner's own session classes, where owner-only skills are always allowed. */
+const OWNER_CLASSES = new Set(['owner', 'main']);
 
 interface SplitCounts { turns: number; suggested: number; would_suggest: number; reads: number; reads_of_suggested: number }
 interface SourceCounts { suggested: number; would_suggest: number; reads: number; reads_of_suggested: number }
@@ -65,13 +73,22 @@ export interface OpenclawSkillView {
     by_audience: Record<string, number>;
     /** The same split per agent. */
     by_agent_audience: Record<string, Record<string, number>>;
+    /** Turns by whether the plugin verified the sender as an owner sender (owner_sender true: owner, false: other); unrecorded for lines from plugin code before version 10. */
+    by_owner_sender: { owner: number; other: number; unrecorded: number };
+    /** Group turns from a verified owner sender: the only conversation turns that may get owner-only suggestions. */
+    group_owner_turns: number;
+    /** Owner-only skills (by the catalog's audience now, and owner_skill_ids) suggested or shadow-suggested on a turn that was neither the owner's session nor a verified owner sender's group turn; should be 0. */
+    owner_skills_outside_owner: number;
+    /** The skill ids behind that count (at most 20). */
+    owner_skills_outside_owner_ids: string[];
     /** The plugin code version the gateway ran on the newest turn it logged (0: a version from before turns recorded it), null with no turn logged. */
     running_version: number | null };
 }
 
-/** `configSince`: when OpenClaw's config last changed; a memory audience logged before it says nothing about the gateway the config now describes (GST-4004). */
-function recentOpenclaw(home: string, now: number, configSince: number): OpenclawSkillView['recent'] {
-  const recent: OpenclawSkillView['recent'] = { turns: 0, outcomes: {}, errors: {}, deadline_misses: 0, miss_rate: null, latency: null, missed_deadlines_ms: [], reads: 0, reads_of_suggested: 0, by_session_class: {}, by_source: {}, by_audience: {}, by_agent_audience: {}, running_version: null };
+/** `configSince`: when OpenClaw's config last changed; a memory audience logged before it says nothing about the gateway the config now describes (GST-4004). `ownerOnly`: per agent, whether a skill id is kept to the owner. */
+function recentOpenclaw(home: string, now: number, configSince: number, ownerOnly: Map<string, (id: string) => boolean>): OpenclawSkillView['recent'] {
+  const recent: OpenclawSkillView['recent'] = { turns: 0, outcomes: {}, errors: {}, deadline_misses: 0, miss_rate: null, latency: null, missed_deadlines_ms: [], reads: 0, reads_of_suggested: 0, by_session_class: {}, by_source: {}, by_audience: {}, by_agent_audience: {},
+    by_owner_sender: { owner: 0, other: 0, unrecorded: 0 }, group_owner_turns: 0, owner_skills_outside_owner: 0, owner_skills_outside_owner_ids: [], running_version: null };
   const cls = (v: unknown) => (recent.by_session_class[typeof v === 'string' && v ? v : 'unknown'] ??= { turns: 0, suggested: 0, would_suggest: 0, reads: 0, reads_of_suggested: 0 });
   const src = (v: unknown) => (recent.by_source[typeof v === 'string' && v ? v : 'unknown'] ??= { suggested: 0, would_suggest: 0, reads: 0, reads_of_suggested: 0 });
   const dir = logsDir(home);
@@ -86,7 +103,7 @@ function recentOpenclaw(home: string, now: number, configSince: number): Opencla
     } catch { continue; }
     for (const line of text.split('\n')) {
       if (!line) continue;
-      let j: { at?: unknown; agent?: unknown; plugin?: unknown; outcome?: unknown; code?: unknown; ms?: unknown; deadline_ms?: unknown; suggested?: unknown; session_class?: unknown; audience?: unknown; source?: unknown; sources?: unknown };
+      let j: { at?: unknown; agent?: unknown; plugin?: unknown; outcome?: unknown; code?: unknown; ms?: unknown; deadline_ms?: unknown; suggested?: unknown; session_class?: unknown; audience?: unknown; owner_sender?: unknown; source?: unknown; sources?: unknown };
       try { j = JSON.parse(line); } catch { continue; }
       if (typeof j.outcome !== 'string' || typeof j.at !== 'string' || now - Date.parse(j.at) > OPENCLAW_LOG_WINDOW_MS) continue;
       if (typeof j.agent === 'string') recent.running_version = Number(j.plugin) || 0;
@@ -104,11 +121,22 @@ function recentOpenclaw(home: string, now: number, configSince: number): Opencla
           recent.by_audience[j.audience] = (recent.by_audience[j.audience] ?? 0) + 1;
           if (typeof j.agent === 'string' && !SILENT.has(String(j.session_class)) && Date.parse(j.at) >= configSince) { const m = (recent.by_agent_audience[j.agent] ??= {}); m[j.audience] = (m[j.audience] ?? 0) + 1; }
         }
+        const verified = j.owner_sender === true;
+        recent.by_owner_sender[j.owner_sender === true ? 'owner' : j.owner_sender === false ? 'other' : 'unrecorded']++;
+        if (verified && j.session_class === 'group') recent.group_owner_turns++;
         const names = Array.isArray(j.suggested) ? j.suggested : [];
         const field = j.outcome === 'would_suggest' ? 'would_suggest' : j.outcome === 'suggested' ? 'suggested' : null;
         if (field) {
           c[field]++;
           names.forEach((_, i) => { src(Array.isArray(j.sources) ? j.sources[i] : undefined)[field]++; });
+          const restricted = typeof j.agent === 'string' ? ownerOnly.get(j.agent) : undefined;
+          if (restricted && !OWNER_CLASSES.has(String(j.session_class)) && !(verified && j.session_class === 'group')) {
+            for (const n of names) {
+              if (typeof n !== 'string' || !restricted(n)) continue;
+              recent.owner_skills_outside_owner++;
+              if (recent.owner_skills_outside_owner_ids.length < 20 && !recent.owner_skills_outside_owner_ids.includes(n)) recent.owner_skills_outside_owner_ids.push(n);
+            }
+          }
         }
       }
       recent.turns++;
@@ -148,7 +176,13 @@ export async function openclawSkillView(home: string, now = Date.now()): Promise
   const loader = files ? openclawLoaderVersion() : null;
   let configSince = 0;
   try { configSince = statSync(openclawConfigPath()).mtimeMs; } catch { /* silent-read-ok: with no OpenClaw config file there is no later config to date the logged audiences against */ }
-  const recent = recentOpenclaw(home, now, configSince);
+  const ownerOnly = new Map<string, (id: string) => boolean>();
+  for (const [id, a] of Object.entries(state?.agents ?? {})) {
+    const marked = catalogSkills(home, a.catalog)?.ownerOnly ?? new Set<string>();
+    const names = a.owner_skill_ids ?? [];
+    ownerOnly.set(id, (skill) => marked.has(skill) || names.some((n) => skill === n || skill.endsWith(':' + n)));
+  }
+  const recent = recentOpenclaw(home, now, configSince, ownerOnly);
   const guardRuns = openclawGuardRuns(loader, recent.running_version);
   for (const [id, a] of Object.entries(state?.agents ?? {})) {
     const s = existsSync(join(home, 'skill-index', a.catalog, 'receipt.json')) ? await catalogStatus(a.catalog, { home }) : null;
@@ -177,7 +211,8 @@ export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; pro
   const latency = r.latency ? `, p50/p95/p99 ${r.latency.p50_ms}/${r.latency.p95_ms}/${r.latency.p99_ms} ms` : '';
   const reads = r.reads ? `, ${r.reads_of_suggested}/${r.reads} skill reads were suggested` : '';
   const errs = Object.entries(r.errors).map(([c, n]) => `${c} x${n}`).join(', ');
-  const keyed = (r.by_audience.sender ? `, ${r.by_audience.sender} owner turns verified by sender id` : '') + (r.by_audience.unknown ? `, ${r.by_audience.unknown} without a memory audience (classed by session key)` : '');
+  const keyed = (r.by_audience.sender ? `, ${r.by_audience.sender} owner turns verified by sender id` : '') + (r.by_audience.unknown ? `, ${r.by_audience.unknown} without a memory audience (classed by session key)` : '')
+    + (r.group_owner_turns ? `, ${r.group_owner_turns} group turns from a verified owner sender` : '') + (r.owner_skills_outside_owner ? `, ${r.owner_skills_outside_owner} owner-only suggestions outside the owner's turns` : '');
   const line = `openclaw plugin ${v.plugin}, library ${v.library}; ${agents || 'no agent'}${r.turns ? `; last 24h ${r.turns} turns${keyed}${miss}${latency}${reads}${errs ? `, ${errs}` : ''}` : ''}`;
   let problem: { code: string; what: string; agent?: string } | null = null;
   const exposed = on.find((a) => a.owner_unverified);
@@ -185,11 +220,12 @@ export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; pro
   const drift = on.find((a) => a.host && ((a.host.cut.length && !reachableByPath(a)) || a.host.hidden.length));
   const names = (ids: string[]) => `${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ` and ${ids.length - 5} more` : ''}`;
   if (on.length && v.plugin !== 'installed') problem = { code: 'skill_resolver_plugin_not_installed', what: v.plugin === 'absent' ? 'the plugin files are missing' : "OpenClaw's config does not load, enable and allow the plugin" };
-  else if (on.length && (v.loader_version === null || v.loader_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION)) problem = { code: 'skill_resolver_plugin_outdated', what: `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores newer settings (the operator rule, --brief pins, --require-owner-sender, --owner-skill), keeps the ${WARM_DEADLINE_MS} ms deadline on catalogs over ${LARGE_CATALOG_SKILLS} skills (now ${LARGE_CATALOG_DEADLINE_MS} ms), and may not withdraw the owner's context on another person's turn` };
+  else if (on.length && (v.loader_version === null || v.loader_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION)) problem = { code: 'skill_resolver_plugin_outdated', what: `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores newer settings (the operator rule, --brief pins, --require-owner-sender, --owner-skill), keeps the ${WARM_DEADLINE_MS} ms deadline on catalogs over ${LARGE_CATALOG_SKILLS} skills (now ${LARGE_CATALOG_DEADLINE_MS} ms), may not withdraw the owner's context on another person's turn, and its turn lines do not say whether the sender was a verified owner sender (owner_sender)` };
   else if (on.length && v.running_version !== null && v.running_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION) problem = { code: 'skill_resolver_plugin_outdated', what: `the gateway still runs older plugin code (${v.running_version ? `version ${v.running_version}` : 'from before version 6'}) on its newest logged turn, so it ignores newer settings until it restarts (the warning clears after the first turn on the new code)` };
   else if (on.length && v.library !== 'ok') problem = { code: v.library === 'mismatch' ? 'skill_resolver_library_mismatch' : 'skill_resolver_library_missing', what: `the library the state names is ${v.library}` };
   else if (on.some((a) => a.fresh === null)) problem = { code: 'skill_index_missing', what: 'an agent has no catalog' };
   else if (exposed) problem = { code: 'skill_resolver_owner_unverified', agent: exposed.id, what: `agent ${exposed.id}: OpenClaw puts every direct message on this agent's main session (session.dmScope main), no owner sender is set, and its turns in the last 24 hours did not all carry OpenClaw's memory audience, so anyone who messages the agent directly gets the owner's pins, brief, operator rule and owner-only skill suggestions${exposed.require_owner_sender ? ' (--require-owner-sender is set, but no turn in the last 24 hours shows the gateway running the plugin code that enforces it; the warning clears after the first such turn)' : ''}` };
+  else if (r.owner_skills_outside_owner) problem = { code: 'skill_resolver_owner_skill_outside_owner', what: `${r.owner_skills_outside_owner} owner-only skill suggestion(s) in the last 24 hours went to a turn that was neither the owner's session nor a verified owner sender's group turn: ${names(r.owner_skills_outside_owner_ids)} (a skill marked audience: owner or --owner-skill only after it was suggested also counts, and clears once those lines are a day old)` };
   else if (drift?.host) {
     const { hidden } = drift.host;
     const cut = reachableByPath(drift) ? [] : drift.host.cut;
