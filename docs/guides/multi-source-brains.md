@@ -621,7 +621,7 @@ gbrain sync --source api --full   # re-classify files unchanged since the last s
 
 `gbrain sources list --json` shows `strategy` per source (`null` when unset).
 An explicit `gbrain sync --strategy` still wins for what that run imports, but
-the stored strategy still decides which pages the source keeps: a narrower
+on classic sync the stored strategy still decides which pages the source keeps: a narrower
 one-off override never soft-deletes a page the stored strategy selects, and a
 file removed from Git since the last sync is still retired (a `--full` run
 under an override reconciles only the files its own strategy selects). That run does not import those files,

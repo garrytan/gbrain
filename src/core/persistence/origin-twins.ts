@@ -7,7 +7,7 @@
  * A group resolves on its own only when the claimants are positively verified duplicates: exactly one claimant's slug is
  * the slug the file's path gives (`resolveSlugForPath`, the canonical page), every claimant holds the same inline body
  * (`compiled_truth` and `timeline`; frontmatter may differ, a segmented body is unknown), the file is present and its frontmatter readable, no two explicit frontmatter ids among the file and
- * the claimants differ, all claimants share one visibility and one trust tier, no twin has slug-keyed fact withdrawals or purges, and no
+ * the claimants differ, all claimants share one visibility, one `readable_by` reader list and one trust tier, no twin has slug-keyed fact withdrawals or purges, and no
  * twin has a file of its own at its slug path. Anything else is a decision for a
  * person, and sync holds only that file (`origin_conflict`). Missing evidence never counts as agreement.
  */
@@ -37,6 +37,8 @@ export const originTwinsPreviewArgv = (sourceId: string) => ['gbrain', 'repair',
 export interface OriginClaimant { id: number; slug: string; revision: string; body_hash: string | null; fm_id: string | null;
   /** Remote readers cannot see the page (the read-side private rule). */
   private: boolean;
+  /** The frontmatter `readable_by` list, sorted; '' when absent; a value that is not a list of strings never matches another. */
+  readers: string;
   /** Fact withdrawals or purges are keyed to the page's slug: moving its facts could bring a forgotten claim back. */
   restricted: boolean;
   /** The page's memory trust tier; a merge never raises or lowers one, so differing tiers hold. */
@@ -47,15 +49,20 @@ export interface OriginClaimant { id: number; slug: string; revision: string; bo
  * body, so unknown never matches), the explicit frontmatter id, privacy and slug-keyed withdrawals or purges.
  */
 export async function readOriginClaimants(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly number[]): Promise<OriginClaimant[]> {
-  const rows = await engine.executeRaw<{ id: number; slug: string; revision: string; body_hash: string | null; fm_id: string | null; private: boolean; restricted: boolean; trust_tier: string | null }>(
+  const rows = await engine.executeRaw<{ id: number; slug: string; revision: string; body_hash: string | null; fm_id: string | null; readers: string | null; private: boolean; restricted: boolean; trust_tier: string | null }>(
     `SELECT p.id, p.slug, p.knowledge_revision::text AS revision,
        CASE WHEN p.compiled_truth IS NULL THEN NULL ELSE md5(p.compiled_truth) || md5(COALESCE(p.timeline, '')) END AS body_hash,
-       p.frontmatter->>'id' AS fm_id, p.trust_tier::text AS trust_tier, (${privatePagesFilterFragment('p')}) AS private,
+       p.frontmatter->>'id' AS fm_id, (p.frontmatter->'readable_by')::text AS readers, p.trust_tier::text AS trust_tier, (${privatePagesFilterFragment('p')}) AS private,
        (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id AND w.subject=p.slug)
          OR EXISTS (SELECT 1 FROM fact_purges f WHERE f.source_id=p.source_id AND f.subject=p.slug)) AS restricted
      FROM pages p WHERE p.source_id=$1 AND p.id=ANY($2::bigint[]) AND p.deleted_at IS NULL ORDER BY p.id`, [sourceId, [...ids]]);
+  const readers = (id: number, json: string | null) => {
+    if (json === null) return '';
+    const list: unknown = JSON.parse(json);
+    return Array.isArray(list) && list.every(reader => typeof reader === 'string') ? JSON.stringify([...new Set(list)].sort()) : `unreadable:${id}`;
+  };
   return rows.map(row => ({ id: Number(row.id), slug: row.slug, revision: String(row.revision), body_hash: row.body_hash, fm_id: row.fm_id,
-    private: row.private === true, restricted: row.restricted === true, trust_tier: row.trust_tier ?? null }));
+    readers: readers(Number(row.id), row.readers), private: row.private === true, restricted: row.restricted === true, trust_tier: row.trust_tier ?? null }));
 }
 
 export type OriginConflictReason = 'no_canonical_claimant' | 'content_differs' | 'file_unreadable' | 'explicit_id_conflict' | 'visibility_differs'
@@ -111,7 +118,7 @@ export function decideOriginTwins(input: OriginTwinInput): OriginTwinVerdict {
   if (input.fileId === undefined) return hold('file_unreadable');
   const ids = [input.fileId, ...claimants.map(page => page.fm_id)];
   if (ids.some(a => ids.some(b => explicitIdVeto(a, b)))) return hold('explicit_id_conflict');
-  if (twins.some(page => page.private !== survivor.private)) return hold('visibility_differs');
+  if (twins.some(page => page.private !== survivor.private || page.readers !== survivor.readers)) return hold('visibility_differs');
   if (twins.some(page => page.trust_tier !== survivor.trust_tier)) return hold('trust_tier_differs');
   if (twins.some(page => page.restricted)) return hold('twin_has_withdrawals');
   if (twins.some(page => input.slugPathOccupied?.(page.slug, input.sourcePath))) return hold('twin_slug_path_occupied');

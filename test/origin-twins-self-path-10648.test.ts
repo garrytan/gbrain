@@ -40,15 +40,16 @@ const row = async (engine: BrainEngine, slug: string) => (await engine.executeRa
   'SELECT source_path, deleted_at, database_only_reason, compiled_truth FROM pages WHERE source_id=$1 AND slug=$2', ['default', slug]))[0] ?? null;
 
 /** The raw-stem page an older writer left beside the derived page, recording the same file (the origin index is pending on such a brain). */
-async function rawStemTwin(engine: BrainEngine, same: boolean): Promise<void> {
+async function rawStemTwin(engine: BrainEngine, same: boolean, frontmatter: Record<string, unknown> = {}, derivedReaders?: string[]): Promise<void> {
   await dropOriginIndex(engine);
   const [derived] = await engine.executeRaw<{ compiled_truth: string; timeline: string | null; trust_tier: string }>(
     'SELECT compiled_truth, timeline, trust_tier::text AS trust_tier FROM pages WHERE source_id=$1 AND slug=$2', ['default', DERIVED]);
   await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
     await tx.executeRaw("SELECT set_config('gbrain.write_trust_tier', $1, true)", [derived!.trust_tier]);
-    await tx.putPage(RAW, { type: 'concept', title: 'Example', compiled_truth: same ? derived!.compiled_truth : 'A different body.', timeline: derived!.timeline ?? '', frontmatter: {},
+    await tx.putPage(RAW, { type: 'concept', title: 'Example', compiled_truth: same ? derived!.compiled_truth : 'A different body.', timeline: derived!.timeline ?? '', frontmatter,
       content_hash: crypto.randomUUID() }, { sourceId: 'default' });
     await tx.executeRaw('UPDATE pages SET source_path=$1 WHERE source_id=$2 AND slug=$3', [FILE, 'default', RAW]);
+    if (derivedReaders) await tx.executeRaw(`UPDATE pages SET frontmatter = frontmatter || jsonb_build_object('readable_by', $1::jsonb) WHERE source_id='default' AND slug=$2`, [JSON.stringify(derivedReaders), DERIVED]);
   }, TEST_WRITE_ATTRIBUTION));
 }
 
@@ -102,6 +103,26 @@ for (const backend of testBackends()) {
       expect(await row(engine, RAW)).toMatchObject({ source_path: FILE, deleted_at: null });
       expect((await row(engine, RAW))!.compiled_truth).toContain('A different body.');
       expect((await scanOriginTwins(engine, 'default')).groups.map(group => group.reason)).toEqual(['content_differs']);
+    }), 180_000);
+
+    test('a twin with its own reader list holds the file (visibility_differs) instead of merging its timeline under wider readers', () => brain(async ({ engine, root }) => {
+      expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+      await rawStemTwin(engine, true, { readable_by: ['alice-example'] });
+      writeFileSync(join(root, 'notes/other.md'), note('Another note, edited.'));
+      commit(root, 'edit other');
+      await performSync(engine, OPTS as Parameters<typeof performSync>[1]);
+      expect((await originHolds(engine)).map(hold => [hold.path, hold.meta.reason])).toEqual([[FILE, 'visibility_differs']]);
+      expect(await row(engine, RAW)).toMatchObject({ source_path: FILE, deleted_at: null });
+    }), 180_000);
+
+    test('twins whose reader lists differ hold the file, though both are restricted', () => brain(async ({ engine, root }) => {
+      expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+      await rawStemTwin(engine, true, { readable_by: ['carol-example'] }, ['alice-example', 'bob-example']);
+      writeFileSync(join(root, 'notes/other.md'), note('Another note, edited.'));
+      commit(root, 'edit other');
+      await performSync(engine, OPTS as Parameters<typeof performSync>[1]);
+      expect((await originHolds(engine)).map(hold => [hold.path, hold.meta.reason])).toEqual([[FILE, 'visibility_differs']]);
+      expect(await row(engine, RAW)).toMatchObject({ source_path: FILE, deleted_at: null });
     }), 180_000);
   });
 }
