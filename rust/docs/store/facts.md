@@ -86,6 +86,7 @@ store hides a fact unless it sits on `memory/members/<member>` and that page nam
 `labelledOnlyFactSql`); the entity and holding pages are judged without the labelled-only conjunct, as
 `privateEntityFilterForCaller` does. A non-owner caller under `access.members_read_lineage` (ordinary or labelled-only) is served too (row 32e-b-4): the member sends
 `provenanceLineage` (`provenance_lineage` in `facts/privacy.rs`) and `callerRecord`, with the record's satisfied rules and pending prefixes.
+Every fact policy whose text renders inside a caller record carries `callerRecord`, a record with no folder rules included (row 32e-b-5), so a prefix that became pending after the request captured its record does not hide a page the record reads (`test/engine-parity/captured-record-fact-reads.test.ts`).
 In the first form (`privateProvenanceFilterUnderPolicy`) the provenance page is judged by `provenance_judge`: the caller's own member page by its
 identity and the plain origin rule, any other `memory/members/` page by the empty identity, and every other page by the member's lineage as an
 origin (`lineageAccessSql`, `derived` true) and the privacy part. In the second form (`privateFactFilterForCaller`) the provenance part is the plain
