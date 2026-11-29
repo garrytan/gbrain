@@ -54,7 +54,8 @@ The plan reads the shadow status (`gbrain engine shadow status --json`). A missi
 never a pass. With no shadow running, every criterion is `missing`.
 
 1. At least 14 days of shadowing in the epoch (a dated override can lower this: until the end of 2026-12-08 PST, 5 days count
-   for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` and `gbrain engine shadow report` use the same minimum for their earliest READY date and time, in UTC), follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
+   for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` and `gbrain engine shadow report` use the same minimum for their earliest READY date and time, in UTC, rounded up to the next minute; when `start`
+   recorded managed storage, they label a shortened date "applies only to brains without managed mode"), follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
    the newest of which finished under 24 hours ago (`reconcile.last_clean_full_pass_at`; only a finished clean full
    pass counts, never a carried seal or a half-done pass, and a status without the field is `missing`), no unseeded gap
    rows, and a follower that is caught up. "Caught up" needs the follower's current lag, queue depth
@@ -187,7 +188,8 @@ Every refusal leaves the current engine in charge and writes nothing. The `reaso
 
 The brain uses managed storage (`persistence_brain.enabled` is true). The Rust engine never holds managed storage, so
 the cutover could not carry it and would fail after writes are fenced. This is checked before the refresh journal and
-before any readiness criterion. Needs the user's decision: keep the brain on its current engine, or turn managed
+before any readiness criterion, and again after the wait for a settled shadow status, so managed storage turned on
+during that wait still refuses. Needs the user's decision: keep the brain on its current engine, or turn managed
 storage off for it first. There is no override. A persistence state that is missing or malformed refuses with
 `storage_error` instead; it never reads as unmanaged.
 

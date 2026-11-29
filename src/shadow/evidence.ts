@@ -61,6 +61,8 @@ export interface EvidenceStatus {
     epoch_started_at: string;
     readiness_days: number;
     earliest_ready_at: string;
+    /** Set with a date shorter than the 14-day default when it does not apply to every brain (EvidenceOptions.readinessNote). */
+    readiness_note?: string;
     min_successful_per_op: number;
     rust_error_rule: string;
     panics_label: string;
@@ -95,19 +97,30 @@ export interface EvidenceOptions {
   readinessDays?: number;
   /** When those days stop applying (a dated override): days that end at or after it give the 14-day default instead. */
   readinessUntil?: string;
+  /** Printed with a date that uses fewer than the 14-day default (`evidence.readiness_note`): the override's scope when the
+   * mode `start` recorded is managed storage, which the override does not cover. */
+  readinessNote?: string;
 }
+
+/** The label of a shortened earliest READY date when `start` recorded managed storage: the override is scoped to
+ * brains without managed mode (policy.ts `policyInForce`), and the swap refuses a managed brain. */
+export const MANAGED_READINESS_NOTE = 'applies only to brains without managed mode';
 
 /**
  * Criterion 1's minimum for the earliest READY date in `status` and the saved report: the one the swap plan applies
  * (policy.ts `policyInForce`), so the date and the plan agree. The plan reads the storage mode live and refuses a
  * managed brain before criterion 1, so this is the minimum an unmanaged brain gets, whatever mode `start` recorded.
- * While an override is in force its days carry its expiry: days that end at or after it give 14 instead.
+ * While an override is in force its days carry its expiry: days that end at or after it give 14 instead. When `start`
+ * recorded managed storage (`recordedManaged` true), a shortened date carries MANAGED_READINESS_NOTE.
  */
-export function swapReadinessMinimum(now: Date): Pick<EvidenceOptions, 'readinessDays' | 'readinessUntil'> {
+export function swapReadinessMinimum(now: Date, recordedManaged?: boolean | null): Pick<EvidenceOptions, 'readinessDays' | 'readinessUntil' | 'readinessNote'> {
   const inForce = policyInForce(READINESS_POLICY, null, now, { managed: false });
   const min = effectiveShadowMin(inForce.policy, now);
   const until = inForce.override?.applies && !min.expired ? inForce.override.expires : undefined;
-  return { readinessDays: min.required ? min.days : 0, ...(until ? { readinessUntil: until } : {}) };
+  return {
+    readinessDays: min.required ? min.days : 0, ...(until ? { readinessUntil: until } : {}),
+    ...(recordedManaged === true ? { readinessNote: MANAGED_READINESS_NOTE } : {}),
+  };
 }
 
 /** The outcomes that settle the privacy question of a private read: a completed comparison with an outcome (`stale` is the lagged mismatch). `order_diff` settles only because the child's judge (child.ts) turns any non-clean privacy verdict into `inconclusive` or `privacy_diverged` before it can be written. Not `inconclusive`, `capability_missing`, `error`, `timeout`, `addon_unavailable`. */
@@ -258,7 +271,8 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   const days = until !== null && (!Number.isFinite(until) || started + asked * DAY_MS >= until) ? DEFAULT_READINESS_DAYS : asked;
   out.evidence = {
     epoch_id: epoch.epoch_id, epoch_started_at: epoch.started_at, readiness_days: days,
-    earliest_ready_at: new Date(started + days * DAY_MS).toISOString(), min_successful_per_op: MIN_SUCCESSFUL_PER_OP,
+    earliest_ready_at: new Date(started + days * DAY_MS).toISOString(),
+    ...(o.readinessNote && days < DEFAULT_READINESS_DAYS ? { readiness_note: o.readinessNote } : {}), min_successful_per_op: MIN_SUCCESSFUL_PER_OP,
     rust_error_rule: RUST_ERROR_RULE, panics_label: PANICS_LABEL, ops_lacking_samples: lacking, usage, collation_order: collation,
     ...(epoch.build ? { build: epoch.build } : {}),
     recall_samples: recall?.length ?? 0, recall_unavailable: recall === null, ...(recall?.length ? { vector_overlap_with_primary: mean((l) => l.overlap) } : {}),
@@ -272,7 +286,10 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
 export function renderEvidenceStatus(s: EvidenceStatus): string[] {
   const e = s.evidence;
   if (!e) return ['  evidence epoch: none yet (the shadow child opens one when it starts on a seeded store); read, search and child evidence are missing'];
-  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${e.earliest_ready_at.slice(0, 10)} ${e.earliest_ready_at.slice(11, 16)} UTC (${e.readiness_days} days after the start, if every other criterion passes)`];
+  // The text rounds the time up to the next whole minute, so no reader runs the plan before the days end; the JSON keeps it exact.
+  const ready = new Date(Math.ceil(Date.parse(e.earliest_ready_at) / 60_000) * 60_000).toISOString();
+  const note = e.readiness_note ? `; ${e.readiness_note}` : '';
+  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${ready.slice(0, 10)} ${ready.slice(11, 16)} UTC (${e.readiness_days} days after the start, if every other criterion passes${note})`];
   const b = e.build;
   lines.push(b ? `  build: commit ${b.gbrain_commit ?? 'unknown (unstamped build)'}, gbrain ${b.gbrain_version}, addon target ${b.addon_target ?? 'unknown'}` : '  build: not recorded (the epoch began before the build fields; consumers treat it as unknown)');
   if (!s.reads) lines.push('  reads: no evidence (no operation class used yet, or the ledger or usage files cannot be read)');

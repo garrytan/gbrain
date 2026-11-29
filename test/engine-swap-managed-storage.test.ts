@@ -19,13 +19,13 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 interface Run { code: number; stdout: string; error: string; statusReads: number }
 
-async function swapPlan(engine: BrainEngine, json = true): Promise<Run> {
+async function swapPlan(engine: BrainEngine, json = true, duringStatusRead: () => Promise<unknown> = async () => undefined): Promise<Run> {
   let stdout = '';
   let error = '';
   let statusReads = 0;
   const code = await runEngineSwap(['--to', 'rust', '--plan', ...(json ? ['--json'] : [])], {
     openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
-    readShadowStatus: async () => { statusReads++; return null; }, resolveBrain: () => 'host',
+    readShadowStatus: async () => { statusReads++; await duringStatusRead(); return null; }, resolveBrain: () => 'host',
     env: {}, home: '', now: new Date('2026-11-22T00:00:00Z'),
     out: t => { stdout += t; },
     writeError: (e, o) => {
@@ -75,6 +75,18 @@ describe(`engine swap refuses a brain that uses managed storage (${kind})`, () =
     expect(String(env.fix.user_message)).toContain('managed storage');
     expect(String(env.detail)).toContain('The current engine keeps authority; nothing was written.');
     expect(await persistenceSnapshot(engine)).toBe(before);
+  });
+
+  // The plan waits up to a minute for settled shadow status after its first storage-mode check. Managed storage turned
+  // on during that wait must still refuse: the 5-day minimum is never granted from the check made before the wait.
+  test('managed storage turned on during the settled-status wait is refused with managed_storage', async () => {
+    const run = await swapPlan(engine, true, () => engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
+    expect(run.statusReads).toBe(1);
+    expect(run.stdout).toBe('');
+    expect(run.code).toBe(3);
+    const env = JSON.parse(run.error);
+    expect(env.code).toBe('engine_swap_refused');
+    expect(env.reason).toBe('managed_storage');
   });
 
   test('the human-readable refusal names managed storage and the guide', async () => {

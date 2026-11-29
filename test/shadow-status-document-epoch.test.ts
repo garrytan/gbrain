@@ -124,4 +124,49 @@ describe('the earliest READY date follows the minimum in force', () => {
     expect(renderProvisionalMarkdown(report)).toContain('earliest READY 2026-12-09 07:00 UTC (5 days after the start');
     expect(renderEvidenceStatus(report.evidence)[0]).toContain('earliest READY 2026-12-09 07:00 UTC');
   });
+
+  test('the text rounds the earliest READY time up to the next minute, so no reader acts early; the JSON keeps the exact time', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-report-min-'));
+    dirs.push(dir);
+    ensureEpoch(dir, INPUTS, Date.parse('2026-12-04T07:59:30.000Z')); // five days end Dec 9 07:59:30 UTC
+    const report = buildProvisionalReport(dir, 'pglite-test', null, new Date('2026-12-05T00:00:00.000Z'));
+    expect(report.evidence.evidence).toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-09T07:59:30.000Z' });
+    expect(renderEvidenceStatus(report.evidence)[0]).toContain('earliest READY 2026-12-09 08:00 UTC');
+    expect(renderEvidenceStatus(report.evidence)[0]).not.toContain('07:59 UTC');
+  });
+
+  test('when start recorded managed storage, status and the report label the shortened date as applying only to brains without managed mode', async () => {
+    const LABEL = 'applies only to brains without managed mode';
+    for (const managed of [true, false, null]) {
+      const dir = mkdtempSync(join(tmpdir(), 'gbrain-status-label-'));
+      dirs.push(dir);
+      const started = '2026-12-03T00:00:00.000Z';
+      const state: ShadowState = {
+        version: SHADOW_STATE_VERSION, enabled: true, started_at: started, sample_rate: 0.1, queue_bound: 64, plan_hash: 'h', brain: 'b',
+        primary_engine: 'pglite', storage: { managed, checked_at: started },
+      };
+      writeShadowState(dir, state);
+      ensureEpoch(dir, INPUTS, Date.parse(started));
+      const now = new Date('2026-12-05T00:00:00.000Z');
+      const doc = await shadowStatusDocument({ key: 'pglite-test', dir }, now);
+      const report = buildProvisionalReport(dir, 'pglite-test', state, now);
+      for (const ev of [doc, report.evidence]) {
+        expect(ev.evidence).toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-08T00:00:00.000Z' });
+        expect(ev.evidence?.readiness_note ?? null).toBe(managed === true ? LABEL : null);
+        expect(renderEvidenceStatus(ev)[0].includes(LABEL)).toBe(managed === true);
+      }
+      expect(renderProvisionalMarkdown(report).includes(LABEL)).toBe(managed === true);
+    }
+    // After the override has expired the date is the 14-day default for every brain, so there is nothing to label.
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-status-label-'));
+    dirs.push(dir);
+    writeShadowState(dir, {
+      version: SHADOW_STATE_VERSION, enabled: true, started_at: '2026-12-03T00:00:00.000Z', sample_rate: 0.1, queue_bound: 64, plan_hash: 'h',
+      brain: 'b', primary_engine: 'pglite', storage: { managed: true, checked_at: '2026-12-03T00:00:00.000Z' },
+    });
+    ensureEpoch(dir, INPUTS, Date.parse('2026-12-03T00:00:00.000Z'));
+    const late = await shadowStatusDocument({ key: 'pglite-test', dir }, new Date('2026-12-09T08:00:00.000Z'));
+    expect(late.evidence).toMatchObject({ readiness_days: 14 });
+    expect(late.evidence?.readiness_note).toBeUndefined();
+  });
 });

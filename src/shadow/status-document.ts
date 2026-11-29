@@ -44,7 +44,7 @@ export async function shadowStatusDocument(brain: { key: string; dir: string }, 
       const epoch = readEpoch(brain.dir);
       const before = epoch?.epoch_id ?? null;
       const follow = buildFollowStatus(brain.dir, state, now);
-      const evidence = buildEvidenceStatus({ dir: brain.dir, now, ...swapReadinessMinimum(now) });
+      const evidence = buildEvidenceStatus({ dir: brain.dir, now, ...swapReadinessMinimum(now, state?.storage?.managed) });
       const drills = buildDrillStatus(brain.dir, epoch);
       const after = readEpoch(brain.dir)?.epoch_id ?? null;
       if (before === after && follow.epoch_id === after && (evidence.evidence?.epoch_id ?? null) === after) return { follow, evidence, drills };

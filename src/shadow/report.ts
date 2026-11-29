@@ -121,7 +121,7 @@ export function buildProvisionalReport(dir: string, brain: string, state: Shadow
     children: summary.children,
     recent_faults: readFaults(dir, 10),
     seed,
-    evidence: buildEvidenceStatus({ dir, now, ...swapReadinessMinimum(now) }),
+    evidence: buildEvidenceStatus({ dir, now, ...swapReadinessMinimum(now, state?.storage?.managed) }),
     bench: buildBenchStatus({ dir, primaryEngine: state?.primary_engine ?? null }).bench,
   };
 }

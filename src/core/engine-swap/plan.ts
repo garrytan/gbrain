@@ -124,11 +124,14 @@ function planHash(p: Omit<SwapPlan, 'plan_hash'>, policy: string): string {
   return createHash('sha256').update(JSON.stringify(bound)).digest('hex').slice(0, 16);
 }
 
-/** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage`, `refresh_unsettled`) before reading any criterion. */
+/** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage`, `refresh_unsettled`) before reading any
+ * criterion. The storage mode is read again after the settled-status wait (up to SWAP_SETTLE_WAIT_MS): managed storage
+ * turned on during the wait refuses, so the override's minimum is never granted from the read made before it. */
 export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs = {}): Promise<SwapPlan> {
-  const managed = await assertNotManaged(engine);
+  await assertNotManaged(engine);
   await assertRefreshesSettled(engine);
   const status = await readSettledStatus(engine, deps);
+  const managed = await assertNotManaged(engine);
   const now = deps.now ?? new Date();
   // The minimum in force for this brain. The only override names no brain (it applies to every brain without managed
   // storage), so the plan reads no brain identity; a bound override reads as `unknown_brain` here and does not apply.
