@@ -19,6 +19,7 @@ import { openFollowRig, type FollowRig } from './follow-rig.ts';
 import { snapshotPersistence, snapshotTree } from './primary-snapshot.ts';
 import { linkEntityIdentity } from '../../src/core/entity-identity.ts';
 import { fillSeedFixture } from './shadow-seed-fixture.ts';
+import { planAsWrittenSource } from '../../src/shadow/writer-coverage.ts';
 
 export interface FollowScenarioContext {
   primary: () => BrainEngine;
@@ -178,6 +179,55 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect((await apply(base + 1, 'old')).skipped_older).toBe(1);
         const entries = await r.store.relationEntries(r.seedId, 'config', null, null, 5000);
         expect(entries.some((e) => e.generation === base + 2)).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+  });
+
+  describe('writes inside a transaction (no pre-read)', () => {
+    /** Runs the dirty pass the supervisor schedules for the relations the follower and child marked dirty. */
+    async function scheduledPass(r: FollowRig, dirtied: string[]) {
+      await r.settle();
+      await tick();
+      const relations = [...new Set(dirtied.splice(0))];
+      return r.reconciler.run('dirty', relations);
+    }
+
+    test('a tag of a page the same transaction created reaches the store after the scheduled pass', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        await r.wrapped.transaction(async (tx) => {
+          const page = await tx.putPage('people/new-example', PERSON('New Example'));
+          await tx.deleteChunks('people/new-example');
+          await tx.addPageTagsById(page.id, ['probe-tag']);
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBeUndefined();
+        expect(await ctx.primary().getTags('people/new-example')).toEqual(['probe-tag']);
+        expect(await r.rust.getTags('people/new-example')).toEqual(['probe-tag']);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const full = await r.reconciler.run('full');
+        expect(full.repaired_by_relation).toEqual({});
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('the pass that repairs a table a transaction wrote is not an unknown writer path; a write no wrapped process made still is', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        const since = new Date();
+        await r.wrapped.transaction(async (tx) => { await tx.addTag('people/alice-example', 'team-probe'); });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBeUndefined();
+        expect(pass.repaired_by_relation).toMatchObject({ tags: 1 });
+        expect(await r.rust.getTags('people/alice-example')).toContain('team-probe');
+        expect(planAsWrittenSource(r.dir).unknownPaths(since)).toBe(0);
+        // A row no wrapped process wrote, found by a full pass: still an unknown writer path.
+        await ctx.primary().executeRaw(`UPDATE pages SET title = 'Changed Elsewhere' WHERE slug = 'people/alice-example'`);
+        await tick();
+        const full = await r.reconciler.run('full');
+        expect(full.repaired_by_relation).toMatchObject({ pages: 1 });
+        expect(planAsWrittenSource(r.dir).unknownPaths(since)).toBe(1);
       } finally { await r.close(); }
     }, 90_000);
   });
