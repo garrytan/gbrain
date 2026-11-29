@@ -16,7 +16,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { flushDirectory, flushFile } from '../core/fs-durable.ts';
-import { readEpoch, withLock } from './evidence-epoch.ts';
+import { readEpochRaw, withLock } from './evidence-epoch.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind, UNMAPPED_WRITE_MEMBERS, WRITE_MAP } from './write-map.ts';
 import { WRITE_NAMED_FAMILIES } from '../core/engine-swap/readiness.ts';
@@ -49,7 +49,7 @@ export interface PreImage { sources: Array<Record<string, string | null>>; pages
  * now reads back, so an identical write would read as a difference) is `uncomparable` / `sample_format`, never compared. Bump it with any change to what a sample carries or how its read-back is made.
  */
 export const WRITE_SAMPLE_FORMAT = 1;
-export interface WriteEvent { t: 'write'; op: string; /** The sample format (WRITE_SAMPLE_FORMAT) of a full sample. */ v?: number; /** How many rows the primary write changed (writeReturn): the replay must return the same, and 0 is never comparable. */ affected?: number; /** What a soft delete returned to its caller (writeReturn): the replay must return the same. */ returned?: unknown; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
+export interface WriteEvent { t: 'write'; op: string; /** The sample format (WRITE_SAMPLE_FORMAT) of a full sample. */ v?: number; /** The adapter version (`SHADOW_ADAPTER_VERSION`) of the build that made a full sample. The child compares only samples of its own build's version: a serving process that outlived an upgrade sends its old build's, and a line with none is an older producer's; both are `uncomparable` / `producer_version`. */ producer_adapter_version?: number; /** How many rows the primary write changed (writeReturn): the replay must return the same, and 0 is never comparable. */ affected?: number; /** What a soft delete returned to its caller (writeReturn): the replay must return the same. */ returned?: unknown; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
 
 const ref = (slug: unknown, source: unknown): PageRef | null =>
   (typeof slug === 'string' && slug ? { source: typeof source === 'string' && source ? source : 'default', slug: slug.toLowerCase() } : null);
@@ -551,7 +551,7 @@ export function holdBlocker(dir: string, key: string, epoch: string): OwedRecord
       const have = blockerFor(dir, key, epoch);
       if (have === 'unreadable') return null;
       if (have !== null) return have;
-      if (readEpoch(dir)?.epoch_id !== epoch) return null;
+      if (readEpochRaw(dir)?.epoch_id !== epoch) return null;
       const prior = parseOwed(blockerPath(dir, key)); // another epoch's (blockerFor found none for this one)
       if (prior === 'unreadable') return null;
       if (prior !== null) {
@@ -596,7 +596,7 @@ function removeSettledOwed(dir: string, key: string, requireClosed: boolean, epo
           if ((blocker.booked_through ?? 0) < settled || (blocker.booked_qualifying ?? 0) < settledQ) putBlocker(dir, key, epoch, target, Math.max(blocker.booked_through ?? 0, settled), Math.max(blocker.booked_qualifying ?? 0, settledQ), blocker.serving_pid);
         }
       } else if (blocker === null && rec.v === 2) {
-        if (readEpoch(dir)?.epoch_id !== epoch) return false; // the epoch moved: the next owner decides
+        if (readEpochRaw(dir)?.epoch_id !== epoch) return false; // the epoch moved: the next owner decides
         bankSettled(dir, key, tally, settled, settledQ);
         putBlocker(dir, key, epoch, rec.owed, settled, settledQ, rec.serving_pid);
       }
@@ -619,7 +619,7 @@ function removeStaleTomb(dir: string, key: string, epoch: string): boolean {
       const rec = parseOwed(join(dir, `write-owed.${key}.json`));
       if (rec === null) return true;
       if (rec === 'unreadable' || rec.v !== 2 || rec.booked_epoch === undefined || rec.booked_epoch === epoch) return false;
-      if (readEpoch(dir)?.epoch_id !== epoch) return false; // the epoch moved after this pass began: this may be the new epoch's blocker, and the new owner decides
+      if (readEpochRaw(dir)?.epoch_id !== epoch) return false; // the epoch moved after this pass began: this may be the new epoch's blocker, and the new owner decides
       if (session !== key && rec.serving_pid > 1 && running(rec.serving_pid)) return false; // the session's serving process is alive: its delayed record (the cumulative count) may still be published, and this blocker is what keeps the samples it already settled from being booked again
       removeOwed(dir, key); return true;
     }, REMOVER_LOCK_WAIT_MS);
@@ -856,7 +856,7 @@ export class WriteTally {
     try {
       withLock(join(this.dir, 'write-comparisons.lock'), () => {
         // Only a manifest that names ANOTHER epoch retires this child: one that cannot be read (a torn read, an I/O error) is a failed save, tried again, never a verdict that this child's epoch is gone.
-        const current = readEpoch(this.dir);
+        const current = readEpochRaw(this.dir);
         if (current === null) throw new Error('epoch manifest unreadable');
         if (current.epoch_id !== epoch) { retiredNow = true; return; } // a child of a retired epoch must not replace the current epoch's file
         const saved = loadTally(this.dir);
@@ -947,7 +947,7 @@ export class WriteTally {
     for (const k of keys) {
       const [reason, credited, qualifying] = k.split('\0') as [string, string, string];
       for (let left = this.journal.get(k) ?? 0; left > 0; left = this.journal.get(k) ?? 0) {
-        const epoch = this.retired ? this.epoch() : readEpoch(this.dir)?.epoch_id;
+        const epoch = this.retired ? this.epoch() : readEpochRaw(this.dir)?.epoch_id;
         if (epoch === null || epoch === undefined) return this.track(false);
         if (!this.attempt || this.attempt.k !== k) { const n = Math.min(left, MAX_LOST_PER_RECORD); this.attempt = { k, from: this.nextLine + 1, n }; this.nextLine += n; }
         const { from, n } = this.attempt;
@@ -984,7 +984,7 @@ export class WriteTally {
    */
   private obligations(): void {
     const epoch = this.epoch();
-    if (epoch === null || !this.alive() || this.retired || readEpoch(this.dir)?.epoch_id !== epoch) return;
+    if (epoch === null || !this.alive() || this.retired || readEpochRaw(this.dir)?.epoch_id !== epoch) return;
     try {
       const names = readdirSync(this.dir);
       const pending = listPending(this.dir); if (pending.failed) return; // a marker that cannot be listed settles nothing
@@ -1037,7 +1037,7 @@ export class WriteTally {
         const age = Date.now() - statSync(path).mtimeMs;
         if (!(age > STALE_RECEIPT_MS || (r.pid !== undefined && r.pid > 1 && r.pid !== this.pid && !running(r.pid)))) continue;
         if (recordLostCount(this.dir, epoch, 'receipt_orphaned', r.sent, sessionKey(r.session)) < r.sent) continue; // a receipt that names another epoch is settled like any other (it can only be hand-written: this version writes none)
-        if (readEpoch(this.dir)?.epoch_id !== epoch) return; // the epoch moved while this was booked: the receipt stays for the new owner
+        if (readEpochRaw(this.dir)?.epoch_id !== epoch) return; // the epoch moved while this was booked: the receipt stays for the new owner
         rmSync(path, { force: true });
       }
     } catch { /* silent-read-ok: an obligation that could not be settled stays on disk, and status reads it as no evidence */ }

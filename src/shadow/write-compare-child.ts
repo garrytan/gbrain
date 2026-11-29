@@ -12,6 +12,7 @@ import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.
 import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
+import { SHADOW_ADAPTER_VERSION } from './evidence-epoch.ts';
 import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, PILOT_WRITES, writeFamily, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, writeReturn, type PageRef, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
@@ -36,6 +37,8 @@ export interface WriteComparerDeps {
   timeoutMs?: number;
   /** Where scratch stores are made; default `scratchRootDefault()` (a seam for tests). */
   scratchRoot?: string;
+  /** The adapter version this child records its epoch under (a sample must name the same producer version); default `SHADOW_ADAPTER_VERSION`. */
+  adapterVersion?: number;
 }
 
 /**
@@ -163,6 +166,8 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       if (!event.pre || !event.args) { d.tally.note('uncomparable', 'no_sample', 1, false, 1, ownQ); return; }
       // A sample another build made (older or newer) reads back other fields: compared, an identical write would read as a difference.
       if (event.v !== WRITE_SAMPLE_FORMAT) { d.tally.note('uncomparable', 'sample_format', 1, false, 1, ownQ); return; }
+      // A serving process that outlived an upgrade samples with its old build while this child (of the upgraded install) compares: its read-back is not this build's, so it is no evidence for this epoch. A line that names no producer is an older one's.
+      if (event.producer_adapter_version !== (d.adapterVersion ?? SHADOW_ADAPTER_VERSION)) { d.tally.note('uncomparable', 'producer_version', 1, false, 1, ownQ); return; }
       if (queued >= WRITE_QUEUE_BOUND || queuedBytes + bytes > WRITE_QUEUE_BYTES) { d.tally.note('uncomparable', 'queue_full', 1, false, 1, ownQ); return; }
       ownQualifying.set(event, ownQ);
       queued++; queuedBytes += bytes; waiting.add(event);

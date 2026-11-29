@@ -29,6 +29,9 @@ import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState } 
 import { appendUsage, readEpochUsage } from '../src/shadow/usage.ts';
 import { readConfiguredShadowStatus } from '../src/shadow/status-document.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });

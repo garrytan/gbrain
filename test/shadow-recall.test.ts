@@ -21,6 +21,9 @@ import { appendFault, appendLedgerRows, type ShadowLedgerRow } from '../src/shad
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { RERUN_ATTEMPTS, RERUN_BACKOFF_JITTER, RERUN_BACKOFF_MS, RERUN_BACKOFF_TOTAL_MS, rerunBackoffMs, scoreWithReruns } from '../src/shadow/child.ts';
 import { appendRecall, firstTenKeys, IntervalGate, readEpochRecall, recallEligible, RECALL_REFERENCE_LIMIT, scoreRecall, type RankedKey } from '../src/shadow/recall.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });

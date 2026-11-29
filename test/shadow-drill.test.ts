@@ -29,6 +29,9 @@ import type { SnapshotStatus } from '../src/core/rust-engine/store-snapshot.ts';
 import { ADDON_SHA, evalUrl, gatesObject, pinFor, SEED, TARGET, TAG, writeEpoch, writeStoreFiles } from './helpers/shadow-drill-fixtures.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { VERSION } from '../src/version.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const MANIFEST: StoreSnapshotManifest = {
   version: 1, brain_id: 'b', generation: 42, engine_format_version: 5, schema_version: 1, keys: 10, bytes: 1000,

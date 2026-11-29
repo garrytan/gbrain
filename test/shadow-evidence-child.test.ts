@@ -27,6 +27,9 @@ import { appendUsage } from '../src/shadow/usage.ts';
 import { evaluateReadiness } from '../src/core/engine-swap/readiness.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { wrapShadowEngine, type ShadowSink } from '../src/shadow/wrapper.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });

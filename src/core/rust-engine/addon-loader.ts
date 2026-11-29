@@ -133,6 +133,11 @@ function load(path: string, expected: Expected, deps: RustAddonLoaderDeps): Rust
  * It is async because the release fetch that comes later is; today it never waits on anything.
  */
 export async function loadRustAddon(overrides: Partial<RustAddonLoaderDeps> = {}): Promise<RustAddon> {
+  return loadRustAddonSync(overrides);
+}
+
+/** {@link loadRustAddon} for a caller that cannot wait (the shadow status reader checks an evidence epoch against the addon this build would load). */
+export function loadRustAddonSync(overrides: Partial<RustAddonLoaderDeps> = {}): RustAddon {
   const deps: RustAddonLoaderDeps = { ...defaultRustAddonLoaderDeps(), ...overrides };
 
   const override = deps.env.GBRAIN_RUST_ENGINE_ADDON?.trim();
@@ -181,8 +186,13 @@ export type RustEngineAddonLoad =
  * codes. Any other error (a bug, not a refusal) is re-thrown unchanged.
  */
 export async function loadRustEngineAddon(overrides: Partial<RustAddonLoaderDeps> = {}): Promise<RustEngineAddonLoad> {
+  return loadRustEngineAddonSync(overrides);
+}
+
+/** {@link loadRustEngineAddon} without the wait: the same refusals as a result, anything else re-thrown. */
+export function loadRustEngineAddonSync(overrides: Partial<RustAddonLoaderDeps> = {}): RustEngineAddonLoad {
   try {
-    return { ok: true, addon: await loadRustAddon(overrides) };
+    return { ok: true, addon: loadRustAddonSync(overrides) };
   } catch (err) {
     if (err instanceof OperationError) {
       const code = err.code as string;

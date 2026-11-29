@@ -37,7 +37,7 @@ import { primaryTables } from './seed-gaps.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from '../core/persistence/worktree-refresh-schema.ts';
 import type { ReadSource } from './read-pool.ts';
 import { readSeedRecord, relationRead } from './seed.ts';
-import { readEpoch } from './evidence-epoch.ts';
+import { readEpochRaw } from './evidence-epoch.ts';
 
 export const RECONCILE_INTERVAL_ROWS = 500;
 const ENTRY_PAGE = 5000;
@@ -309,7 +309,7 @@ export class Reconciler {
       if (resumable) {
         const continuity = typeof barrier.continuity === 'string' && barrier.continuity ? barrier.continuity : null;
         const seedId = readSeedRecord(this.o.dir)?.seed_id ?? null;
-        const epochId = readEpoch(this.o.dir)?.epoch_id ?? null;
+        const epochId = readEpochRaw(this.o.dir)?.epoch_id ?? null;
         const prior = resume && continuity ? readProgress(this.o.dir) : null;
         // A resume point whose pass is already in the log is left over from a finished pass whose removal failed: that
         // pass is never continued (it would be counted again with no new scan), and an unreadable log refuses it too.
@@ -450,7 +450,7 @@ export class Reconciler {
     if (saveCounts()) return;
     writeProgress(this.o.dir, {
       version: 1, id: rec.id, started_at: rec.started_at, pass_start: Date.parse(rec.started_at), valid_at_start: false, continuity: '',
-      seed_id: null, epoch_id: readEpoch(this.o.dir)?.epoch_id ?? null, verified: false, settled: [], maxima: {},
+      seed_id: null, epoch_id: readEpochRaw(this.o.dir)?.epoch_id ?? null, verified: false, settled: [], maxima: {},
       repaired_rows: rec.repaired_rows, repaired_by_relation: { ...rec.repaired_by_relation }, follower_misses: rec.follower_misses, done: [], cursor: null, db_at: null,
     });
   }

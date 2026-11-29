@@ -17,6 +17,9 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 import { capabilitySetHash, ensureEpoch, readEpoch, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const INPUTS: EpochInputs = {
   seed_id: 'seed-1', rust_addon_sha256: 'a'.repeat(64), comparator_version: 1, adapter_version: 'abi1.catalog3',

@@ -13,7 +13,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PENDING_MARKER_STEP, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_PGLITE_LIMIT } from '../core/engine-swap/readiness.ts';
-import { readEpoch } from './evidence-epoch.ts';
+import { readEpoch, readEpochRaw } from './evidence-epoch.ts';
 import { readSeedRecord, RESEED_STEPS } from './seed.ts';
 import { writeSampleRate, type ShadowState } from './state.ts';
 import { readFaults } from './ledger.ts';
@@ -159,7 +159,7 @@ export function writeFollowerFile(dir: string, file: FollowerFile): void {
 export function appendPass(dir: string, pass: PassRecord): void {
   mkdirSync(join(dir, 'reconcile'), { recursive: true, mode: 0o700 });
   if (readPasses(dir).some((p) => p.id === pass.id)) return;
-  const epoch_id = pass.epoch_id ?? readEpoch(dir)?.epoch_id;
+  const epoch_id = pass.epoch_id ?? readEpochRaw(dir)?.epoch_id; // raw: a pass is tagged with the epoch the child records under
   appendFileSync(passesPath(dir), JSON.stringify(epoch_id ? { ...pass, epoch_id } : pass) + '\n', { mode: 0o600 });
 }
 
@@ -192,7 +192,7 @@ export function unrecordedStoppedPass(dir: string, logged?: PassRecord[]): PassR
   const id = p.id;
   if ((logged ?? readPasses(dir)).some((r) => r.id === id)) return null;
   const byRelation = p.repaired_by_relation && typeof p.repaired_by_relation === 'object' ? p.repaired_by_relation as Record<string, number> : {};
-  const epoch_id = typeof p.epoch_id === 'string' ? p.epoch_id : readEpoch(dir)?.epoch_id;
+  const epoch_id = typeof p.epoch_id === 'string' ? p.epoch_id : readEpochRaw(dir)?.epoch_id;
   return { id, kind: 'full', started_at: p.started_at, finished_at: p.started_at, repaired_rows: repaired, repaired_by_relation: { ...byRelation }, follower_misses: misses, error: 'stopped', ...(epoch_id ? { epoch_id } : {}) };
 }
 
