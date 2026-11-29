@@ -68,7 +68,7 @@ export const OWNER_IPC_REMOTE_HAND_READS: ReadonlySet<string> = new Set([
   'countPendingProjectionPages', 'countStaleChunks', 'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction',
   'countStaleTakes', 'countUnconsolidatedFacts', 'discoverOntologyDimensions', 'findAnomalies', 'findByTitleFuzzy',
   'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages', 'findOntologyConflicts', 'findOrphanPages',
-  'findPages', 'findPagesByTitles', 'findTrajectory', 'generatedPagesIn', 'getAdjacencyBoosts', 'getAllConfig',
+  'findPages', 'findPagesByTitles', 'findTrajectory', 'generatedPagesIn', 'getAdjacencyBoosts',
   'getAllSlugs', 'getBacklinkCounts', 'getBacklinks', 'getCalibrationCurve', 'getCalleesOf', 'getCallersOf',
   'getChunkPage', 'getChunkReuseRows', 'getChunkWindows', 'getChunks', 'getChunksWithEmbeddings', 'getConfig',
   'getConfigValues', 'getContentFlagsByPageIds', 'getContradictionCacheEntry', 'getDreamVerdict', 'getEdgesByChunk',
@@ -247,6 +247,8 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   getJob: 'returns the whole job row, the private queue owner token included, before the owner fence and the redaction',
   hasChunkImageVectors: 'an existence test over every chunk of the brain, private pages included, with no privacy argument',
   listGoogleSourceMembers: 'the Google account of every source and bound member ids across the brain, with no scope',
+  // Lane L3 slice h0 (ruling EMBER-L3-a1-hand): hand reads that read the whole brain with no scope a server can narrow.
+  getAllConfig: 'the whole config table of the brain, across every caller; a remote read\'s config snapshot falls back to per-key reads when it is refused (config-snapshot.ts)',
 };
 
 /**

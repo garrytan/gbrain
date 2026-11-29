@@ -23,6 +23,9 @@
  * (no page policy) is served `caller` (the caller's own page policy, which itself relaxes only when an operator relaxed
  * privacy for remote reads); `caller` and `floor` pass as sent. Their `sourceIds` stay as the client chose them.
  *
+ * The members whose page privacy and sources come from the client's options (served/remote-arg-scope.ts ARG_SCOPES)
+ * run with the server's privacy flag and the claim's source grant instead.
+ *
  * A local caller's call, and every member off the table, runs unchanged.
  */
 import { opError } from '../../ops/contract.ts';
@@ -30,6 +33,7 @@ import { isRemoteCaller } from '../../remote-caller.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
+import { remoteArgScope } from './remote-arg-scope.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -80,6 +84,8 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
   if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
   const narrow = Object.hasOwn(ARG_NARROWINGS, member) ? ARG_NARROWINGS[member]! : undefined;
   if (narrow) return (...args) => (isRemoteCaller() ? plain(...narrow(args)) : plain(...args));
+  const scoped = remoteArgScope(engine, member, plain, isRemoteCaller);
+  if (scoped) return scoped;
   // Output-aware guards (served/remote-scan-guard.ts): the answer, not the arguments, is checked.
   if (member === 'nextLivePageAfter') return (...args) => (isRemoteCaller() ? nextReadablePage(engine, plain)(...args) : plain(...args));
   if (member === 'readAccessMembers') return async (...args) => (isRemoteCaller() && !byMemberId(args[0]) ? Promise.reject(directoryRefused()) : plain(...args));

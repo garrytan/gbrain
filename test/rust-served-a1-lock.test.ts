@@ -106,7 +106,7 @@ describe('the hand-read class file', () => {
       if (!handOrDenied) why.push(`${r.member}: neither a hand read nor denied`);
       if (r.cls === 'a1 row' && !pinRows.has(r.member)) why.push(`${r.member}: class a1 row, but no row in ${PIN_FILE}`);
       if (r.cls === 'denied' && (!Object.hasOwn(OWNER_IPC_REMOTE_DENY, r.member) || OWNER_IPC_REMOTE_READS.has(r.member))) why.push(`${r.member}: class denied, but still a remote read or not on OWNER_IPC_REMOTE_DENY`);
-      if (r.cls === 'server-pinned' && !new RegExp(`\\b${r.member}\\b`).test(guardSource)) why.push(`${r.member}: class server-pinned, but no server guard names it`);
+      if (r.cls === 'server-pinned' && !new RegExp(`(^\\s+${r.member}:)|('${r.member}')`, 'm').test(guardSource)) why.push(`${r.member}: class server-pinned, but no server guard names it`);
       if (r.cls === 'store-guarded') {
         const file = r.evidence.split(/\s/)[0]!;
         let text = '';
