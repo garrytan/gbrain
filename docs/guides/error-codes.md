@@ -6333,9 +6333,9 @@ Reasons: `statfs`, `permissions`, `count_timeout`, `count_sqlstate`, `missing_si
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The Rust store refused an import call of the shadow seed, so the seed stopped with its cursor unmoved. | Only two live-brain races (a missing parent page, a natural-key collision) are split out and deferred to catch-up; any other store error stops the seed. `missing_parent_source` means a source was created after the seed copied sources; `split_limit` means split calls that found no single failing row used up the effort of an import call while a large part of it still failed; the next run resumes from the last committed part. | For missing_parent_source, ask the owner whether to start over with gbrain engine shadow seed --restart. Otherwise check the Rust store's disk and health (gbrain doctor), then run gbrain engine shadow seed again. | host_admin | `gbrain doctor --json` | 1 | no |
+| The Rust store refused an import call of the shadow seed, so the seed stopped with its cursor unmoved. | Only two live-brain races (a missing parent page, a natural-key collision) are split out and deferred to catch-up; any other store error stops the seed. `missing_parent_source` means a source was created after the seed copied sources; `split_limit` means split calls that found no single failing row used up the effort of an import call while a large part of it still failed; `row_too_large` means one row is over the 64 MiB cap on a single row, so it was never read in full; the next run resumes from the last committed part. | For missing_parent_source, ask the owner whether to start over with gbrain engine shadow seed --restart. Otherwise check the Rust store's disk and health (gbrain doctor), then run gbrain engine shadow seed again. | host_admin | `gbrain doctor --json` | 1 | no |
 
-Reasons: `store_error`, `missing_parent_source`, `split_limit`.
+Reasons: `store_error`, `missing_parent_source`, `split_limit`, `row_too_large`.
 
 ### seed_interrupted
 
@@ -6394,6 +6394,16 @@ Reasons: `detached_store`, `identity_changed`, `identity_unavailable`, `incompat
 | The shadow seed found a progress file without its Rust store, or a partial-seed marker without its progress file, so it could not resume; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Ask the owner whether to start over with gbrain engine shadow seed --restart. | user | `repeat the read that failed` | 1 | no |
 
 Reasons: `orphan`.
+
+### seed_refused
+
+<a id="seed_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed command refused before it copied anything (shadow mode is running, the brain is already seeded, the brain or the Rust engine could not be opened, or a reseed or restart could not move the old store), so nothing was changed. | These are checks of the state around the seed, not stops of a copy: each names the one command that fixes it. `--json` prints them in the same envelope as a typed stop, so automation can pick the recovery by `reason`. | Read the reason: for shadow_running run gbrain engine shadow stop; for already_seeded run gbrain engine shadow seed --reseed (a preview); for reseed_interrupted run gbrain engine shadow seed --reseed --yes; otherwise fix what the message names and run the command again. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `shadow_running`, `restart_finished`, `already_seeded`, `reseed_interrupted`, `nothing_to_reseed`, `brain_unavailable`, `addon_unavailable`, `reseed_refused`, `restart_refused`.
 
 ### segmented_mirror_writer_gate
 

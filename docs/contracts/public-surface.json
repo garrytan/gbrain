@@ -3294,6 +3294,7 @@
     "seed_progress_corrupt": 1,
     "seed_progress_mismatch": 1,
     "seed_progress_orphan": 1,
+    "seed_refused": 1,
     "segmented_mirror_writer_gate": 1,
     "serve_build_drift": 1,
     "serve_build_skew": 1,

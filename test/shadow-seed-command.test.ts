@@ -25,7 +25,7 @@ import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-s
 import { takeLifecycleLock } from '../src/shadow/lifecycle-lock.ts';
 import { PGLITE_NO_CAP_WARNING } from '../src/shadow/seed-pieces.ts';
 import { readSeedRecord, seedRecordPath } from '../src/shadow/seed.ts';
-import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
+import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState } from '../src/shadow/state.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { steppingBudget } from './helpers/shadow-seed-budget.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
@@ -335,6 +335,47 @@ describe('the budget covers sizing', () => {
       while (performance.now() < until) { /* a slow count */ }
       return undefined;
     }));
+  });
+});
+
+describe('--json refusals', () => {
+  const asJson = (r: Run) => {
+    const doc = JSON.parse(r.out) as { ok: boolean; error: { code: string; reason: string; message: string; suggestion: string }; seed: { effects: { confirmed: string[] } } };
+    expect(doc.ok).toBe(false);
+    expect(doc.error.code).toBe('seed_refused');
+    expect(doc.error.suggestion.length).toBeGreaterThan(10);
+    return doc;
+  };
+
+  withAddon('an already-seeded brain, shadow mode on, and an unopenable brain each print one envelope with their reason', async () => {
+    await inHome(async (dir, run) => {
+      // Shadow mode on, before anything is seeded.
+      writeShadowState(dir, { version: SHADOW_STATE_VERSION, enabled: true, started_at: 'x', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' });
+      const on = await run(['seed', '--json']);
+      expect(on.code).toBe(1);
+      expect(asJson(on).error.reason).toBe('shadow_running');
+      writeShadowState(dir, { version: SHADOW_STATE_VERSION, enabled: false, started_at: 'x', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' });
+
+      const unopenable = await run(['seed', '--json'], { openPrimary: async () => { throw Object.assign(new Error('SENTINEL-open'), { code: 'pglite_busy' }); } });
+      expect(unopenable.code).toBe(1);
+      expect(asJson(unopenable).error.reason).toBe('brain_unavailable');
+      expect(unopenable.out).not.toContain('SENTINEL-open');
+
+      const noReseed = await run(['seed', '--reseed', '--yes', '--json']);
+      expect(noReseed.code).toBe(1);
+      expect(asJson(noReseed).error.reason).toBe('nothing_to_reseed');
+
+      expect((await run(['seed'])).code).toBe(0);
+      const again = await run(['seed', '--json']);
+      expect(again.code).toBe(1);
+      const doc = asJson(again);
+      expect(doc.error.reason).toBe('already_seeded');
+      expect(doc.error.suggestion).toContain('--reseed');
+      expect(doc.seed.effects.confirmed).toContain('nothing was changed');
+      const restart = await run(['seed', '--restart', '--json']);
+      expect(restart.code).toBe(1);
+      expect(asJson(restart).error.reason).toBe('restart_finished');
+    });
   });
 });
 

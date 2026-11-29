@@ -180,7 +180,7 @@ describe('a brain whose storage mode cannot be read does not block the seed', ()
     expect(JSON.stringify(readSeedRecord(broken.dir))).not.toContain('connection terminated');
   }, 120_000);
 
-  test('a brain that cannot be opened is an error that writes nothing (exit 1, no refusal code, no connection text)', async () => {
+  test('a brain that cannot be opened is an error that writes nothing (exit 1, no swap refusal code, no connection text; --json names its reason)', async () => {
     for (const args of [['seed'], ['seed', '--json']]) {
       const leaky = new Error('connection to server at "db.example.internal" failed: postgresql://db.example.internal/brain?app=CANARYVALUE');
       const r = await shadow(args, async () => { throw leaky; });
@@ -188,7 +188,13 @@ describe('a brain whose storage mode cannot be read does not block the seed', ()
       expect(r.err[0]).toBe('engine shadow: could not open the brain (open_failed). Nothing was written.');
       expect(r.text).not.toContain('engine_swap_refused');
       expect(r.text).not.toContain('CANARYVALUE');
-      expect(r.out).toEqual([]);
+      if (args.includes('--json')) {
+        // One envelope with its own code, never the swap refusal and never the driver text.
+        expect(r.out).toHaveLength(1);
+        expect(JSON.parse(r.out[0]!).error).toMatchObject({ code: 'seed_refused', reason: 'brain_unavailable' });
+      } else {
+        expect(r.out).toEqual([]);
+      }
       expect(existsSync(r.dir)).toBe(false);
     }
     const busy = await shadow(['seed'], async () => { throw Object.assign(new Error('held'), { code: 'pglite_busy' }); });

@@ -117,6 +117,8 @@ export function parseSeedArgs(args: string[], env: Record<string, string | undef
 interface Brain { key: string; dir: string; engine: string }
 
 /** One typed refusal of the seed: stderr text ending with the fix, or with --json one envelope carrying the `seed` failure. */
+type SeedRefusalReason = 'shadow_running' | 'restart_finished' | 'already_seeded' | 'reseed_interrupted' | 'nothing_to_reseed' | 'brain_unavailable' | 'addon_unavailable' | 'reseed_refused' | 'restart_refused';
+
 interface Failure {
   code: RegistryCode;
   reason: string | null;
@@ -135,7 +137,27 @@ class SeedRun {
   /** Real milliseconds since the command began: the budget covers its sizing and disk check, not only the copy. */
   private readonly entered = performance.now();
 
+  /** The last line this run printed to stderr: the message of a plain refusal in `--json`. */
+  private lastErr = '';
+
   constructor(private readonly brain: Brain, private readonly a: SeedArgs, private readonly deps: SeedCommandDeps) {}
+
+  private err(line: string): void {
+    this.lastErr = line;
+    this.deps.err(line);
+  }
+
+  /**
+   * A refusal that already printed its one stderr line: in `--json` it also writes the same envelope a typed stop does, so
+   * automation reads the reason and the next step instead of an empty stdout. Exit code 1.
+   */
+  private refuse(reason: SeedRefusalReason, fix: string, detail: Record<string, unknown> = {}): number {
+    if (this.a.json) {
+      const message = this.lastErr.replace(/^engine shadow: /, '').replace(/ Nothing was written\.$/, '');
+      this.deps.out(JSON.stringify({ ok: false, error: { code: 'seed_refused', reason, message, suggestion: fix }, seed: this.envelope({ code: 'seed_refused', reason, message, fix, detail, effects: { confirmed: ['nothing was changed'], unknown: [] } }) }, null, 2));
+    }
+    return 1;
+  }
 
   private spentMs(): number { return performance.now() - this.entered; }
 
@@ -156,11 +178,10 @@ class SeedRun {
     this.deps.err(`engine shadow: warning: ${line}`);
   }
 
-  /** Prints a refusal and returns its exit code (the registered code's). */
-  fail(f: Failure): number {
-    const exitCode = f.code === 'seed_interrupted' ? 130 : exitCodeForCode(f.code, f.reason ?? undefined);
+  /** The `seed` object of a failure envelope. */
+  private envelope(f: Failure) {
     const partial = partialSeedStatus(this.brain.dir);
-    const seed = {
+    return {
       code: f.code, reason: f.reason, message: f.message, fix: f.fix,
       phase: null, relation: null, read_rows: null, attempts: null, ...f.detail,
       import_batch_rows: this.a.batchRows ?? SEED_IMPORT_CALL_ROWS, byte_cap: SEED_PIECE_MAX_BYTES, time_cap_ms: SEED_PIECE_DEADLINE_MS,
@@ -169,6 +190,13 @@ class SeedRun {
       engine: this.brain.engine, server_version: this.serverVersion, addon_build: this.addonBuild,
       budget_ms: this.a.budgetMs, budget_source: this.a.budgetSource, effects: f.effects, warnings: this.warnings,
     };
+  }
+
+  /** Prints a refusal and returns its exit code (the registered code's). */
+  fail(f: Failure): number {
+    const exitCode = f.code === 'seed_interrupted' ? 130 : exitCodeForCode(f.code, f.reason ?? undefined);
+    const partial = partialSeedStatus(this.brain.dir);
+    const seed = this.envelope(f);
     if (this.a.json) {
       this.deps.out(JSON.stringify({ ok: false, error: { code: f.code, reason: f.reason, message: f.message, suggestion: f.fix }, seed }, null, 2));
     }
@@ -228,25 +256,25 @@ class SeedRun {
     const finished = existsSync(seedRecordPath(dir));
     const record = readSeedRecord(dir);
     if (readShadowState(dir)?.enabled) {
-      this.deps.err('engine shadow: stop shadow mode first (gbrain engine shadow stop): its child holds the Rust store. Nothing was written.');
-      return 1;
+      this.err('engine shadow: stop shadow mode first (gbrain engine shadow stop): its child holds the Rust store. Nothing was written.');
+      return this.refuse('shadow_running', 'Run gbrain engine shadow stop, then run the seed again.');
     }
     if (this.a.restart && finished) {
-      this.deps.err(`engine shadow: --restart only clears a partial store that a stopped seed left; this seed finished (seed.json exists). To replace it, run gbrain engine shadow seed --reseed (a preview).`);
-      return 1;
+      this.err(`engine shadow: --restart only clears a partial store that a stopped seed left; this seed finished (seed.json exists). To replace it, run gbrain engine shadow seed --reseed (a preview).`);
+      return this.refuse('restart_finished', 'To replace a finished seed, run gbrain engine shadow seed --reseed (a preview).');
     }
     if (finished && !this.a.reseed) {
-      this.deps.err(`engine shadow: already seeded${record ? ` (${record.seed_id}, finished ${record.finished_at})` : ''}. To replace this seed, run gbrain engine shadow seed --reseed (a preview; it moves the old store aside and deletes nothing). Nothing was written.`);
-      return 1;
+      this.err(`engine shadow: already seeded${record ? ` (${record.seed_id}, finished ${record.finished_at})` : ''}. To replace this seed, run gbrain engine shadow seed --reseed (a preview; it moves the old store aside and deletes nothing). Nothing was written.`);
+      return this.refuse('already_seeded', 'To replace this seed, run gbrain engine shadow seed --reseed (a preview; it moves the old store aside and deletes nothing).', { seed_id: record?.seed_id ?? null, finished_at: record?.finished_at ?? null });
     }
     const retiring = finished ? null : this.interruptedRetirement();
     if (retiring && !this.a.reseed) {
-      this.deps.err('engine shadow: an earlier --reseed --yes stopped after it moved seed.json and before it moved the store, so the store here is the old seed. Run gbrain engine shadow seed --reseed --yes to finish moving it aside and seed again. Nothing was written.');
-      return 1;
+      this.err('engine shadow: an earlier --reseed --yes stopped after it moved seed.json and before it moved the store, so the store here is the old seed. Run gbrain engine shadow seed --reseed --yes to finish moving it aside and seed again. Nothing was written.');
+      return this.refuse('reseed_interrupted', 'Run gbrain engine shadow seed --reseed --yes to finish moving the old store aside and seed again.');
     }
     if (this.a.reseed && !finished && !retiring) {
-      this.deps.err('engine shadow: --reseed replaces a finished seed, and there is none. Run gbrain engine shadow seed (it resumes a partial seed). Nothing was written.');
-      return 1;
+      this.err('engine shadow: --reseed replaces a finished seed, and there is none. Run gbrain engine shadow seed (it resumes a partial seed). Nothing was written.');
+      return this.refuse('nothing_to_reseed', 'Run gbrain engine shadow seed: it resumes a partial seed.');
     }
     if (this.a.reseed && !this.a.yes) return this.reseedPreview();
     let primary: BrainEngine;
@@ -254,8 +282,8 @@ class SeedRun {
       primary = await this.deps.openPrimary();
     } catch (e) {
       const code = (e as { code?: unknown } | null)?.code;
-      this.deps.err(`engine shadow: could not open the brain (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed'}). ${code === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then run the command again. ' : ''}Nothing was written.`);
-      return 1;
+      this.err(`engine shadow: could not open the brain (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed'}). ${code === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then run the command again. ' : ''}Nothing was written.`);
+      return this.refuse('brain_unavailable', code === 'pglite_busy' ? 'Stop gbrain serve and any other process holding this brain, then run the command again.' : 'Check that the brain opens (gbrain doctor), then run the command again.', { error_code: typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed' });
     }
     try {
       return await this.withPrimary(primary);
@@ -284,8 +312,8 @@ class SeedRun {
   private async withPrimary(primary: BrainEngine): Promise<number> {
     const load = await this.deps.loadAddon();
     if (!load.ok) {
-      this.deps.err(`engine shadow: ${load.code} (${load.reason}): ${addonRefusalText(load.reason)} Nothing was written.`);
-      return 1;
+      this.err(`engine shadow: ${load.code} (${load.reason}): ${addonRefusalText(load.reason)} Nothing was written.`);
+      return this.refuse('addon_unavailable', addonRefusalText(load.reason), { addon_code: load.code, addon_reason: load.reason });
     }
     this.addonBuild = typeof (load.addon as { engineBuild?: unknown }).engineBuild === 'string' ? (load.addon as { engineBuild: string }).engineBuild : 'unknown';
     mkdirSync(this.brain.dir, { recursive: true, mode: 0o700 });
@@ -300,13 +328,13 @@ class SeedRun {
     // The disk check runs before anything is opened or deleted.
     const sized = await this.estimate(primary, load.addon);
     if (sized.rows > PGLITE_WARN_ROWS && !hasCapability(primary, 'postgres_admin')) this.warn(PGLITE_NO_CAP_WARNING);
-    if (!this.a.json) this.deps.err(`engine shadow: ${estimateLine(sized.estimate)}`);
+    if (!this.a.json) this.err(`engine shadow: ${estimateLine(sized.estimate)}`);
     const check = checkSeedDisk({ estimate: sized.estimate, free: this.free(this.storePath), skipDiskCheck: this.a.skipDiskCheck });
     if (check.status !== 'ok') return this.diskFailure(check, sized.estimate);
     if (check.skipped) this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
-    if (this.a.reseed && !(await this.retireFinished(load.addon, existsSync(seedRecordPath(this.brain.dir)) ? null : this.interruptedRetirement()))) return 1;
+    if (this.a.reseed && !(await this.retireFinished(load.addon, existsSync(seedRecordPath(this.brain.dir)) ? null : this.interruptedRetirement()))) return this.refuse('reseed_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --reseed --yes again.');
     if (this.a.restart) {
-      if (!(await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, this.deps.err))) return 1;
+      if (!(await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, l => this.err(l)))) return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
       removeSeedProgress(this.brain.dir);
       removeSeedIncomplete(this.brain.dir);
     }
@@ -315,8 +343,8 @@ class SeedRun {
       store = await this.deps.openStore(load.addon, this.storePath);
     } catch (e) {
       if ((e as { code?: unknown }).code === 'rust_store_locked') {
-        this.deps.err('engine shadow: stop shadow mode first (gbrain engine shadow stop, then wait 30 seconds): another process holds the Rust store. Nothing was written.');
-        return 1;
+        this.err('engine shadow: stop shadow mode first (gbrain engine shadow stop, then wait 30 seconds): another process holds the Rust store. Nothing was written.');
+        return this.refuse('shadow_running', 'Run gbrain engine shadow stop, wait 30 seconds, then run the seed again.');
       }
       throw e;
     }
@@ -337,7 +365,7 @@ class SeedRun {
     const unsubscribe = (this.deps.onSignal ?? defaultOnSignal)(() => {
       signals += 1;
       if (signals > 1) { exit(130); return; }
-      this.deps.err(`engine shadow: stopping at the next checkpoint (Ctrl-C again to quit at once; the next run settles an unfinished import call).`);
+      this.err(`engine shadow: stopping at the next checkpoint (Ctrl-C again to quit at once; the next run settles an unfinished import call).`);
       abort.abort();
       grace = setTimeout(() => exit(130), SEED_INTERRUPT_GRACE_MS);
       (grace as { unref?: () => void }).unref?.();
@@ -345,7 +373,7 @@ class SeedRun {
     if (!this.a.json) {
       const budget = this.a.budgetMs === null ? 'no time limit' : `a ${Number((this.a.budgetMs / 60_000).toFixed(2))}-minute budget`;
       const cap = hasCapability(primary, 'postgres_admin') ? 'each read capped under 60 s' : 'each read sized to about 15 s (PGLite has no hard cap)';
-      this.deps.err(`engine shadow: seeding in short pieces (${cap}) with ${budget}; a stop resumes from its last checkpoint.`);
+      this.err(`engine shadow: seeding in short pieces (${cap}) with ${budget}; a stop resumes from its last checkpoint.`);
     }
     const shown = new Map<string, number>();
     let lastLine = 0;
@@ -366,13 +394,13 @@ class SeedRun {
             }
           }
           if (this.a.json) return;
-          if (ev.kind === 'resume') this.deps.err(`engine shadow: resuming a partial seed (${ev.detail} tables done).`);
-          if (ev.kind === 'settled') this.deps.err(`  settled an unfinished import call of ${ev.relation} (${ev.detail})`);
+          if (ev.kind === 'resume') this.err(`engine shadow: resuming a partial seed (${ev.detail} tables done).`);
+          if (ev.kind === 'settled') this.err(`  settled an unfinished import call of ${ev.relation} (${ev.detail})`);
           if (ev.kind === 'piece' && ev.relation) {
             const n = (shown.get(ev.relation) ?? 0) + (ev.rows ?? 0);
             shown.set(ev.relation, n);
             const t = Date.now();
-            if (t - lastLine >= 10_000) { lastLine = t; this.deps.err(`  seeding ${ev.relation}: ${n} rows this run`); }
+            if (t - lastLine >= 10_000) { lastLine = t; this.err(`  seeding ${ev.relation}: ${n} rows this run`); }
           }
         },
       });
@@ -497,7 +525,7 @@ class SeedRun {
     };
     if (existsSync(this.storePath)) {
       if (lstatSync(this.storePath).isSymbolicLink()) {
-        this.deps.err('engine shadow: --reseed moved nothing: the Rust store path is a symbolic link. Move the link aside yourself, then run --reseed --yes again.');
+        this.err('engine shadow: --reseed moved nothing: the Rust store path is a symbolic link. Move the link aside yourself, then run --reseed --yes again.');
         return false;
       }
       let probe: SeedStore;
@@ -505,14 +533,14 @@ class SeedRun {
         probe = await this.deps.openStore(addon, this.storePath);
       } catch (e) {
         const code = (e as { code?: unknown } | null)?.code;
-        this.deps.err(code === 'rust_store_locked'
+        this.err(code === 'rust_store_locked'
           ? 'engine shadow: --reseed moved nothing: another process holds the Rust store (stop shadow mode and wait 30 seconds, or let a reconcile or drill finish, then run it again).'
           : `engine shadow: --reseed moved nothing: the Rust store did not open (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed'}).`);
         return false;
       }
       try {
         if (readShadowState(dir)?.enabled) {
-          this.deps.err('engine shadow: --reseed moved nothing: shadow mode was turned on while it waited. Stop it first (gbrain engine shadow stop).');
+          this.err('engine shadow: --reseed moved nothing: shadow mode was turned on while it waited. Stop it first (gbrain engine shadow stop).');
           return false;
         }
         begin();
@@ -531,7 +559,7 @@ class SeedRun {
     for (const leftover of [seedProgressPath(dir), seedIncompletePath(dir)]) {
       if (existsSync(leftover)) renameSync(leftover, join(to, basename(leftover)));
     }
-    this.deps.err(`engine shadow: --reseed moved the finished store, seed.json and any progress file or marker left beside them to ${to}/ and deleted nothing. To free that space later: ${shellQuote(['rm', '-r', to])}`);
+    this.err(`engine shadow: --reseed moved the finished store, seed.json and any progress file or marker left beside them to ${to}/ and deleted nothing. To free that space later: ${shellQuote(['rm', '-r', to])}`);
     return true;
   }
 }
