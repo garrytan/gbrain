@@ -5,8 +5,16 @@
  *
  *   bun eval/runner/ontology-sql/run.ts --dataset <id> --arm C2|GB|GBPLUS --model <id> --output <dir>
  *     [--evidence with-evidence|no-evidence] [--limit n] [--seed s] [--leaked-only] [--concurrency n]
- *     [--cache <dir>] [--dsn <url>] [--db-root <dir>] [--paid --budget-run-id <id> [--budget-ledger <path>]]
+ *     [--task-ids <file>] [--cache <dir>] [--dsn <url>] [--db-root <dir>]
+ *     [--paid --budget-run-id <id> --paid-window <unit> --window-cap-usd <n> [--budget-ledger <path>]]
  *   bun eval/runner/ontology-sql/run.ts --ci-slice --output <dir>
+ *
+ * A paid run also needs the granted paid window on its command line (`--paid-window <unit> --window-cap-usd <n>`,
+ * eval/runner/paid-arm.ts requireRs1Window): it refuses (PAID_WINDOW) unless the ledger's program cap and the budget
+ * run's budget are known and at most the window's cap, and the receipt names the window.
+ *
+ * `--task-ids <file>` runs exactly the task ids it lists (one per line), for the frozen interim schedule and the pilot
+ * lists; an id the dataset lacks refuses. It replaces `--limit` and `--leaked-only`.
  *
  * Without `--paid` the run is hermetic (`withHermeticEnv`: every provider key stripped, a throwaway GBRAIN_HOME) and
  * runs only the scripted fake model `fake:scripted`; every fetch is refused and counted, so a hermetic run that tried
@@ -25,9 +33,15 @@
  * read an exported page through gbrain, every prediction scored, every scored row correct, and no network request.
  *
  * Units run in an order shuffled by `--seed` (default 1). A unit that ends in a transport or harness error is retried
- * once; particle-1 only when the failure is proven to have happened before anything was sent. A `budget_refused`
- * unit stops scheduling (the run pauses at that boundary) and writes no prediction, so rerunning the same command with
- * the same `--output` resumes: units with a prediction are skipped. Outputs in `--output`:
+ * once; particle-1 only when the failure is proven to have happened before anything was sent and no model turn came
+ * back. A budget refusal anywhere in the run (the agent's request, gbrain's embedding or rerank, an unpriced answer)
+ * pauses it: scheduling stops, a gbrain unit still running when the pause began is counted `budget_refused` (its
+ * searches may have been refused), and such a unit writes no prediction, so rerunning the same command with the same
+ * `--output` resumes. A resumed unit continues its attempt numbering from attempts.jsonl and keeps its one retry; a
+ * particle-1 unit whose refused attempt had already billed a turn is not run again (its question drops) under the
+ * crew's particle resend rule (#287). The output directory remembers what it was started for (cell.json: dataset,
+ * arms, model, evidence condition, seed, task selection and settings) and refuses a resume that differs
+ * (RESUME_MISMATCH). A receipt is publishable only when every planned unit has a prediction. Outputs in `--output`:
  *
  *   predictions.jsonl  one Prediction per finished unit (its final attempt)
  *   attempts.jsonl     every attempt, retries and paused units included
@@ -35,6 +49,8 @@
  *   pages/<db_id>/     the gbrain pages the GB arms read
  *   tasks.jsonl, databases.json, scored.jsonl   score.py's inputs and output
  *   receipt.json       gbrain pin, runner commit, dataset and page hashes, prompt hashes, models, settings, counts
+ *   cell.json          the identity a resume must match
+ *   spend.json         what the run spent, from the metering proxy's request log, every attempt and label (stats.ts)
  */
 import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -43,7 +59,7 @@ import { budgetOptionsFrom, receiptCost, startPaidRun } from '../budget-ledger.t
 import { gbrainPin, gbrainVersion } from '../gbrain-version.ts';
 import { DECIDE_OFF, enterHermeticEnv, redactUrlPasswords, withHermeticEnv } from '../hermetic-env.ts';
 import { METERED_PROVIDERS, startMeteringProxy, type MeteringProxy, type RequestLogLine } from '../harness-metering-proxy.ts';
-import { PaidArmRefusal, requirePaidArm } from '../paid-arm.ts';
+import { ledgerCaps, PaidArmRefusal, paidWindowArgs, requirePaidArm, requireRs1Window, WindowRefusal, type PaidWindow } from '../paid-arm.ts';
 import { BENCHMARK_VERSION, RECEIPT_SCHEMA_VERSION, noModelSpend, sourceTreeIdentity, productIdentity, verdictFromGates, writeReceipt, type GateOutcome, type Receipt } from '../receipt.ts';
 import {
   AGENT_ARMS, ANTHROPIC_MAX_TOKENS, CHAT_MAX_COMPLETION_TOKENS, GBRAIN_RESULT_MAX_CHARS, GBRAIN_TOOLS, RUN_SQL_BUDGET, TOOL_CALL_BUDGET,
@@ -51,6 +67,7 @@ import {
   type AgentArm, type GbrainTools, type ModelClient, type ModelRequest, type ScriptStep, type UnitTrace,
 } from './agent-loop.ts';
 import { DATASET_IDS, DatasetError, loadDataset } from './datasets.ts';
+import { summarizeRequestLog, writeSpend } from './spend.ts';
 import { CONFIRMATORY_MODEL, MODELS_UNDER_TEST, REASONING_SETTING } from './models.ts';
 import { RUN_SQL_MAX_ROWS, RUN_SQL_TIMEOUT_MS } from './sql.ts';
 import { GbrainNotMetered, exportPages, introspectSchema, loadIntoGbrain, writeExport, type GbrainSearch, type LoadedBrain } from './to-pages.ts';
@@ -69,7 +86,7 @@ export const UPSTREAM_PINS = {
 /** The preregistration's pilot bound: no more than this share of an arm's units may end with no output. */
 export const PILOT_MAX_NO_OUTPUT = 0.05;
 
-export type RunRefusalCode = 'USAGE' | 'MODEL_NOT_ALLOWED' | 'ARM_NOT_ALLOWED' | 'SCORER_MISSING' | 'DATASET' | 'GBRAIN_NOT_METERED';
+export type RunRefusalCode = 'USAGE' | 'MODEL_NOT_ALLOWED' | 'ARM_NOT_ALLOWED' | 'SCORER_MISSING' | 'DATASET' | 'GBRAIN_NOT_METERED' | 'PAID_WINDOW' | 'RESUME_MISMATCH';
 
 /** A refusal before anything runs, with a stable code and the step that clears it. */
 export class RunRefusal extends Error {
@@ -90,6 +107,8 @@ export interface RunOptions {
   paid: boolean;
   ciSlice: boolean;
   leakedOnly: boolean;
+  /** Exact task ids from --task-ids, or null. */
+  taskIds: string[] | null;
   concurrency: number;
   cacheDir: string | null;
   dsn: string | null;
@@ -106,7 +125,7 @@ function flag(argv: readonly string[], name: string): string | undefined {
   return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1]!.startsWith('--') ? argv[i + 1] : undefined;
 }
 
-const KNOWN_FLAGS = new Set(['--dataset', '--arm', '--model', '--evidence', '--limit', '--seed', '--output', '--paid', '--budget-run-id', '--budget-ledger', '--ci-slice', '--leaked-only', '--concurrency', '--cache', '--dsn', '--db-root', '--scorer']);
+const KNOWN_FLAGS = new Set(['--dataset', '--arm', '--model', '--evidence', '--limit', '--seed', '--output', '--paid', '--budget-run-id', '--budget-ledger', '--ci-slice', '--leaked-only', '--task-ids', '--paid-window', '--window-cap-usd', '--concurrency', '--cache', '--dsn', '--db-root', '--scorer']);
 
 function positiveInt(raw: string | undefined, name: string, fallback: number | null): number | null {
   if (raw === undefined) return fallback;
@@ -124,8 +143,8 @@ export function parseArgs(argv: string[]): RunOptions {
   const paid = argv.includes('--paid');
   const base = { output: resolve(output), paid, ciSlice, argv, scorer: resolve(flag(argv, '--scorer') ?? SCORE_PY), cacheDir: flag(argv, '--cache') ?? null, dsn: flag(argv, '--dsn') ?? null, dbRoot: flag(argv, '--db-root') ?? null };
   if (ciSlice) {
-    for (const f of ['--dataset', '--arm', '--model', '--paid', '--budget-run-id', '--evidence', '--limit', '--leaked-only']) if (argv.some(a => a === f || a.startsWith(`${f}=`))) throw new RunRefusal('USAGE', `--ci-slice fixes the dataset, arms, model and evidence; ${f} does not apply`, 'drop it, or run without --ci-slice');
-    return { ...base, dataset: 'ci-slice', arms: [...AGENT_ARMS], model: FAKE_MODEL, evidence: 'with-evidence', limit: null, seed: 1, leakedOnly: false, concurrency: 3 };
+    for (const f of ['--dataset', '--arm', '--model', '--paid', '--budget-run-id', '--paid-window', '--window-cap-usd', '--evidence', '--limit', '--leaked-only', '--task-ids']) if (argv.some(a => a === f || a.startsWith(`${f}=`))) throw new RunRefusal('USAGE', `--ci-slice fixes the dataset, arms, model and evidence; ${f} does not apply`, 'drop it, or run without --ci-slice');
+    return { ...base, dataset: 'ci-slice', arms: [...AGENT_ARMS], model: FAKE_MODEL, evidence: 'with-evidence', limit: null, seed: 1, leakedOnly: false, taskIds: null, concurrency: 3 };
   }
   const dataset = flag(argv, '--dataset') as DatasetId | undefined;
   if (!dataset || !DATASET_IDS.includes(dataset)) throw new RunRefusal('USAGE', `--dataset must be one of ${DATASET_IDS.join(', ')}`, 'pass --dataset <id>');
@@ -137,8 +156,23 @@ export function parseArgs(argv: string[]): RunOptions {
   if (model === FAKE_MODEL && paid) throw new RunRefusal('USAGE', 'the scripted fake model spends nothing, so it never runs with --paid', 'drop --paid and --budget-run-id');
   const evidence = (flag(argv, '--evidence') ?? 'with-evidence') as EvidenceCondition;
   if (evidence !== 'with-evidence' && evidence !== 'no-evidence') throw new RunRefusal('USAGE', '--evidence must be with-evidence or no-evidence', 'pass --evidence no-evidence for the BIRD no-evidence run');
+  if (paid) {
+    let window: PaidWindow | null;
+    try { window = paidWindowArgs(argv); } catch (e) { throw new RunRefusal('PAID_WINDOW', (e as Error).message, 'pass --paid-window <unit> --window-cap-usd <n> as the Captain granted them'); }
+    if (!window) throw new RunRefusal('PAID_WINDOW', `a paid run of ${model} spends real keys, so it needs the granted paid window`, 'pass --paid-window <unit> --window-cap-usd <n> as the Captain granted them (crew rule: one Particle window at a time)');
+  } else if (argv.some(a => a === '--paid-window' || a === '--window-cap-usd')) {
+    throw new RunRefusal('USAGE', '--paid-window and --window-cap-usd belong to a paid run', 'add --paid --budget-run-id <id>, or drop them');
+  }
+  const taskIdsFile = flag(argv, '--task-ids');
+  if (taskIdsFile && (argv.includes('--leaked-only') || flag(argv, '--limit') !== undefined)) throw new RunRefusal('USAGE', '--task-ids names the exact tasks, so --limit and --leaked-only do not apply', 'drop --limit and --leaked-only');
+  let taskIds: string[] | null = null;
+  if (taskIdsFile) {
+    if (!existsSync(taskIdsFile)) throw new RunRefusal('USAGE', `--task-ids ${taskIdsFile} is not a file`, 'pass a file with one task id per line');
+    taskIds = readFileSync(taskIdsFile, 'utf8').split('\n').map(l => l.trim()).filter(Boolean);
+    if (!taskIds.length || new Set(taskIds).size !== taskIds.length) throw new RunRefusal('USAGE', `--task-ids ${taskIdsFile} is empty or lists an id twice`, 'list each task id once');
+  }
   return {
-    ...base, dataset, arms: [arm], model, evidence,
+    ...base, dataset, arms: [arm], model, evidence, taskIds,
     limit: positiveInt(flag(argv, '--limit'), '--limit', null), seed: positiveInt(flag(argv, '--seed'), '--seed', 1)!,
     leakedOnly: argv.includes('--leaked-only'), concurrency: positiveInt(flag(argv, '--concurrency'), '--concurrency', 4)!,
   };
@@ -153,10 +187,19 @@ export function seededOrder<T>(items: readonly T[], seed: number): T[] {
   return out;
 }
 
-/** The preregistered retry rule: one retry for a transport or harness error; particle-1 only when proven before sending. */
-export function shouldRetry(model: string, p: Pick<Prediction, 'outcome' | 'attempt' | 'proven_pre_send' | 'usage'>): boolean {
-  if (p.attempt !== 1 || (p.outcome !== 'transport_error' && p.outcome !== 'harness_error')) return false;
-  return model.startsWith('particle:') ? p.proven_pre_send === true && p.usage.input_tokens + p.usage.output_tokens === 0 : true;
+/**
+ * The preregistered retry rule: one retry for a transport or harness error; particle-1 only when proven before sending
+ * and no model turn came back. `firstFailure` is whether this is the unit's first such failure (a resumed unit numbers
+ * its attempts on from attempts.jsonl, so the attempt number alone does not say).
+ */
+export function shouldRetry(model: string, p: Pick<Prediction, 'outcome' | 'attempt' | 'proven_pre_send' | 'usage' | 'model_turns'>, firstFailure = p.attempt === 1): boolean {
+  if (!firstFailure || (p.outcome !== 'transport_error' && p.outcome !== 'harness_error')) return false;
+  return model.startsWith('particle:') ? p.proven_pre_send === true && !billedAnyTurn(p) : true;
+}
+
+/** True when the attempt got a model turn back or reported tokens (a 200 with missing usage still counts a turn). */
+export function billedAnyTurn(p: Pick<Prediction, 'usage' | 'model_turns'>): boolean {
+  return (p.model_turns ?? 0) > 0 || p.usage.input_tokens + p.usage.output_tokens > 0;
 }
 
 export interface PilotCheck {
@@ -223,7 +266,16 @@ export function ciSliceScript(arm: AgentArm, task: OsqlTask): (request: ModelReq
   };
 }
 
-const unitKey = (arm: string, model: string, taskId: string) => `${arm}\0${model}\0${taskId}`;
+const unitKey = (arm: string, model: string, evidence: string, taskId: string) => `${arm}\0${model}\0${evidence}\0${taskId}`;
+
+/** What an output directory was started for; a resume with any other value refuses (RESUME_MISMATCH). */
+export function cellIdentity(opts: RunOptions, plannedTaskIds: readonly string[]): Record<string, unknown> {
+  return {
+    category: CATEGORY, dataset: opts.dataset, arms: [...opts.arms].sort(), model: opts.model, evidence: opts.evidence, seed: opts.seed,
+    limit: opts.limit, leaked_only: opts.leakedOnly, planned_tasks_sha256: sha256([...plannedTaskIds].sort().join('\n')), planned_tasks: plannedTaskIds.length,
+    settings: { tool_calls: TOOL_CALL_BUDGET, run_sql: RUN_SQL_BUDGET, run_sql_max_rows: RUN_SQL_MAX_ROWS, run_sql_timeout_ms: RUN_SQL_TIMEOUT_MS, anthropic_max_tokens: ANTHROPIC_MAX_TOKENS, chat_max_completion_tokens: CHAT_MAX_COMPLETION_TOKENS, reasoning: REASONING_SETTING[opts.model as keyof typeof REASONING_SETTING] ?? null },
+  };
+}
 
 function readJsonl<T>(path: string): T[] {
   if (!existsSync(path)) return [];
@@ -238,7 +290,7 @@ function gitHead(): { commit: string | null; dirty: boolean | null } {
   return { commit, dirty: status === null ? null : status.length > 0 };
 }
 
-interface Context {
+export interface Context {
   /** The environment provider clients read: the proxy's slot in a paid run, empty in a hermetic one. */
   clientEnv: Record<string, string | undefined>;
   hermetic: boolean;
@@ -250,6 +302,10 @@ interface Context {
   gbrainSearch: GbrainSearch;
   /** The provider requests gbrain sent through the proxy, by provider, path and model; paid runs only. */
   gbrainRequests?: () => Record<string, number>;
+  /** The granted paid window the run spends under; null in a hermetic run. */
+  window?: PaidWindow | null;
+  /** The proxy's request log, the spend record stats.ts reads; null in a hermetic run, which spends nothing. */
+  requestLogPath?: string | null;
 }
 
 const usesGbrain = (arms: readonly AgentArm[]) => arms.some(a => a !== 'C2');
@@ -282,7 +338,8 @@ function score(opts: RunOptions, files: { tasks: string; databases: string; pred
   return { exit_code: r.exitCode, stderr: r.stderr.toString().slice(-2_000), rows: readJsonl(files.scored).length };
 }
 
-async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
+/** One run against a given context; runOntologySql builds the context, and tests pass their own. */
+export async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
   const started = new Date();
   const out = opts.output;
   mkdirSync(out, { recursive: true });
@@ -294,12 +351,30 @@ async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
     throw error;
   }
   const dbs = new Map(loaded.databases.map(d => [d.db_id, d]));
-  const selected = loaded.tasks.filter(t => !opts.leakedOnly || t.leaked === true);
+  if (opts.taskIds) {
+    const known = new Set(loaded.tasks.map(t => t.id));
+    const unknown = opts.taskIds.filter(id => !known.has(id));
+    if (unknown.length) throw new RunRefusal('USAGE', `--task-ids names ${unknown.length} task(s) ${opts.dataset} does not have: ${unknown.slice(0, 5).join(', ')}`, 'list task ids from this dataset');
+  }
+  const wanted = opts.taskIds ? new Set(opts.taskIds) : null;
+  const selected = loaded.tasks.filter(t => (!opts.leakedOnly || t.leaked === true) && (!wanted || wanted.has(t.id)));
   for (const t of selected) if (!dbs.has(t.db_id)) throw new RunRefusal('DATASET', `task ${t.id} names database ${t.db_id}, which the dataset did not load`, 'check the dataset cache');
   const tasks = seededOrder(selected, opts.seed).slice(0, opts.limit ?? undefined);
+  const identity = cellIdentity(opts, tasks.map(t => t.id));
+  const identityPath = join(out, 'cell.json');
+  const predictionsPath = join(out, 'predictions.jsonl');
+  const attemptsPath = join(out, 'attempts.jsonl');
+  if (existsSync(identityPath)) {
+    const earlier = readFileSync(identityPath, 'utf8');
+    if (earlier !== JSON.stringify(identity, null, 2) + '\n') throw new RunRefusal('RESUME_MISMATCH', `${out} was started for a different cell (cell.json differs: ${JSON.stringify(identity).slice(0, 300)} now)`, 'resume with exactly the earlier command, or pass a fresh --output');
+  } else if (existsSync(predictionsPath) || existsSync(attemptsPath)) {
+    throw new RunRefusal('RESUME_MISMATCH', `${out} holds predictions but no cell.json, so a resume cannot check what they were made for`, 'pass a fresh --output');
+  } else {
+    writeFileSync(identityPath, JSON.stringify(identity, null, 2) + '\n');
+  }
   const units = seededOrder(opts.arms.flatMap(arm => tasks.map(task => ({ arm, task }))), opts.seed);
 
-  const brains = new Map<string, Promise<{ brain: LoadedBrain; tools: GbrainTools; slugs: Set<string>; sha256: string }>>();
+  const brains = new Map<string, Promise<{ brain: LoadedBrain; tools: GbrainTools }>>();
   const brainFor = (db: OsqlDatabase) => {
     let pending = brains.get(db.db_id);
     if (!pending) {
@@ -308,32 +383,59 @@ async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
         writeExport(exp, join(out, 'pages', db.db_id));
         const brain = await loadIntoGbrain(exp, ctx.gbrainSearch);
         if (brain.skipped.length) throw new Error(`gbrain did not import ${brain.skipped.length} exported pages of ${db.db_id}: ${JSON.stringify(brain.skipped).slice(0, 500)}`);
-        return { brain, tools: gbrainTools(brain.engine), slugs: new Set(exp.pages.map(p => p.slug)), sha256: sha256(JSON.stringify(exp)) };
+        return { brain, tools: gbrainTools(brain.engine) };
       })();
       brains.set(db.db_id, pending);
     }
     return pending;
   };
 
-  const predictionsPath = join(out, 'predictions.jsonl');
-  const done = new Set(readJsonl<Prediction>(predictionsPath).map(p => unitKey(p.arm, p.model, p.task_id)));
-  const traces = new Map<AgentArm, UnitTrace[]>(opts.arms.map(a => [a, []]));
+  const done = new Set(readJsonl<Prediction>(predictionsPath).map(p => unitKey(p.arm, p.model, p.evidence_condition, p.task_id)));
+  const priorAttempts = new Map<string, Prediction[]>();
+  for (const p of readJsonl<Prediction>(attemptsPath)) {
+    const k = unitKey(p.arm, p.model, p.evidence_condition, p.task_id);
+    priorAttempts.set(k, [...(priorAttempts.get(k) ?? []), p]);
+  }
+  const isParticle = opts.model.startsWith('particle:');
   let paused = false;
   let retries = 0;
   const makeClient = (arm: AgentArm, task: OsqlTask): ModelClient => opts.model === FAKE_MODEL ? scriptedClient(FAKE_MODEL, ciSliceScript(arm, task)) : providerClient(opts.model, ctx.clientEnv);
   if (opts.model !== FAKE_MODEL) providerClient(opts.model, ctx.clientEnv);
 
+  const isFailure = (p: Prediction) => p.outcome === 'transport_error' || p.outcome === 'harness_error';
   const runOne = async ({ arm, task }: { arm: AgentArm; task: OsqlTask }) => {
-    if (paused || ctx.paused() || done.has(unitKey(arm, opts.model, task.id))) return;
+    const key = unitKey(arm, opts.model, opts.evidence, task.id);
+    if (paused || ctx.paused() || done.has(key)) return;
+    const prior = priorAttempts.get(key) ?? [];
+    const billedRefusal = prior.find(p => p.outcome === 'budget_refused' && billedAnyTurn(p));
+    if (isParticle && billedRefusal) { appendFileSync(predictionsPath, JSON.stringify(billedRefusal) + '\n'); return; }
     const db = dbs.get(task.db_id)!;
-    const gb = arm === 'C2' ? null : await brainFor(db);
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    let gb: Awaited<ReturnType<typeof brainFor>> | null = null;
+    if (arm !== 'C2') {
+      try { gb = await brainFor(db); } catch (error) {
+        if (ctx.paused()) { paused = true; return; }
+        throw error;
+      }
+    }
+    let failures = prior.filter(isFailure).length;
+    let attempt = prior.reduce((m, p) => Math.max(m, p.attempt), 0);
+    for (;;) {
+      attempt++;
       const { prediction, trace } = await runUnit({ arm, task, db, client: makeClient(arm, task), gbrain: gb?.tools ?? null, evidence: opts.evidence, attempt, traceDir: join(out, 'traces') });
+      if (gb && prediction.outcome !== 'budget_refused' && ctx.paused()) {
+        prediction.outcome = trace.outcome = 'budget_refused';
+        prediction.sql = null;
+        prediction.error = trace.error = 'the run paused on a budget refusal while this gbrain unit ran, so its gbrain searches may have been refused';
+        if (prediction.trace_path) writeFileSync(prediction.trace_path, JSON.stringify(trace, null, 2) + '\n');
+      }
       prediction.trace_path = prediction.trace_path ? relative(out, prediction.trace_path) : undefined;
-      appendFileSync(join(out, 'attempts.jsonl'), JSON.stringify(prediction) + '\n');
-      traces.get(arm)!.push(trace);
-      if (prediction.outcome === 'budget_refused') { paused = true; return; }
-      if (shouldRetry(opts.model, prediction)) { retries++; continue; }
+      appendFileSync(attemptsPath, JSON.stringify(prediction) + '\n');
+      if (prediction.outcome === 'budget_refused') {
+        paused = true;
+        if (isParticle && billedAnyTurn(prediction)) appendFileSync(predictionsPath, JSON.stringify(prediction) + '\n');
+        return;
+      }
+      if (shouldRetry(opts.model, prediction, failures === 0)) { failures++; retries++; continue; }
       appendFileSync(predictionsPath, JSON.stringify(prediction) + '\n');
       return;
     }
@@ -342,7 +444,8 @@ async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
   await Promise.all(Array.from({ length: Math.min(opts.concurrency, Math.max(units.length, 1)) }, async () => {
     while (next < units.length) await runOne(units[next++]!);
   }));
-  const loadedBrains = await Promise.all([...brains.values()]);
+  paused ||= ctx.paused();
+  const loadedBrains = (await Promise.allSettled([...brains.values()])).flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
   await Promise.all(loadedBrains.map(b => b.brain.close()));
 
   const files = { tasks: join(out, 'tasks.jsonl'), databases: join(out, 'databases.json'), predictions: predictionsPath, scored: join(out, 'scored.jsonl') };
@@ -350,6 +453,11 @@ async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
   writeFileSync(files.databases, JSON.stringify([...dbs.values()], null, 2) + '\n', { mode: 0o600 });
   chmodSync(files.databases, 0o600);
   const predictions = readJsonl<Prediction>(predictionsPath);
+  const traces = new Map<AgentArm, UnitTrace[]>(opts.arms.map(a => [a, []]));
+  for (const p of predictions) {
+    const path = p.trace_path ? join(out, p.trace_path) : null;
+    if (path && existsSync(path)) traces.get(p.arm as AgentArm)?.push(JSON.parse(readFileSync(path, 'utf8')) as UnitTrace);
+  }
   const scored = paused || predictions.length === 0 ? null : score(opts, files);
   const scoredRows = scored ? readJsonl<{ task_id: string; arm: string; correct: boolean | null }>(files.scored) : [];
 
@@ -358,7 +466,15 @@ async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
     counts[p.arm] ??= { answered: 0, no_output: 0, model_refusal: 0, transport_error: 0, harness_error: 0, budget_refused: 0 };
     counts[p.arm]![p.outcome]++;
   }
-  const slugs = new Set(loadedBrains.flatMap(b => [...b.slugs]));
+  const exportsByDb = new Map<string, { slugs: string[]; sha256: string }>();
+  if (usesGbrain(opts.arms)) {
+    for (const dbId of new Set(tasks.map(t => t.db_id))) {
+      const db = dbs.get(dbId)!;
+      const exp = exportPages(db, await introspectSchema(db));
+      exportsByDb.set(dbId, { slugs: exp.pages.map(p => p.slug), sha256: sha256(JSON.stringify(exp)) });
+    }
+  }
+  const slugs = new Set([...exportsByDb.values()].flatMap(e => e.slugs));
   const pilots = opts.arms.map(arm => pilotCheck(arm, traces.get(arm)!, slugs));
   const planned = units.length;
   const denominators = (scoredN: number, errors = 0) => ({ planned, attempted: predictions.length, scored: scoredN, errors });
@@ -366,6 +482,9 @@ async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
     gate: name, outcome: ok ? 'pass' : 'fail', threshold, observed, denominators: denominators(scoredN), ...(ok ? {} : { failed_threshold: threshold, ...(reason ? { reason } : {}) }),
   });
   const gates: GateOutcome[] = pilots.map(p => gate(`pilot-${p.arm.toLowerCase()}`, p.pass, p.arm === 'C2' ? 'traces show run_sql calls and a submit; no output on at most 5% of units' : 'traces show run_sql, a submit and gbrain returning exported pages; no output on at most 5% of units', p.units, p.units, p.reasons.join('; ')));
+  const finishedUnits = new Set(predictions.map(p => unitKey(p.arm, p.model, p.evidence_condition, p.task_id)));
+  const unfinished = units.filter(u => !finishedUnits.has(unitKey(u.arm, opts.model, opts.evidence, u.task.id))).length;
+  gates.push(gate('every-planned-unit-finished', unfinished === 0, 'every planned unit has a prediction (a paused or partial run is never publishable)', planned - unfinished, planned, unfinished ? `${unfinished} planned units have no prediction` : undefined));
   if (!paused) gates.push(gate('every-prediction-scored', scored !== null && scored.exit_code === 0 && scored.rows === predictions.length, 'score.py exits 0 and writes one row per prediction', scored?.rows ?? null, scored?.rows ?? 0, scored?.stderr));
   if (ctx.hermetic) gates.push(gate('no-network-request', blockedFetches.count === 0, 'a hermetic run sends no network request', blockedFetches.count, planned, blockedFetches.urls.slice(0, 5).join(', ')));
   if (opts.ciSlice) {
@@ -379,8 +498,8 @@ async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
     );
   }
 
-  const pageHashes: Record<string, string> = Object.fromEntries(await Promise.all([...brains.entries()].map(async ([dbId, p]) => [dbId, (await p).sha256] as const)));
-  const searchByDb = Object.fromEntries(await Promise.all([...brains.entries()].map(async ([dbId, p]) => [dbId, (await p).brain.search] as const)));
+  const pageHashes: Record<string, string> = Object.fromEntries([...exportsByDb.entries()].map(([dbId, e]) => [dbId, e.sha256]));
+  const searchByDb = Object.fromEntries(await Promise.all([...brains.entries()].map(async ([dbId, p]) => [dbId, await p.then(b => b.brain.search, () => null)] as const)));
   const head = gitHead();
   const finished = new Date();
   const errors = predictions.filter(p => p.outcome === 'transport_error' || p.outcome === 'harness_error').map(p => ({ probe_id: `${p.arm}/${p.task_id}`, origin: p.outcome === 'harness_error' ? 'harness' as const : 'dependency' as const, message: p.error ?? p.outcome }));
@@ -404,7 +523,8 @@ async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
     hashes: { ...loaded.hashes, ...Object.fromEntries(Object.entries(pageHashes).map(([dbId, h]) => [`pages/${dbId}`, h])) },
     resolved_config: {
       decide: ctx.hermetic ? DECIDE_OFF : 'off (gbrain holds only its Voyage proxy token; the metering proxy holds the keys)',
-      dataset: opts.dataset, arms: opts.arms, model: opts.model, evidence: opts.evidence, seed: opts.seed, limit: opts.limit, leaked_only: opts.leakedOnly, concurrency: opts.concurrency,
+      dataset: opts.dataset, arms: opts.arms, model: opts.model, evidence: opts.evidence, seed: opts.seed, limit: opts.limit, leaked_only: opts.leakedOnly, task_ids: opts.taskIds, concurrency: opts.concurrency,
+      paid_window: ctx.window ?? null,
       dsn: opts.dsn ? redactUrlPasswords(opts.dsn) : null,
       budgets: { tool_calls: TOOL_CALL_BUDGET, run_sql: RUN_SQL_BUDGET, run_sql_max_rows: RUN_SQL_MAX_ROWS, run_sql_timeout_ms: RUN_SQL_TIMEOUT_MS },
       gbrain: { tools: GBRAIN_TOOLS, query_expand: 'stripped from the schema and forced off (tool-bridge.ts)', search: !usesGbrain(opts.arms) ? 'not used (C2 has no gbrain tools)' : ctx.gbrainSearch.kind === 'keyword-only'
@@ -434,6 +554,10 @@ async function execute(opts: RunOptions, ctx: Context): Promise<RunSummary> {
   };
   const receiptPath = join(out, 'receipt.json');
   writeReceipt(receiptPath, receipt);
+  writeSpend(join(out, 'spend.json'), {
+    kind: 'ontology-sql-spend', dataset: opts.dataset, arms: opts.arms, model: opts.model, evidence_condition: opts.evidence, variant: 'matched',
+    hermetic: ctx.hermetic, ...(ctx.requestLogPath && existsSync(ctx.requestLogPath) ? summarizeRequestLog(ctx.requestLogPath) : { usd: 0, usd_by_label: {}, requests: 0, ontology_build: null }),
+  });
   return { receiptPath, verdict: receipt.verdict, counts, paused, gates };
 }
 
@@ -464,6 +588,13 @@ export async function runOntologySql(opts: RunOptions): Promise<RunSummary> {
   const keyNames = [...new Set(Object.values(METERED_PROVIDERS).flatMap(p => p.keyEnv))];
   const realKeys = Object.fromEntries(keyNames.map(k => [k, process.env[k]]));
   if (usesGbrain(opts.arms) && !realKeys.VOYAGE_API_KEY) throw new RunRefusal('GBRAIN_NOT_METERED', `${opts.arms.join('+')} runs gbrain's shipped search, which embeds and reranks with Voyage, and VOYAGE_API_KEY is not set`, 'set VOYAGE_API_KEY for the paid run; the metering proxy holds it and gbrain gets only a proxy token');
+  let window: PaidWindow | null;
+  try {
+    window = requireRs1Window(opts.argv, { what: `ontology-sql ${opts.arms.join('+')} on ${opts.model}`, keyless: false, caps: () => ledgerCaps(budgetOptionsFrom(opts.argv).ledgerPath, budgetRunId) });
+  } catch (error) {
+    if (!(error instanceof WindowRefusal)) throw error;
+    throw new RunRefusal('PAID_WINDOW', error.message, 'set the ledger program cap and the budget run at or below the granted window cap, and pass --paid-window <unit> --window-cap-usd <n>');
+  }
   const { run, guard } = startPaidRun(CATEGORY, { ...budgetOptionsFrom(opts.argv), runId: budgetRunId, estimateUsd: null });
   const env = enterHermeticEnv('ontology-sql-paid');
   try {
@@ -476,7 +607,7 @@ export async function runOntologySql(opts: RunOptions): Promise<RunSummary> {
       const gbrainSearch: GbrainSearch = usesGbrain(opts.arms) ? gbrainSearchFor(proxy) : { kind: 'keyword-only' };
       return await execute(opts, {
         clientEnv: proxy.envFor('agent'), hermetic: false, cost: () => receiptCost(run.summary()), paused: () => proxy.exhausted || guard.exhausted, proxyStats: () => proxy.stats(),
-        gbrainSearch, gbrainRequests: () => requestsByLabel(requestLogPath, 'gbrain'),
+        gbrainSearch, gbrainRequests: () => requestsByLabel(requestLogPath, 'gbrain'), window, requestLogPath,
       });
     } finally {
       await proxy.close();

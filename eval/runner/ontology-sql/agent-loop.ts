@@ -509,7 +509,7 @@ export async function runUnit(input: UnitInput): Promise<{ prediction: Predictio
     sql: trace.outcome === 'answered' ? trace.sql : null, outcome: trace.outcome,
     ...(trace.error ? { error: trace.error } : {}),
     ...(trace.proven_pre_send !== null ? { proven_pre_send: trace.proven_pre_send } : {}),
-    attempt: input.attempt, tool_calls: trace.tool_calls, sql_runs: trace.sql_runs, usage: trace.usage,
+    attempt: input.attempt, model_turns: trace.turns.length, tool_calls: trace.tool_calls, sql_runs: trace.sql_runs, usage: trace.usage,
   };
   if (input.traceDir) {
     const path = tracePath(input.traceDir, arm, client.model, task.id, input.attempt);
