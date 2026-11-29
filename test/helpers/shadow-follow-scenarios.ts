@@ -869,6 +869,80 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await base.close(); await r.close(); }
     }, 90_000);
 
+    // The row-gone race: an interval of a relation that hangs off pages is read, then its page is deleted on the primary and
+    // followed into the store, and only then is the interval written. The store refuses rows whose page is gone (the
+    // whole write rolls back), and that refusal ends the pass. These scenarios pin what the pass does about it.
+    describe('a page deleted between the read of an interval and its write', () => {
+      async function raced(opts: { deleteOnce: boolean; failEvery?: boolean }) {
+        const r = await rig();
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        const writes: Array<{ relation: string; generation: number; rows: number }> = [];
+        let reads = 0;
+        let deleted = false;
+        const rpc = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+          if (method === 'relationDigest' && args?.relation === 'tags' && opts.deleteOnce && !deleted) {
+            // The tags interval was read just before this call: its page goes now, and the store has applied that before the write.
+            deleted = true;
+            await r.wrapped.deletePage('people/alice-example');
+            await r.settle();
+          }
+          if (method === 'replaceInterval' && args?.relation === 'tags') {
+            writes.push({ relation: 'tags', generation: args.generation as number, rows: (args.rows as unknown[]).length });
+            if (opts.failEvery) throw Object.assign(new Error('page_not_found: the page of a tags row is not in the store'), { code: 'page_not_found' });
+          }
+          return r.rpc<T>(method, args);
+        };
+        const counting = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0]): Promise<T> => { reads++; return base.read(fn); } };
+        const reconciler = new Reconciler({ dir: r.dir, reads: counting, rpc, follower: r.follower });
+        return { r, base, writes, reads: () => reads, reconciler };
+      }
+
+      test('the interval is read again with a newer generation and written again, and the pass does not fail', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: true });
+        try {
+          const pass = await reconciler.run('full');
+          expect(pass.error).toBeUndefined();
+          // The first write carried alice's tag (read before the delete); the retry read the interval fresh, so it has none.
+          expect(writes.length).toBe(2);
+          expect(writes[0]!.rows).toBe(1);
+          expect(writes[1]!.rows).toBe(0);
+          expect(writes[1]!.generation).toBeGreaterThan(writes[0]!.generation);
+          expect(await r.rust.getPage('people/alice-example')).toBeNull();
+          // The watermark is restored by this pass, and a following full pass finds the store equal.
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+          expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('a store that keeps refusing is tried the bounded number of times (one write and three re-reads), and then the pass fails as before', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: false, failEvery: true });
+        try {
+          const pass = await reconciler.run('full');
+          expect(writes.length).toBe(4);
+          expect(new Set(writes.map((w) => w.generation)).size).toBe(4); // each attempt is a fresh read
+          expect(pass.error).toContain('page_not_found');
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(false);
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('an error that is not a missing page is not retried', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: false, failEvery: true });
+        try {
+          const failing = new Reconciler({
+            dir: r.dir, reads: { pauseMs: 0, close: () => base.close(), read: (fn) => base.read(fn) }, follower: r.follower,
+            rpc: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+              if (method === 'replaceInterval' && args?.relation === 'tags') { writes.push({ relation: 'tags', generation: args.generation as number, rows: 0 }); throw Object.assign(new Error('disk full'), { code: 'store_io' }); }
+              return r.rpc<T>(method, args);
+            },
+          });
+          const before = writes.length;
+          const pass = await failing.run('full');
+          expect(writes.length - before).toBe(1);
+          expect(pass.error).toContain('store_io');
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+    });
+
     test('it repairs a missing row and an extra row', async () => {
       const r = await rig();
       try {
