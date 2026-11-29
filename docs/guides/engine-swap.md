@@ -157,7 +157,7 @@ never a pass. With no shadow running, every criterion is `missing`.
    Some private reads still refuse by name: `getTimeline` with `suppressFlagged` (`suppress_flagged_unseeded`), or on
    a brain that holds owner-only data (`owner_only_lineage`), and `getPage` on a page with a withdrawal or a source `*`
    purge (`withdrawal_overlay`). On a brain with an owner-only source, `get_timeline` stays `capability_missing` until
-   the lineage port. A caller record on a restricted brain (one with members, or a page that names readers) refuses
+   the lineage port. A caller record on a restricted brain (one with members, a folder rule or pending folder coverage, or a page that names readers) refuses
    every one of these reads (`folder_rules_unseeded`), as the shadow seed copies no folder rules, so MCP reads on such
    a brain stay uncompared. A global owner-only mark refuses them under the lineage form (`owner_only_closed`), and a
    caller with a private-readable grant refuses `getPage` and `listPages` (`private_grant`). A store seeded before

@@ -44,15 +44,19 @@ engines do.
 
 ### Visibility
 
-`excludePrivate`, `requireSafeChunks`, `minTrust` and `suppressFlagged` are served by every keyword member except
+`excludePrivate`, `requireSafeChunks`, `minTrust` and `suppressFlagged` are served by every keyword member of the store except
 `findByTitleFuzzy`, as `buildVisibilityClause` (`src/core/search/sql-ranking.ts`) adds them, before any rank, limit
 or count. The policy is part of every statement of a member (the matching and rare-term arms, the handles retry and
 the fallback arms), so a hidden page never takes a result slot and a limit counts only visible pages:
 
 - `excludePrivate`: the TS member sends the store page policy (`storePagePolicy`), and the page filter drops a page
-  `facts/privacy.rs` `page_hidden` hides (`privatePagesFilterForCaller('p')`). A caller whose record holds only a
-  reader identity and a private-readable grant is served with both (the `callerReaders` opt-in); any other caller
-  whose policy differs (folder grants, lineage, an owner read) refuses.
+  `facts/privacy.rs` `page_hidden` hides (`privatePagesFilterForCaller('p')`). Only `countKeywordPages` serves a caller
+  beyond the no-caller policy: a record of only a reader identity and a private-readable grant (the `callerReaders`
+  opt-in) and a remote caller's plain record on an unrestricted brain (the `callerRecord` opt-in). It refuses a caller
+  record on a restricted brain (`folder_rules_unseeded`) and, under the lineage form, while a global owner-only mark
+  stands (`owner_only_closed`). `searchKeyword` and `searchTitles` refuse any caller whose policy differs (folder
+  grants, lineage, an owner read, a reader identity), and `searchKeywordChunks` and `searchKeywordPages` refuse a truthy
+  `excludePrivate` outright.
 - `requireSafeChunks`, which an `excludePrivate` read asks for unless it says otherwise (`requireSafeChunks ??
   excludePrivate`, `requiresSafeChunks`): the page filter drops a page whose `chunker_version` is short of
   `SAFE_FENCE_CHUNKER_VERSION` or not recorded (`safeChunksFilter('p')`).

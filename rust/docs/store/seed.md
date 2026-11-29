@@ -239,7 +239,7 @@ ids, chunk `created_at`). `losses` counts, by reason, the rows dropped and the v
 | `vector_without_embedded_at` | the embed time of a vector with none (stored as time 0) |
 | `take_vector_not_current` | a take vector that is not current |
 | `frontmatter_alias_columns` | `case_sensitive` or `alias_text` on a `frontmatter` page alias (the store keeps both columns for the derived origins only) |
-| `owner_only_mark_not_a_page` | an owner-only mark on a table other than `pages` (the store marks pages only) |
+| `owner_only_mark_not_a_page` | an owner-only mark on a table other than `pages` (the store marks pages only; the seed keeps a sticky record of it, see `owner_only_marks` above) |
 | `spend_hold_job_dropped` | the job of a spend hold (stored as null: jobs are not copied) |
 | `segmented_version_body` | the segments a segmented page version references (its generation and size are kept) |
 | `legacy_version_columns` | a page version with NULL `title`, `type`, `tags`, `knowledge_revision` or `is_deleted`: the store holds an empty value |
