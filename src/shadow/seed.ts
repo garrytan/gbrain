@@ -22,6 +22,7 @@ import {
 import type { SeedDigest, SeedImportResult, SeedPlan, SeedRow } from '../core/rust-engine/store.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
+import { lockOwnerOnlyMarks, ownerOnlyMarksPresent } from './read-pool.ts';
 import { countSeedGaps, primaryTables, type SeedQuery } from './seed-gaps.ts';
 
 export const SEED_RECORD_VERSION = 1;
@@ -208,11 +209,14 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
   const started = now();
   const seedId = opts.seedId ?? `seed-${started.toISOString().replace(/[-:.]/g, '')}-${randomUUID().slice(0, 8)}`;
   const plan = await target.seedPlan();
+  const marks = await ownerOnlyMarksPresent(primary);
 
   return primary.transaction(async tx => {
     const query = digestQuery(tx);
-    // The first statement of the transaction fixes its snapshot for every later read.
+    // The first non-utility statement of the transaction fixes its snapshot for every later read: the marks lock comes
+    // before it, so a row-level security policy on the marks cannot change between the snapshot and their read.
     await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    if (marks) await lockOwnerOnlyMarks(query);
     await query(DIGEST_SESSION_SETTINGS);
     const tables = new Set(await primaryTables(query));
     // A login whose reads of the marks row-level security limits would copy only some of them: a store seeded so reads

@@ -37,11 +37,19 @@ the store takes its held state from the comment alone. Before it copies any row,
 store like an import (another seed's store is refused `invalid_state`) and writes the held record. An addon without
 `seedOwnerOnlyHeld` refuses here and on every `importRelation`, so it seeds no store, held or not. A login whose reads of
 `owner_only_marks` row-level security limits (`gbrain_owner_only_marks_denied('r')`) refuses the seed with
-`owner_only_marks_unreadable`, before the first row and again after the last. The rows the seed imports do not hold the store: a batch
+`owner_only_marks_unreadable`, before the first row and again after the last. The seed, and every reconcile read, locks
+`owner_only_marks` `ACCESS SHARE` before its snapshot (the lock takes none; the first query after it does), so a policy change
+cannot commit between the check and the read of the marks: row-level security is planned from the current catalog,
+while the check reads the policy in the snapshot. A reconcile pass that cannot read the marks also leaves the follow
+coverage watermark invalid (`owner_only_marks_unreadable`) until a pass, or the resumed pass, reads them in full. The rows the seed imports do not hold the store: a batch
 that finds the store not held removes the held record its rows wrote, so a restored owner-only source, or a mark, that
-the primary never flagged does not hold the store. A follow batch holds the store when it writes what SQL's trigger
-holds for (a source whose new config is owner-only, a mark), and deleting an owner-only source holds it even when the
-source has no page, as the source-delete trigger does. A reconcile interval rewrite copies a snapshot, not a
+the primary never flagged does not hold the store. A source row holds nothing in the store, because the row does not say
+whether the primary's sources trigger ran (a write that leaves `config` alone, such as a sync timestamp, does not run
+it). So a follow batch of `sources` or `owner_only_marks` reads the primary's flag in the same snapshot as its rows and,
+when it is set, holds the store first (`seedOwnerOnlyHeld`). A followed mark holds the store, as the marks trigger does.
+The store's own writers (`upsert_source` when it sets a config, `update_source_config`, `replace_source_config`) hold
+only when the new config is owner-only, and deleting an owner-only source holds even when the source has no page, as
+the source-delete trigger does. A reconcile interval rewrite copies a snapshot, not a
 primary write, so like a seed batch it removes a held record its own rows wrote when the store was not held. A relation
 digest does not cover the comment, so every reconcile pass over `owner_only_marks` or `sources` reads it again and, when the primary holds and the store does not
 (the follower missed a source that was owner-only for a moment), holds the store and counts one repaired row of

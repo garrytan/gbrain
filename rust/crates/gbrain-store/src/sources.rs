@@ -307,10 +307,9 @@ impl Store {
         };
         self.write(|tx| {
             let existing = read_source(&*tx, &input.id)?;
-            // The sources trigger holds when the new config is owner-only; a source that turns open was owner-only before.
-            let was_owner_only = existing
-                .as_ref()
-                .is_some_and(|e| owner_only_config(&e.config));
+            // The sources trigger (`BEFORE INSERT OR UPDATE OF config`) holds when the row is new or its config is set,
+            // and the new config is owner-only: an old owner-only config holds nothing.
+            let sets_config = existing.is_none() || input.config.is_some();
             let mut record = match existing {
                 Some(existing) => existing,
                 None => SourceRecord {
@@ -345,7 +344,7 @@ impl Store {
             if let Some(config) = &input.config {
                 record.config = config.clone();
             }
-            if was_owner_only || owner_only_config(&record.config) {
+            if sets_config && owner_only_config(&record.config) {
                 crate::owner_only_marks::hold(tx)?;
             }
             put_json(tx, &source_key(&record.id), &record)?;
@@ -361,11 +360,11 @@ impl Store {
             let Some(mut record) = read_source(&*tx, id)? else {
                 return Ok(false);
             };
-            let was_owner_only = owner_only_config(&record.config);
             for (key, value) in patch {
                 record.config.insert(key.clone(), value.clone());
             }
-            if was_owner_only || owner_only_config(&record.config) {
+            // The sources trigger holds on the new config only: opening an owner-only source holds nothing.
+            if owner_only_config(&record.config) {
                 crate::owner_only_marks::hold(tx)?;
             }
             put_json(tx, &source_key(id), &record)?;

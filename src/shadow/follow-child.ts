@@ -111,6 +111,8 @@ interface ApplyEvent {
   t: 'apply'; seq: number; committed_at: number; relation: string; generation: number; queued?: number;
   keys: Parameters<RustStore['replaceRelationRows']>[3]; rows: Record<string, string | null>[];
   digests: Parameters<RustStore['replaceRelationRows']>[5]; fp?: (FingerprintPair | null)[];
+  /** The primary's owner-only held flag was set when the serving process read these rows. */
+  held?: boolean;
 }
 export type FollowEvent = ApplyEvent
   | { t: 'watermark'; valid: false; reason: string; relation?: string; committed_at?: number }
@@ -542,6 +544,9 @@ export class FollowChild {
     if (!file || !store) { done(); this.invalidate(`apply_failed:${this.owner() ? 'addon_unavailable' : 'not_owner'}`); return; }
     let boundary = 'apply';
     try {
+      // Held first: the flag is sticky and the primary already holds, so a stop between the two calls leaves the store
+      // held, never an owner-only row stored without it.
+      if (e.held) await store.holdOwnerOnly(file.seed_id);
       const result = await store.replaceRelationRows(file.seed_id, e.relation, e.generation, e.keys, e.rows, e.digests);
       file.applied_rows += result.upserted + result.deleted;
       file.last_seq = e.seq;
@@ -596,6 +601,15 @@ export class FollowChild {
         file.applied_rows += result.upserted + result.deleted;
         if (result.displaced > 0) this.relationDisplaced(a.relation as string);
         return result;
+      }
+      case 'relationDirty': {
+        // The serving process found a relation it could not verify (owner-only marks it cannot read in full): dirty here
+        // until a pass that reads it in full restores it. `at` is just before the start of the pass that found it, so a
+        // resumed run of that pass, which reads the relation again, can settle it; never later than now.
+        const reason = typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'relation_dirty';
+        const at = typeof a.at === 'number' && Number.isFinite(a.at) ? Math.min(a.at, this.now()) : this.now();
+        this.invalidate(reason, a.relation as string, at);
+        return { ...file.watermark };
       }
       case 'holdOwnerOnly': {
         const wrote = await store.holdOwnerOnly(id);

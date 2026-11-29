@@ -12,7 +12,6 @@ use crate::extraction::ExtractionRecord;
 use crate::facts::{FactRecord, md5_hex, read_fact};
 use crate::kv::KvWrite;
 use crate::links::{LinkRecord, check_link};
-use crate::owner_only::owner_only_config;
 use crate::pages::{PageRecord, PageText, read_page_by_id, write_page};
 use crate::sources::{SourceRecord, read_source, source_key};
 use crate::takes::TakeRecord;
@@ -79,12 +78,10 @@ fn import_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outc
         newest_content_at_us: None,
         purge_epoch: 0,
     };
+    // A source row does not say whether the primary's sources trigger ran: a write that left `config` alone (a sync
+    // timestamp) holds nothing there, and a restore can leave an owner-only source the primary never held for. So the row
+    // holds nothing here; the seed, the follow and the reconcile copy the primary's own flag (`seedOwnerOnlyHeld`).
     let stored = read_source(&*tx, &record.id)?;
-    // The sources trigger holds when the new config is owner-only, and only then: a source that turns open was held when
-    // it became owner-only (by the follow, or by the seed's copy of the primary's flag). A seed batch or a reconcile interval drops this hold.
-    if owner_only_config(&record.config) {
-        crate::owner_only_marks::hold(tx)?;
-    }
     if stored.is_some_and(|s| serde_json::to_value(&s).ok() == serde_json::to_value(&record).ok()) {
         return Ok(Outcome::Skipped);
     }

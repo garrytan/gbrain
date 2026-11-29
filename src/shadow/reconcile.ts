@@ -117,6 +117,11 @@ interface PassProgress {
   cursor: { relation: string; lo: string; after: string[]; displaced: number } | null;
   /** The basis read before the pass started (seal.ts `readBasis`); absent in a point an older build wrote: no basis. */
   db_at?: string | null;
+  /**
+   * Present when this pass could not read every owner-only mark: whether it is verified apart from them. The marks are
+   * never done then, so a resumed pass reads them again and is verified when that read is clean and this is true.
+   */
+  verified_without_marks?: boolean;
 }
 
 
@@ -255,6 +260,8 @@ export class Reconciler {
     const startedAt = new Date().toISOString();
     const rec: PassRecord = { id: `pass-${startedAt.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind, started_at: startedAt, finished_at: startedAt, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0 };
     let verified = true;
+    // The marks could not be read in full by this run. Kept apart from `verified`: a resumed pass reads the marks again.
+    let marksUnread = false;
     let repairFailed = false;
     let probeFailed = false;
     let passStart = Date.now();
@@ -294,7 +301,7 @@ export class Reconciler {
         if (prior && !finished && prior.continuity === continuity && prior.seed_id === seedId && prior.epoch_id === epochId) {
           // The same pass, continued: its start (what its restore settles), its counts and where it stopped.
           Object.assign(rec, { id: prior.id, started_at: prior.started_at, repaired_rows: prior.repaired_rows, repaired_by_relation: { ...prior.repaired_by_relation }, follower_misses: prior.follower_misses });
-          passStart = prior.pass_start; validAtStart = prior.valid_at_start; verified = prior.verified;
+          passStart = prior.pass_start; validAtStart = prior.valid_at_start; verified = typeof prior.verified_without_marks === 'boolean' ? prior.verified_without_marks : prior.verified;
           settled.push(...prior.settled); Object.assign(maxima, prior.maxima);
           for (const relation of prior.done) done.add(relation);
           cursor = prior.cursor;
@@ -328,7 +335,7 @@ export class Reconciler {
       const save = (at: PassProgress['cursor']): boolean => {
         lastCursor = at;
         if (!progress) return false;
-        const ok = writeProgress(this.o.dir, { ...progress, verified, settled: [...settled], maxima: { ...maxima }, repaired_rows: rec.repaired_rows, repaired_by_relation: { ...rec.repaired_by_relation }, follower_misses: rec.follower_misses, done: [...done], cursor: at });
+        const ok = writeProgress(this.o.dir, { ...progress, verified: verified && !marksUnread, ...(marksUnread ? { verified_without_marks: verified } : {}), settled: [...settled], maxima: { ...maxima }, repaired_rows: rec.repaired_rows, repaired_by_relation: { ...rec.repaired_by_relation }, follower_misses: rec.follower_misses, done: [...done], cursor: at });
         if (ok) countsSaved = true;
         return ok;
       };
@@ -342,13 +349,18 @@ export class Reconciler {
         // A login whose reads of the marks row-level security limits sees only some of them: a mark it cannot see would read
         // as deleted and be erased from the store. The pass leaves the marks as they are, is not verified, and says why. The
         // marks are not done: a resumed pass reads them again, and a later dirty pass takes them with what else is dirty.
-        const unreadable = (): void => { verified = false; rec.error ??= 'owner_only_marks_unreadable'; this.dirty.add(rp.relation); save(null); };
-        if (rp.relation === 'owner_only_marks' && await this.read((_, query) => ownerOnlyMarksUnreadable(query))) { unreadable(); continue; }
+        // The child is told at once, so the coverage watermark does not stay valid over marks this pass could not verify:
+        // the relation stays dirty there until a pass that reads them in full (this one resumed, or a later one) restores it.
+        const unreadable = async (): Promise<void> => {
+          marksUnread = true; rec.error ??= 'owner_only_marks_unreadable'; this.dirty.add(rp.relation); save(null);
+          await this.o.rpc('relationDirty', { relation: rp.relation, reason: 'owner_only_marks_unreadable', at: passStart - 1 }, 30_000);
+        };
+        if (rp.relation === 'owner_only_marks' && await this.read((_, query) => ownerOnlyMarksUnreadable(query))) { await unreadable(); continue; }
         const from = cursor?.relation === rp.relation ? cursor : null;
         cursor = null;
         const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); });
         // The marks turned unreadable after the check above: the interval that saw it replaced nothing.
-        if (displaced === null) { unreadable(); continue; }
+        if (displaced === null) { await unreadable(); continue; }
         // The held flag is a catalog comment no row shows, so no digest above sees it: a pass over the marks or the sources
         // (a source made owner-only and open again in one transaction leaves only the flag) reads it too.
         if ((rp.relation === 'owner_only_marks' || rp.relation === 'sources') && await this.read((_, query) => primaryOwnerOnlyHeld(query)) && await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000)) {
@@ -418,7 +430,7 @@ export class Reconciler {
     // Allocator and full-pass probe failures are reported but do not decide whether the rows are covered; a failed probe of a dirty
     // pass for facts or purge tombstones does, because those rows are what it checks.
     // A full pass whose restore the child acknowledged hands its basis over: the session's verified point.
-    if (!repairFailed && !probeFailed && await this.restore(kind, passStart, verified, settled) && kind === 'full' && basis !== null) this.o.onBasis?.(basis);
+    if (!repairFailed && !probeFailed && await this.restore(kind, passStart, verified && !marksUnread, settled) && kind === 'full' && basis !== null) this.o.onBasis?.(basis);
     if (resumable) this.progressBasis = null; // finished (or failed): no pass in progress
     rec.finished_at = new Date().toISOString();
     // The record first, then the resume point: removed only once the record landed. A record that could not be
@@ -468,8 +480,9 @@ export class Reconciler {
   /**
    * Walks one relation interval by interval; returns how many rows the store displaced while rewriting, or null when the
    * owner-only marks turned unreadable: each interval of the marks checks that in its own read, after its rows, so a
-   * policy that takes effect after the pass's check replaces nothing (the rows' read locks the table, so the policy the
-   * check reads is the one the rows were read under).
+   * policy that takes effect after the pass's check replaces nothing. Each read locks the marks before its snapshot
+   * (`lockOwnerOnlyMarks`), so a policy change waits for the read, and the policy the check reads is the one the rows
+   * were read under.
    */
   private async relation(
     rp: SeedRelationPlan, read: DigestPlan, validAtStart: boolean, rec: PassRecord,
