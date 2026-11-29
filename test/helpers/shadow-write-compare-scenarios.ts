@@ -38,7 +38,7 @@ import { declarePersistence } from '../../src/core/engine-sql/persistence-declar
 import { lockEffectClaimRow } from '../../src/core/engine-sql/embedding-install.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../../src/core/rust-engine.ts';
-import { readWriteTally, WriteTally, type WriteEvent } from '../../src/shadow/write-compare.ts';
+import { readWriteSnapshot, readWriteTally, WriteTally, type WriteEvent } from '../../src/shadow/write-compare.ts';
 import { ensureEpoch, readEpoch } from '../../src/shadow/evidence-epoch.ts';
 import { withEnv } from './with-env.ts';
 import { withStoredSlug } from '../../src/core/utils.ts';
@@ -104,6 +104,28 @@ export function watchPreimage(engine: BrainEngine): { count: () => number; resto
     })), opts);
   }) as never);
   return { count: () => n, restore: () => spy.mockRestore() };
+}
+
+/**
+ * Holds the next sampled write inside its preimage read, on a gate the test opens: once armed, the first statement of a preimage read waits. `entered` resolves when a read is
+ * waiting, so a test acts exactly then, whatever the load.
+ */
+export function holdPreimage(engine: BrainEngine): { arm: () => void; entered: Promise<void>; release: () => void; restore: () => void } {
+  let armed = false; let release!: () => void; let enter!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  const real = engine.transaction.bind(engine) as (fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => Promise<unknown>;
+  const spy = spyOn(engine, 'transaction').mockImplementation(((fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => real((tx) => fn(new Proxy(tx, {
+    get: (target, prop) => {
+      const value = Reflect.get(target, prop, target);
+      if (prop !== 'executeRaw' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+      return async (sql: unknown, ...rest: unknown[]) => {
+        if (armed && typeof sql === 'string' && sql.includes('shadow write preimage')) { armed = false; enter(); await gate; }
+        return value.call(target, sql, ...rest);
+      };
+    },
+  })), opts)) as never);
+  return { arm: () => { armed = true; }, entered, release, restore: () => spy.mockRestore() };
 }
 
 /** What the write-counter scenarios share: the real wrapper with the real follower as its sink, a write from another process, and a hook between a commit and its read-back. */
@@ -338,6 +360,64 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect({ total: w.comparable + w.unexplained_difference + w.uncomparable + w.capability_missing, uncomparable: w.uncomparable }).toEqual({ total: selected, uncomparable: 1 });
       expect(Object.keys(w.uncomparable_by_reason ?? {})).toHaveLength(1);
     }, 180_000);
+
+    /**
+     * Shadow mode is turned off while a sampled write is still in its preimage read, and the first send after that is not a sampled write (a stats line: the reconciler's probe and the follower's
+     * lines do the same). Where the write ends is decided here, not by load: `releaseEarly` lets the read go while the disable is waiting for it; otherwise it goes only after the child has ended.
+     */
+    async function disableWhileInFlight(releaseEarly: boolean) {
+      const home = ctx.tempDir();
+      await ctx.reset();
+      await fillSeedFixture(primary());
+      const { record } = await seedInto(primary(), addonOf(), home, ctx.kind);
+      writeSeedRecord(home, record);
+      const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
+      let enabled = true; let selected = 0; let pid = 0;
+      const random = (): number => { if (new Error().stack?.includes('sampledWrite')) selected++; return 0; };
+      const gone = (): boolean => { try { process.kill(pid, 0); return false; } catch { return true; } };
+      const hold = holdPreimage(primary());
+      try {
+        await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
+          const attached = attachShadowParts(primary(), home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true, random, supervisor: { stateCheckMs: 0, stillEnabled: () => enabled } });
+          try {
+            await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'first', 'invests_in');
+            await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable + w.unexplained_difference > 0; }, 90_000);
+            pid = attached.supervisor.childPid ?? 0;
+            hold.arm();
+            const removing = attached.engine.removeLink('people/alice-example', 'companies/acme-example', 'invests_in'); // selected, and waiting in its preimage read
+            await hold.entered;
+            enabled = false;
+            attached.queue.flushStats(); // the first send after the flip is not a sampled write: it disables mirroring
+            expect(attached.supervisor.disabled).toBe('stopped');
+            if (!releaseEarly && pid) await until(gone, 60_000); // the child has seen the end of its input and gone
+            hold.release();
+            await removing;
+          } finally { hold.release(); attached.supervisor.stop(); attached.reconciler?.stop(); }
+        });
+      } finally { hold.release(); hold.restore(); }
+      if (pid) await until(gone, 60_000);
+      return { w: buildFollowStatus(home, state as never, NOW).write_comparisons, selected, home };
+    }
+
+    /** Every sample the sampler selected is in the tally or in a lost line the owner has not folded yet (status reads that as unresolved, never as measured); none is in neither. */
+    const accounted = (w: Awaited<ReturnType<typeof disableWhileInFlight>>['w'], home: string): { counted: number; lost: number } => {
+      const snap = readWriteSnapshot(home, readEpoch(home)?.epoch_id ?? null);
+      return { counted: w.comparable + w.unexplained_difference + w.uncomparable + w.capability_missing + snap.unfolded, lost: w.uncomparable + snap.unfolded };
+    };
+
+    test('a sampled write in its preimage read when a non-sampler send turns mirroring off is counted, with a named reason, never dropped', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { w, selected, home } = await disableWhileInFlight(false);
+      expect(selected).toBe(2);
+      expect(accounted(w, home)).toEqual({ counted: selected, lost: 1 });
+    }, 180_000);
+
+    test('a sampled write whose read finishes while mirroring is being turned off is counted too (it is refused as the disabled supervisor refuses it, and says so)', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { w, selected, home } = await disableWhileInFlight(true);
+      expect(selected).toBe(2);
+      expect(accounted(w, home)).toEqual({ counted: selected, lost: 1 });
+    }, 180_000);
   });
 
   describe('write comparison counts', () => {
@@ -514,6 +594,83 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         expect(lines).toHaveLength(0); // counted once, here: never also sent
         expect(lost).toEqual(['readback_abandoned']);
       } finally { release(); spy.mockRestore(); }
+    }, 60_000);
+
+    /** A sampled putPage held in its preimage read, with the preimage timeout far longer than any settle bound (so the read's own timeout never decides). `through`: the sampler the engine is wrapped with (a fork of the root, or the root). */
+    async function heldSample(through: 'root' | 'fork', send: boolean = true) {
+      const lost: string[] = []; const lines: string[] = [];
+      const base = rig({ send: (line) => { lines.push(line); return send; }, lost: (reason) => { lost.push(reason); return true; }, preimageTimeoutMs: 60_000 });
+      const sampler = base.sampler;
+      const wrapped = through === 'root' ? base.wrapped : wrapShadowEngine(primary(), { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler.fork() });
+      await ctx.reset();
+      const hold = holdPreimage(primary());
+      hold.arm();
+      const writing = wrapped.putPage('people/held-example', page('Held Example'));
+      await hold.entered;
+      return { sampler, lost, lines, hold, writing };
+    }
+
+    test('settle waits for a sample still in its preimage read, and when that read finishes inside the bound the sample is sent, not lost', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { sampler, lost, lines, hold, writing } = await heldSample('root');
+      try {
+        let settled = false;
+        const settling = sampler.settle(20_000).then(() => { settled = true; });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(settled).toBe(false); // was true: a sample in its preimage read was not waited for
+        hold.release();
+        await writing; await settling;
+        expect(lost).toEqual([]);
+        expect(lines).toHaveLength(1);
+        expect(JSON.parse(lines[0]!).op).toBe('putPage');
+      } finally { hold.release(); hold.restore(); }
+    }, 60_000);
+
+    test('a sample still in its preimage read at the settle bound is counted readback_abandoned once, and sends nothing when it ends late', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { sampler, lost, lines, hold, writing } = await heldSample('root');
+      try {
+        await sampler.settle(100);
+        expect(lost).toEqual(['readback_abandoned']); // was []: the sample was in no list settle looked at
+        hold.release();
+        await writing;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(lines).toHaveLength(0); // counted once, here: never also sent, and the write is not counted a second time (preimage_unreadable, primary_write_failed)
+        expect(lost).toEqual(['readback_abandoned']);
+      } finally { hold.release(); hold.restore(); }
+    }, 60_000);
+
+    test('the settle bound is one overall budget, whatever the wall clock does: a clock that runs backward does not stretch it, and each sample is lost once', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { sampler, lost, lines, hold, writing } = await heldSample('root');
+      let t = Date.now(); const clock = spyOn(Date, 'now').mockImplementation(() => (t -= 1_000));
+      try {
+        const started = performance.now();
+        await sampler.settle(150);
+        const took = performance.now() - started;
+        clock.mockRestore();
+        expect(took).toBeLessThan(2_000);
+        expect(lost).toEqual(['readback_abandoned']);
+        hold.release();
+        await writing;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(lines).toHaveLength(0);
+        expect(lost).toEqual(['readback_abandoned']);
+      } finally { clock.mockRestore(); hold.release(); hold.restore(); }
+    }, 60_000);
+
+    test('a sample held by a forked sampler (a bulk import or sync worker) is settled by its parent\'s settle: counted readback_abandoned once, and sends nothing when it ends late', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { sampler, lost, lines, hold, writing } = await heldSample('fork');
+      try {
+        await sampler.settle(100);
+        expect(lost).toEqual(['readback_abandoned']); // was []: a fork's samples are in its own list, which the root's settle never looked at
+        hold.release();
+        await writing;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(lines).toHaveLength(0);
+        expect(lost).toEqual(['readback_abandoned']);
+      } finally { hold.release(); hold.restore(); }
     }, 60_000);
   });
 

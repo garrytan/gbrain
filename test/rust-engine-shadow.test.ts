@@ -4,7 +4,7 @@
  * fake engines, the report and the doctor check. CLI, engine-factory and real-child coverage live in
  * rust-engine-shadow.serial.test.ts (they set GBRAIN_HOME).
  */
-import { describe, expect, jest, spyOn, test } from 'bun:test';
+import { afterEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -445,6 +445,58 @@ describe('supervisor', () => {
     expect(h.sup.send('x\n')).toBe(false);
     expect(h.sup.disabled).toBe('stopped');
     rmSync(h.dir, { recursive: true, force: true });
+  });
+
+  describe('a disable waits for the samples still being read back (the `settle` option) before the child\'s input ends', () => {
+    const made: Array<ReturnType<typeof harness>> = [];
+    const open = (overrides: Record<string, unknown>) => { const h = harness(overrides); made.push(h); return h; };
+    afterEach(() => { for (const h of made.splice(0)) { h.sup.stop(); rmSync(h.dir, { recursive: true, force: true }); } });
+    const ended = (c: FakeChild): boolean => c.stdin.writableEnded;
+    const gate = () => { let open!: () => void; let fail!: (e: unknown) => void; const done = new Promise<void>((resolve, reject) => { open = resolve; fail = reject; }); done.catch(() => {}); return { done, open, fail }; };
+
+    test('turning shadow mode off refuses every send at once and ends the child\'s input only when the settle ends', async () => {
+      let enabled = true; const g = gate();
+      const h = open({ stillEnabled: () => enabled, stateCheckMs: 0, settle: () => g.done });
+      expect(h.sup.send('x\n')).toBe(true);
+      enabled = false;
+      expect(h.sup.send('x\n')).toBe(false); // the disable
+      expect(h.sup.disabled).toBe('stopped');
+      expect(h.sup.send('x\n')).toBe(false); // refused while the settle runs, as the sampler's late send is
+      await tick();
+      expect(ended(h.children[0])).toBe(false); // was true: the input ended in the disable itself
+      g.open(); await tick();
+      expect(ended(h.children[0])).toBe(true);
+    });
+
+    test('a settle that rejects still ends the input', async () => {
+      let enabled = true; const g = gate();
+      const h = open({ stillEnabled: () => enabled, stateCheckMs: 0, settle: () => g.done });
+      h.sup.send('x\n'); enabled = false; h.sup.send('x\n');
+      await tick();
+      expect(ended(h.children[0])).toBe(false); // waiting
+      g.fail(new Error('settle failed')); await tick();
+      expect(ended(h.children[0])).toBe(true);
+    });
+
+    test('a disable the child asks for (a privacy pause) waits the same way, and is recorded at once', async () => {
+      const g = gate();
+      const h = open({ settle: () => g.done });
+      h.sup.send('x\n');
+      h.children[0].stdout.write('{"t":"pause","reason":"privacy_diverged"}\n');
+      await tick();
+      expect(h.sup.active()).toBe(false);
+      expect(h.faults.at(-1)!.kind).toBe('privacy_pause'); // recorded when it happens, not after the wait
+      expect(ended(h.children[0])).toBe(false);
+      g.open(); await tick();
+      expect(ended(h.children[0])).toBe(true);
+    });
+
+    test('with no settle option the input ends in the disable, as before', () => {
+      let enabled = true;
+      const h = open({ stillEnabled: () => enabled, stateCheckMs: 0 });
+      h.sup.send('x\n'); enabled = false; h.sup.send('x\n');
+      expect(ended(h.children[0])).toBe(true);
+    });
   });
 
   test('refuses a send while the pipe holds more than its byte budget', () => {
