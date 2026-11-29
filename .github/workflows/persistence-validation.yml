@@ -257,7 +257,9 @@ jobs:
   # (rust-engine/main into cli-members-next, da99c637a7) put both lines' arm files
   # on one list: 1,112 files, 29,022 s measured plus 128 unmeasured files at the
   # 32.8 s p75, which fills 28 shards to 596.1 s (104.6%, every shard over);
-  # 32 shards bring the largest to 522.0 s (91.6%). The job runs both arms of
+  # 32 shards bring the largest to 522.0 s (91.6%). On 2026-11-28 gbrain#10598 and
+  # gbrain#10600 together put two of the 28 shards over (570.4 s and 570.2 s);
+  # 32 shards bring that list's largest to 499.6 s (87.7%). The job runs both arms of
   # every listed file: the unit shards skip *.slow.test.ts, so this lane is the
   # only GitHub lane that runs the PGLite side of the listed slow
   # testBackends() suites.

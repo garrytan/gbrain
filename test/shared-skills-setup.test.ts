@@ -32,6 +32,8 @@ function fixture(root: string | null = null) {
     readSharedSkillPackRow: async () => undefined,
     getConfig: async (key: string) => config.get(key) ?? null,
     setConfig: async (key: string, value: string) => { config.set(key, value); },
+    // A rootless source's emptiness probe (rootlessSourceContent) lists at most one of its pages.
+    listPages: async () => (hasPages ? [{ slug: 'notes/example' }] : []),
     executeRaw: async (sql: string) => {
       calls.push(sql);
       if (sql.includes('FROM persistence_brain')) return [{ brain_id: brainId, enabled: false, skill_bundles_enabled: false }];

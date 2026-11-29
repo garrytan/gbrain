@@ -47,7 +47,8 @@ import { writeDerivedFacts } from '../persistence/derived-facts.ts';
 import { CONVERSATION_UNRESOLVED } from './relink-reasons.ts';
 import { appendContextNote } from './subject-infer.ts';
 import { entityLinkable } from './attribution.ts';
-import { inferConversationSubject } from './conversation-subject-infer.ts';
+import { inferConversationSubject, inferSubjectFromHints } from './conversation-subject-infer.ts';
+import { conversationEntityHints } from './conversation-entity-hints.ts';
 import { UNBACKED_FACT_SQL, derivedConversationRow } from '../engine-sql/fact-relink-writes.ts';
 import { hasRelinkAttemptsTable } from './conversation-memo.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
@@ -110,11 +111,25 @@ async function planUnbackedPages(engine: BrainEngine, sourceId: string, slugs: s
 async function planPages(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<PagePlan[]> {
   const rows = await engine.listUnlinkedConversationRows(sourceId, slugs);
   const pages = new Map<string, PagePlan>();
+  const hints = new Map<string, Array<{ slug: string; title: string; type: string | null }>>();
   for (const row of rows) {
     const page = pages.get(row.slug) ?? { slug: row.slug, link: [], misses: [], notUserAttributed: 0 };
     pages.set(row.slug, page);
     if (!entityLinkable(row.attributed_to)) { page.notUserAttributed++; continue; }
     const inferred = await inferConversationSubject(engine, sourceId, row.visibility, row.fact);
+    if (inferred.slug === null && inferred.reason !== 'withdrawn' && inferred.resolved.length === 0) {
+      const key = `${row.slug}\u0000${row.visibility}`;
+      if (!hints.has(key)) {
+        const pages = [];
+        for (const slug of await conversationEntityHints(engine, sourceId, row.slug, row.visibility)) {
+          const hinted = await engine.getPage(slug, { sourceId });
+          if (hinted) pages.push({ slug, title: hinted.title, type: hinted.type });
+        }
+        hints.set(key, pages);
+      }
+      const hinted = await inferSubjectFromHints(engine, sourceId, row.visibility, row.fact, hints.get(key)!);
+      if (hinted) { page.link.push({ id: Number(row.id), fact: row.fact, entity_slug: hinted, context: appendContextNote(row.context, 'entity relinked from page links') }); continue; }
+    }
     if (inferred.slug === null) page.misses.push({ id: Number(row.id), reason: inferred.reason });
     else page.link.push({ id: Number(row.id), fact: row.fact, entity_slug: inferred.slug, context: appendContextNote(row.context, `entity relinked from ${inferred.via}`) });
   }

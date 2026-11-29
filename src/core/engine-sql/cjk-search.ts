@@ -40,7 +40,7 @@
 import type { SearchResult } from '../types.ts';
 import { rowToSearchResult } from '../utils.ts';
 import { cjkMatchTerms } from '../cjk.ts';
-import { buildCJKCandidateSql, buildCJKKeywordSql, type CjkKeywordCtx, type CjkKeywordVariant } from '../search/cjk-keyword-sql.ts';
+import { buildCJKCandidateSql, buildCJKKeywordSql, markKeywordTier, type CjkKeywordCtx, type CjkKeywordVariant } from '../search/cjk-keyword-sql.ts';
 import { scopedRead, type ScopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 
@@ -147,6 +147,9 @@ async function bounded<T>(scoped: ScopedReadRunner, ms: number, fn: (exec: Exec)
   }
 }
 
+/** A row as a search result; a tiered statement's row keeps its match tier (keywordTier, GST-4141). */
+const toResult = (row: Record<string, unknown>): SearchResult => markKeywordTier(rowToSearchResult(row), row.match_tier);
+
 async function chunkEstimate(exec: Exec): Promise<number> {
   const [row] = (await exec.unsafe(`SELECT reltuples::bigint AS n FROM pg_class WHERE relname = 'content_chunks' AND relkind = 'r'`, [])).rows as Array<{ n: unknown }>;
   return Number(row?.n ?? -1);
@@ -162,7 +165,7 @@ export async function searchKeywordCJK(
   const started = performance.now();
   const orFallback = ctx.opts?.orFallback === true && cjkMatchTerms(query).length > 1;
   const run = ctx.opts?.cjkKeyword;
-  if (!run) return (await scoped(exec => fullScoring(exec, query, ctx, orFallback))).map(rowToSearchResult);
+  if (!run) return (await scoped(exec => fullScoring(exec, query, ctx, orFallback))).map(toResult);
   const cap = run.candidateCap ?? CJK_CANDIDATE_CAP;
   const report = (meta: Omit<CjkKeywordMeta, 'arm_ms'>) => run.onMeta?.({ ...meta, arm_ms: Math.round(performance.now() - started) });
   const observe = run.onStatementBudget && ((timeoutMs: number, at: number) => run.onStatementBudget!({ timeoutMs, armMs: at - started }));
@@ -177,14 +180,14 @@ export async function searchKeywordCJK(
       report(capped.capHit ? { incomplete: true, reason: 'candidate_budget', capped: true } : { incomplete: false, capped: true });
       return capped.rows;
     });
-    return out.map(rowToSearchResult);
+    return out.map(toResult);
   }
   const full = await bounded(scoped, started + (run.fullBudgetMs ?? (run.deadlineMs * 2) / 3) - performance.now(), exec => fullScoring(exec, query, ctx, orFallback), observe);
   if (full) {
     report({ incomplete: false, capped: false });
-    return full.map(rowToSearchResult);
+    return full.map(toResult);
   }
   const capped = await bounded(scoped, started + run.deadlineMs - performance.now(), exec => cappedScoring(exec, query, ctx, orFallback, cap), observe);
   report(!capped ? { incomplete: true, reason: 'timeout', capped: true } : capped.capHit ? { incomplete: true, reason: 'candidate_budget', capped: true } : { incomplete: false, capped: true });
-  return (capped?.rows ?? []).map(rowToSearchResult);
+  return (capped?.rows ?? []).map(toResult);
 }

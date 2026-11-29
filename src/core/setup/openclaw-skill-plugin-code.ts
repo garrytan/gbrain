@@ -8,7 +8,9 @@
  * changes the plugin code itself.
  */
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 8;
+import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
+
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 9;
 
 export interface LoaderConstants { home: string; libDir: string; statePath: string; logDir: string; gbrainBin: string; gbrainHomeEnv: string | null }
 
@@ -89,7 +91,7 @@ const LOADER_JS = String.raw`// Managed by gbrain setup openclaw; a re-run rewri
 // gbrain-skill-resolver: after each user message, up to a few installed skills that fit it (appendContext),
 // plus the operator's rule line and pinned skills (appendSystemContext) and its session-start brief (appendContext). Mode, pins and agents come from a data-only
 // state file gbrain writes, re-read when it changes, so a mode or pin change never reloads this plugin.
-// Every failure path lets the turn proceed unchanged; no handler waits more than DEADLINE_MS. Each log line
+// Every failure path lets the turn proceed unchanged; no handler waits more than its turn's deadline (deadlineOf). Each log line
 // names the turn's session class (from OpenClaw's memoryAudience and trigger, else the session key's shape),
 // whether the host sent an audience (or the plugin verified the owner by sender id), and each skill's OpenClaw source; never the turn's text. The owner's
 // sessions get the operator rule line and the owner pins every turn, and the session-start brief (the --brief
@@ -103,7 +105,7 @@ import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { appendFile } from 'node:fs/promises';
+import { appendFile, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const HOME = __HOME__;
@@ -114,7 +116,10 @@ const GBRAIN_BIN = __BIN__;
 const GBRAIN_HOME_ENV = __GBRAIN_HOME_ENV__;
 const PLUGIN_VERSION = __PLUGIN_VERSION__;
 const ID = 'gbrain-skill-resolver';
-const DEADLINE_MS = Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS) || 50;
+const TEST_DEADLINE_MS = Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS) || 0;
+const WARM_DEADLINE_MS = ${WARM_DEADLINE_MS};
+const LARGE_CATALOG_SKILLS = ${LARGE_CATALOG_SKILLS};
+const LARGE_CATALOG_DEADLINE_MS = ${LARGE_CATALOG_DEADLINE_MS};
 // The setup self-test checks that the plugin resolves a turn at all, so it waits this long, not a live turn's deadline.
 const SELF_TEST_MS = 10_000;
 const STUCK_AFTER = 3;
@@ -216,7 +221,7 @@ function ensureWorker(s) {
   w.unref();
   w.on('message', (m) => {
     if (m && m.type === 'warm') { if (m.code) log({ outcome: 'error', code: m.code }); return; }
-    if (m && m.type === 'rebuilt') { log({ outcome: 'rebuilt', catalog: m.catalog, code: m.code || null }); if (!m.code) refreshSoon(); return; }
+    if (m && m.type === 'rebuilt') { log({ outcome: 'rebuilt', catalog: m.catalog, code: m.code || null }); if (!m.code) { refreshSkillCount(m.catalog); refreshSoon(); } return; }
     const done = m && waiters.get(m.id);
     if (done) { waiters.delete(m.id); done(m); } else if (m && m.id !== undefined) w.postMessage({ type: 'discard', id: m.id });
   });
@@ -412,7 +417,7 @@ function armFor(a, sessionKey) {
   return bucket(sessionKey) < f ? 'live' : 'control';
 }
 
-function ask(w, msg, ms = DEADLINE_MS) {
+function ask(w, msg, ms) {
   const id = ++seq;
   return new Promise((resolve) => {
     const t = setTimeout(() => { waiters.delete(id); resolve({ id, late: true }); }, ms);
@@ -437,6 +442,30 @@ function pinsCurrent(a) {
     receiptSeen.set(file, seen);
   }
   return typeof a.pins_built_at === 'string' && seen.at === a.pins_built_at;
+}
+
+// How many skills each catalog's newest build holds (its receipt), read off the turn path: a turn takes the last known
+// count and starts a refresh, which re-reads the receipt only when it changed, so the deadline follows the worker's
+// rebuilds without a setup run (each rebuild refreshes it at once). No count yet keeps the tight deadline; a receipt caught
+// mid-write keeps the last count and is read again on the next turn.
+const skillCounts = new Map();
+function refreshSkillCount(catalog) {
+  const file = join(HOME, 'skill-index', String(catalog), 'receipt.json');
+  const known = skillCounts.get(file) || { mtime: -1, skills: 0 };
+  if (known.busy) return;
+  skillCounts.set(file, { ...known, busy: true });
+  stat(file).then(async (st) => {
+    if (st.mtimeMs === known.mtime) return known;
+    const r = JSON.parse(await readFile(file, 'utf8'));
+    return { mtime: st.mtimeMs, skills: r && r.catalog && Number.isInteger(r.catalog.skill_count) ? r.catalog.skill_count : 0 };
+  }).catch(() => ({ mtime: -1, skills: known.skills })).then((next) => { skillCounts.set(file, { mtime: next.mtime, skills: next.skills }); });
+}
+
+function deadlineOf(a) {
+  if (TEST_DEADLINE_MS) return TEST_DEADLINE_MS;
+  refreshSkillCount(a.catalog);
+  const known = skillCounts.get(join(HOME, 'skill-index', String(a.catalog), 'receipt.json'));
+  return known && known.skills > LARGE_CATALOG_SKILLS ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS;
 }
 
 // After the worker rebuilds a catalog (a skill changed), have gbrain re-read what OpenClaw hides from each agent and
@@ -555,17 +584,18 @@ async function resolveTurn(event, ctx, opts) {
   if (!w) return finish({ outcome: 'error', code: 'skill_resolver_worker_unavailable' });
   const reset = resetNext.delete(sessionKey);
   const input = { message: text, session_id: sessionKey, harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, exclude: [...new Set([...pinIds, ...briefIds])].slice(0, 64), shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
-  const reply = await ask(w, { type: 'resolve', input, catalog: a.catalog, deadlineMs: DEADLINE_MS - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
-    audience: tier === 'owner' ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] });
+  const deadline = deadlineOf(a);
+  const reply = await ask(w, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
+    audience: tier === 'owner' ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] }, deadline);
   if (reply.late) {
     if (reset) resetNext.add(sessionKey);
     timeouts += 1;
     if (timeouts >= STUCK_AFTER) { log({ outcome: 'error', code: 'skill_resolver_worker_stuck' }); timeouts = 0; dropWorker(); backoff(); }
-    return finish({ outcome: 'timeout', code: 'skill_resolve_timeout' });
+    return finish({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: deadline });
   }
   timeouts = 0;
   backoffMs = 1000;
-  if (reply.code && !reply.block) return finish({ outcome: 'error', code: reply.code });
+  if (reply.code && !reply.block) return finish({ outcome: 'error', code: reply.code, ...(reply.code === 'skill_resolve_timeout' ? { deadline_ms: deadline } : {}) });
   const names = Array.isArray(reply.names) ? reply.names : [];
   const sources = names.map((n, i) => sourceOf(a, (Array.isArray(reply.paths) && reply.paths[i]) || (a.skill_files && a.skill_files[n])));
   remember(recent, agentId + '\0' + sessionKey, { names: new Set(names), arm, cls, audience }, SESSIONS_MAX);
@@ -674,7 +704,10 @@ export default {
     // copy it deletes at once (tool-discovery at startup), and its contract says such loads start no workers.
     const s = readState();
     const mode = api && api.registrationMode;
-    if (s && existsSync(WORKER_URL) && (mode === undefined || mode === 'full')) ensureWorker(s);
+    if (s && existsSync(WORKER_URL) && (mode === undefined || mode === 'full')) {
+      ensureWorker(s);
+      for (const a of Object.values(s.agents)) if (a && a.mode !== 'off' && a.catalog) refreshSkillCount(a.catalog);
+    }
   },
   async selfTest(agentId, message) {
     const s = readState();

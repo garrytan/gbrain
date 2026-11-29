@@ -128,19 +128,31 @@ export const DEFAULT_CLUSTER_THRESHOLD = 0.85;
  * Idempotent: re-running on the same cluster produces the same
  * chronological order and the same valid_until values. No-op if
  * valid_until is already correct.
+ *
+ * GST-4049: a fact with no event date takes its place at its save time but
+ * never ends a dated one (consolidationCloses), and a close never moves an
+ * expiry the fact already carries (`remember --ttl`) later.
  */
+const eventTime = (f: FactRow): Date => f.valid_from ?? f.created_at;
+
 async function writeValidUntilChain(tx: BrainEngine, cluster: FactRow[]): Promise<void> {
-  const chronological = cluster.filter((f): f is FactRow & { valid_from: Date } => f.valid_from !== null).sort((a, b) => {
-    const t = a.valid_from.getTime() - b.valid_from.getTime();
-    if (t !== 0) return t;
-    return a.id - b.id;
-  });
   const values = new Map((await tx.listConsolidationClaimValues(cluster.map(f => f.id))).map(r => [Number(r.id), r.claim_value]));
-  for (const { member: older, next: newer } of consolidationCloses(chronological, f => ({ text: f.fact, value: values.get(f.id) }))) {
-    // Only UPDATE when the new value would actually change. Avoids
-    // touching updated_at on no-op rewrites and keeps idempotency
-    // observable in the DB (zero affected rows on stable re-run).
-    await tx.setConsolidatedFactValidUntil(newer.valid_from, older.id);
+  const members = [...cluster].sort((a, b) => a.id - b.id);
+  for (const { member: older, next: newer } of consolidationCloses(members, f => ({ text: f.fact, value: values.get(f.id),
+    at: eventTime(f).getTime(), dated: f.valid_from !== null }))) {
+    // GST-4049 (master): the close is written by raw SQL because the engine member setConsolidatedFactValidUntil(validUntil, id) takes a
+    // Date and cannot read the successor's time in SQL (full precision) or keep an earlier expiry (LEAST). Cross-file follow-up: a member
+    // taking (newerId, olderId) in engine-sql/dream-cycle.ts, its Rust store call and the classification.
+    await tx.executeRaw(
+      // The successor's effective time is read in SQL, so the close keeps its full precision. Only UPDATE when the new
+      // value would actually change: no updated_at churn, and zero affected rows on a stable re-run.
+      `UPDATE facts
+         SET valid_until = LEAST(valid_until, s.at)
+        FROM (SELECT COALESCE(valid_from, created_at) AS at FROM facts WHERE id = $1) s
+       WHERE facts.id = $2
+         AND facts.valid_until IS DISTINCT FROM LEAST(facts.valid_until, s.at)`,
+      [newer.id, older.id],
+    );
   }
 }
 
