@@ -140,3 +140,45 @@ export async function outerHandleInsideChildWaitsForGrandchild(engine: BrainEngi
   expect(await engine.getConfig('sibling.k')).toBeNull();
   expect(await engine.getConfig('outer.k')).toBeNull();
 }
+
+/** Below the top-level transaction too: a nested transaction's write made right after its child ended must not overtake its delete held for that child. */
+export async function heldStatementsKeepTheirOrderBelowTheTop(engine: BrainEngine): Promise<void> {
+  await engine.setConfig('order.k', 'original');
+  await engine.transaction(async (tx) => {
+    await tx.transaction(async (child) => {
+      const grandchild = child.transaction(async (g) => { await g.setConfig('grandchild.k', 'kept'); await wait(100); });
+      await wait(20);
+      const unset = child.unsetConfig('order.k'); // held for `grandchild`
+      await grandchild;
+      await child.setConfig('order.k', 'replacement'); // made right after `grandchild` ended: behind the unset
+      await unset;
+    });
+  });
+  expect(await engine.getConfig('grandchild.k')).toBe('kept');
+  expect(await engine.getConfig('order.k')).toBe('replacement'); // overtaken: the held unset removes the replacement
+}
+
+/**
+ * A statement a nested transaction sends through the captured outer handle never queues behind an outer statement that
+ * waits for that same nested transaction: that would wait for itself.
+ */
+export async function capturedOuterHandleInsideChildSkipsOuterWaiter(engine: BrainEngine): Promise<void> {
+  await engine.transaction(async (tx) => {
+    let entered!: () => void; const inside = new Promise<void>((r) => { entered = r; });
+    const child = tx.transaction(async (c) => {
+      entered();
+      await wait(30); // the outer write below is held for this nested transaction meanwhile
+      const grandchild = c.transaction(async (g) => { await g.getConfig('grandchild.k'); await wait(50); });
+      await wait(10);
+      const inner = tx.setConfig('inner.k', 'x'); // captured outer handle, from inside `child`, while `grandchild` is open
+      await grandchild;
+      await inner;
+    });
+    await inside;
+    const outer = tx.setConfig('outer.k', 'x'); // held until `child` ends
+    const outcome = await Promise.race([Promise.all([child, outer]).then(() => 'done'), wait(5_000).then(() => 'stuck')]);
+    expect(outcome).toBe('done');
+  });
+  expect(await engine.getConfig('inner.k')).toBe('x');
+  expect(await engine.getConfig('outer.k')).toBe('x');
+}

@@ -1,7 +1,7 @@
 /**
  * Postgres twin of test/tx-sibling-savepoint-rollback.test.ts: a write sent beside an open nested transaction (a
  * savepoint on the transaction's one connection) was undone when that nested transaction rolled back; it pins the fix
- * (page-state/transactions.ts nestingGate). Needs DATABASE_URL; skips without it.
+ * (page-state/transactions.ts Scope). Needs DATABASE_URL; skips without it.
  */
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -9,10 +9,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import postgres from '#postgres';
+import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { composablePostgresTransaction } from '../../src/core/page-state/transactions.ts';
 import { hasDatabase } from './helpers.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
-import { deleteAfterSiblingFinishedIsKept, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback } from '../helpers/tx-sibling-savepoint.ts';
+import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback } from '../helpers/tx-sibling-savepoint.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
 let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
@@ -33,6 +36,21 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
   test('held statements are sent in the order they were made', async () => { await heldStatementsKeepTheirOrder(engine); }, 60_000);
   test('the outer handle used inside a nested transaction waits for its open child', async () => { await outerHandleInsideChildWaitsForGrandchild(engine); }, 60_000);
   test('one level down: a nested delete beside a rolling-back grandchild stays deleted', async () => { await nestedDeleteSurvivesGrandchildRollback(engine); }, 60_000);
+  test('held statements keep their order below the top-level transaction', async () => { await heldStatementsKeepTheirOrderBelowTheTop(engine); }, 60_000);
+  test('a statement a nested transaction sends through the outer handle does not wait behind an outer statement waiting for it', async () => { await capturedOuterHandleInsideChildSkipsOuterWaiter(engine); }, 60_000);
+  test('with no nested transaction open, statements are sent at once and pipeline on the connection', async () => {
+    const sql = postgres(process.env.DATABASE_URL!, { max: 1 }); // the driver's default pipelining
+    try {
+      await sql.begin(async (raw) => {
+        const tx = composablePostgresTransaction(raw) as unknown as (s: TemplateStringsArray) => Query;
+        const slow = tx`SELECT pg_sleep(0.3)`.execute();
+        const fast = tx`SELECT 1 AS one`.execute();
+        await new Promise((r) => setTimeout(r, 100));
+        expect(fast.state).not.toBeNull(); // written behind the running statement, not held back
+        await Promise.all([slow, fast]);
+      });
+    } finally { await sql.end(); }
+  }, 60_000);
   test('with no nested transaction open, a statement is handed to the driver at once', async () => {
     await engine.transaction(async (tx) => {
       const sql = (tx as unknown as { sql: (s: TemplateStringsArray) => Query }).sql;
@@ -102,5 +120,115 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
       await savepoint;
     });
     expect(await engine.getConfig('outer.k')).toBeNull();
+  }, 60_000);
+  test('the rollback of the top-level transaction rejects a write its nested transaction holds, on a kept reservation', async () => {
+    await engine.setConfig('outer.k', 'before');
+    let held: Promise<string> = Promise.resolve('unset');
+    let finish!: () => void;
+    await engine.withReservedConnection(async (conn) => {
+      let child: Promise<unknown> = Promise.resolve();
+      const failure = await (conn as unknown as { transaction(fn: (tx: BrainEngine) => Promise<unknown>): Promise<unknown> }).transaction(async (tx) => {
+        child = tx.transaction(async (c) => {
+          const grandchild = c.transaction(async (g) => { await g.getConfig('grandchild.k'); await new Promise<void>((r) => { finish = r; }); });
+          await new Promise((r) => setTimeout(r, 20));
+          held = c.unsetConfig('outer.k').then(() => 'sent', () => 'rejected'); // held for `grandchild`
+          await held;
+          await grandchild;
+        }).catch(() => 'child failed');
+        await new Promise((r) => setTimeout(r, 50));
+        throw new Error('the top-level transaction fails');
+      }).catch((error: Error) => error.message);
+      expect(failure).toBe('the top-level transaction fails');
+      finish(); // the grandchild ends after the ROLLBACK, with the reservation still held
+      await child;
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(await held).toBe('rejected');
+    expect(await engine.getConfig('outer.k')).toBe('before'); // sent in autocommit after the ROLLBACK: the delete commits
+  }, 60_000);
+  test('another connection\'s top-level transaction opened inside a nested callback does not hold this connection\'s statements', async () => {
+    let outcome: unknown;
+    await engine.transaction(async (tx) => {
+      await tx.transaction(async (child) => {
+        let finish!: () => void;
+        let entered!: () => void; const inside = new Promise<void>((r) => { entered = r; });
+        const other = engine.transaction(async (b) => { // an independent transaction on another connection
+          await b.transaction(async (nested) => { await nested.getConfig('b.k'); entered(); await new Promise<void>((r) => { finish = r; }); });
+        });
+        await inside;
+        outcome = await Promise.race([child.getConfig('a.k').then(() => 'sent'), new Promise((r) => setTimeout(r, 1_000)).then(() => 'stuck')]);
+        finish();
+        await other;
+      });
+    });
+    expect(outcome).toBe('sent');
+  }, 60_000);
+  test('a write a nested transaction sends through the outer handle is dropped when that nested transaction rolls back first', async () => {
+    let held: Promise<string> = Promise.resolve('unset');
+    await engine.transaction(async (tx) => {
+      await tx.transaction(async (child) => {
+        void child.transaction(async (g) => { await g.getConfig('grandchild.k'); await new Promise((r) => setTimeout(r, 150)); }).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 20));
+        held = tx.setConfig('leak.k', 'x').then(() => 'sent', () => 'rejected'); // the captured outer handle, held for the grandchild
+        throw new Error('the nested transaction rolls back');
+      }).catch(() => 'rolled back');
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(await held).toBe('rejected');
+    expect(await engine.getConfig('leak.k')).toBeNull(); // sent after the rollback: it commits with the outer transaction
+  }, 60_000);
+  test('a nested transaction queued in a nested transaction that rolled back never starts', async () => {
+    let second: Promise<string> = Promise.resolve('unset');
+    await engine.transaction(async (tx) => {
+      await tx.transaction(async (child) => {
+        void child.transaction(async (g) => { await g.getConfig('grandchild.k'); await new Promise((r) => setTimeout(r, 150)); }).catch(() => undefined);
+        second = child.transaction(async (s) => { await s.setConfig('second.k', 'x'); }).then(() => 'ran', () => 'rejected');
+        await new Promise((r) => setTimeout(r, 20));
+        throw new Error('the nested transaction fails while its first child is open');
+      }).catch(() => 'rolled back');
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(await second).toBe('rejected');
+    expect(await engine.getConfig('second.k')).toBeNull(); // it starts at the outer level and commits
+  }, 60_000);
+  (process.platform === 'win32' ? test.skip : test)('a file statement whose savepoint rolled back while the file was read is never sent', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-tx-file-'));
+    const path = join(dir, 'insert.sql');
+    try { execFileSync('mkfifo', [path]); } catch { rmSync(dir, { recursive: true, force: true }); return; } // no mkfifo here
+    let write: Promise<string> = Promise.resolve('unset');
+    let api: unknown;
+    try {
+      await engine.transaction(async (tx) => {
+        await tx.transaction(async (child) => {
+          const sql = (child as unknown as { sql: { file(p: string): Query } }).sql;
+          const query = sql.file(path);
+          api = typeof query.execute;
+          write = Promise.resolve(query).then(() => 'sent', () => 'rejected'); // starts the read now
+          throw new Error('the nested transaction rolls back before the file is read');
+        }).catch(() => 'rolled back');
+        await writeFile(path, "INSERT INTO config (key, value) VALUES ('file.k', 'x')");
+        await write;
+      });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    expect(await write).toBe('rejected');
+    expect(await engine.getConfig('file.k')).toBeNull(); // sent after the rollback: it commits with the outer transaction
+    expect(api).toBe('function'); // still the driver's query, with its API
+  }, 60_000);
+  test('a native savepoint opened through the outer handle inside its own callback opens at once (no self-wait)', async () => {
+    await engine.transaction(async (tx) => {
+      type Sp = { savepoint(fn: (s: unknown) => unknown): Promise<unknown> };
+      const sql = (tx as unknown as { sql: Sp & ((t: TemplateStringsArray) => Query) }).sql;
+      const outcome = await Promise.race([
+        sql.savepoint(() => sql.savepoint(() => sql`SELECT 1 AS one`)).then(() => 'done'),
+        new Promise((r) => setTimeout(r, 2_000)).then(() => 'stuck'),
+      ]);
+      expect(outcome).toBe('done');
+    });
+  }, 60_000);
+  test('a tagged-template savepoint runs its statement in a savepoint', async () => {
+    await engine.transaction(async (tx) => {
+      const sql = (tx as unknown as { sql: { savepoint(s: TemplateStringsArray): Promise<unknown> } }).sql;
+      expect(await sql.savepoint`SELECT 1 AS one`).toEqual([{ one: 1 }]);
+    });
   }, 60_000);
 });
