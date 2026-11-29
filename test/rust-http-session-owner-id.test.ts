@@ -18,6 +18,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { withHttpPrincipalSession } from '../src/core/rust-engine/served/http-session.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { RustEngine } from '../src/core/rust-engine.ts';
 import { ownerEngineCapabilities } from '../src/core/rust-engine/owner-ipc/remote-check.ts';
 
@@ -115,22 +116,18 @@ function ownerClientOf(capabilities: string[]): RustEngine {
 }
 
 describe('an owner\'s client reads the owner\'s mode from its hello (the real RustEngine getter)', () => {
-  const saved = process.env.GBRAIN_RUST_MULTIUSER;
   for (const [label, capabilities, gated] of [
     ['a multi-user owner (remote_check)', ['remote_check', 'multi_writer'], true],
     ['an older multi-user owner (multi_writer only)', ['multi_writer'], true],
     ['a single-user owner', ['served'], false],
   ] as const) {
     test(`${label}: ${gated ? 'another member is refused' : 'the client\'s own environment switch does not gate it'}`, async () => {
-      process.env.GBRAIN_RUST_MULTIUSER = '1';
-      try {
+      await withEnv({ GBRAIN_RUST_MULTIUSER: '1' }, async () => {
         const engine = ownerClientOf([...capabilities]);
         expect(engine.brainMultiuser).toBe(true);
         expect(await run(engine, 'bob-example')).toBe(gated ? 'permission_denied' : 'admitted');
         expect(await run(engine, 'owner-example')).toBe('admitted');
-      } finally {
-        if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
-      }
+      });
     });
   }
 });
