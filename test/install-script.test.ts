@@ -226,6 +226,18 @@ describe.skipIf(TARGET === null)('scripts/install.sh', () => {
     expect(JSON.parse(again.stdout)).toMatchObject({ via: 'existing', brain: 'kept' });
   });
 
+  // Value: protects=a shell with DATABASE_URL set gets no init, so the installer never points a brain at that database;
+  // fails_when=the DATABASE_URL guard is removed or reordered after init; why_new=no install-script test sets a database
+  // URL; seam=none; no_claim=real gbrain init behaviour (fake gbrain binary)
+  test('a database URL in the shell skips brain creation and never runs init', async () => {
+    mode = { archive: false, raw: true, attest: 'ok' };
+    const r = await run(['--json'], { env: { DATABASE_URL: 'postgres://example.invalid/db' } });
+    expect(r.code).toBe(0);
+    expect(r.doc).toMatchObject({ ok: true, brain: 'skipped' });
+    expect(r.log()).not.toContain('run init');
+    expect(existsSync(join(r.home, '.gbrain'))).toBe(false);
+  });
+
   test('usage errors and --uninstall', async () => {
     mode = { archive: false, raw: true, attest: 'ok' };
     expect((await run(['--setup', 'openclaw'])).code).toBe(2);

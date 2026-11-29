@@ -408,6 +408,34 @@ describe('runBinarySelfUpdate: compressed archive', () => {
     });
   });
 
+  // Value: protects=a failed archive download falls back to the attested raw binary; fails_when=the archive catch returns
+  // download_failed instead of falling back; why_new=existing fallback test covers a failed unpack only; seam=none;
+  // no_claim=real network (download mocked; unit only)
+  test('a failed archive download falls back to the attested raw binary', async () => {
+    await withTmp(async (dir) => {
+      const target = join(dir, 'gbrain');
+      writeFileSync(target, 'OLD');
+      const downloaded = new Map<string, string>();
+      const aware = archiveAware(downloaded);
+      const res = await runBinarySelfUpdate(target, {
+        platform: 'linux',
+        arch: 'x64',
+        fetchRelease: async () => ({ tag: 'v9.9.9', assets: WITH_ARCHIVES }),
+        archiveSupported: () => true,
+        extractArchive: () => { throw new Error('must not unpack'); },
+        ...aware,
+        download: async (url: string, dest: string) => {
+          if (url.endsWith('.tar.xz')) throw new Error('HTTP 503');
+          await aware.download(url, dest);
+        },
+      });
+      expect(res.ok).toBe(true);
+      expect([...downloaded.keys()]).toEqual(['https://example.com/linux-x64']);
+      expect(readFileSync(target, 'utf8')).toBe('RAW BINARY');
+      expect(readdirSync(dir)).toEqual(['gbrain']);
+    });
+  });
+
   test('without archive support, or without an archive in the release, only the raw binary is fetched', async () => {
     for (const [assets, supported] of [[WITH_ARCHIVES, false], [ASSETS, true]] as const) {
       await withTmp(async (dir) => {
