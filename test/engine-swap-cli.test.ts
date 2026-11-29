@@ -8,7 +8,7 @@
  * refresh gate has its own test (engine-swap-refresh-drain.test.ts). (4) No seam beyond injected env, home and status.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -233,14 +233,23 @@ describe('engine swap --plan opens only the host brain, and only if it exists', 
 });
 
 describe('a resume from the Rust route reads its run record again once the old primary is locked', () => {
+  // One initialised PGLite brain, copied as each test's old primary.
+  let template = '';
+  let seed: PGLiteEngine;
+  beforeAll(async () => {
+    template = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-template-'));
+    seed = new PGLiteEngine();
+    await seed.connect({ engine: 'pglite', database_path: join(template, 'brain.pglite') });
+    await seed.initSchema();
+    await seed.disconnect();
+  });
+  afterAll(async () => { await seed.disconnect(); rmSync(template, { recursive: true, force: true }); });
+
   /** A real PGLite old primary, a Rust config and a `switched` record; `race` rewrites the record between the first read and the lock. */
   async function resumeWith(race: (record: Record<string, unknown>) => Record<string, unknown>) {
     const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-race-'));
     const old = join(gh, 'old-brain.pglite');
-    const seed = new PGLiteEngine();
-    await seed.connect({ engine: 'pglite', database_path: old });
-    await seed.initSchema();
-    await seed.disconnect();
+    cpSync(join(template, 'brain.pglite'), old, { recursive: true });
     const store = join(gh, 'shadow', 'store');
     const runId = '00000000-0000-4000-8000-0000000000bb';
     const recordPath = join(gh, '.gbrain', 'engine-swap', 'pglite-race', 'run.json');
