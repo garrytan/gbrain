@@ -32,7 +32,7 @@ import { parseFile } from '../transcripts/archive-readers.ts';
 import { configuredSource, type ArchiveRunOpts, type ArchiveRunResult } from '../transcripts/archive.ts';
 import { localDay } from '../transcripts/archive-day.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
-import { HISTORY_MAX_DAYS, HISTORY_DECISION_TTL_MS, clampDays, discover, historyBlocker, historyRoots, importFiles, windowDays, type HistoryFileRef, type LinksEffect } from './history-import.ts';
+import { HISTORY_MAX_DAYS, HISTORY_DECISION_TTL_MS, clampDays, discover, historyBlocker, historyRoots, importFiles, windowDays, type HistoryFileRef, type HistoryHarness, type LinksEffect } from './history-import.ts';
 
 export { HISTORY_BOUNDS, HISTORY_DECISION_TTL_MS, HISTORY_HARNESSES, HISTORY_LOCK_RETRIES, HISTORY_MAX_DAYS, clampDays, historyRoots, type HistoryFileRef, type HistoryHarness, type LinksEffect } from './history-import.ts';
 
