@@ -331,7 +331,9 @@ describe('the swap report names each write type criterion 5 does not compare', (
       // The guest-source record, guest marks and trust allow rules (src/shadow/write-map.ts) are non-pilot writes counted on the other line.
       'guest_sources', 'guest_marks', 'trust_allow_rules',
       // remove_link's manual transition cleanup (removeManualLinkTransitions, src/shadow/write-map.ts) writes link_transitions only, counted on the other line.
-      'link_transitions']);
+      'link_transitions',
+      // The guest promotion link (linkGuestPromotion, src/shadow/write-map.ts) is a non-pilot write counted on the other line.
+      'guest_promotions']);
     const stray = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(writeFamily)
       .filter(f => !named.has(f) && !other.has(f) && !/^(pages|links):[A-Za-z]+$/.test(f));
     expect(stray).toEqual([]);
