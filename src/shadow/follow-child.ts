@@ -37,7 +37,7 @@ interface ApplyEvent {
   digests: Parameters<RustStore['replaceRelationRows']>[5]; fp?: (FingerprintPair | null)[];
 }
 export type FollowEvent = ApplyEvent
-  | { t: 'watermark'; valid: false; reason: string; relation?: string }
+  | { t: 'watermark'; valid: false; reason: string; relation?: string; committed_at?: number }
   | { t: 'depth'; queued: number }
   | { t: 'rpc'; id: number; method: string; args: Record<string, unknown> };
 
@@ -73,6 +73,8 @@ export class FollowChild {
   private lastWrite = 0;
   private fullAt: number | null = null;
   private readonly dirty = new Map<string, number>();
+  /** Relation-level marks not yet settled by a pass: the earliest commit time and how many. A pass that settles them adds one lag sample each, measured from that earliest commit (so a deferred write is never faster in the histogram than it was). */
+  private readonly deferred = new Map<string, { first: number; n: number }>();
   /** Counts everything that can change what the store holds or whether it is covered; a stable read needs it unmoved (`barrier`, `exclusive`). */
   private changes = 0;
   private foreignOffset = 0;
@@ -175,19 +177,28 @@ export class FollowChild {
   private async run(event: FollowEvent): Promise<void> {
     this.syncEpoch();
     if (event.t === 'apply') await this.apply(event);
-    else if (event.t === 'watermark') this.invalidate(event.reason, event.relation);
+    else if (event.t === 'watermark') this.invalidate(event.reason, event.relation, undefined, Number.isFinite(event.committed_at) ? event.committed_at : undefined);
     else if (event.t === 'rpc') await this.rpc(event);
     this.write(false);
   }
 
-  /** `relation` makes only that relation dirty; `until` (default now) is the time a pass must start after to settle it. */
-  private invalidate(reason: string, relation?: string, until = this.now()): void {
+  /**
+   * `relation` makes only that relation dirty; `until` (default now) is the time a pass must start after to settle it.
+   * A relation mark also waits for a lag sample (from `committed`, else now) and, for `facts`, counts a fact write no
+   * fingerprint checks: readiness criterion 7 reads no evidence while those are the only fact writes of the epoch.
+   */
+  private invalidate(reason: string, relation?: string, until = this.now(), committed?: number): void {
     const w = this.file?.watermark;
     if (!w) return;
     this.changes++;
     if (!this.o.owner()) { this.noteForeign(reason); return; }
-    if (relation) this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
-    else this.fullAt = Math.max(this.fullAt ?? 0, until);
+    if (relation) {
+      this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
+      const at = Math.min(committed ?? until, until);
+      const mark = this.deferred.get(relation);
+      if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
+      if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
+    } else this.fullAt = Math.max(this.fullAt ?? 0, until);
     if (!w.valid) return;
     w.valid = false; w.through = null; w.invalidated_reason = reason;
   }
@@ -245,9 +256,26 @@ export class FollowChild {
     this.changes++;
     if (!relations && this.fullAt !== null && this.fullAt < since) this.fullAt = null;
     for (const [relation, at] of this.dirty) if (at < since && (!relations || relations.includes(relation))) this.dirty.delete(relation);
+    const done = this.now();
+    for (const [relation, mark] of this.deferred) {
+      if (this.dirty.has(relation)) continue; // a later mark is still open: the samples wait for the pass that settles it
+      this.deferred.delete(relation);
+      this.sampleLag(done, done - mark.first, mark.n);
+    }
     if (this.fullAt === null && this.dirty.size === 0 && !file.watermark.valid) {
       file.watermark = { valid: true, through: new Date(since).toISOString(), invalidated_reason: null };
     }
+  }
+
+  /** Adds `count` lag samples of `ms` to the epoch and hourly histograms (hours older than a day are dropped). */
+  private sampleLag(at: number, ms: number, count = 1): void {
+    const file = this.file!;
+    const bucket = lagBucket(Math.max(0, ms));
+    const hour = String(Math.floor(at / 3_600_000));
+    file.lag.epoch[bucket] = (file.lag.epoch[bucket] ?? 0) + count;
+    const hourly = file.lag.hours[hour] ??= [];
+    hourly[bucket] = (hourly[bucket] ?? 0) + count;
+    for (const h of Object.keys(file.lag.hours)) if (Number(h) < Number(hour) - 24) delete file.lag.hours[h];
   }
 
   private async apply(e: ApplyEvent): Promise<void> {
@@ -264,12 +292,7 @@ export class FollowChild {
       file.last_seq = e.seq;
       if (result.displaced > 0) this.relationDisplaced(e.relation);
       const at = this.now();
-      const bucket = lagBucket(Math.max(0, at - e.committed_at));
-      const hour = String(Math.floor(at / 3_600_000));
-      file.lag.epoch[bucket] = (file.lag.epoch[bucket] ?? 0) + 1;
-      const hourly = file.lag.hours[hour] ??= [];
-      hourly[bucket] = (hourly[bucket] ?? 0) + 1;
-      for (const h of Object.keys(file.lag.hours)) if (Number(h) < Number(hour) - 24) delete file.lag.hours[h];
+      this.sampleLag(at, at - e.committed_at);
       if (file.watermark.valid) file.watermark.through = new Date(e.committed_at).toISOString();
       if (e.fp) {
         boundary = 'fingerprint';
