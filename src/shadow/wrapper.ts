@@ -23,7 +23,7 @@ import { registerEngineView } from '../core/persistence/switches.ts';
 import { query as renderPgliteTemplate } from '@electric-sql/pglite/template';
 import { callerAccessRecord, scopedSchemaVersion } from '../core/search/private-visibility.ts';
 import { CAPTURE_BUDGET_BYTES, CaptureTooLargeError, encodeArgs, encodeValue } from './codec.ts';
-import { followRaw, followScope, followWrite, laneCall, laneHeld, newTxLane, startedWithin, type FollowContext, type FollowOptions, type Frame, type LaneEntry, type TxLane } from './follow.ts';
+import { followRaw, followReservedTransaction, followScope, followWrite, laneCall, laneHeld, newTxLane, startedWithin, type FollowContext, type FollowOptions, type Frame, type LaneEntry, type TxLane } from './follow.ts';
 import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
@@ -466,13 +466,18 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     return afterCommit(fn.apply(this, args), () => true);
   };
 
-  /** `withReservedConnection`: the callback's connection gets a raw-SQL wrapper whose writes publish when the callback ends. */
+  /**
+   * `withReservedConnection`: the callback's connection gets a raw-SQL wrapper whose writes publish when the callback ends, and its transactions are watched for
+   * renames (`followReservedTransaction`) so a page ref read beside one is not trusted.
+   */
   const wrapReserved = (fn: Function): Function => function shadowReserved(this: unknown, callback: unknown, ...rest: unknown[]) {
     if (typeof callback !== 'function') return fn.apply(engine, [callback, ...rest]);
     return followScope(followCtx(engine, frame, inTransaction), true, (scope) => fn.apply(engine, [
       (conn: any) => (callback as (conn: unknown) => unknown)(
         scope && conn && typeof conn.executeRaw === 'function'
-          ? new Proxy(conn, { get: (target, prop) => (prop === 'executeRaw' ? followRaw(followCtx(target, scope, false), target.executeRaw) : Reflect.get(target, prop, target)) })
+          ? new Proxy(conn, { get: (target, prop) => (prop === 'executeRaw' ? followRaw(followCtx(target, scope, false), target.executeRaw)
+            : (prop === 'transaction' || prop === 'transactionDirect') && typeof target[prop] === 'function' ? followReservedTransaction(followCtx(target, scope, false), target[prop])
+              : Reflect.get(target, prop, target)) })
           : conn),
       ...rest,
     ]));

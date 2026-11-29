@@ -21,6 +21,7 @@ import type { Invalidation, InvalidationSink } from '../src/shadow/invalidations
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { pendingSink } from './helpers/follow-producer.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 
 const ALICE = 'people/alice-example';
@@ -53,15 +54,18 @@ const tagItems = (items: Invalidation[]): Invalidation[] => items.filter((i) => 
 describe('a page ref read after its write', () => {
   test('without a rename beside it, names the page the write changed', async () => {
     const items: Invalidation[] = [];
-    const engine = wrapped({ publish: (b) => { items.push(...b.items); } });
+    const sink = pendingSink((b) => { items.push(...b.items); });
+    const engine = wrapped(sink);
     const a = await pageId(ALICE);
     await engine.addTag(ALICE, 'post-read-tag');
+    await sink.settled();
     expect(tagItems(items)).toEqual([{ kind: 'rows', relation: 'tags', selector: { page_id: a, tag: 'post-read-tag' }, before_keys: null }]);
   });
 
   test('with a rename and a new page at the slug before the read, the tags target is relation-level, never the new page', async () => {
     const items: Invalidation[] = [];
-    const engine = wrapped({ publish: (b) => { items.push(...b.items); } });
+    const sink = pendingSink((b) => { items.push(...b.items); });
+    const engine = wrapped(sink);
     const a = await pageId(ALICE);
     const h = holdPostRead();
     try {
@@ -73,6 +77,7 @@ describe('a page ref read after its write', () => {
       expect(b).not.toBe(a);
       h.go();
       await tagged;
+      await sink.settled();
       // The write changed page a (now at the renamed slug); the read would name b.
       expect((await primary.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM tags WHERE page_id = $1 AND tag = 'post-read-tag'`, [a]))[0]!.n).toBe(1);
       expect(tagItems(items)).toContainEqual({ kind: 'relation', relation: 'tags', reason: 'page_renamed' });
@@ -82,7 +87,8 @@ describe('a page ref read after its write', () => {
 
   test('with a rename already running when the write is sent, the tags target is relation-level', async () => {
     const items: Invalidation[] = [];
-    const engine = wrapped({ publish: (b) => { items.push(...b.items); } });
+    const sink = pendingSink((b) => { items.push(...b.items); });
+    const engine = wrapped(sink);
     const real = primary.updateSlug;
     let go!: () => void; const open = new Promise<void>((r) => { go = r; });
     (primary as unknown as { updateSlug: unknown }).updateSlug = async function held(this: unknown, ...args: unknown[]) { await open; return (real as Function).apply(this, args); };
@@ -91,6 +97,7 @@ describe('a page ref read after its write', () => {
       await engine.addTag(ALICE, 'post-read-tag');
       go();
       await renamed;
+      await sink.settled();
       expect(tagItems(items)).toContainEqual({ kind: 'relation', relation: 'tags', reason: 'page_renamed' });
       expect(tagItems(items).some((i) => i.kind === 'rows')).toBe(false);
     } finally { go(); (primary as unknown as { updateSlug: unknown }).updateSlug = real; }
@@ -98,19 +105,21 @@ describe('a page ref read after its write', () => {
 
   test('a rename inside a transaction stops counting once the transaction ends, committed or rolled back', async () => {
     const items: Invalidation[] = [];
-    const engine = wrapped({ publish: (b) => { items.push(...b.items); } });
+    const sink = pendingSink((b) => { items.push(...b.items); });
+    const engine = wrapped(sink);
     await engine.transaction(async (tx) => { await tx.updateSlug(ALICE, RENAMED); });
     await expect(engine.transaction(async (tx) => { await tx.updateSlug(RENAMED, ALICE); throw new Error('roll back'); })).rejects.toThrow('roll back');
     await engine.updateSlug(RENAMED, ALICE).catch(() => {}); // a rename outside one ends with its call
     items.length = 0;
     const a = await pageId(ALICE);
     await engine.addTag(ALICE, 'post-read-tag');
+    await sink.settled();
     expect(tagItems(items)).toEqual([{ kind: 'rows', relation: 'tags', selector: { page_id: a, tag: 'post-read-tag' }, before_keys: null }]);
   });
 });
 
 describe('the follower while a write waits for its page-id read', () => {
-  test('is not idle and does not settle until the write has published', async () => {
+  test('is not idle and does not settle until the write has published, yet the caller has its result while the read waits', async () => {
     const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => { throw new Error('no child'); } });
     const engine = wrapped(f);
     const h = holdPostRead();
@@ -118,16 +127,16 @@ describe('the follower while a write waits for its page-id read', () => {
       const tagged = engine.addTag(ALICE, 'post-read-tag');
       await h.at; // the primary has the tag now
       expect((await primary.getTags(ALICE)).includes('post-read-tag')).toBe(true);
-      expect(f.published).toBe(0);
+      expect(f.published).toBe(1); // counted when it was sent: a stable rerun that read meanwhile sees it
       expect(f.idle()).toBe(false);
       expect(f.blocked()).toBeNull();
+      await tagged; // never held for the read: a caller holding the only connection would wait on it
       let settled = false;
       const settling = f.settle().then(() => { settled = true; });
       await new Promise((r) => setTimeout(r, 50));
       expect(settled).toBe(false);
+      expect(f.idle()).toBe(false);
       h.go();
-      await tagged;
-      expect(f.published).toBe(1);
       await settling;
       expect(settled).toBe(true);
     } finally { h.go(); h.restore(); }

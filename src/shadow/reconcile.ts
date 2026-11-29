@@ -154,6 +154,8 @@ export class Reconciler {
   /** Fingerprint checks of repaired fact rows that failed (the store or the primary refused); a pass with one restores no coverage. */
   private factCheckFailures = 0;
   private debounce: ReturnType<typeof setTimeout> | null = null;
+  /** A dirty pass is queued and has not started: relations marked meanwhile join it, so dirty passes never pile up behind a long one. */
+  private dirtyQueued = false;
   /** The pending retry of relations whose dirty pass failed its fact check, and how many retries in a row failed it. */
   private retry: ReturnType<typeof setTimeout> | null = null;
   private factRetries = 0;
@@ -192,12 +194,19 @@ export class Reconciler {
     unref(this.debounce);
   }
 
-  /** Runs one dirty pass for every relation marked so far; nothing when another timer already took them. */
+  /**
+   * Queues one dirty pass for every relation marked by the time it starts; nothing when one is already queued (it takes them) or nothing is marked.
+   */
   private runDirty(): void {
-    if (this.dirty.size === 0) return;
-    const relations = [...this.dirty];
-    this.dirty.clear();
-    void this.run('dirty', relations);
+    if (this.dirty.size === 0 || this.dirtyQueued) return;
+    this.dirtyQueued = true;
+    const next = this.chain.then(() => {
+      this.dirtyQueued = false;
+      const relations = [...this.dirty];
+      this.dirty.clear();
+      return relations.length ? this.pass('dirty', relations) : undefined;
+    });
+    this.chain = next.catch(() => undefined);
   }
 
   /**
@@ -506,6 +515,8 @@ export class Reconciler {
     for (;;) {
       const generation = nextGeneration();
       const from: readonly string[] | null = after;
+      // A write still on its way to the follower when the interval is read (or sent while it is repaired) is not a miss: the store had not been told yet.
+      const quiet = this.o.follower?.quietMark() ?? 0;
       const rows: KeysetRow[] = await this.read((tx) => readKeysetRows(tx, read, from, size));
       // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.
       const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
@@ -515,7 +526,7 @@ export class Reconciler {
       if (result.repaired) {
         rec.repaired_rows += result.repaired;
         rec.repaired_by_relation[rp.relation] = (rec.repaired_by_relation[rp.relation] ?? 0) + result.repaired;
-        if (validAtStart) rec.follower_misses += result.repaired;
+        if (validAtStart && (this.o.follower?.quietSince(quiet) ?? true)) rec.follower_misses += result.repaired;
         onRepaired?.(); // saved before anything else is read: the interval's own checkpoint below does not come after the last one
       }
       if (hi === null) return displaced;

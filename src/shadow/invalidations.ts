@@ -10,7 +10,10 @@
 export type Invalidation =
   /** Rows of `relation` whose columns equal `selector` (compared as text). `before_keys` are the primary-key tuples
    *  (text) of the rows that matched before the write, or null when the write only inserts or updates in place. */
-  | { kind: 'rows'; relation: string; selector: Record<string, string>; before_keys: string[][] | null }
+  | { kind: 'rows'; relation: string; selector: Record<string, string>; before_keys: string[][] | null;
+      /** The write may have deleted rows the selector matched, whose keys nobody read: the follower deletes the row the selector names when it
+       *  is the relation's whole primary key, and otherwise marks the whole relation dirty. */
+      deletes?: true }
   | { kind: 'relation'; relation: string; reason: string }
   | { kind: 'invalid'; reason: string };
 
@@ -20,10 +23,11 @@ export interface InvalidationSink {
   /** Never throws, never awaited. */
   publish(batch: InvalidationBatch): void;
   /**
-   * A write whose items are published only after a read that follows its call (follow.ts, page refs) takes this before the call is sent and calls the
-   * returned function once its items are published: until then the sink is not idle, so nothing judges the store as caught up with a write it has not seen.
+   * A write whose items are published only after a read that follows its call (follow.ts, page refs) takes this before the call is sent, with the items
+   * it plans (`planned`: what it may change). It publishes its items through the returned function (once), with the time its call committed. Until
+   * then the sink is not idle, and every batch published after this call waits behind it, so batches still reach the follower in commit order.
    */
-  pend?(): () => void;
+  pend?(planned: readonly Invalidation[]): (items: readonly Invalidation[], committedAt: number) => void;
 }
 
 let seqCounter = 0;
@@ -45,6 +49,7 @@ export function mergeItems(items: readonly Invalidation[]): Invalidation[] {
     const key = selectorKey(item.relation, item.selector);
     const seen = out.get(key);
     if (!seen || seen.kind !== 'rows') { out.set(key, { ...item }); continue; }
+    if (item.deletes) seen.deletes = true;
     if (item.before_keys) {
       const have = new Set((seen.before_keys ?? []).map((k) => JSON.stringify(k)));
       const added = item.before_keys.filter((k) => !have.has(JSON.stringify(k)));

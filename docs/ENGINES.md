@@ -2160,10 +2160,17 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   one-connection pool, so the serving pool is never used), and applied to the Rust store, so stored ids and fact
   fingerprints stay identical. A rolled-back transaction changes nothing. Shadow follow never delays a write: the write is sent in the
   same tick as its call, so a later write can never reach the brain ahead of it. Outside a transaction, the page ids a write names are
-  read after it answers, before it returns, and a write that can delete rows is described relation-level (`delete_relation_level`): its
-  tables get a table-level recheck, because naming the rows it removed would need a read before the write. If a rename ran beside the
-  write, that read could name a page that took the slug afterwards, so the target is relation-level (`page_renamed`) instead. Until
-  such a write has published, the follower does not report itself idle or settled. Inside a transaction nothing is read: such a write is described relation-level
+  read after it answers, and its caller has the result without waiting for that read. Such a write takes a seat in the follower when it
+  is sent: its batch number, and its count as a page or link write, are taken then, the batch carries the time the call answered, and
+  every batch published after it waits behind the seat, so the store is never told of a later write first. A seat not filled within
+  60 seconds becomes an `invalid` batch (`pend_timeout`). A write that can delete rows names its selector as a delete (`deletes`):
+  when the selector is the table's whole primary key (`unsetConfig`), the follower deletes that row from the store; otherwise its table
+  gets a table-level recheck, because naming the rows it removed would need a read before the write. If a rename ran beside the
+  write, that read could name a page that took the slug afterwards, so the target is relation-level (`page_renamed`) instead. A
+  reserved connection's transaction counts as a rename from its first call that may rename until it settles, and so does a rename sent
+  on a transaction that already ended, until that call settles. Until such a write has published, the follower does not report itself
+  idle or settled, and a reconcile interval read while one waits counts none of its repairs as follower misses. A relation marked for
+  a recheck while a dirty pass is queued joins that pass. Inside a transaction nothing is read: such a write is described relation-level
   (`pre_read_busy`), so each table it writes gets a table-level recheck, and when any write of a transaction is
   described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
   awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in

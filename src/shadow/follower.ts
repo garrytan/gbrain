@@ -13,13 +13,15 @@ import { quoteIdent, type DigestPlan } from '../core/persistence/graduation-dige
 import type { SeedFollowKey, SeedPlan, SeedRelationPlan } from '../core/rust-engine/store.ts';
 import { hasFingerprintFunctions, type FingerprintPair } from './fingerprints.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
-import type { Invalidation, InvalidationBatch, InvalidationSink } from './invalidations.ts';
+import { mergeItems, nextSeq, type Invalidation, type InvalidationBatch, type InvalidationSink } from './invalidations.ts';
 import type { ReadSource } from './read-pool.ts';
 import { relationRead } from './seed.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
 export const FOLLOW_QUEUE_BOUND = 1024;
 export const FOLLOW_CHUNK_KEYS = 500;
+/** How long a pended write may hold its seat: past this its batch is a whole-mirror `invalid` (a full pass repairs it) and the batches behind it go on. */
+export const PEND_TIMEOUT_MS = 60_000;
 const FOLLOW_CHUNK_BYTES = 2 * 1024 * 1024;
 /** The relations a write comparison reads back (write-compare.ts `readBack`): pages and the links among them. */
 const COMPARED_RELATIONS: ReadonlySet<string> = new Set(['pages', 'links']);
@@ -60,6 +62,11 @@ export interface FollowerOptions {
 }
 
 type RowsItem = Extract<Invalidation, { kind: 'rows' }>;
+/** Whether `item`'s selector columns are exactly `rp`'s primary key. */
+const selectsKey = (item: RowsItem, rp: SeedRelationPlan): boolean => {
+  const columns = Object.keys(item.selector);
+  return columns.length === rp.key.length && rp.key.every((k) => k in item.selector);
+};
 interface ReadRow { key: string[]; values: Record<string, string | null>; fp?: FingerprintPair }
 
 export class ShadowFollower implements InvalidationSink {
@@ -73,8 +80,13 @@ export class ShadowFollower implements InvalidationSink {
    * The write sampler's `generation` (attach.ts `writeGeneration`): this process's own bookkeeping (journal, effect and lease rows, a link's transition rows, the journal members' declarations and locks) does not move it.
    */
   pageLinkWrites = 0;
-  /** Writes sent whose items wait for the read that follows the call (`pend`), each settled once it has published. */
-  private readonly pending = new Set<Promise<void>>();
+  /**
+   * Batches in `seq` order that wait to be queued: a seat (`pend`, `batch` null until its write fills it) and every batch published behind an open seat.
+   * Only the front is ever queued, so the child gets batches in the order their writes were sent, and never certifies a time past a write it has not seen.
+   */
+  private readonly waiting: Array<{ batch: InvalidationBatch | null; done?: Promise<void> }> = [];
+  /** Seats taken so far (`pend`): `quietSince` compares it. */
+  private pends = 0;
   private readonly queue: InvalidationBatch[] = [];
   private draining: Promise<void> | null = null;
   private lastSeq: number | null = null;
@@ -101,6 +113,17 @@ export class ShadowFollower implements InvalidationSink {
     try {
       this.published++;
       if (batch.items.some(movesComparedRows)) this.pageLinkWrites++;
+      if (this.waiting.length) {
+        if (this.waiting.length >= FOLLOW_QUEUE_BOUND) { this.invalidate('queue_overflow'); return; }
+        this.waiting.push({ batch });
+        return;
+      }
+      this.enqueue(batch);
+    } catch { /* the follower never fails a write */ }
+  }
+
+  private enqueue(batch: InvalidationBatch): void {
+    try {
       if (this.closed) {
         // Only a write the store follows is lost: a relation outside the seed plan (a lease, a queue) never reaches it.
         if (!this.planNow || batch.items.some((item) => item.kind === 'invalid' || this.planNow!.has(item.relation))) { this.lastInvalidatedAt = Date.now(); this.lost('published_after_close'); }
@@ -112,25 +135,53 @@ export class ShadowFollower implements InvalidationSink {
     } catch { /* the follower never fails a write */ }
   }
 
-  /** A write was sent whose items are published after a read (follow.ts); the returned function (once) ends that wait. */
-  pend(): () => void {
+  /**
+   * A write whose items are published after a read (follow.ts) takes a seat as it is sent: its batch number is taken now, and it counts now as a write that may move a
+   * compared row (`planned`), so a write comparison that starts before it publishes sees it. The returned function (once) fills the seat with its items and the time its
+   * call committed; every batch published meanwhile waits behind it. A seat not filled within PEND_TIMEOUT_MS becomes an `invalid` batch.
+   */
+  pend(planned: readonly Invalidation[]): (items: readonly Invalidation[], committedAt: number) => void {
+    const seat: { batch: InvalidationBatch | null; done?: Promise<void> } = { batch: null };
     let release!: () => void;
-    const done = new Promise<void>((resolve) => { release = resolve; });
-    this.pending.add(done);
-    return () => { if (this.pending.delete(done)) release(); };
+    seat.done = new Promise<void>((resolve) => { release = resolve; });
+    const seq = nextSeq();
+    this.pends++;
+    this.published++;
+    const counted = planned.some(movesComparedRows);
+    if (counted) this.pageLinkWrites++;
+    this.waiting.push(seat);
+    const fill = (items: readonly Invalidation[], committedAt: number): void => {
+      try {
+        if (seat.batch) return;
+        clearTimeout(timer);
+        if (!counted && items.some(movesComparedRows)) this.pageLinkWrites++;
+        seat.batch = { seq, committed_at: committedAt, items: mergeItems(items) };
+        release();
+        while (this.waiting[0]?.batch) this.enqueue(this.waiting.shift()!.batch!);
+      } catch { /* the follower never fails a write */ }
+    };
+    const timer = setTimeout(() => fill([{ kind: 'invalid', reason: 'pend_timeout' }], Date.now()), PEND_TIMEOUT_MS);
+    (timer as { unref?: () => void }).unref?.();
+    return fill;
   }
 
   /** Nothing published is still queued or being read and sent, no sent write waits to publish, and no lost send waits to be reported as an invalidation. */
-  idle(): boolean { return this.queue.length === 0 && this.draining === null && this.pending.size === 0 && this.pendingInvalid === null; }
+  idle(): boolean { return this.queue.length === 0 && this.draining === null && this.waiting.length === 0 && this.pendingInvalid === null; }
 
   /** Why `idle()` cannot become true by waiting: a lost send is waiting to be reported with the next batch, and none is queued or pending. */
-  blocked(): string | null { return this.queue.length === 0 && this.draining === null && this.pending.size === 0 ? this.pendingInvalid : null; }
+  blocked(): string | null { return this.queue.length === 0 && this.draining === null && this.waiting.length === 0 ? this.pendingInvalid : null; }
 
   /** Resolves when every sent write has published and everything published so far has been read and sent (or shed). */
   async settle(): Promise<void> {
-    await Promise.all([...this.pending]); // the writes sent so far, not later ones: a steady stream of writes cannot hold this forever
+    await Promise.all(this.waiting.map((w) => w.done)); // the writes sent so far, not later ones: a steady stream of writes cannot hold this forever
     while (this.draining) await this.draining;
   }
+
+  /** A mark for `quietSince`: -1 while a sent write waits to publish. */
+  quietMark(): number { return this.waiting.length ? -1 : this.pends; }
+
+  /** True when no write has waited to publish since `mark` was taken: nothing the store lacked then was still on its way. */
+  quietSince(mark: number): boolean { return mark >= 0 && this.waiting.length === 0 && this.pends === mark; }
 
   /**
    * The coverage watermark must go invalid: something was lost or cannot be described. With a `relation` only that
@@ -168,6 +219,7 @@ export class ShadowFollower implements InvalidationSink {
     this.lastSeq = batch.seq;
     if (!this.probed) { this.probed = true; try { this.o.onFirstBatch?.(); } catch { /* best effort */ } }
     if (this.pendingInvalid && this.send({ t: 'watermark', valid: false, reason: this.pendingInvalid })) this.pendingInvalid = null;
+    if (batch.items.length === 0) return; // a pended write that changed nothing: its batch keeps `seq` whole
     const plan = await this.plan();
     const byRelation = new Map<string, RowsItem[]>();
     for (const item of batch.items) {
@@ -176,7 +228,15 @@ export class ShadowFollower implements InvalidationSink {
         if (!plan.has(item.relation)) continue;
         this.invalidate('relation_dirty', item.relation, batch.committed_at);
         try { this.o.onDirty?.(item.relation); } catch { /* best effort */ }
-      } else if (plan.has(item.relation)) byRelation.set(item.relation, [...(byRelation.get(item.relation) ?? []), item]);
+      } else if (plan.has(item.relation)) {
+        // A delete names the rows it removed only when its selector is the relation's whole key; otherwise the relation is rechecked.
+        if (item.deletes && !selectsKey(item, plan.get(item.relation)!)) {
+          this.invalidate('relation_dirty', item.relation, batch.committed_at);
+          try { this.o.onDirty?.(item.relation); } catch { /* best effort */ }
+          continue;
+        }
+        byRelation.set(item.relation, [...(byRelation.get(item.relation) ?? []), item]);
+      }
     }
     for (const [relation, items] of byRelation) await this.applyRows(batch, plan.get(relation)!, items);
   }
@@ -210,6 +270,7 @@ export class ShadowFollower implements InvalidationSink {
         group.tuples.push(columns.map((c) => item.selector[c]!));
         groups.set(columns.join('\0'), group);
         for (const key of item.before_keys ?? []) wanted.set(JSON.stringify(key), key);
+        if (item.deletes) { const key = rp.key.map((k) => item.selector[k]!); wanted.set(JSON.stringify(key), key); } // gone from the primary: deleted from the store
       }
       for (const { columns, tuples } of groups.values()) await this.readWhere(tx, read, columns, tuples, found);
       const before = [...wanted.values()].filter((k) => k.length === read.key.length);

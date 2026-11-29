@@ -95,25 +95,25 @@ describe('committed writes publish once after commit', () => {
     expect(h.batches[1]!.committed_at).toBeGreaterThan(0);
   });
 
-  test('deletePage is sent at once, reads nothing and marks the pages relation (naming the removed rows would need a read before the call)', async () => {
+  test('deletePage is sent at once, reads nothing and names the deleted page by its selector (the follower rechecks pages: the selector is not its key)', async () => {
     await engine.putPage('people/carol', PAGE('Carol'));
     const h = followHarness(engine);
     await h.engine.deletePage('people/carol');
     expect(await engine.getPage('people/carol')).toBeNull();
     expect(h.rawCalls).toEqual([]);
     expect(h.batches).toHaveLength(1);
-    expect(rows(h.batches[0]!.items, 'pages')).toEqual([]);
-    expect(h.batches[0]!.items).toContainEqual({ kind: 'relation', relation: 'pages', reason: 'delete_relation_level' });
+    expect(h.batches[0]!.items).toContainEqual({ kind: 'rows', relation: 'pages', selector: { source_id: 'default', slug: 'people/carol' }, before_keys: null, deletes: true });
+    expect(h.batches[0]!.items.filter((i) => i.kind === 'relation' && i.relation === 'pages')).toEqual([]);
   });
 
-  test('removeTag marks the tags relation and still names the page row', async () => {
+  test('removeTag names the removed tag row after the call (a delete) and still names the page row', async () => {
     await engine.putPage('people/dan', PAGE('Dan'));
     await engine.addTag('people/dan', 'vip');
     const h = followHarness(engine);
     await h.engine.removeTag('people/dan', 'vip');
     const items = h.batches[0]!.items;
-    expect(items).toContainEqual({ kind: 'relation', relation: 'tags', reason: 'delete_relation_level' });
-    expect(rows(items, 'tags')).toEqual([]);
+    const id = String((await engine.executeRaw<{ id: unknown }>(`SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/dan'`))[0]!.id);
+    expect(rows(items, 'tags')).toEqual([{ kind: 'rows', relation: 'tags', selector: { page_id: id, tag: 'vip' }, before_keys: null, deletes: true }]);
     expect(rows(items, 'pages')).toHaveLength(1);
   });
 
@@ -454,7 +454,7 @@ describe('selectors match the real schema', () => {
     await h.engine.deleteFactsForPage('people/nina', 'default');
     await h.engine.deletePages(['people/nina', 'companies/orbit'], { sourceId: 'default' });
     const items = h.batches.flatMap((b) => b.items);
-    const deleted = [...new Set(items.filter((i) => i.kind === 'relation' && i.reason === 'delete_relation_level').map((i) => (i as { relation: string }).relation))].sort();
+    const deleted = [...new Set(items.filter((i) => i.kind === 'rows' && i.deletes).map((i) => (i as { relation: string }).relation))].sort();
     expect(deleted).toEqual(expect.arrayContaining(['config', 'content_chunks', 'links', 'pages', 'tags']));
     expect(rows(items, 'content_chunks').flatMap((i) => i.before_keys ?? [])).toEqual([]);
     expect(rows(items, 'pages').flatMap((i) => i.before_keys ?? [])).toEqual([]);

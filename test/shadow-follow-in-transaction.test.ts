@@ -3,7 +3,7 @@
  * handle (writerAdminStore, worktreeClaimStore, publicationJournalStore) sends its statements on the transaction's connection without passing the
  * wrapper's hold point, so a failed pre-read rolled back a store write after the caller saw it succeed. An in-transaction followed write is
  * relation-level (`pre_read_busy`) instead, published once the transaction commits and never after a rollback. Outside a transaction no read runs
- * before the call either (test/shadow-follow-no-delay.test.ts): a delete is relation-level (`delete_relation_level`).
+ * before the call either (test/shadow-follow-no-delay.test.ts): a delete names its selector with `deletes`, and the follower decides.
  *
  * Authoring gate (docs/TESTING.md): (1) protects "with shadow on, a store write the caller saw succeed is saved, as with shadow off" and "an
  * in-transaction followed write is rechecked table by table after commit, and not at all after a rollback". (2) Fails when an in-transaction followed
@@ -106,7 +106,7 @@ describe('shadow follow inside a transaction: no pre-read', () => {
     expect(rolledBack.items).toEqual([]);
   }, 30_000);
 
-  test('outside a transaction, with write sampling off, a followed delete is sent at once, saves what shadow off saves and is relation-level', async () => {
+  test('outside a transaction, with write sampling off, a followed delete is sent at once, saves what shadow off saves and names its selector as a delete', async () => {
     const scenario = async (engine: BrainEngine) => {
       await engine.deletePage(ALICE);
       return { page: await primary.getPage(ALICE) };
@@ -115,8 +115,8 @@ describe('shadow follow inside a transaction: no pre-read', () => {
     await reseed();
     const rig = followed();
     expect(await scenario(rig.engine)).toEqual(off);
-    expect(rig.items).toContainEqual({ kind: 'relation', relation: 'pages', reason: 'delete_relation_level' });
-    expect(rig.items.some((i) => i.kind === 'rows' && i.relation === 'pages')).toBe(false);
+    expect(rig.items).toContainEqual({ kind: 'rows', relation: 'pages', selector: { source_id: 'default', slug: ALICE }, before_keys: null, deletes: true });
+    expect(rig.items.filter((i) => i.kind === 'rows' && i.relation === 'pages' && !i.deletes)).toEqual([]);
     expect(rig.items.some((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')).toBe(false);
   }, 30_000);
 });

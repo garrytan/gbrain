@@ -20,7 +20,7 @@ import { displacedClosure, FollowChild, type FollowStore } from '../src/shadow/f
 import { appendPass, buildFollowStatus, lagBucket, lagP99, NOT_RUN_PROBE, readFollowerFile, type FollowStatus } from '../src/shadow/follow-status.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
-import type { Invalidation } from '../src/shadow/invalidations.ts';
+import { nextSeq, type Invalidation } from '../src/shadow/invalidations.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
@@ -741,5 +741,105 @@ describe('relation-level writes in the readiness evidence', () => {
     f.publish({ seq: 1, committed_at: 4_242, items: [{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }] });
     await f.settle();
     expect(sent.find((l) => l.t === 'watermark')).toEqual({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 4_242 });
+  });
+});
+
+/**
+ * A write that reads its page ids after its call (follow.ts) takes a seat in the follower as it is sent (`pend`). Its batch number and its
+ * page/link count are taken then; every batch published behind it waits, so the child never certifies a time past a write it has not seen.
+ */
+describe('a seat taken by a write that reads after its call', () => {
+  const PLAN = { relations: [{ relation: 'pages', key: ['id'] }, { relation: 'config', key: ['key'] }], carried: [], not_copied: [], gap_columns: [] };
+  const rig = () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PLAN as never });
+    return { f, dirtyAt: () => sent.filter((l) => l.reason === 'relation_dirty').map((l) => l.committed_at) };
+  };
+  const level = (relation: string): Invalidation => ({ kind: 'relation', relation, reason: 'pre_read_busy' });
+
+  test('a batch published while an earlier write\'s seat is open waits behind it, and both reach the child in the order their writes were sent', async () => {
+    const { f, dirtyAt } = rig();
+    const fill = f.pend([]);
+    f.publish({ seq: nextSeq(), committed_at: 200, items: [level('config')] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(dirtyAt()).toEqual([]);
+    expect(f.idle()).toBe(false);
+    fill([level('pages')], 100);
+    await f.settle();
+    expect(dirtyAt()).toEqual([100, 200]);
+    expect(f.idle()).toBe(true);
+  });
+
+  test('a seat filled with nothing keeps the batch numbers whole and sends nothing', async () => {
+    const { f, dirtyAt } = rig();
+    f.pend([])([], 1);
+    f.publish({ seq: nextSeq(), committed_at: 2, items: [level('pages')] });
+    await f.settle();
+    expect(dirtyAt()).toEqual([2]);
+    expect(f.blocked()).toBeNull();
+  });
+
+  test('`pageLinkWrites` and `published` move when the write is sent, once, so a write comparison that starts before it publishes sees it', () => {
+    const { f } = rig();
+    const links: Invalidation = { kind: 'relation', relation: 'links', reason: 'planned' };
+    const fill = f.pend([links]);
+    expect([f.published, f.pageLinkWrites]).toEqual([1, 1]);
+    fill([{ kind: 'rows', relation: 'links', selector: { from_page_id: '1' }, before_keys: null }], 1);
+    expect([f.published, f.pageLinkWrites]).toEqual([1, 1]);
+    // A write planned to touch only tags that turns out to name a page row still counts, once, when it fills.
+    const tags = f.pend([{ kind: 'relation', relation: 'tags', reason: 'planned' }]);
+    expect(f.pageLinkWrites).toBe(1);
+    tags([{ kind: 'rows', relation: 'pages', selector: { id: '1' }, before_keys: null }], 2);
+    tags([{ kind: 'rows', relation: 'pages', selector: { id: '1' }, before_keys: null }], 3);
+    expect([f.published, f.pageLinkWrites]).toEqual([2, 2]);
+  });
+
+  test('the quiet mark: no mark while a seat is open, and a mark is broken by any seat taken after it', () => {
+    const { f } = rig();
+    expect(f.quietMark()).toBe(0);
+    expect(f.quietSince(f.quietMark())).toBe(true);
+    const fill = f.pend([]);
+    expect(f.quietMark()).toBe(-1);
+    expect(f.quietSince(-1)).toBe(false);
+    fill([], 1);
+    const mark = f.quietMark();
+    expect(f.quietSince(mark)).toBe(true);
+    f.pend([])([], 2); // taken and filled between the mark and the check
+    expect(f.quietSince(mark)).toBe(false);
+  });
+});
+
+describe('dirty passes', () => {
+  test('relations marked while a pass runs join one queued dirty pass, never one pass per debounce', async () => {
+    jest.useFakeTimers();
+    try {
+      const dir = tmp();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let states = 0;
+      const rpc = (async (method: string) => {
+        if (method === 'state') { states++; if (states === 1) await gate; }
+        throw Object.assign(new Error('stop here'), { code: 'stopped' });
+      }) as never;
+      const reconciler = new Reconciler({ dir, rpc, reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => undefined } });
+      const flush = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+      const running = reconciler.run('full');
+      await flush();
+      expect(states).toBe(1);
+      for (const relation of ['pages', 'links', 'link_relationships']) {
+        reconciler.markDirty(relation);
+        jest.advanceTimersByTime(2_100);
+        await flush();
+      }
+      release();
+      await running;
+      await flush();
+      expect(states).toBe(2); // the full pass, then one dirty pass for all three
+      reconciler.markDirty('tags');
+      jest.advanceTimersByTime(2_100);
+      await flush();
+      expect(states).toBe(3); // a mark after the queued pass started gets its own
+      reconciler.stop();
+    } finally { jest.useRealTimers(); }
   });
 });

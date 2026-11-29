@@ -5,10 +5,11 @@
  * A write member is planned from its arguments (write-map.ts), and the primary call runs in the same tick as the wrapper
  * call: the follower never delays a primary call, so a later call can never reach the database ahead of it. Outside a
  * transaction, page refs become page ids by a read AFTER the call resolves, before its items are published (a page the
- * call removed or renamed is then not found, and that target is relation-level). A target that can delete rows is
- * relation-level (`delete_relation_level`): naming the rows it removed would need a read before the call. Inside a
- * transaction a write whose rows need a query is relation-level (`pre_read_busy`). The primary call's outcome is
- * returned as is. Items go to the innermost open frame: a nested transaction frame merges into its parent
+ * call removed or renamed is then not found, and that target is relation-level). The call's outcome reaches its caller
+ * without waiting for that read; the write holds its place in the sink's batch order from the moment it is sent (`pend`).
+ * A target that can delete rows carries `deletes`: the follower deletes the row its selector names when the selector is
+ * the relation's whole key, and rechecks the relation otherwise. Inside a transaction a write whose rows need a query
+ * (a page ref or a delete) is relation-level (`pre_read_busy`). The primary call's outcome is returned as is. Items go to the innermost open frame: a nested transaction frame merges into its parent
  * when it resolves and is dropped when it rejects, and the outermost frame publishes after the commit. A write outside
  * any transaction publishes right after it resolves; if it rejects it publishes the relation-level answer for the
  * tables it may have touched, because part of its work (a failure receipt) may have committed on its own.
@@ -77,6 +78,8 @@ export interface Frame {
   readonly parent: Frame | null;
   /** On the outermost frame: renames sent inside its transaction (`beginRename`); they count as running until it ends. */
   renames?: number;
+  /** Set on the outermost frame once its scope settled: a rename sent on it later (a call on a closed transaction) runs only until it settles. */
+  ended?: boolean;
 }
 
 export interface FollowContext {
@@ -214,11 +217,14 @@ function renameState(ctx: FollowContext): RenameState {
 const RENAMES = new Set(['updateSlug']);
 const outermost = (frame: Frame): Frame => { let f = frame; while (f.parent) f = f.parent; return f; };
 
-/** Marks a rename as running from now; the returned function (once) ends it. Inside a transaction it runs until the outermost frame ends (`followScope`). */
+/**
+ * Marks a rename as running from now; the returned function (once) ends it. Inside an open transaction it runs until the outermost frame ends (`followScope`).
+ * Outside one (a reserved connection's own statements commit one by one) or on a transaction already ended, it runs until the call settles.
+ */
 function beginRename(ctx: FollowContext): () => void {
   const state = renameState(ctx);
-  if (ctx.frame) {
-    const root = outermost(ctx.frame);
+  const root = ctx.frame && ctx.inTransaction ? outermost(ctx.frame) : null;
+  if (root && !root.ended) {
     if (!root.renames) { state.running++; state.seq++; }
     root.renames = (root.renames ?? 0) + 1;
     return () => {};
@@ -241,11 +247,55 @@ function renaming(ctx: FollowContext, call: () => unknown): () => unknown {
   };
 }
 
+const RESERVED_TX = new Set(['transaction', 'transactionDirect']);
+/** Whether a call named `name` with `args` may give a page's slug to another page: a rename, raw SQL on `pages` or SQL nothing can read, or a write nothing describes. */
+function mayRename(name: string, args: unknown[]): boolean {
+  if (RENAMES.has(name)) return true;
+  const kind = memberKind(name);
+  if (kind === 'raw') { try { return rawItems(args[0]).some((item) => item.kind === 'invalid' || item.relation === 'pages'); } catch { return true; } }
+  return kind === 'schema' || (kind === 'unmapped' && !RESERVED_TX.has(name) && !journalItems(name));
+}
+
+/**
+ * `transaction` on a reserved connection: its writes are not followed, but a rename in it can still hand a slug to another page while a page ref is
+ * read. The first call in it that may rename (`mayRename`) marks a rename as running until the transaction settles, or, sent after it settled, until
+ * the call settles. Nested transactions are watched the same way. The outcome is returned as is.
+ */
+export function followReservedTransaction(ctx: FollowContext, transaction: Function): Function {
+  return function reservedTransaction(this: unknown, callback: unknown, ...rest: unknown[]) {
+    if (typeof callback !== 'function' || !isFollowActive(ctx)) return transaction.apply(ctx.engine, [callback, ...rest]);
+    const standalone: FollowContext = { ...ctx, frame: null, inTransaction: false };
+    let end: (() => void) | null = null;
+    let settled = false;
+    const finish = (): void => { settled = true; end?.(); };
+    const watch = (tx: unknown): unknown => (!tx || typeof tx !== 'object' ? tx : new Proxy(tx, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (typeof value !== 'function' || typeof prop !== 'string') return value;
+        if (RESERVED_TX.has(prop)) return (cb: unknown, ...more: unknown[]) => value.apply(target, [typeof cb === 'function' ? (inner: unknown) => cb(watch(inner)) : cb, ...more]);
+        return (...args: unknown[]) => {
+          let renames = true;
+          try { renames = mayRename(prop, args); } catch { /* treat it as a rename */ }
+          if (!renames) return value.apply(target, args);
+          if (settled) return renaming(standalone, () => value.apply(target, args))();
+          end ??= beginRename(standalone);
+          return value.apply(target, args);
+        };
+      },
+    }));
+    let out: unknown;
+    try { out = transaction.apply(ctx.engine, [(tx: unknown) => (callback as (tx: unknown) => unknown)(watch(tx)), ...rest]); } catch (error) { finish(); throw error; }
+    if (isThenable(out)) out.then(finish, finish);
+    else finish();
+    return out;
+  };
+}
+
 /** The rename position a page ref read after a call is checked against: null when a rename is running now (no read after the call can be trusted). */
 const renameMark = (ctx: FollowContext): number | null => { const state = renameState(ctx); return state.running > 0 ? null : state.seq; };
 const renamedSince = (ctx: FollowContext, mark: number | null): boolean => mark === null || renameState(ctx).seq !== mark;
 
-/** Resolves page refs in targets (none deletes rows) to row items; reads page ids on `engine` after the call. Throws on a query failure. */
+/** Resolves page refs in targets to row items (a delete keeps `deletes`); reads page ids on `engine` after the call. Throws on a query failure. */
 async function resolveTargets(engine: any, targets: Target[]): Promise<Invalidation[]> {
   const refs = new Map<string, PageRef>();
   for (const target of targets) for (const value of Object.values(target.sel ?? {})) if (value instanceof PageRef) refs.set(pageKey(value), value);
@@ -262,7 +312,7 @@ async function resolveTargets(engine: any, targets: Target[]): Promise<Invalidat
       if (text === undefined || text === null) return { kind: 'relation', relation: target.relation, reason: 'page_unresolved' };
       sel[column] = String(text);
     }
-    return { kind: 'rows', relation: target.relation, selector: sel, before_keys: null };
+    return { kind: 'rows', relation: target.relation, selector: sel, before_keys: null, ...(target.del ? { deletes: true as const } : {}) };
   });
 }
 
@@ -272,8 +322,8 @@ interface Planned { items: Invalidation[]; after: Target[] }
 const hasPageRef = (t: Target): boolean => Object.values(t.sel ?? {}).some((v) => v instanceof PageRef);
 
 /**
- * Plans a non-late write. Never throws and never reads: any failure is the relation-level answer. A target that deletes rows is relation-level
- * (`delete_relation_level`); a target with page refs is resolved after the call, outside a transaction. Inside one, a write with either kind is
+ * Plans a non-late write. Never throws and never reads: any failure is the relation-level answer. A target that deletes rows carries `deletes`;
+ * a target with page refs is resolved after the call, outside a transaction or reserved connection. Inside one, a write with either kind is
  * relation-level (`pre_read_busy`), so no savepoint read runs and no call of the transaction waits for one.
  */
 function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[]): Planned {
@@ -285,13 +335,12 @@ function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[]): Planned {
     if (targets.length > MAX_TARGETS) return fallback('too_many_rows');
     // Inside a transaction there is no read: a savepoint read could roll back a statement sent beside it (a store handle's). The written tables get
     // a table-level recheck instead.
-    if (ctx.inTransaction && targets.some((t) => t.del || hasPageRef(t))) return fallback('pre_read_busy');
+    if ((ctx.inTransaction || ctx.frame) && targets.some((t) => t.del || hasPageRef(t))) return fallback('pre_read_busy');
     const planned: Planned = { items: [], after: [] };
     for (const t of targets) {
       if (!t.sel) planned.items.push({ kind: 'relation', relation: t.relation, reason: 'relation_level' });
-      else if (t.del) planned.items.push({ kind: 'relation', relation: t.relation, reason: 'delete_relation_level' });
       else if (hasPageRef(t)) planned.after.push(t);
-      else planned.items.push({ kind: 'rows', relation: t.relation, selector: t.sel as Record<string, string>, before_keys: null });
+      else planned.items.push({ kind: 'rows', relation: t.relation, selector: t.sel as Record<string, string>, before_keys: null, ...(t.del ? { deletes: true as const } : {}) });
     }
     return planned;
   } catch {
@@ -313,26 +362,25 @@ function lateItems(spec: WriteSpec, args: unknown[], result: unknown): Invalidat
 
 /**
  * Runs `call` at once, then collects `early` (plus `late(result)`, plus what `after` reads) once it resolves; a standalone rejection publishes
- * `onReject`. `after` never rejects; the call's result is returned once its items are collected, so a write has published when its caller sees it.
+ * `onReject`. The call's outcome is returned as it arrives, never held for `after`: a caller holding the only connection (a PGLite transaction)
+ * could otherwise wait on a read that waits on it. A write with `after` takes a seat on the sink before it is sent (`pend`, given `planned`),
+ * so nothing published after it reaches the follower first, and fills it once the read is done. `after` never rejects.
  */
-function track(ctx: FollowContext, call: () => unknown, early: Invalidation[], late: (result: unknown) => Invalidation[], onReject: Invalidation[], after?: () => Promise<Invalidation[]>): unknown {
-  // A write that publishes after its read keeps the sink from idling from before it is sent until it has published, so no check sees the primary changed
-  // while the follower looks caught up.
-  let release = (): void => {};
-  if (after) { try { release = ctx.follow.sink.pend?.() ?? release; } catch { /* fail open */ } }
-  const publish = (items: Invalidation[]): void => { collect(ctx, items); release(); };
-  const rejected = (): void => { if (!ctx.inTransaction) collect(ctx, onReject); release(); };
+function track(ctx: FollowContext, call: () => unknown, early: Invalidation[], late: (result: unknown) => Invalidation[], onReject: Invalidation[], after?: () => Promise<Invalidation[]>, planned: Invalidation[] = []): unknown {
+  let fill: ((items: readonly Invalidation[], committedAt: number) => void) | null = null;
+  if (after) { try { fill = ctx.follow.sink.pend?.([...early, ...planned]) ?? null; } catch { /* fail open */ } }
+  const publish = (items: Invalidation[], committedAt: number): void => { try { if (fill) fill(items, committedAt); else collect(ctx, items); } catch { /* fail open */ } };
+  const rejected = (): void => { if (fill) publish(onReject, Date.now()); else if (!ctx.inTransaction) collect(ctx, onReject); };
+  const resolved = (result: unknown): void => {
+    if (!after) { collect(ctx, [...early, ...late(result)]); return; }
+    const committedAt = Date.now();
+    const items = [...early, ...late(result)];
+    void after().then((read) => publish([...items, ...read], committedAt));
+  };
   let out: unknown;
   try { out = call(); } catch (error) { rejected(); throw error; }
-  if (!isThenable(out)) {
-    if (!after) collect(ctx, [...early, ...late(out)]);
-    else { const items = [...early, ...late(out)]; void after().then((read) => publish([...items, ...read])); }
-    return out;
-  }
-  return out.then(
-    (result) => (after ? after().then((read) => { publish([...early, ...late(result), ...read]); return result; }) : (collect(ctx, [...early, ...late(result)]), result)),
-    (error) => { rejected(); throw error; },
-  );
+  if (!isThenable(out)) { resolved(out); return out; }
+  return out.then((result) => { resolved(result); return result; }, (error) => { rejected(); throw error; });
 }
 
 /** The wrapper for a member the write map covers or must report as unmapped. */
@@ -358,7 +406,7 @@ export function followWrite(ctx: FollowContext, name: string, fn: Function): Fun
     // running beside the call can hand the slug to another page before the read, so the read then names the wrong page: the target is relation-level.
     const level = (reason: string): Invalidation[] => planned.after.map((t): Invalidation => ({ kind: 'relation', relation: t.relation, reason }));
     const after = () => resolveTargets(ctx.engine, planned.after).then((read) => (renamedSince(ctx, mark) ? level('page_renamed') : read), () => level('post_read_failed'));
-    return track(ctx, call, planned.items, late, rejectItems, after);
+    return track(ctx, call, planned.items, late, rejectItems, after, level('planned'));
   };
 }
 
@@ -411,7 +459,9 @@ export function followScope(ctx: FollowContext, keepOnReject: boolean, run: (fra
   };
   // The renames sent inside an outermost transaction end with it, after its items are published (or dropped with a rollback).
   const end = (): void => {
-    if (frame.parent || !frame.renames) return;
+    if (frame.parent) return;
+    frame.ended = true;
+    if (!frame.renames) return;
     frame.renames = 0;
     const state = renameState(ctx);
     state.running--;

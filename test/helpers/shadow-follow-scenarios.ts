@@ -191,6 +191,24 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect(entries.some((e) => e.generation === base + 2)).toBe(true);
       } finally { await r.close(); }
     }, 90_000);
+
+    test('unsetConfig of a known key deletes that row from the store by its key: no table recheck, and the next full pass repairs nothing', async () => {
+      const dirty: string[] = [];
+      const r = await rig({ dirty: (relation) => dirty.push(relation) });
+      try {
+        await r.wrapped.setConfig('follow_unset_probe', 'v');
+        await r.settle();
+        expect(await r.rust.getConfig('follow_unset_probe')).toBe('v');
+        await r.wrapped.unsetConfig('follow_unset_probe');
+        await r.settle();
+        expect(dirty).toEqual([]);
+        expect(await r.rust.getConfig('follow_unset_probe')).toBeNull();
+        await tick();
+        const pass = await r.reconciler.run('full');
+        expect(pass.error).toBeUndefined();
+        expect(pass.repaired_rows).toBe(0);
+      } finally { await r.close(); }
+    }, 90_000);
   });
 
   describe('writes inside a transaction (no pre-read)', () => {
@@ -490,6 +508,23 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
         expect(status(r).reconcile.consecutive_clean_full_passes).toBe(2);
       } finally { await r.close(); }
+    }, 90_000);
+
+    test('a row repaired while a sent write still waits to publish is not a follower miss: the follower had not been told yet', async () => {
+      const r = await rig();
+      let second: ((items: [], committedAt: number) => void) | null = null;
+      try {
+        const first = r.follower.pend([]); // a write sent, its page-id read not done
+        const pass = r.reconciler.run('full'); // waits for the writes sent so far: only the first
+        await new Promise((resolve) => setTimeout(resolve, 0)); // the pass has started waiting
+        second = r.follower.pend([]); // sent after the pass began waiting: the pass does not wait for it
+        await ctx.primary().executeRaw(`UPDATE pages SET title = 'Changed While Waiting' WHERE slug = 'people/alice-example'`);
+        first([], Date.now());
+        const rec = await pass;
+        expect(rec.error).toBeUndefined();
+        expect(rec.repaired_rows).toBe(1);
+        expect(rec.follower_misses).toBe(0);
+      } finally { second?.([], Date.now()); await r.close(); }
     }, 90_000);
 
     test('each interval is its own short read, and nothing talks to the store while a read is open', async () => {

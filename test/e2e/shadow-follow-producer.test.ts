@@ -121,17 +121,16 @@ d('shadow follow producer on Postgres', () => {
     expect(rows(h.batches[0]!.items, 'pages').map((i) => i.selector.slug)).toEqual(['people/cara']);
   }, 60_000);
 
-  test('deletePage and removeTag mark their relations instead of reading the rows they remove first', async () => {
+  test('deletePage and removeTag name what they remove as deletes, never reading the rows first', async () => {
     await engine.putPage('people/erin', PAGE('Erin'));
     await engine.addTag('people/erin', 'vip');
     const h = followHarness(engine);
+    const id = String((await engine.executeRaw<{ id: unknown }>(`SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/erin'`))[0]!.id);
     await h.engine.removeTag('people/erin', 'vip');
     await h.engine.deletePage('people/erin');
     expect(await engine.getPage('people/erin')).toBeNull();
-    expect(h.batches[0]!.items).toContainEqual({ kind: 'relation', relation: 'tags', reason: 'delete_relation_level' });
-    expect(rows(h.batches[0]!.items, 'tags')).toEqual([]);
-    expect(h.batches[1]!.items).toContainEqual({ kind: 'relation', relation: 'pages', reason: 'delete_relation_level' });
-    expect(rows(h.batches[1]!.items, 'pages')).toEqual([]);
+    expect(rows(h.batches[0]!.items, 'tags')).toEqual([{ kind: 'rows', relation: 'tags', selector: { page_id: id, tag: 'vip' }, before_keys: null, deletes: true }]);
+    expect(rows(h.batches[1]!.items, 'pages')).toEqual([{ kind: 'rows', relation: 'pages', selector: { source_id: 'default', slug: 'people/erin' }, before_keys: null, deletes: true }]);
   }, 60_000);
 
   test('raw SQL write targets reach the batch and a failed write publishes relation-level', async () => {
