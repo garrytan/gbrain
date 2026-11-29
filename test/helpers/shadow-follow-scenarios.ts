@@ -917,6 +917,16 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         } finally { await base.close(); await r.close(); }
       }, 90_000);
 
+      test('a dirty pass for one relation survives the same race: the interval is read again and written again, and the pass does not fail', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: true, failEvery: false });
+        try {
+          const pass = await reconciler.run('dirty', ['tags']);
+          expect(pass.error).toBeUndefined();
+          expect(writes.length).toBe(2);
+          expect(writes[1]!.generation).toBeGreaterThan(writes[0]!.generation);
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
       test('a store that keeps refusing is tried the bounded number of times (one write and three re-reads), and then the pass fails as before', async () => {
         const { r, base, writes, calls, reconciler } = await raced({ deleteOnce: false, failEvery: true });
         try {
@@ -946,6 +956,40 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         } finally { await base.close(); await r.close(); }
       }, 90_000);
     });
+
+    // A failed full pass is put on record and its resume point removed, so the retry that follows it is a fresh pass even when it asks to resume.
+    test('a full pass that fails partway leaves no resume point, so its retry walks the whole brain again', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        let digests = 0;
+        const failing = new Reconciler({
+          dir: r.dir, reads: base, follower: r.follower, intervalRows: 2,
+          rpc: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+            if (method === 'relationDigest' && ++digests === 3) throw Object.assign(new Error('disk full'), { code: 'store_io' });
+            return r.rpc<T>(method, args);
+          },
+        });
+        const passes = readPasses(r.dir).length;
+        const failed = await failing.run('full', undefined, { resume: true });
+        expect(failed.error).toContain('store_io');
+        expect(readPasses(r.dir)).toHaveLength(passes + 1);
+        expect(existsSync(join(r.dir, 'reconcile', 'progress.json'))).toBe(false);
+        let retryDigests = 0;
+        let firstLo: unknown = 'unset';
+        const retry = await new Reconciler({
+          dir: r.dir, reads: base, follower: r.follower, intervalRows: 2,
+          rpc: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+            if (method === 'relationDigest' && ++retryDigests === 1) firstLo = args?.lo;
+            return r.rpc<T>(method, args);
+          },
+        }).run('full', undefined, { resume: true });
+        expect(retry.error).toBeUndefined();
+        expect(retry.id).not.toBe(failed.id); // a resumed pass keeps the id of the one it continues
+        expect(firstLo).toBeNull(); // it starts at the beginning of the first relation
+        expect(retryDigests).toBeGreaterThan(3); // and reads more than the three intervals the failed pass got through
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
 
     test('it repairs a missing row and an extra row', async () => {
       const r = await rig();
