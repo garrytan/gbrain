@@ -28,7 +28,7 @@ import { openReadSource, type ReadSource } from '../../src/shadow/read-pool.ts';
 import { installWriterHooks } from '../../src/shadow/writer-hooks.ts';
 import { confirmSeal, quietSince, sealMark } from '../../src/shadow/seal.ts';
 import * as sealModule from '../../src/shadow/seal.ts';
-import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../../src/shadow/seed.ts';
+import { readSeedRecord, SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../../src/shadow/seed.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
 const preparedUrl = process.env.GBRAIN_TEST_PREPARED_DATABASE_URL ?? '';
@@ -210,6 +210,55 @@ d('the seal change token on Postgres', () => {
     expect(await sealAt(basis)).toEqual({ token: basis! });
     expect(await quietSince(deps(), basis)).toEqual({ ok: true });
   }, 60_000);
+
+  // The relations every session writes just by running: settings, the consumer heartbeat, the notifier lease, and the writer
+  // evidence the hooks add for each write. None is brain content, so a session that wrote only these has nothing to
+  // re-verify (seal.ts `SEAL_BOOKKEEPING_RELATIONS`). The seal's relation list is what the seed copied, so these tests
+  // seed a record that names them (a brain whose seed plan names one is the case that matters).
+  const BOOKKEEPING = ['config', 'persistence_consumers', 'sync_notifier_leases', 'engine_writer_sessions', 'engine_writer_observations'];
+  const seedNaming = (names: string[]): void => {
+    const seed = readSeedRecord(dir)!;
+    const relations = { ...seed.relations };
+    for (const name of names) relations[name] = { rows_read: 0, imported: 0, skipped: 0, dropped: 0, unmapped_columns: [] };
+    writeSeedRecord(dir, { ...seed, relations });
+  };
+  /** What a running session writes to the bookkeeping relations, from a connection that has gone by the time the seal is read. */
+  async function bookkeepingSession(app: string, alsoWrite?: string): Promise<void> {
+    const sql = connection(app);
+    await sql`INSERT INTO config (key, value) VALUES ('session-bookkeeping', '1') ON CONFLICT (key) DO UPDATE SET value = '1'`;
+    await sql`INSERT INTO persistence_consumers (host_id, pid, nonce, kind, mode, started_at, renewed_at, host_json_path, persistence_home, version)
+      VALUES (gen_random_uuid(), 4242, 'seal-bookkeeping', 'serve', 'full', now(), now(), '/seal/host.json', '/seal', '0.60.100.0')`;
+    await sql`INSERT INTO sync_notifier_leases (host_id, owner_id, resident_kind, pid, expires_at) VALUES ('seal-bookkeeping-host', 'owner-1', 'serve', 4242, now() + interval '1 hour')`;
+    // What a wrapped session's writer observer records about itself (the hooks add the sessions row on their own).
+    await sql`INSERT INTO engine_writer_observations (host_id, application_name, process_kind, gbrain_version) VALUES ('seal-bookkeeping-host', ${app}, 'serve', '0.60.100.0')`;
+    if (alsoWrite) await sql.unsafe(alsoWrite);
+    await finish(sql, app);
+  }
+  const countersOf = (basis: string, name: string): string => JSON.stringify(Object.entries((JSON.parse(basis) as { rels: Record<string, Record<string, unknown> | null> }).rels[name] ?? {}).filter(([k]) => ['ins', 'upd', 'del'].includes(k)));
+
+  test('a session that wrote only the bookkeeping relations seals, and the next start accepts the seal', async () => {
+    seedNaming(BOOKKEEPING);
+    const basis = (await readBasis())!;
+    expect(typeof basis).toBe('string');
+    await bookkeepingSession('psql-bookkeeping');
+    // The test cannot pass for the wrong reason: the counters of all five relations did move since the basis.
+    const after = (await readBasis())!;
+    for (const name of BOOKKEEPING) expect([name, countersOf(after, name)]).not.toEqual([name, countersOf(basis, name)]);
+    expect(await sealAt(basis)).toEqual({ token: basis });
+    expect(await quietSince(deps(), basis)).toEqual({ ok: true });
+  }, 60_000);
+
+  test('control: the same session that also wrote a relation the seal counts is still refused (writes_since_verified)', async () => {
+    seedNaming(BOOKKEEPING);
+    const basis = (await readBasis())!;
+    await bookkeepingSession('psql-bookkeeping-and-more', 'INSERT INTO seal_probe_rel (id) VALUES (7)');
+    expect(await sealAt(basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('the bookkeeping relations are named once, in one exported constant', () => {
+    const names = (sealModule as unknown as { SEAL_BOOKKEEPING_RELATIONS?: readonly string[] }).SEAL_BOOKKEEPING_RELATIONS;
+    expect([...(names ?? [])].sort()).toEqual([...BOOKKEEPING].sort());
+  });
 
   test('control: nothing changed, the seal is confirmed and no revoke follows', async () => {
     const token = await sealed();
