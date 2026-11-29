@@ -1,0 +1,10 @@
+# Held proofs, named exclusions and named differences for the served remote proof inventory (lane L3b); read by
+# scripts/served-remote-proof-inventory.ts. status: held (a proof waits on another lane's change), excluded (the member
+# keeps no byte-compare row, for the named reason) or difference (served and in-process answer differently by ruling;
+# a note, not a proof). case: `-` for a row about the member, else the parity case the row holds (file: title); a case
+# row and a difference row never change the member's status. Every row names its owner and the date it was set.
+# Keep rows sorted (LC_ALL=C) and unique.
+member	status	owner	date	case	reason
+readBeliefCoverageEvents	held	L3	2026-11-29	-	L3 has an unpushed g1 change on this member (red test 0db23853fa, then a grant filter); its proof is taken after that lands
+readGuestMarks	difference	L3	2026-11-29	-	served refuses out-of-scope ids (permission_denied read_out_of_scope); in-process returns their marks; engine members are not caller-scoped in process
+readGuestMarks	held	L3 (cause 2); trunk sync + L3 (cause 1)	2026-11-29	served-remote-pages-policy: a remote member reads guest notes through get_page, search and list_pages, a soft-deleted one included, as the in-process read does	both served routes answer engine_capability_missing for all four reads. Cause 1: the guest stamp reads raw SQL (stamp-readable.ts:33 executeRaw); the typed readGuestRefPages comes with trunk sync 24, then L3 puts it on the remote read list with a guard. Cause 2: served refuses readGuestMarks on a soft-deleted guest page the caller may read, and loadGuestMarks swallows the refusal (marker.ts:129-130); L3 g1. The case is committed unchanged, pinned byte for byte, once both fixes are on multiuser
