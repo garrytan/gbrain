@@ -41,7 +41,7 @@ async function insertOwnerToken(engine: BrainEngine, name: string, token: string
  *
  * The token row and both owner keys commit in one transaction, so a mint that runs beside another never drops the
  * other's id or expiry. A client of the store's owner (a brain server runs) cannot open a transaction over the owner
- * socket: there the mint writes step by step and then reads both keys again; a token whose id or expiry is missing is
+ * socket: there the mint writes step by step and then reads the owner list again; a token whose id is missing is
  * revoked and the mint fails. An expiring owner token is refused there: a lost expiry would let the token in for good.
  */
 export async function mintOwnerServerToken(engine: BrainEngine, name: string, opts: { expiresAt?: number } = {}): Promise<{ token: string; id: string }> {
@@ -56,8 +56,11 @@ export async function mintOwnerServerToken(engine: BrainEngine, name: string, op
   }
   const id = await insertOwnerToken(engine, name, token, undefined);
   if (!(await ownerTokenIds(engine)).has(id)) {
-    await engine.revokeAccessTokensNamed(name).catch(() => undefined);
-    throw new Error(`another owner token was created at the same time and the owner list lost this one (${name}); it was revoked, so create it again`);
+    let revoked = 'it was revoked';
+    try { await engine.revokeAccessTokensNamed(name); } catch (error) {
+      revoked = `revoking it failed too (${error instanceof Error ? error.message : String(error)}), so revoke it by name`;
+    }
+    throw new Error(`another owner token was created at the same time and the owner list lost this one (${name}); ${revoked}, then create it again`);
   }
   return { token, id };
 }
