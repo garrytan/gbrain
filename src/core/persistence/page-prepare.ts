@@ -41,6 +41,7 @@ import { assertPurgeParams } from './purge-params.ts';
 import { authorizeWrite, slugDisclosable } from './authority.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
+import { isTeamRuleSlug } from '../rules/record.ts';
 import { admitActionFrontmatter } from '../ledger/admission.ts';
 import { remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsHeld } from './page-visibility.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
@@ -188,12 +189,13 @@ function putProvenance(row: WriteRequest, snapshot: PageSnapshot | null, parsed:
   const managedPut = row.operation === 'put_page' && !!row.worktree_id;
   keepStoredProvenance(parsed.frontmatter, snapshot?.page.frontmatter);
   if (!managedPut) return undefined;
+  const first = snapshot?.page;
+  if (row.authority.remote && first && !(first.source_kind && first.ingested_via && first.ingested_at)) return undefined;
   const tags = [...new Set([...(snapshot?.tags ?? []), ...parsed.tags])].sort();
   if (snapshot && !snapshot.page.deleted_at && digest(canonical(snapshot.page, snapshot.tags)) === digest(canonical(parsed, tags))) {
     return undefined;
   }
   const string = (value: unknown) => typeof value === 'string' && value ? value : undefined;
-  const first = snapshot?.page;
   const via = row.authority.remote ? 'mcp:put_page' : 'put_page';
   // Historical frontmatter was caller-controlled. Only trusted provenance
   // columns may supply a prior channel or timestamp for the first-write record.
@@ -208,6 +210,16 @@ function putProvenance(row: WriteRequest, snapshot: PageSnapshot | null, parsed:
   const { ingested_at, ...channel } = stamp;
   Object.assign(parsed.frontmatter, ingested_at ? stamp : channel);
   return stamp;
+}
+/**
+ * #10330: an edit of a stored page is not a new ingestion, so the import keeps its first-ingest columns. A managed
+ * put_page stamps the first write's provenance (putProvenance), so its import keeps them too, and the provenance update
+ * keeps a stored ingested_at as the column holds it (microseconds; a JS Date keeps milliseconds). A remote put, append
+ * or capture is not an ingestion either, so it keeps them as well (GST-4037 item D).
+ */
+function keepsIngestColumns(row: WriteRequest): boolean {
+  return row.operation === 'edit_page' || (row.operation === 'put_page' && !!row.worktree_id)
+    || (row.authority.remote && ['put_page', 'append_page', 'capture'].includes(row.operation));
 }
 function serverOwnsProvenance(row: WriteRequest): boolean {
   return (row.operation === 'put_page' && !!row.worktree_id) || (row.authority.remote === true && CALLER_CONTENT_OPERATIONS.includes(row.operation));
@@ -608,7 +620,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       // #6693: a committed Git change sync has not imported yet (another agent's commit), on a page that records its file.
       if (!adopt.length) {
         // GST-1582: read before the check, so a write held for the import never waits on a commit the check already saw imported.
-        const [source] = await engine.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id=$1', [row.source_id]);
+        const source = { last_commit: await (await engine.refreshStore()).sourceLastCommit(row.source_id) };
         if (await waitingOnWhile(options.clock, 'git', () => committedPendingImport(engine, row.source_id, root, path, options.clock?.signal))) throw pendingImportRefusal(row, options.remote === true, source?.last_commit ?? '', { root, path });
       }
       // #8109: drift confined to ordinary frontmatter keys never blocks a write that leaves the frontmatter alone.
@@ -640,7 +652,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
  */
 async function heldFileRefusal(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'slug'>, root: string, path: string,
   kind: 'drift' | 'occupied', remote: boolean): Promise<OperationError | null> {
-  const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [row.source_id]);
+  const incarnation = await (await engine.refreshStore()).sourceIncarnation(row.source_id);
+  const source = incarnation === null ? null : { incarnation };
   const hold = source ? await readGitHold(engine, row.source_id, source.incarnation, relative(root, path).split(sep).join('/')) : null;
   if (!hold) return null;
   const effect = kind === 'drift' ? `page ${row.slug} keeps its last good revision and` : `page ${row.slug} does not exist yet and its path`;
@@ -1221,6 +1234,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     source_kind: typeof p.source_kind === 'string' ? p.source_kind : null,
     source_uri: typeof p.source_uri === 'string' ? p.source_uri : null,
     ingested_via: typeof p.ingested_via === 'string' ? p.ingested_via : null,
+    keepIngestColumns: keepsIngestColumns(row),
+    content_author: row.authority.remote ? `mcp:${row.operation}` : typeof p.content_author === 'string' ? p.content_author : typeof p.ingested_via === 'string' ? p.ingested_via : null,
     ...(gateTrust ? { writeGate: gateInput(gateTrust, row.id) } : {}),
     // Provenance compares the caller's page with the stored one, so it runs before the server's trust marker is stamped.
     prepareFrontmatter: page => {
@@ -1228,7 +1243,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       suppliedTrustMarker = page.frontmatter.trust_tier;
       if (labelGuard) heldLabels = holdPrivacyLabels(page.frontmatter, snapshot?.page.frontmatter, labelGuard);
       stampPageTrustMarker(row, page.frontmatter, trust, storedTier, snapshot?.page.frontmatter);
-      defaultSourceWriterReaders(defaultSourceWriter, page.frontmatter, snapshot?.page, defaultSourceOwner, ownerRewrite);
+      defaultSourceWriterReaders(isTeamRuleSlug(row.slug) ? null : defaultSourceWriter, page.frontmatter, snapshot?.page, defaultSourceOwner, ownerRewrite);
       admitPolicyFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type); admitRuleFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type);
       admitActionFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type);
       if (privateRequest) assertPrivateRequestKept(row, page.frontmatter);
@@ -1329,7 +1344,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         async () => pinMode ? (await tx.executeRaw<{ mode: string | null }>(`UPDATE sources SET config=CASE WHEN config->>'slug_root_mode' IS NULL
           THEN jsonb_set(${SOURCE_CONFIG_OBJECT_SQL},'{slug_root_mode}',to_jsonb($2::text)) ELSE config END WHERE id=$1 RETURNING config->>'slug_root_mode' AS mode`,
         [row.source_id, pinMode]))[0] : undefined,
-        async () => { if (provenance) await tx.stampPageIngest(row.slug, { sourceId: row.source_id, sourceKind: provenance.source_kind, ingestedVia: provenance.ingested_via, ingestedAt: provenance.ingested_at }); },
+        async () => { if (provenance) await tx.stampPageIngest(row.slug, { sourceId: row.source_id, sourceKind: provenance.source_kind, ingestedVia: provenance.ingested_via, ingestedAt: provenance.ingested_at, keepIngestedAt: snapshot?.page.ingested_at != null }); },
         async () => { if (lean) ({ removedTimeline, contested } = projectedRows(await project?.(tx, applied?.pageId))); },
       ]) as [unknown, { mode: string | null } | undefined, unknown, unknown];
       if (pinMode && pinned?.mode !== pinMode) throw pageRefusal('revision_conflict', 'The source slug-root mode changed during preparation.', row,

@@ -99,6 +99,7 @@ export function renderPlanText(p: SwapPlan): string {
     ...(p.policy.brain_ref ? [`Brain reference (binds a dated override): ${p.policy.brain_ref}`] : []),
     `Capability report: Rust serves ${p.capability_report.served.length} capabilities; ${p.capability_report.lost.length ? `not served: ${p.capability_report.lost.map(l => `${l.capability} (${l.members.length} member(s))`).join(', ')}` : 'nothing this brain uses is lost'}`,
     `Expected write pause: about ${p.write_pause.seconds} s (${p.write_pause.basis})`,
+    ...(p.managed_known_losses ?? []).map(loss => `Managed mode on a Rust brain, known loss: ${loss}`),
     ...p.blockers.map(b => `Blocked: ${b.reason} (${b.detail}): ${SWAP_RECOVERY[b.reason].blocker}`),
     p.reason ? `A run would refuse with engine_swap_refused (${p.reason}): ${SWAP_RECOVERY[p.reason].blocker}` : 'READY is evidence, not permission: the swap needs its own approval.',
     `Way back: ${p.way_back.statement}`,
@@ -147,7 +148,7 @@ function freeBytes(path: string): number | null {
   try { const s = statfsSync(path); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
 }
 
-export interface EngineSwapCliDeps extends Pick<SwapPlanInputs, 'readShadowStatus' | 'now' | 'policy' | 'rustServes'> {
+export interface EngineSwapCliDeps extends Pick<SwapPlanInputs, 'readShadowStatus' | 'now' | 'policy' | 'rustServes' | 'clock' | 'sleep'> {
   env?: Readonly<Record<string, string | undefined>>;
   home?: string;
   /** Directory whose file system the plan reports free space for (default: home). */
@@ -314,7 +315,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     const plan = await planEngineSwap(engine, {
       // The one status builder `gbrain engine shadow status --json` prints (src/shadow/status-document.ts).
       readShadowStatus: deps.readShadowStatus ?? (async (primary) => (await readConfiguredShadowStatus(() => (configured ? toEngineConfig(configured) : null), deps.now, primary)) as ShadowStatus | null),
-      now: deps.now, policy: deps.policy, rustServes: deps.rustServes,
+      now: deps.now, policy: deps.policy, rustServes: deps.rustServes, clock: deps.clock, sleep: deps.sleep,
       envNames, services,
       disk: { path: dataDir, free_bytes: dataDir ? freeBytes(dataDir) : null },
       remoteMcpConfigured: !!configured?.remote_mcp,
