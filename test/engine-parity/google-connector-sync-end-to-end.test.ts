@@ -21,7 +21,7 @@
  *    (people-calendar-sweep.ts contactPageRelPathByContactId), and before that the kind stop refused it outright
  *    (row 70a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
  *  - Why existing coverage misses it: the google-source, people-calendar-sweep and loop-catchup unit tests run unmanaged
- *    syncs on PGLite and Postgres only; connector-kind-refusals.test.ts pinned the refusal, not a sync.
+ *    syncs on PGLite and Postgres only; the per-kind refusal pin (retired with row 70a) pinned the refusal, not a sync.
  *  - Seam: the Google HTTP fetch (a synthetic account answering Gmail, Calendar and People requests). Real engines,
  *    real managed mode, the real write consumer.
  *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the arm check reads the owner behind it

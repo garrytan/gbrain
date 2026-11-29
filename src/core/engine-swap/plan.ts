@@ -149,10 +149,11 @@ export async function assertNotManaged(engine: BrainEngine, destination?: Destin
  * MULTIUSER_WITHHELD are empty), so each raw read a managed write still runs is reachable and is named here, with its
  * RUST_ENGINE.md conflict row. An entry leaves this list in the same commit that closes its row, with its pin in
  * test/engine-swap-managed-storage.test.ts, which also checks this list against the open managed-mode rows of the
- * RUST_ENGINE.md conflict table. It names row 70a (the managed connector sync of every kind the Rust engine does not serve yet); rows 55a, 61a, 64
- * and 70 are closed. A managed plan carries the field; an unmanaged plan does not.
+ * RUST_ENGINE.md conflict table. Rows 55a, 61a, 64, 70 and 70a are closed, so the list is empty: a managed plan carries
+ * the field with no entry, and an unmanaged plan does not carry it. Row 70a's entry comes back only if a connector kind
+ * is added that the Rust engine does not serve (persistence/connector-kind-stop.ts).
  */
-export const MANAGED_RUST_LOSSES: readonly string[] = [managedConnectorLoss()];
+export const MANAGED_RUST_LOSSES: readonly string[] = unservedManagedConnectorKinds().length > 0 ? [managedConnectorLoss()] : [];
 
 /** Row 70a's text, built from the served set (persistence/connector-kind-stop.ts), so it names exactly the kinds that refuse. */
 function managedConnectorLoss(): string {

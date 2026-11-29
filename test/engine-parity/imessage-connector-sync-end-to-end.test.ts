@@ -19,7 +19,7 @@
  *  - Regression: on a managed Rust brain the sync refused `engine_capability_missing` (raw_sql) before it asked the
  *    helper for anything (row 70a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
  *  - Why existing coverage misses it: imessage-source.test.ts and imessage-owned-folder.test.ts run unmanaged syncs on
- *    PGLite and Postgres only; connector-kind-refusals.test.ts pinned the refusal, not a sync.
+ *    PGLite and Postgres only; the per-kind refusal pin (retired with row 70a) pinned the refusal, not a sync.
  *  - Seam: the GBrain Helper transport (test/helpers/imessage-helper-fixture.ts over a mutable synthetic Mac). Real
  *    engines, real managed mode, the real write consumer.
  *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the arm check reads the owner behind it

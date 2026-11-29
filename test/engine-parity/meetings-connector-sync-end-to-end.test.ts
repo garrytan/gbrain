@@ -18,7 +18,7 @@
  *  - Regression: on a managed Rust brain the sync refused `engine_capability_missing` (raw_sql) before it asked the
  *    provider for anything (row 70a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
  *  - Why existing coverage misses it: meetings-sync.test.ts runs an unmanaged sync, and the managed meetings suites run
- *    on PGLite only; connector-kind-refusals.test.ts pinned the refusal, not a sync.
+ *    on PGLite only; the per-kind refusal pin (retired with row 70a) pinned the refusal, not a sync.
  *  - Seam: the Fireflies transport (a scripted fetch over a mutable list of synthetic meetings). Real engines, real
  *    managed mode, the real write consumer.
  *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the arm check reads the owner behind it

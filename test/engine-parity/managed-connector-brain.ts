@@ -32,9 +32,10 @@ export function expectArmMultiuser(engine: BrainEngine, backend: ParityBackend |
 /**
  * Runs `run(home, dir)` on a managed brain whose connector source `sourceId` has the config `config(home)` and the
  * directory `dir`. `home` also holds a synthetic helper token file (`helper-token`) for the helper-based kinds.
+ * `seed`, when given, runs once the sources exist and before the claim, while the brain still takes direct page writes.
  */
 export async function withManagedConnectorBrain<T>(engine: BrainEngine, backend: ParityBackend, sourceId: string,
-  config: (home: string) => Record<string, unknown>, run: (home: string, dir: string) => Promise<T>): Promise<T> {
+  config: (home: string) => Record<string, unknown>, run: (home: string, dir: string) => Promise<T>, seed?: () => Promise<void>): Promise<T> {
   if (backend === 'rust') liftManagedHold(engine);
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-managed-connector-')));
   try {
@@ -51,6 +52,7 @@ export async function withManagedConnectorBrain<T>(engine: BrainEngine, backend:
       const dir = join(home, sourceId);
       mkdirSync(dir);
       await createSource(engine, backend, sourceId, config(home), dir);
+      if (seed) await seed();
       const reviewed = async (operation: string) => ({ admin_intent: operation, expected_state: await writerAdminState(engine) });
       await runPersistenceAdministration(engine, 'writer_claim', { source_id: 'work', path: root, ...await reviewed('writer_claim') });
       await runPersistenceAdministration(engine, 'writer_activate', { confirm_quiesced: true, ...await reviewed('writer_activate') });

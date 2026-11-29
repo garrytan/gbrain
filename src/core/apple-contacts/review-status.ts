@@ -9,7 +9,7 @@
  * the helper reported deleted, kept pending in op_checkpoints until a later run applies or cancels them.
  */
 import type { Action } from '../agent-output.ts';
-import type { BrainEngine } from '../engine.ts';
+import { syncRows, type SyncExec } from '../engine-sql/managed-sync-store.ts';
 
 export const APPLE_CONTACTS_REVIEW_OP = 'apple-contacts-identity-review';
 
@@ -57,18 +57,17 @@ function decodedRow(raw: unknown): { ids: string[]; held: HeldDeletes | null } {
   return { ids, held: held && held.code === 'apple_contacts_delete_floor' && typeof held.contacts === 'number' ? held : null };
 }
 
-export async function readPendingDeletes(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<{ ids: string[]; held: HeldDeletes | null }> {
-  const [row] = await engine.executeRaw<{ v: unknown }>('SELECT completed_keys AS v FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_PENDING_DELETES_OP, sourceId]);
-  return decodedRow(row?.v);
+export async function readPendingDeletes(engine: SyncExec, sourceId: string): Promise<{ ids: string[]; held: HeldDeletes | null }> {
+  const [row] = await syncRows<{ completed_keys: unknown }>(engine, 'checkpoint_keys', [APPLE_CONTACTS_PENDING_DELETES_OP, sourceId]);
+  return decodedRow(row?.completed_keys);
 }
 
-export async function writePendingDeletes(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: string[], held: HeldDeletes | null): Promise<void> {
+export async function writePendingDeletes(engine: SyncExec, sourceId: string, ids: string[], held: HeldDeletes | null): Promise<void> {
   if (!ids.length) {
-    await engine.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_PENDING_DELETES_OP, sourceId]);
+    await syncRows(engine, 'checkpoint_delete', [APPLE_CONTACTS_PENDING_DELETES_OP, sourceId]);
     return;
   }
-  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
-    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [APPLE_CONTACTS_PENDING_DELETES_OP, sourceId, JSON.stringify([{ ids, held }])]);
+  await syncRows(engine, 'slice_put', [APPLE_CONTACTS_PENDING_DELETES_OP, sourceId, JSON.stringify([{ ids, held }])]);
 }
 
 export interface HeldDeletesStatus extends HeldDeletes {

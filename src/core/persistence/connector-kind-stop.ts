@@ -1,12 +1,12 @@
 /**
- * The managed connector kinds a Rust brain does not sync yet (docs/designs/RUST_ENGINE.md row 70a). A managed sync of a
+ * The managed connector kinds a Rust brain syncs (docs/designs/RUST_ENGINE.md row 70a, closed). A managed sync of a
  * served kind runs on a Rust brain: its statements are named (engine-sql/managed-connector-statements.ts) or typed, and
- * the Rust store answers them. The unserved kinds still send raw SQL at sites reached only after they ask their provider
- * for data, so without this stop a managed sync of one of them could fetch from the provider and only then refuse. The
- * stop runs before the sync lock, the provider and any write, so nothing ran and nothing was written. PGLite, Postgres
- * and an unmanaged sync never reach it. A kind's closing commit adds it to the served set; the swap plan's known loss
- * (engine-swap/plan.ts) and the stop pins (test/engine-parity/connector-kind-refusals.test.ts) are built from the
- * unserved kinds.
+ * the Rust store answers them. Every kind is served today, so the stop refuses nothing. It stays as the gate for a kind
+ * added later: until that kind's statements are named, its sync could send raw SQL at sites reached only after it asks
+ * its provider for data, so it would fetch and only then refuse. The stop runs before the sync lock, the provider and
+ * any write, so nothing runs and nothing is written. PGLite, Postgres and an unmanaged sync never reach it. A kind joins
+ * the served set in the commit that adds its end-to-end pin; the swap plan's known loss (engine-swap/plan.ts) is built
+ * from the unserved kinds and is empty while every kind is served.
  */
 import type { BrainEngine } from '../engine.ts';
 import { CONNECTOR_SOURCE_KINDS, type ConnectorKind } from './connector-kinds.ts';
@@ -16,7 +16,7 @@ import { capabilityMissing, type KnownStop } from '../rust-engine/errors.ts';
 export const MANAGED_CONNECTOR_KIND_STOP: KnownStop = { owner: 'lane LM (row 70a)', due: '2026-12-18' };
 
 /** The kinds a managed sync serves on a Rust brain. */
-export const RUST_MANAGED_CONNECTOR_KINDS: ReadonlySet<ConnectorKind> = new Set<ConnectorKind>(['github', 'meetings', 'slack', 'imessage', 'google']);
+export const RUST_MANAGED_CONNECTOR_KINDS: ReadonlySet<ConnectorKind> = new Set<ConnectorKind>(['github', 'meetings', 'slack', 'imessage', 'google', 'apple-contacts']);
 
 /** The kinds a managed sync on a Rust brain refuses, in CONNECTOR_SOURCE_KINDS order. */
 export function unservedManagedConnectorKinds(): ConnectorKind[] {
@@ -36,7 +36,7 @@ export function connectorKindLabel(kind: ConnectorKind): string {
   }
 }
 
-/** The member a refusal names for `connector`: the stop pins in test/engine-parity/connector-kind-refusals.test.ts match it. */
+/** The member a refusal names for `connector` (pinned in test/connector-kind-stop.test.ts). */
 export function managedConnectorSyncMember(connector: ConnectorKind): string {
   return `managed ${connector} connector sync`;
 }

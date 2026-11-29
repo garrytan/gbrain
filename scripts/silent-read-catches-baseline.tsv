@@ -463,7 +463,6 @@ src/core/ai/providers/claude-cli-scratch.ts#claudeCliSelfProjectDirs	catch_empty
 src/core/ai/providers/claude-cli-scratch.ts#sweepDeadClaudeCliScratchDirs	catch_empty	1
 src/core/ai/reranker-readiness-engine.ts#rerankerReadinessForEngine	catch_empty	2
 src/core/apple-contacts/apple-contacts-source.ts#runAppleContactsSync	promise_catch_empty	1	landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker
-src/core/apple-contacts/apple-contacts-source.ts#runInner	capability_refusal_swallowed	1
 src/core/apple-contacts/apple-contacts-source.ts#runInner	promise_catch_empty	1
 src/core/apple-contacts/enrich.ts#proposeEnrichment	promise_catch_empty	1	landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker
 src/core/apple-contacts/enrich.ts#runAppleContactsEnrichment	promise_catch_empty	3	landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker

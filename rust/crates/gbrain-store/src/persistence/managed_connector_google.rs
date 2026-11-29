@@ -56,7 +56,7 @@ fn first_path(
 /// One read statement of the Google connector sync, or `None` for a name this module does not answer.
 pub(super) fn read(
     read: &dyn KvRead,
-    _env: &dyn Env,
+    env: &dyn Env,
     name: &str,
     p: &[Value],
 ) -> Result<Option<Value>> {
@@ -188,7 +188,8 @@ pub(super) fn read(
                     .collect(),
             )
         }
-        _ => return Ok(None),
+        // Row 70a, the Apple Contacts kind (managed_connector_apple.rs).
+        _ => return super::managed_connector_apple::read(read, env, name, p),
     }))
 }
 

@@ -42,6 +42,7 @@ import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } f
 import { connectorRender } from '../connectors/connector-text.ts';
 import { afterConnectorPublish, connectorDryRunResult, deleteConnectorPage, publishConnectorPage, runScoped, type ConnectorPublishCtx, type PublishSummary } from '../connectors/api-source.ts';
 import { slugifyPath } from '../sync.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
 import { applyContactPage } from '../contact-page-apply.ts';
@@ -130,8 +131,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const signal = opts.signal;
   const helper = deps.helper ?? appleContactsHelper({ sourceId, cfg, token: readAppleContactsToken(sourceId, cfg.tokenFile) });
 
-  const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(
-    'SELECT incarnation::text AS incarnation,local_path,config FROM sources WHERE id=$1', [sourceId]);
+  const [source] = await syncRows<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(engine, 'connector_source_text_row', [sourceId]);
   const identity = connectorIdentity(APPLE_CONTACTS_KIND, source!.config, source!.local_path);
   const cursorKey = connectorDbCursorKey(sourceId, source!.incarnation, identity);
   const state: AppleContactsState = managed ? { ...emptyState(), ...managed.state<AppleContactsState>(emptyState()) }
@@ -170,10 +170,8 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     }
     return null;
   };
-  const existingPath = async (id: string) => (await engine.executeRaw<{ source_path: string | null }>(
-    `SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 LIMIT 1`, [sourceId, id]))[0]?.source_path ?? null;
-  const ownedContacts = async () => new Set((await engine.executeRaw<{ id: string }>(
-    `SELECT frontmatter->>'${APPLE_CONTACT_ID_KEY}' AS id FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter ? '${APPLE_CONTACT_ID_KEY}'`, [sourceId])).map(r => r.id));
+  const existingPath = async (id: string) => (await syncRows<{ source_path: string | null }>(engine, 'apple_contacts_contact_path', [sourceId, id]))[0]?.source_path ?? null;
+  const ownedContacts = async () => new Set((await syncRows<{ id: string }>(engine, 'apple_contacts_owned_ids', [sourceId])).map(r => r.id));
 
   const unlinkOurs = async (slug: string) => {
     const current = (await listEntityIdentities(engine, { slug, slugSourceId: sourceId })).find(m => m.slug === slug && m.source_id === sourceId);
@@ -347,8 +345,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     // Reviews and deferred person-page facts this run did not reach are decided again from the contact page itself.
     for (const id of new Set([...reviews.keys(), ...deferred])) {
       if (touched.has(id)) continue;
-      const [page] = await engine.executeRaw<{ slug: string; frontmatter: Record<string, unknown> }>(
-        `SELECT slug, frontmatter FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 LIMIT 1`, [sourceId, id]);
+      const [page] = await syncRows<{ slug: string; frontmatter: Record<string, unknown> }>(engine, 'apple_contacts_contact_page', [sourceId, id]);
       if (!page) { reviews.delete(id); factTargets.set(id, null); continue; }
       const fm = typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) as Record<string, unknown> : page.frontmatter;
       const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
