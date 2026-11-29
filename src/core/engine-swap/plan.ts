@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
+import { policyInForce, READINESS_POLICY } from './policy.ts';
 import { evaluateReadiness, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
 import { managedStorageError, refreshUnsettledError, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
 
@@ -105,10 +106,12 @@ export async function assertRefreshesSettled(engine: BrainEngine): Promise<void>
 }
 
 /** Throws `engine_swap_refused` / `managed_storage` when the brain uses managed storage, which Rust never holds. A
- * persistence state that is missing or malformed refuses `storage_error` (readManagedMode), never reads as unmanaged. */
-export async function assertNotManaged(engine: BrainEngine): Promise<void> {
+ * persistence state that is missing or malformed refuses `storage_error` (readManagedMode), never reads as unmanaged.
+ * Returns the mode it read (always false), which the readiness policy needs. */
+export async function assertNotManaged(engine: BrainEngine): Promise<false> {
   const managed = await readManagedMode(engine, { refusal: { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' } });
   if (managed) throw managedStorageError();
+  return false;
 }
 
 /** The plan hash binds what a run would act on, never volatile readings (time, free space). */
@@ -122,10 +125,14 @@ function planHash(p: Omit<SwapPlan, 'plan_hash'>): string {
 
 /** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage`, `refresh_unsettled`) before reading any criterion. */
 export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs = {}): Promise<SwapPlan> {
-  await assertNotManaged(engine);
+  const managed = await assertNotManaged(engine);
   await assertRefreshesSettled(engine);
   const status = await readSettledStatus(engine, deps);
-  const readiness = evaluateReadiness(status, deps.now ?? new Date());
+  const now = deps.now ?? new Date();
+  // The minimum in force for this brain. The only override names no brain (it applies to every brain without managed
+  // storage), so the plan reads no brain identity; a bound override reads as `unknown_brain` here and does not apply.
+  const policy = policyInForce(READINESS_POLICY, null, now, { managed });
+  const readiness = evaluateReadiness(status, now, policy);
   const base: Omit<SwapPlan, 'plan_hash'> = {
     schema_version: 1,
     to: 'rust',

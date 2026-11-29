@@ -32,7 +32,7 @@ import { readEpochUsage } from './usage.ts';
 
 /** Successful comparisons each operation class used in the epoch needs. An engineering default, not a measured bound. */
 export const MIN_SUCCESSFUL_PER_OP = 100;
-/** Criterion 1's duration (readiness.ts MIN_SHADOW_DAYS); callers pass the duration their policy gives. */
+/** Criterion 1's default duration (policy.ts READINESS_POLICY.shadow_min); callers pass the duration their policy gives. */
 export const DEFAULT_READINESS_DAYS = 14;
 export const RUST_ERROR_RULE = 'every rust_error (error, timeout, addon_unavailable) in the last 7 days of the epoch counts as unresolved; only a new epoch clears it';
 export const PANICS_LABEL = 'panics or internal errors (conservative)';
