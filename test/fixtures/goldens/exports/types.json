@@ -3357,11 +3357,13 @@
         "kind": "interface",
         "members": [
           "cacheWriteTtl?: \"5m\" | \"1h\" | undefined",
+          "deferSettle?: boolean | undefined",
           "estimatedInputTokens?: number | undefined",
           "kind: \"embedding\" | \"rerank\" | \"chat\" | \"transcription\" | \"multimodal\" | \"decide\"",
           "maxInputTokens?: number | undefined",
           "maxOutputTokens?: number | undefined",
           "model: string",
+          "onAdmitted?: ((reservationIds: readonly string[]) => void) | undefined",
           "operation: string",
           "route?: \"batch\" | undefined"
         ],
@@ -3396,6 +3398,8 @@
       {
         "kind": "interface",
         "members": [
+          "defer?: ((usage: AIInvocationUsage | null) => Promise<void>) | undefined",
+          "reservationIds?: readonly string[] | undefined",
           "settle: (usage: AIInvocationUsage | null) => Promise<void>"
         ],
         "name": "AIInvocationPermit"
