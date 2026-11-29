@@ -15,7 +15,7 @@ import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, 
 import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
-import { closeHold, closeHoldInOrder, holdIdle, newHold, plainArgs, rootHold, type StatementHold } from './statement-hold.ts';
+import { closeHold, closeHoldInOrder, holdIdle, newHold, plainArgs, registerRootHold, rootHold, type StatementHold } from './statement-hold.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL } from '../core/engine-sql/persistence-effect-worker.ts';
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
@@ -509,7 +509,9 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   };
   /**
    * A pilot write outside a transaction. It runs when it is called, as with sampling off, inside its own hold (statement-hold.ts `rootHold`): the statements it sends wait
-   * until its preimage is read in a read-only snapshot of its own, or the preimage timeout passes (the sample is then not compared). Other callers are never held.
+   * until its preimage is read in a read-only snapshot of its own, or the preimage timeout passes (the sample is then not compared). Other callers are never held:
+   * a statement another caller sends through the same engine while the hold is closed opens it at once (statement-hold.ts `overtakeRoot`, ruling
+   * EMBER-lane12:0108-PST), so the held statements go first, in order, and the sample is not compared (`hold_overtaken`).
    */
   const atRoot = (engine: BrainEngine, name: string, args: unknown[], run: () => unknown): unknown => {
     let kept: { encoded: unknown[]; text: string; seen: unknown[] };
@@ -519,7 +521,9 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     const hold = newHold();
     const close = closeHold(hold);
     let opened = false;
-    const open = (): void => { opened = true; close(); };
+    let overtaken = false;
+    const settled = registerRootHold(engine, hold, () => { overtaken = true; open(); });
+    const open = (): void => { opened = true; settled(); close(); };
     const before = o.generation?.();
     let value: unknown;
     try { value = rootHold.run({ engine, hold }, run); } catch (error) { open(); uncomparable(name, 'primary_write_failed'); throw error; }
@@ -539,12 +543,13 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       } catch (error) {
         open();
         const out = await outcome;
-        if (alive()) uncomparable(name, out.failed ? 'primary_write_failed' : reasonOf(error));
+        if (alive()) uncomparable(name, out.failed ? 'primary_write_failed' : overtaken ? 'hold_overtaken' : reasonOf(error));
         return;
       } finally { open(); }
       const out = await outcome;
       if (!alive()) return;
       if (out.failed) { uncomparable(name, 'primary_write_failed'); return; }
+      if (overtaken) { uncomparable(name, 'hold_overtaken'); return; }
       if (out.bypassed) { uncomparable(name, 'hold_bypassed'); return; }
       if (out.changed) { uncomparable(name, 'args_changed'); return; }
       readBackAndSend(engine, name, seen, encoded, targets, pre, out.kept, before);

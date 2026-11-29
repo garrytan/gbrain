@@ -517,6 +517,8 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
       if (inTransaction && txWrites && DRIVER_HANDLES.has(prop) && value && (typeof value === 'object' || typeof value === 'function') && !isMethod(target, prop)) return driverView(self === target ? value : Reflect.get(self, prop) as object, self);
+      // Outside a transaction with write sampling on, the driver handle is the facade's held view: a statement sent on it overtakes a closed root hold (statement-hold.ts).
+      if (!inTransaction && self !== target && DRIVER_HANDLES.has(prop) && value && (typeof value === 'object' || typeof value === 'function') && !isMethod(target, prop)) return Reflect.get(self, prop);
       if (typeof value !== 'function' || !isMethod(target, prop)) return value;
       const hit = cache.get(prop);
       if (hit && hit.original === value) return hit.wrapped;

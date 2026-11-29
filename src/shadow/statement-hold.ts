@@ -88,17 +88,52 @@ function nestedBegin(h: StatementHold, run: () => unknown): unknown {
   return out;
 }
 
+/**
+ * Root holds of sampled writes outside a transaction, per primary engine, in the order they closed (write-capture.ts `atRoot`). A statement another caller
+ * sends through the same engine while one is closed overtakes it (ruling EMBER-lane12:0108-PST): `overtakeRoot` opens every closed one at once, so its held
+ * statements go first, in order, and the caller's statement is queued behind them; the sample is then not compared (`hold_overtaken`).
+ */
+interface RootEntry { hold: StatementHold; opened: boolean; overtake: () => void }
+const rootHolds = new WeakMap<object, Set<RootEntry>>();
+
+/** Registers a closed root hold of `engine`; `onOvertaken` opens it. Returns the function its owner calls when it opens the hold itself. */
+export function registerRootHold(engine: object, hold: StatementHold, onOvertaken: () => void): () => void {
+  let set = rootHolds.get(engine);
+  if (!set) { set = new Set(); rootHolds.set(engine, set); }
+  const entry: RootEntry = { hold, opened: false, overtake: onOvertaken };
+  set.add(entry);
+  return () => {
+    entry.opened = true;
+    void whenIdle(hold).then(() => { rootHolds.get(engine)?.delete(entry); });
+  };
+}
+
+/**
+ * Opens every closed root hold of `engine` (another caller's statement overtakes it) and returns the last hold that still has statements to send, so the
+ * caller's statement is queued behind them; none when nothing is held. Never throws.
+ */
+export function overtakeRoot(engine: object): StatementHold | undefined {
+  const set = rootHolds.get(engine);
+  if (!set || set.size === 0) return undefined;
+  let behind: StatementHold | undefined;
+  for (const entry of [...set]) {
+    if (!entry.opened) { entry.opened = true; try { entry.overtake(); } catch { /* the shadow never fails a call */ } }
+    if (holdIdle(entry.hold)) set.delete(entry); else behind = entry.hold;
+  }
+  return behind;
+}
+
 /** A postgres.js query not sent yet: it sends itself through `handler` one microtask after it is first awaited or started. */
 function isUnsentQuery(value: unknown): value is Promise<unknown> & { handler: Function & { debug?: unknown } } {
   return value instanceof Promise && (value as { executed?: unknown }).executed === false && typeof (value as { handler?: unknown }).handler === 'function';
 }
 
 /** Routes the query's send through the hold. A fragment of another query is never sent itself, so its patched handler never runs. */
-function holdQuery(q: unknown, holdOf: () => StatementHold | undefined): unknown {
+function holdQuery(q: unknown, holdOf: () => StatementHold | undefined, overtake?: () => StatementHold | undefined): unknown {
   if (!isUnsentQuery(q)) return q;
   const original = q.handler;
   const held = Object.assign(function heldSend(this: unknown, query: unknown): void {
-    const h = holdOf();
+    const h = holdOf() ?? overtake?.();
     if (!h) { original.call(this, query); return; }
     sendOrQueue(h, () => { original.call(this, query); });
   }, { debug: original.debug });
@@ -118,7 +153,7 @@ const views = new WeakMap<object, WeakMap<Function, object>>();
  * The held view of a driver handle: a postgres.js `sql` (a function) or a PGLite handle (an object). Every member keeps the driver as `this` and its own
  * properties; only the sends go through the hold `holdOf` names (none: sent at once).
  */
-export function heldDriver(handle: object, holdOf: () => StatementHold | undefined): object {
+export function heldDriver(handle: object, holdOf: () => StatementHold | undefined, overtake?: () => StatementHold | undefined): object {
   let byHold = views.get(handle);
   if (!byHold) { byHold = new WeakMap(); views.set(handle, byHold); }
   const memo = byHold.get(holdOf);
@@ -126,16 +161,25 @@ export function heldDriver(handle: object, holdOf: () => StatementHold | undefin
   const raw = handle as Record<PropertyKey, any>;
   const postgres = typeof handle === 'function';
   const members = new Map<PropertyKey, { original: unknown; wrapped: unknown }>();
+  /**
+   * A root view (`overtake` given): a statement sent outside the sampled write whose hold is closed overtakes that hold (`overtakeRoot`) and waits only for the
+   * statements it held. A transaction or reserved connection opened through the view hands its callback (or resolves to) a root view of its own handle, so a
+   * statement it sends later overtakes a hold closed since.
+   */
+  const sub = (h: unknown): unknown => (overtake && h && (typeof h === 'object' || typeof h === 'function') ? heldDriver(h as object, holdOf, overtake) : h);
+  const subArgs = (args: unknown[]): unknown[] => (overtake ? args.map((a) => (typeof a === 'function' ? (tx: unknown, ...more: unknown[]) => (a as Function)(sub(tx), ...more) : a)) : args);
+  const subOut = (out: unknown): unknown => (overtake && out && typeof (out as { then?: unknown }).then === 'function' ? (out as Promise<unknown>).then(sub) : out);
+  const ahead = (): { h: StatementHold; own: boolean } | undefined => { const own = holdOf(); if (own) return { h: own, own: true }; const behind = overtake?.(); return behind ? { h: behind, own: false } : undefined; };
   const wrap = (prop: PropertyKey, fn: Function): Function => {
-    if (postgres && PG_NESTED.has(prop)) return function heldNested(...args: unknown[]) { const h = holdOf(); return h ? nestedBegin(h, () => Reflect.apply(fn, raw, args)) : Reflect.apply(fn, raw, args); };
-    if (postgres && PG_DEFERRED.has(prop)) return function heldDeferred(...args: unknown[]) { const h = holdOf(); return h ? deferOrRun(h, () => Reflect.apply(fn, raw, args)) : Reflect.apply(fn, raw, args); };
-    if (!postgres && prop === 'transaction') return function heldTransaction(...args: unknown[]) { const h = holdOf(); return h ? nestedBegin(h, () => Reflect.apply(fn, raw, args)) : Reflect.apply(fn, raw, args); };
-    if (!postgres && PGLITE_STATEMENTS.has(prop)) return function heldStatement(...args: unknown[]) { const h = holdOf(); return h ? deferOrRun(h, () => Reflect.apply(fn, raw, args)) : Reflect.apply(fn, raw, args); };
+    if (postgres && PG_NESTED.has(prop)) return function heldNested(...args: unknown[]) { const a = ahead(); const run = () => Reflect.apply(fn, raw, subArgs(args)); return !a ? run() : a.own ? nestedBegin(a.h, run) : deferOrRun(a.h, run, true); };
+    if (postgres && PG_DEFERRED.has(prop)) return function heldDeferred(...args: unknown[]) { const a = ahead(); const run = () => subOut(Reflect.apply(fn, raw, args)); return a ? deferOrRun(a.h, run) : run(); };
+    if (!postgres && prop === 'transaction') return function heldTransaction(...args: unknown[]) { const a = ahead(); const run = () => Reflect.apply(fn, raw, subArgs(args)); return !a ? run() : a.own ? nestedBegin(a.h, run) : deferOrRun(a.h, run, true); };
+    if (!postgres && PGLITE_STATEMENTS.has(prop)) return function heldStatement(...args: unknown[]) { const a = ahead(); const run = () => Reflect.apply(fn, raw, args); return a ? deferOrRun(a.h, run) : run(); };
     // Any other member keeps its own properties (postgres.js `sql.typed.bigint`); an unsent query it returns (`unsafe`, `file`) is held when sent.
-    return new Proxy(fn, { apply: (target, _this, args) => { const out = Reflect.apply(target, raw, args); return postgres ? holdQuery(out, holdOf) : out; } });
+    return new Proxy(fn, { apply: (target, _this, args) => { const out = Reflect.apply(target, raw, args); return postgres ? holdQuery(out, holdOf, overtake) : out; } });
   };
   const view = new Proxy(handle, {
-    apply(fn, _this, args) { return holdQuery(Reflect.apply(fn as Function, raw, args), holdOf); }, // a tagged template: sql`...`
+    apply(fn, _this, args) { return holdQuery(Reflect.apply(fn as Function, raw, args), holdOf, overtake); }, // a tagged template: sql`...`
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
       if (typeof value !== 'function') return value;
@@ -154,7 +198,8 @@ export function heldDriver(handle: object, holdOf: () => StatementHold | undefin
 export const rootHold = new AsyncLocalStorage<{ engine: object; hold: StatementHold }>();
 
 /** Members of a root engine that reach the database without its driver handle: deferred whole while a root hold applies. */
-const ROOT_DEFERRED: ReadonlySet<PropertyKey> = new Set(['transactionDirect', 'executeRawDirect', 'withReservedConnection']);
+// `initSchema` and `holdSchemaMigrationLock` use the DDL pool when the engine has two pools (PGLite's `initSchema` uses its handle directly).
+const ROOT_DEFERRED: ReadonlySet<PropertyKey> = new Set(['transactionDirect', 'executeRawDirect', 'withReservedConnection', 'initSchema', 'holdSchemaMigrationLock']);
 
 /**
  * A facade of `raw` whose driver handle (`sql`, `db`) is held by `holdOf` (a transaction's hold, or for a root engine the hold of the sampled write whose call
@@ -162,6 +207,10 @@ const ROOT_DEFERRED: ReadonlySet<PropertyKey> = new Set(['transactionDirect', 'e
  */
 export function holdFacade<E extends object>(raw: E, holdOf: () => StatementHold | undefined, root: boolean): E {
   const deferred = new Map<PropertyKey, { original: unknown; wrapped: Function }>();
+  /** A root facade: a statement another caller sends overtakes a closed root hold of `raw` and waits only for what that hold queued. */
+  const overtake = root ? () => overtakeRoot(raw) : undefined;
+  const ahead = (): StatementHold | undefined => holdOf() ?? overtake?.();
+  const works = new WeakMap<object, object>();
   let facade!: E;
   facade = new Proxy(Object.create(raw) as E, {
     get(_target, prop, receiver) {
@@ -169,21 +218,22 @@ export function holdFacade<E extends object>(raw: E, holdOf: () => StatementHold
       if (prop === 'sql' || prop === 'db') {
         const handle = Reflect.get(raw, prop, raw);
         if (!handle || (typeof handle !== 'object' && typeof handle !== 'function')) return handle;
-        return heldDriver(handle as object, holdOf);
+        return heldDriver(handle as object, holdOf, overtake);
       }
       const value = Reflect.get(raw, prop, facade);
       if (!root) return value;
-      if (prop === '_dbWork' && value && typeof value === 'object' && holdOf()) {
+      if (prop === '_dbWork' && value && typeof value === 'object') {
         const work = value as { admit?: Function };
         if (typeof work.admit !== 'function') return value;
-        const h = holdOf()!;
-        return new Proxy(work, { get: (t, p) => (p === 'admit' ? (...args: unknown[]) => deferOrRun(h, () => Reflect.apply(work.admit!, t, args)) : Reflect.get(t, p, t)) });
+        let view = works.get(work);
+        if (!view) { view = new Proxy(work, { get: (t, p) => (p === 'admit' ? (...args: unknown[]) => { const h = ahead(); const run = () => Reflect.apply(work.admit!, t, args); return h ? deferOrRun(h, run) : run(); } : Reflect.get(t, p, t)) }); works.set(work, view); }
+        return view;
       }
       if (typeof value === 'function' && ROOT_DEFERRED.has(prop)) {
         const hit = deferred.get(prop);
         if (hit && hit.original === value) return hit.wrapped;
         const fn = value as Function;
-        const wrapped = function heldRoot(this: unknown, ...args: unknown[]) { const h = holdOf(); return h ? deferOrRun(h, () => Reflect.apply(fn, this, args)) : Reflect.apply(fn, this, args); };
+        const wrapped = function heldRoot(this: unknown, ...args: unknown[]) { const h = ahead(); return h ? deferOrRun(h, () => Reflect.apply(fn, this, args)) : Reflect.apply(fn, this, args); };
         deferred.set(prop, { original: value, wrapped });
         return wrapped;
       }
