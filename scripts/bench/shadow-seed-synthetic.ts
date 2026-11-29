@@ -40,7 +40,7 @@ import { readKeysetRows } from '../../src/core/persistence/graduation-digest.ts'
 import { rowDigest, sortKey } from '../../src/shadow/follow-digest.ts';
 import { relationRead, runSeed, SeedBudgetError, type SeedTarget } from '../../src/shadow/seed.ts';
 import { runPieceSeed, SeedStop, type PieceTarget } from '../../src/shadow/seed-pieces.ts';
-import { createFixtureDatabase, fixtureDbName, loadFixture, PROFILES, readFixtureMeta, urlForDatabase, copiedRows, type Profile } from './shadow-seed-synthetic-fixture.ts';
+import { createFixtureDatabase, fixtureDbName, loadFixture, PROFILES, probeFixture, urlForDatabase, withFixtureBuildLock, copiedRows, type Profile } from './shadow-seed-synthetic-fixture.ts';
 import { startBackendSampler, startDelayProxy, startMemorySampler, startPgbouncer, type BackendSample, type MemorySample } from './shadow-seed-synthetic-net.ts';
 
 const BENCH_VERSION = 1;
@@ -211,13 +211,25 @@ interface RunContext { a: Args; stage: Stage; variant: string; spec: VariantSpec
 async function ensureFixture(c: RunContext): Promise<Profile> {
   const p = PROFILES[c.a.profile];
   const name = fixtureDbName(p.name, c.a.seed);
-  const existing = c.a.rebuildFixture ? null : await readFixtureMeta(urlForDatabase(c.a.adminUrl, name));
-  if (!existing) {
-    const admin = postgres(c.a.adminUrl, { max: 1, onnotice: () => undefined, prepare: false });
-    try { await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); } finally { await admin.end(); }
-    log(`building fixture ${name} (profile ${p.name}, ${copiedRows(p)} copied rows); this runs once and the database is kept`);
-    const url = await createFixtureDatabase(c.a.adminUrl, name);
-    await loadFixture(url, p, c.a.seed, log);
+  const url = urlForDatabase(c.a.adminUrl, name);
+  const probeNow = async (): Promise<boolean> => {
+    if (c.a.rebuildFixture) return false;
+    const probe = await probeFixture(url);
+    // A read that failed for any reason but "no such database" or "no meta" says nothing about the fixture: never rebuild on it.
+    if (probe.state === 'unreadable') throw Object.assign(new Error(`fixture_unreadable:${probe.code}`), { code: 'fixture_unreadable' });
+    return probe.state === 'ready';
+  };
+  if (!(await probeNow())) {
+    // One builder per fixture: the meta row appears only after loading and indexing, so a second builder that saw no meta
+    // would drop the database the first one is filling. It stops instead, and the holder re-checks under the lock.
+    await withFixtureBuildLock(c.a.adminUrl, name, async () => {
+      if (await probeNow()) return;
+      const admin = postgres(c.a.adminUrl, { max: 1, onnotice: () => undefined, prepare: false });
+      try { await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); } finally { await admin.end(); }
+      log(`building fixture ${name} (profile ${p.name}, ${copiedRows(p)} copied rows); this runs once and the database is kept`);
+      const built = await createFixtureDatabase(c.a.adminUrl, name);
+      await loadFixture(built, p, c.a.seed, log);
+    });
   }
   c.retained.push({ kind: 'postgres_database', name, note: 'synthetic fixture, kept on purpose; DROP DATABASE to remove' });
   return p;

@@ -234,13 +234,47 @@ export async function finishFixture(dbUrl: string, p: Profile, seed: number, log
   } finally { await main.end(); }
 }
 
-/** The meta of a finished fixture at `dbUrl`, or null when there is none for this profile and seed. */
-export async function readFixtureMeta(dbUrl: string): Promise<FixtureMeta | null> {
+/**
+ * What a fixture database holds: `ready` (its meta row), `absent` (no such database, or a database with no meta row, which a
+ * build that has not finished also looks like), or `unreadable` (the read failed for any other reason: a dropped connection,
+ * a permission error, a server that is down). An unreadable database is never treated as an absent one.
+ */
+export type FixtureProbe =
+  | { state: 'ready'; meta: FixtureMeta }
+  | { state: 'absent'; why: 'no_database' | 'no_meta' }
+  | { state: 'unreadable'; code: string };
+
+export async function probeFixture(dbUrl: string): Promise<FixtureProbe> {
   const sql = postgres(dbUrl, { max: 1, onnotice: () => undefined, prepare: false, connect_timeout: 5 });
   try {
     const rows = await sql.unsafe(`SELECT v FROM bench_fixture_meta WHERE k = 'meta'`) as unknown as Array<{ v: string }>;
-    return rows[0] ? JSON.parse(rows[0].v) as FixtureMeta : null;
-  } catch { return null; } finally { await sql.end().catch(() => undefined); }
+    return rows[0] ? { state: 'ready', meta: JSON.parse(rows[0].v) as FixtureMeta } : { state: 'absent', why: 'no_meta' };
+  } catch (e) {
+    const code = (e as { code?: unknown } | null)?.code;
+    if (code === '3D000') return { state: 'absent', why: 'no_database' }; // invalid_catalog_name: the database does not exist
+    if (code === '42P01') return { state: 'absent', why: 'no_meta' }; // undefined_table: a database with no meta table
+    return { state: 'unreadable', code: typeof code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(code) ? code : 'read_failed' };
+  } finally { await sql.end().catch(() => undefined); }
+}
+
+/** The meta of a finished fixture at `dbUrl`, or null when there is none for this profile and seed. */
+export async function readFixtureMeta(dbUrl: string): Promise<FixtureMeta | null> {
+  const probe = await probeFixture(dbUrl);
+  return probe.state === 'ready' ? probe.meta : null;
+}
+
+/**
+ * Runs `fn` while holding the build lock of fixture `name` on the server `adminUrl` points at (a session advisory lock, held
+ * by one connection until `fn` ends or the process dies). A second builder of the same fixture does not wait and does not
+ * touch the database: it throws `fixture_build_in_progress`.
+ */
+export async function withFixtureBuildLock<T>(adminUrl: string, name: string, fn: () => Promise<T>): Promise<T> {
+  const admin = postgres(adminUrl, { max: 1, onnotice: () => undefined, prepare: false });
+  try {
+    const rows = await admin.unsafe(`SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS got`, [`gbrain-seedbench-fixture:${name}`]) as unknown as Array<{ got: boolean }>;
+    if (!rows[0]?.got) throw Object.assign(new Error('fixture_build_in_progress'), { code: 'fixture_build_in_progress' });
+    return await fn();
+  } finally { await admin.end().catch(() => undefined); }
 }
 
 /** A stable name for a fixture database. */
