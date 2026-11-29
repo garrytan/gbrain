@@ -981,6 +981,15 @@ store side: `Store::authenticate_bearer`, `Scope::from_principal` and `Scope::re
    lineage function since) is the one in the record the store built, never the version the TypeScript engine scope
    recorded.
 
+**HTTP fronts.** `gbrain serve --http` applies the same owner gate on a multi-user brain whatever process holds the
+store (`withHttpPrincipalSession`, `src/core/rust-engine/served/http-session.ts`): the owning process opens a principal session
+per request; a served client and an owner client on the brain host (a second server that reaches the owning process)
+admit only a key bound to `access.owner_member` (read through `readOwnerMemberId`; a fault reading it refuses with that
+fault) and refuse every other key with `permission_denied` before the operation runs. An owner client gates only when
+the owner's hello says its store is multi-user (`RustEngine.ownerStoreMultiuser`), never on its own environment switch. A request that arrives while the owning process takes the brain over
+waits for the store, then takes the same gate. On an owner client the owner's identity, audience and room headers are
+applied as the owner's own narrowing; the owning process refuses them.
+
 What the session does not do yet: admit keys other than the owner's (ruling A1), and carry a session across a
 reconnect (a reconnect opens a new session). An owner's read-only call carries member lineage, which the store serves
 as the owner read rule (the opt-in `access.owner_reads_restricted` off, no audience members); with the opt-in on, or
