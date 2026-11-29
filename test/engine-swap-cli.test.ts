@@ -106,8 +106,9 @@ describe('engine swap --plan', () => {
     const json = JSON.parse((await run(['--to', 'rust', '--plan', '--json'])).stdout);
     expect(json.way_back.losses.not_carried_tables).toContain('page_versions');
     expect(json.way_back.known_limits.length).toBe(3);
-    expect(r.stdout).toContain('Named loss for remote callers: A remote read by the brain owner on a Rust brain refuses by name');
-    expect(json.way_back.remote_limits.length).toBe(1);
+    expect(r.stdout).toContain('Named loss for remote callers: On a Rust brain the remote fact floors of a labelled-only member, and of any caller whose record holds a pending folder prefix, refuse by name');
+    expect(r.stdout).toContain('Named loss for remote callers: On Rust, OAuth apps must sign in again each time their access token expires, until refresh-token family revoke ships on Rust.');
+    expect(json.way_back.remote_limits.length).toBe(2);
   });
 
   test('the human plan names the verdict, every criterion, the policy, the capability report and the write pause, and no value', async () => {
@@ -357,7 +358,9 @@ describe('the swap report names each write type criterion 5 does not compare', (
       // The guest-source record, guest marks and trust allow rules (src/shadow/write-map.ts) are non-pilot writes counted on the other line.
       'guest_sources', 'guest_marks', 'trust_allow_rules',
       // remove_link's manual transition cleanup (removeManualLinkTransitions, src/shadow/write-map.ts) writes link_transitions only, counted on the other line.
-      'link_transitions']);
+      'link_transitions',
+      // The guest promotion link (linkGuestPromotion, src/shadow/write-map.ts) is a non-pilot write counted on the other line.
+      'guest_promotions']);
     const stray = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(writeFamily)
       .filter(f => !named.has(f) && !other.has(f) && !/^(pages|links):[A-Za-z]+$/.test(f));
     expect(stray).toEqual([]);

@@ -10,8 +10,10 @@
  * serves a fresh record of only a reader identity and a private-readable grant: the entity gate judges by both, and the
  * provenance page by the identity only on the caller's own member page (`memberPage`, the member-page case of
  * privateProvenanceFilterUnderPolicy; the other form has none), plus a labelled-only grant (callerReference: the store keeps a fact
- * to the caller's own member page). Any other caller (an audience, a lineage or owner read, a relaxed remote read) refuses with
- * `engine_capability_missing`; so does every fact policy under access.members_read_lineage (RUST_ENGINE.md row 32e-b-4).
+ * to the caller's own member page, and with lineage to a provenance page that names it) and a member's lineage read
+ * (`provenanceLineage`: the first form's lineage case judges the provenance page by the member's lineage; the second form's
+ * provenance part is the plain one, so lineage changes only its labelled-only conjunct and its entity gate; RUST_ENGINE.md row
+ * 32e-b-4). Any other caller (an audience, an owner's lineage read, a relaxed remote read) refuses with `engine_capability_missing`.
  *
  * A page read under `excludePrivate` (pageReadFilter, src/core/search/read-policy-sql.ts) adds the page policy
  * `privatePagesFilterForCaller('p')` instead, which the entity gate of the fact policy applies to its entity page;
@@ -100,6 +102,18 @@ export interface StorePrivacyPolicy {
   callerRecord?: boolean;
   /** A local owner's fact policy with privacy off: the provenance page is judged with no privacy part. */
   provenancePrivacyOff?: boolean;
+  /**
+   * A member's fact read with `access.members_read_lineage` on. true: the text holds the lineage case of
+   * privateProvenanceFilterUnderPolicy (the caller's own member page by its identity, any other `memory/members/` page by the empty
+   * identity, every other page by `lineageAccessSql` judged as an origin and the privacy part). false: the plain provenance part
+   * (privateFactFilterForCaller). Absent: no lineage (`provenance_lineage` in privacy.rs).
+   */
+  provenanceLineage?: boolean;
+  /**
+   * The owner lineage read's fact policy (GST-2490, the opt-in off, no audience): a provenance page that is neither
+   * `memberPage` nor another member page is judged by `identity` under the owner read rule (`lineageAccessSql`).
+   */
+  ownerLineage?: boolean;
   /**
    * The labelled-only conjunct (`labelledOnlySql`): the page names one of `identity` or has a folder rule in `satisfiedRuleIds`
    * (`LabelledOnly` in privacy.rs). `lineage`: access.members_read_lineage is on, so a derived page also passes when every
@@ -204,14 +218,17 @@ export function storePrivacyPolicy(
       ...(folders.satisfiedRuleIds.length && validRules ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
       ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
     };
-    // A labelled-only grant rides in the reference record and the flags (callerReference). A lineage read refuses: the fact policy
-    // under lineage judges every provenance page by the member's lineage, which the store does not model (row 32e-b-4).
-    const reference = access.lineage && !access.owner ? null : callerReference();
+    // A labelled-only grant and a member's lineage read ride in the reference record and the flags (callerReference): the canonical
+    // text is rendered under the same lineage record as the caller's own, so a text match is the proof (row 32e-b-4).
+    const reference = callerReference();
     if (!reference) return undefined;
     const records: Array<Partial<CallerAccess>> = [{ ...readers, ...reference.record, hidePrivate: true, restricted: !open }];
     if (folders.satisfiedRuleIds.length || folders.folderCoverage.length) records.push({ ...readers, ...folders, ...reference.record, hidePrivate: true, restricted: !open });
     if (access.owner) {
       records.push({ ...readers, hidePrivate: access.hidePrivate, restricted: !open, owner: true, ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) });
+      if (access.lineage && !access.ownerReadsRestricted && access.audienceKindMembers.length === 0) {
+        records.push({ ...readers, ...folders, hidePrivate: access.hidePrivate, restricted: !open, owner: true, lineage: true, ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) });
+      }
     }
     for (const record of records) {
       for (const form of FACT_FORMS) {
@@ -222,7 +239,19 @@ export function storePrivacyPolicy(
         // A local owner reading with privacy off renders no privacy part on the provenance page either.
         const provenancePrivacyOff = record.owner === true && !canonical.includes(privateSnapshotFilterFragment('pp'));
         const withFolders = 'satisfiedRuleIds' in record || 'folderCoverage' in record;
-        return { ...factPolicyFlags(canonical), ...readers, ...(withFolders ? stored : {}), ...(judged ? { memberPage } : {}), ...(provenancePrivacyOff ? { provenancePrivacyOff: true } : {}), ...reference.flags };
+        // A member's lineage read (never an owner record: its text holds no lineage reference). The lineage case of the first form
+        // is read off the canonical text; the second form has none.
+        const lineage = record.lineage === true && record.owner !== true;
+        const lineageCase = form.memberCase && canonical.includes(`CASE WHEN starts_with(pp.slug, '${MEMBER_PAGE_PREFIX}') THEN`);
+        const lineageFlags = lineage ? { provenanceLineage: lineageCase, callerRecord: true } : {};
+        // The owner's own lineage read (the owner record with lineage, GST-2490). The first form judges the provenance page by
+        // the owner read rule, served as `ownerLineage`. The second form's provenance part is the plain no-caller fragment:
+        // only its entity gate reads the owner's lineage, so it is served as `ownerRead` with `provenanceLineage` false
+        // (the provenance page judged with no identity), never `ownerLineage`.
+        const ownerLineageFlags = record.lineage === true && record.owner === true
+          ? (form.memberCase ? { ownerRead: true, ownerLineage: true } : { ownerRead: true, provenanceLineage: false })
+          : {};
+        return { ...factPolicyFlags(canonical), ...readers, ...(withFolders ? stored : {}), ...(judged ? { memberPage } : {}), ...(provenancePrivacyOff ? { provenancePrivacyOff: true } : {}), ...reference.flags, ...lineageFlags, ...ownerLineageFlags };
       }
     }
     return undefined;
@@ -392,6 +421,14 @@ export function storePageTextPolicy(
     // grants or coverage: a page that names readers fails, and a pending prefix hides nothing (privacy.rs caller_record).
     const floor = renderForStoreCaller({ hidePrivate: true, ...(open ? { restricted: false } : {}) }, () => privatePagesFilterFragment('p'));
     if (text === normalizeConceptInputs(floor)) return { ...pagePolicyFlags(floor), identity: [], privateReadableSources: [], callerRecord: true };
+    // The remote owner's read floor (an unbound owner connection's sources_not_readable test, remoteReadFloorSql): the same
+    // floor without the owner-only test, since the owner reads its own owner-only pages. The flags read off it carry
+    // `owner_only` off, which is what the text applies.
+    if (access.owner) {
+      const ownerFloor = renderForStoreCaller({ hidePrivate: true, owner: true, restricted: !open,
+        ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) }, () => privatePagesFilterFragment('p'));
+      if (text === normalizeConceptInputs(ownerFloor)) return { ...pagePolicyFlags(ownerFloor), identity: [], privateReadableSources: [], callerRecord: true };
+    }
     // The remote read floor under a caller record that holds pending folder prefixes, and that of a labelled-only caller: the plain
     // fragment (ANDed, for a labelled-only caller, with its conjunct: remoteReadFloorSql), which reads no identity of the member-access
     // part. Rendered with the caller's record, it hides a page under a pending prefix of the record, so the prefixes are sent with
@@ -434,6 +471,12 @@ export function storePageTextPolicy(
       const owner = renderForStoreCaller({ ...callerReaders, ...folders, hidePrivate: access.hidePrivate, restricted: !open, owner: true,
         ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) }, () => privatePagesFilterForCaller('p'));
       if (text === normalizeConceptInputs(owner)) return { ...pagePolicyFlags(owner), ...callerReaders, ...stored, callerRecord: true };
+      // The remote owner's lineage read (GST-2490, the opt-in off, no audience): the owner read rule, served as `ownerRead`.
+      if (access.lineage && !access.ownerReadsRestricted && access.audienceKindMembers.length === 0) {
+        const lineage = renderForStoreCaller({ ...callerReaders, ...folders, hidePrivate: access.hidePrivate, restricted: !open, owner: true, lineage: true,
+          ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) }, () => privatePagesFilterForCaller('p'));
+        if (text === normalizeConceptInputs(lineage)) return { ...pagePolicyFlags(lineage), ...callerReaders, ...stored, callerRecord: true, ownerRead: true };
+      }
     }
     return undefined;
   });

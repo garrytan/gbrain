@@ -101,6 +101,7 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
   'readPersistenceBrainId', 'readLocalWriterRow', 'readLedgerSource', 'isFolderRestricted', 'listSourceLocalPaths', 'getChunkReuseRows', 'getPageSealState',
   'readJournalLimitRows', 'readWriteRequest', 'readWriteRequestById', 'readHeldPageRows', 'readHeldCoverageRows',
   'readSourceState', 'readAdmissionSource', 'listLinkEndpointPages', 'sharedSkillPackTablePresent', 'listSharedSkillPackRoots',
+  'isSharedSkillPackMember', 'readPageFileAliases', 'readPageTombstoneSourcePath',
   'readSourceMembership', 'getWorktreeBinding', 'readLiveMember', 'readCredentialMemberId', 'readAccessTokenAttest', 'readOauthClientAttest', 'readLinkedMember', 'readFolderAccess',
   'listGuestSourceIds', 'hasGuestSourceRow', 'readDatabaseClock', 'listStoredTimelineRowsOrdered', 'matchTakeRows',
   'listFactWithdrawalDates', 'listCorePageRows', 'lockRegisteredSourceIds',
@@ -125,8 +126,10 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
 /**
  * Engine members that return a store over the engine. The view binds them to itself, so the store's raw statements go
  * through the view's `executeRaw` and end at the deadline, as the raw statements they replaced did.
+ * groupPublishStore: an owner-source import reads its source's trust config through it (trust/channel.ts ownerImportTrust),
+ * the statement that ran through this view's `executeRaw` before managed mode on Rust moved it into the store.
  */
-export const VIEW_BOUND_STORES: ReadonlySet<string> = new Set(['publicationJournalStore']);
+export const VIEW_BOUND_STORES: ReadonlySet<string> = new Set(['publicationJournalStore', 'groupPublishStore']);
 
 /** Test seam (test/e2e/typed-preparation-reads-guard-postgres.test.ts): told of every engine method a bounded view hands out. */
 type PreparationMemberObserver = (member: string, typed: boolean, engineReads: boolean) => void;

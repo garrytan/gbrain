@@ -303,10 +303,12 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: 1, unexplained_difference: 0, capability_missing: 1, capability_missing_by_family: { tags: 1 } });
       const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] });
       // 1 compared write is short of the brain's own bar. This brain has no qualifying-write history, so the bar is the
-      // floor: min(cap, max(floor, window x 0)).
+      // floor: min(cap, max(floor, window x 0)). The pass rule is unchanged.
       expect(row.state).toBe('fail');
       expect(row.detail).toContain(`1 of ${WRITE_BAR_FLOOR} compared writes`);
       expect(row.detail).toContain(`bar ${WRITE_BAR_FLOOR} = min(${WRITE_BAR_CAP}, max(${WRITE_BAR_FLOOR}, `);
+      expect(row.detail).toContain('write_bar_not_reached: 1 write was compared, but the call history counts only 0 qualifying writes of the epoch');
+      expect(row.detail).not.toContain('write_bar_unreachable');
       expect(row.detail).toContain(WRITE_COVERAGE_LIMIT);
       expect(row.detail).toContain(WRITE_COVERAGE_NAMED); // the owner's wording, verbatim, names every write type left uncompared
       expect(row.detail).toContain('sampled so far: tags 1');
@@ -1647,6 +1649,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       sampler.scope = (e, o) => { const sc = realScope(e, o); const push = sc.waiters.push.bind(sc.waiters); sc.waiters.push = (...w: Array<() => void>) => { queued += w.length; return push(...w); }; return sc; };
       const N = 40;
       await wrapped.transaction(async (tx) => { await Promise.all(Array.from({ length: N }, (_, i) => tx.putPage(`people/q${i}-example`, page(`Q${i} Example`), { sourceId: 'default', inline: true }))); });
+      // pregate-literal: SHADOW_ADAPTER_VERSION=13 the number 13 on the next line is test data (a loop step), not the adapter version
       for (let i = 0; i < N; i += 13) expect(await primary().getPage(`people/q${i}-example`)).not.toBeNull();
       await sampleOf(inbox, 'putPage', N);
       expect(queued).toBeLessThanOrEqual(N); // master: every release woke every waiter again (quadratic)
