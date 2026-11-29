@@ -110,8 +110,10 @@ const propose_decide: Operation = {
       throw opError('propose_answer_unverified', `${signal}: the answer did not show up in the stored state, so it is not confirmed (effects unknown).`,
         'Call propose_jobs to read what is stored (each job shows its decision), then answer again.');
     }
-    // The brief's page refs are a read: a connection with a trust floor cannot have them checked against it, so it gets none.
-    if (ctx.remote !== false && ctx.auth?.minTrust && r.brief) return { ...r, brief: { ...r.brief, items: [], items_withheld: 'trust_floor' } };
+    // The brief's page refs and the estimate's counts are reads a trust floor cannot be checked against, so a floored connection gets neither.
+    if (ctx.remote !== false && ctx.auth?.minTrust) {
+      return { ...r, estimate: null, estimate_withheld: 'trust_floor', ...(r.brief ? { brief: { ...r.brief, items: [], items_withheld: 'trust_floor' } } : {}) };
+    }
     return r;
   },
 };

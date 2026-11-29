@@ -5215,7 +5215,7 @@ More: [docs/guides/job-proposals.md#answering-a-job](../../docs/guides/job-propo
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The job at that rank in the last printed list is not the one --expect names, so nothing was recorded. | A newer listing replaced the one the owner read, so the rank now points at a different job. | Run gbrain propose and choose again, or pass the signal instead of the rank. | agent | `repeat the read that failed` | 1 | no |
+| The list or the job the answer names changed since it was printed, so nothing was recorded. | A newer listing replaced the one the owner read, or new mail, a closed loop or a passed meeting changed the job's count, so the estimate read no longer fits. | Run gbrain propose and choose again, or pass the signal instead of the rank. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/job-proposals.md#answering-a-job](../../docs/guides/job-proposals.md#answering-a-job)
 

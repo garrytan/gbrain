@@ -19,9 +19,9 @@ import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
 import { FIRST_SESSION_KEY } from '../src/core/onboard/first-session.ts';
 import { PROPOSE_MAX_JOBS, PROPOSE_SIGNALS, exampleTitle, proposeJobs } from '../src/core/onboard/propose.ts';
 import { HOURLY_USD_KEY, MINUTES_PER_UNIT, SIGNALS_OFF_KEY, describeEstimate, estimateFor, minutesKey, readEstimateSettings, roundMinutes } from '../src/core/onboard/propose-estimate.ts';
-import { PROPOSE_LIST_MAX_AGE_MS, answerProposal, proposeStatus, recordProposeList, resolveProposeTarget } from '../src/core/onboard/propose-accept.ts';
+import { PROPOSE_LIST_MAX_AGE_MS, ProposeOfferChanged, answerProposal, proposeStatus, recordProposeList, resolveProposeTarget } from '../src/core/onboard/propose-accept.ts';
 import { proposeOperations } from '../src/core/ops/propose.ts';
-import { PROPOSE_HELP } from '../src/commands/propose.ts';
+import { PROPOSE_HELP, renderProposeResult } from '../src/commands/propose.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 
 const NOW = new Date();
@@ -134,8 +134,8 @@ describe('priced job proposals and answers (repo-less PGLite)', () => {
 
   test('the first accept keeps the estimate the owner saw (a flag rate included); repeats keep it; decline then accept starts over', async () => {
     const r = await proposeJobs(engine, { now: NOW, settings: await readEstimateSettings(engine, PROPOSE_SIGNALS, { hourlyUsd: 200 }) });
-    await recordProposeList(engine, r, NOW);
-    const t = await resolveProposeTarget(engine, 'owe_reply', undefined, NOW);
+    const listId = await recordProposeList(engine, r, NOW);
+    const t = await resolveProposeTarget(engine, 'owe_reply', `owe_reply@${listId}`, NOW);
     if (!t.ok) throw new Error(t.message);
     const a = await answerProposal(engine, { signal: 'owe_reply', decision: 'accepted', by: 'cli', days: t.days, estimate: t.estimate, now: NOW });
     expect(a).toMatchObject({ verified: true, already: false, estimate: { hourly_usd: 200, units: 6 } });
@@ -239,6 +239,7 @@ describe('priced job proposals and answers (repo-less PGLite)', () => {
     const r = await decide.handler(floored, { signal: 'owe_reply', decision: 'accepted' }) as { verified: boolean; brief: { items: unknown[]; items_withheld?: string } };
     expect(r.verified).toBe(true);
     expect(r.brief).toMatchObject({ items: [], items_withheld: 'trust_floor' });
+    expect(r).toMatchObject({ estimate: null, estimate_withheld: 'trust_floor' });
     await expect(decide.handler(floored, { signal: 'owe_reply', decision: 'accepted', days: 0 })).rejects.toMatchObject({ code: 'invalid_params' });
     expect(exampleTitle('Invoice \u009b31mred\u009d0;x')).not.toMatch(/[\u0080-\u009f]/);
   });
@@ -250,6 +251,56 @@ describe('priced job proposals and answers (repo-less PGLite)', () => {
     } finally {
       await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key = 'no-thread'`, []);
     }
+  });
+
+  test('a listing whose list was not stored prints no rank command, and a bare signal borrows no stored list', async () => {
+    const r = await proposeJobs(engine, { now: NOW, settings: await readEstimateSettings(engine, PROPOSE_SIGNALS, { hourlyUsd: 200 }) });
+    await recordProposeList(engine, r, NOW);
+    const text = renderProposeResult(r, null).join('\n');
+    expect(text).not.toMatch(/propose accept [0-9]/);
+    expect(text).toContain('gbrain propose accept owe_reply');
+    expect(await resolveProposeTarget(engine, 'owe_reply', undefined, NOW)).toMatchObject({ ok: true, estimate: null, list_id: null });
+  });
+
+  test('accept refuses a listed estimate whose job has changed since the listing', async () => {
+    const r = await proposeJobs(engine, { now: NOW });
+    const listId = await recordProposeList(engine, r, NOW);
+    const t = await resolveProposeTarget(engine, 'owe_reply', `owe_reply@${listId}`, NOW);
+    if (!t.ok) throw new Error(t.message);
+    await upsertOpenLoop(engine, { sourceId: 'mail', dedupKey: 'late-reply', loopType: 'unanswered_inbound', counterpartyEmail: 'z@acme-example.com', summary: 'x', evidence: [], threadId: 't-late', pageSlug: 'email/r1', detector: 'manual', lastActivityAt: day(-1), openedAt: day(-1) });
+    try {
+      await expect(answerProposal(engine, { signal: 'owe_reply', decision: 'accepted', by: 'cli', days: t.days, estimate: t.estimate, now: NOW })).rejects.toBeInstanceOf(ProposeOfferChanged);
+      expect(JSON.parse((await engine.getConfig(FIRST_SESSION_KEY))!).proposals?.owe_reply?.decision).not.toBe('accepted');
+    } finally {
+      await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key = 'late-reply'`, []);
+    }
+  });
+
+  test('meeting prep compares instants, so a start with an offset is measured right', async () => {
+    const a = await answerProposal(engine, { signal: 'meeting_prep', decision: 'accepted', by: 'cli', now: new Date(NOW.getTime() - 60_000) });
+    const meeting = a.brief!.items[0]!;
+    const [{ start }] = await engine.executeRaw<{ start: string }>(`SELECT frontmatter->>'start' AS start FROM pages WHERE slug = $1`, [meeting.slug]);
+    const at = Date.parse(start);
+    const local = new Date(at - 8 * 3_600_000).toISOString().slice(0, 19) + '-08:00';
+    await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{start}', to_jsonb($1::text)) WHERE slug = $2`, [local, meeting.slug]);
+    await page(engine, 'notes/sync-prep', { type: 'note', title: 'Notes' }, '# Notes');
+    await engine.addLink('notes/sync-prep', meeting.slug, '', 'mentions', undefined, undefined, undefined, { fromSourceId: 'mail', toSourceId: meeting.source_id });
+    const measured = async () => (await proposeStatus(engine, NOW)).jobs.find(j => j.signal === 'meeting_prep')!.measured;
+    try {
+      await engine.executeRaw(`UPDATE pages SET created_at = $1::timestamptz WHERE slug = 'notes/sync-prep'`, [new Date(at - 3_600_000).toISOString()]);
+      expect(await measured()).toMatchObject({ status: 'measured', done: 1, of: 1 });
+      await engine.executeRaw(`UPDATE pages SET created_at = $1::timestamptz WHERE slug = 'notes/sync-prep'`, [new Date(at + 3_600_000).toISOString()]);
+      expect(await measured()).toMatchObject({ status: 'measured', done: 0, of: 1 });
+    } finally {
+      await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/sync-prep'`, []);
+      await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{start}', to_jsonb($1::text)) WHERE slug = $2`, [start, meeting.slug]);
+    }
+  });
+
+  test('owed replies cite only the threads they still count after the overlap dedupe', async () => {
+    const owe = (await proposeJobs(engine, { now: NOW })).jobs.find(j => j.signal === 'owe_reply')!;
+    expect(owe.count).toBe(6);
+    expect(owe.cites.map(c => c.slug)).not.toContain('email/shared-reply');
   });
 
   test('the help names every signal', () => {

@@ -55,7 +55,8 @@ export async function resolveProposeTarget(engine: BrainEngine, raw: string | un
   }
   if (isProposeSignal(raw)) {
     if (expect && expect !== raw) return { ok: false, code: 'invalid_params', message: `${raw} and --expect ${expect} name different jobs; nothing was recorded.`, suggestion: `Pass the signal once, for example gbrain propose accept ${raw}.` };
-    const entry = fresh ? list!.entries.find(e => e.signal === raw) : undefined;
+    // Only a named list (signal@id) lends its window and estimate; a bare signal takes the job as found now.
+    const entry = expectList ? list!.entries.find(e => e.signal === raw) : undefined;
     return { ok: true, signal: raw, rank: null, days: entry ? list!.days : PROPOSE_DEFAULT_DAYS, estimate: entry?.estimate ?? null, list_id: entry ? list!.list_id : null };
   }
   if (!raw || !/^[1-9][0-9]{0,2}$/.test(raw)) return { ok: false, code: 'invalid_params', message: `Name the job by its rank in the list or by its signal; nothing was recorded.`, suggestion: `For example gbrain propose accept 1 --expect owe_reply, or one of ${signals}.` };
@@ -65,6 +66,11 @@ export async function resolveProposeTarget(engine: BrainEngine, raw: string | un
   if (!entry || !isProposeSignal(entry.signal)) return { ok: false, code: 'invalid_params', message: `The last list has ${list!.entries.length} jobs, so rank ${rank} names none; nothing was recorded.`, suggestion: `Run gbrain propose --days ${list!.days} and choose again.` };
   if (expect && expect !== entry.signal) return { ok: false, code: 'propose_list_changed', message: `Rank ${rank} in the last printed list is ${entry.signal}, not ${expect}: a newer listing replaced the one you read. Nothing was recorded.`, suggestion: `Run gbrain propose --days ${list!.days} and choose again, or pass the signal: gbrain propose accept ${expect}.` };
   return { ok: true, signal: entry.signal, rank, days: list!.days, estimate: entry.estimate, list_id: list!.list_id };
+}
+
+/** The listed job's count no longer matches the brain (new mail, a closed loop, a meeting that passed): nothing is recorded. */
+export class ProposeOfferChanged extends Error {
+  constructor(readonly listed: number, readonly current: number) { super(`listed ${listed}, now ${current}`); }
 }
 
 export interface FirstUnitBrief {
@@ -113,6 +119,10 @@ export async function answerProposal(engine: BrainEngine, opts: {
   if (opts.decision === 'accepted') {
     const r = await proposeJobs(engine, { days, now: opts.now, sourceIds: opts.sourceIds, forCaller: opts.forCaller });
     const job = r.jobs.find(j => j.signal === opts.signal);
+    // A listed estimate is kept only while it still describes the pages that will be stored with it.
+    if (opts.estimate && (job?.estimate.units ?? 0) !== opts.estimate.units && (await proposalDecisions(engine))[opts.signal]?.decision !== 'accepted') {
+      throw new ProposeOfferChanged(opts.estimate.units, job?.estimate.units ?? 0);
+    }
     estimate ??= job?.estimate ?? null;
     current = job?.estimate ?? null;
     items = await firstUnitItems(engine, opts.signal, job?.cites ?? [], { days, now: opts.now, sourceIds: opts.sourceIds, forCaller: opts.forCaller, limit: ACCEPT_ITEMS_MAX, dedupeWaiting: !r.off.includes('waiting_on_you') });
@@ -160,7 +170,8 @@ async function measure(engine: BrainEngine, signal: ProposeSignal, st: ProposalS
       : await engine.executeRaw<{ ref: string }>(
         `SELECT DISTINCT (t.source_id || '/' || t.slug) AS ref FROM links k JOIN pages f ON f.id = k.from_page_id JOIN pages t ON t.id = k.to_page_id
           WHERE f.deleted_at IS NULL AND t.deleted_at IS NULL AND f.type NOT IN ('meeting', 'email', 'conversation') AND f.created_at >= $2::timestamptz
-            AND to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS') < t.frontmatter->>'start'
+            AND CASE WHEN t.frontmatter->>'start' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?(Z|[+-][0-9]{2}(:?[0-9]{2})?)?)?$'
+                     THEN f.created_at < (t.frontmatter->>'start')::timestamptz ELSE FALSE END
             AND (t.source_id || '/' || t.slug) = ANY(string_to_array($1::text, chr(31)))`, [refs(items), st.at]);
     return { status: 'measured', done: rows.length, of: items.length, what };
   } catch (e) {

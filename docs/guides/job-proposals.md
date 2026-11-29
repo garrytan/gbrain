@@ -77,11 +77,15 @@ every listing prints this line with its own list id. The rank resolves against t
 (a `--json` run stores nothing, so an agent's listing never moves your ranks), for 3 days:
 
 - `propose_list_changed`: a newer listing replaced the one you read (even with the same job at that rank, its window,
-  rate or estimate can differ). Nothing was recorded; run `gbrain propose` and choose again, or pass the signal.
-  `--expect <signal>` without the list id checks only the job at that rank.
+  rate or estimate can differ), or the job's count changed since the listing (new mail, a closed loop, a meeting that
+  passed), so the estimate would no longer fit the pages kept with it. Nothing was recorded; run `gbrain propose` and
+  choose again. `--expect <signal>` without the list id checks only the job at that rank.
+
+When the listing could not store its list, it prints `gbrain propose accept <signal>` instead of a rank.
 - `propose_list_stale`: there is no list from the last 3 days. Nothing was recorded; run `gbrain propose` first.
 
-`gbrain propose accept <signal>` and `gbrain propose decline <rank|signal>` work too. Agents call `propose_decide`
+`gbrain propose accept <signal>` takes the job as found now (today's count, the default 7-day window and your stored
+rate), and `gbrain propose decline <rank|signal>` works too. Agents call `propose_decide`
 with `{"signal": "...", "decision": "accepted"|"declined"}`, plus `days` when they listed with `propose_jobs` over a
 window other than 7 days, so the stored estimate and pages come from the same window.
 
@@ -103,8 +107,8 @@ Track it: gbrain propose status
 ```
 
 `propose_decide` returns the same brief as `brief` (page refs only, never titles or text); a connection with a trust
-floor gets it without page refs (`items_withheld: trust_floor`), and a remote caller sees the estimate under its own
-sources. The answer is stored in the
+floor gets it without page refs or estimate (`items_withheld` and `estimate_withheld: trust_floor`), and a remote
+caller sees the estimate under its own sources. The answer is stored in the
 first-session record (`onboarding.first_session` in the database config, on a brain with or without a git repository)
 and read back before it is reported: `verified: true` means the store holds it. When the read-back does not match,
 the CLI exits 1 and MCP returns `propose_answer_unverified`; run `gbrain propose --json` to see what is stored.

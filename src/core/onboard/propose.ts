@@ -101,7 +101,7 @@ export interface ProposeResult {
   empty?: { code: 'propose_nothing_found'; fix: { next: 'run'; argv: string[] } | { next: 'tell_user_to_run'; command: string; where: string } };
 }
 
-interface Found { count: number; cites: Cite[]; units: number; capped: boolean; threads?: Set<string>; keyThreads?: Array<string | null> }
+interface Found { count: number; cites: Cite[]; units: number; capped: boolean; threads?: Set<string>; keyThreads?: Array<string | null>; citeThreads?: Array<{ cite: Cite; thread: string | null }> }
 type Scope = string[] | null;
 /** The page read filter: everything for the owner's local lanes, the caller's own read policy for a remote call. */
 type Vis = ((alias: string) => string) | null;
@@ -128,13 +128,14 @@ async function loopSignal(engine: BrainEngine, scope: Scope, vis: Vis, since: Da
   const keys = new Map<string, string | null>();
   const threads = new Set<string>();
   const cites: Cite[] = [];
+  const citeThreads: Array<{ cite: Cite; thread: string | null }> = [];
   for (const r of rows) {
     const thread = r.thread_id ? `${r.source_id}/${r.thread_id}` : null;
     if (!keys.has(key(r))) keys.set(key(r), thread);
     if (thread) threads.add(thread);
-    if (r.page_slug) addCite(cites, { source_id: r.source_id, slug: r.page_slug });
+    if (r.page_slug) { addCite(cites, { source_id: r.source_id, slug: r.page_slug }); citeThreads.push({ cite: { source_id: r.source_id, slug: r.page_slug }, thread }); }
   }
-  return { count: keys.size, cites, units: keys.size, capped: rows.length >= ROW_CAP, threads, keyThreads: [...keys.values()] };
+  return { count: keys.size, cites, units: keys.size, capped: rows.length >= ROW_CAP, threads, keyThreads: [...keys.values()], citeThreads };
 }
 interface LoopRow { source_id: string; loop_type: string; counterparty_email: string | null; counterparty_slug: string | null; thread_id: string | null; page_slug: string | null; id: number }
 
@@ -338,7 +339,11 @@ export async function proposeJobs(engine: BrainEngine, opts: { days?: number; no
   // A thread both owed a reply and holding a promise counts once, toward the job with more minutes per unit.
   const owe = found.get('owe_reply');
   const waiting = found.get('waiting_on_you');
-  if (owe?.keyThreads && waiting?.threads) owe.count = owe.units = owe.keyThreads.filter(t => !t || !waiting.threads!.has(t)).length;
+  if (owe?.keyThreads && waiting?.threads) {
+    owe.count = owe.units = owe.keyThreads.filter(t => !t || !waiting.threads!.has(t)).length;
+    owe.cites = [];
+    for (const c of owe.citeThreads ?? []) if (!c.thread || !waiting.threads.has(c.thread)) addCite(owe.cites, c.cite);
+  }
   const ranked: Array<Omit<ProposedJob, 'rank'>> = [];
   const quiet: ProposeSignal[] = [];
   let resolverError: string | undefined;

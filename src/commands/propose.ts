@@ -36,7 +36,7 @@ export function renderProposeResult(r: ProposeResult, listId?: string | null): s
     if (j.cites.length) out.push(`   Pages: ${j.cites.map(c => c.slug).join(', ')}${j.count > j.cites.length && j.signal !== 'waiting_on_you' ? ' ...' : ''}`);
     if (j.examples?.length) out.push(`   Examples: ${j.examples.map(e => `${e.title} (${e.slug})`).join('; ')}`);
     out.push(j.handled_by.kind === 'skill' ? `   Do it with: skill ${j.handled_by.id} (${j.handled_by.catalog}); or: ${j.fallback_command}` : `   Do it with: ${j.fallback_command}`);
-    out.push(`   Take it: gbrain propose accept ${j.rank} --expect ${j.signal}${listId ? `@${listId}` : ''}`);
+    out.push(listId ? `   Take it: gbrain propose accept ${j.rank} --expect ${j.signal}@${listId}` : `   Take it: gbrain propose accept ${j.signal}`);
   }
   if (r.more.length) out.push(`Also found: ${r.more.map(m => `${m.rank}. ${m.signal} (${m.count})`).join(', ')}. Take one with gbrain propose accept <signal>.`);
   if (r.quiet.length) out.push(`Nothing found for: ${r.quiet.join(', ')}.`);
@@ -79,7 +79,7 @@ export async function runPropose(engine: BrainEngine, args: string[]): Promise<v
   const { opError } = await import('../core/ops/contract.ts');
   if (args.includes('--help') || args.includes('-h') || args[0] === 'help') { console.log(PROPOSE_HELP); return; }
   const { PROPOSE_MAX_DAYS, PROPOSE_SIGNALS, proposeJobs, refreshProposalCache, clampDays, PROPOSE_DEFAULT_DAYS } = await import('../core/onboard/propose.ts');
-  const { answerProposal, proposeStatus, recordProposeList, resolveProposeTarget } = await import('../core/onboard/propose-accept.ts');
+  const { ProposeOfferChanged, answerProposal, proposeStatus, recordProposeList, resolveProposeTarget } = await import('../core/onboard/propose-accept.ts');
   for (const name of ['--days', '--hourly-usd', '--expect']) {
     const v = flagValue(args, name);
     if (args.includes(name) && (v === undefined || v.startsWith('--'))) exitCliError(usageError(`${name} needs a value.`, name === '--expect' ? 'For example gbrain propose accept 1 --expect owe_reply.' : `For example gbrain propose ${name} ${name === '--days' ? '14' : '150'}.`), 'propose', { json });
@@ -96,7 +96,10 @@ export async function runPropose(engine: BrainEngine, args: string[]): Promise<v
       exitCliError(t.code === 'invalid_params' ? usageError(t.message, t.suggestion) : opError(t.code, t.message, t.suggestion), 'propose', { json });
       return;
     }
-    const r = await answerProposal(engine, { signal: t.signal, decision: sub === 'accept' ? 'accepted' : 'declined', by: 'cli', rank: t.rank, days: t.days, estimate: t.estimate });
+    const r = await answerProposal(engine, { signal: t.signal, decision: sub === 'accept' ? 'accepted' : 'declined', by: 'cli', rank: t.rank, days: t.days, estimate: t.estimate }).catch(e => {
+      if (!(e instanceof ProposeOfferChanged)) throw e;
+      return exitCliError(opError('propose_list_changed', `${t.signal} changed since it was listed (${e.listed} then, ${e.current} now), so the estimate you read no longer fits its pages. Nothing was recorded.`, `Run gbrain propose --days ${t.days} and choose again.`), 'propose', { json });
+    });
     if (!r.verified) exitCliError(opError('propose_answer_unverified', `${t.signal}: the answer did not show up in the stored state, so it is not confirmed (effects unknown).`, 'Run gbrain propose --json to read what is stored, then answer again.'), 'propose', { json });
     if (json) { console.log(JSON.stringify(r, null, 2)); return; }
     console.log(`${t.signal}${t.rank ? ` (rank ${t.rank})` : ''}: ${r.decision}${r.already ? ', as before' : ''} (verified in the stored state).`);
