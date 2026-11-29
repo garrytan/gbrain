@@ -40,6 +40,25 @@ export const CONNECTOR_SYNC_STATEMENTS = {
     INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
     SELECT $1,$2,$3::text::jsonb WHERE $4::text IS NULL OR EXISTS (SELECT 1 FROM lease)
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now() RETURNING op` },
+  // Slice 2: the sweep and its admissions (connector-sync.ts).
+  // The oldest request that must drain before a retry approval: open or retained work of the source or its worktree, or a
+  // request whose effect on them still holds a recovery record (retryBlocker).
+  connector_retry_blocker: { kind: 'read', sql: `SELECT r.* FROM persistence_requests r
+      WHERE ((r.source_id=$1 OR r.worktree_id=$2::uuid) AND (r.state IN ('queued','deferred','running','recovering') OR r.recovery IS NOT NULL))
+        OR EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.recovery IS NOT NULL
+          AND (e.source_id=$1 OR e.worktree_id=$2::uuid)) ORDER BY r.sequence LIMIT 1` },
+  // The oldest publication on the worktree that still holds a recovery record, other than the run's own running rows
+  // (retainedPublication).
+  retained_publication: { kind: 'read', sql: `SELECT * FROM persistence_requests WHERE worktree_id=$1::uuid AND recovery IS NOT NULL
+      AND NOT (id=ANY($2::uuid[]) AND state='running') ORDER BY sequence LIMIT 1` },
+  // The run's outstanding receipts, by row id (refreshPending).
+  requests_by_ids: { kind: 'read', sql: 'SELECT * FROM persistence_requests WHERE id=ANY($1::uuid[])' },
+  // Whether a withdrawal mirror on the worktree may still rewrite the page's file (awaitPageMirror, #5984).
+  withdrawal_mirror_pending: { kind: 'read', sql: `SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND kind='withdrawal-mirror'
+      AND state IN ('queued','running') AND (NOT (data ? 'targets') OR data->'targets' @> jsonb_build_array(jsonb_build_object('slug',$2::text))) LIMIT 1` },
+  // The held items whose receipts ended without committing and hold no recovery record (releasableHeldEntries).
+  releasable_held_requests: { kind: 'read', sql: `SELECT request_id::text AS request_id FROM persistence_requests
+      WHERE request_id=ANY($1::uuid[]) AND source_id=$2 AND state IN ('failed','conflict','cancelled') AND recovery IS NULL` },
   // Whether the source is strict (canonical: git); the shared form holds the row inside a publication (git-door.ts).
   source_canonical_git: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1` },
   source_canonical_git_shared: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1 FOR SHARE` },

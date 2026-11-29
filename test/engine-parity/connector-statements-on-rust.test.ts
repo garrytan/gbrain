@@ -1,5 +1,5 @@
 /**
- * Engine parity: the managed connector sync's start-up statements on a Rust brain (row 70, slice S1).
+ * Engine parity: the managed connector sync's start-up and sweep statements on a Rust brain (row 70, slices S1 and S2).
  *
  * Every case lifts the `managed_persistence` hold on its own Rust test engine (rust-managed.ts `liftManagedHold`), then runs
  * the named statements a connector sync sends while it starts and loads (src/core/engine-sql/managed-connector-statements.ts)
@@ -11,23 +11,42 @@
  *    source row, the lease of a live cycle lock (none for another token, another fence or a released lock), the page-purge
  *    probe, the managed-connector checkpoints and retry pointers of the run's keys, a pending request within its source
  *    incarnation, the strict-source probe (also inside a transaction, after a config change in that transaction), and the
- *    state upsert, which writes without a lease or under the held lease and writes nothing under a lost one.
+ *    state upsert, which writes without a lease or under the held lease and writes nothing under a lost one. The sweep's
+ *    reads answer the same on a claimed checkout: the retry blocker (the oldest open or retained request of the source or
+ *    its worktree), the retained publication (never the run's own running rows), the receipts by row id, the withdrawal
+ *    mirror probe (an unsettled mirror that names the page or no page) and the held receipts that ended without committing
+ *    and hold no recovery; a consumed retry approval overwrites its pointer.
  *  - Regression: these reads and writes went through `executeRaw`, which the Rust engine refuses, so no managed connector
  *    sync could start on a Rust brain (row 70 of MANAGED_RUST_LOSSES).
  *  - Why existing coverage misses it: the connector suites run PGLite and Postgres only, and the managed sync parity cases
  *    (managed-sync-on-rust.test.ts) run a Git sync, which sends none of these statements.
  *  - Seam: real engines; the per-call view is the connector's own (connector-sync.ts `connectorCallView`); no fault hooks.
  */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { describe, expect } from 'bun:test';
 import { createSource, parityArms, type ParityBackend } from './harness.ts';
 import { liftManagedHold } from './rust-managed.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { withEnv } from '../helpers/with-env.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { tryAcquireDbLock } from '../../src/core/db-lock.ts';
 import { SYNC_STATEMENTS, syncRows, type SyncStatementName } from '../../src/core/engine-sql/managed-sync-store.ts';
 import { emptyConnectorState, readManagedConnectorState, writeManagedConnectorState } from '../../src/core/persistence/connector-state.ts';
 import { connectorCallView } from '../../src/core/persistence/connector-sync.ts';
 import { sourceCanonicalGit } from '../../src/core/persistence/git-door.ts';
+import { writerAdminState } from '../../src/core/persistence/admin-intent.ts';
+import { runPersistenceAdministration } from '../../src/core/persistence/administration.ts';
+import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
+import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
+import { hostIdFor } from '../../src/core/persistence/identity.ts';
+import { fenceOpts } from '../../src/core/persistence/host-fence.ts';
+import { ensureProcessRegistration } from '../../src/core/persistence/managed-registration.ts';
+import { completeWrite } from '../../src/core/persistence/journal.ts';
+import type { PagesRecoveryRecord } from '../../src/core/persistence/model.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -208,6 +227,140 @@ describe('the managed connector statements on a Rust brain', () => {
     const out = { sent, archived: [...reads.slice(1), again].map(r => r[0]!.archived),
       direct: (await named<{ archived: boolean }>(engine, 'connector_source_row', ['work']))[0]!.archived };
     expect(out).toEqual({ sent: 1, archived: [false, false, false], direct: false });
+    return out;
+  });
+});
+
+const GIT_ID = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
+const KEYS = ['principal:local_cli:parity-writer', 'brain'];
+const TOKEN = 'c0000000-0000-4000-8000-0000000000c1';
+const NO_WORKTREE = 'f0000000-0000-4000-8000-0000000000f1';
+const RECORD: PagesRecoveryRecord = { version: 3, target: 'pages', root: '/parity', ownerEpoch: '1', attempt: TOKEN, files: [] };
+
+/** Lifts the hold on the Rust arm's engine, then runs `run` under a scratch GBRAIN_HOME with a claimed, activated checkout `work`. */
+async function withManagedBrain<T>(engine: BrainEngine, backend: ParityBackend, run: (worktreeId: string) => Promise<T>): Promise<T> {
+  if (backend === 'rust') liftManagedHold(engine);
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-connector-sweep-')));
+  try {
+    return await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' }, async () => {
+      // On a multi-user Rust brain a claim carries the process's own host fence (a no-op on every other brain).
+      await ensureProcessRegistration(engine, 'parity');
+      const root = join(home, 'checkout');
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main']);
+      writeFileSync(join(root, 'notes', 'alice-example.md'), '---\ntitle: Alice Example\n---\nWorks at acme-example.\n');
+      execFileSync('git', ['-C', root, 'add', '.']);
+      execFileSync('git', ['-C', root, ...GIT_ID, 'commit', '-qm', 'notes']);
+      await createSource(engine, backend, 'work', { connector: 'github' }, root);
+      await createSource(engine, backend, 'other', {});
+      const reviewed = async (operation: string) => ({ admin_intent: operation, expected_state: await writerAdminState(engine) });
+      await runPersistenceAdministration(engine, 'writer_claim', { source_id: 'work', path: root, ...await reviewed('writer_claim') });
+      await runPersistenceAdministration(engine, 'writer_activate', { confirm_quiesced: true, ...await reviewed('writer_activate') });
+      // Every owner pass waits at its claim, so the rows stay as each case staged them.
+      installFaultHook(async point => { if (point === 'consumer:claiming') await new Promise(() => {}); });
+      try { return await run((await engine.getWorktreeBinding('work', hostIdFor(engine)))!.worktree_id); }
+      finally { installFaultHook(undefined); await disposePersistenceConsumer(engine); }
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/** Admits one queued request through the journal member admission uses; returns its row id and request id. */
+async function admit(engine: BrainEngine, worktreeId: string | null, slug: string, sourceId = 'work'): Promise<{ id: string; requestId: string }> {
+  const source = await engine.readSourceMembership(sourceId);
+  const requestId = randomUUID();
+  await engine.lockPersistenceCounters(KEYS);
+  const { id } = await engine.insertWriteRequest({ principalKind: 'local_cli', principalId: 'parity-writer', requestId, operation: 'connector_v2_import',
+    sourceId, sourceIncarnation: source!.incarnation, pageId: null, slug, worktreeId, topologyGeneration: null, digest: 'd'.repeat(64),
+    intent: { kind: 'connector_v2_import', slug }, authority: { scopes: ['write'] }, intentBytes: 100, terminalReservation: 4096, targetKind: 'page',
+    protocolVersion: 1, admitterVersion: 'parity', admitterHostId: null, counterKeys: KEYS, clientRequestId: null, state: 'queued', deferredRefreshId: null });
+  return { id, requestId };
+}
+
+describe('the managed connector sweep statements on a Rust brain', () => {
+  parityTest('the retry blocker, retained publication, receipts by id and releasable held receipts answer the staged requests', {
+    methods: ['runSyncStatement', 'insertWriteRequest', 'stampWriteClaim', 'publicationJournalStore', 'lockWriteRequest', 'completeWriteRow'],
+    timeout: 180_000,
+  }, async (engine, backend) => withManagedBrain(engine, backend, async worktree => {
+    const labels = new Map<string, string>();
+    const label = (rows: Array<Record<string, unknown>>) => rows.map(r => labels.get(String(r.id)) ?? 'unknown');
+    const blocker = () => named(engine, 'connector_retry_blocker', ['work', worktree]);
+    const before = { blocker: await blocker(), retained: await named(engine, 'retained_publication', [worktree, []]) };
+    const a = await admit(engine, worktree, 'notes/a');
+    const b = await admit(engine, worktree, 'notes/b');
+    const c = await admit(engine, null, 'notes/c', 'other');
+    labels.set(a.id, 'a').set(b.id, 'b').set(c.id, 'c');
+    const queued = { blocker: label(await blocker()), otherSource: label(await named(engine, 'connector_retry_blocker', ['other', null])),
+      nowhere: await named(engine, 'connector_retry_blocker', ['missing', NO_WORKTREE]) };
+    const byIds = (await named<{ id: string; state: string; slug: string }>(engine, 'requests_by_ids', [[b.id, a.id, randomUUID()]]))
+      .map(r => ({ request: labels.get(String(r.id)), state: r.state, slug: r.slug })).sort((x, y) => x.request!.localeCompare(y.request!));
+    // a runs and records a recovery; b runs and fails without one.
+    // On a multi-user brain the claim and the recovery carry this process's host fence (nothing on every other brain).
+    await engine.stampWriteClaim(a.id, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }), fenceOpts(engine));
+    await engine.stampWriteClaim(b.id, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }), fenceOpts(engine));
+    await engine.transaction(async (tx) => {
+      const journal = await tx.publicationJournalStore();
+      await journal.recordRecovery({ id: a.id, executionToken: TOKEN, recovery: RECORD, bytes: 40, keys: KEYS, ...fenceOpts(engine) }, true);
+      await completeWrite(tx, (await tx.lockWriteRequest(b.id))!, 'failed', {}, { code: 'storage_error', message: 'parity' });
+    });
+    const retained = {
+      own: await named(engine, 'retained_publication', [worktree, [a.id]]),
+      notOwn: label(await named(engine, 'retained_publication', [worktree, [b.id]])),
+      none: label(await named(engine, 'retained_publication', [worktree, []])),
+      elsewhere: await named(engine, 'retained_publication', [NO_WORKTREE, []]),
+    };
+    // The arms admit under fresh request ids, so the answer is compared by label.
+    const requestLabel = (rows: Array<{ request_id: string }>) => rows.map(r => r.request_id === b.requestId ? 'b' : r.request_id);
+    const releasable = {
+      work: requestLabel(await named(engine, 'releasable_held_requests', [[a.requestId, b.requestId.toUpperCase(), c.requestId, randomUUID()], 'work'])),
+      other: await named(engine, 'releasable_held_requests', [[b.requestId], 'other']),
+      none: await named(engine, 'releasable_held_requests', [[], 'work']),
+    };
+    const out = { before, queued, byIds, retained, releasable };
+    expect(out).toEqual({
+      before: { blocker: [], retained: [] },
+      queued: { blocker: ['a'], otherSource: ['c'], nowhere: [] },
+      byIds: [{ request: 'a', state: 'queued', slug: 'notes/a' }, { request: 'b', state: 'queued', slug: 'notes/b' }],
+      retained: { own: [], notOwn: ['a'], none: ['a'], elsewhere: [] },
+      releasable: { work: ['b'], other: [], none: [] },
+    });
+    return out;
+  }));
+
+  parityTest('the withdrawal mirror probe answers an unsettled mirror on the worktree that may rewrite the page', {
+    methods: ['runSyncStatement', 'insertWriteRequest', 'insertWithdrawalEffects', 'insertRemirrorEffects'],
+    timeout: 180_000,
+  }, async (engine, backend) => withManagedBrain(engine, backend, async worktree => {
+    const probe = (wt: string, slug: string) => named(engine, 'withdrawal_mirror_pending', [wt, slug]);
+    const before = await probe(worktree, 'notes/a');
+    const withdrawn = await admit(engine, worktree, 'notes/a');
+    await engine.transaction(async (tx) => tx.insertWithdrawalEffects({ requestId: withdrawn.id, sourceId: 'work',
+      targets: [{ slug: 'notes/a', page_id: 1, revision: 'a0000000-0000-4000-8000-0000000000b0' }] }));
+    const targeted = { page: await probe(worktree, 'notes/a'), otherPage: await probe(worktree, 'notes/b'), elsewhere: await probe(NO_WORKTREE, 'notes/a') };
+    // A mirror that names no targets may rewrite any page.
+    const remirror = await admit(engine, worktree, 'notes/z');
+    await engine.transaction(async (tx) => tx.insertRemirrorEffects(remirror.id, 'work', { version: 1 }));
+    const out = { before, targeted, untargeted: await probe(worktree, 'notes/b') };
+    expect(out).toEqual({
+      before: [],
+      targeted: { page: [{ '?column?': 1 }], otherPage: [], elsewhere: [] },
+      untargeted: [{ '?column?': 1 }],
+    });
+    return out;
+  }));
+
+  parityTest('a consumed retry approval overwrites its pointer, and the selected read sees only the new one', {
+    methods: ['runSyncStatement'],
+  }, async (engine, backend) => {
+    await managed(engine, backend);
+    const pointer = (pending: boolean | undefined) => [{ checkpointKey: 'k1', principalId: 'writer', principalKind: 'local_cli', ...(pending === undefined ? {} : { pending }) }];
+    await named(engine, 'slice_put', ['managed-connector-retry', REQUEST, JSON.stringify(pointer(true))]);
+    const pending = await named(engine, 'checkpoint_keys', ['managed-connector-retry', REQUEST]);
+    await named(engine, 'slice_put', ['managed-connector-retry', REQUEST, JSON.stringify(pointer(undefined))]);
+    const out = { pending, consumed: await named(engine, 'checkpoint_keys', ['managed-connector-retry', REQUEST]),
+      otherOp: await named(engine, 'checkpoint_keys', ['managed-connector', REQUEST]) };
+    expect(out).toEqual({ pending: [{ completed_keys: pointer(true) }], consumed: [{ completed_keys: pointer(undefined) }], otherOp: [] });
     return out;
   });
 });

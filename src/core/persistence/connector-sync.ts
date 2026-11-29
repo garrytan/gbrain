@@ -667,10 +667,7 @@ export class ManagedConnectorSync {
     return binding;
   }
   private async retryBlocker(engine: BrainEngine): Promise<WriteRequest | undefined> {
-    const [row] = await engine.executeRaw<WriteRequest>(`SELECT r.* FROM persistence_requests r
-      WHERE ((r.source_id=$1 OR r.worktree_id=$2::uuid) AND (r.state IN ('queued','deferred','running','recovering') OR r.recovery IS NOT NULL))
-        OR EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.recovery IS NOT NULL
-          AND (e.source_id=$1 OR e.worktree_id=$2::uuid)) ORDER BY r.sequence LIMIT 1`, [this.sourceId, this.binding?.worktree_id ?? null]);
+    const [row] = await syncRows<WriteRequest>(engine, 'connector_retry_blocker', [this.sourceId, this.binding?.worktree_id ?? null]);
     return row;
   }
   private async authorizeRetryReceipt(engine: BrainEngine, row: WriteRequest): Promise<void> {
@@ -741,8 +738,7 @@ export class ManagedConnectorSync {
   }
   /** The oldest publication on the worktree that still holds a recovery record, other than this run's own rows in `own` that are still running. */
   private async retainedPublication(worktreeId: string, own: string[]): Promise<WriteRequest | undefined> {
-    const [row] = await this.engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests WHERE worktree_id=$1::uuid AND recovery IS NOT NULL
-      AND NOT (id=ANY($2::uuid[]) AND state='running') ORDER BY sequence LIMIT 1`, [worktreeId, own]);
+    const [row] = await syncRows<WriteRequest>(this.engine, 'retained_publication', [worktreeId, own]);
     return row;
   }
   state<T>(empty: T): T {
@@ -872,7 +868,7 @@ export class ManagedConnectorSync {
   /** Re-read outstanding receipts: committed ones drop out, failed ones join the pending set for the next run. */
   private async refreshPending(): Promise<void> {
     if (!this.pendingRows.size) return;
-    const rows = await this.engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=ANY($1::uuid[])', [[...this.pendingRows.keys()]]);
+    const rows = await syncRows<WriteRequest>(this.engine, 'requests_by_ids', [[...this.pendingRows.keys()]]);
     const found = new Map(rows.map(row => [row.id, row]));
     for (const [id, pending] of this.pendingRows) {
       const row = found.get(id);
@@ -919,9 +915,7 @@ export class ManagedConnectorSync {
    */
   private async awaitPageMirror(slug: string): Promise<void> {
     if (!this.binding) return;
-    const pending = async () => (await this.engine.executeRaw(`SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND kind='withdrawal-mirror'
-      AND state IN ('queued','running') AND (NOT (data ? 'targets') OR data->'targets' @> jsonb_build_array(jsonb_build_object('slug',$2::text))) LIMIT 1`,
-    [this.binding!.worktree_id, slug])).length > 0;
+    const pending = async () => (await syncRows(this.engine, 'withdrawal_mirror_pending', [this.binding!.worktree_id, slug])).length > 0;
     if (!await pending()) return;
     startPersistenceConsumer(this.engine, loadConfig() ?? { engine: this.engine.kind }).wake();
     while (this.remainingWait() > 0 && await pending()) await new Promise(resolve => setTimeout(resolve, 50));
@@ -1035,9 +1029,8 @@ export class ManagedConnectorSync {
   private async releasableHeldEntries(entries: ConnectorPendingEntry[]): Promise<Set<string>> {
     const candidates = entries.filter(entry => entry.itemRef !== CHECKPOINT_SLUG && this.heldSlugs.has(entry.itemRef));
     if (!candidates.length) return new Set();
-    const rows = await this.engine.executeRaw<{ request_id: string }>(`SELECT request_id::text AS request_id FROM persistence_requests
-      WHERE request_id=ANY($1::uuid[]) AND source_id=$2 AND state IN ('failed','conflict','cancelled') AND recovery IS NULL`,
-    [candidates.map(entry => entry.requestId), this.sourceId]);
+    const rows = await syncRows<{ request_id: string }>(this.engine, 'releasable_held_requests',
+      [candidates.map(entry => entry.requestId), this.sourceId]);
     return new Set(rows.map(row => row.request_id));
   }
   /**
@@ -1162,8 +1155,7 @@ export class ManagedConnectorSync {
         authority: this.authority.writer, worktreeId: this.binding?.worktree_id, topologyGeneration: this.binding?.topology_generation };
     };
     const selected = async (engine: BrainEngine) => {
-      const [pointer] = await engine.executeRaw<{ completed_keys: ConnectorRetry[] }>(
-        "SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector-retry' AND fingerprint=$1", [baseRequestId]);
+      const [pointer] = await syncRows<{ completed_keys: ConnectorRetry[] }>(engine, 'checkpoint_keys', ['managed-connector-retry', baseRequestId]);
       const retry = pointer?.completed_keys[0];
       const input = admission(retry);
       const row = await getWriteRequest(engine, principal, input.requestId);
@@ -1249,8 +1241,7 @@ export class ManagedConnectorSync {
         await this.assertLease(tx);
         const accepted = await admitWriteInTransaction(tx, prior.input);
         // A `retry-held` approval is consumed by this admission under its new request identity.
-        if (prior.retry?.pending) await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-connector-retry',$1,$2::text::jsonb)
-          ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [baseRequestId, JSON.stringify([{ ...prior.retry, pending: undefined }])]);
+        if (prior.retry?.pending) await syncRows(tx, 'slice_put', ['managed-connector-retry', baseRequestId, JSON.stringify([{ ...prior.retry, pending: undefined }])]);
         return accepted;
       });
       admitted = true;
