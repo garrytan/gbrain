@@ -128,6 +128,7 @@ test/engine-parity/fact-fingerprint-ambiguous.test.ts	5	0
 test/engine-parity/fact-fingerprint-corpus.test.ts	2	0
 test/engine-parity/fact-future-order.test.ts	1	0
 test/engine-parity/fact-insert-guard.test.ts	2	0
+test/engine-parity/fact-keys-private-title.test.ts	3	0
 test/engine-parity/fact-page-delete.test.ts	2	0
 test/engine-parity/fact-pool-widening.test.ts	2	0
 test/engine-parity/fact-provenance.test.ts	2	0
@@ -249,7 +250,7 @@ test/engine-parity/meeting-pages.test.ts	1	0
 test/engine-parity/meetings-sync.test.ts	1	0
 test/engine-parity/memory-mutation-reads.test.ts	6	0
 test/engine-parity/memory-proposal-reads.test.ts	3	0
-test/engine-parity/mention-coverage-private.test.ts	5	0
+test/engine-parity/mention-coverage-private.test.ts	4	1
 test/engine-parity/mention-coverage.test.ts	8	1
 test/engine-parity/mention-pass.test.ts	4	0
 test/engine-parity/migrate-embeddings-usage.test.ts	1	0
@@ -282,7 +283,7 @@ test/engine-parity/page-embedding-budget.test.ts	9	0
 test/engine-parity/page-extraction-state.test.ts	4	0
 test/engine-parity/page-fence-writes.test.ts	6	0
 test/engine-parity/page-lock-anchors.test.ts	1	0
-test/engine-parity/page-mutation-reads.test.ts	3	1
+test/engine-parity/page-mutation-reads.test.ts	4	0
 test/engine-parity/page-purge-holds.test.ts	4	0
 test/engine-parity/page-purge-journal.test.ts	7	0
 test/engine-parity/page-purge-probes.test.ts	7	0
