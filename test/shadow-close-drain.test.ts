@@ -25,6 +25,8 @@ import { gate, SEED, sleep, startRig, until, type Rig } from './helpers/shadow-s
 
 const STATE = { version: SHADOW_STATE_VERSION, enabled: true, started_at: 'state-start-1', sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as ShadowState;
 const sealChecks = { mark: async () => ({ token: 'mark-1' }), confirm: async () => ({ doubt: null }) };
+// The key order of PR 10623's `exit_cap` pass record, `epoch_id` (added by appendPass) aside.
+const EXIT_CAP_KEYS = ['id', 'kind', 'started_at', 'finished_at', 'repaired_rows', 'repaired_by_relation', 'follower_misses', 'error', 'unreconciled'];
 const APPLIED = { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -35,7 +37,7 @@ envForFile({ GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: '60000' });
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
 // One engine per session, made up front and disconnected after the file (disconnecting a closed one does nothing).
-const ENGINES_NEEDED = 12;
+const ENGINES_NEEDED = 16;
 const engines: PGLiteEngine[] = [];
 let nextEngine = 0;
 beforeAll(() => { for (let i = 0; i < ENGINES_NEEDED; i++) engines.push(new PGLiteEngine()); });
@@ -238,6 +240,36 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     expect(file.watermark.valid).toBe(false);
     expect(dirtyPassesFor(s.dir, 'timeline_entries')).toHaveLength(0);
   }, 60_000);
+
+  // PR 10623's `exit_cap` record (src/shadow/reconcile.ts `drainDirty`), field for field and in its key order: one dirty line
+  // whose start and finish are the same instant, no repaired rows, `error: 'exit_cap'`, and the relations left owed.
+  test('a drain that hits its bound appends one exit_cap record naming the owed relations, in PR 10623\'s format', async () => {
+    const never = gate();
+    const s = await open(() => never.wait);
+    cleanups.push(() => never.open());
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    await s.primary.disconnect();
+    const caps = readPasses(s.dir).filter((p) => p.error === 'exit_cap');
+    expect(caps).toHaveLength(1);
+    const cap = caps[0]!;
+    expect(Object.keys(cap).filter((k) => k !== 'epoch_id')).toEqual(EXIT_CAP_KEYS);
+    expect(cap.id).toMatch(/^pass-\d{8}T\d{9}Z-[0-9a-f]{4}$/);
+    expect(cap).toMatchObject({ kind: 'dirty', repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'exit_cap', unreconciled: ['timeline_entries'] });
+    expect(cap.started_at).toBe(cap.finished_at);
+    expect(new Date(cap.finished_at).toISOString()).toBe(cap.finished_at);
+  }, 60_000);
+
+  test('no exit_cap record when the drain finishes inside its bound, or when nothing was owed', async () => {
+    const done = await open();
+    await rawTimeline(done);
+    await until(() => done.dirtied.includes('timeline_entries'));
+    await done.primary.disconnect();
+    expect(readPasses(done.dir).filter((p) => p.error === 'exit_cap')).toHaveLength(0);
+    const quiet = await open();
+    await quiet.primary.disconnect();
+    expect(readPasses(quiet.dir).filter((p) => p.error === 'exit_cap')).toHaveLength(0);
+  }, 60_000);
 });
 
 
@@ -257,6 +289,26 @@ describe('Reconciler.drainThenStop (no database)', () => {
     expect(took).toBeGreaterThanOrEqual(140);
     expect(took).toBeLessThan(2_000);
     expect((rec as unknown as { stopped: boolean }).stopped).toBe(true);
+    hold.open();
+  });
+
+  const capRecords = (dir: string) => readPasses(dir).filter((p) => p.error === 'exit_cap');
+
+  test('the bound with relations coalesced writes the exit_cap record naming them; a dirty pass already running (nothing coalesced) writes none', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-rec-'));
+    const rec = new Reconciler({ dir, reads, rpc: (async () => ({})) as never });
+    const hold = gate();
+    (rec as unknown as { run: Reconciler['run'] }).run = (() => hold.wait.then(() => ({ error: undefined }))) as never;
+    rec.markDirty('timeline_entries');
+    rec.markDirty('wanted_links');
+    await rec.drainThenStop(100);
+    expect(capRecords(dir).map((p) => p.unreconciled)).toEqual([['timeline_entries', 'wanted_links']]);
+    const dir2 = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-rec-'));
+    const running = new Reconciler({ dir: dir2, reads, rpc: (async () => ({})) as never });
+    (running as unknown as { dirtyPasses: number }).dirtyPasses = 1;
+    (running as unknown as { chain: Promise<unknown> }).chain = hold.wait;
+    await running.drainThenStop(100);
+    expect(capRecords(dir2)).toHaveLength(0);
     hold.open();
   });
 
