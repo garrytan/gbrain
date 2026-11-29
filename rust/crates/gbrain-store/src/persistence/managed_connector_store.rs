@@ -5,6 +5,8 @@
 //! retained publication, the outstanding receipts by row id, the withdrawal mirror probe and the releasable held receipts
 //! (in-crate tests: managed_connector_store_tests.rs). Slice 3 adds the publication's reads: the managed-connector cursor
 //! held for the checkpoint save (`FOR UPDATE`, a stated guarantee as below) and the committed page receipts it depends on.
+//! Slice 4 adds the connector item holds' statements (src/core/connectors/item-holds-store.ts): the host that owns the
+//! source's worktree, a held item's failed receipt, and the hold retry request's upsert, key removal and empty-row drop.
 //!
 //! Each name answers what its Postgres text answers, from the records the store keeps. `read` and `write` return `None` for
 //! a name that is not one of these, and the caller falls through to managed_sync_run_store.rs and managed_sync_store.rs. The
@@ -26,14 +28,36 @@ use serde_json::{Value, json};
 
 use super::effects::all_effects;
 use super::managed_sync_store::{
-    first_text, jsonb_param, op_row, op_rows, opt_text, put_row, rows, text, texts,
+    first, first_text, jsonb_param, op_row, op_rows, opt_text, put_row, rows, text, texts,
 };
+use super::op_checkpoint::delete_op_checkpoint_in;
+use super::worktrees::{SourceBindingRecord, read_worktree_record, source_binding_key};
 use super::write_claim_terms::worktree_of;
 use super::{RequestRecord, all_requests, json_text, uuid_param};
+use crate::cli_reads::export::jsonb_timestamptz;
 use crate::env::Env;
 use crate::error::Result;
+use crate::get_json;
 use crate::kv::{KvRead, KvWrite};
 use crate::sources::read_source;
+
+/// `jsonb_array_elements_text`: the elements of a jsonb array as text (a string as itself, any other value as its JSON
+/// text); no elements for null. Postgres raises 22023 on any other value; so does this.
+fn element_texts(v: &Value) -> Result<Vec<String>> {
+    match v {
+        Value::Null => Ok(vec![]),
+        Value::Array(items) => Ok(items
+            .iter()
+            .map(|e| match e {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .collect()),
+        _ => Err(crate::error::StoreError::invalid(
+            "cannot extract elements from a scalar or an object",
+        )),
+    }
+}
 
 /// Whether cycle lock `id` is live with `token` and `fence` (the SQL's `acquisition_token=$::uuid AND
 /// extract(epoch from acquired_at)::text=$ AND ttl_expires_at>now()`).
@@ -313,6 +337,47 @@ pub(super) fn read(
                     .collect(),
             )
         }
+        "source_owner_host" => {
+            let source = text(p, 0)?;
+            let binding = if source.contains('\0') {
+                None
+            } else {
+                get_json::<SourceBindingRecord>(read, &source_binding_key(&source))?
+            };
+            match binding {
+                Some(b) => match read_worktree_record(read, &b.worktree_id)? {
+                    Some(w) => rows(vec![
+                        json!({ "owner": w.owner_host_id.map(|h| h.to_lowercase()) }),
+                    ]),
+                    None => rows(vec![]),
+                },
+                None => rows(vec![]),
+            }
+        }
+        "held_failed_receipt" => {
+            let request_id = uuid_param(&text(p, 0)?, "request_id")?;
+            let source = text(p, 1)?;
+            rows(
+                all_requests(read)?
+                    .into_iter()
+                    .filter(|r| {
+                        r.request_id.eq_ignore_ascii_case(&request_id)
+                            && r.source_id == source
+                            && (r.state == "failed" || r.state == "conflict")
+                            && !request_retained(r)
+                    })
+                    .map(|r| {
+                        json!({
+                            "request_id": r.request_id.to_lowercase(),
+                            "source_id": r.source_id,
+                            "principal_id": r.principal_id,
+                            "principal_kind": r.principal_kind,
+                            "intent": crate::jsonb::order(r.intent),
+                        })
+                    })
+                    .collect(),
+            )
+        }
         _ => return Ok(None),
     }))
 }
@@ -343,6 +408,66 @@ pub(super) fn write(
             } else {
                 rows(vec![])
             }
+        }
+        "hold_retry_request" => {
+            let (op, fingerprint, source) = (text(p, 0)?, text(p, 1)?, text(p, 2)?);
+            let asked = jsonb_param(p, 3)?;
+            let keys = match op_row(&*tx, &op, &fingerprint)? {
+                // A new request keeps the keys as sent.
+                None => asked,
+                // A repeated one keeps the distinct union of the stored and the new keys, sorted, as `jsonb_agg(DISTINCT k)`.
+                Some(row) => {
+                    let stored = first(&row)
+                        .and_then(|head| head.get("keys"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    let mut all: Vec<String> = element_texts(&stored)?;
+                    all.extend(element_texts(&asked)?);
+                    all.sort();
+                    all.dedup();
+                    Value::Array(all.into_iter().map(Value::String).collect())
+                }
+            };
+            let requested_at = jsonb_timestamptz(env.now_micros());
+            put_row(
+                tx,
+                env,
+                &op,
+                &fingerprint,
+                json!([{ "version": 1, "source_id": source, "keys": keys, "requested_at": requested_at }]),
+            )?;
+            rows(vec![])
+        }
+        "hold_retry_clear" => {
+            let (op, fingerprint, attempted) = (text(p, 0)?, text(p, 1)?, texts(p, 2)?);
+            if let Some(row) = op_row(&*tx, &op, &fingerprint)? {
+                let mut completed = row.completed_keys.clone();
+                if let Some(Value::Object(head)) =
+                    completed.as_array_mut().and_then(|a| a.first_mut())
+                {
+                    let stored = head.get("keys").cloned().unwrap_or(Value::Null);
+                    let kept: Vec<Value> = element_texts(&stored)?
+                        .into_iter()
+                        .filter(|k| !attempted.contains(k))
+                        .map(Value::String)
+                        .collect();
+                    head.insert("keys".into(), Value::Array(kept));
+                }
+                put_row(tx, env, &op, &fingerprint, completed)?;
+            }
+            rows(vec![])
+        }
+        "hold_retry_drop_empty" => {
+            let (op, fingerprint) = (text(p, 0)?, text(p, 1)?);
+            if let Some(row) = op_row(&*tx, &op, &fingerprint)?
+                && first(&row)
+                    .and_then(|head| head.get("keys"))
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            {
+                delete_op_checkpoint_in(tx, &op, &fingerprint)?;
+            }
+            rows(vec![])
         }
         _ => return Ok(None),
     }))

@@ -1,5 +1,5 @@
 /**
- * Engine parity: the managed connector sync's start-up and sweep statements on a Rust brain (row 70, slices S1 to S3).
+ * Engine parity: the managed connector sync's start-up and sweep statements on a Rust brain (row 70, slices S1 to S4).
  *
  * Every case lifts the `managed_persistence` hold on its own Rust test engine (rust-managed.ts `liftManagedHold`), then runs
  * the named statements a connector sync sends while it starts and loads (src/core/engine-sql/managed-connector-statements.ts)
@@ -18,7 +18,9 @@
  *    and hold no recovery; a consumed retry approval overwrites its pointer. The publication's checkpoint save reads the same:
  *    the committed page receipts of the source incarnation (never a queued one, another source's or an older incarnation's)
  *    and the managed-connector cursor held for the save (inside the transaction it sees the transaction's own save; a
- *    rolled-back save leaves the old cursor).
+ *    rolled-back save leaves the old cursor). The item holds' statements answer the same: the host that owns the source's
+ *    worktree, a held item's failed receipt (the retry pointer is written once, for a failed receipt with a checkpoint key
+ *    only), and the hold retry request (keys as sent, then the sorted distinct union; cleared keys go, an empty request goes).
  *  - Regression: these reads and writes went through `executeRaw`, which the Rust engine refuses, so no managed connector
  *    sync could start on a Rust brain (row 70 of MANAGED_RUST_LOSSES).
  *  - Why existing coverage misses it: the connector suites run PGLite and Postgres only, and the managed sync parity cases
@@ -40,6 +42,8 @@ import { tryAcquireDbLock } from '../../src/core/db-lock.ts';
 import { SYNC_STATEMENTS, syncRows, type SyncStatementName } from '../../src/core/engine-sql/managed-sync-store.ts';
 import { emptyConnectorState, readManagedConnectorState, writeManagedConnectorState } from '../../src/core/persistence/connector-state.ts';
 import { connectorCallView } from '../../src/core/persistence/connector-sync.ts';
+import { clearHoldRetryKeys, readHoldRetryKeys, requestHoldRetry, writeHeldRetryPointer, HOLD_RETRY_OP } from '../../src/core/connectors/item-holds-store.ts';
+import { connectorStateKey } from '../../src/core/persistence/connector-state.ts';
 import { sourceCanonicalGit } from '../../src/core/persistence/git-door.ts';
 import { writerAdminState } from '../../src/core/persistence/admin-intent.ts';
 import { runPersistenceAdministration } from '../../src/core/persistence/administration.ts';
@@ -270,13 +274,13 @@ async function withManagedBrain<T>(engine: BrainEngine, backend: ParityBackend, 
 }
 
 /** Admits one queued request through the journal member admission uses; returns its row id and request id. */
-async function admit(engine: BrainEngine, worktreeId: string | null, slug: string, sourceId = 'work'): Promise<{ id: string; requestId: string }> {
+async function admit(engine: BrainEngine, worktreeId: string | null, slug: string, sourceId = 'work', intent: Record<string, unknown> = {}): Promise<{ id: string; requestId: string }> {
   const source = await engine.readSourceMembership(sourceId);
   const requestId = randomUUID();
   await engine.lockPersistenceCounters(KEYS);
   const { id } = await engine.insertWriteRequest({ principalKind: 'local_cli', principalId: 'parity-writer', requestId, operation: 'connector_v2_import',
     sourceId, sourceIncarnation: source!.incarnation, pageId: null, slug, worktreeId, topologyGeneration: null, digest: 'd'.repeat(64),
-    intent: { kind: 'connector_v2_import', slug }, authority: { scopes: ['write'] }, intentBytes: 100, terminalReservation: 4096, targetKind: 'page',
+    intent: { kind: 'connector_v2_import', slug, ...intent }, authority: { scopes: ['write'] }, intentBytes: 100, terminalReservation: 4096, targetKind: 'page',
     protocolVersion: 1, admitterVersion: 'parity', admitterHostId: null, counterKeys: KEYS, clientRequestId: null, state: 'queued', deferredRefreshId: null });
   return { id, requestId };
 }
@@ -419,6 +423,68 @@ describe('the connector publication checkpoint statements on a Rust brain', () =
       after: [{ completed_keys: ['a'] }],
       selected: [{ completed_keys: ['a'] }],
     });
+    return out;
+  });
+});
+
+describe('the connector item holds statements on a Rust brain', () => {
+  parityTest('the owner host and a held item\'s retry pointer answer the claimed checkout', {
+    methods: ['runSyncStatement', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'completeWriteRow'],
+    timeout: 180_000,
+  }, async (engine, backend) => withManagedBrain(engine, backend, async worktree => {
+    const host = hostIdFor(engine);
+    const owner = async (sourceId: string) => (await named<{ owner: string | null }>(engine, 'source_owner_host', [sourceId]))
+      .map(r => r.owner === host ? 'this host' : r.owner);
+    const a = await admit(engine, worktree, 'notes/a', 'work', { checkpointKey: 'ck-a' });
+    const plain = await admit(engine, worktree, 'notes/b');
+    const queued = await writeHeldRetryPointer(engine, 'work', a.requestId);
+    // On a multi-user brain the claim carries this process's host fence (nothing on every other brain).
+    for (const r of [a, plain]) await engine.stampWriteClaim(r.id, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }), fenceOpts(engine));
+    await engine.transaction(async (tx) => {
+      for (const r of [a, plain]) await completeWrite(tx, (await tx.lockWriteRequest(r.id))!, 'failed', {}, { code: 'storage_error', message: 'parity' });
+    });
+    const pointer = async () => (await named<{ completed_keys: Array<Record<string, unknown>> }>(engine, 'checkpoint_keys', ['managed-connector-retry', a.requestId]))
+      .map(r => r.completed_keys.map((k): Record<string, unknown> => ({ ...k, baseRequestId: k.baseRequestId === a.requestId ? 'a' : k.baseRequestId,
+        retryOf: k.retryOf === a.requestId ? 'a' : k.retryOf, requestId: typeof k.requestId })));
+    const written = await writeHeldRetryPointer(engine, 'work', a.requestId);
+    const first = await pointer();
+    const again = await writeHeldRetryPointer(engine, 'work', a.requestId.toUpperCase());
+    const out = {
+      owner: { work: await owner('work'), other: await owner('other') },
+      queued, written, first, again, unchanged: JSON.stringify(await pointer()) === JSON.stringify(first),
+      noCheckpointKey: await writeHeldRetryPointer(engine, 'work', plain.requestId),
+      otherSource: await writeHeldRetryPointer(engine, 'other', a.requestId),
+    };
+    expect(out).toEqual({
+      owner: { work: ['this host'], other: [] },
+      queued: false, written: true,
+      first: [[{ checkpointKey: 'ck-a', principalId: 'parity-writer', principalKind: 'local_cli', baseRequestId: 'a', retryOf: 'a', attempt: 1,
+        requestId: 'string', pending: true }]],
+      again: true, unchanged: true, noCheckpointKey: false, otherSource: false,
+    });
+    return out;
+  }));
+
+  parityTest('the hold retry request keeps the keys as sent, then their sorted union, and a cleared request goes', {
+    methods: ['runSyncStatement'],
+  }, async (engine, backend) => {
+    await managed(engine, backend);
+    const incarnation = await incarnationOf(engine, 'work');
+    const keys = () => readHoldRetryKeys(engine, 'work', incarnation);
+    const row = () => named(engine, 'checkpoint_keys', [HOLD_RETRY_OP, connectorStateKey('work', incarnation)]);
+    await requestHoldRetry(engine, 'work', incarnation, ['k2', 'k1']);
+    const asSent = await keys();
+    const [stored] = await row() as Array<{ completed_keys: Array<Record<string, unknown>> }>;
+    const head = stored!.completed_keys[0]!;
+    await requestHoldRetry(engine, 'work', incarnation, ['k3', 'k1']);
+    const merged = await keys();
+    await clearHoldRetryKeys(engine, 'work', incarnation, ['k2', 'k9']);
+    const cleared = await keys();
+    await clearHoldRetryKeys(engine, 'work', incarnation, ['k1', 'k3']);
+    const out = { asSent, head: { version: head.version, source_id: head.source_id, requestedAt: typeof head.requested_at }, merged, cleared,
+      gone: await row(), after: await keys() };
+    expect(out).toEqual({ asSent: ['k2', 'k1'], head: { version: 1, source_id: 'work', requestedAt: 'string' }, merged: ['k1', 'k2', 'k3'],
+      cleared: ['k1', 'k3'], gone: [], after: [] });
     return out;
   });
 });
