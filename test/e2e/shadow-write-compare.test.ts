@@ -38,11 +38,16 @@ import { page, settle, tallyOn, until } from '../helpers/shadow-write-compare-sc
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { defineFenceNegatives, defineWriteCompareScenarios } from '../helpers/shadow-write-compare-scenarios.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
+import { manifestIsRunningBuild } from '../helpers/shadow-epoch-running.ts';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';
 import postgres from '#postgres';
 import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+// The child opens its epoch with the real build inputs, read with the addon override inside `withEnv`; the status read after it runs outside
+// that env. This file is not about the running-build comparison (test/shadow-epoch-running-build.test.ts pins it), so the manifest counts as current.
+manifestIsRunningBuild();
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
