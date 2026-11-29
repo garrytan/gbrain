@@ -402,8 +402,10 @@
       "pages.trust_generation_update": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
       "people_candidate_labels.people_candidate_labels_label_check": "c CHECK ((label = ANY (ARRAY['person'::text, 'public_figure'::text, 'service_contact'::text, 'assistant'::text, 'not_a_person'::text])))",
       "people_candidate_labels.people_candidate_labels_pkey": "p PRIMARY KEY (source_id, candidate_id)",
+      "people_candidate_labels.people_candidate_labels_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "people_promotion_receipts.people_promotion_receipts_mode_check": "c CHECK ((mode = ANY (ARRAY['create'::text, 'into'::text])))",
       "people_promotion_receipts.people_promotion_receipts_pkey": "p PRIMARY KEY (id)",
+      "people_promotion_receipts.people_promotion_receipts_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "people_promotion_receipts.people_promotion_receipts_state_check": "c CHECK ((state = ANY (ARRAY['pending'::text, 'committed'::text, 'undone'::text, 'invalidated'::text])))",
       "people_promotion_receipts.people_promotion_receipts_step_check": "c CHECK ((step = ANY (ARRAY['page'::text, 'moves'::text, 'done'::text])))",
       "persistence_brain.persistence_brain_pkey": "p PRIMARY KEY (singleton)",
@@ -4066,8 +4068,10 @@
           "13 page_revision text/text NULL",
           "14 outcome jsonb/jsonb NULL",
           "15 invalidated_reason text/text NULL",
-          "16 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
-          "17 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+          "16 lease_until timestamp with time zone/timestamptz NULL",
+          "17 lease_holder text/text NULL",
+          "18 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "19 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },

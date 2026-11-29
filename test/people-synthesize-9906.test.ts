@@ -3,7 +3,8 @@
  *
  * Protects: the phase sends nothing until consent is recorded, after the model changes, for a source added after consent,
  * or past the daily cap; it stores one label per candidate for its current evidence and discards an answer for evidence
- * that changed during the call. The doctor check warns, without names, while a promote receipt is unsettled.
+ * that changed during the call. It skips a guest source by its guest_sources row, stops sending when the check is turned
+ * off mid-run, and prices a model that keeps reasoning at its reasoning headroom. The doctor check warns, without names, while a promote receipt is unsettled.
  * Seams: chat transport; PGLite, and Postgres through testBackends().
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -111,6 +112,36 @@ for (const backend of testBackends()) {
       onCall = async () => { await engine.executeRaw("UPDATE facts SET fact = 'alice-example moved away', last_written_at = now() WHERE id = (SELECT min(id) FROM facts)"); };
       expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ labelled: 0, discarded: 1 });
       expect(await labels()).toEqual([]);
+    });
+
+    test('a source listed in guest_sources is never consented, even without the guest config mirror', async () => {
+      await engine.executeRaw("INSERT INTO sources(id, name) VALUES('guest-example', 'guest-example')");
+      await engine.executeRaw("INSERT INTO guest_sources (source_id, writers, trust_ceiling) VALUES ('guest-example', '{}', 'external_untrusted')");
+      await engine.setConfig('cycle.synthesize_people.enabled', 'true');
+      await recordPeopleLabelConsent(engine);
+      expect((await peopleLabelDisclosure(engine)).consent.sources.map(s => s.id)).toEqual(['default']);
+    });
+
+    test('turning the check off during a run sends nothing more', async () => {
+      await seedPerson('default');
+      await seedPerson('default', 'bob-example');
+      await engine.setConfig('cycle.synthesize_people.enabled', 'true');
+      await recordPeopleLabelConsent(engine);
+      onCall = async () => { await engine.setConfig('cycle.synthesize_people.enabled', 'false'); };
+      const result = await synthesizePeopleCyclePhase(engine, false);
+      expect(calls).toHaveLength(1);
+      expect([result.status, result.details?.stopped, result.details?.labelled]).toEqual(['ok', 'consent_changed', 1]);
+    });
+
+    test('the cap prices a model that keeps reasoning with thinking off at its reasoning headroom', async () => {
+      await seedPerson('default');
+      await engine.setConfig('cycle.synthesize_people.model', 'google:gemini-3.5-flash-lite');
+      await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', '0.01');
+      await engine.setConfig('cycle.synthesize_people.enabled', 'true');
+      await recordPeopleLabelConsent(engine);
+      const result = await synthesizePeopleCyclePhase(engine, false);
+      expect(result.details?.stopped).toBe('budget_exhausted');
+      expect(calls).toHaveLength(0);
     });
 
     test('the daily cap stops the phase before any call', async () => {

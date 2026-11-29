@@ -5664,8 +5664,8 @@
         "idempotent": true,
         "name": "people_candidates",
         "sql": {
-          "length": 2156,
-          "sha256": "45c9b603c5850c043706811b040b22158b8d69c78d66a9a82e97805ce8c4315d"
+          "length": 2299,
+          "sha256": "ab1c4559e9412aab8f1dce28e769b469ced1f974d175357b142fbc1e27967e8c"
         },
         "sqlFor": "absent",
         "transaction": "absent",

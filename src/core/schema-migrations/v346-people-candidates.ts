@@ -8,11 +8,12 @@ import type { Migration } from './types.ts';
 // - people_promotion_receipts: one row per promote, for resume and exact undo. `plan` names the page, the aliases the
 //   owner approved and the fact rows the promote moves (with the values they move off), so it bears names: page and fact
 //   purge clear it in their transactions and mark the row invalidated, after which undo refuses. The partial unique index
-//   is the claim that serializes two promotes of one candidate.
+//   is the claim that serializes two promotes of one candidate; lease_until and lease_holder fence a resume and an undo of
+//   one receipt from running at once (a lease a crash left expires).
 // - people_candidate_labels: the optional model check's label per candidate (cycle.synthesize_people, off by default),
 //   keyed by the evidence hash it was computed from, with the fact ids behind it (purge and withdrawal drop it by them);
 //   suggested aliases are kept apart from owner-approved ones.
-// Both are owner-only: no grant to PUBLIC, and row-level security with no policy where the role can enable it, so a
+// Both cascade from sources, so removing a source removes its plans and labels. Both are owner-only: no grant to PUBLIC, and row-level security with no policy where the role can enable it, so a
 // non-owner database role reads no row. entity_identity_reviews.git_export = 'never' marks a reject or hold built on
 // private or owner-only evidence: gbrain dedupe reconcile and a repository attach never commit it. No schema.sql mirror,
 // like v325's entity_identity_reviews: these tables exist only through migrations.
@@ -23,7 +24,7 @@ export const v346: Migration = {
   sql: `
 CREATE TABLE IF NOT EXISTS people_promotion_receipts (
   id                 TEXT PRIMARY KEY,
-  source_id          TEXT NOT NULL,
+  source_id          TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
   source_incarnation TEXT NOT NULL,
   candidate_id       TEXT NOT NULL,
   digest             TEXT NOT NULL,
@@ -37,13 +38,15 @@ CREATE TABLE IF NOT EXISTS people_promotion_receipts (
   page_revision      TEXT,
   outcome            JSONB,
   invalidated_reason TEXT,
+  lease_until        TIMESTAMPTZ,
+  lease_holder       TEXT,
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS people_promotion_receipts_claim ON people_promotion_receipts (source_id, candidate_id) WHERE state = 'pending';
 CREATE INDEX IF NOT EXISTS people_promotion_receipts_target ON people_promotion_receipts (source_id, target_slug);
 CREATE TABLE IF NOT EXISTS people_candidate_labels (
-  source_id         TEXT NOT NULL,
+  source_id         TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
   candidate_id      TEXT NOT NULL,
   evidence_hash     TEXT NOT NULL,
   label             TEXT NOT NULL CHECK (label IN ('person', 'public_figure', 'service_contact', 'assistant', 'not_a_person')),

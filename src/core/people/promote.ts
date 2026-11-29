@@ -9,13 +9,19 @@
  *    git), or on --into add the approved aliases at the previewed revision. A created page carries
  *    `promoted_from_candidate`, which is how a resume recognises its own page. A held name that would still resolve to
  *    the new page rolls the page back.
- * 2. moves: the previewed rows, in one transaction (moves.ts), after the readers check runs again on the current state.
+ *    A merge into a private page adds the aliases database-only too (they come from private chat facts).
+ * 2. moves: the previewed rows, in one transaction (moves.ts). The readers check runs on the current state before the page
+ *    is written and again before the rows move.
  * A write that is accepted but still pending (`write_pending`, exit 10) stays recorded on the receipt; running the same
  * command again waits on the same request instead of submitting a new one.
  *
  * Undo reverses one receipt, pending or committed: rows still as the promote left them move back, the aliases it added
- * are removed where still present, and a page it created is soft-deleted only while unchanged since the promote. A receipt
- * a purge invalidated refuses (`people_undo_refused`): its plan, which named the rows and the page, was cleared.
+ * are removed where still present, and a page it created is soft-deleted only while unchanged since the promote (the
+ * revision recorded right after it was created, or, when none was recorded, still empty and as created). A receipt a
+ * purge invalidated refuses (`people_undo_refused`): its plan, which named the rows and the page, was cleared. So does a
+ * receipt whose page or move request is still queued (`write_pending`): that write could land after the undo.
+ * A resume and an undo of one receipt never run at once: each holds the receipt's lease (lease_until, 15 minutes, so a
+ * crashed run's lease expires), and a second command refuses with `people_promote_busy`.
  */
 import { randomBytes } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -113,18 +119,25 @@ async function publishPage(ctx: OperationContext, r: PromotionReceipt, plan: Sto
   const requestId = stableRequestId(['people-promote-page-v1', r.id]);
   await engine.executeRaw(`UPDATE people_promotion_receipts SET page_request_id = $2, updated_at = now() WHERE id = $1`, [r.id, requestId]);
   if (plan.mode === 'create') {
-    if (snapshot && !snapshot.page.deleted_at) {
-      if (snapshot.page.frontmatter?.[PROMOTED_FROM] === plan.candidate_id) return 'created';
-      throw refused('target_exists', `A page ${plan.target} was created in source ${r.source_id} after the preview.`,
+    const [row] = await engine.executeRaw<{ deleted: boolean; promoted_from: string | null }>(`SELECT deleted_at IS NOT NULL AS deleted,
+        frontmatter->>'${PROMOTED_FROM}' AS promoted_from FROM pages WHERE source_id = $1 AND slug = $2`, [r.source_id, plan.target]);
+    if (row && row.promoted_from !== plan.candidate_id) {
+      throw refused('target_exists', `A page ${plan.target} was written in source ${r.source_id} after the preview.`,
         `Release this promote with gbrain people undo ${r.id}, then preview again.`);
     }
+    if (row && !row.deleted) return 'created';
     const content = serializeMarkdown({ visibility: 'private', ...(plan.aliases.length ? { aliases: plan.aliases } : {}), [PROMOTED_FROM]: plan.candidate_id },
       '', '', { type: plan.type as PageType, title: plan.title, tags: [] });
-    await putPage(ctx, { slug: plan.target, content, source_id: r.source_id, request_id: requestId }, true);
+    const deleted = row ? await engine.readPageSnapshot(plan.target, { sourceId: r.source_id, includeDeleted: true }) : null;
+    await putPage(ctx, { slug: plan.target, content, source_id: r.source_id, request_id: requestId, ...(deleted ? { expected_revision: deleted.revision } : {}) }, true);
     return 'created';
   }
-  if (!plan.aliases.length) return 'unchanged';
   if (!snapshot || snapshot.page.deleted_at) throw refused('target_missing', `${plan.target} is no longer a live page.`, `Release this promote with gbrain people undo ${r.id}.`);
+  if ((String(snapshot.page.frontmatter?.visibility ?? '').toLowerCase() === 'private') !== plan.target_private) {
+    throw opError('preview_changed', `${plan.target} changed its visibility since the preview, so nothing was moved onto it.`,
+      `Release this promote with gbrain people undo ${r.id}, then preview again.`, { docs: `${PEOPLE_DOCS}#promote` });
+  }
+  if (!plan.aliases.length) return 'unchanged';
   const existing = frontmatterAliases(snapshot.page.frontmatter);
   if (plan.aliases.every(a => existing.includes(a))) return 'aliases_added';
   if (snapshot.revision !== plan.target_revision) {
@@ -135,7 +148,7 @@ async function publishPage(ctx: OperationContext, r: PromotionReceipt, plan: Sto
   const page = snapshot.page;
   const content = serializeMarkdown({ ...page.frontmatter, aliases: [...existing, ...plan.aliases.filter(a => !existing.includes(a))] },
     page.compiled_truth ?? '', page.timeline ?? '', { type: page.type, title: page.title, tags: snapshot.tags });
-  await putPage(ctx, { slug: plan.target, content, source_id: r.source_id, expected_revision: snapshot.revision, request_id: requestId }, false);
+  await putPage(ctx, { slug: plan.target, content, source_id: r.source_id, expected_revision: snapshot.revision, request_id: requestId }, plan.target_private);
   return 'aliases_added';
 }
 
@@ -170,32 +183,59 @@ async function settle(engine: BrainEngine, id: string, patch: { state?: Promotio
     [id, patch.state ?? null, patch.step ?? null, patch.outcome ? JSON.stringify(patch.outcome) : null, 'page_revision' in patch, patch.page_revision ?? null]);
 }
 
-/** Steps 1 and 2 from wherever the receipt stopped. */
-async function resume(ctx: OperationContext, r: PromotionReceipt, resumed: boolean): Promise<PromoteReport> {
+/** Runs `fn` holding the receipt's lease, on the receipt as it is once the lease is held; a held lease refuses. */
+async function leased<T>(engine: BrainEngine, id: string, fn: (r: PromotionReceipt) => Promise<T>): Promise<T> {
+  const holder = randomBytes(8).toString('hex');
+  const held = await engine.executeRaw(`UPDATE people_promotion_receipts SET lease_until = now() + interval '15 minutes', lease_holder = $2
+    WHERE id = $1 AND (lease_until IS NULL OR lease_until < now()) RETURNING id`, [id, holder]);
+  if (!held.length) {
+    throw opError('people_promote_busy', `Another gbrain people command is applying receipt ${id} right now; nothing was changed.`,
+      'Wait for it to finish, then run the command again. A lease a crashed run left expires after 15 minutes.', { docs: `${PEOPLE_DOCS}#promote` });
+  }
+  try {
+    return await fn((await readReceipt(engine, id))!);
+  } finally {
+    await engine.executeRaw('UPDATE people_promotion_receipts SET lease_until = NULL, lease_holder = NULL WHERE id = $1 AND lease_holder = $2', [id, holder]);
+  }
+}
+
+/** Steps 1 and 2 from wherever the receipt stopped, holding its lease. */
+function resume(ctx: OperationContext, receipt: PromotionReceipt, resumed: boolean): Promise<PromoteReport> {
+  return leased(ctx.engine, receipt.id, r => resumeLeased(ctx, r, resumed));
+}
+
+async function resumeLeased(ctx: OperationContext, r: PromotionReceipt, resumed: boolean): Promise<PromoteReport> {
   const { engine } = ctx;
+  if (r.state === 'undone' || r.state === 'invalidated') {
+    throw opError('preview_changed', `Receipt ${r.id} was ${r.state === 'undone' ? 'undone' : 'cleared by a purge'} while this command waited; nothing was written.`,
+      'Preview again with --dry-run and pass the new --expect.', { docs: `${PEOPLE_DOCS}#promote` });
+  }
   const plan = stored(r);
   const report: PromoteReport = { status: 'promoted', receipt_id: r.id, digest: r.digest, source_id: r.source_id, candidate_id: r.candidate_id,
     mode: plan.mode, target: plan.target, page: null, moved: [], ineligible: plan.ineligible, resumed };
   if (r.state === 'committed') {
     return { ...report, status: 'already_promoted', page: (r.outcome?.page as PromoteReport['page']) ?? null, moved: (r.outcome?.moved as number[]) ?? [] };
   }
+  const readers = async (what: string) => {
+    const widen = await readersWiden(engine, r.source_id, plan.target, plan.target_private, await readCandidateFacts(engine, r.source_id, plan.moves.map(m => m.id)));
+    if (widen) throw refused('readers_widen', `Promote stopped before ${what}: ${widen}.`, `Release this promote with gbrain people undo ${r.id}.`);
+  };
+  await readers('writing anything');
   report.page = await publishPage(ctx, r, plan);
   if (plan.mode === 'create' && plan.held) {
     const answer = await resolveStrictEntityReference(engine, r.source_id, plan.key, { sameName: true });
     if (answer.slug === plan.target) {
-      await undoPromote(ctx, r.id, r.source_id);
+      await undoLeased(ctx, r);
       throw refused('target_adopts_held_key', `${plan.target} would answer for the held name, so the other person's rows would read as this page's; the page was removed again.`,
         'Pick a slug and a title whose slug differ from the held name, and no alias spelled like it.');
     }
   }
-  await settle(engine, r.id, { step: 'moves' });
-  const current = await readCandidateFacts(engine, r.source_id, plan.moves.map(m => m.id));
-  const widen = await readersWiden(engine, r.source_id, plan.target, plan.target_private, current);
-  if (widen) throw refused('readers_widen', `Promote stopped before moving any row: ${widen}.`, `Release this promote with gbrain people undo ${r.id}.`);
+  const created = plan.mode === 'create' && r.page_revision === null ? await engine.readPageSnapshot(plan.target, { sourceId: r.source_id }) : null;
+  await settle(engine, r.id, { step: 'moves', ...(created ? { page_revision: created.revision } : {}) });
+  await readers('moving any row');
   const moved = await runMoves(ctx, r.source_id, { receipt_id: r.id, target: plan.target, direction: 'promote', moves: plan.moves }, r.id);
   report.moved = moved.moved;
-  const after = await engine.readPageSnapshot(plan.target, { sourceId: r.source_id });
-  await settle(engine, r.id, { state: 'committed', step: 'done', outcome: { page: report.page, moved: moved.moved, ineligible: plan.ineligible.length }, page_revision: after?.revision ?? null });
+  await settle(engine, r.id, { state: 'committed', step: 'done', outcome: { page: report.page, moved: moved.moved, ineligible: plan.ineligible.length } });
   return report;
 }
 
@@ -252,11 +292,30 @@ export async function undoPromote(ctx: OperationContext, receiptId: string, sour
   const r = await readReceipt(engine, receiptId, sourceId);
   if (!r) throw opError('people_receipt_unknown', `No promote receipt ${receiptId}${sourceId ? ` in source ${sourceId}` : ''}.`,
     'Run gbrain people promote again to see its receipt id, or gbrain doctor --only people_promotions_pending for unsettled ones.', { docs: `${PEOPLE_DOCS}#undo` });
+  return leased(engine, r.id, current => undoLeased(ctx, current));
+}
+
+/** A page or move request of the receipt still queued or running: it could land after an undo. */
+async function outstandingRequest(engine: BrainEngine, r: PromotionReceipt): Promise<string | null> {
+  const ids = [r.page_request_id, r.move_request_id].filter((id): id is string => !!id);
+  if (!ids.length) return null;
+  const [row] = await engine.executeRaw<{ request_id: string }>(`SELECT request_id::text AS request_id FROM persistence_requests
+    WHERE request_id = ANY($1::uuid[]) AND state IN ('queued', 'deferred', 'running', 'recovering') LIMIT 1`, [ids]);
+  return row?.request_id ?? null;
+}
+
+async function undoLeased(ctx: OperationContext, r: PromotionReceipt): Promise<UndoReport> {
+  const { engine } = ctx;
   if (r.state === 'invalidated') throw opError('people_undo_refused', `Receipt ${r.id} was invalidated by a purge (${r.invalidated_reason ?? 'purged'}), so it can no longer be undone.`,
     'Nothing to undo: what the purge removed is gone. Fix any remaining page by hand.', { reason: 'purged', docs: `${PEOPLE_DOCS}#undo` });
   const plan = stored(r);
   const base = { receipt_id: r.id, source_id: r.source_id, target: plan.target };
   if (r.state === 'undone') return { status: 'already_undone', ...base, restored: [], skipped: [], page: 'unchanged' };
+  const pending = r.state === 'pending' ? await outstandingRequest(engine, r) : null;
+  if (pending) {
+    throw opError('people_undo_refused', `Receipt ${r.id} still has a write in progress (request ${pending}), which could land after an undo; nothing was changed.`,
+      `Wait for it with gbrain write-request ${pending}, then run gbrain people undo ${r.id} again.`, { reason: 'write_pending', docs: `${PEOPLE_DOCS}#undo` });
+  }
   const back = plan.moves.length ? await runMoves(ctx, r.source_id, { receipt_id: r.id, target: plan.target, direction: 'undo', moves: plan.moves }, `undo:${r.id}`)
     : { moved: [], skipped: [] };
   const snapshot = await engine.readPageSnapshot(plan.target, { sourceId: r.source_id });
@@ -264,7 +323,11 @@ export async function undoPromote(ctx: OperationContext, receiptId: string, sour
   const requestId = stableRequestId(['people-undo-page-v1', r.id]);
   const { submitPageMutation } = await import('../persistence/page-mutations.ts');
   if (snapshot && !snapshot.page.deleted_at && plan.mode === 'create' && snapshot.page.frontmatter?.[PROMOTED_FROM] === plan.candidate_id) {
-    if (r.page_revision === null || snapshot.revision === r.page_revision) {
+    const p = snapshot.page;
+    const asCreated = r.page_revision !== null ? snapshot.revision === r.page_revision
+      : !(p.compiled_truth ?? '').trim() && !(p.timeline ?? '').trim() && p.title === plan.title
+        && JSON.stringify(frontmatterAliases(p.frontmatter)) === JSON.stringify(plan.aliases);
+    if (asCreated) {
       await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: plan.target, source_id: r.source_id, expected_revision: snapshot.revision, request_id: requestId } });
       page = 'deleted';
     } else page = 'kept_changed';
@@ -276,7 +339,7 @@ export async function undoPromote(ctx: OperationContext, receiptId: string, sour
       const aliases = existing.filter(a => !plan.aliases.includes(a));
       const { aliases: _old, ...rest } = p.frontmatter ?? {};
       const content = serializeMarkdown({ ...rest, ...(aliases.length ? { aliases } : {}) }, p.compiled_truth ?? '', p.timeline ?? '', { type: p.type, title: p.title, tags: snapshot.tags });
-      await putPage(ctx, { slug: plan.target, content, source_id: r.source_id, expected_revision: snapshot.revision, request_id: requestId }, false);
+      await putPage(ctx, { slug: plan.target, content, source_id: r.source_id, expected_revision: snapshot.revision, request_id: requestId }, plan.target_private);
       page = 'aliases_removed';
     }
   }

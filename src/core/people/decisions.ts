@@ -9,7 +9,8 @@
  * home repository, goes to the repository like any dedupe decision (recordDecisions). Anything else is a database row:
  * on a repo-less brain the row is the record, and a candidate with private or owner-only evidence gets
  * `git_export = 'never'`, which `gbrain dedupe` reconcile and a repository attach honour (identity-decisions.ts
- * unpublishableMembers), so it is never committed (F1).
+ * unpublishableMembers), so it is never committed (F1). A database-only verdict for a candidate whose earlier verdict is
+ * committed refuses (`people_verdict_refused`): the committed one would win at the next projection.
  */
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
@@ -40,9 +41,11 @@ export async function recordPeopleVerdict(ctx: OperationContext, sourceId: strin
     await recordDecisions(engine, [decision], `gbrain people ${verdict === 'not_a_page' ? 'reject' : 'hold'} ${c.candidate_id}`);
     return { ...report, store: 'git', git_export: null };
   }
-  if (!home) {
-    const read = await engine.listIdentityDecisions();
-    if (read.decisions.some(d => d.origin === 'git')) throw storeMismatch(read.decisions);
+  const read = await engine.listIdentityDecisions();
+  if (!home && read.decisions.some(d => d.origin === 'git')) throw storeMismatch(read.decisions);
+  if (read.decisions.some(d => d.decision_id === id && d.origin === 'git')) {
+    throw opError('people_verdict_refused', `Candidate ${c.candidate_id} already has a verdict committed to the repository (decision ${id}), and this one must stay out of git, so the committed one would win; nothing was recorded.`,
+      `Undo the committed verdict with gbrain dedupe undo ${id}, then run the command again.`, { reason: 'git_verdict_exists', docs: `${PEOPLE_DOCS}#reject-and-hold` });
   }
   const gitExport = privateEvidence ? 'never' as const : null;
   await engine.applyIdentityDecisions({ upsert: [{ ...decision, decision_id: id, decided_at: new Date().toISOString(), origin: 'database', home_source_id: null,

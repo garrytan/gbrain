@@ -3133,6 +3133,7 @@
     "people_promote_refused": 1,
     "people_receipt_unknown": 1,
     "people_undo_refused": 1,
+    "people_verdict_refused": 1,
     "permission_denied": 1,
     "persistence_restart_required": 1,
     "persistence_write_stall": 1,

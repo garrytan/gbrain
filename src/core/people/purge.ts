@@ -2,8 +2,8 @@
  * #9906: the people stores a purge sweeps, in the purge's own transaction (fact purge, every page hard delete through
  * scrubPurgedSlugStores, and restore replay). Both tables carry names or point at rows that hold them:
  * - a promote receipt whose plan names a purged fact (moved or listed not movable), a purged conversation page or a
- *   purged target is invalidated: its plan is cleared to '{}' and its state set to `invalidated`, so undo refuses and a
- *   pending promote releases its claim;
+ *   purged target is invalidated: its plan is cleared to '{}', its target slug (a person's name in create mode) replaced
+ *   by `~purged/<receipt id>` and its state set to `invalidated`, so undo refuses and a pending promote releases its claim;
  * - a candidate label computed from a purged fact, from a fact on a purged page, or from a fact that no longer exists is
  *   deleted.
  * A reject or hold verdict names only `~people/<candidate id>`, so it stays as a name-free tombstone.
@@ -17,7 +17,7 @@ export async function sweepPeopleStores(tx: Pick<BrainEngine, 'executeRaw'>, sou
   const [present] = await tx.executeRaw<{ receipts: boolean; labels: boolean }>(`SELECT to_regclass('people_promotion_receipts') IS NOT NULL AS receipts,
     to_regclass('people_candidate_labels') IS NOT NULL AS labels`);
   const ids = [...scope.factIds ?? []], slugs = [...scope.slugs ?? []];
-  const receipts = present?.receipts ? (await tx.executeRaw(`UPDATE people_promotion_receipts r SET plan = '{}'::jsonb, state = 'invalidated',
+  const receipts = present?.receipts ? (await tx.executeRaw(`UPDATE people_promotion_receipts r SET plan = '{}'::jsonb, target_slug = '~purged/' || r.id, state = 'invalidated',
       invalidated_reason = 'purged', updated_at = now()
     WHERE r.source_id = $1 AND r.state <> 'invalidated' AND (r.target_slug = ANY($3::text[])
       OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.plan->'moves', '[]'::jsonb)) m

@@ -91,11 +91,11 @@ async function runCandidates(engine: BrainEngine, rest: string[]): Promise<void>
   const { listCandidates } = await import('../core/people/candidates.ts');
   const { planPromote } = await import('../core/people/plan.ts');
   const report = await listCandidates(engine, sourceId);
-  const planned: Array<(typeof report.candidates)[number] & { digest: string | null; blocked: string | null; movable: number; ineligible: number; suggested_aliases: string[] }> = [];
+  const planned: Array<(typeof report.candidates)[number] & { digest: string | null; blocked: string | null; movable: number; ineligible: number; suggested_aliases: string[]; label: string | null }> = [];
   for (const c of report.candidates) {
     const plan = await planPromote(engine, { sourceId, candidate: c.candidate_id, found: c });
     planned.push({ ...c, digest: plan.blocked ? null : plan.digest, blocked: plan.blocked?.reason ?? null, movable: plan.moves.length,
-      ineligible: plan.ineligible.length, suggested_aliases: plan.suggested_aliases });
+      ineligible: plan.ineligible.length, suggested_aliases: plan.suggested_aliases, label: plan.label });
   }
   print(on.has('--json'), { ...report, candidates: planned }, () => {
     const d = report.diagnostics;
@@ -106,6 +106,7 @@ async function runCandidates(engine: BrainEngine, rest: string[]): Promise<void>
         `  ${c.facts.length} facts in ${c.conversations.length} conversations, ${c.first_seen.slice(0, 10)} to ${c.last_seen.slice(0, 10)}; ${c.movable} movable, ${c.ineligible} not movable`);
       if (c.duplicate.pages.length) lines.push(`  ${c.duplicate.status === 'merge_suggestion' ? 'Same name as' : 'Matches'} ${c.duplicate.pages.join(', ')}`);
       if (c.duplicate.near) lines.push(`  Similar name: ${c.duplicate.near}`);
+      if (c.label) lines.push(`  Model check says: ${c.label.replace(/_/g, ' ')} (advisory)`);
       if (c.suggested_aliases.length) lines.push(`  Suggested aliases (not applied): ${c.suggested_aliases.join(', ')}`);
       lines.push(c.digest ? `  Preview: gbrain people promote ${c.candidate_id} --source ${sourceId} --dry-run   (digest ${c.digest})`
         : `  Needs options before promote (${c.blocked}): gbrain people promote ${c.candidate_id} --source ${sourceId} --dry-run`);
@@ -136,6 +137,7 @@ async function runPromote(engine: BrainEngine, rest: string[]): Promise<void> {
         `  Moves ${p.moves.length} fact(s): ${p.moves.map(m => m.id).join(', ') || 'none'}`,
         ...(p.ineligible.length ? [`  Not movable: ${p.ineligible.map(i => `${i.id} (${i.reason})`).join(', ')}`] : []),
         ...(p.aliases.length ? [`  Aliases added: ${p.aliases.join(', ')}`] : []),
+        ...(p.label ? [`  Model check says: ${p.label.replace(/_/g, ' ')} (advisory)`] : []),
         ...(p.suggested_aliases.length ? [`  Suggested aliases (pass --alias to add): ${p.suggested_aliases.join(', ')}`] : []),
         `  Conversations: ${p.conversations.length}`];
       lines.push(p.blocked ? `Cannot promote as is (${p.blocked.reason}): ${p.blocked.message} ${p.blocked.suggestion}`

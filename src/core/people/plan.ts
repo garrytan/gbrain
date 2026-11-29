@@ -5,14 +5,14 @@
  * edited, withdrawn or moved since the preview, or a different target or alias list gives a different digest.
  *
  * Rules the plan enforces before anything is written:
- * - create needs the target slug absent (no page, live or deleted); --into needs a live person page, bound to the revision
- *   the preview read;
+ * - create needs the target slug absent (no page, live or deleted, except a page an undone promote of this candidate
+ *   created and soft-deleted); --into needs a live person page, bound to the revision the preview read;
  * - a first name or a relationship needs --slug and --name; a merge suggestion or an ambiguous name needs --into or --slug;
  *   a duplicate check that did not finish blocks;
  * - a held (mixed-name) candidate moves only the rows --facts names, and never to a page that would adopt the held key
  *   (its basename, its title's slug or one of its aliases is the key);
- * - only owner-approved aliases (--alias) are written; each must appear in a selected fact or be the candidate's name and
- *   must not already name another page; model suggestions are shown apart;
+ * - only owner-approved aliases (--alias) are written; each must appear in a fact the promote moves or be the candidate's
+ *   name and must not already name another page; model suggestions and the model's label are shown apart;
  * - world facts never move to a private page (world-to-private exclusion), and rows the assistant or a third party said,
  *   or rows on a holding page, are listed as not movable; a plan with nothing movable writes nothing;
  * - readers (readersWiden): the page must not be readable by anyone who cannot read every contributing fact.
@@ -66,6 +66,8 @@ export interface PromotePlan {
   type: string;
   aliases: string[];
   suggested_aliases: string[];
+  /** The model check's label for the current evidence (advisory), or null. */
+  label: string | null;
   conversations: string[];
   moves: PlannedMove[];
   ineligible: Array<{ id: number; reason: MoveIneligible }>;
@@ -82,7 +84,7 @@ export function stableRequestId(parts: unknown[]): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-function planDigest(p: Omit<PromotePlan, 'receipt_id' | 'digest' | 'blocked' | 'suggested_aliases' | 'conversations' | 'duplicate'>): string {
+function planDigest(p: Omit<PromotePlan, 'receipt_id' | 'digest' | 'blocked' | 'suggested_aliases' | 'label' | 'conversations' | 'duplicate'>): string {
   return createHash('sha256').update(JSON.stringify(['people-promote-v1', p.source_id, p.source_incarnation, p.candidate_id, p.mode, p.target,
     p.target_revision, p.target_private, p.title, p.type, [...p.aliases].sort(), p.held,
     p.moves.map(m => [m.id, m.revision, m.from_entity, m.page, m.to_context]), p.ineligible.map(i => [i.id, i.reason])])).digest('hex').slice(0, 16);
@@ -98,7 +100,8 @@ async function personType(engine: BrainEngine, sourceId: string): Promise<{ type
 
 /**
  * Whether the page would be readable by someone who cannot read every contributing fact: a private fact on a page that
- * is not private; a credential that reads private pages but not private facts in this source; a contributing conversation
+ * is not private; a credential that reads private pages in this source (a private-facts grant never reads chat facts:
+ * grantedPrivateFactSql leaves out transcript-lane rows, so no credential but the owner reads the evidence); a contributing conversation
  * page with its own readers (readable_by) or a folder rule the target page is not under.
  */
 export async function readersWiden(engine: BrainEngine, sourceId: string, target: string, targetPrivate: boolean, facts: ReadonlyArray<Pick<CandidateFact, 'visibility' | 'page'>>): Promise<string | null> {
@@ -107,13 +110,13 @@ export async function readersWiden(engine: BrainEngine, sourceId: string, target
   if (anyPrivate && !targetPrivate) return `${target} is not private, so readers who cannot read private facts would read names taken from them`;
   if (anyPrivate) {
     const [cred] = await engine.executeRaw<{ label: string }>(`SELECT 'token ' || name AS label FROM access_tokens WHERE revoked_at IS NULL
-        AND private_pages = 'granted_sources' AND private_facts IS DISTINCT FROM 'granted_sources'
+        AND private_pages = 'granted_sources'
         AND (source_id = $1 OR $1 = ANY(COALESCE(federated_read, '{}')) OR source_grant IS NOT NULL OR (source_id IS NULL AND federated_read IS NULL))
       UNION ALL SELECT 'OAuth client ' || client_id FROM oauth_clients WHERE deleted_at IS NULL
-        AND private_pages = 'granted_sources' AND private_facts IS DISTINCT FROM 'granted_sources'
+        AND private_pages = 'granted_sources'
         AND (source_id = $1 OR $1 = ANY(COALESCE(federated_read, '{}')) OR source_grant IS NOT NULL OR (source_id IS NULL AND federated_read IS NULL))
       LIMIT 1`, [sourceId]);
-    if (cred) return `${cred.label} reads private pages but not private facts in source ${sourceId}, so it would read names taken from private facts`;
+    if (cred) return `${cred.label} reads private pages in source ${sourceId} but no credential reads chat facts, so it would read names taken from private facts`;
   }
   const pages = [...new Set(facts.map(f => f.page))];
   const [narrow] = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[])
@@ -160,7 +163,8 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
     if (!target || !title) block(refuse('needs_slug_and_name', `${c.name} is a ${c.kind === 'relationship' ? 'relationship' : 'first name'} only, so gbrain will not name a page from it.`,
       'Pass --slug people/<name> and --name "<Full Name>" for the person it is, or --into an existing page.'));
     else if (!target.includes('/') || target.startsWith('.') || target.includes('..')) block(refuse('needs_slug_and_name', `${target} is not a page slug under a folder.`, 'Pass --slug people/<name>.'));
-    else if ((await engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2', [opts.sourceId, target])).length) {
+    else if ((await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2
+        AND NOT (deleted_at IS NOT NULL AND frontmatter->>'promoted_from_candidate' = $3)`, [opts.sourceId, target, c.candidate_id])).length) {
       block(refuse('target_exists', `A page ${target} already exists in source ${opts.sourceId} (live or deleted).`, `Merge into it with --into ${target}, or pass another --slug.`));
     }
     if (!opts.slug && (c.duplicate.status === 'merge_suggestion' || c.duplicate.status === 'ambiguous')) {
@@ -174,11 +178,7 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
     block(refuse('target_adopts_held_key', `${target} would be found by the held name ${c.name}, so the other person's rows would read as this page's.`,
       'Pick a slug and a title whose slug differ from the held name (for example add a distinguishing word), and no alias spelled like it.'));
   }
-  const claims = c.facts.map(f => f.fact.toLowerCase());
   for (const alias of aliases) {
-    if (alias.toLowerCase() !== c.name.toLowerCase() && !claims.some(t => t.includes(alias.toLowerCase()))) {
-      block(refuse('alias_without_evidence', `Alias "${alias}" appears in none of the selected facts.`, 'Pass only aliases the facts use.'));
-    }
     const [taken] = await engine.executeRaw<{ slug: string }>(`SELECT slug FROM page_aliases WHERE source_id = $1 AND alias_norm = $2 AND slug <> $3
       UNION SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug <> $3 AND lower(title) = lower($4) LIMIT 1`,
       [opts.sourceId, normalizeAlias(alias), target, alias]);
@@ -196,6 +196,12 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
     if (reason) { if (reason !== 'not_selected') ineligible.push({ id: f.id, reason }); continue; }
     moves.push({ id: f.id, path: f.path, page: f.page, revision: f.revision, from_entity: f.entity_slug, from_context: null, to_context: '' });
   }
+  const claims = c.facts.filter(f => moves.some(m => m.id === f.id)).map(f => f.fact.toLowerCase());
+  for (const alias of aliases) {
+    if (alias.toLowerCase() !== c.name.toLowerCase() && !claims.some(t => t.includes(alias.toLowerCase()))) {
+      block(refuse('alias_without_evidence', `Alias "${alias}" appears in none of the facts this promote moves.`, 'Pass only aliases the moved facts use.'));
+    }
+  }
   if (moves.length) {
     const ctx = new Map((await engine.executeRaw<{ id: number | string; context: string | null }>('SELECT id, context FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[])',
       [opts.sourceId, moves.map(m => m.id)])).map(r => [Number(r.id), r.context]));
@@ -208,11 +214,11 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
     const widen = await readersWiden(engine, opts.sourceId, target, targetPrivate, c.facts.filter(f => moves.some(m => m.id === f.id)));
     if (widen) block(refuse('readers_widen', `Promote refused: ${widen}.`, 'Leave this candidate, or merge into a page with the same or narrower readers.'));
   }
-  const [labelRow] = await engine.executeRaw<{ suggested_aliases: unknown }>(`SELECT suggested_aliases FROM people_candidate_labels
+  const [labelRow] = await engine.executeRaw<{ label: string; suggested_aliases: unknown }>(`SELECT label, suggested_aliases FROM people_candidate_labels
     WHERE source_id = $1 AND candidate_id = $2 AND evidence_hash = $3`, [opts.sourceId, c.candidate_id, c.evidence_hash]);
   const suggested = Array.isArray(labelRow?.suggested_aliases) ? (labelRow!.suggested_aliases as unknown[]).filter((a): a is string => typeof a === 'string') : [];
   const base = { source_id: opts.sourceId, source_incarnation: source?.incarnation ?? '', candidate_id: c.candidate_id, key: c.key, kind: c.kind, held: c.held,
     mode, target, target_revision: targetRevision, target_private: targetPrivate, title, type, aliases, moves, ineligible };
   const digest = planDigest(base);
-  return { ...base, digest, receipt_id: digest, suggested_aliases: suggested.filter(s => !aliases.includes(s)), conversations: c.conversations, duplicate: c.duplicate, blocked };
+  return { ...base, digest, receipt_id: digest, suggested_aliases: suggested.filter(s => !aliases.includes(s)), label: labelRow?.label ?? null, conversations: c.conversations, duplicate: c.duplicate, blocked };
 }

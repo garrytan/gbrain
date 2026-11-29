@@ -4853,11 +4853,23 @@ More: [docs/guides/people-from-chats.md#undo](../../docs/guides/people-from-chat
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The promote receipt can no longer be undone; nothing was changed. | A purge cleared the receipt, which named the rows and the page, so there is nothing exact left to reverse. | Nothing to undo: what the purge removed is gone. Fix any remaining page by hand. | agent | `repeat the read that failed` | 1 | no |
+| The promote receipt cannot be undone now; nothing was changed. | A purge cleared the receipt, which named the rows and the page, so there is nothing exact left to reverse (purged); or a page or move write of the promote is still queued and could land after the undo (write_pending). | purged: nothing to undo, fix any remaining page by hand. write_pending: wait with gbrain write-request <id>, then undo again. | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `purged`.
+Reasons: `purged`, `write_pending`.
 
 More: [docs/guides/people-from-chats.md#undo](../../docs/guides/people-from-chats.md#undo)
+
+### people_verdict_refused
+
+<a id="people_verdict_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A reject or hold of this people candidate is already committed to the repository, and the new verdict would have to stay out of git; nothing was recorded. | The candidate now has private evidence, so its verdict is database-only, and the committed verdict would win over it at the next projection. | Undo the committed verdict with gbrain dedupe undo <decision>, then run the reject or hold again. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `git_verdict_exists`.
+
+More: [docs/guides/people-from-chats.md#reject-and-hold](../../docs/guides/people-from-chats.md#reject-and-hold)
 
 ### permission_denied
 

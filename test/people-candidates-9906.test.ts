@@ -250,8 +250,73 @@ for (const backend of testBackends()) {
         expect(await sweepPeopleStores(tx, SRC, { factIds: [victim] })).toEqual({ people_promotion_receipts: 1, people_candidate_labels: 0 });
       });
       const receipt = (await readReceipt(engine, done.receipt_id!))!;
-      expect([receipt.state, receipt.plan, receipt.invalidated_reason]).toEqual(['invalidated', {}, 'purged']);
+      expect([receipt.state, receipt.plan, receipt.invalidated_reason, receipt.target_slug]).toEqual(['invalidated', {}, 'purged', `~purged/${done.receipt_id}`]);
       await expect(undoPromote(ctx(), done.receipt_id!)).rejects.toMatchObject({ code: 'people_undo_refused', reason: 'purged' });
+    });
+
+    test('a purge of a fact a merge moved invalidates the receipt and leaves the existing page alone', async () => {
+      await buildChatBrain();
+      await engine.putPage('people/alice-example-design', { type: 'person' as never, title: 'Alice Example (design)', compiled_truth: '# Alice', timeline: '',
+        frontmatter: { visibility: 'private' } }, { sourceId: SRC });
+      const opts = { sourceId: SRC, candidate: candidateId(SRC, 'alice-example'), into: 'people/alice-example-design' };
+      const preview = await promote(ctx(), { ...opts, dryRun: true });
+      const done = await quiet(() => promote(ctx(), { ...opts, expect: preview.digest }));
+      await engine.transaction(async tx => {
+        await tx.executeRaw('DELETE FROM facts WHERE id = $1', [done.moved[0]]);
+        await sweepPeopleStores(tx, SRC, { factIds: [done.moved[0]!] });
+      });
+      expect((await readReceipt(engine, done.receipt_id!))!.state).toBe('invalidated');
+      await expect(undoPromote(ctx(), done.receipt_id!)).rejects.toMatchObject({ code: 'people_undo_refused', reason: 'purged' });
+      expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE slug = 'people/alice-example-design' AND deleted_at IS NULL`)).toHaveLength(1);
+    });
+
+    test('undo releases a pending create receipt, and the candidate promotes again to its default slug', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      const done = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest }));
+      expect((await readReceipt(engine, done.receipt_id!))!.page_revision).not.toBeNull();
+      await engine.executeRaw(`UPDATE people_promotion_receipts SET state = 'pending', step = 'moves', page_revision = NULL WHERE id = $1`, [done.receipt_id]);
+      const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+      expect([undone.status, undone.restored.length, undone.page]).toEqual(['undone', 9, 'deleted']);
+      const again = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      expect([again.plan!.blocked, again.target]).toEqual([null, 'people/alice-example']);
+      const redone = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: again.digest }));
+      expect([redone.status, redone.page, redone.moved.length]).toEqual(['promoted', 'created', 9]);
+      expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE slug = 'people/alice-example' AND deleted_at IS NULL`)).toHaveLength(1);
+    });
+
+    test('undo keeps a created page edited after the promote, and refuses while another command holds the receipt', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      const done = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest }));
+      await engine.executeRaw(`UPDATE people_promotion_receipts SET lease_until = now() + interval '1 hour', lease_holder = 'other' WHERE id = $1`, [done.receipt_id]);
+      await expect(undoPromote(ctx(), done.receipt_id!)).rejects.toMatchObject({ code: 'people_promote_busy' });
+      await engine.executeRaw('UPDATE people_promotion_receipts SET lease_until = NULL, lease_holder = NULL WHERE id = $1', [done.receipt_id]);
+      await engine.putPage('people/alice-example', { type: 'person' as never, title: 'Alice Example', compiled_truth: 'Met at the design meetup.', timeline: '',
+        frontmatter: { visibility: 'private', promoted_from_candidate: id } }, { sourceId: SRC });
+      const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+      expect([undone.restored.length, undone.page]).toEqual([9, 'kept_changed']);
+      expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE slug = 'people/alice-example' AND deleted_at IS NULL`)).toHaveLength(1);
+    });
+
+    test('an alias must appear in a fact the promote moves, not only in a row left out by --facts', async () => {
+      await buildChatBrain();
+      await engine.putPage('people/alice-example-design', { type: 'person' as never, title: 'Alice Example (design)', compiled_truth: '# Alice', timeline: '',
+        frontmatter: { visibility: 'private' } }, { sourceId: SRC });
+      const alice = (await listCandidates(engine, SRC)).candidates.find(c => c.key === 'alice-example')!;
+      const early = alice.facts.filter(f => !f.fact.includes('Pixel')).slice(0, 4).map(f => f.id);
+      const opts = { sourceId: SRC, candidate: alice.candidate_id, into: 'people/alice-example-design', aliases: ['Pixel'] };
+      expect((await promote(ctx(), { ...opts, facts: early, dryRun: true })).plan!.blocked?.reason).toBe('alias_without_evidence');
+      expect((await promote(ctx(), { ...opts, dryRun: true })).plan!.blocked).toBeNull();
+    });
+
+    test('a credential that reads private pages in the source refuses the promote, even with a private-facts grant', async () => {
+      await buildChatBrain();
+      await engine.executeRaw(`INSERT INTO access_tokens (name, token_hash, private_pages, private_facts) VALUES ('reader-example', 'hash-example', 'granted_sources', 'granted_sources')`);
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: candidateId(SRC, 'alice-example'), dryRun: true });
+      expect(preview.plan!.blocked?.reason).toBe('readers_widen');
     });
 
     test('a second promote of a candidate with an unsettled receipt is busy', async () => {

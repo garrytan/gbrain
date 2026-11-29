@@ -7,16 +7,20 @@
  * Consent: `gbrain config set cycle.synthesize_people.enabled true` prints the provider and model that will receive
  * private facts and the sources included, and records consent bound to them and to each source's incarnation
  * (`cycle.synthesize_people.consent`). A different provider or model, a new source or a recreated source sends nothing
- * until the owner enables the check again. Before each call, and again when its answer is accepted, the source is
- * re-checked (still consented, same incarnation, not archived, not a guest source, extraction on) and the candidate's
- * evidence re-hashed; an answer for changed evidence is discarded.
+ * until the owner enables the check again. Before each call the switch and the consent are read again and the source
+ * re-checked (still consented, same incarnation, not archived, not a guest source by its config or its guest_sources row,
+ * extraction on), and the prompt is built from the candidate's facts as they are then, sent only while their evidence
+ * hash still matches. When the answer is accepted the source and evidence are checked again, and once more after the
+ * label is stored: a label whose evidence changed meanwhile (a withdrawal or purge in between) is deleted.
  * Spend: a shared daily amount on the durable ledger (`cycle.synthesize_people.max_daily_cost_usd`, default 0.25),
- * reserved before each call, retries included. `cycle.synthesize_people.route batch` asks for the batch lane, which this
+ * reserved before each call, retries included, priced at the output cap the gateway sends (a model that keeps reasoning
+ * with thinking off gets the reasoning headroom). `cycle.synthesize_people.route batch` asks for the batch lane, which this
  * build does not have, so the phase skips with `batch_unavailable` instead of calling.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
-import { chat } from '../ai/gateway.ts';
+import { chat, isThinkingModel, THINKING_MODEL_MAX_OUTPUT_TOKENS } from '../ai/gateway.ts';
+import { thinkingOffMaxOutputTokens } from '../ai/thinking-off.ts';
 import { resolveModelDetailed } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
@@ -54,7 +58,7 @@ export async function peopleLabelModel(engine: BrainEngine): Promise<{ model: st
 
 async function sourceRows(engine: BrainEngine): Promise<SourceRow[]> {
   return engine.executeRaw<SourceRow>(`SELECT id, incarnation::text AS incarnation, archived,
-    COALESCE(config->>'guest', '') = 'true' AS guest FROM sources ORDER BY id`);
+    COALESCE(config->>'guest', '') = 'true' OR EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = s.id) AS guest FROM sources s ORDER BY id`);
 }
 
 /** What enabling the check sends where, and the consent it records: every live, non-guest source as it is now. */
@@ -80,6 +84,14 @@ function parseConsent(raw: string | null): PeopleLabelConsent | null {
     const c = JSON.parse(raw) as PeopleLabelConsent;
     return typeof c?.provider === 'string' && typeof c.model === 'string' && Array.isArray(c.sources) ? c : null;
   } catch { return null; }
+}
+
+/** Whether the switch is still on and the recorded consent and model are still the ones this run started with. */
+async function stillConsented(engine: BrainEngine, consent: PeopleLabelConsent, model: string): Promise<boolean> {
+  if ((await engine.getConfig(PEOPLE_LABELS_ENABLED_KEY)) !== 'true') return false;
+  const now = parseConsent(await engine.getConfig(PEOPLE_LABELS_CONSENT_KEY));
+  return !!now && now.at === consent.at && now.model === consent.model && now.provider === consent.provider
+    && (await peopleLabelModel(engine)).model === model;
 }
 
 /** The consented sources still eligible now: present, same incarnation, not archived, not a guest source. */
@@ -126,8 +138,11 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
     counts.candidates += todo.length;
     if (dryRun) { counts.would_label += todo.length; continue; }
     for (const c of todo) {
+      if (!(await stillConsented(engine, consent, model))) { stop = 'consent_changed'; break; }
       if (!(await eligibleSources(engine, consent)).includes(sourceId)) break;
-      const outcome = await labelOne(engine, ledger, c, model, cap);
+      const live = await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id));
+      if (evidenceHash(live) !== c.evidence_hash) { counts.discarded++; continue; }
+      const outcome = await labelOne(engine, ledger, { ...c, facts: live }, model, cap);
       if (outcome.kind === 'stop') { stop = outcome.reason; break; }
       counts.spent_usd += outcome.spent;
       if (outcome.kind === 'unparsed') { counts.unparsed++; continue; }
@@ -138,11 +153,16 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
         ON CONFLICT (source_id, candidate_id) DO UPDATE SET evidence_hash = EXCLUDED.evidence_hash, label = EXCLUDED.label, model = EXCLUDED.model,
           suggested_aliases = EXCLUDED.suggested_aliases, fact_ids = EXCLUDED.fact_ids, created_at = now()`,
         [sourceId, c.candidate_id, c.evidence_hash, outcome.label, model, JSON.stringify(outcome.aliases), c.facts.map(f => f.id)]);
+      if (evidenceHash(await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id))) !== c.evidence_hash) {
+        await engine.executeRaw('DELETE FROM people_candidate_labels WHERE source_id = $1 AND candidate_id = $2 AND evidence_hash = $3', [sourceId, c.candidate_id, c.evidence_hash]);
+        counts.discarded++;
+        continue;
+      }
       counts.labelled++;
     }
     if (stop) break;
   }
-  const status: PhaseResult['status'] = stop === 'budget_exhausted' ? 'warn' : stop ? 'fail' : 'ok';
+  const status: PhaseResult['status'] = stop === 'budget_exhausted' ? 'warn' : stop && stop !== 'consent_changed' ? 'fail' : 'ok';
   return { phase: 'synthesize_people', status, duration_ms: 0,
     summary: dryRun ? `${counts.would_label} people candidate(s) would be labelled` : `${counts.labelled} people candidate(s) labelled${stop ? `; stopped: ${stop}` : ''}`,
     details: { ...counts, spent_usd: Number(counts.spent_usd.toFixed(4)), cap_usd: cap, model, ...(stop ? { stopped: stop } : {}) } };
@@ -153,7 +173,7 @@ type LabelOutcome = { kind: 'label'; label: string; aliases: string[]; spent: nu
 async function labelOne(engine: BrainEngine, ledger: ReturnType<typeof dailyLedger>, c: PeopleCandidate, model: string, cap: number): Promise<LabelOutcome> {
   const notes = c.facts.slice(-MAX_FACTS).map(f => `- ${f.fact}`).join('\n');
   const prompt = `Name: ${c.name || c.key}\nNotes:\n${notes}`;
-  const quote = estimateChatCallUsd({ model, inputTokens: Math.ceil((SYSTEM.length + prompt.length) / 3), maxOutputTokens: MAX_OUTPUT_TOKENS, capSource: 'user' });
+  const quote = estimateChatCallUsd({ model, inputTokens: Math.ceil((SYSTEM.length + prompt.length) / 3), maxOutputTokens: thinkingOffMaxOutputTokens(model, MAX_OUTPUT_TOKENS, isThinkingModel(model), THINKING_MODEL_MAX_OUTPUT_TOKENS), capSource: 'user' });
   if (!quote.ok) return { kind: 'stop', reason: 'no_pricing' };
   const metered = await meteredCall(ledger, { estimateUsd: quote.quote.usd, capUsd: cap }, async () => {
     const result = await chat({ model, system: SYSTEM, messages: [{ role: 'user', content: prompt }], maxTokens: MAX_OUTPUT_TOKENS, allowFallback: false,
