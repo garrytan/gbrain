@@ -1,21 +1,18 @@
 /**
- * `gbrain doctor` checks the Rust store's keyword index and its core term postings, and `gbrain doctor --fix` repairs
- * them (doctor check `rust_derived_indexes`; rust/docs/store/keyword.md, "Doctor"), on a real Rust brain, with and
+ * `gbrain doctor` checks the Rust store's keyword index, and `gbrain doctor --fix` repairs it (doctor check `rust_derived_indexes`; rust/docs/store/keyword.md, "Doctor"), on a real Rust brain, with and
  * without a running owner.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- * 1. Protects: a keyword index whose chunk postings are gone is a doctor `fail` that `--fix` repairs, after which
- *    `gbrain search` finds what the records hold; a keyword index state that does not parse opens (search scans), is a
- *    doctor `warn`, and `--fix` repairs it; missing, changed and orphan core term postings (`T`) are a doctor `fail`
- *    that `--fix` repairs in place, writing only `T` and leaving `gbrain search` right throughout; a background build
+ * 1. Protects: a keyword index whose chunk postings and pending chunk sets are gone is a doctor `fail` that `--fix`
+ *    repairs, after which `gbrain search` finds what the records hold; a keyword index state that does not parse
+ *    opens (search scans), is a doctor `warn`, and `--fix` repairs it; a background build
  *    that failed is a `warn` that names its error, `--fix` reports the same error, and once the bad record is gone
  *    `--fix` completes the index. The repair writes no record outside the indexes, and doctor reports the same checks
  *    with the same statuses whether the CLI opens the brain itself or reaches it through `gbrain serve`.
  * 2. Fails when: doctor has no row for the index (the base before this check), the open refuses an unparseable
- *    state (`rust_store_unreadable`), doctor reports damaged term postings ok or `--fix` leaves them (the base before
- *    the term check), a failed build hides its error, the repair writes records, or the owner path answers
- *    differently.
- * 3. Existing coverage: the store's unit tests (keyword/index_health/tests.rs, keyword/term_health/tests.rs) drive
+ *    state (`rust_store_unreadable`), a failed build hides its error, the repair writes records (a core term posting
+ *    included, which the store no longer keeps from format 14 on), or the owner path answers differently.
+ * 3. Existing coverage: the store's unit tests (keyword/index_health/tests.rs) drive
  *    the check and the repair on an in-memory store; no other test runs the CLI's doctor on a damaged Rust brain, or
  *    through an owner.
  * 4. Seams: the damage comes from the development-only cargo example `derived_fault` (rust/crates/gbrain-store/
@@ -42,12 +39,10 @@ if (REQUIRED && !HAVE_CARGO) throw new Error('GBRAIN_TEST_RUST_ADDON_REQUIRED=1 
 
 const CHECK = 'rust_derived_indexes';
 const INDEX_TAG = 'R'.charCodeAt(0).toString(16); // keys::TRIGRAM, the keyword index's records
-const TERM_TAG = 'T'.charCodeAt(0).toString(16); // keys::POSTING, the core term postings
 
 interface Run { exitCode: number; stdout: string; stderr: string }
-interface Terms { missing: number; changed: number; orphan: number | null; ok: boolean }
-interface Keyword { status: string; builder: string; builder_error: string | null; terms?: Terms }
-interface Rebuild { record_writes: number; index_puts: number; index_deletes: number; term_puts?: number; term_deletes?: number }
+interface Keyword { status: string; builder: string; builder_error: string | null }
+interface Rebuild { record_writes: number; index_puts: number; index_deletes: number }
 interface Row { name: string; status: string; message: string; details?: { keyword?: Keyword; rebuild?: Rebuild } }
 type Digest = Record<string, { records: number; sha256: string }>;
 
@@ -74,7 +69,7 @@ async function cli(args: string[]): Promise<Run> {
   return { stdout, stderr, exitCode };
 }
 
-type Mode = 'drop-chunk-postings' | 'garbage-state' | 'damage-term-postings' | 'builder-fail' | 'heal-page-id' | 'digest';
+type Mode = 'drop-chunk-postings' | 'garbage-state' | 'builder-fail' | 'heal-page-id' | 'digest';
 
 function damage(mode: Mode): string {
   const run = Bun.spawnSync([fault, db, mode], { stdout: 'pipe', stderr: 'pipe' });
@@ -167,34 +162,30 @@ describe.skipIf(!HAVE_ADDON || !HAVE_CARGO)('gbrain doctor on a damaged Rust key
     if (home) rmSync(home, { recursive: true, force: true });
   });
 
-  // `terms` is the term postings verdict before --fix; `tags` the record tags --fix changes; `writes` its index counts.
+  // `tags` is the record tags --fix changes.
   const DRILLS = [
-    { mode: 'drop-chunk-postings', status: 'fail', keyword: 'mismatch', terms: true, searchBefore: { exitCode: 0, keywordZero: true },
-      tags: [INDEX_TAG], writes: null },
-    { mode: 'garbage-state', status: 'warn', keyword: 'unreadable', terms: true, searchBefore: { exitCode: 0, keywordZero: false },
-      tags: [INDEX_TAG], writes: null },
-    // Two postings deleted, one changed, one orphan added: --fix puts 3 and deletes 1, and leaves the sound keyword index alone.
-    { mode: 'damage-term-postings', status: 'fail', keyword: 'ok', terms: false, searchBefore: { exitCode: 0, keywordZero: false },
-      tags: [TERM_TAG], writes: { index_puts: 0, index_deletes: 0, term_puts: 3, term_deletes: 1 } },
+    { mode: 'drop-chunk-postings', status: 'fail', keyword: 'mismatch', searchBefore: { exitCode: 0, keywordZero: true },
+      tags: [INDEX_TAG] },
+    { mode: 'garbage-state', status: 'warn', keyword: 'unreadable', searchBefore: { exitCode: 0, keywordZero: false },
+      tags: [INDEX_TAG] },
   ] as const;
 
-  // Value: protects=doctor on a sound Rust brain reports its keyword index and term postings ok; fails_when=the row is missing or the check misreads a complete index or sound postings; why_new=no doctor check reads the Rust keyword index; seam=none; no_claim=a brain over the standard tier's page bound
-  test('a sound brain: doctor reports the keyword index and the term postings ok', async () => {
+  // Value: protects=doctor on a sound Rust brain reports its keyword index ok; fails_when=the row is missing or the check misreads a complete index; why_new=no doctor check reads the Rust keyword index; seam=none; no_claim=a brain over the standard tier's page bound
+  test('a sound brain: doctor reports the keyword index ok', async () => {
     const row = (await doctor(['--only', CHECK])).row;
-    expect({ status: row?.status, keyword: row?.details?.keyword?.status, terms: row?.details?.keyword?.terms?.ok })
-      .toEqual({ status: 'ok', keyword: 'ok', terms: true });
+    expect({ status: row?.status, keyword: row?.details?.keyword?.status }).toEqual({ status: 'ok', keyword: 'ok' });
   }, 600_000);
 
   for (const drill of DRILLS) {
-    // Value: protects=a damaged keyword index or damaged term postings are a named doctor finding the CLI and the owner report alike, and --fix repairs them writing only index records; fails_when=doctor has no row or ok, the open refuses, the two paths differ, or the repair writes a record or touches the other index; why_new=no CLI doctor test damages a Rust store; seam=the dev-only derived_fault example; no_claim=search through the term postings, which no CLI command reads
+    // Value: protects=a damaged keyword index is a named doctor finding the CLI and the owner report alike, and --fix repairs it writing only index records; fails_when=doctor has no row or ok, the open refuses, the two paths differ, or the repair writes a record outside the `R` tag; why_new=no CLI doctor test damages a Rust store; seam=the dev-only derived_fault example; no_claim=a damaged pending page set
     test(`${drill.mode}: doctor reports ${drill.keyword} the same with and without an owner, and --fix repairs it with no record write`, async () => {
       damage(drill.mode);
       const before = await searchBeta();
       expect({ exitCode: before.exitCode, keywordZero: before.keywordZero }).toEqual(drill.searchBefore);
 
       const solo = await doctor([]);
-      expect({ status: solo.row?.status, keyword: solo.row?.details?.keyword?.status, terms: solo.row?.details?.keyword?.terms?.ok })
-        .toEqual({ status: drill.status, keyword: drill.keyword, terms: drill.terms });
+      expect({ status: solo.row?.status, keyword: solo.row?.details?.keyword?.status })
+        .toEqual({ status: drill.status, keyword: drill.keyword });
       await startOwner();
       let owned: Awaited<ReturnType<typeof doctor>>;
       try { owned = await doctor([]); } finally { await stopOwner(); }
@@ -210,10 +201,9 @@ describe.skipIf(!HAVE_ADDON || !HAVE_CARGO)('gbrain doctor on a damaged Rust key
       expect(changedTags(d0, d1)).toEqual([]);
       expect(changedTags(d1, d2)).toEqual([...drill.tags]);
       const r = fixed.row?.details?.rebuild;
-      expect({ status: fixed.row?.status, keyword: fixed.row?.details?.keyword?.status, terms: fixed.row?.details?.keyword?.terms?.ok, record_writes: r?.record_writes })
-        .toEqual({ status: 'ok', keyword: 'ok', terms: true, record_writes: 0 });
-      if (drill.writes) expect({ index_puts: r?.index_puts, index_deletes: r?.index_deletes, term_puts: r?.term_puts, term_deletes: r?.term_deletes }).toEqual(drill.writes);
-      else expect({ term_puts: r?.term_puts, term_deletes: r?.term_deletes }).toEqual({ term_puts: 0, term_deletes: 0 });
+      expect({ status: fixed.row?.status, keyword: fixed.row?.details?.keyword?.status, record_writes: r?.record_writes })
+        .toEqual({ status: 'ok', keyword: 'ok', record_writes: 0 });
+      expect(r?.index_puts).toBeGreaterThan(0);
       expect(await searchBeta()).toEqual(OK_SEARCH);
     }, 600_000);
 
@@ -247,8 +237,8 @@ describe.skipIf(!HAVE_ADDON || !HAVE_CARGO)('gbrain doctor on a damaged Rust key
 
     const solo = await settled();
     const k = solo.row?.details?.keyword;
-    expect({ status: solo.row?.status, keyword: k?.status, builder: k?.builder, terms: k?.terms?.ok })
-      .toEqual({ status: 'warn', keyword: 'stalled', builder: 'failed', terms: true });
+    expect({ status: solo.row?.status, keyword: k?.status, builder: k?.builder })
+      .toEqual({ status: 'warn', keyword: 'stalled', builder: 'failed' });
     expect(k?.builder_error).toContain('not valid JSON');
     expect(solo.row?.message).toContain(k!.builder_error!);
     await startOwner();

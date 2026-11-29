@@ -1,7 +1,7 @@
 /**
  * `rust_derived_indexes`: the health of the Rust store's keyword index (the `R` records in records.redb, written in
- * the same transaction as each record) and of its core term postings (the `T` records, written with each chunk;
- * rust/docs/store/keyword.md, "Doctor"). A Rust brain only: the SQL engines keep their indexes in the database, and
+ * the same transaction as each record, pending keyword records included; rust/docs/store/keyword.md, "Doctor"). The
+ * store keeps no core term postings (`T`) from store format 14 on, so the check has no term part. A Rust brain only: the SQL engines keep their indexes in the database, and
  * their doctor output has no row for this check.
  *
  * The check reads one snapshot and writes nothing. The keyword index states:
@@ -9,14 +9,11 @@
  *   - fail (mismatch): a checked posting is missing, changed or orphan, so keyword results can be wrong;
  *   - warn (unreadable, stalled, building, absent, other_layout): keyword search scans the records instead of the
  *     postings, which gives the right results more slowly (about 7-8 s a query at 50k pages / 200k chunks).
- * The term postings of the same pages are compared with their chunks whatever that state; a missing, changed or
- * orphan term posting makes the row fail. Both comparisons read the first DEFAULT_MAX_PAGES pages; `--tier deep`
- * compares every page.
+ * The comparison reads the first DEFAULT_MAX_PAGES pages; `--tier deep` compares every page.
  *
- * `gbrain doctor --fix` runs when either part is wrong (but not while the keyword index is `building`: the running
- * build owns the index), then checks again. It repairs the term postings in place, then rebuilds the
- * keyword index from the records unless it already matches them. It writes only index records; its receipt counts
- * them.
+ * `gbrain doctor --fix` runs when the index is not ok (but not while it is `building`: the running build owns the
+ * index), then checks again. It rebuilds the keyword index from the records. It writes only index records; its
+ * receipt counts them.
  */
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { DerivedIndexHealth, DerivedIndexRebuild } from '../../../core/engine-members/doctor.ts';
@@ -40,34 +37,8 @@ function builderNote(h: DerivedIndexHealth): string {
   return h.builder_error ? ` The background build failed: ${h.builder_error}.` : '';
 }
 
-/** Whether the term postings are known to be wrong (an addon without the term check reports none). */
-function termsWrong(h: DerivedIndexHealth): boolean {
-  return !!h.terms && h.terms.ok === false;
-}
-
-/** The check row for one health read: the keyword index row, made a fail when the term postings are wrong. */
+/** The check row for one health read. */
 export function derivedIndexCheck(h: DerivedIndexHealth): Check {
-  const row = keywordIndexCheck(h);
-  const t = h.terms;
-  if (!t) return row;
-  if (t.ok) return { ...row, message: `${row.message} Term postings match their chunks (${t.chunks} chunk(s), ${t.expected} posting(s)).` };
-  const counts = `${t.missing} missing, ${t.changed} changed, ${t.orphan ?? 'unchecked'} orphan posting(s) over ${t.pages} page(s)`;
-  const wrong = `Term postings do not match their chunks (${counts}): keyword search can miss or misrank pages.`;
-  if (h.status === 'building') {
-    return {
-      name: RUST_DERIVED_INDEXES_CHECK, status: 'fail', details: row.details,
-      message: `${row.message} ${wrong} Run gbrain doctor --fix after the build completes; it repairs them in place and writes no record.`,
-      fix_unavailable_reason: 'no_safe_automatic_fix',
-    };
-  }
-  return {
-    name: RUST_DERIVED_INDEXES_CHECK, status: 'fail', details: row.details,
-    message: `${row.message} ${wrong} gbrain doctor --fix repairs them in place from the chunks and writes no record.`,
-    fix: row.fix ?? fix('The core term postings differ from the postings the chunk records give; the repair puts the missing or changed ones and deletes the orphans, batch by batch.'),
-  };
-}
-
-function keywordIndexCheck(h: DerivedIndexHealth): Check {
   const details = { keyword: h };
   const rebuild = 'gbrain doctor --fix rebuilds it from the records and writes no record.';
   switch (h.status) {
@@ -115,7 +86,7 @@ export async function rustDerivedIndexesCheck(engine: BrainEngine, opts: { doFix
   } catch (err) {
     return checkError(RUST_DERIVED_INDEXES_CHECK, 'read the keyword index state', err);
   }
-  const nothingToFix = health.status === 'building' || (health.status === 'ok' && !termsWrong(health));
+  const nothingToFix = health.status === 'building' || health.status === 'ok';
   if (!opts.doFix || nothingToFix || !engine.rebuildDerivedIndexes) return derivedIndexCheck(health);
   let receipt: DerivedIndexRebuild;
   try {
@@ -125,8 +96,7 @@ export async function rustDerivedIndexesCheck(engine: BrainEngine, opts: { doFix
     return checkError(RUST_DERIVED_INDEXES_CHECK, 'rebuild the derived indexes', err, { status: 'fail', details: { keyword: health } });
   }
   const after = derivedIndexCheck(health);
-  const terms = receipt.term_puts === undefined ? '' : `term postings ${receipt.term_puts} write(s), ${receipt.term_deletes} delete(s); `;
-  const done = `Rebuilt the derived indexes from the records (${terms}keyword index ${receipt.index_puts} write(s), ${receipt.index_deletes} delete(s); ${receipt.transactions} transaction(s), ${receipt.record_writes} record write(s)).`;
+  const done = `Rebuilt the derived indexes from the records (keyword index ${receipt.index_puts} write(s), ${receipt.index_deletes} delete(s); ${receipt.transactions} transaction(s), ${receipt.record_writes} record write(s)).`;
   return { ...after, message: `${done} ${after.message}`, details: { ...after.details, rebuild: receipt } };
 }
 

@@ -617,9 +617,8 @@ impl Store {
 
     /// The keyword index's health for `gbrain doctor` (`keyword/index_health.rs`): its state, how
     /// this handle's background build ended, for a complete index the postings of the first
-    /// `max_pages` pages (every page when `None`) compared with their records, and the core term
-    /// postings of the same pages compared with their chunks (`keyword/term_health.rs`). Reads
-    /// one snapshot; writes nothing.
+    /// `max_pages` pages (every page when `None`) compared with their records, pending keyword
+    /// records included. Reads one snapshot; writes nothing.
     pub fn derived_index_check(
         &self,
         max_pages: Option<u64>,

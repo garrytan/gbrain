@@ -1,4 +1,4 @@
-//! Damages the keyword index or the core term postings of a stopped Rust brain, for the
+//! Damages the keyword index of a stopped Rust brain, for the
 //! `gbrain doctor` derived-index drills
 //! (test/rust-doctor-derived-index.serial.test.ts; docs/designs/RUST_ENGINE.md, "Failure drills").
 //!
@@ -8,23 +8,22 @@
 //!
 //! ```text
 //! cargo run -p gbrain-store --example derived_fault -- <brain dir> drop-chunk-postings
-//!     deletes every chunk posting (`R 0x01`) and leaves the state complete: keyword search
-//!     through the postings then misses what the records hold
+//!     deletes every chunk posting (`R 0x01`) and every pending chunk set (`R 0x07`, the postings
+//!     a write stages until the next fold) and leaves the state complete: keyword search through
+//!     the postings then misses what the records hold
 //! cargo run -p gbrain-store --example derived_fault -- <brain dir> garbage-state
 //!     overwrites the index state record (`R 0x00`) with bytes that do not parse
-//! cargo run -p gbrain-store --example derived_fault -- <brain dir> damage-term-postings
-//!     deletes the first two core term postings (`T`), changes the frequency of the third and
-//!     adds one posting no chunk holds: 2 missing, 1 changed, 1 orphan
 //! cargo run -p gbrain-store --example derived_fault -- <brain dir> builder-fail
 //!     adds a page id key whose page record does not parse and marks the index incomplete, so
 //!     the next open's background build fails on that page and stops
 //! cargo run -p gbrain-store --example derived_fault -- <brain dir> heal-page-id
 //!     deletes the page id key `builder-fail` added (the index stays incomplete)
 //! cargo run -p gbrain-store --example derived_fault -- <brain dir> show
-//!     prints the state record, the count of each `R` record kind and the count of `T` records
+//!     prints the state record, the count of each `R` record kind and the count of core term
+//!     postings (`T`), which a format-14 brain no longer keeps
 //! cargo run -p gbrain-store --example derived_fault -- <brain dir> digest
 //!     prints a SHA-256 of every key and value under each first key byte (the tag), so a drill can
-//!     show a repair changed no record outside the `R` and `T` tags
+//!     show a repair changed no record outside the `R` tag
 //! ```
 //!
 //! Each mode prints one JSON line: what it changed.
@@ -52,7 +51,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let (Some(dir), Some(mode)) = (args.get(1), args.get(2)) else {
         eprintln!(
-            "usage: derived_fault <brain dir> drop-chunk-postings|garbage-state|damage-term-postings|builder-fail|heal-page-id|show|digest"
+            "usage: derived_fault <brain dir> drop-chunk-postings|garbage-state|builder-fail|heal-page-id|show|digest"
         );
         return ExitCode::from(2);
     };
@@ -75,16 +74,22 @@ fn run(dir: &Path, mode: &str) -> Result<String, String> {
     let state_key = keys::keyword_index_state();
     match mode {
         "drop-chunk-postings" => {
-            let prefix = [keys::TRIGRAM, keys::KW_CHUNK_POSTING];
-            let end = [keys::TRIGRAM, keys::KW_CHUNK_POSTING + 1];
+            let snapshot = kv.snapshot().map_err(err)?;
             let mut doomed = Vec::new();
-            kv.snapshot()
-                .map_err(err)?
-                .scan(&prefix, &end, false, &mut |k, _| {
-                    doomed.push(k.to_vec());
-                    true
-                })
-                .map_err(err)?;
+            for kind in [keys::KW_CHUNK_POSTING, keys::KW_CHUNK_PENDING] {
+                snapshot
+                    .scan(
+                        &[keys::TRIGRAM, kind],
+                        &[keys::TRIGRAM, kind + 1],
+                        false,
+                        &mut |k, _| {
+                            doomed.push(k.to_vec());
+                            true
+                        },
+                    )
+                    .map_err(err)?;
+            }
+            drop(snapshot);
             let mut tx = kv.begin_write().map_err(err)?;
             for key in &doomed {
                 tx.delete(key).map_err(err)?;
@@ -100,38 +105,6 @@ fn run(dir: &Path, mode: &str) -> Result<String, String> {
             tx.put(&state_key, GARBAGE).map_err(err)?;
             tx.commit().map_err(err)?;
             Ok("{\"mode\":\"garbage-state\"}".to_owned())
-        }
-        "damage-term-postings" => {
-            let mut first = Vec::new();
-            kv.snapshot()
-                .map_err(err)?
-                .scan(
-                    &[keys::POSTING],
-                    &[keys::POSTING + 1],
-                    false,
-                    &mut |k, _| {
-                        first.push(k.to_vec());
-                        first.len() < 3
-                    },
-                )
-                .map_err(err)?;
-            if first.len() < 3 {
-                return Err(format!(
-                    "the brain holds {} term postings; 3 needed",
-                    first.len()
-                ));
-            }
-            let orphan = keys::posting("orphanterm", 1, 9_999);
-            let mut tx = kv.begin_write().map_err(err)?;
-            tx.delete(&first[0]).map_err(err)?;
-            tx.delete(&first[1]).map_err(err)?;
-            tx.put(&first[2], &999u32.to_be_bytes()).map_err(err)?;
-            tx.put(&orphan, &1u32.to_be_bytes()).map_err(err)?;
-            tx.commit().map_err(err)?;
-            Ok(serde_json::json!({
-                "mode": "damage-term-postings", "deleted": 2, "changed": 1, "added": 1,
-            })
-            .to_string())
         }
         "builder-fail" | "heal-page-id" => {
             // The id key names itself as the page record, so reading the page reads the key's own
