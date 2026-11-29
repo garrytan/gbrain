@@ -392,6 +392,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
             if (!releaseEarly && pid) await until(gone, 60_000); // the child has seen the end of its input and gone
             hold.release();
             await removing;
+            if (pid) await until(gone, 60_000); // the disable ends the child's input once the samples it waits for are settled, and the child folds them in its last save
           } finally { hold.release(); attached.supervisor.stop(); attached.reconciler?.stop(); }
         });
       } finally { hold.release(); hold.restore(); }
@@ -399,24 +400,24 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       return { w: buildFollowStatus(home, state as never, NOW).write_comparisons, selected, home };
     }
 
-    /** Every sample the sampler selected is in the tally or in a lost line the owner has not folded yet (status reads that as unresolved, never as measured); none is in neither. */
-    const accounted = (w: Awaited<ReturnType<typeof disableWhileInFlight>>['w'], home: string): { counted: number; lost: number } => {
-      const snap = readWriteSnapshot(home, readEpoch(home)?.epoch_id ?? null);
-      return { counted: w.comparable + w.unexplained_difference + w.uncomparable + w.capability_missing + snap.unfolded, lost: w.uncomparable + snap.unfolded };
-    };
+    /** What the child's last save left in the tally, and what is still waiting in a lost line nothing has folded (status reads that as no evidence, never as measured). */
+    const accounted = (w: Awaited<ReturnType<typeof disableWhileInFlight>>['w'], home: string): { total: number; uncomparable: number; unfolded: number } =>
+      ({ total: w.comparable + w.unexplained_difference + w.uncomparable + w.capability_missing, uncomparable: w.uncomparable, unfolded: readWriteSnapshot(home, readEpoch(home)?.epoch_id ?? null).unfolded });
 
-    test('a sampled write in its preimage read when a non-sampler send turns mirroring off is counted, with a named reason, never dropped', async () => {
+    test('a sampled write in its preimage read when a non-sampler send turns mirroring off ends in the tally with a named reason, never dropped', async () => {
       if (ctx.kind !== 'postgres') return; // PGLite samples no write
       const { w, selected, home } = await disableWhileInFlight(false);
       expect(selected).toBe(2);
-      expect(accounted(w, home)).toEqual({ counted: selected, lost: 1 });
+      expect(accounted(w, home)).toEqual({ total: selected, uncomparable: 1, unfolded: 0 });
+      expect(Object.keys(w.uncomparable_by_reason ?? {})).toHaveLength(1);
     }, 180_000);
 
-    test('a sampled write whose read finishes while mirroring is being turned off is counted too (it is refused as the disabled supervisor refuses it, and says so)', async () => {
+    test('a sampled write whose read finishes while mirroring is being turned off ends in the tally too (the disabled supervisor refuses it, and says so)', async () => {
       if (ctx.kind !== 'postgres') return; // PGLite samples no write
       const { w, selected, home } = await disableWhileInFlight(true);
       expect(selected).toBe(2);
-      expect(accounted(w, home)).toEqual({ counted: selected, lost: 1 });
+      expect(accounted(w, home)).toEqual({ total: selected, uncomparable: 1, unfolded: 0 });
+      expect(Object.keys(w.uncomparable_by_reason ?? {})).toHaveLength(1);
     }, 180_000);
   });
 
