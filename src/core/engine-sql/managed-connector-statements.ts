@@ -59,6 +59,11 @@ export const CONNECTOR_SYNC_STATEMENTS = {
   // The held items whose receipts ended without committing and hold no recovery record (releasableHeldEntries).
   releasable_held_requests: { kind: 'read', sql: `SELECT request_id::text AS request_id FROM persistence_requests
       WHERE request_id=ANY($1::uuid[]) AND source_id=$2 AND state IN ('failed','conflict','cancelled') AND recovery IS NULL` },
+  // Slice 3: the connector publication's checks and checkpoint save (connector-sync.ts prepareConnectorMutation).
+  // The managed-connector cursor, held for the checkpoint save.
+  connector_checkpoint_locked: { kind: 'read', sql: "SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1 FOR UPDATE" },
+  // The page receipts a checkpoint save depends on that committed in the source incarnation.
+  committed_receipts: { kind: 'read', sql: "SELECT id FROM persistence_requests WHERE id=ANY($1::uuid[]) AND source_id=$2 AND source_incarnation=$3::uuid AND state='committed'" },
   // Whether the source is strict (canonical: git); the shared form holds the row inside a publication (git-door.ts).
   source_canonical_git: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1` },
   source_canonical_git_shared: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1 FOR SHARE` },

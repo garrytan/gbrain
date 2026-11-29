@@ -3,11 +3,12 @@
 //! checkpoint and retry-pointer rows of the run's keys, the pending ledger's request read, the connector state row and its
 //! lease-guarded upsert, and the strict-source probe of git-door.ts. Slice 2 adds the sweep's reads: the retry blocker, the
 //! retained publication, the outstanding receipts by row id, the withdrawal mirror probe and the releasable held receipts
-//! (in-crate tests: managed_connector_store_tests.rs).
+//! (in-crate tests: managed_connector_store_tests.rs). Slice 3 adds the publication's reads: the managed-connector cursor
+//! held for the checkpoint save (`FOR UPDATE`, a stated guarantee as below) and the committed page receipts it depends on.
 //!
 //! Each name answers what its Postgres text answers, from the records the store keeps. `read` and `write` return `None` for
 //! a name that is not one of these, and the caller falls through to managed_sync_run_store.rs and managed_sync_store.rs. The
-//! row locks of the SQL (`FOR SHARE`) are stated guarantees, as in managed_sync_store.rs: an explicit transaction is
+//! row locks of the SQL (`FOR SHARE`, `FOR UPDATE`) are stated guarantees, as in managed_sync_store.rs: an explicit transaction is
 //! Serialized, and under optimistic transactions the rows read are in the transaction's read set, so a racing change
 //! aborts the commit with `write_conflict`.
 //!
@@ -288,6 +289,27 @@ pub(super) fn read(
                             && !request_retained(r)
                     })
                     .map(|r| json!({ "request_id": r.request_id.to_lowercase() }))
+                    .collect(),
+            )
+        }
+        "connector_checkpoint_locked" => match op_row(read, "managed-connector", &text(p, 0)?)? {
+            Some(row) => rows(vec![json!({ "completed_keys": row.completed_keys })]),
+            None => rows(vec![]),
+        },
+        "committed_receipts" => {
+            let ids = uuids(p, 0, "id")?;
+            let source = text(p, 1)?;
+            let incarnation = uuid_param(&text(p, 2)?, "source_incarnation")?;
+            rows(
+                all_requests(read)?
+                    .into_iter()
+                    .filter(|r| {
+                        has_uuid(&ids, &r.id)
+                            && r.source_id == source
+                            && r.source_incarnation.eq_ignore_ascii_case(&incarnation)
+                            && r.state == "committed"
+                    })
+                    .map(|r| json!({ "id": r.id.to_lowercase() }))
                     .collect(),
             )
         }

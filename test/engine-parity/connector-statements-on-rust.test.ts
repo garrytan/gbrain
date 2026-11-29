@@ -1,5 +1,5 @@
 /**
- * Engine parity: the managed connector sync's start-up and sweep statements on a Rust brain (row 70, slices S1 and S2).
+ * Engine parity: the managed connector sync's start-up and sweep statements on a Rust brain (row 70, slices S1 to S3).
  *
  * Every case lifts the `managed_persistence` hold on its own Rust test engine (rust-managed.ts `liftManagedHold`), then runs
  * the named statements a connector sync sends while it starts and loads (src/core/engine-sql/managed-connector-statements.ts)
@@ -15,7 +15,10 @@
  *    reads answer the same on a claimed checkout: the retry blocker (the oldest open or retained request of the source or
  *    its worktree), the retained publication (never the run's own running rows), the receipts by row id, the withdrawal
  *    mirror probe (an unsettled mirror that names the page or no page) and the held receipts that ended without committing
- *    and hold no recovery; a consumed retry approval overwrites its pointer.
+ *    and hold no recovery; a consumed retry approval overwrites its pointer. The publication's checkpoint save reads the same:
+ *    the committed page receipts of the source incarnation (never a queued one, another source's or an older incarnation's)
+ *    and the managed-connector cursor held for the save (inside the transaction it sees the transaction's own save; a
+ *    rolled-back save leaves the old cursor).
  *  - Regression: these reads and writes went through `executeRaw`, which the Rust engine refuses, so no managed connector
  *    sync could start on a Rust brain (row 70 of MANAGED_RUST_LOSSES).
  *  - Why existing coverage misses it: the connector suites run PGLite and Postgres only, and the managed sync parity cases
@@ -361,6 +364,61 @@ describe('the managed connector sweep statements on a Rust brain', () => {
     const out = { pending, consumed: await named(engine, 'checkpoint_keys', ['managed-connector-retry', REQUEST]),
       otherOp: await named(engine, 'checkpoint_keys', ['managed-connector', REQUEST]) };
     expect(out).toEqual({ pending: [{ completed_keys: pointer(true) }], consumed: [{ completed_keys: pointer(undefined) }], otherOp: [] });
+    return out;
+  });
+});
+
+describe('the connector publication checkpoint statements on a Rust brain', () => {
+  parityTest('the committed receipts are the committed requests of the source incarnation', {
+    methods: ['runSyncStatement', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'completeWriteRow'],
+    timeout: 180_000,
+  }, async (engine, backend) => withManagedBrain(engine, backend, async worktree => {
+    const incarnation = await incarnationOf(engine, 'work');
+    const a = await admit(engine, worktree, 'notes/a');
+    const b = await admit(engine, worktree, 'notes/b');
+    const c = await admit(engine, null, 'notes/c', 'other');
+    const labels = new Map([[a.id, 'a'], [b.id, 'b'], [c.id, 'c']]);
+    const receipts = (ids: string[], sourceId: string, inc: string) =>
+      named<{ id: string }>(engine, 'committed_receipts', [ids, sourceId, inc]).then(rows => rows.map(r => labels.get(String(r.id)) ?? 'unknown'));
+    const all = [a.id.toUpperCase(), b.id, c.id, randomUUID()];
+    const queued = await receipts(all, 'work', incarnation);
+    // On a multi-user brain the claim carries this process's host fence (nothing on every other brain).
+    await engine.stampWriteClaim(a.id, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }), fenceOpts(engine));
+    await engine.transaction(async (tx) => { await completeWrite(tx, (await tx.lockWriteRequest(a.id))!, 'committed', { status: 'parity' }); });
+    const out = {
+      queued,
+      committed: await receipts(all, 'work', incarnation),
+      otherSource: await receipts(all, 'other', incarnation),
+      olderIncarnation: await receipts(all, 'work', OTHER_INCARNATION),
+      none: await receipts([], 'work', incarnation),
+    };
+    expect(out).toEqual({ queued: [], committed: ['a'], otherSource: [], olderIncarnation: [], none: [] });
+    return out;
+  }));
+
+  parityTest('the held managed-connector cursor sees its own transaction\'s save, and a rolled-back save keeps the old one', {
+    methods: ['runSyncStatement'],
+  }, async (engine, backend) => {
+    await managed(engine, backend);
+    const locked = (on: BrainEngine) => syncRows(on, 'connector_checkpoint_locked', ['k1']);
+    const inside = await engine.transaction(async (tx) => {
+      const before = await locked(tx);
+      await syncRows(tx, 'slice_put', ['managed-connector', 'k1', JSON.stringify(['a'])]);
+      await syncRows(tx, 'slice_put', ['managed-connector-retry', 'k2', JSON.stringify(['r'])]);
+      return { before, saved: await locked(tx), retryRow: await syncRows(tx, 'connector_checkpoint_locked', ['k2']) };
+    });
+    const rolledBack = await engine.transaction(async (tx) => {
+      await locked(tx);
+      await syncRows(tx, 'slice_put', ['managed-connector', 'k1', JSON.stringify(['a', 'b'])]);
+      throw new Error('parity rollback');
+    }).then(() => 'committed', (e: Error) => e.message);
+    const out = { inside, rolledBack, after: await locked(engine), selected: await named(engine, 'checkpoint_keys', ['managed-connector', 'k1']) };
+    expect(out).toEqual({
+      inside: { before: [], saved: [{ completed_keys: ['a'] }], retryRow: [] },
+      rolledBack: 'parity rollback',
+      after: [{ completed_keys: ['a'] }],
+      selected: [{ completed_keys: ['a'] }],
+    });
     return out;
   });
 });
