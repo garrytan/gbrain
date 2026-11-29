@@ -777,7 +777,7 @@ src/core/persistence/connector-sync.ts	execute_raw	27	#9990: callReads forwards 
 src/core/persistence/consumer-diagnostics.ts	execute_raw	3
 src/core/persistence/consumer-heartbeat.ts	execute_raw	4
 src/core/persistence/consumer-lane.ts	execute_raw	2
-src/core/persistence/consumer.ts	execute_raw	6
+src/core/persistence/consumer.ts	execute_raw	7	GST-4230: one pg_locks read of the schema migration lock, run only after a tick statement failed on a lock wait; a catalog probe with no storage domain, converts with the consumer's other raw sites
 src/core/persistence/content-author-schema.ts	execute_raw	1	GST-4056: verifiedContentAuthor, one read of a page's verified content author at a revision (oversized backfill); moves behind a typed engine method with the pages readers
 src/core/persistence/context.ts	execute_raw	2
 src/core/persistence/control.ts	execute_raw	2
