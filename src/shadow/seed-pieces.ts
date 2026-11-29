@@ -67,6 +67,14 @@ export const SEED_COUNT_RANGE_ROWS = 1_000_000;
 export const SEED_PIECE_MAX_TIMEOUTS = 8;
 /** How long the seed waits, after a deadline, for the server to show the piece's transaction gone. */
 export const SEED_CANCEL_CONFIRM_MS = 5_000;
+/**
+ * The piece transaction's start, as the release check matches it (`SEED_RELEASE_POLL_SQL` `$2`): whole microseconds since
+ * the epoch, as text. Never a timestamptz parameter: the driver sends a value bound to a timestamptz as a JavaScript Date,
+ * which drops the microseconds, so the check never matched an open transaction.
+ */
+export const SEED_XACT_START_SQL = '(extract(epoch FROM now()) * 1000000)::bigint::text';
+/** One row while the server still shows the piece's transaction: its backend pid `$1`, its start `$2`. */
+export const SEED_RELEASE_POLL_SQL = 'SELECT 1 AS x FROM pg_stat_activity WHERE pid = $1 AND (extract(epoch FROM xact_start) * 1000000)::bigint::text = $2';
 /** Above this many estimated rows a PGLite seed warns: PGLite has no hard piece cap. */
 export const PGLITE_WARN_ROWS = 1_000_000;
 export const PGLITE_NO_CAP_WARNING = 'PGLite has no hard 60 s piece cap; run large brains on Postgres';
@@ -394,7 +402,7 @@ class PieceRunner {
         const value = await this.primary.transaction(async tx => {
           const settings = [`set_config('statement_timeout', '${deadline}', true)`, `set_config('idle_in_transaction_session_timeout', '${SEED_IDLE_TIMEOUT_MS}', true)`];
           if (pg && this.pre?.serverVersion >= 170000) settings.push(`set_config('transaction_timeout', '${SEED_PIECE_SERVER_TIMEOUT_MS}', true)`);
-          const [row] = await tx.executeRaw<{ pid?: number | string; xs?: string }>(`SELECT ${settings.join(', ')}${pg ? ', pg_backend_pid() AS pid, now()::text AS xs' : ''}`);
+          const [row] = await tx.executeRaw<{ pid?: number | string; xs?: string }>(`SELECT ${settings.join(', ')}${pg ? `, pg_backend_pid() AS pid, ${SEED_XACT_START_SQL} AS xs` : ''}`);
           if (pg && row?.pid !== undefined && row.xs) seen.backend = { pid: Number(row.pid), xs: row.xs };
           await tx.executeRaw(DIGEST_SESSION_SETTINGS);
           // On Postgres every statement of the piece carries the deadline signal, so the driver fences it and a deadline
@@ -447,8 +455,7 @@ class PieceRunner {
     for (;;) {
       let open: boolean | null = null;
       try {
-        const poll = this.primary.executeRaw<{ x: number }>(
-          'SELECT 1 AS x FROM pg_stat_activity WHERE pid = $1 AND xact_start = $2::timestamptz', [backend.pid, backend.xs]);
+        const poll = this.primary.executeRaw<{ x: number }>(SEED_RELEASE_POLL_SQL, [backend.pid, backend.xs]);
         poll.catch(() => undefined); // silent-read-ok: a late failure of an abandoned poll is not unhandled
         let timer: ReturnType<typeof setTimeout> | undefined;
         const rows = await Promise.race([poll, new Promise<null>(r => { timer = setTimeout(() => r(null), Math.max(1, realUntil - Date.now())); })])

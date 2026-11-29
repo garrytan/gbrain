@@ -30,7 +30,8 @@ import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../../src/core/rust-engine/store.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import {
-  runPieceSeed, SEED_CANCEL_CONFIRM_MS, SEED_PIECE_DEADLINE_MS, SEED_PIECE_MAX_MS, SEED_PIECE_SERVER_TIMEOUT_MS, SeedStop,
+  runPieceSeed, SEED_CANCEL_CONFIRM_MS, SEED_PIECE_DEADLINE_MS, SEED_PIECE_MAX_MS, SEED_PIECE_SERVER_TIMEOUT_MS, SEED_RELEASE_POLL_SQL,
+  SEED_XACT_START_SQL, SeedStop,
   type PieceEvent, type PieceFaults, type PieceSeedOptions, type PieceTarget,
 } from '../../src/shadow/seed-pieces.ts';
 import { seedProgressPath } from '../../src/shadow/seed-progress.ts';
@@ -192,6 +193,21 @@ for (const { arm, needs } of arms) {
       } else {
         expect(prepare).not.toBe(false);
       }
+    });
+
+    evTest('the release check sees a piece transaction while it is open and not after it ends', async () => {
+      let open: { pid: number; xs: string } | null = null;
+      const seenOpen: number[] = [];
+      for (let i = 0; i < 3; i++) { // three transactions: a start time that is a whole millisecond is a 1-in-1000 chance
+        await primary().transaction(async tx => {
+          const [row] = await tx.executeRaw<{ pid: number | string; xs: string }>(`SELECT pg_backend_pid() AS pid, ${SEED_XACT_START_SQL} AS xs`);
+          open = { pid: Number(row!.pid), xs: row!.xs };
+          seenOpen.push((await primary().executeRaw(SEED_RELEASE_POLL_SQL, [open.pid, open.xs])).length);
+        }, { readOnly: true });
+        const after = open as { pid: number; xs: string } | null;
+        expect((await primary().executeRaw(SEED_RELEASE_POLL_SQL, [after!.pid, after!.xs])).length).toBe(0);
+      }
+      expect(seenOpen).toEqual([1, 1, 1]);
     });
 
     evTest('the sampler flags a backend that is idle in a transaction (positive control)', async () => {
