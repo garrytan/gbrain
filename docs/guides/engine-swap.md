@@ -169,7 +169,9 @@ never a pass. With no shadow running, every criterion is `missing`.
    (`putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`), from the shadow's own call counts with
    sampled-out calls included, over the window (a shorter call history is scaled to a per-day rate). Each call is
    counted on disk as it happens, and the counts are flushed to disk before a comparison is sent, so a crash cannot keep
-   a comparison and lose the calls that set its bar. The plan names
+   a comparison and lose the calls that set its bar. If a count cannot be written, the shadow leaves a marker on disk
+   and criterion 5 has no evidence until the count is written; if the process ends first, the count is lost and the
+   marker keeps criterion 5 without evidence until the marker's day leaves the window. The plan names
    the bar, the window, how W was computed and the compared count. Below the floor of 100 the check stays closed. A
    shadow that cannot compare writes (`capability_missing`) has no evidence. A brain that can opt in (one without
    managed storage) shadows with every write compared (rate 1.0), so the bar is reachable in 5 days; each save is

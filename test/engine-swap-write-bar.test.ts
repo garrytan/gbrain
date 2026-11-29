@@ -12,13 +12,13 @@
  * the real evaluator, policy, write-usage files in a temp directory and the real shadow wrapper over a stub engine.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { policyInForce, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
-import { appendWriteUsage, QUALIFYING_WRITE_OPS, readQualifyingWrites, syncWriteUsage, writeBar, writeUsageDir } from '../src/shadow/write-bar.ts';
+import { appendWriteUsage, clearWriteUsageGap, markWriteUsageGap, QUALIFYING_WRITE_OPS, readQualifyingWrites, syncWriteUsage, writeBar, writeUsageDir, writeUsageGapDir } from '../src/shadow/write-bar.ts';
 import { wrapShadowEngine, type ShadowSink } from '../src/shadow/wrapper.ts';
 
 const DAY = 86_400_000;
@@ -204,6 +204,37 @@ describe('syncWriteUsage: the call history is flushed to stable storage before a
       writeFileSync(writeUsageDir(dir), 'not a directory'); // the history path is no directory: its flush fails, so the send is refused
       expect(() => syncWriteUsage(dir)).toThrow();
       expect(readQualifyingWrites(dir)).toBeNull(); // an unreadable history is missing evidence, never zero calls
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('a gap marker: counts a process could not append hold the history missing, never too low', () => {
+  const day = (d: string) => new Date(`${d}T12:00:00Z`);
+  test('a marker inside the window makes the history missing until its owner clears it; one older than the window is ignored', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-gap-'));
+    try {
+      appendWriteUsage(dir, { ts: '2026-12-01T01:00:00.000Z', epoch_id: 'e1', ops: { putPage: { offered: 100 } } as never });
+      expect(readQualifyingWrites(dir, day('2026-12-01'))).not.toBeNull();
+      markWriteUsageGap(dir, 'p1', day('2026-12-01'));
+      expect(readdirSync(writeUsageGapDir(dir))).toEqual(['p1.json']); // written whole: no temp file left
+      expect(readQualifyingWrites(dir, day('2026-12-01'))).toBeNull(); // the lost counts could raise the bar: no evidence
+      expect(readQualifyingWrites(dir, day('2026-12-14'))).toBeNull(); // still inside the 14-day window
+      expect(readQualifyingWrites(dir, day('2026-12-15'))).not.toBeNull(); // the window has moved past it
+      clearWriteUsageGap(dir, 'p1');
+      expect(readQualifyingWrites(dir, day('2026-12-01'))?.by_day).toEqual({ '2026-12-01': 100 });
+      expect(() => clearWriteUsageGap(dir, 'p1')).not.toThrow(); // nothing left to clear
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('an unreadable marker is a gap; a missing shadow directory gets no marker', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-gap-'));
+    try {
+      mkdirSync(writeUsageGapDir(dir), { recursive: true });
+      writeFileSync(join(writeUsageGapDir(dir), 'p2.json'), 'not json');
+      expect(readQualifyingWrites(dir, day('2026-12-01'))).toBeNull();
+      const gone = join(dir, 'deleted-shadow');
+      markWriteUsageGap(gone, 'p3'); // after `stop --delete`: never recreates the shadow directory
+      expect(existsSync(gone)).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

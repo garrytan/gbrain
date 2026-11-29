@@ -14,7 +14,7 @@
  * read usage is (usage.ts), but in a directory of its own so read coverage (criterion 2) never sees a write operation.
  * Content-free: operation names and counts only.
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { flushDirectory, flushFile } from '../core/fs-durable.ts';
 import { readJsonlStrict } from './ledger.ts';
@@ -31,6 +31,14 @@ export const WRITE_HISTORY_DAYS = 14;
 const DAY_MS = 86_400_000;
 
 export const writeUsageDir = (shadowDir: string): string => join(shadowDir, 'write-usage');
+/**
+ * Gap markers: `<shadow dir>/write-usage-gap/<owner>.json`, one per serving process whose qualifying-write counts could
+ * not be appended. A process writes its marker when an append fails and removes it once every count it kept has been
+ * appended and flushed. A marker left by a process that ended first stands for counts that are lost. While any marker
+ * falls inside the call-history window the history is missing evidence (readQualifyingWrites returns null), so
+ * criterion 5 cannot pass on a bar the lost counts would have raised. Content-free: a timestamp only.
+ */
+export const writeUsageGapDir = (shadowDir: string): string => join(shadowDir, 'write-usage-gap');
 
 /** Appends one write-usage line. Never creates the shadow directory itself (a late flush after `stop --delete`). */
 export function appendWriteUsage(shadowDir: string, line: UsageLine): void {
@@ -56,6 +64,50 @@ export function syncWriteUsage(shadowDir: string, now: Date = new Date()): void 
   flushDirectory(shadowDir);
 }
 
+/**
+ * Records, durably, that `owner` holds qualifying-write counts it could not append. Rewritten at each failure, so the
+ * marker carries the latest one. Never creates the shadow directory itself. Throws when the marker cannot be written.
+ */
+export function markWriteUsageGap(shadowDir: string, owner: string, now: Date = new Date()): void {
+  if (!existsSync(shadowDir)) return;
+  const dir = writeUsageGapDir(shadowDir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, `${owner}.json`);
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ at: now.toISOString() }) + '\n', { mode: 0o600 });
+  flushFile(tmp);
+  renameSync(tmp, file);
+  flushDirectory(dir);
+  flushDirectory(shadowDir);
+}
+
+/** Removes `owner`'s gap marker, after every count it kept is appended and flushed. Throws when the removal fails. */
+export function clearWriteUsageGap(shadowDir: string, owner: string): void {
+  const dir = writeUsageGapDir(shadowDir);
+  const file = join(dir, `${owner}.json`);
+  if (!existsSync(file)) return;
+  rmSync(file);
+  flushDirectory(dir);
+}
+
+/** True when a gap marker inside the window (on or after `oldest`, a `YYYY-MM-DD` day) exists or a marker cannot be read. */
+function gapInWindow(shadowDir: string, oldest: string): boolean {
+  const dir = writeUsageGapDir(shadowDir);
+  if (!existsSync(dir)) return false;
+  let names: string[];
+  // silent-read-ok: an unreadable marker directory is a gap (true), never "no gap".
+  try { names = readdirSync(dir); } catch { return true; }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    let at: unknown;
+    // silent-read-ok: an unreadable or malformed marker is a gap (true), never "no gap".
+    try { at = (JSON.parse(readFileSync(join(dir, name), 'utf8')) as { at?: unknown }).at; } catch { return true; }
+    if (typeof at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(at)) return true;
+    if (at.slice(0, 10) >= oldest) return true;
+  }
+  return false;
+}
+
 /** The brain's qualifying write calls by UTC day, over every epoch. */
 export interface QualifyingWrites {
   /** `YYYY-MM-DD` -> calls of a qualifying write member that day (offered: sampled-out calls included). */
@@ -66,13 +118,15 @@ export interface QualifyingWrites {
 
 /**
  * The last WRITE_HISTORY_DAYS days of qualifying write calls; null when the history directory or one of its files
- * cannot be read whole (the bar is then missing evidence, never zero).
+ * cannot be read whole, or a gap marker (markWriteUsageGap) falls inside those days (the bar is then missing evidence,
+ * never zero or too low).
  */
 export function readQualifyingWrites(shadowDir: string, now: Date = new Date()): QualifyingWrites | null {
   const dir = writeUsageDir(shadowDir);
   const out: QualifyingWrites = { by_day: {}, first_seen: null };
-  if (!existsSync(dir)) return out;
   const oldest = new Date(now.getTime() - (WRITE_HISTORY_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
+  if (gapInWindow(shadowDir, oldest)) return null;
+  if (!existsSync(dir)) return out;
   let names: string[];
   // silent-read-ok: null is this function's documented unreadable marker; callers report the bar as missing evidence, never zero.
   try { names = readdirSync(dir); } catch { return null; }

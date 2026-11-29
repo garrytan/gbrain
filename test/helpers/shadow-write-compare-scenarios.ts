@@ -32,7 +32,7 @@ import { sealImportedPage } from '../../src/core/engine-sql/write-guards.ts';
 import { renderFragment } from '../../src/core/engine-sql/fragment.ts';
 import { pageSearchVectorSql } from '../../src/core/fts-language.ts';
 import { bookkeepingStatements, createWriteSampler, JOURNAL_MEMBER_STATEMENTS, PUT_PAGE_OPTIONS, readPreimage } from '../../src/shadow/write-capture.ts';
-import { readQualifyingWrites, writeUsageDir } from '../../src/shadow/write-bar.ts';
+import { readQualifyingWrites, writeUsageDir, writeUsageGapDir } from '../../src/shadow/write-bar.ts';
 import { completeEffectRow, lockEffectGuard } from '../../src/core/engine-sql/persistence-effect-worker.ts';
 import { setEffectTransactionLimits } from '../../src/core/engine-sql/remote-links.ts';
 import { declarePersistence } from '../../src/core/engine-sql/persistence-declaration.ts';
@@ -379,6 +379,55 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
           expect(buildFollowStatus(home, state as never, new Date()).write_comparisons.comparable).toBe(0);
         } finally { attached.supervisor.stop(); attached.reconciler?.stop(); }
       });
+    }, 180_000);
+
+    test('a sampled-out write whose count cannot be appended holds criterion 5 missing until the count is on disk, and for good if the process ends first', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const home = ctx.tempDir();
+      await ctx.reset();
+      await fillSeedFixture(primary());
+      const { record } = await seedInto(primary(), addonOf(), home, ctx.kind);
+      writeSeedRecord(home, record);
+      const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 0.05, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
+      const history = writeUsageDir(home);
+      const aside = join(ctx.tempDir(), 'write-usage-aside');
+      const sum = (): number => Object.values(readQualifyingWrites(home)?.by_day ?? {}).reduce((a, b) => a + b, 0);
+      // Every append fails, also for root: the history directory is moved aside and a plain file takes its path.
+      const fault = (): void => { rmSync(aside, { recursive: true, force: true }); renameSync(history, aside); writeFileSync(history, 'not a directory'); };
+      const heal = (): void => { rmSync(history, { force: true }); renameSync(aside, history); };
+      const gapMarkers = (): string[] => (existsSync(writeUsageGapDir(home)) ? readdirSync(writeUsageGapDir(home)) : []);
+      const opts = { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true, random: () => 0.9 }; // 0.9 > 0.05: nothing is sampled
+      let before = -1; let faulted = false;
+      await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
+        const attached = attachShadowParts(primary(), home, state as never, opts);
+        try {
+          await attached.engine.addTag('people/alice-example', 'team'); // not a qualifying write: starts the child
+          await until(() => (readFollowerFile(home)?.applied_rows ?? 0) > 0 && attached.supervisor.childPid !== null, 90_000);
+          await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'one', 'invests_in');
+          before = sum();
+          expect(before).toBeGreaterThan(0); // the history is readable and holds counts
+          fault(); faulted = true;
+          await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'two', 'invests_in'); // its count cannot be appended
+          expect(gapMarkers()).toHaveLength(1);
+          heal(); faulted = false;
+          // The history file is readable again, but it lacks the kept count: status must not read it as complete.
+          expect(readQualifyingWrites(home)).toBeNull();
+          expect(buildFollowStatus(home, state as never, new Date()).write_comparisons.qualifying_writes).toBeNull();
+          await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'three', 'invests_in'); // the next append carries the kept count too
+          expect(gapMarkers()).toEqual([]);
+          expect(sum()).toBe(before + 2);
+          fault(); faulted = true;
+          await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'four', 'invests_in');
+          expect(gapMarkers()).toHaveLength(1);
+        } finally {
+          attached.supervisor.stop(); attached.reconciler?.stop();
+          if (faulted) heal();
+        }
+      });
+      // The process ended with a count it never appended: that count is lost, so the history stays missing evidence.
+      expect(gapMarkers()).toHaveLength(1);
+      expect(readQualifyingWrites(home)).toBeNull();
+      expect(sum()).toBe(0); // null: nothing is summed
     }, 180_000);
 
     test('every write the sampler selects ends in the tally, also the one in flight when mirroring stops (it is never lost uncounted)', async () => {

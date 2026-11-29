@@ -7,6 +7,7 @@
  * ShadowSupervisor (lazy child, restarts, watchdog). The engine's disconnect flushes the counters and ends the
  * child's stdin without waiting.
  */
+import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import { resolveServeGbrainCommand } from '../core/serve-service.ts';
 import type { FollowOptions } from './follow.ts';
@@ -24,7 +25,7 @@ import { SampleRegistry } from './samples.ts';
 import { readShadowState, writeSampleRate, type ShadowState } from './state.ts';
 import { ShadowSupervisor, type ShadowSupervisorOptions } from './supervisor.ts';
 import { appendUsage } from './usage.ts';
-import { appendWriteUsage, syncWriteUsage } from './write-bar.ts';
+import { appendWriteUsage, clearWriteUsageGap, markWriteUsageGap, syncWriteUsage } from './write-bar.ts';
 import { wrapShadowEngine } from './wrapper.ts';
 import { createWriteSampler } from './write-capture.ts';
 import { recordLost } from './write-compare.ts';
@@ -102,8 +103,9 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     use: (op: string, field: Parameters<MirrorQueue['meter']['note']>[1]) => queue.meter.note(op, field),
     // Each qualifying call reaches disk at once, sampled or not: criterion 5's bar is read by another process (status,
     // the swap plan), and a count held for the flush timer would lower it, or be lost with the process. An append that
-    // fails keeps the count in memory for the timer to retry, and refuses every sample send meanwhile (below).
-    noteWrite: (op: string) => { writeMeter.note(op, 'offered'); flushMeter(writeMeter, appendWriteUsage); },
+    // fails keeps the count in memory for the timer to retry, writes a gap marker that holds criterion 5 missing until
+    // the count is on disk (persistWrites), and refuses every sample send meanwhile (below).
+    noteWrite: (op: string) => { writeMeter.note(op, 'offered'); persistWrites(); },
     active: () => supervisor.active(),
   };
   // Qualifying write calls (criterion 5's bar, write-bar.ts), kept apart from read usage so read coverage never lists a write.
@@ -126,7 +128,24 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   };
   /** True when the call history on disk is flushed to stable storage (write-bar.ts `syncWriteUsage`). */
   const syncedWriteUsage = (): boolean => { try { syncWriteUsage(dir); return true; } catch { return false; } };
-  const flushUsage = (): void => { flushMeter(queue.meter, appendUsage); flushMeter(writeMeter, appendWriteUsage); };
+  // This process's gap marker (write-bar.ts markWriteUsageGap): written when a qualifying-write append fails, removed only
+  // after every kept count is appended and flushed. If the process ends first, the marker stays: those counts are lost,
+  // and the history reads as missing evidence until the marker is older than the window.
+  const gapOwner = `${process.pid}-${randomUUID()}`;
+  let gapOpen = false;
+  /** True when every noted qualifying-write count is appended; false when one is kept in memory behind a gap marker. */
+  const persistWrites = (): boolean => {
+    if (!flushMeter(writeMeter, appendWriteUsage)) {
+      gapOpen = true;
+      try { markWriteUsageGap(dir, gapOwner); } catch { /* the marker could not be written either: sends stay refused */ }
+      return false;
+    }
+    if (!gapOpen) return true;
+    if (!syncedWriteUsage()) return false;
+    try { clearWriteUsageGap(dir, gapOwner); gapOpen = false; } catch { /* the marker stays: missing evidence, never too low */ }
+    return true;
+  };
+  const flushUsage = (): void => { flushMeter(queue.meter, appendUsage); persistWrites(); };
   const usageTimer = setInterval(flushUsage, USAGE_FLUSH_MS);
   usageTimer.unref();
   const seeded = deps.follow === undefined && readSeedRecord(dir)?.digests === true;
@@ -236,7 +255,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   // failed append kept, and the history is flushed to stable storage before the send (the tally is). The write's own count is noted
   // before it runs (wrapper.ts countWrite). When the counts cannot be written or flushed,
   // the sample is not sent: the sampler treats it as a refused send (counted uncomparable, never comparable), so the bar fails closed.
-  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => flushMeter(writeMeter, appendWriteUsage) && syncedWriteUsage() && supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpoch(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpoch(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
+  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => persistWrites() && syncedWriteUsage() && supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpoch(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpoch(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
   return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
 }
 
