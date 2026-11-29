@@ -126,7 +126,7 @@ async function eachMode<T>(engine: BrainEngine, all: (mode: Mode) => Promise<T>)
 describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a caller with a pending prefix: fact floors, an audience of several identities)', () => {
   // Each case attempts every input in both lineage modes on its own (`attempt`): the SQL arms answer the expected value, and Rust either
   // answers the same value or refuses with the typed refusal; the first refusal is rethrown at the end, so the pin and the tally stay 0 equal.
-  parityTest('a labelled-only audience of two identities reads the facts both may read on PGLite and Postgres, and the Rust store stops (row 32e-b-5)', {
+  parityTest('a labelled-only audience of two identities reads no facts on PGLite and Postgres (by design), and the Rust store stops (row 32e-b-5)', {
     methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 240_000,
   }, async (engine, backend) => {
     await seed(engine, backend);
