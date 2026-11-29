@@ -47,7 +47,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect } from 'bun:test';
-import { createSource, parityArms, type ParityBackend } from './harness.ts';
+import { createSource, parityArms, rustArmMultiuser, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
@@ -359,7 +359,13 @@ describe('engine parity: the eval harness reads', () => {
 
   parityTest('scanTextColumns finds a number or a boolean stored as a whole jsonb value', {
     methods: ['putPage', 'putRawData', 'readPageRedactionRows', 'setRawDataValue', 'scanTextColumns'],
-  }, async (engine) => {
+  }, async (engine, backend) => {
+    // A multi-user Rust brain also keeps a commit record of each write, and a scan without activeOnly finds the raw row's
+    // copy there too (eval_harness_catalog.rs active_only_leaves_out_the_commit_log_copy_of_a_deleted_page keeps it findable).
+    // The SQL engines have no commit log, so this case compares the hits outside it.
+    const muCommitLog = backend === 'rust' && rustArmMultiuser() !== 'off';
+    const scanTextColumns = async (q: { pattern: string; activeOnly: boolean }) =>
+      (await engine.scanTextColumns(q)).filter(h => !(muCommitLog && h.table === 'unknown/2'));
     const page = await engine.putPage('notes/raw-scalar', { type: 'note', title: 'Raw', compiled_truth: 'A page with raw data.' });
     await engine.putRawData('notes/raw-scalar', 'crm', { placeholder: 'x' });
     await engine.putRawData('notes/raw-scalar', 'mail', { placeholder: 'y' });
@@ -369,10 +375,10 @@ describe('engine parity: the eval harness reads', () => {
     await engine.setRawDataValue(page.id, second!.id, true);
     // JavaScript writes 1e-7 with an exponent; Postgres prints a jsonb number as plain decimals.
     await engine.setRawDataValue(page.id, third!.id, 1e-7);
-    const hits = await engine.scanTextColumns({ pattern: '4815162342', activeOnly: false });
-    const result = { number: hits.map(h => [h.value, h.slug]), boolean: (await engine.scanTextColumns({ pattern: 'true', activeOnly: false }))
+    const hits = await scanTextColumns({ pattern: '4815162342', activeOnly: false });
+    const result = { number: hits.map(h => [h.value, h.slug]), boolean: (await scanTextColumns({ pattern: 'true', activeOnly: false }))
       .some(h => h.value === 'true' && h.slug === 'notes/raw-scalar'),
-      exponent: (await engine.scanTextColumns({ pattern: '0.0000001', activeOnly: false })).map(h => [h.value, h.slug]) };
+      exponent: (await scanTextColumns({ pattern: '0.0000001', activeOnly: false })).map(h => [h.value, h.slug]) };
     expect(result).toEqual({ number: [['4815162342', 'notes/raw-scalar']], boolean: true, exponent: [['0.0000001', 'notes/raw-scalar']] });
     return result;
   });
