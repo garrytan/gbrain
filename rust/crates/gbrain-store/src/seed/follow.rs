@@ -373,6 +373,7 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 /// The digest of entries in sort order.
+#[cfg(test)]
 fn interval_digest(entries: &[(Vec<u8>, Entry)]) -> IntervalDigest {
     let mut hasher = Sha256::new();
     for (sort, entry) in entries {
@@ -386,12 +387,13 @@ fn interval_digest(entries: &[(Vec<u8>, Entry)]) -> IntervalDigest {
     }
 }
 
-/// [`Store::relation_digest`] over one read, in the same bytes ([`interval_digest`]), without
-/// keeping the entries: each is hashed as the scan reaches it, so the memory is one entry however
-/// large the relation. A digest entry is checked for its 32-byte digest and generation, not for
-/// its identity JSON, which the digest does not use. `lo` and `hi` are raw sort-key bounds
-/// (`None`: unbounded), as `relation_digest` takes them after hex parsing. The store snapshot
-/// (`snapshot.rs`) calls it for every relation of the seed.
+/// The digest of the entries in `[lo, hi)` over one read, hashed as the scan reaches each entry
+/// (`u32be(len sort) || sort || digest`, the bytes the TypeScript side hashes), so the memory is one
+/// entry however large the relation. A digest entry is checked for its 32-byte digest and
+/// generation, not for its identity JSON, which the digest does not use. `lo` and `hi` are raw
+/// sort-key bounds (`None`: unbounded), as [`Store::relation_digest`] takes them after hex parsing.
+/// `relation_digest` answers with it, and the store snapshot (`snapshot.rs`) calls it for every
+/// relation of the seed.
 pub fn relation_digest_stream(
     read: &dyn KvRead,
     relation: &str,
@@ -968,7 +970,9 @@ impl Store {
     }
 
     /// `relationDigest(seedId, relation, lo, hi)`: the entry count and the digest of the entries
-    /// with a sort key in `[lo, hi)`. Read only.
+    /// with a sort key in `[lo, hi)`. Read only. The entries are hashed as the scan reaches them
+    /// ([`relation_digest_stream`]), never collected: the seed's final count check digests whole
+    /// relations, and collecting ten million link entries held gigabytes.
     pub fn relation_digest(
         &self,
         seed_id: &str,
@@ -981,8 +985,7 @@ impl Store {
         let (lo, hi) = (parse_bound("lo", lo)?, parse_bound("hi", hi)?);
         let read = self.read()?;
         check_seed(&*read, seed_id)?;
-        let entries = entries_in(&*read, relation, lo.as_deref(), hi.as_deref(), None)?;
-        Ok(interval_digest(&entries))
+        relation_digest_stream(&*read, relation, lo.as_deref(), hi.as_deref())
     }
 
     /// `relationEntries(seedId, relation, lo, hi, limit)`: the digest entries with a sort key in

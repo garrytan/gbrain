@@ -14,4 +14,5 @@
 - One lifecycle lock per brain for `seed`, `start` and `stop` (`seed_busy` when another one runs). Ctrl-C stops at the next checkpoint and exits 130.
 
 ### Fixed
+- The last step of a seed, which checks the Rust store holds as many rows as were copied, no longer loads every stored row's digest into memory at once. On a synthetic brain of about 20M rows that check pushed the seed process to 14.9 GB; the store now hashes the rows one at a time, in flat memory.
 - Reconcile pass records, seed errors and unknown shadow flags no longer echo raw database error text or the values you typed; the raw text goes to a private 0600 trace file.
