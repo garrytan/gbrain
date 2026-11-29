@@ -12,9 +12,11 @@
  *      is a plain member under the access record her bound credential gets, as in process);
  *    - getAllConfig (the whole config table, across every caller) is refused for a remote caller;
  *    - the hand reads that read across every caller with no scope a server can narrow, and that no remote operation
- *      reaches, are refused for a remote caller (UNSCOPED_UNREACHED).
+ *      reaches, are refused for a remote caller (UNSCOPED_UNREACHED);
+ *    - a remote request's config snapshot on the served client never asks for the whole table (the client would refuse
+ *      it), so the request reads config per key with no refusal on its way; a local caller's snapshot still takes it.
  * 2. Fails on: a server that runs getPage with the privacy flag the client sent, or that serves getAllConfig or an
- *    UNSCOPED_UNREACHED member to a remote caller.
+ *    UNSCOPED_UNREACHED member to a remote caller; a config snapshot that sends getAllConfig for a remote caller.
  * 3. Seam: none below the engine: a real owner, a real v3 listener, a real served client, raw frames through the client.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -33,6 +35,7 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
+import { loadConfigSnapshot } from '../src/core/config-snapshot.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -98,6 +101,7 @@ describeAddon('served hand reads with hostile scope arguments', () => {
     await owner.putPage('notes/open', NOTE('Open', 'Open text.'));
     await owner.putPage('notes/secret', NOTE('Secret', 'Private text.', { visibility: 'private' }));
     await owner.putPage('notes/bob', NOTE('Bob', 'Bob text.', { readable_by: ['bob-example'] }));
+    await owner.setConfig('h0.snapshot_key', 'snapshot-value');
     await owner.putPage('notes/alice', NOTE('Alice', 'Alice text.', { readable_by: ['alice-example'] }));
     await addMember(owner, 'dana-member');
     await setOwner(owner, 'dana-member');
@@ -149,5 +153,21 @@ describeAddon('served hand reads with hostile scope arguments', () => {
       got[member] = `${plain.code} ${held.code}`;
     }
     expect(got).toEqual(Object.fromEntries(UNSCOPED_UNREACHED.map(([m]) => [m, 'engine_capability_missing engine_capability_missing'])));
+  });
+
+  test('a remote config snapshot on the served client reads per key and never asks for the whole table', async () => {
+    const asked: string[] = [];
+    const watched = new Proxy(client, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target) as unknown;
+        if (prop === 'getAllConfig') return (...args: unknown[]) => { asked.push('getAllConfig'); return (value as (...a: unknown[]) => unknown).apply(target, args); };
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const remote = await asAlice(() => loadConfigSnapshot(watched as never));
+    const remoteAsked = asked.splice(0);
+    const local = await loadConfigSnapshot(watched as never);
+    expect({ remote, remoteAsked, local: local?.['h0.snapshot_key'] ?? null, localAsked: asked })
+      .toEqual({ remote: null, remoteAsked: [], local: 'snapshot-value', localAsked: ['getAllConfig'] });
   });
 });
