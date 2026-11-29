@@ -660,6 +660,48 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       } finally { clock.mockRestore(); hold.release(); hold.restore(); }
     }, 60_000);
 
+    /** A sampled putPage inside an open transaction: `during` runs inside the callback, after the write and before the commit. */
+    async function inOpenTransaction(during: (sampler: ReturnType<typeof rig>['sampler']) => Promise<void>, end: 'commit' | 'rollback' = 'commit') {
+      const lost: string[] = []; const lines: string[] = [];
+      const { wrapped, sampler } = rig({ send: (line) => { lines.push(line); return true; }, lost: (reason) => { lost.push(reason); return true; } });
+      await ctx.reset();
+      const finished = wrapped.transaction(async (tx) => { await tx.putPage('people/open-tx-example', page('Open Tx Example')); await during(sampler); if (end === 'rollback') throw new Error('rolled back'); });
+      await (end === 'rollback' ? finished.catch(() => {}) : finished);
+      return { sampler, lost, lines };
+    }
+
+    test('settle waits for a sample whose transaction is still open, and when it commits inside the bound the sample is sent, not lost', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      let settled = false; let settling: Promise<void> = Promise.resolve();
+      const { lost, lines } = await inOpenTransaction(async (sampler) => {
+        settling = sampler.settle(20_000).then(() => { settled = true; });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(settled).toBe(false); // was true: a sample waiting for its commit was not waited for
+      });
+      await settling;
+      expect(lost).toEqual([]);
+      expect(lines).toHaveLength(1);
+    }, 60_000);
+
+    test('a transaction still open at the settle bound is counted readback_abandoned once, and sends nothing when it commits late', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { lost, lines } = await inOpenTransaction(async (sampler) => {
+        await sampler.settle(100);
+      }).then(async (out) => { await new Promise((resolve) => setTimeout(resolve, 500)); return out; });
+      expect(lost).toEqual(['readback_abandoned']); // was []: a sample waiting for its commit was in no list settle looked at
+      expect(lines).toHaveLength(0);
+    }, 60_000);
+
+    test('a rolled-back transaction leaves nothing for settle to wait for or count', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { sampler, lost, lines } = await inOpenTransaction(async () => {}, 'rollback');
+      const started = performance.now();
+      await sampler.settle(20_000);
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(lost).toEqual([]);
+      expect(lines).toHaveLength(0);
+    }, 60_000);
+
     test('a sample held by a forked sampler (a bulk import or sync worker) is settled by its parent\'s settle: counted readback_abandoned once, and sends nothing when it ends late', async () => {
       if (ctx.kind !== 'postgres') return; // PGLite samples no write
       const { sampler, lost, lines, hold, writing } = await heldSample('fork');
