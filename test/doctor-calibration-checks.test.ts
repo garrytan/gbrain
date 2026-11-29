@@ -31,7 +31,7 @@ function buildMockEngine(opts: {
   voiceFailures?: number;
   throwOn?: RegExp;
 }): BrainEngine {
-  return {
+  const engine: BrainEngine = {
     kind: 'pglite',
     // #2464: checkCalibrationFreshness resolves the owner holder via
     // resolveOwnerHolder(config emotional_weight.user_holder, else 'self'), so the
@@ -54,10 +54,10 @@ function buildMockEngine(opts: {
     // The abandoned-take and applied-grade counts are typed engine members; the PGLite/Postgres engines run these same
     // helpers over executeRaw, so the mock does too and keeps answering by SQL text.
     countAbandonedTakes(sourceIds: readonly string[] | null) {
-      return doctorReads.countAbandonedTakes((sql, params) => this.executeRaw(sql, params), sourceIds);
+      return doctorReads.countAbandonedTakes((sql, params) => engine.executeRaw(sql, params), sourceIds);
     },
     countAppliedTakeGrades(sourceIds: readonly string[] | null) {
-      return doctorReads.countAppliedTakeGrades((sql, params) => this.executeRaw(sql, params), sourceIds);
+      return doctorReads.countAppliedTakeGrades((sql, params) => engine.executeRaw(sql, params), sourceIds);
     },
     // The profile reads are typed members; `throwOn` matches their names the way it matches SQL text.
     async getLatestCalibrationProfile() {
@@ -69,6 +69,7 @@ function buildMockEngine(opts: {
       return { total: opts.voiceTotal ?? 0, failures: opts.voiceFailures ?? 0 };
     },
   } as unknown as BrainEngine;
+  return engine;
 }
 
 // ─── abandoned_threads ──────────────────────────────────────────────
