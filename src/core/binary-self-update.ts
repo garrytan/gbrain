@@ -291,6 +291,12 @@ export function defaultExtractArchive(archivePath: string, destPath: string): vo
     execFileSync('tar', ['-xJof', archivePath, '-C', dir, 'gbrain'], { stdio: 'ignore', timeout: 120_000 });
     const out = join(dir, 'gbrain');
     if (!lstatSync(out).isFile()) throw new Error('archive entry gbrain is not a regular file');
+    const fd = openSync(out, 'r+');
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(out, destPath);
   } finally {
     rmSync(dir, { recursive: true, force: true });

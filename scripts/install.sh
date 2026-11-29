@@ -38,7 +38,8 @@ set -u
 main() {
 BUILDER='https://github.com/garrytan/gbrain/.github/workflows/release.yml@refs/heads/master'
 RELEASES="${GBRAIN_INSTALL_RELEASES_URL:-https://github.com/garrytan/gbrain/releases}"
-ATTEST_API="${GBRAIN_INSTALL_ATTESTATION_API:-https://api.github.com/repos/garrytan/gbrain/attestations}"
+GITHUB_ATTEST_API='https://api.github.com/repos/garrytan/gbrain/attestations'
+ATTEST_API="${GBRAIN_INSTALL_ATTESTATION_API:-$GITHUB_ATTEST_API}"
 BUN_ALTERNATIVE='bun install -g github:garrytan/gbrain#stable'
 
 prefix="$HOME/.local/bin"
@@ -60,7 +61,9 @@ say() { printf '%s\n' "$*" >&2; }
 # fail EXIT CODE MESSAGE FIX [CHILD_EXIT]
 fail() {
   if [ "$json" = 1 ]; then
-    printf '{"ok":false,"exit":%s,"code":%s,"message":%s,"fix":%s,"child_exit":%s}\n' "$1" "$(json_str "$2")" "$(json_str "$3")" "$(json_str "$4")" "${5:-null}"
+    child=null
+    [ -n "${6:-}" ] && child="$(child_doc "$tmp/$6.json")"
+    printf '{"ok":false,"exit":%s,"code":%s,"message":%s,"fix":%s,"child_exit":%s,"child":%s}\n' "$1" "$(json_str "$2")" "$(json_str "$3")" "$(json_str "$4")" "${5:-null}" "$child"
   fi
   say "gbrain install: $2: $3"
   [ -n "$4" ] && say "Fix: $4"
@@ -143,35 +146,55 @@ tmp="$(mktemp -d "$prefix/.gbrain-install.XXXXXX" 2>/dev/null)" || fail 24 prefi
 if [ -t 2 ] && [ "$json" = 0 ]; then progress='-#'; else progress='-sS'; fi
 fetch() { curl -fL --retry 2 --connect-timeout 20 "$progress" -o "$2" "$1"; }
 
-# verify FILE NAME: the file's SHA-256 must be a subject named NAME of a SLSA provenance statement from BUILDER.
-verify() {
+# attested FILE NAME: 0 when the file's SHA-256 is a subject named NAME of a SLSA provenance statement from BUILDER,
+# 22 when the attestation API gave no answer, 23 when it answered without one. A token only goes to GitHub (or a
+# loopback test server), and only through a header file, never on curl's command line.
+attested() {
   digest="$(sha256 "$1")"
-  printf '%s' "$digest" | grep -Eq '^[0-9a-f]{64}$' || fail 23 provenance_failed "could not hash $2" 'run this again'
-  token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
   code=''
+  printf '%s' "$digest" | grep -Eq '^[0-9a-f]{64}$' || return 23
+  token=''
+  case "$ATTEST_API" in "$GITHUB_ATTEST_API"|http://127.0.0.1:*) token="${GH_TOKEN:-${GITHUB_TOKEN:-}}" ;; esac
   for auth in yes no; do
     if [ "$auth" = yes ]; then
       [ -n "$token" ] || continue
-      code="$(curl -sS -o "$tmp/attestations.json" -w '%{http_code}' --connect-timeout 20 -H 'Accept: application/vnd.github+json' -H "Authorization: Bearer $token" "$ATTEST_API/sha256:$digest" 2>/dev/null)"
+      code="$(curl -sS -o "$tmp/attestations.json" -w '%{http_code}' --connect-timeout 20 -H 'Accept: application/vnd.github+json' -H @<(printf 'Authorization: Bearer %s\n' "$token") "$ATTEST_API/sha256:$digest" 2>/dev/null)"
     else
       code="$(curl -sS -o "$tmp/attestations.json" -w '%{http_code}' --connect-timeout 20 -H 'Accept: application/vnd.github+json' "$ATTEST_API/sha256:$digest" 2>/dev/null)"
     fi
     [ "$code" = 200 ] && break
   done
-  if [ "$code" = 404 ]; then
-    fail 23 provenance_failed "$2 (sha256 $digest) has no build attestation from the gbrain release workflow" 'do not run this file; download again later, or report it at https://github.com/garrytan/gbrain/issues'
-  fi
-  [ "$code" = 200 ] || fail 22 provenance_unavailable "the GitHub attestation API answered HTTP $code for $2, so its origin could not be checked; nothing was installed" 'set GH_TOKEN to a GitHub token (no scopes needed) or wait an hour, then run this again'
+  [ "$code" = 404 ] && return 23
+  [ "$code" = 200 ] || return 22
   tr -d '\n' < "$tmp/attestations.json" | grep -o '"payload": *"[^"]*"' | sed -e 's/^"payload": *"//' -e 's/"$//' |
-    while read -r payload; do printf '%s' "$payload" | b64d 2>/dev/null; printf '\n'; done > "$tmp/statements"
-  grep -F '"predicateType":"https://slsa.dev/provenance/v1"' "$tmp/statements" |
-    grep -F "{\"name\":\"$2\",\"digest\":{\"sha256\":\"$digest\"}}" |
-    grep -Fq "\"runDetails\":{\"builder\":{\"id\":\"$BUILDER\"}" ||
-    fail 23 provenance_failed "$2 (sha256 $digest) is not attested by $BUILDER" 'do not run this file; report it at https://github.com/garrytan/gbrain/issues'
+    while read -r payload; do printf '%s' "$payload" | b64d 2>/dev/null | tr -d ' \t\r\n'; printf '\n'; done > "$tmp/statements"
+  awk -v name="$2" -v digest="$digest" -v builder="$BUILDER" '
+    index($0, "\"predicateType\":\"https://slsa.dev/provenance/v1\"") && index($0, "\"builder\":{\"id\":\"" builder "\"") {
+      s = $0; sub(/^.*"subject":\[/, "", s); sub(/\].*$/, "", s); depth = 0; el = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "{") depth++
+        if (depth > 0) el = el c
+        if (c == "}" && --depth == 0) { if (index(el, "\"name\":\"" name "\"") && index(el, "\"sha256\":\"" digest "\"")) ok = 1; el = "" }
+      }
+    }
+    END { exit ok ? 0 : 1 }' "$tmp/statements" || return 23
 }
 
+# verify FILE NAME: stop the install unless the file is attested.
+verify() {
+  attested "$1" "$2" && return 0
+  rc=$?
+  [ "$rc" = 22 ] && fail 22 provenance_unavailable "the GitHub attestation API answered HTTP $code for $2, so its origin could not be checked; nothing was installed" 'set GH_TOKEN to a GitHub token (no scopes needed) or wait an hour, then run this again'
+  [ "$code" = 404 ] && fail 23 provenance_failed "$2 (sha256 $digest) has no build attestation from the gbrain release workflow" 'do not run this file; download again later, or report it at https://github.com/garrytan/gbrain/issues'
+  fail 23 provenance_failed "$2 (sha256 $digest) is not attested by $BUILDER" 'do not run this file; report it at https://github.com/garrytan/gbrain/issues'
+}
+
+# reports_version FILE: the binary exits 0 and its --version names exactly this release.
+reports_version() { out="$("$1" --version 2>/dev/null)" || return 1; [ "${out##* }" = "$version" ]; }
+
 via=''
-if [ -x "$bin" ] && [ -z "$want" ] && "$bin" --version 2>/dev/null | grep -Fq "$version"; then
+if [ -x "$bin" ] && [ -z "$want" ] && attested "$bin" "$asset" && reports_version "$bin"; then
   via=existing
   say "gbrain $version is already installed at $bin."
 fi
@@ -194,7 +217,7 @@ if [ -z "$via" ]; then
     via=raw
   fi
   chmod 755 "$tmp/x/gbrain"
-  "$tmp/x/gbrain" --version 2>/dev/null | grep -Fq "$version" || fail 23 version_mismatch "the attested download does not report version $version" 'run this again; if it repeats, report it at https://github.com/garrytan/gbrain/issues'
+  reports_version "$tmp/x/gbrain" || fail 23 version_mismatch "the attested download does not report version $version" 'run this again; if it repeats, report it at https://github.com/garrytan/gbrain/issues'
   mv -f "$tmp/x/gbrain" "$bin" || fail 24 prefix_not_writable "could not move gbrain into $bin" 'pass --prefix with a directory you own'
   say "Installed gbrain $version at $bin ($via download, provenance verified)."
 fi
@@ -223,16 +246,18 @@ relay_child() {
 # With --setup, setup owns brain creation (it keeps an existing brain and writes its own receipt), kept keyless by
 # --no-providers; without it, a keyless PGLite init runs here unless a brain exists.
 brain=skipped
-if [ -n "$harness" ]; then
+has_brain=0
+[ -f "$brain_home/config.json" ] && grep -Eq '"(engine|database_path|database_url)"' "$brain_home/config.json" && has_brain=1
+if [ "$has_brain" = 0 ] && [ -n "${GBRAIN_DATABASE_URL:-}${DATABASE_URL:-}" ] && { [ -n "$harness" ] || [ "$no_init" = 0 ]; }; then
+  say 'A database URL is set in this shell, so no brain was created and no agent was connected: gbrain would point at that database.'
+  say "Create a local brain with: env -u DATABASE_URL -u GBRAIN_DATABASE_URL $bin init --pglite --no-embedding"
+  [ -n "$harness" ] && say "Then connect it with: env -u DATABASE_URL -u GBRAIN_DATABASE_URL $bin setup $harness --gbrain-bin $bin"
+elif [ -n "$harness" ]; then
   brain=setup
 elif [ "$no_init" = 0 ]; then
-  if [ -e "$brain_home/config.json" ]; then
+  if [ "$has_brain" = 1 ]; then
     brain=kept
     say "Keeping your existing brain at $brain_home."
-  elif [ -n "${GBRAIN_DATABASE_URL:-}${DATABASE_URL:-}" ]; then
-    brain=skipped
-    say 'A database URL is set in this shell, so no brain was created: gbrain init would point at that database.'
-    say "Create a local brain with: env -u DATABASE_URL -u GBRAIN_DATABASE_URL $bin init --pglite --no-embedding"
   else
     say 'Creating a keyless local brain (PGLite, no embedding provider)...'
     if [ "$json" = 1 ]; then
@@ -242,7 +267,7 @@ elif [ "$no_init" = 0 ]; then
     fi
     rc=$?
     relay_child "$rc" init
-    [ "$rc" = 0 ] || fail 25 init_failed "gbrain init exited $rc" "$bin init --pglite --no-embedding" "$rc"
+    [ "$rc" = 0 ] || fail 25 init_failed "gbrain init exited $rc" "$bin init --pglite --no-embedding" "$rc" init
     brain=created
   fi
 fi
@@ -250,7 +275,7 @@ fi
 setup_doc=null
 init_doc=null
 [ "$json" = 1 ] && [ "$brain" = created ] && init_doc="$(child_doc "$tmp/init.json")"
-if [ -n "$harness" ]; then
+if [ "$brain" = setup ]; then
   say "Connecting $harness..."
   set -- setup "$harness" --gbrain-bin "$bin" --no-providers
   if [ "$import_history" = 1 ]; then set -- "$@" --history latest; elif [ "$unattended" = 1 ]; then set -- "$@" --history none; fi
@@ -263,7 +288,7 @@ if [ -n "$harness" ]; then
   fi
   rc=$?
   relay_child "$rc" setup
-  [ "$rc" = 0 ] || fail 26 setup_failed "gbrain setup $harness exited $rc" "$bin setup $harness --gbrain-bin $bin" "$rc"
+  [ "$rc" = 0 ] || fail 26 setup_failed "gbrain setup $harness exited $rc" "$bin setup $harness --gbrain-bin $bin" "$rc" setup
   [ "$json" = 1 ] && setup_doc="$(child_doc "$tmp/setup.json")"
 fi
 

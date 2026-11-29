@@ -223,7 +223,7 @@ jobs:
           cp "bin/$ARTIFACT" "$d/gbrain"
           chmod 755 "$d/gbrain"
           if [ "$RUNNER_OS" = "macOS" ]; then
-            tar --uid 0 --gid 0 -cJf "bin/$ARTIFACT.tar.xz" -C "$d" gbrain
+            COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --no-xattrs --no-mac-metadata -cJf "bin/$ARTIFACT.tar.xz" -C "$d" gbrain
           else
             tar --owner=0 --group=0 --numeric-owner -cJf "bin/$ARTIFACT.tar.xz" -C "$d" gbrain
           fi

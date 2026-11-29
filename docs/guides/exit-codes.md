@@ -36,7 +36,7 @@ need the user's confirmation (documented legacy; changing it is a v2 item).
 
 ## The one-line installer
 
-`scripts/install.sh` is a shell script, not a gbrain command, so its own failures use codes outside the table above. With `--json` each prints one document with `code`, `message`, `fix` and `child_exit` (the gbrain child's exit, or null).
+`scripts/install.sh` is a shell script, not a gbrain command, so its own failures use codes outside the table above. With `--json` each prints one document with `code`, `message`, `fix`, `child_exit` (the gbrain child's exit, or null) and `child` (for 25 and 26, the init or setup child's own JSON, which names its specific fix; else null).
 
 | Exit | `code` | What the agent does |
 |---|---|---|
