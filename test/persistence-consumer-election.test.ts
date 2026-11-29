@@ -220,6 +220,31 @@ describe('WaiterOnlyConsumer mode machine', () => {
     expect(h.made).toHaveLength(1);
     await h.consumer.stop();
   });
+  test('GST-4230: a held process that starts with no live owner claims nothing; a serve that comes up is adopted, and with none it promotes once the pause clears', async () => {
+    let rows: ListedConsumer[] = [];
+    let pause: string | null = 'Paused by the operator';
+    const h = harness({ rows: () => rows, held: () => pause, kind: 'autopilot' });
+    h.consumer.start();
+    await h.consumer.probeTick(); await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('waiter_only');
+    expect(h.consumer.electedOwner()).toBeNull();
+    expect(h.made).toHaveLength(0);
+    expect(h.fake.heartbeatModes()).toEqual([]);
+    expect(h.logs.filter(line => line.includes('reason=held_by_pause'))).toHaveLength(1);
+    rows = [row()];
+    await h.consumer.probeTick();
+    expect(h.consumer.electedOwner()?.pid).toBe(4242);
+    expect(h.made).toHaveLength(0);
+    // Without a serve, clearing the pause promotes (never full), so a serve that returns later takes the writes back.
+    const g = harness({ rows: () => [], held: () => pause, kind: 'autopilot' });
+    g.consumer.start();
+    await g.consumer.probeTick();
+    expect(g.consumer.mode).toBe('waiter_only');
+    pause = null;
+    await g.consumer.probeTick();
+    expect(g.consumer.mode).toBe('promoted');
+    await h.consumer.stop(); await g.consumer.stop();
+  });
   test('a stale owner (30-60 s) keeps its waiter; a live replacement owner is adopted without a promotion', async () => {
     let rows: ListedConsumer[] = [row()];
     const h = harness({ rows: () => rows });

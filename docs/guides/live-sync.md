@@ -206,8 +206,9 @@ therefore prefers one full consumer per host:
   with no promotion (`reason=owner_replaced`), and promotes only if none does.
   A consumer promoted this way drains back to waiter-only once the owner has been
   live and healthy for three ticks. While the operator's autopilot pause
-  (`gbrain autopilot pause`) is on, autopilot and the jobs worker never promote:
-  they log `reason=held_by_pause` once and keep deferring until it clears.
+  (`gbrain autopilot pause`) is on, autopilot and the jobs worker never promote,
+  and one that starts while no consumer is live waits instead of consuming: they
+  log `reason=held_by_pause` once and claim nothing until the pause clears.
 - Short-lived foreground commands (`put`, `import`, `dream`, `cycle`,
   `sources`, `cli`) keep their own consumer for the life of their write, because
   the owner's wake is in-process only and a waiter-only `gbrain put` would often

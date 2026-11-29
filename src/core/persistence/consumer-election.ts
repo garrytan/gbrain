@@ -214,7 +214,15 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
     this.probeTimeouts = 0;
     const owner = electOwner(rows, this.owner, ceiling, this.self);
     if (this._mode === 'probing') {
-      if (!owner) { await this.becomeFull('full', 'no_live_owner'); return; }
+      if (!owner) {
+        const hold = this.opts.held?.() ?? null;
+        if (hold === null) { await this.becomeFull('full', 'no_live_owner'); return; }
+        // GST-4230: a held process starting with no live owner waits as a waiter; once the pause clears it promotes, and drains back to a serve.
+        this._mode = 'waiter_only'; this.heldLogged = true;
+        this.log(`phase=consumer_probe reason=held_by_pause message="no live owner, but this ${this.opts.kind} process is paused (${hold.replace(/\s+/g, ' ').slice(0, 160)}); it claims nothing until the pause clears"`);
+        this.backoff();
+        return;
+      }
       this.owner = owner; this._mode = 'waiter_only';
       this.log(`phase=consumer_probe reason=waiter_only message="deferring to ${owner.kind} pid ${owner.pid} on this host; this process claims nothing"`);
       this.backoff();
