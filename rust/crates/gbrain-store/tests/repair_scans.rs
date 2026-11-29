@@ -412,5 +412,8 @@ fn origin_claimants_read_the_verdict_inputs() {
     assert_eq!(rows[0].body_hash, rows[2].body_hash);
     assert_eq!(rows[0].body_hash.as_deref().map(str::len), Some(64));
     assert_eq!(rows[0].trust_tier, rows[2].trust_tier);
+    // #10648: a page the policy hides is guarded (its pair is held for a person); an open page with no readers is not.
+    let guarded: Vec<(&str, bool)> = rows.iter().map(|r| (r.slug.as_str(), r.guarded)).collect();
+    assert_eq!(guarded, vec![("a", false), ("b", true), ("c", false)]);
     assert!(store.list_origin_claimants(&Default::default()).is_err());
 }
