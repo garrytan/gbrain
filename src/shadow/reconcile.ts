@@ -237,7 +237,8 @@ export class Reconciler {
    * waiting on the debounce (cancelled and coalesced into ONE final pass, queued after what is running, never alongside it) or
    * a dirty pass already queued or running (its set is empty already). With nothing owed it just stops, so a quiet close
    * costs nothing. On the deadline `stop()` ends the pass at its next read, keeping its progress; the relation stays owed to
-   * the child (its obligation is kept until a pass starting after it settles it), so the next session repairs it.
+   * the child (its obligation is kept until a pass starting after it settles it), so the next session repairs it. A drain that
+   * ends on its deadline with relations coalesced also appends an `exit_cap` pass record naming them (`recordExitCap`).
    */
   async drainThenStop(ms: number): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -249,11 +250,23 @@ export class Reconciler {
       this.dirty.clear();
       if (relations.length === 0 && this.dirtyPasses === 0) return;
       const owed = relations.length > 0 ? this.run('dirty', relations) : this.chain;
-      await Promise.race([owed, new Promise((resolve) => { timer = setTimeout(resolve, ms); unref(timer); })]);
+      const outcome = await Promise.race([owed, new Promise<'cap'>((resolve) => { timer = setTimeout(() => resolve('cap'), ms); unref(timer); })]);
+      if (outcome === 'cap' && relations.length > 0) this.recordExitCap(relations);
     } finally {
       if (timer) clearTimeout(timer);
       this.stop();
     }
+  }
+
+  /**
+   * The line the close leaves when its drain hit the bound: a dirty pass with `error: 'exit_cap'` that names the relations
+   * still owed (`unreconciled`). The same record PR 10623's `drainDirty` writes: same fields, same order, same values.
+   * Only the relations this close took from the dirty set are named; a dirty pass already running (its set empty) is not.
+   */
+  private recordExitCap(relations: string[]): void {
+    const at = new Date().toISOString();
+    const rec: PassRecord = { id: `pass-${at.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind: 'dirty', started_at: at, finished_at: at, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'exit_cap', unreconciled: relations };
+    try { appendPass(this.o.dir, rec); } catch { /* a full disk loses the record; the next session's full obligation repairs the relation anyway */ } // silent-read-ok: the record only names the relations; the obligation the child keeps is what makes the next session repair them
   }
 
   stop(): void {
