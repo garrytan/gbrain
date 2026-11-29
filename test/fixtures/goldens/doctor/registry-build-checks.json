@@ -787,6 +787,10 @@
       },
       {
         "category": "brain",
+        "name": "people_promotions_pending"
+      },
+      {
+        "category": "brain",
         "name": "ontology_facts_fenced"
       },
       {
