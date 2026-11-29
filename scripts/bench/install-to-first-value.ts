@@ -104,8 +104,9 @@ async function sh(argv: string[], env: Record<string, string>) {
   return { stdout, stderr, code };
 }
 
-const tag = version ?? (await fetch('https://github.com/garrytan/gbrain/releases/latest', { redirect: 'manual' })).headers.get('location')?.split('/').pop();
-if (!tag) throw new Error('could not resolve the latest release; pass --version');
+const stableVersion = version ? null : (await (await fetch('https://raw.githubusercontent.com/garrytan/gbrain/stable/VERSION')).text()).trim();
+const tag = version ?? (stableVersion ? `v${stableVersion}` : undefined);
+if (!tag) throw new Error('could not read the stable release version; pass --version');
 const server = mirror ? startMirror(resolve(mirror), tag) : null;
 const results: Array<Record<string, unknown>> = [];
 let last: { home: string; reg: Registration } | null = null;
