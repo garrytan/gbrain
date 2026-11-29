@@ -172,7 +172,8 @@ describe('a sealed close', () => {
     expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
     expect(count()).toBe(1);
     // The first full pass the new owner settles samples the waiting write from its commit, next to the old owner's sample.
-    await b.ask('watermark', { valid: true, since: 5_500 });
+    // That pass started after the promotion: a promoted owner holds a full obligation, as a new owner session does.
+    await b.ask('watermark', { valid: true, since: 6_500 });
     expect(count()).toBe(2);
     expect(lagP99(readFollowerFile(dir)!.lag.epoch)!).toBeGreaterThanOrEqual(6_000 - 900);
     expect(readFollowerFile(dir)!.pending_lag).toBeUndefined();

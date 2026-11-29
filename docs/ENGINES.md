@@ -1879,8 +1879,15 @@ way PGLite does, refuses `engine_capability_missing` and writes nothing. These a
   reproduce, including a privacy policy wider than the store's (each `rust/docs/store/*.md` page lists them);
 - a keyword or title search with a CJK query, a text search configuration other than `english`, a truthy
   `requireSafeChunks`, `minTrust` or `suppressFlagged`, a date bound that is not an ISO date, a malformed `where`, or a
-  truthy `excludePrivate` on `searchKeywordChunks`, `countKeywordPages` or `searchKeywordPages` (`searchKeyword` and
-  `searchTitles` serve it; `rust/docs/store/keyword.md`, "Refusals").
+  truthy `excludePrivate` on `searchKeywordChunks` or `searchKeywordPages` (`searchKeyword`, `searchTitles` and
+  `countKeywordPages` serve it; `rust/docs/store/keyword.md`, "Refusals");
+- a `page` or `temporal` policy on `getLinks` or `getBacklinks`, and on `getTimeline` a top-level `minTrust` or
+  `suppressFlagged` or an `eligibility` with `suppressFlagged`. `getPage`, `listPages`, `getLinks`, `getBacklinks` and
+  `getTimeline` serve `excludePrivate`, and `getTimeline` serves an `eligibility` policy without `suppressFlagged`
+  (`rust/docs/store/links-graph-timeline.md`, `rust/docs/store/pages.md`). Under `excludePrivate` they and
+  `countKeywordPages` still refuse a read the store cannot judge as the primary does, by a named refusal
+  (`folder_rules_unseeded`, `private_grant`, `owner_only_closed`, `owner_only_lineage`, `suppress_flagged_unseeded`,
+  `withdrawal_overlay`; `docs/guides/engine-swap.md`, criterion 6).
 
 `addLinksBatch` accepts nullable `link_kind` and `resolution_type` fields. A `link_kind` must be `plain` or
 `typed_ner`, and a `resolution_type` must be `qualified` or `unqualified`; any other value is rejected.
@@ -2233,7 +2240,10 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   also needs the newest clean full pass to have finished under 24 hours ago (`reconcile.last_clean_full_pass_at`), so a
   brain that ran its three clean passes and then stopped reconciling is not ready. A pass that
   displaced rows does not restore the watermark; the relation gets another pass and the full restore waits for the
-  next full pass. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
+  next full pass. A `facts` interval the pass repairs is fingerprint-checked before it is rewritten (the counts go
+  into `fingerprints`); if that check fails, the pass reports `fact_fingerprint:<code>`, leaves the interval unrewritten
+  for the next pass, and restores no coverage, and a dirty pass that failed this way runs again by itself after 2
+  seconds, then after a doubling delay of at most 15 minutes. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
   matches is still rewritten, so its generation fence stops a follower read that began before the pass from
   overwriting what the pass verified; every full pass therefore rewrites rows that were already correct.
   **A seed written before follow existed has no digest entries**, so nothing is followed and `reconcile` refuses it:
@@ -2299,9 +2309,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   watermark claimed coverage), `consecutive_clean_full_passes`, `last_clean_full_pass_at` (when the newest full pass
   finished, if it was clean; `null` otherwise), `next_full_pass_due` (24 hours after the newest full pass finished, or
   its finish time when it was stopped: due at once); `fingerprints` (`checked_rows`,
-  `mismatches`, `relation_level_fact_writes`: fact writes followed relation-level, which no fingerprint checks;
-  criterion 7 reads no evidence while `checked_rows` is 0, and names these writes when they are counted; and a `probe`,
-  described below); `allocators`;
+  `mismatches`, `relation_level_fact_writes`: fact writes followed relation-level, which the follower does not fingerprint; the
+  reconcile pass that repairs their rows fingerprint-checks them into `checked_rows` and `mismatches`; criterion 7 reads no
+  evidence while `checked_rows` is 0, and names these writes when they are counted; and a `probe`, described below); `allocators`;
   `seed`; `primary_refreshes` (`nonterminal_rows`: primary `gbrain sources refresh` rows that are neither completed nor
   aborted, counted by the last full pass, with its `checked_at`; `null` before one; a swap must drain them first, and
   this is a reading, not the swap's own check); and `write_comparisons` (the pilot page and link writes only; `capability_missing` until a comparison has a verdict (`comparable` or `unexplained_difference`), and while any replay has none or a sample owed to a session is not yet settled, `outstanding_sessions`, and for the rest of the epoch once a write window is lost in a crash, `write_windows_lost`). The
@@ -2311,7 +2321,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   starts every count over.
 - **Evidence fields.** `status --json` also carries the swap's read and search evidence for the current epoch (`report` prints
   the same counts):
-  `reads` (successful comparisons per operation class with their minimum, and the 7-day counts of `capability_missing`,
+  `reads` (successful comparisons per operation class with their minimum, the 7-day counts of `capability_missing`
+  (`uncomparable_by_reason` splits it by capability, or `<capability>:<refusal>` for a named refusal),
   unresolved `rust_error` and unexplained divergences), `search` (trigram and keyword/title exact disagreements, plus `vector_recall_at_10` and `primary_recall_at_10` once 30 samples are scored), `privacy_diverged`
   (the count of rows a caller may not read; absent until something is compared, and while a privacy check of the last 7 days is unsettled), `child`
   (panics and faults) and `evidence` (`epoch_id`, `epoch_started_at`, `readiness_days`, `earliest_ready_at`, `recall_samples`,
