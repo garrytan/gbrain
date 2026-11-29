@@ -692,6 +692,19 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(lines).toHaveLength(0);
     }, 60_000);
 
+    test('a bulk transaction still open at the settle bound is recorded as one lost batch, not one flushed append per sample', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const calls: Array<{ reason: string; n: number }> = []; const lines: string[] = [];
+      const { wrapped, sampler } = rig({ send: (line) => { lines.push(line); return true; }, lost: (reason, n = 1) => { calls.push({ reason, n }); return true; } });
+      await ctx.reset();
+      await wrapped.transaction(async (tx) => {
+        for (let i = 0; i < 5; i++) await tx.putPage(`people/bulk-tx-example-${i}`, page(`Bulk Tx Example ${i}`));
+        await sampler.settle(100);
+      });
+      expect(calls).toEqual([{ reason: 'readback_abandoned', n: 5 }]); // was five calls of one: the production recorder appends and syncs the file and its directory for each call
+      expect(lines).toHaveLength(0);
+    }, 60_000);
+
     test('a rolled-back transaction leaves nothing for settle to wait for or count', async () => {
       if (ctx.kind !== 'postgres') return; // PGLite samples no write
       const { sampler, lost, lines } = await inOpenTransaction(async () => {}, 'rollback');
