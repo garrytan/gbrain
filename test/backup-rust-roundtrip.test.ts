@@ -201,6 +201,16 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
       expect(existsSync(join(into, '.gbrain'))).toBe(false);
     });
 
+    test('a managed restore does not send the user to setup-in-agent.sh, which cannot set up a Rust brain', async () => {
+      const { archive } = await backedUp();
+      const into = fresh('restored');
+      const result = await restoreBackup({ archive, into, addon });
+      const text = result.reconnect_required.join('\n');
+      expect(text).toContain('do not run it on this root');
+      expect(text).toContain(`GBRAIN_HOME=${into}`);
+      expect(reserved(into)).toMatchObject({ state: 'ready', launcher_ready: false, setup_required: false });
+    });
+
     test('recovery mode and an addon without the restore step refuse before any folder is reserved', async () => {
       const root = fresh('home'); makeHome(root); await seedBrain(addon, root);
       const archive = `${root}.gbrain-backup`;
@@ -256,6 +266,32 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
       test('a committed purge the snapshot lacks refuses purge_replay, whatever its time', async () => {
         const { archive } = await withMirror(s => [{ ...intent(PURGE, s), recorded_at: '2000-01-01T00:00:00.000Z' }, { kind: 'committed', request: PURGE, recorded_at: new Date().toISOString() }]);
         expect((await refusal(archive)).error).toMatchObject({ code: 'restore_step_unsupported', reason: 'purge_replay' });
+      });
+      test('a backup made by createBackup keeps every source incarnation, so a purge the snapshot lacks refuses purge_replay', async () => {
+        const root = fresh('home'); makeHome(root); await seedBrain(addon, root);
+        const created = await createBackup({ output: `${root}.gbrain-backup`, root, addon });
+        const sources = (readBackupManifest(created.archive) as Record<string, any>).sources as Array<{ id: string; incarnation: unknown }>;
+        expect(sources.length).toBeGreaterThan(0);
+        for (const source of sources) expect(typeof source.incarnation === 'string' && source.incarnation.length > 0).toBe(true);
+        const line = { ...intent(PURGE, sources as Array<{ id: string; incarnation: string }>), recorded_at: '2000-01-01T00:00:00.000Z' };
+        writeFileSync(join(root, '.gbrain', PURGE_MIRROR_FILE), [line, { kind: 'committed', request: PURGE }].map(l => JSON.stringify(l)).join('\n') + '\n');
+        const { into, error } = await refusal(created.archive);
+        expect(error).toMatchObject({ code: 'restore_step_unsupported', reason: 'purge_replay' });
+        expect(existsSync(join(into, '.gbrain'))).toBe(false);
+      });
+      test('an archive whose source has no incarnation is refused as invalid before anything is reserved', async () => {
+        const root = fresh('home'); makeHome(root); await seedBrain(addon, root);
+        const archive = `${root}.gbrain-backup`;
+        await forgeArchive(addon, root, archive, metadata => { metadata.sources[0].incarnation = null; });
+        const into = fresh('restored');
+        expect((await failure(restoreBackup({ archive, into, addon }))).code).toBe('invalid_backup');
+        expect(existsSync(join(into, '.gbrain'))).toBe(false);
+      });
+      test('a mirror line that cannot be matched is a damaged mirror: an intent with no incarnation, a committed line with no intent', async () => {
+        const noIncarnation = await withMirror(s => [{ ...intent(PURGE, s), source_incarnation: undefined }, { kind: 'committed', request: PURGE }]);
+        expect((await refusal(noIncarnation.archive)).error.reason).toBe('purge_mirror_unreadable');
+        const orphan = await withMirror(() => [{ kind: 'committed', request: PURGE, recorded_at: new Date().toISOString() }]);
+        expect((await refusal(orphan.archive)).error.reason).toBe('purge_mirror_unreadable');
       });
       test('an intent that never committed publishes, named unverified, as PGLite does', async () => {
         const { archive } = await withMirror(s => [intent(PURGE, s)]);

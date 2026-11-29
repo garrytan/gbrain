@@ -238,7 +238,7 @@ export async function runBackupCli(
           confirmQuiesced: confirmations.has('--confirm-quiesced'), confirmBackupCompatible: confirmations.has('--confirm-backup-compatible'),
           confirmAuthorityReviewed: confirmations.has('--confirm-authority-reviewed'), ...(values['--purge-mirror'] ? { purgeMirror: values['--purge-mirror'] } : {}) });
         if (json) console.log(JSON.stringify({ ok: true, ...result }));
-        else console.log(`Restored memory: ${result.root}\n${result.quarantined_jobs} unfinished jobs quarantined; no automation started.\n${result.reconnect_required.join('\n')}\nRun setup-in-agent.sh for this root to restore its runtime, then reconnect excluded credentials/services and verify memory.`);
+        else console.log(`Restored memory: ${result.root}\n${result.quarantined_jobs} unfinished jobs quarantined; no automation started.\n${result.reconnect_required.join('\n')}\n${'brain_id' in result ? 'Then' : 'Run setup-in-agent.sh for this root to restore its runtime, then'} reconnect excluded credentials/services and verify memory.`);
       }
       return { exitCode: 0 };
     } catch (error) {

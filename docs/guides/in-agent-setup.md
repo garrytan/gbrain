@@ -349,6 +349,12 @@ managed setup, **do not add `--adopt`**: restore writes the ownership receipt
 that repair needs. For a backup of a pre-existing unmanaged local brain, review
 the restored config and use `--adopt`. For Muse, retain `--harness muse`.
 
+A restored Rust brain is different: `setup-in-agent.sh` reads a PGLite install
+only, so do not run it on a Rust root. Its receipt says `setup_required: false`,
+and the restore output names the manual steps: run `gbrain` with
+`GBRAIN_HOME=<the new root>` and reattach the agent harness by hand. A launcher
+that recreates a Rust runtime is a follow-up.
+
 Read the reconnect inventory, restore excluded credentials using the platform's
 secure entry mechanism, and explicitly reattach external sources. Re-run the
 randomized memory test against the new launcher before updating the native

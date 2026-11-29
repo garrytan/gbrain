@@ -38,7 +38,7 @@ export const SNAPSHOT_ATTEMPTS = 3;
 export const SNAPSHOT_BUDGET_MS = 60_000;
 const STORE_ENTRIES = ['store/records.redb', 'store/FORMAT', 'store/SNAPSHOT.json'] as const;
 
-interface RustSourceInventory { id: string; incarnation: string | null; local_path: string | null; managed_relative_path: string | null }
+interface RustSourceInventory { id: string; incarnation: string; local_path: string | null; managed_relative_path: string | null }
 interface RustBackupMetadata {
   kind: 'gbrain-rust';
   created_at: string;
@@ -77,15 +77,21 @@ const sleep = (ms: number): Promise<void> => new Promise(done => setTimeout(done
 const sha256Of = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex');
 const isRustConfig = (config: unknown): boolean => (config as { engine?: unknown } | null)?.engine === 'rust';
 
-/** The census of a snapshot, read from a scratch copy: a normal open commits (builder, format repair), so the snapshot itself stays as taken. */
-async function censusOfCopy(addon: RustAddon, dir: string, purgeIds: string[] = []): Promise<RestoreCensus> {
+/** Runs `read` on a store opened from a scratch copy of the snapshot: a normal open commits (builder, format repair), so the snapshot itself stays as taken. */
+async function withCopy<T>(addon: RustAddon, dir: string, read: (store: Awaited<ReturnType<typeof openRustStore>>) => Promise<T>): Promise<T> {
   const scratch = mkdtempSync(join(dirname(dir), 'census-'));
   try {
     for (const name of RUST_STORE_FILES) copyFileSync(join(dir, name), join(scratch, name), constants.COPYFILE_FICLONE);
     const store = await openRustStore(addon, scratch);
-    try { return await store.restoreCensus(purgeIds); } finally { await store.close(); }
+    try { return await read(store); } finally { await store.close(); }
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
+
+type SnapshotSource = { id: string; incarnation?: unknown; local_path: string | null };
+
+/** The census and the source rows of one snapshot, read from the same copy, so the incarnations the purge check uses belong to the snapshot that is archived. */
+const readOfCopy = (addon: RustAddon, dir: string): Promise<{ census: RestoreCensus; rows: SnapshotSource[] }> =>
+  withCopy(addon, dir, async store => ({ census: await store.restoreCensus([]), rows: await store.brain.listAllSources({ includeArchived: true }) as SnapshotSource[] }));
 
 const pendingWork = (census: RestoreCensus): string[] => census.blockers
   .filter(b => b.reason === 'pending_requests' || b.reason === 'recovery_required').map(b => `${b.reason} ${b.count}`);
@@ -130,13 +136,7 @@ export async function createRustBackup(options: RustBackupOptions): Promise<Rust
     const receipt = readInstallReceipt(root, 'brain.rust');
     // As owner the engine holds the brain's lock until publication completes; as a client it asks the owner for the copy.
     await engine.connect({ engine: 'rust', database_path: dbPath } as never);
-    const rows = await engine.listAllSources({ includeArchived: true }) as Array<{ id: string; local_path: string | null; incarnation?: string }>;
     const managedPaths = checkedManagedPaths(root, receipt?.managed_paths ?? []);
-    const sources: RustSourceInventory[] = rows.map(row => {
-      const rel = row.local_path ? relativeBackupPath(root, row.local_path) : null;
-      return { id: row.id, incarnation: row.incarnation ?? null, local_path: row.local_path,
-        managed_relative_path: rel && managedPaths.some(p => rel === p || rel.startsWith(p + '/')) ? rel : null };
-    });
     const excludedPaths: string[] = [];
     const originals = [...new Set(managedPaths.flatMap(path => walkFiles(root, path, excludedPaths)))].sort();
     const credentialReferences: string[] = [];
@@ -152,11 +152,12 @@ export async function createRustBackup(options: RustBackupOptions): Promise<Rust
     let snapshotDir = '';
     let manifest: StoreSnapshotManifest | undefined;
     let census: RestoreCensus | undefined;
+    let rows: SnapshotSource[] = [];
     const stillPending: string[] = [];
     for (let attempt = 1; attempt <= attempts; attempt++) {
       snapshotDir = join(work, `snapshot-${attempt}`);
       manifest = await takeSnapshot(engine, addon, snapshotDir, `backup-${randomUUID()}`);
-      census = await censusOfCopy(addon, snapshotDir);
+      ({ census, rows } = await readOfCopy(addon, snapshotDir));
       stillPending.splice(0, stillPending.length, ...pendingWork(census));
       if (!stillPending.length) break;
       rmSync(snapshotDir, { recursive: true, force: true });
@@ -165,6 +166,15 @@ export async function createRustBackup(options: RustBackupOptions): Promise<Rust
     if (stillPending.length || !manifest || !census) {
       throw new AgentInstallError('writers_active', `The brain kept unfinished write work (${stillPending.join(', ')}) in every snapshot taken over ${Math.round((options.retake?.budgetMs ?? SNAPSHOT_BUDGET_MS) / 1000)} s, and a restore would refuse such an archive. Pause writers (gbrain serve, jobs and autopilot, agent sessions) and retry.`);
     }
+    // The inventory comes from the snapshot that is archived. A source without an incarnation would let the purge check skip every purge of it, so it refuses the backup.
+    const sources: RustSourceInventory[] = rows.map(row => {
+      if (typeof row.incarnation !== 'string' || !row.incarnation) {
+        throw new AgentInstallError('source_incarnation_missing', `Source ${row.id} has no incarnation in the snapshot, so a restore could not tell which purges are its own. Nothing was archived.`);
+      }
+      const rel = row.local_path ? relativeBackupPath(root, row.local_path) : null;
+      return { id: row.id, incarnation: row.incarnation, local_path: row.local_path,
+        managed_relative_path: rel && managedPaths.some(p => rel === p || rel.startsWith(p + '/')) ? rel : null };
+    });
     const snapshotJson = join(snapshotDir, 'SNAPSHOT.json');
     const files = [
       ...STORE_ENTRIES.map(path => ({ path, file: join(snapshotDir, path.slice(6)) })),
@@ -215,7 +225,7 @@ function rustMetadataOf(manifest: ArchiveManifest): RustBackupMetadata {
   checkedManagedPaths(null, value.managed_paths);
   if ([...value.credential_references, ...value.omitted].some(v => typeof v !== 'string')) bad('reconnect inventory');
   for (const source of value.sources) {
-    if (!source || typeof source.id !== 'string' || (source.local_path !== null && typeof source.local_path !== 'string') || (source.incarnation !== null && typeof source.incarnation !== 'string')) bad('source inventory');
+    if (!source || typeof source.id !== 'string' || (source.local_path !== null && typeof source.local_path !== 'string') || typeof source.incarnation !== 'string' || !source.incarnation) bad('source inventory');
   }
   if (value.installation && (!['grok-bot', 'muse'].includes(value.installation.harness) || typeof value.installation.source_id !== 'string' || !value.sources.some(s => s.id === value.installation!.source_id))) bad('installer identity');
   return value;
@@ -228,7 +238,9 @@ export function readMirrorForRestore(path: string): MirrorRead {
   if (!existsSync(path)) return existsSync(join(dirname(path), 'config.json')) ? { state: 'ok', lines: [] } : { state: 'unavailable' };
   try {
     const lines = readFileSync(path, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as PurgeMirrorLine);
-    const whole = lines.every(l => l && typeof l === 'object' && typeof l.request === 'string' && (l.kind === 'committed' || (l.kind === 'intent' && typeof (l as PurgeMirrorIntent).source_id === 'string')));
+    const intents = new Set(lines.filter(l => l && l.kind === 'intent').map(l => (l as PurgeMirrorIntent).request));
+    const whole = lines.every(l => l && typeof l === 'object' && typeof l.request === 'string'
+      && ((l.kind === 'committed' && intents.has(l.request)) || (l.kind === 'intent' && typeof (l as PurgeMirrorIntent).source_id === 'string' && typeof (l as PurgeMirrorIntent).source_incarnation === 'string')));
     return whole ? { state: 'ok', lines } : { state: 'corrupt' };
   } catch { return { state: 'corrupt' }; }
 }
@@ -243,6 +255,9 @@ function purgesToCheck(lines: PurgeMirrorLine[], sources: RustSourceInventory[])
 }
 
 const record = (intent: PurgeMirrorIntent, outcome: ReplayRecord['outcome']): ReplayRecord => ({ request: intent.request, request_id: intent.request_id, scope: intent.scope, outcome });
+
+/** The restore keeps the installation's receipt (a later backup reads its managed paths) but not its launcher: setup-in-agent.sh reads a PGLite install only, so a Rust root is never sent to it. */
+const launcherNotRestored = (root: string): string => `The agent launcher and runtime are not recreated for a Rust brain, and setup-in-agent.sh does not support one yet, so do not run it on this root. The restored store and memory files are in place: run gbrain with GBRAIN_HOME=${root} to use them, and reattach the agent harness by hand.`;
 
 /** A restore that publishes holds no OAuth client or local writer (an archive that has one is refused, `archived_authority`), so access is set up again on the restored brain. */
 const REISSUE_ACCESS = 'Set up access again on the restored brain: run gbrain auth register-client <name> for each OAuth client and gbrain auth create <name> for each token, and have MCP users sign in again.';
@@ -368,11 +383,11 @@ export async function restoreRustBackup(options: { archive: string; into: string
       : unverified.length ? [`Purge(s) ${unverified.map(i => i.request).join(', ')} were recorded but never confirmed committed, and the snapshot does not hold them: review them and run those purges again if the content is still present.`] : [];
     const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...detachedConfig, ...quarantine.reconnect,
       `Brain id changed by this restore: ${quarantine.previous_brain_id} (the original) -> ${quarantine.brain_id} (this restored brain). Anything that names the old id (a shared-skills member, a receipt) does not reach this brain.`,
-      REISSUE_ACCESS, ...replayWarning, 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
+      ...(metadata.installation ? [launcherNotRestored(root)] : []), REISSUE_ACCESS, ...replayWarning, 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
     const result: RustRestoreResult = { root, quarantined_jobs: quarantine.jobs_cancelled, reconnect_required: reconnect, shared_skills: null, purge_replay: purgeReplay,
       brain_id: { archived: quarantine.previous_brain_id, restored: quarantine.brain_id } };
     privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'ready', original_root: metadata.original_root, engine: 'rust', quarantined_jobs: result.quarantined_jobs,
-      reconnect_required: reconnect, purge_replay: purgeReplay, store: { archived: metadata.store, generation_restored: phase2.generation }, brain_id: result.brain_id, launcher_ready: false, setup_required: true, native_automation_started: false }, null, 2) + '\n');
+      reconnect_required: reconnect, purge_replay: purgeReplay, store: { archived: metadata.store, generation_restored: phase2.generation }, brain_id: result.brain_id, launcher_ready: false, setup_required: false, native_automation_started: false }, null, 2) + '\n');
     syncDirectory(root);
     published = true;
     return result;
