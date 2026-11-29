@@ -68,6 +68,8 @@ export interface TxScope {
   /** The transaction ends while calls it started are still running (the wrapper's drain gave up waiting): every sample whose write has not finished is uncomparable with `reason`. */
   unsettled(reason: string): void;
 }
+/** What a sampler lets its parent wait for and abandon: its own read-backs and its forks'. */
+interface Peer { idle(): Promise<unknown>; busy(): boolean; abandon(): void }
 export interface WriteSampler {
   wrap(name: string, fn: Function, ctx: { engine: any; inTransaction: boolean; mayWrite: (name: string, args: unknown[]) => boolean; scope?: TxScope; nested?: boolean }): Function;
   /** The scope of an outermost transaction opened on `engine`. `followed` false: the transaction's writes are not published to the follower (the warm single-write lane), so they do not move the write counter. */
@@ -280,7 +282,7 @@ function judge(sc: Scope, s: TxSample): string | null {
 }
 
 /** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
-export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []): WriteSampler {
+export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = [], parent?: Set<Peer>): WriteSampler {
   const random = o.random ?? Math.random;
   const rate = Math.min(1, Math.max(0, o.rate));
   /** Samples the pipe refused since the last one it took: the next line carries the count, so a shed sample is counted `uncomparable`, never lost as if it were not sampled. */
@@ -357,15 +359,21 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       return result;
     })();
   };
+  const forks = new Set<Peer>(); // the live forks of this sampler: the root's settle waits for theirs too, and one that settles itself leaves
+  const peer: Peer = {
+    idle: () => Promise.all([...reading].map((r) => r.done).concat([...forks].map((f) => f.idle()))),
+    busy: () => reading.size > 0 || [...forks].some((f) => f.busy()),
+    abandon: () => { for (const r of reading) { r.abandoned = true; if (!(o.lost?.('readback_abandoned'))) unsaid.push('readback_abandoned'); } reading.clear(); for (const f of forks) f.abandon(); }, // not sent later
+  };
+  parent?.add(peer);
   return {
-    fork: () => createWriteSampler(o, unsaid),
+    fork: () => createWriteSampler(o, unsaid, forks),
     async settle(ms) {
-      const idle = Promise.all([...reading].map((r) => r.done));
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([idle, new Promise((resolve) => { timer = setTimeout(resolve, ms); })]);
+      let over = false; let timer: ReturnType<typeof setTimeout> | undefined; // one timer for the whole wait: a clock that moves cannot stretch it
+      const bound = new Promise<void>((resolve) => { timer = setTimeout(() => { over = true; resolve(); }, ms); });
+      while (!over && peer.busy()) await Promise.race([bound, peer.idle()]); // a read-back that starts while waiting (a selected write's, once the write returns) is waited for too
       clearTimeout(timer);
-      for (const r of reading) { r.abandoned = true; if (!(o.lost?.('readback_abandoned'))) unsaid.push('readback_abandoned'); } // not sent later
-      reading.clear();
+      peer.abandon(); parent?.delete(peer);
       for (const reason of unsaid.splice(0)) if (!o.lost?.(reason) && !o.refuse?.(1)) unsaid.push(reason); // the final handoff, whether or not another sample comes
     },
     wrap(name, fn, ctx) {
@@ -381,7 +389,10 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         if (ctx.inTransaction && !scope) { uncomparable(name, 'in_transaction'); return run(); }
         if (scope) return inTransaction(scope, ctx.engine, name, args, run);
         if (!knownOptions(name, args)) { uncomparable(name, 'unknown_option'); return run(); }
-        return (async () => {
+        let selected = (): void => {}; // tracked from here, not only from its read-back: settle() waits for a sample whose preimage or write is still running too
+        const held = { abandoned: false, done: new Promise<void>((resolve) => { selected = resolve; }) };
+        reading.add(held);
+        return (async () => { try {
           let encoded: unknown[]; let pre: PreImage; let targets: PageRef[];
           const before = o.generation?.();
           const signal = { aborted: false };
@@ -392,14 +403,14 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
             pre = await timeout(readPreimage(ctx.engine, name, targets, signal), o.preimageTimeoutMs ?? PREIMAGE_TIMEOUT_MS, () => { signal.aborted = true; });
           } catch (error) {
             const why = (error as Error)?.message;
-            uncomparable(name, why && PREIMAGE_REASONS.has(why) ? why : 'preimage_unreadable');
+            if (!held.abandoned) uncomparable(name, why && PREIMAGE_REASONS.has(why) ? why : 'preimage_unreadable');
             return run();
           }
           let result: unknown;
-          try { result = await run(); } catch (error) { uncomparable(name, 'primary_write_failed'); throw error; }
-          readBackAndSend(ctx.engine, name, args, encoded, targets, pre, result, before);
+          try { result = await run(); } catch (error) { if (!held.abandoned) uncomparable(name, 'primary_write_failed'); throw error; }
+          if (!held.abandoned) readBackAndSend(ctx.engine, name, args, encoded, targets, pre, result, before);
           return result;
-        })();
+        } finally { reading.delete(held); selected(); } })();
       };
     },
     scope(root, opts) {

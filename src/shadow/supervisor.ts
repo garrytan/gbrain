@@ -71,6 +71,8 @@ export interface ShadowSupervisorOptions {
   onAsk?: (ask: { id: number; kind: string; [key: string]: unknown }) => Promise<unknown>;
   /** A child was spawned (each restart too): attach.ts asks it whether the last session's seal holds (seal.ts). */
   onStart?: () => void;
+  /** At a disable, before the child's input ends: lets the samples still being read back finish (bounded), so one the disable refuses is recorded lost while the child can still fold it in its last save. */
+  settle?: () => Promise<void>;
 }
 
 /** The longest one question of the child may hold the serving process (past the 30 s a stable rerun is allowed): its own signal cancels its reads then. */
@@ -148,7 +150,7 @@ export class ShadowSupervisor implements MirrorTransport {
   private closedRecord = false; // a closed record was made durable for this session: later records stay closed
   private stdinRef: (NodeJS.WritableStream & { writableFinished?: boolean }) | null = null;
   private readonly drainWaiters = new Set<() => void>();
-  private readonly o: Required<Omit<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart'>> & Pick<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart'>;
+  private readonly o: Required<Omit<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'settle'>> & Pick<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'settle'>;
 
   constructor(opts: ShadowSupervisorOptions) {
     this.o = {
@@ -504,7 +506,8 @@ export class ShadowSupervisor implements MirrorTransport {
     if (this.disabledReason) return;
     this.disabledReason = reason;
     if (record) this.fault(reason === 'privacy_diverged' ? 'privacy_pause' : 'mirroring_disabled', `${reason}: ${detail}`);
-    this.stop();
+    const settled = this.o.settle?.(); // every send is refused from here; a read-back still running records its sample lost before the input ends
+    if (settled) void settled.then(() => this.stop(), () => this.stop()); else this.stop();
   }
 
   private start(): void {
