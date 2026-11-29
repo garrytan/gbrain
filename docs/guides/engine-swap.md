@@ -2,12 +2,15 @@
 
 The Rust engine is opt-in. An existing brain moves to it by an engine swap, after a shadow has run beside the current
 engine long enough to prove it gives the same answers (docs/designs/RUST_ENGINE.md, "Shadow mode and swap"). This
-guide covers the read-only plan, which is what this release ships. The run (`--yes --expect <hash>`), `--resume`,
-`--status` and failback (`--to postgres` or `--to pglite`) arrive in a later release.
+guide covers the plan, the run for a PGLite brain, its resume and its status. This build moves a PGLite brain to the
+Rust engine only: a Postgres brain is refused with `checkpoint_unavailable`, and there is no way back inside this
+build (`--to postgres` and `--to pglite` are not available).
 
 **Say to your agent:** *"Is my brain ready to move to the Rust engine?"*
 
 **Say to your agent:** *"Show me the engine swap plan and what still blocks it."*
+
+**Say to your agent:** *"Move my brain to the Rust engine with the plan I just read."*
 
 <a id="plan"></a>
 ## The plan
@@ -34,8 +37,10 @@ status --json` prints for this brain; with no shadow for it, the verdict is `NOT
 - the launchd and systemd user service definitions with `gbrain` in their name, and which of those variables each one
   sets, by name only. A definition the plan could not read is marked `unread: "read_failed"` in the JSON plan and
   "unreadable, names unknown" in the text plan; it is not listed as setting none, so read it yourself;
+- the blockers: what this brain uses that the Rust engine cannot serve yet (folder rules, remote callers), each with
+  its refusal reason; a run refuses while any is listed;
 - the free disk space where the brain lives;
-- a plan hash that binds the verdict, each criterion's state, the routes and the readiness policy in force (an override
+- a plan hash that binds the verdict, each criterion's state, the routes, the blockers and the readiness policy in force (an override
   applying or expiring changes it), and ignores the time and the free space.
 
 Two plan items wait for the run's machinery, and the plan names them instead of guessing:
@@ -46,6 +51,96 @@ Two plan items wait for the run's machinery, and the plan names them instead of 
   builds. The plan has no fence to measure.
 
 `READY` is evidence, not permission. A `NOT READY` plan can be read but not run. There is no readiness override.
+
+<a id="run"></a>
+## The run
+
+```bash
+gbrain engine swap --to rust --yes --expect <hash>   # run the plan with that hash
+gbrain engine swap --status [--json]                 # the recorded run, without opening the brain
+gbrain engine swap --to rust --resume [--json]       # continue a stopped run from its last state
+```
+
+The command never prompts. Without `--yes` it answers `confirmation_required` (exit 3) with the plan hash to approve.
+`--yes` needs `--expect`, and `--expect` needs `--yes`; `--plan`, `--yes --expect`, `--resume` and `--status` are
+exclusive.
+
+<a id="swap-gates"></a>
+### When a run may start
+
+A run, and a resume, checks three things before it reads a plan or writes anything:
+
+- **The brain is PGLite.** This build takes a checkpoint of a PGLite data directory only. A Postgres brain is refused
+  with `checkpoint_unavailable` and nothing is written to it.
+- **The swap is open.** The opt-in swap opens Thu 2026-12-03 00:00 Pacific (2026-12-03T08:00:00Z). Before that, a run
+  or resume is refused with `swap_not_open`; the plan and `--status` still work.
+- **The shadow evidence is from a build at or above the swap floor.** The shadow records the adapter build that
+  produced its evidence (`adapter<N>` in the evidence epoch). The floor, `SWAP_MIN_ADAPTER_VERSION` in
+  `src/core/engine-swap/policy.ts`, is the first adapter number that carries the swap safety fixes. Evidence from an
+  older build, or with no readable build record, is refused with `swap_build_floor`: shadow again on a current build
+  for the readiness window.
+
+A run then checks, before it writes anything: that the plan for the brain as it is now has the hash you approved
+(`preview_changed` otherwise), the blockers above, the readiness verdict, the routes, that no other process holds the
+brain (`brain_in_use`), and that the Rust engine addon loads. Then it goes through these states, each recorded (0600,
+under `.gbrain/engine-swap/`) before the next starts:
+
+1. **Checkpoint.** A copy of the PGLite data directory, written and verified: it loads into a fresh PGLite with the
+   same row count in every table. A later step checks its hash again and never uses a checkpoint that changed. See
+   [the checkpoint](#checkpoint).
+2. **Fence.** Pending requests are drained, then every table of the old brain gets a database-enforced write fence:
+   a write that is not part of this run is refused. The fence stays after the swap. The same transaction first reads
+   the storage mode `FOR SHARE` (see below), so a brain that turned managed storage on after the plan is refused with
+   `managed_storage` before the fence goes up.
+3. **Verify.** A final reconcile copies anything the shadow missed, the Rust id counters are raised to at least the old
+   brain's highest ids (sequence values included), a second reconcile must find nothing left to repair, the fingerprint
+   probe must pass, and every copied relation must have the same row count and digest on both engines.
+4. **Switch and probe.** The config file is switched to the Rust store, then a fresh `gbrain` process opens the brain
+   the normal way and must report the Rust engine at that store. Only then does the run report success. If the probe
+   fails, the config is put back at once.
+
+A run that stops (a kill, a full disk, a failed digest, a failed probe) keeps its last state and a diagnostic id;
+`--status` shows them and `--resume` continues. Until the switch, the old engine keeps authority.
+
+<a id="storage-mode-lock"></a>
+### The storage mode is read under a lock
+
+The Rust engine never holds managed storage, so a brain that turns it on between the plan and the fence would be
+fenced and then fail at the cutover. The run closes that gap: the plan the run re-reads takes its last storage-mode
+read `FOR SHARE` inside a transaction, and the fence transaction and the verify and switch steps of a resume do the
+same. On Postgres the share lock waits out a concurrent activation (a `FOR UPDATE` of the row) and an activation
+waits for the run's transaction; the lock times out after 5 seconds with `brain_in_use`. `--plan` takes no lock and
+stays read only.
+
+<a id="checkpoint"></a>
+### The checkpoint
+
+The checkpoint is written under the gbrain home (`.gbrain/engine-swap/<brain>/checkpoint-<run>.tar`), never in a brain
+repo. The directory is 0700 and the file 0600. It holds every page, fact and token of the brain, so gbrain never
+prints or uploads it; the run record keeps only its path, size and SHA-256.
+
+The run never deletes a checkpoint. Keep it until you have accepted the swap and no longer need the old engine's data;
+then delete the file yourself.
+
+<a id="resume"></a>
+### Resume and status
+
+`--resume` reads the recorded run, not a plan. It re-checks what the previous steps left (the checkpoint hash, the
+fence), the gates above and the storage mode, and continues from the recorded state. A checkpoint file the run wrote
+but never recorded is replaced, never trusted. A second run of the same brain is refused while one is recorded and not
+finished. After the switch the config names the Rust engine, so a `--resume` of a run that stopped after the switch
+rebuilds the PGLite source from the record and finishes the probe; with no unfinished record, the command answers that
+the brain already runs on the Rust engine. `--status` reads the record without opening the brain.
+
+A hand-edited config `"engine": "rust"` is outside every swap guard and is unsupported.
+
+<a id="fingerprint-rule"></a>
+### The fingerprint rule
+
+Facts are deduplicated by a fingerprint of their normalized text (lower case, collapsed whitespace). Before authority
+moves, the run probes the PGLite engine's fingerprint function against the Rust engine's. If the server's `lower()` or
+whitespace class differs from the Rust engine on some characters, the run stops only when a stored fact holds one of
+them (`fingerprint_semantics_differ`, with the count of such facts, never their text). PGLite differs on none.
 
 <a id="readiness"></a>
 ## Readiness criteria
@@ -337,3 +432,51 @@ A host would read something different through its planned credential. Needs the 
 
 The fingerprint probe failed: collation or server semantics differ between the engines. Report it; not retried until
 the engine or the source host changes.
+
+<a id="folder_rules_unserved"></a>
+### `folder_rules_unserved`
+
+The brain has folder rules (`.gbrain/access.yml` in a source, or access rule rows). The Rust engine cannot edit them
+yet, so a swapped brain could not change who reads its folders. It lifts by itself in a build whose Rust engine reports
+the `access_control` capability; `gbrain engine swap --to rust --plan` then lists no folder-rule blocker.
+
+<a id="remote_access_unserved"></a>
+### `remote_access_unserved`
+
+Remote callers use the brain: an active access token, an OAuth client or remote MCP. The swap does not move such a
+brain yet. The refusal gives counts only, never a token name or hash. For a brain with an OAuth client the refusal also
+stays until the Rust engine keeps refresh-token families.
+
+<a id="brain_in_use"></a>
+### `brain_in_use`
+
+Another process holds the brain: a `gbrain serve`, a shadow-serving process or a running command, or (Postgres)
+another transaction held the storage-mode row past the 5-second lock timeout. The swap holds the brain for the whole
+run. Stop that process, then run the swap again.
+
+<a id="checkpoint_unavailable"></a>
+### `checkpoint_unavailable`
+
+This build swaps only a PGLite brain. The recovery checkpoint is a copy of a PGLite data directory, and this build
+takes no checkpoint of a Postgres brain, so it writes nothing to one. The brain stays on its engine.
+
+<a id="verification_incomplete"></a>
+### `verification_incomplete`
+
+The run could not prove the engines equal or could not finish a state: the checkpoint did not verify or changed, the
+fence could not be put in place, a reconcile failed, the id counters did not pass, or the route probe did not see the
+Rust engine. The old engine keeps authority (a failed probe undoes the switch at once), the diagnostics are in the run
+record, and `--resume` retries the step, up to three times before you report it.
+
+<a id="swap_not_open"></a>
+### `swap_not_open`
+
+The opt-in swap is not open yet: it opens Thu 2026-12-03 00:00 Pacific (2026-12-03T08:00:00Z), after the swap safety
+checks are in. Nothing was written. The plan and `--status` still work; run again after the open time.
+
+<a id="swap_build_floor"></a>
+### `swap_build_floor`
+
+The shadow evidence was recorded by an adapter build older than the swap floor, or its build record is missing or
+unreadable, so it does not carry the swap safety fixes. Nothing was written. Shadow again on a build at or above the
+floor for the readiness window, then read the plan again.
