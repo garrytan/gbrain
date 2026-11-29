@@ -309,8 +309,11 @@ export class FollowChild {
       this.promoted();
       // Until this write lands, follower.json is the last owner's and may still show its coverage valid: it goes out
       // flushed now, before the caller awaits anything (the store's open). A failed write is retried by every later one.
+      // It keeps the throttle's last write time, so the write of what caused the promotion (a fact write's count) still goes out.
       this.promotionUnflushed = true;
+      const last = this.lastWrite;
       this.write(true, true);
+      this.lastWrite = last;
     } else if (!owns) this.wasOwner = false;
     return owns;
   }
