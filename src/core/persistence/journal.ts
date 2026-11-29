@@ -1172,14 +1172,19 @@ export async function vacuumPersistenceQueues(engine: BrainEngine): Promise<numb
   return Number(requests?.rows ?? 0);
 }
 
+/** #10644: owned sources one coordinated segment sweep collects, so a sweep transaction stays bounded on a host owning thousands. */
+const SEGMENT_SWEEP_SOURCES_PER_WRITE = 100;
+
 /**
  * Wave B segment GC (spec 3.5), run by the resident owner next to the queue
  * vacuum: expires body stagings past their deadlines (their staged manifest
  * and chunk rows go with them), deletes retired chunk rows and manifest rows
  * no retained generation needs, and unreferenced segment texts past the grace
- * window. On a managed brain it collects only the sources this host owns, each
- * in a coordinated write. A brain that never staged a segment pays one
- * existence probe.
+ * window. On a managed brain it collects only the sources this host owns, in
+ * coordinated writes of up to SEGMENT_SWEEP_SOURCES_PER_WRITE sources each,
+ * each declaring only its own sources (#10644: a write per source cost every
+ * sync's consumer a transaction per owned source). A brain that never staged a
+ * segment pays one existence probe.
  */
 export async function sweepSegmentStorage(engine: BrainEngine): Promise<void> {
   const [row] = await engine.executeRaw<{ present: boolean }>(
@@ -1188,9 +1193,12 @@ export async function sweepSegmentStorage(engine: BrainEngine): Promise<void> {
   if (!await readManagedMode(engine)) { await engine.sweepSegments({ expireStagings: true }); return; }
   const owned = await engine.executeRaw<{ source_id: string }>(`SELECT s.source_id FROM persistence_source_bindings s
     JOIN persistence_worktrees w ON w.id=s.worktree_id WHERE w.owner_host_id=$1::uuid AND w.state='active'`, [hostIdFor(engine)]);
-  for (const { source_id: sourceId } of owned) {
-    const writes = await segmentWriteScope(engine, sourceId);
-    await writes(exec => exec.sweepSegments({ sourceId, expireStagings: true }));
+  // Each write declares only its own sources; the native page_body sweep scopes one source, so a Rust brain goes per source.
+  const per = engine.kind === 'rust' ? 1 : SEGMENT_SWEEP_SOURCES_PER_WRITE;
+  for (let at = 0; at < owned.length; at += per) {
+    const sourceIds = owned.slice(at, at + per).map(row => row.source_id);
+    const writes = await segmentWriteScope(engine, sourceIds);
+    await writes(exec => exec.sweepSegments(per === 1 ? { sourceId: sourceIds[0], expireStagings: true } : { sourceIds, expireStagings: true }));
   }
 }
 

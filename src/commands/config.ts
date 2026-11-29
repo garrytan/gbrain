@@ -450,6 +450,7 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
   await engine.setConfig(key, value);
   if (key === 'search.contextual_retrieval') console.log((await import('./config/contextual-mode-hint.ts')).contextualModeHint());
   if (key === 'auto_chronicle') await acknowledgeAutoChronicle(engine, value);
+  if (key === 'cycle.synthesize_people.enabled' && value === 'true') console.log(await (await import('../core/people/synthesize.ts')).recordPeopleLabelConsent(engine));
   if (!key.startsWith('decide.slots.')) return;
   try {
     const { printEffectiveModeLines } = await import('./decide.ts');

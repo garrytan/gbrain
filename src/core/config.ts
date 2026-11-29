@@ -1488,6 +1488,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'cycle.extract_atoms.max_input_chars',
   'cycle.extract_atoms.max_output_tokens',
   'cycle.extract_atoms.pacing_ms',
+  'cycle.extract_atoms.route', 'ai.batch.max_requests', // #9820: batch route (sync | batch) and its per-batch request cap; cycle/extract-atoms-batch-route.ts
   'models.dream.patterns',
   'models.dream.synthesize_verdict',
   // #4152: preferred triage-model key (explicit pre-read in loadSynthConfig;
@@ -1630,6 +1631,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'dream.patterns.subagent_wait_timeout_ms',
   'dream.patterns.min_interval_hours', 'dream.patterns.child_read_budget_kb', // #6297: hours (default 6) / KB (default 200), 0 = off; cycle/phase-config-values.ts
   'dream.claim_conflicts.mode', 'dream.claim_conflicts.max_pairs', // GBRA-216: propose | off (default propose) / pairs per source per run (default 500); facts/claim-conflicts.ts
+  'people.candidates.min_conversations', 'people.candidates.min_facts', 'people.candidates.min_span_days', // #9906: listing thresholds (3 / 5 / 7); people/candidates.ts
   // Paid-loop breaker: dead submissions of one dream key within 24h before
   // it is refused (default 3; 0 disables). `gbrain dream reset-key` clears one.
   'dream.breaker.max_dead_submissions',

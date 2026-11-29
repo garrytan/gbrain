@@ -100,6 +100,11 @@ describe('swap readiness', () => {
     expect(v.criteria.filter(c => c.n !== n && c.gating).every(c => c.state === 'pass')).toBe(true);
   });
 
+  test('criterion 2 names the capability_missing reasons, a named refusal apart from its capability', () => {
+    const v = evaluateReadiness(edit(d => { d.reads!.capability_missing_7d = 3; d.reads!.uncomparable_by_reason = { 'pages:withdrawal_overlay': 1, 'timeline:owner_only_lineage': 2 }; }), NOW);
+    expect(row(v, 2)).toMatchObject({ state: 'fail', detail: expect.stringContaining('3 capability_missing in the last 7 days (by reason: pages:withdrawal_overlay 1, timeline:owner_only_lineage 2)') });
+  });
+
   const missing: Array<[string, number, (d: ShadowStatus) => void]> = [
     ['epoch_started_at', 1, d => { delete d.epoch_started_at; }],
     ['seed.unseeded_gap_rows_total', 1, d => { delete d.seed; }],
@@ -231,5 +236,21 @@ describe('swap readiness', () => {
       expect(Object.keys(READINESS_POLICY).sort()).toEqual(['approved_by', 'overrides', 'shadow_min', 'version']);
       expect(policyHash(READINESS_POLICY)).toBe('69c02b309b037f6b');
     });
+  });
+});
+
+/** Zero fingerprint mismatches over zero checked rows proves nothing when the epoch's fact writes were rechecked only table-level. */
+describe('criterion 7 with relation-level fact writes', () => {
+  test('fact writes rechecked only table-level and no fingerprinted row: missing, not pass', () => {
+    const v = evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.relation_level_fact_writes = 3; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 7).state).toBe('missing');
+    expect(row(v, 7).detail).toContain('3 fact writes this epoch were rechecked table-level');
+  });
+
+  test('an unreadable count is missing; fingerprinted rows, or no relation-level fact write, still pass', () => {
+    expect(row(evaluateReadiness(edit(d => { (d.fingerprints as Record<string, unknown>).relation_level_fact_writes = '3'; }), NOW), 7).state).toBe('missing');
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.relation_level_fact_writes = 3; }), NOW), 7).state).toBe('pass');
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.relation_level_fact_writes = 0; }), NOW), 7).state).toBe('pass');
   });
 });

@@ -817,34 +817,58 @@ gstack reads both from master, so a branch's edits take effect after it merges.
 
 ### How an outside pull request is handled
 
-Thanks for sending one. Here is what happens to it, so nothing comes as a
-surprise:
+Thanks for sending one. Before you start, check [Welcome PRs](#welcome-prs):
+it lists the areas where a small pull request can land within about two days,
+and the areas where we need an issue first. Here is what happens after you
+open it, so nothing comes as a surprise.
+
+**Within 48 hours you get a decision.** Every outside pull request gets one of
+three answers from us: we're taking it, we need one specific thing from you
+first, or a short note on why we're closing it and what would change our
+answer.
+
+**What happens to a pull request we take depends on its kind:**
 
 - **Documentation people read** (README, guides, docs pages; not Markdown that
   agents load, such as SKILL.md, AGENTS.md or prompts) can be merged as it is,
   after we check every link, command and install step in it.
-- **Small, plainly correct fixes** (under about 40 lines, not counting tests:
-  an error message, a typo, a small docs fix) are taken even when the gain is
-  small. We rebuild them on current master and credit you as co-author: the
-  commit says `Contributed by @handle` and carries a `Co-Authored-By:`
-  trailer. We land at most one of these a day, so it can take a few days.
-- **Everything else**, including all other code and anything that runs, we
-  read as a detailed bug report. When we take it, we rebuild it on current
-  master with the same credit.
+- **Small fixes in an open area** (about 40 lines or fewer, not counting tests,
+  plainly correct: an error message, a typo, a targeted bug fix with a failing
+  test) are taken even when the gain is small. We add the `small-fix` label and
+  bring the fix into our daily batch of small fixes, either as you wrote it
+  after a line-by-line read or rewritten on current master. The target is to
+  land it within 48 hours of the label going on.
+- **Everything else**, including larger code and anything that touches CI,
+  install scripts, dependencies, network calls, auth or Markdown that agents
+  load, we read as a detailed bug report. When we take it, we rebuild it on
+  current master with a test. These have no fixed date.
 
-Every pull request, ours and an outside documentation change alike, lands on
-master as one squashed commit, with each outside author credited by a
-`Co-authored-by:` trailer. When we rebuild a change, we close your PR with a
-link to the PR that landed it. When we don't take one, we close it with a
-short note saying why and what would change our answer. So apart from
-documentation, "closed, not merged" is the normal outcome and doesn't mean
-your work was turned down.
+**How you're credited.** Every pull request lands on master as one squashed
+commit. When your change lands through one of ours, that commit says
+`Contributed by @handle` and carries a `Co-Authored-By:` trailer with your
+name, and our pull request lists yours on a `Supersedes #N` line, which closes
+yours with a link to the one that landed it. Every accepted contribution is
+credited in `CHANGELOG.md`. So apart from documentation, "closed, not merged"
+is the normal outcome and doesn't mean your work was turned down. When we don't
+take a pull request, we close it with a short note saying why and what would
+change our answer.
 
-A larger change is much easier to take when it shows:
+**Small-fix checklist.** A pull request that meets all of these is the fastest
+to land:
 
-1. a way to reproduce the problem on current master, or a failing test;
-2. what goes wrong for someone using gbrain because of it;
-3. the version you saw it on (`gbrain version`).
+1. It's in one of the [open areas](#open-areas-small-pull-requests-land-within-about-48-hours).
+2. It changes about 40 lines or fewer, not counting tests. Split a bigger
+   change, or open an issue first.
+3. It has a test that fails on current master and passes with your fix. For an
+   error message or a docs change, show the output before and after instead.
+4. It says what goes wrong for someone using gbrain without it, in a sentence
+   or two.
+5. It names the version you saw the problem on (`gbrain version`).
+6. It adds no dependency and changes no default, setting or database schema.
+
+A larger change is much easier to take when it shows the same proof: a way to
+reproduce the problem on current master or a failing test, what goes wrong for
+someone using gbrain because of it, and the version you saw it on.
 
 A limit of 3 open pull requests applies only to someone whose recent pull
 requests have mostly been closed without being taken. It never applies to
@@ -861,7 +885,9 @@ community has reported, without the issues our own agents and CI file, use the
 [community issues](https://github.com/garrytan/gbrain/issues?q=is%3Aissue%20is%3Aopen%20-label%3Aagent-filed)
 search: it lists open issues without the `agent-filed` label, which our CI
 scripts add to every issue they open and which we have added to the open
-issues our own agents filed.
+issues our own agents filed. Issues labelled
+[`community-open`](https://github.com/garrytan/gbrain/issues?q=is%3Aissue%20is%3Aopen%20label%3Acommunity-open)
+are ones where a small outside pull request is welcome.
 
 The **Fix-wave gate** check runs on every PR into master. It fails every PR
 whose head branch is not in `garrytan/gbrain` itself, and posts the comment
@@ -881,8 +907,50 @@ settings: [docs/RELEASING.md](docs/RELEASING.md#fix-wave-gate).
 
 ## Welcome PRs
 
-- Additional engine implementations (see [`docs/ENGINES.md`](docs/ENGINES.md))
-- Docker Compose for self-hosted Postgres
-- Additional migration sources
-- New enrichment API integrations
-- Performance optimizations
+We use three labels so you can tell at a glance where a pull request stands:
+
+| Label | Means |
+|---|---|
+| `community-open` | The issue or pull request is in an open area: a small outside pull request is welcome. |
+| `small-fix` | We've taken this outside pull request into the daily small-fix batch; the target is to land it within 48 hours of the label going on. |
+| `internal-core` | It touches a maintainer-only area: we read the code as a report, and the change starts from an issue. |
+
+### Open areas: small pull requests land within about 48 hours
+
+- **Documentation and guides**: README, `docs/`, examples and install steps.
+  Markdown that agents load (`skills/`, AGENTS.md, CLAUDE.md, prompts) is
+  welcome as a suggestion, but we rebuild it ourselves.
+- **CLI ergonomics and error messages**: clearer output and `--help` text, and
+  errors that say what went wrong and what to run next.
+- **Targeted bug fixes with a failing test**, anywhere outside the
+  maintainer-only areas below.
+- **New importers, exporters, collectors and enrichment adapters**: new ways to
+  bring data in or send it out, kept to their own files.
+- **Docker and deployment recipes**: Compose files and self-hosting guides,
+  for example for self-hosted Postgres.
+- **Localization, CJK and Unicode fixes**: text that is split, matched, sorted
+  or shown wrongly in a language or script.
+
+The 48-hour target is for small fixes (see the
+[checklist](#how-an-outside-pull-request-is-handled)). Larger additions in
+these areas, such as a new importer or adapter, are just as welcome; we rebuild
+them with a test and credit you, with no fixed date.
+
+### Issue first: maintainer-only areas
+
+Code in these areas changes security, stored data or how gbrain is built and
+released, so we don't take outside code for it directly. Open an issue with the
+problem, a repro or a short proposal before writing code. If we take it, we
+build it on current master and credit you.
+
+- **The Rust engine and storage engines**: `rust/`, `src/core/rust-engine/`
+  and new database engine implementations.
+- **Auth, access, privacy and trust boundaries**: OAuth and tokens, access
+  rules and `readable_by`, remote MCP callers, and anything that changes who
+  can read or write what.
+- **Schema migrations** and anything that rewrites stored data on upgrade.
+- **CI, release and install**: `.github/`, `.gstack/`, release and install
+  scripts, dependencies and lockfiles.
+- **Large or cross-cutting changes**: new architecture, a change across many
+  modules, or a pull request of more than a few hundred lines. Performance
+  work also starts with an issue and a benchmark.
