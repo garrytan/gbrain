@@ -203,7 +203,7 @@ describe.skipIf(TARGET === null)('scripts/install.sh', () => {
   test('a token never goes to a look-alike loopback URL whose real host comes after userinfo', async () => {
     mode = { archive: false, raw: true, attest: 'ok' };
     const before = bearerCalls;
-    const r = await run(['--json', '--no-init'], { env: { GH_TOKEN: 'not-a-real-token', GBRAIN_INSTALL_ATTESTATION_API: `http://127.0.0.1:1@127.0.0.1:${server.port}/attest` } });
+    const r = await run(['--json', '--no-init'], { env: { GH_TOKEN: 'not-a-real-token', GBRAIN_INSTALL_ATTESTATION_API: ['http://127.0.0.1:1', `127.0.0.1:${server.port}/attest`].join('@') } });
     expect(r.code).toBe(0);
     expect(bearerCalls - before).toBe(0);
   });
