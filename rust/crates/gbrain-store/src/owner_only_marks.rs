@@ -132,7 +132,9 @@ pub(crate) fn mark_native_at_open(kv: &dyn crate::kv::Kv) -> Result<()> {
     if kv.is_read_only() || kv.snapshot()?.get(&key)?.is_some() {
         return Ok(());
     }
-    let mut tx = kv.begin_write()?;
+    // Exclusive, as `upgrade_format` is: two opens at once then run one after the other, and the second sees the marker
+    // instead of losing a write conflict on it.
+    let mut tx = kv.begin_write_exclusive()?;
     // Another handle may have marked the store between the read and this write.
     if tx.get(&key)?.is_some() {
         return Ok(());
@@ -332,7 +334,13 @@ mod tests {
     /// builds' source writers did not hold), and the store has no native-store marker. The writes are made directly, as
     /// such a build made them.
     fn older_build_store(owner_only: bool) -> std::sync::Arc<dyn crate::kv::Kv> {
-        let kv = crate::test_support::mem_kv();
+        older_build_store_on(crate::test_support::mem_kv(), owner_only)
+    }
+
+    fn older_build_store_on(
+        kv: std::sync::Arc<dyn crate::kv::Kv>,
+        owner_only: bool,
+    ) -> std::sync::Arc<dyn crate::kv::Kv> {
         let store = crate::Store::open_kv(
             kv.clone(),
             std::sync::Arc::new(crate::env::SystemEnv),
@@ -403,6 +411,49 @@ mod tests {
             !store.owner_only_mark_state().unwrap().held,
             "a new store was held"
         );
+    }
+
+    /// Two writable opens of one older-build store at the same time, on the concurrent-writer engine: both read the
+    /// store before either marks it. Both opens succeed, the marker is written by one commit only, and the store is held.
+    /// An exclusive write held open here keeps every commit waiting until both opens have read the store.
+    #[test]
+    fn two_writable_opens_of_an_older_build_store_both_succeed_and_mark_it_once() {
+        let occ = std::sync::Arc::new(crate::test_support::occ_kv());
+        let kv: std::sync::Arc<dyn crate::kv::Kv> = occ.clone();
+        let kv = older_build_store_on(kv, true);
+        let stats = occ.stats();
+        let before = stats.snapshot();
+        let gate = kv.begin_write_exclusive().unwrap();
+        let opens: Vec<_> = (0..2)
+            .map(|_| {
+                let kv = kv.clone();
+                std::thread::spawn(move || {
+                    crate::Store::open_kv(
+                        kv,
+                        std::sync::Arc::new(crate::env::SystemEnv),
+                        crate::OpenOptions::default(),
+                    )
+                    .map(drop)
+                })
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(gate);
+        for open in opens {
+            open.join()
+                .unwrap()
+                .expect("a concurrent writable open failed");
+        }
+        let after = stats.snapshot();
+        assert_eq!(after.conflicts, before.conflicts, "the opens conflicted");
+        assert_eq!(
+            after.commits - before.commits,
+            1,
+            "the marker was not written once"
+        );
+        let store = reopen(&kv);
+        assert!(store.read().unwrap().get(&native_key()).unwrap().is_some());
+        assert!(held(&*store.read().unwrap()).unwrap());
     }
 
     /// The mark state: not held on a fresh store, held once a source is owner-only; never closed, no logins.
