@@ -30,7 +30,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { quoteIdent, readKeysetRows, type DigestPlan, type KeysetRow } from '../core/persistence/graduation-digest.ts';
 import type { SeedEntry, SeedFollowResult, SeedIntervalDigest, SeedPlan, SeedRelationPlan } from '../core/rust-engine/store.ts';
-import { hasFingerprintFunctions, probeOnPrimary } from './fingerprints.ts';
+import { hasFingerprintFunctions, probeOnPrimary, sqlFingerprints } from './fingerprints.ts';
 import { appendPass, NIGHTLY_MS, progressPath, readPasses, unrecordedStoppedPass, type PassRecord, type Watermark } from './follow-status.ts';
 import { intervalDigest, rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import { nextGeneration, type ShadowFollower } from './follower.ts';
@@ -535,9 +535,7 @@ export class Reconciler {
   private async checkFacts(texts: string[]): Promise<void> {
     this.fingerprintFunctions ??= await this.read((tx) => hasFingerprintFunctions(tx));
     if (!this.fingerprintFunctions) return;
-    const got = await this.read((tx) => tx.executeRaw<{ a: string; b: string }>(
-      `/* shadow-follow read */ SELECT gbrain_fact_fingerprint(u.t) AS a, gbrain_fact_fingerprint_v1(u.t) AS b
-         FROM jsonb_array_elements_text($1::text::jsonb) WITH ORDINALITY AS u(t, ord) ORDER BY u.ord`, [JSON.stringify(texts)]));
-    await this.o.rpc('factCheck', { texts, sql: got.map((r) => [r.a, r.b]) }, 60_000);
+    const sql = await this.read((tx) => sqlFingerprints(tx, texts));
+    await this.o.rpc('factCheck', { texts, sql }, 60_000);
   }
 }
