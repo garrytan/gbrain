@@ -37,6 +37,13 @@ describe('#10605 the request window index migration module', () => {
     expect(PERSISTENCE_COMMITTED_SEEN_INDEX.sql).toMatch(/ON persistence_requests\(\(COALESCE\(published_at,completed_at\)\)\) WHERE state='committed'$/);
     for (const index of INDEXES) expect(index.sql).not.toMatch(/ALTER TABLE|ADD COLUMN|UPDATE /i);
   });
+  test('fails instead of recording itself applied while another session still builds an index', async () => {
+    const engine = {
+      kind: 'postgres',
+      executeRaw: async (sql: string) => sql.includes('pg_stat_progress_create_index') ? [{ valid: false, building: true }] : [],
+    } as unknown as BrainEngine;
+    await expect(migration!.handler!(engine)).rejects.toThrow(`${PERSISTENCE_REQUEST_CREATED_INDEX.name} is being built by another session; rerun the migration once it finishes`);
+  });
   test('stays out of the v151 statement list (published_at arrives in v178) and is known to repair and doctor', () => {
     for (const index of INDEXES) {
       expect(PERSISTENCE_SCHEMA_STATEMENTS.some(sql => sql.includes(index.name))).toBe(false);

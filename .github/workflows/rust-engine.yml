@@ -74,6 +74,7 @@ on:
       - 'test/shadow-follow*.test.ts'
       - 'test/e2e/shadow-seed*.test.ts'
       - 'test/e2e/shadow-follow*.test.ts'
+      - 'test/e2e/shadow-serve*.test.ts'
       - 'test/helpers/shadow-*.ts'
       - 'test/helpers/follow-*.ts'
       - '.github/workflows/rust-engine.yml'
@@ -359,9 +360,47 @@ jobs:
           GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
         run: bash scripts/run-with-receipt.sh rust-store write-compare -- bun test --timeout=60000 test/shadow-write-compare.test.ts
+      # The Rust engine's writer gate (rust-engine.ts `_admit`): writes wait for an open transaction, reads never do.
+      # Same ownership rule as above: a missing addon is an error here, and the next step fails the lane when no test ran.
+      - name: A transaction holds the Rust writer, so queued writes wait and reads do not
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-store transaction-gate -- bun test --timeout=60000 test/rust-engine-transaction-gate.test.ts
+      # A transaction opens only after the writes admitted before it finish. Same ownership rule as above: a missing addon is an error
+      # here, and the next step fails the lane when no test ran.
+      - name: A transaction waits for the Rust writes already admitted
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-store write-drain -- bun test --timeout=60000 test/rust-engine-write-drain.test.ts
+      # Transaction lifetime: a pending nested transaction rolls back its parent, and disconnect ends a stuck
+      # transaction. Same ownership rule as above: a missing addon is an error
+      # here, and the next step fails the lane when no test ran.
+      - name: A Rust transaction never commits a pending nested one, and disconnect always ends
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- bun test --timeout=60000 test/rust-engine-transaction-lifetime.test.ts
       - name: Fail the withdrawn-lead lane when no test ran
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-store
+      # The page, link, timeline and keyword-count reads serve excludePrivate on a real Rust store, and the shadow
+      # compares them instead of writing capability_missing. GBRAIN_TEST_REQUIRE_RUST_ADDON makes a missing addon an
+      # error instead of a skip, and the next step fails the lane when no test ran. This job owns the file, so the
+      # stress gate does not stress it where no addon exists.
+      - name: Private-page reads on a Rust store match PGLite and are compared
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-private-reads private-reads -- bun test --timeout=60000 test/rust-engine-private-reads.test.ts
+      - name: Fail the private-reads lane when no test ran
+        shell: bash
+        run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-private-reads
       # Each read command runs through the real CLI on a PGLite brain and a Rust brain. A command
       # that is equal, refused with engine_capability_missing, or has no Rust engine passes; a
       # diverged command (another answer, an untyped error) fails. The source-target file checks
@@ -478,7 +517,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts
-          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=200000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=200000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts
       - name: Fail the shadow lanes when no test ran
         shell: bash
         run: |

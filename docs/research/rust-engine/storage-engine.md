@@ -1,5 +1,7 @@
 # Research maps: storage engine overview
 
+> This map is not yet refreshed. It describes gbrain at `8bbfd0b5e8` (VERSION `0.60.733.0`, read on 2026-11-16), not current master `d97ddd139c`. The maps refreshed to `d97ddd139c` are listed in [README.md](README.md#reference-pins).
+
 These maps describe how gbrain (TypeScript, `garrytan/gbrain` at commit `8bbfd0b5e8`) uses Postgres and PGLite today. They are the input for the Rust storage engine. Every claim cites `path:line` in the gbrain repo at that commit.
 
 | Map | What it covers |

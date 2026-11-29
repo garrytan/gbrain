@@ -128,6 +128,10 @@ export const GRADUATION_INVENTORY: Inventory = {
     }),
     carry('minion_lease_pressure_log', 'operational', 'Lease pressure log.'),
     carry('minion_self_fix_log', 'operational', 'Self-fix log.'),
+    carry('model_batch_attempts', 'operational', 'Batch membership (#9820): which custom id of which batch carried which item, with its hold and settled cost; dropping it would leave sent batches unmatched and their holds unsettled.'),
+    carry('model_batch_items', 'user_data', 'Batch route items (#9820): each page or transcript request with its state and, until applied, its stored model answer; dropping them would resend paid requests or lose answers already paid for.'),
+    carry('model_batch_source_grants', 'user_data', 'The owner\'s consent for a private source to batch (#9820), bound to the source incarnation; dropping it only withholds batching, carrying it keeps the owner\'s choice.'),
+    carry('model_batches', 'operational', 'Batches sent to Anthropic (#9820) with provider id, state and money held and settled; dropping them would orphan open batches at the provider and their holds.'),
     carry('needs_rederive', 'user_data', 'Derived rows hidden by purge pending re-derivation (#5575); dropping them would resurface purged-derived content.'),
     carry('oauth_clients', 'security', 'OAuth clients and their grants; client secrets stay valid.'),
     carry('oauth_grant_audit', 'security', 'OAuth grant change audit trail.'),
@@ -159,6 +163,8 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('page_versions', 'user_data', 'Page revision history with attribution.'),
     carry('page_write_guards', 'operational', 'Lock anchors a page write inserts and then locks (INSERT ... ON CONFLICT DO NOTHING, SELECT ... FOR UPDATE), per source incarnation and slug; they hold no data, so a lost row is made again by the next write. The Rust shadow seed does not copy them (a lock anchor, rust/docs/store/seed.md): the Rust store holds the same lock on the page key.'),
     carry('pages', 'user_data', 'Pages with ids, knowledge_revision, revision attribution and timestamps.'),
+    carry('people_candidate_labels', 'operational', 'Optional model labels for people candidates (paid); without them the cycle labels every candidate again.'),
+    carry('people_promotion_receipts', 'user_data', 'Receipts of the owner\'s people promotes: what each moved and created, so undo can reverse it exactly.'),
     carry('persistence_counters', 'operational', 'Request admission counters; carried and recomputable from the carried requests.'),
     carry('persistence_effects', 'operational', 'Postcommit outbox; orphaned claims reset so the target worker can claim them, delayed effects keep next_attempt_at.', {
       transforms: [

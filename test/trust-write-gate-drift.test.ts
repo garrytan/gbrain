@@ -51,6 +51,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/page-body/segment-rewrite.ts': 'forget, withdrawal and fact purge strike or drop existing fence rows of a segmented body (lifecycle); no new text',
   'src/core/persistence/links-maintenance.ts': 'link extraction from stored page text',
   'src/core/persistence/loop-fact-retirement.ts': 'expires a loop fact (lifecycle)',
+  'src/core/people/moves.ts': 'an owner-approved people promote or undo re-keys existing facts rows (entity_slug and context) to the approved page; it adds no claim text and keeps each row\'s trust tier',
   'src/core/persistence/connector-fact-retirement.ts': 'expires a connector\'s own facts rows (exact facts.source) and strikes their fence rows, keeping the page tier (lifecycle); no new text and no withdrawal record',
   'src/core/persistence/page-purge.ts': 'the purge\'s in-transaction recheck versions and soft-deletes the page it was asked to purge when a page derived from it still needs it (lifecycle); no new text',
   'src/core/persistence/forget-prepare.ts': 'forget (lifecycle): strikes withdrawn rows and records the withdrawal; it writes no new claim',

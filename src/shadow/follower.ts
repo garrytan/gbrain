@@ -52,6 +52,11 @@ export interface FollowerOptions {
   onDirty?: (relation: string) => void;
   /** The first batch of this process: time to run the fingerprint probe. */
   onFirstBatch?: () => void;
+  /**
+   * A write was lost on its way to the child (a line not accepted), or published after `close()`. Called at once, in the
+   * publishing call for the latter, so the record exists before the process can exit (attach.ts leaves a line for the owner).
+   */
+  onLost?: (reason: string) => void;
 }
 
 type RowsItem = Extract<Invalidation, { kind: 'rows' }>;
@@ -77,13 +82,28 @@ export class ShadowFollower implements InvalidationSink {
   private planCache: Promise<Map<string, SeedRelationPlan>> | null = null;
   private readonly reads = new Map<string, Promise<DigestPlan>>();
   private hasFingerprints: boolean | null = null;
+  private closed = false;
+  /** The seed plan once read: after `close()`, which writes the store would have followed. */
+  private planNow: Map<string, SeedRelationPlan> | null = null;
 
   constructor(private readonly o: FollowerOptions) {}
+
+  /** The serving process is closing: a write published after this is never read or sent, only recorded as lost. */
+  close(): void { this.closed = true; }
+
+  private lost(reason: string): void {
+    try { this.o.onLost?.(reason); } catch { /* best effort */ }
+  }
 
   publish(batch: InvalidationBatch): void {
     try {
       this.published++;
       if (batch.items.some(movesComparedRows)) this.pageLinkWrites++;
+      if (this.closed) {
+        // Only a write the store follows is lost: a relation outside the seed plan (a lease, a queue) never reaches it.
+        if (!this.planNow || batch.items.some((item) => item.kind === 'invalid' || this.planNow!.has(item.relation))) { this.lastInvalidatedAt = Date.now(); this.lost('published_after_close'); }
+        return;
+      }
       if (this.queue.length >= FOLLOW_QUEUE_BOUND) { this.invalidate('queue_overflow'); return; }
       this.queue.push(batch);
       this.draining ??= new Promise<void>((resolve) => setImmediate(() => { void this.drain().finally(resolve); }));
@@ -106,11 +126,11 @@ export class ShadowFollower implements InvalidationSink {
    * relation is dirty, and the child holds the obligation until a pass for it repairs it; if that line is lost the
    * whole watermark goes invalid instead.
    */
-  invalidate(reason: string, relation?: string): void {
-    const sent = this.send({ t: 'watermark', valid: false, reason, ...(relation ? { relation } : {}) });
+  invalidate(reason: string, relation?: string, committedAt?: number): void {
+    const sent = this.send({ t: 'watermark', valid: false, reason, ...(relation ? { relation } : {}), ...(relation && committedAt !== undefined ? { committed_at: committedAt } : {}) });
     if (sent && relation) return;
     this.lastInvalidatedAt = Date.now();
-    if (!sent) this.pendingInvalid ??= relation ? 'relation_dirty_shed' : reason;
+    if (!sent) { this.pendingInvalid ??= relation ? 'relation_dirty_shed' : reason; this.lost(relation ? 'relation_dirty_shed' : reason); }
   }
 
   private send(message: Record<string, unknown>): boolean {
@@ -128,7 +148,7 @@ export class ShadowFollower implements InvalidationSink {
   }
 
   private plan(): Promise<Map<string, SeedRelationPlan>> {
-    this.planCache ??= this.o.rpc<SeedPlan>('seedPlan', {}, 30_000).then((p) => new Map(p.relations.map((r) => [r.relation, r])), (error) => { this.planCache = null; throw error; });
+    this.planCache ??= this.o.rpc<SeedPlan>('seedPlan', {}, 30_000).then((p) => (this.planNow = new Map(p.relations.map((r) => [r.relation, r]))), (error) => { this.planCache = null; throw error; });
     return this.planCache;
   }
 
@@ -143,7 +163,7 @@ export class ShadowFollower implements InvalidationSink {
       if (item.kind === 'invalid') { this.reads.clear(); this.invalidate(`invalid:${item.reason}`); }
       else if (item.kind === 'relation') {
         if (!plan.has(item.relation)) continue;
-        this.invalidate('relation_dirty', item.relation);
+        this.invalidate('relation_dirty', item.relation, batch.committed_at);
         try { this.o.onDirty?.(item.relation); } catch { /* best effort */ }
       } else if (plan.has(item.relation)) byRelation.set(item.relation, [...(byRelation.get(item.relation) ?? []), item]);
     }
@@ -207,6 +227,7 @@ export class ShadowFollower implements InvalidationSink {
       if (this.send(message)) { this.sentQueued = this.queue.length; return true; }
       this.lastInvalidatedAt = Date.now();
       this.pendingInvalid ??= 'apply_shed';
+      this.lost('apply_shed');
       return false;
     };
     for (const entry of entries) {

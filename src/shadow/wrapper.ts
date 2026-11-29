@@ -21,7 +21,7 @@ import { AsyncResource } from 'node:async_hooks';
 import type { BrainEngine } from '../core/engine.ts';
 import { registerEngineView } from '../core/persistence/switches.ts';
 import { query as renderPgliteTemplate } from '@electric-sql/pglite/template';
-import { callerAccessRecord } from '../core/search/private-visibility.ts';
+import { callerAccessRecord, scopedSchemaVersion } from '../core/search/private-visibility.ts';
 import { CAPTURE_BUDGET_BYTES, CaptureTooLargeError, encodeArgs, encodeValue } from './codec.ts';
 import { followRaw, followScope, followWrite, laneCall, laneHeld, newTxLane, startedWithin, type FollowContext, type FollowOptions, type Frame, type LaneEntry, type TxLane } from './follow.ts';
 import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
@@ -320,6 +320,9 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
       return fn.apply(engine, args);
     }
     const access = callerAccessRecord() ?? undefined; // frozen; none outside a caller's record, and then Rust runs under none (a record changes the page policy text Rust serves)
+    // With no remote policy (no record, or a local `--as` record), the engine scope's schema version picks the owner-only form the page policy renders; the child and the serving process's checks have no scope, so they get the version.
+    let schemaVersion: number | undefined;
+    try { schemaVersion = access?.remotePolicy ? undefined : scopedSchemaVersion(); } catch { /* fail open: the child renders the closed form and refuses or differs */ }
     let token: { gen?: number; lsn?: string } = {};
     try { token = sink.token?.() ?? {}; } catch { /* no token: the sample is never proven unchanged */ } // taken BEFORE the call: never newer than the snapshot the answer is read from
     const started = now();
@@ -328,7 +331,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     return out.then((result: unknown) => {
       const primaryMs = now() - started;
       try {
-        sink.offer(() => ({ op, args: encodedArgs, result: encodeValue(result, undefined, { left: CAPTURE_BUDGET_BYTES }), primary_ms: primaryMs, at: Date.now(), access, gen: token.gen, lsn: token.lsn }), op);
+        sink.offer(() => ({ op, args: encodedArgs, result: encodeValue(result, undefined, { left: CAPTURE_BUDGET_BYTES }), primary_ms: primaryMs, at: Date.now(), access, ...(schemaVersion !== undefined ? { schema_version: schemaVersion } : {}), gen: token.gen, lsn: token.lsn }), op);
       } catch { /* the shadow never fails a call */ }
       return result;
     }, (error: unknown) => {
@@ -339,7 +342,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
 
   const follow = opts.follow;
   const followCtx = (target: unknown, at: Frame | null, inTx: boolean): FollowContext =>
-    ({ follow: follow!, shadowActive: () => sink.active(), engine: target, frame: at, inTransaction: inTx, lane: inTx ? txWrites?.lane : undefined });
+    ({ follow: follow!, shadowActive: () => (follow!.active ? follow!.active() : sink.active()), engine: target, frame: at, inTransaction: inTx, lane: inTx ? txWrites?.lane : undefined });
 
   const wrapTransaction = (fn: Function): Function => function shadowTransaction(this: unknown, callback: unknown, ...rest: unknown[]) {
     if (typeof callback !== 'function') return fn.apply(engine, [callback, ...rest]);

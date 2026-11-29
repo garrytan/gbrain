@@ -32,7 +32,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
-import { privatePagesFilterForCaller, withCallerAccess, withoutCallerAccess, type CallerAccess } from '../core/search/private-visibility.ts';
+import { privatePagesFilterForCaller, withCallerAccess, withoutCallerAccess, withSchemaVersion, type CallerAccess } from '../core/search/private-visibility.ts';
 import { chunkVisibleFilter, requiresSafeChunks, safeChunksFilter } from '../core/search/safe-chunks.ts';
 import { buildVectorSearchStatement } from '../core/search/vector-statement.ts';
 import type { SearchOpts } from '../core/types.ts';
@@ -54,8 +54,19 @@ export interface PrivacyAnswer { verdict: 'clean' | 'violation' | 'privacy_check
 /** `digest`: the whole answer; `members`: the same rows with scores and order taken out, for a ranked read (reads.ts), else absent. */
 export interface RerunAnswer { stamp: number; epoch_id: string; digest: string; members?: string; /** A vector read's rerun answer as ranked keys (chunk ids and scores, no content), for the recall score of the rerun. */ keys?: Array<RankedKey | null>; /** The attempt id the follow-up privacy and reference asks name. */ attempt?: string }
 
-/** Runs `fn` as the captured caller, or outside any caller record when the read had none (a record changes the page policy text). */
-const asCaller = <T>(access: Partial<CallerAccess> | undefined, fn: () => T): T => (access ? withCallerAccess(access, fn) : withoutCallerAccess(fn));
+/** The caller a read ran as: its access record, and the schema version its page policy rendered by when no remote policy carried one. */
+type ReadAs = { access?: Partial<CallerAccess>; schema_version?: number };
+
+/**
+ * Runs `fn` as the captured caller, or outside any caller record when the read had none (a record changes the page policy
+ * text), under the schema version the read rendered by: a check here runs outside the engine scope, which would otherwise
+ * render the closed owner-only form and judge rows the read itself allowed.
+ */
+const asCaller = <T>(as: ReadAs, fn: () => T): T => {
+  const version = as.schema_version;
+  const scoped = typeof version === 'number' && Number.isInteger(version) ? () => withSchemaVersion(version, fn) : fn;
+  return as.access ? withCallerAccess(as.access, scoped) : withoutCallerAccess(scoped);
+};
 const coded = (code: string): Error => Object.assign(new Error(code), { code });
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); });
 /** One turn of the event loop for I/O and timers (a resolved promise only yields to microtasks). */
@@ -193,12 +204,12 @@ interface Base { at: number; gen?: number; lsn?: string }
  * sample's own, or the stable rerun's). `generation` reads this process's write generation NOW (follower.published), before and
  * after the snapshot, when it has a follower. `moved` is true unless everything the policy reads is proven unchanged.
  */
-async function policySnapshot(reads: ReadSource, access: Partial<CallerAccess> | undefined, cand: PageCandidates, safe: boolean, base: Base | undefined, generation: () => number | undefined, hasFollower: boolean, stored?: () => Promise<Map<string, string>>) {
+async function policySnapshot(reads: ReadSource, as: ReadAs, cand: PageCandidates, safe: boolean, base: Base | undefined, generation: () => number | undefined, hasFollower: boolean, stored?: () => Promise<Map<string, string>>) {
   const accessGeneration = (): Promise<string> => reads.read(async (tx) => String((await tx.executeRaw<{ generation: string }>(POLICY_GENERATION_SQL))[0]?.generation));
   const gen0 = generation();
   const before = await accessGeneration();
   const { rows, chunks, changed } = await reads.read(async (tx) => ({
-    rows: await asCaller(access, () => tx.executeRaw<{ id: number | string; key: string; allowed: boolean }>(
+    rows: await asCaller(as, () => tx.executeRaw<{ id: number | string; key: string; allowed: boolean }>(
       `SELECT p.id, p.source_id || E'\\x1f' || p.slug AS key, (${privatePagesFilterForCaller('p')}) AS allowed FROM pages p
         WHERE p.id = ANY($1::bigint[]) OR (p.source_id || E'\\x1f' || p.slug) = ANY($2::text[])`, [cand.ids, cand.keys])),
     chunks: await tx.executeRaw<{ id: number | string; page_id: number | string; sum: string }>(
@@ -232,7 +243,7 @@ async function storedVectorRows(d: AskDeps, sample: Sample, args: unknown[]): Pr
   const [embedding, opts] = args as [Float32Array, SearchOpts | undefined];
   const asked = Number(opts?.limit ?? 20);
   const limit = Math.min(STORED_ROWS_CAP, Math.max(STORED_ROWS_FLOOR, Number.isFinite(asked) ? asked * 5 : 0));
-  const rows = await asCaller(sample.access, () => (d.engine as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>).searchVector!(embedding, { ...opts, limit, offset: 0 }));
+  const rows = await asCaller(sample, () => (d.engine as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>).searchVector!(embedding, { ...opts, limit, offset: 0 }));
   return storedPayloads(rowIdentities(encodeValue(rows)));
 }
 
@@ -263,7 +274,7 @@ async function privacyAnswer(d: AskDeps, sample: Sample, ask: { phase?: unknown;
   if (extra.rows.length === 0) return { verdict: 'clean', complete: whole && extra.unidentified === 0 };
   const args = decodeValue(sample.args) as unknown[];
   // Only a ranked vector search clears extra rows (exactness.ts): its stored rows are the ones read for the comparison; for any other read none are, so none clears.
-  const snap = await policySnapshot(d.reads, sample.access, candidatesOf(extra.rows), safeFenceApplies(args), base, () => d.follower?.published, d.follower !== undefined,
+  const snap = await policySnapshot(d.reads, sample, candidatesOf(extra.rows), safeFenceApplies(args), base, () => d.follower?.published, d.follower !== undefined,
     sample.op === 'searchVector' ? () => storedVectorRows(d, sample, args) : undefined);
   if (snap.moved) return { verdict: 'privacy_check_moved', complete: false };
   if (snap.violations > 0) return { verdict: 'violation', complete: false };
@@ -323,7 +334,7 @@ async function stableRerun(d: AskDeps, watch: LsnWatch, sid: string, sample: Sam
   const attemptId = String(++rerunCounter);
   (sample.reruns ??= new Map()).set(attemptId, attempt);
   while (sample.reruns.size > RERUN_ATTEMPTS_KEPT) sample.reruns.delete(sample.reruns.keys().next().value as string);
-  const read = asCaller(sample.access, () => (d.engine as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[sample.op]!(...args));
+  const read = asCaller(sample, () => (d.engine as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[sample.op]!(...args));
   const result = await Promise.race([read, sleep(left()).then(() => { throw coded('timeout'); })]);
   if (!f.idle() || f.published !== published || f.lastInvalidatedAt !== invalidated) throw coded('write_after_barrier');
   const encoded = encodeValue(result);
@@ -351,7 +362,7 @@ async function vectorReference(d: AskDeps, sample: Sample, phase: 'sample' | 're
   const rows = await d.reads.read(async (tx) => {
     await tx.executeRaw('SET LOCAL enable_indexscan = off');
     await tx.executeRaw('SET LOCAL enable_bitmapscan = off');
-    return asCaller(sample.access, async () => {
+    return asCaller(sample, async () => {
       const stmt = buildVectorSearchStatement({ dialect, embedding, limit: RECALL_REFERENCE_LIMIT, offset: 0, opts: { ...opts, limit: RECALL_REFERENCE_LIMIT, offset: 0 } });
       const params = [...stmt.params];
       params[stmt.innerLimitIdx] = null; // no candidate window: every eligible chunk is scored

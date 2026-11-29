@@ -271,7 +271,8 @@ describe('GST-4061 managed extract_atoms after withdrawals and renames', () => {
     // Every page is written before the brain is managed; later writes go through `unmanaged`.
     const pages = [`${PROSE('the launch')}\n\n${renderFactsTable([fact(1, WITHDRAWN), fact(2, RETAINED)])}`,
       `${PROSE('the launch')}\n\n${renderFactsTable([fact(1, WITHDRAWN)])}`, PROSE('canaryrename4061'),
-      `${PROSE('the launch')}\n\n${renderFactsTable([fact(1, WITHDRAWN), fact(2, RETAINED)])}`, `${PROSE('the launch')}\n\n${renderFactsTable([fact(1, WITHDRAWN)])}`, PROSE('canaryrename4061')];
+      `${PROSE('the launch')}\n\n${renderFactsTable([fact(1, WITHDRAWN), fact(2, RETAINED)])}`, `${PROSE('the launch')}\n\n${renderFactsTable([fact(1, WITHDRAWN)])}`, PROSE('canaryrename4061'),
+      `${PROSE('the launch')}\n\n${renderFactsTable([fact(1, RETAINED)])}`];
     for (const [i, body] of pages.entries()) {
       await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [`gst4061-managed-${i + 1}`]);
       await put(engine, `gst4061-managed-${i + 1}`, body);
@@ -353,6 +354,48 @@ describe('GST-4061 managed extract_atoms after withdrawals and renames', () => {
     const text = await atomText(engine, sourceId);
     expect(text).not.toContain('canarywithdrawn4061');
     expect(text).toContain('Measure every launch');
+    expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(0);
+  }), 120_000);
+
+  test('GST-4135: a source-wide withdrawal of a claim the page does not hold makes no model call; one of its own claims does', () => managed(7, async sourceId => {
+    const first = copyingChat();
+    await run(engine, sourceId, first.chat);
+    expect(first.prompts.length).toBe(1);
+    const atomsBefore = await atomText(engine, sourceId);
+    expect(atomsBefore).toContain('canaryretained4061');
+    await withdraw(engine, sourceId, 'Acme-example unrelated claim filed on no page canaryunrelated4135', '*');
+    expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(1);
+    const again = copyingChat();
+    await run(engine, sourceId, again.chat);
+    expect(again.prompts.length).toBe(0);
+    expect(await atomText(engine, sourceId)).toBe(atomsBefore);
+    expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(0);
+    const settled = copyingChat();
+    await run(engine, sourceId, settled.chat);
+    expect(settled.prompts.length).toBe(0);
+    await withdraw(engine, sourceId, RETAINED, '*');
+    expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(1);
+    const own = copyingChat();
+    await run(engine, sourceId, own.chat);
+    expect(own.prompts.length).toBe(1);
+    expect(own.prompts[0]).not.toContain('canaryretained4061');
+    expect(await atomText(engine, sourceId)).not.toContain('canaryretained4061');
+    expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(0);
+    // A newer completion of the same content read another input (a held row hidden, then shown again): the older match is stale.
+    await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at)
+      SELECT op, fingerprint || ':newer', jsonb_build_array((completed_keys->0) || '{"inputSha256":"another-input"}'::jsonb), now() + interval '1 minute'
+        FROM op_checkpoints WHERE op='managed-atoms' AND completed_keys->0->>'sourceId'=$1 ORDER BY updated_at DESC LIMIT 1`, [sourceId]);
+    await withdraw(engine, sourceId, 'Acme-example second unrelated claim canarynewer4135', '*');
+    const newer = copyingChat();
+    await run(engine, sourceId, newer.chat);
+    expect(newer.prompts.length).toBe(1);
+    // A completion written before the digest existed (every brain right after the upgrade) is never reused.
+    await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys = jsonb_build_array((completed_keys->0) - 'inputSha256')
+      WHERE op='managed-atoms' AND completed_keys->0->>'sourceId'=$1`, [sourceId]);
+    await withdraw(engine, sourceId, 'Acme-example third unrelated claim canarylegacy4135', '*');
+    const legacy = copyingChat();
+    await run(engine, sourceId, legacy.chat);
+    expect(legacy.prompts.length).toBe(1);
     expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(0);
   }), 120_000);
 

@@ -37,8 +37,7 @@ moved=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE" HEAD -
 # Commit the sanitized tree BEFORE the mirror clone: a mirror captures
 # committed state only, and pushing it stops the remote serving the sensitive
 # current versions even if the purge is declined. Commit only the sanitized
-# dirs. Non-zero exit: retry once on commit_lock_busy; on integrate_conflict
-# ask the user before going on.
+# dirs.
 for d in people meetings daily companies projects analysis; do
   [ -d "$STAGING/$d" ] && rsync -a "$STAGING/$d/" "./$d/"
 done
@@ -53,6 +52,8 @@ unread=$(for d in people meetings daily companies projects analysis; do [ -d "$d
 SANITIZED=""
 for d in people meetings daily companies projects analysis; do [ -d "$d" ] && SANITIZED="$SANITIZED $d"; done
 STAGED_TREE=$(export GIT_INDEX_FILE="$WORK/staged.index"; git read-tree HEAD && git add -- $SANITIZED && git write-tree)
+# Non-zero exit: retry once on commit_lock_busy; on integrate_conflict ask the
+# user before going on.
 gbrain git commit-push -m "Sanitize: strip sensitive content before history purge" -- $SANITIZED
 # The pushed folders must be exactly the staged pages, byte for byte: a
 # teammate push to them that commit-push merged in is content nobody read, so

@@ -787,6 +787,10 @@
       },
       {
         "category": "brain",
+        "name": "people_promotions_pending"
+      },
+      {
+        "category": "brain",
         "name": "ontology_facts_fenced"
       },
       {
@@ -1192,6 +1196,10 @@
       {
         "category": "brain",
         "name": "extract_atoms_held_failed"
+      },
+      {
+        "category": "brain",
+        "name": "model_batches_stuck"
       },
       {
         "category": "brain",

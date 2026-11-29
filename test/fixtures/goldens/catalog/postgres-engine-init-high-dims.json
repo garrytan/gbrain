@@ -124,6 +124,7 @@
       "entity_identities.entity_identities_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE",
       "entity_identities.entity_identities_page_uniq": "u UNIQUE (source_id, page_id)",
       "entity_identities.entity_identities_pkey": "p PRIMARY KEY (id)",
+      "entity_identity_reviews.entity_identity_reviews_git_export_check": "c CHECK (((git_export IS NULL) OR (git_export = 'never'::text)))",
       "entity_identity_reviews.entity_identity_reviews_origin_check": "c CHECK ((origin = ANY (ARRAY['database'::text, 'git'::text])))",
       "entity_identity_reviews.entity_identity_reviews_pkey": "p PRIMARY KEY (decision_id)",
       "entity_identity_reviews.entity_identity_reviews_verdict_check": "c CHECK ((verdict = ANY (ARRAY['same'::text, 'different'::text])))",
@@ -271,6 +272,15 @@
       "minion_self_fix_log.minion_self_fix_log_child_id_fkey": "f FOREIGN KEY (child_id) REFERENCES minion_jobs(id) ON DELETE SET NULL",
       "minion_self_fix_log.minion_self_fix_log_parent_id_fkey": "f FOREIGN KEY (parent_id) REFERENCES minion_jobs(id) ON DELETE SET NULL",
       "minion_self_fix_log.minion_self_fix_log_pkey": "p PRIMARY KEY (id)",
+      "model_batch_attempts.model_batch_attempts_batch_id_fkey": "f FOREIGN KEY (batch_id) REFERENCES model_batches(id) ON DELETE CASCADE",
+      "model_batch_attempts.model_batch_attempts_item_id_fkey": "f FOREIGN KEY (item_id) REFERENCES model_batch_items(id) ON DELETE SET NULL",
+      "model_batch_attempts.model_batch_attempts_pkey": "p PRIMARY KEY (batch_id, custom_id)",
+      "model_batch_items.model_batch_items_phase_source_id_origin_kind_origin_key_re_key": "u UNIQUE (phase, source_id, origin_kind, origin_key, request_hash)",
+      "model_batch_items.model_batch_items_pkey": "p PRIMARY KEY (id)",
+      "model_batch_items.model_batch_items_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
+      "model_batch_source_grants.model_batch_source_grants_pkey": "p PRIMARY KEY (source_id)",
+      "model_batch_source_grants.model_batch_source_grants_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
+      "model_batches.model_batches_pkey": "p PRIMARY KEY (id)",
       "needs_rederive.needs_rederive_pkey": "p PRIMARY KEY (derived_table, derived_id)",
       "needs_rederive.needs_rederive_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "needs_rederive.trust_generation_insert": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
@@ -399,6 +409,14 @@
       "pages.trust_generation_delete": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
       "pages.trust_generation_insert": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
       "pages.trust_generation_update": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
+      "people_candidate_labels.people_candidate_labels_label_check": "c CHECK ((label = ANY (ARRAY['person'::text, 'public_figure'::text, 'service_contact'::text, 'assistant'::text, 'not_a_person'::text])))",
+      "people_candidate_labels.people_candidate_labels_pkey": "p PRIMARY KEY (source_id, candidate_id)",
+      "people_candidate_labels.people_candidate_labels_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
+      "people_promotion_receipts.people_promotion_receipts_mode_check": "c CHECK ((mode = ANY (ARRAY['create'::text, 'into'::text])))",
+      "people_promotion_receipts.people_promotion_receipts_pkey": "p PRIMARY KEY (id)",
+      "people_promotion_receipts.people_promotion_receipts_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
+      "people_promotion_receipts.people_promotion_receipts_state_check": "c CHECK ((state = ANY (ARRAY['pending'::text, 'committed'::text, 'undone'::text, 'invalidated'::text])))",
+      "people_promotion_receipts.people_promotion_receipts_step_check": "c CHECK ((step = ANY (ARRAY['page'::text, 'moves'::text, 'done'::text])))",
       "persistence_brain.persistence_brain_pkey": "p PRIMARY KEY (singleton)",
       "persistence_brain.persistence_brain_singleton_check": "c CHECK ((singleton = 1))",
       "persistence_brain.persistence_brain_writer_protocol_floor_check": "c CHECK ((writer_protocol_floor = ANY (ARRAY[1, 2])))",
@@ -1010,6 +1028,18 @@
       "minion_self_fix_log": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "model_batch_attempts": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "model_batch_items": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "model_batch_source_grants": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "model_batches": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "needs_rederive": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -1110,6 +1140,12 @@
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "pages": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "people_candidate_labels": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "people_promotion_receipts": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "persistence_brain": [
@@ -1654,6 +1690,14 @@
       "minion_self_fix_log_parent_idx": "CREATE INDEX minion_self_fix_log_parent_idx ON public.minion_self_fix_log USING btree (parent_id)",
       "minion_self_fix_log_pkey": "CREATE UNIQUE INDEX minion_self_fix_log_pkey ON public.minion_self_fix_log USING btree (id)",
       "minion_self_fix_log_recent_idx": "CREATE INDEX minion_self_fix_log_recent_idx ON public.minion_self_fix_log USING btree (occurred_at DESC)",
+      "model_batch_attempts_item_idx": "CREATE INDEX model_batch_attempts_item_idx ON public.model_batch_attempts USING btree (item_id)",
+      "model_batch_attempts_pkey": "CREATE UNIQUE INDEX model_batch_attempts_pkey ON public.model_batch_attempts USING btree (batch_id, custom_id)",
+      "model_batch_items_phase_source_id_origin_kind_origin_key_re_key": "CREATE UNIQUE INDEX model_batch_items_phase_source_id_origin_kind_origin_key_re_key ON public.model_batch_items USING btree (phase, source_id, origin_kind, origin_key, request_hash)",
+      "model_batch_items_pkey": "CREATE UNIQUE INDEX model_batch_items_pkey ON public.model_batch_items USING btree (id)",
+      "model_batch_items_state_idx": "CREATE INDEX model_batch_items_state_idx ON public.model_batch_items USING btree (phase, source_id, state)",
+      "model_batch_source_grants_pkey": "CREATE UNIQUE INDEX model_batch_source_grants_pkey ON public.model_batch_source_grants USING btree (source_id)",
+      "model_batches_open_idx": "CREATE INDEX model_batches_open_idx ON public.model_batches USING btree (phase, source_id, state)",
+      "model_batches_pkey": "CREATE UNIQUE INDEX model_batches_pkey ON public.model_batches USING btree (id)",
       "needs_rederive_pkey": "CREATE UNIQUE INDEX needs_rederive_pkey ON public.needs_rederive USING btree (derived_table, derived_id)",
       "oauth_clients_pkey": "CREATE UNIQUE INDEX oauth_clients_pkey ON public.oauth_clients USING btree (client_id)",
       "oauth_codes_pkey": "CREATE UNIQUE INDEX oauth_codes_pkey ON public.oauth_codes USING btree (code_hash)",
@@ -1661,6 +1705,7 @@
       "oauth_refresh_rotations_pkey": "CREATE UNIQUE INDEX oauth_refresh_rotations_pkey ON public.oauth_refresh_rotations USING btree (token_hash)",
       "oauth_tokens_pkey": "CREATE UNIQUE INDEX oauth_tokens_pkey ON public.oauth_tokens USING btree (token_hash)",
       "op_checkpoint_paths_pkey": "CREATE UNIQUE INDEX op_checkpoint_paths_pkey ON public.op_checkpoint_paths USING btree (op, fingerprint, path)",
+      "op_checkpoints_managed_atoms_page": "CREATE INDEX op_checkpoints_managed_atoms_page ON public.op_checkpoints USING btree ((((completed_keys -> 0) ->> 'pageId'::text))) WHERE (op = 'managed-atoms'::text)",
       "op_checkpoints_pkey": "CREATE UNIQUE INDEX op_checkpoints_pkey ON public.op_checkpoints USING btree (op, fingerprint)",
       "op_checkpoints_sync_hold_page_idx": "CREATE INDEX op_checkpoints_sync_hold_page_idx ON public.op_checkpoints USING btree ((((completed_keys -> 0) ->> 'page_id'::text))) WHERE (op = 'sync-hold'::text)",
       "op_checkpoints_updated_at_idx": "CREATE INDEX op_checkpoints_updated_at_idx ON public.op_checkpoints USING btree (updated_at)",
@@ -1726,6 +1771,10 @@
       "pages_source_path_idx": "CREATE INDEX pages_source_path_idx ON public.pages USING btree (source_path) WHERE (source_path IS NOT NULL)",
       "pages_source_path_name_idx": "CREATE INDEX pages_source_path_name_idx ON public.pages USING btree (source_id, regexp_replace(replace(btrim(source_path), chr(92), '/'::text), '^.*/'::text, ''::text)) WHERE (source_path IS NOT NULL)",
       "pages_source_slug_key": "CREATE UNIQUE INDEX pages_source_slug_key ON public.pages USING btree (source_id, slug)",
+      "people_candidate_labels_pkey": "CREATE UNIQUE INDEX people_candidate_labels_pkey ON public.people_candidate_labels USING btree (source_id, candidate_id)",
+      "people_promotion_receipts_claim": "CREATE UNIQUE INDEX people_promotion_receipts_claim ON public.people_promotion_receipts USING btree (source_id, candidate_id) WHERE (state = 'pending'::text)",
+      "people_promotion_receipts_pkey": "CREATE UNIQUE INDEX people_promotion_receipts_pkey ON public.people_promotion_receipts USING btree (id)",
+      "people_promotion_receipts_target": "CREATE INDEX people_promotion_receipts_target ON public.people_promotion_receipts USING btree (source_id, target_slug)",
       "persistence_brain_pkey": "CREATE UNIQUE INDEX persistence_brain_pkey ON public.persistence_brain USING btree (singleton)",
       "persistence_consumers_pkey": "CREATE UNIQUE INDEX persistence_consumers_pkey ON public.persistence_consumers USING btree (host_id, pid, nonce)",
       "persistence_counters_pkey": "CREATE UNIQUE INDEX persistence_counters_pkey ON public.persistence_counters USING btree (key)",
@@ -1738,12 +1787,14 @@
       "persistence_host_bindings_pkey": "CREATE UNIQUE INDEX persistence_host_bindings_pkey ON public.persistence_host_bindings USING btree (worktree_id, host_id)",
       "persistence_local_writers_credential_hash_key": "CREATE UNIQUE INDEX persistence_local_writers_credential_hash_key ON public.persistence_local_writers USING btree (credential_hash)",
       "persistence_local_writers_pkey": "CREATE UNIQUE INDEX persistence_local_writers_pkey ON public.persistence_local_writers USING btree (id)",
+      "persistence_requests_atom_run": "CREATE INDEX persistence_requests_atom_run ON public.persistence_requests USING btree (source_id, ((intent ->> 'runKey'::text))) WHERE ((intent ->> 'kind'::text) ~~ 'managed_atom_%'::text)",
       "persistence_requests_committed_seen": "CREATE INDEX persistence_requests_committed_seen ON public.persistence_requests USING btree (COALESCE(published_at, completed_at)) WHERE (state = 'committed'::text)",
       "persistence_requests_compactable": "CREATE INDEX persistence_requests_compactable ON public.persistence_requests USING btree (completed_at) WHERE ((recovery IS NULL) AND (NOT compacted) AND (state = ANY (ARRAY['committed'::text, 'conflict'::text, 'failed'::text, 'cancelled'::text])))",
       "persistence_requests_created": "CREATE INDEX persistence_requests_created ON public.persistence_requests USING btree (created_at)",
       "persistence_requests_database_pending": "CREATE INDEX persistence_requests_database_pending ON public.persistence_requests USING btree (source_incarnation, sequence) WHERE ((worktree_id IS NULL) AND (state = ANY (ARRAY['queued'::text, 'running'::text, 'recovering'::text])))",
       "persistence_requests_foreground_committed": "CREATE INDEX persistence_requests_foreground_committed ON public.persistence_requests USING btree (worktree_id, sequence) WHERE ((state = 'committed'::text) AND (NOT (COALESCE((intent ->> 'kind'::text), ''::text) ~~ 'managed_sync_%'::text)))",
       "persistence_requests_open": "CREATE INDEX persistence_requests_open ON public.persistence_requests USING btree (worktree_id, sequence) WHERE (state = ANY (ARRAY['queued'::text, 'deferred'::text, 'running'::text, 'recovering'::text]))",
+      "persistence_requests_pass": "CREATE INDEX persistence_requests_pass ON public.persistence_requests USING btree (source_id, ((intent ->> 'passId'::text))) WHERE (intent ? 'passId'::text)",
       "persistence_requests_pending": "CREATE INDEX persistence_requests_pending ON public.persistence_requests USING btree (worktree_id, sequence) WHERE (state = ANY (ARRAY['queued'::text, 'running'::text, 'recovering'::text]))",
       "persistence_requests_pkey": "CREATE UNIQUE INDEX persistence_requests_pkey ON public.persistence_requests USING btree (id)",
       "persistence_requests_principal": "CREATE INDEX persistence_requests_principal ON public.persistence_requests USING btree (principal_kind, principal_id, sequence DESC)",
@@ -1935,6 +1986,7 @@
       "minion_jobs_id_seq": "integer start=1 min=1 max=2147483647 increment=1 cycle=false cache=1 owned_by=minion_jobs.id",
       "minion_lease_pressure_log_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=minion_lease_pressure_log.id",
       "minion_self_fix_log_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=minion_self_fix_log.id",
+      "model_batch_items_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=model_batch_items.id",
       "oauth_grant_audit_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=oauth_grant_audit.id",
       "open_loops_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=open_loops.id",
       "page_aliases_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=page_aliases.id",
@@ -2793,7 +2845,8 @@
           "10 origin text/text NOT NULL",
           "11 home_source_id text/text NULL",
           "12 git_blob text/text NULL",
-          "13 evidence jsonb/jsonb NULL"
+          "13 evidence jsonb/jsonb NULL",
+          "14 git_export text/text NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
@@ -3482,6 +3535,72 @@
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
+      "model_batch_attempts": {
+        "columns": [
+          "1 batch_id text/text NOT NULL",
+          "2 custom_id text/text NOT NULL",
+          "3 item_id bigint/int8 NULL",
+          "4 request_hash text/text NOT NULL",
+          "5 reserved_usd double precision/float8 NOT NULL DEFAULT 0",
+          "6 outcome text/text NULL",
+          "7 usage text/text NULL",
+          "8 settled_usd double precision/float8 NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "model_batch_items": {
+        "columns": [
+          "1 id bigint/int8 NOT NULL DEFAULT nextval('model_batch_items_id_seq'::regclass)",
+          "2 phase text/text NOT NULL",
+          "3 source_id text/text NOT NULL",
+          "4 origin_kind text/text NOT NULL",
+          "5 origin_key text/text NOT NULL",
+          "6 request_hash text/text NOT NULL",
+          "7 generation integer/int4 NOT NULL DEFAULT 1",
+          "8 state text/text NOT NULL",
+          "9 batch_attempts integer/int4 NOT NULL DEFAULT 0",
+          "10 result_body text/text NULL",
+          "11 publication_ref text/text NULL",
+          "12 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "13 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "14 applied_at timestamp with time zone/timestamptz NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "model_batch_source_grants": {
+        "columns": [
+          "1 source_id text/text NOT NULL",
+          "2 source_incarnation text/text NOT NULL",
+          "3 warning_version integer/int4 NOT NULL",
+          "4 granted_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "model_batches": {
+        "columns": [
+          "1 id text/text NOT NULL",
+          "2 provider text/text NOT NULL DEFAULT 'anthropic'::text",
+          "3 provider_batch_id text/text NULL",
+          "4 phase text/text NOT NULL",
+          "5 source_id text/text NOT NULL",
+          "6 source_incarnation text/text NULL",
+          "7 model text/text NOT NULL",
+          "8 scope_fingerprint text/text NOT NULL",
+          "9 state text/text NOT NULL",
+          "10 request_count integer/int4 NOT NULL",
+          "11 manifest_hash text/text NOT NULL",
+          "12 reserved_usd double precision/float8 NOT NULL DEFAULT 0",
+          "13 settled_usd double precision/float8 NOT NULL DEFAULT 0",
+          "14 spend_reservations text/text NULL",
+          "15 last_error text/text NULL",
+          "16 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "17 expires_at timestamp with time zone/timestamptz NULL",
+          "18 ended_at timestamp with time zone/timestamptz NULL",
+          "19 collected_at timestamp with time zone/timestamptz NULL",
+          "20 deleted_at timestamp with time zone/timestamptz NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
       "needs_rederive": {
         "columns": [
           "1 derived_table text/text NOT NULL",
@@ -4008,6 +4127,43 @@
           "57 version_history_gap_at timestamp with time zone/timestamptz NULL",
           "58 content_author text/text NULL",
           "59 content_author_hash text/text NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "people_candidate_labels": {
+        "columns": [
+          "1 source_id text/text NOT NULL",
+          "2 candidate_id text/text NOT NULL",
+          "3 evidence_hash text/text NOT NULL",
+          "4 label text/text NOT NULL",
+          "5 model text/text NOT NULL",
+          "6 suggested_aliases jsonb/jsonb NOT NULL DEFAULT '[]'::jsonb",
+          "7 fact_ids ARRAY/_int8 NOT NULL DEFAULT '{}'::bigint[]",
+          "8 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "people_promotion_receipts": {
+        "columns": [
+          "1 id text/text NOT NULL",
+          "2 source_id text/text NOT NULL",
+          "3 source_incarnation text/text NOT NULL",
+          "4 candidate_id text/text NOT NULL",
+          "5 digest text/text NOT NULL",
+          "6 mode text/text NOT NULL",
+          "7 target_slug text/text NOT NULL",
+          "8 state text/text NOT NULL",
+          "9 step text/text NOT NULL DEFAULT 'page'::text",
+          "10 plan jsonb/jsonb NOT NULL",
+          "11 page_request_id text/text NULL",
+          "12 move_request_id text/text NULL",
+          "13 page_revision text/text NULL",
+          "14 outcome jsonb/jsonb NULL",
+          "15 invalidated_reason text/text NULL",
+          "16 lease_until timestamp with time zone/timestamptz NULL",
+          "17 lease_holder text/text NULL",
+          "18 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "19 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
