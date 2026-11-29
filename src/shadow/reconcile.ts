@@ -539,16 +539,15 @@ export class Reconciler {
    * generation, so it no longer holds the deleted page's rows. At most `REPLACE_RETRIES` times; any other error, and the
    * last refusal, go to the caller unchanged.
    */
-  private async repairInterval(relation: string, lo: string | null, after: readonly string[] | null, read: DigestPlan, size: number): Promise<{ rows: KeysetRow[]; hi: string | null; result: { repaired: number; displaced: number } }> {
-    for (let attempt = 0; ; attempt++) {
-      const generation = nextGeneration();
-      const rows: KeysetRow[] = await this.read((tx) => readKeysetRows(tx, read, after, size));
-      // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.
-      const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
-      try { return { rows, hi, result: await this.interval(relation, lo, hi, read, rows, generation) }; } catch (error) {
-        if ((error as { code?: string }).code !== 'page_not_found' || attempt >= REPLACE_RETRIES) throw error;
-      }
+  private async repairInterval(relation: string, lo: string | null, after: readonly string[] | null, read: DigestPlan, size: number, attempt = 0): Promise<{ rows: KeysetRow[]; hi: string | null; result: { repaired: number; displaced: number } }> {
+    const generation = nextGeneration();
+    const rows: KeysetRow[] = await this.read((tx) => readKeysetRows(tx, read, after, size));
+    // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.
+    const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
+    try { return { rows, hi, result: await this.interval(relation, lo, hi, read, rows, generation) }; } catch (error) {
+      if ((error as { code?: string }).code !== 'page_not_found' || attempt >= REPLACE_RETRIES) throw error;
     }
+    return this.repairInterval(relation, lo, after, read, size, attempt + 1);
   }
 
   /** Repairs `[lo, hi)` when its digest differs; returns the rows changed, missing or extra, and the rows displaced. A clean interval is rewritten too, so its fence stops a follower read that started before this pass from overwriting what it verified. */
