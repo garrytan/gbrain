@@ -6,7 +6,6 @@ aliasCanonicalRefs	alias fan-out reveals private page slugs when excludePrivate 
 cosinesByChunkIds	client picks chunk ids; no ownership check
 countChunklessPagesWithContent	count leaks private page population
 countEmbeddingHeldPages	aggregate count of held pages, no row text; counted across every source and private page, with the scope the client chose
-countInboundLinks	privacy applies only when the client sends excludePrivate true; the server does not check the flag
 countKeywordPages	keyword match count includes private pages without excludePrivate
 countOnboardSignal	scalar count, no row text; counted across every source and private page, with the scope the client chose
 countPagesBy	page count across sources without privacy filter
@@ -17,7 +16,6 @@ countStalePagesForExtraction	extraction maintenance count; no remote caller
 countStaleTakes	takes maintenance count; no remote caller
 countUncomparableFacts	privacy applies only when the client pool scope carries excludePrivate; the server does not check the scope
 countUnconsolidatedFacts	fact count for a chosen source without privacy filter
-countWorldFacts	privacy applies only when the client sends excludePrivate true; source and entity come from the client
 discoverOntologyDimensions	ontology dimensions per chosen source, no grant check
 findAnomalies	page slugs and anomalies unless excludePrivate forced
 findByTitleFuzzy	fuzzy title match enumerates private page titles
@@ -81,14 +79,11 @@ listAllSources	returns host local_path to remote
 listCallOffCueFacts	the fact pool comes from the client scope and (source, entity) pairs; excludePrivate and the source grant are not checked
 listChunklessPagesWithContent	lists private page content without excludePrivate
 listConfigKeys	enumerates owner-token config keys
-listCorePageRows	privacy applies only when the client sends excludePrivate true; the same read without the flag lists every always-load page
 listCorpusSample	random sample exposes private page slugs
 listEmbeddingStateRows	slug-level rows with no privacy filter
 listEnrichCandidates	candidate lists show private thin pages
-listEntityIdentityRows	allowedSources and excludePrivate narrow the answer only when the client sends them; without them every source is returned
 listEntityKeyRows	identity keys; no remote need
 listEvalCaptureFailures	capture failure records; no remote need
-listExactRescanChunks	the page ids come from the client and privacy applies only when the client sends excludePrivate true
 listFactHoldingRefs	any fact id the client names returns its holding page slug and entity, with no pool or privacy check
 listFactSourcePages	any fact id the client names returns its source page, with no pool or privacy check
 listFactsByEntity	facts for any entity and source; no privacy filter
@@ -96,7 +91,6 @@ listFactsBySession	facts for any session and source; no privacy filter
 listFactsKeyset	keyset pages through facts across sources
 listFactsSince	facts since time for any source; no privacy filter
 listFilesForPage	client picks page id; storage paths exposed
-listGlobalPurgeWithdrawals	source and hashes come from the client; private-visibility purge tombstones are returned unless the client sends worldOnly true
 listIdentityDecisions	decisions and evidence for all members
 listLinkSources	per-source link counts with no privacy filter
 listLivePageTitles	returns the title of any live slug the client names, with no page-policy check
@@ -109,9 +103,6 @@ listPinnedQuestions	sourceIds and states come from the client; no sourceIds retu
 listPoolEntityPairs	the entity pairs come from the client pool scope; the source grant is not checked and privacy applies only when the client scope carries excludePrivate
 listPoolUnbackedKeys	the keys and fact pool scope come from the client; privacy applies only when the pool scope carries excludePrivate and the source grant is not checked
 listPrefixSampledPages	prefix sample exposes private slugs
-listReadablePageSlugs	the slugs come from the client; privacy applies only when the client sends excludePrivate true, so a private slug is confirmed as a live page without the flag
-listRecordMetadataRows	privacy applies only when the client sends excludePrivate true; the page ids and referrer sources are the client's
-listRelationshipNoteRows	the link-note rows are filtered only when the client sends excludePrivate true; the page ids and sources are the client's
 listRestrictedIdentityMembers	restricted identity data; no remote need
 listSourceLocalPaths	returns host local paths
 listStaleChunks	stale chunk rows; no remote caller
@@ -123,23 +114,14 @@ livePageIdsAt	client picks slug and source refs
 loadContradictionsTrend	contradiction data; no remote need
 pageCollapseFacts	client picks page id; the server does not check that the caller may read those pages
 pagesLinkingTo	client picks page ids; exposes linking slugs
-probePageTypes	privacy applies only when the client sends excludePrivate true; the slug and source are the client's, so a private page's type is confirmed without the flag
-probeTargetRows	privacy applies only when the client sends excludePrivate true; the slug and source are the client's, so a private page's rows are confirmed without the flag
 projectionRebuildProgress	progress counters only; counted across every source and private page, with the scope the client chose
 readAccessMembers	by-id form answers for any id the client names (display_name, email, kind, groups): household placement looks up stored reader ids, so it cannot be limited to the caller; the list and email forms are refused
-readAdmittedPageDateFields	the page ids come from the client and privacy applies only when the client sends excludePrivate true
 readBeliefCoverageEvents	the source id comes from the client and the coverage event list is source-wide with no caller scope
 readBeliefHistoryRows	source-wide history by the client's source id and cursor; the caller filters it in JS after the raw rows return (scanned and lastScannedId cursors), so the server returns private rows too
-readBriefEditPage	the source and slug come from the client and the read is filtered only by the privacy and eligibility options the client sends
-readBriefEntityPages	the source and entity slugs come from the client and the read is filtered only by the privacy options the client sends
-readBriefTimelineEntry	the page id comes from the client; with privacy none the entry is returned unfiltered
 readCycleLocks	operator job state; no remote need
 readEmbeddingStateCounts	aggregate counts only; counted across every source and private page, with the scope the client chose
 readEntityAnchoredPages	no privacy clause at all: the entity title and anchored pages come back for any id the client names; add the caller's page policy or drop unreadable ids
 readEntityIdentityIdsForPages	any source and slug the client names returns its entity id for a live page, private or not; keep only pages the caller may read
-readEntityInboundEdges	privacy depends on the excludePrivate argument the client sends; force excludePrivate on remote frames
-readEntityNewestFacts	visibility applies only when the client sends remote:true; take the remote mark from the frame, not the arguments
-readExactSnippetChunks	chunk text of a private page leaves the server when the client sends excludePrivate false; force excludePrivate on remote frames
 readFactCacheWatermark	answers withdrawal counts, the latest withdrawal time and a digest of the source's access rules, for any source the client names
 readFolderAccess	readers is a client argument and coverage rows are not filtered to readable sources; pin readers to the caller's bound identity
 readHeldCoverageRows	sync hold rows; no remote need
@@ -147,17 +129,14 @@ readHeldHitRows	page ids and source ids are client arguments; limit them to page
 readLedgerSource	ledger source internals; no remote need
 readLiveSlugs	existence oracle: answers for any slug the client names, private pages included; drop slugs the caller cannot read
 readLocalWriterRow	returns credential hash to remote
-readLongPageSizes	size oracle for private pages by id, set by the client's excludePrivate argument; force excludePrivate on remote frames
 readManagedModeRows	host configuration; no remote need
 readManifest	client picks page id; the server does not check that the caller may read those pages
 readNotifierStatusRows	returns host fields (trace_path, owner_pid, owner_host_id) for any source the client names; limit source ids to readable sources
 readPageAliasRows	slugs are client arguments and identity siblings can be private pages; limit slugs to pages the caller may read
-readPageHiddenFromCaller	the visibility policy is a client argument and the answer tells a hidden page from a missing one; pin the policy to the remote policy
 readPageReferenceDate	existence and date oracle: answers for any source and slug the client names, private pages included; the slug must be readable by the caller
 readPageRevisionAttribution	the page id is a client argument and the writer's principal id comes back for any page; the op checks visibility first, the raw member does not
 readPageSnapshot	page snapshot; privacy flag-gated
 readPageSnapshotsBatch	client picks page refs; no PAGE_ID_GUARDS entry
-readPageSynopses	synopsis of private body text, set by the policy the client sends; force excludePrivate on remote frames and limit refs to readable pages
 readPageTitle	sourceId and slug come from the client; no privacy or member check, so it answers the title of a private, readers-only or soft-deleted page
 readPageTitlesById	page ids come from the client; no privacy or member check, so it answers the title of any page id, soft-deleted ones too
 readPersistenceBrainId	host identity; no remote need
@@ -166,8 +145,6 @@ readPrefixDirs	sourceId and the patterns come from the client; no privacy or mem
 readPrefixTitleMatches	sourceId, patterns and title come from the client; no privacy or member predicate, so it matches private pages by title
 readProjectionReadiness	readiness counters only; counted across every source and private page, with the scope the client chose
 readProjectionReadinessGeneration	generation counter only; counted across every source and private page, with the scope the client chose
-readReferrerGroupRows	the source list and the excludePrivate flag come from the client; a call with excludePrivate false groups the private referrers
-readReferrerRecordCandidates	the source list and the excludePrivate flag come from the client; a call with excludePrivate false lists private records
 readReferrerRecordPages	page ids come from the client; no privacy or member check, so it answers the title and dates of any page id, soft-deleted ones too
 readReflexLiveKeys	sourceIds come from the client (privacy none is served as the caller policy, but the source list is not narrowed); it names live pages of any source the client lists
 readReflexPages	sourceIds come from the client (privacy none is served as the caller policy, but the source list is not narrowed); it reads pages of any source the client lists
@@ -176,8 +153,6 @@ readSeedTitleSlugs	sourceId, types and title come from the client; no privacy or
 readSegmentDerivations	client picks occurrence ids
 readSegmentRegions	page and chunk ids come from the client; no privacy or member check, so it answers the stored byte position of any chunk
 readSegmentTexts	client picks content hashes; no page binding
-readSiblingGroupRows	sourceId, slugs and the excludePrivate flag come from the client; a call with excludePrivate false lists private same-name pages
-readSourcesNotReadable	the readable list and the excludePrivate flag come from the client; the answer is one boolean about other sources, and a call with excludePrivate false counts private pages
 readTextMentionPages	sourceIds and slugs come from the client; no privacy or member predicate, so it lists private pages that name an entity in text
 readTransactionSettings	operator settings; no remote need
 readVolunteerUsage	sourceIds come from the client; aggregate usage counts of any source, no per-caller scoping
@@ -186,12 +161,10 @@ relationalChainHop	client picks page ids; the server does not check that the cal
 relationalFanout	client picks page ids; the server does not check that the caller may read those pages
 resolveAliases	alias resolution reveals private slugs unless excludePrivate forced
 resolveCaseSensitiveAliases	alias rows with no privacy filter
-resolveChainAnchorRows	the slug and the page policy come from the client; a policy that hides nothing resolves a private anchor to its source
 resolveSlugWithAlias	slug resolution reveals private slugs unless excludePrivate forced
 resolveSlugWithAliasDetailed	slug resolution reveals private slugs unless excludePrivate forced
 resolveSlugs	slug list; privacy flag-gated
 resolveSlugsByPaths	path to slug map with no privacy filter
-scanExactBatch	the scan options, with excludePrivate and remote, come from the client; a call with excludePrivate false scans and returns private pages
 searchKeyword	keyword search over private pages unless excludePrivate forced
 searchKeywordChunks	chunk search over private pages unless excludePrivate forced
 searchKeywordPages	page search over private pages unless excludePrivate forced

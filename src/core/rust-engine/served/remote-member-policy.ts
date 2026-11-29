@@ -23,8 +23,9 @@
  * (no page policy) is served `caller` (the caller's own page policy, which itself relaxes only when an operator relaxed
  * privacy for remote reads); `caller` and `floor` pass as sent. Their `sourceIds` stay as the client chose them.
  *
- * The members whose page privacy and sources come from the client's options (served/remote-arg-scope.ts ARG_SCOPES)
- * run with the server's privacy flag and the claim's source grant instead.
+ * The members whose page privacy, fact visibility and sources come from arguments the client chose
+ * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the group-A members of the A1 pin file) run with the server's
+ * page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
  * A local caller's call, and every member off the table, runs unchanged.
  */

@@ -467,6 +467,18 @@ weights of the pages they may read and store their retrieval event for the claim
 every non-owner principal `token_not_owner` and admit the owner token only as the owner's floor, and the session's
 owner-only text and the store's owner gate must stay. A row leaves the file only with a server guard for its member.
 
+Slice g0 (coordinator ruling EMBER-L3-a1-guards) took the 27 group-A rows out with a server guard for each
+(served/remote-arg-scope.ts, `test/rust-served-arg-scope.serial.test.ts` on both served routes). For a remote caller the
+server sets each member's page privacy flag to true (the caller's own page policy), a fact read's visibility to what an
+in-process remote caller sends, and a brief read's page policy `none` to `caller`. It narrows the sources to the claim's
+grant, leaves out a source, ref or target outside the grant, and drops a page id the caller may not read. A call that
+names no granted source, or no ref or id that is left, answers the member's empty answer (not an error) and reads
+nothing. The A1 guard slices name two losses, both fail-closed: on a brain whose operator relaxed privacy for remote
+reads, these members answer less than `get_page` does (they keep the caller's own page policy); and a filtered prefix scan can return fewer rows than its limit (no group-A member is a
+prefix scan). `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`) and
+answers hidden for a source outside the grant; within the grant it still tells its caller whether a page it may not read
+exists, as it does in process.
+
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
 - `server-pinned`: a server guard sets the member's scope. `getPage` reads under the brain's own privacy flag and the
