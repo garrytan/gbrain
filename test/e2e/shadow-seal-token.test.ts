@@ -9,6 +9,13 @@
  * write that began only after the confirmation, are each refused with a named reason (or revoked after the child took
  * the confirmation). Each test fails on the writer-fingerprint seal for its own reason: it asserts the verdict.
  * Regression it catches: a restart trusted because the recorded evidence did not move while an unrecorded write did.
+ * Own-write credit (docs/designs/SHADOW_OWN_WRITE_CREDIT.md): the seal holds over this process's own writes only when
+ * they ran in a followed `engine.transaction` and the wrapper booked them; every other own write, and every foreign
+ * write, still refuses. Regression: a statement outside a followed transaction (top-level SQL, reserved autocommit, a
+ * reserved connection's transaction), a rolled-back transaction, or a client that copies the connection name being
+ * credited, so a foreign write hides behind an own one. Why existing coverage does not catch it: no other test reads
+ * the counters through the seal after a real counted write. Seam: none beyond the engine's own-write request that
+ * the wrapper uses in production; the booking is done by the real wrapper.
  * Needs DATABASE_URL; skips without it. The PREPARE TRANSACTION case needs a server with max_prepared_transactions > 0
  * and runs only when GBRAIN_TEST_PREPARED_DATABASE_URL names one (it is listed as skipped otherwise).
  */
@@ -29,6 +36,9 @@ import { installWriterHooks } from '../../src/shadow/writer-hooks.ts';
 import { confirmSeal, quietSince, sealMark } from '../../src/shadow/seal.ts';
 import * as sealModule from '../../src/shadow/seal.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../../src/shadow/seed.ts';
+import { OWN_WRITE_COUNT, type OwnWriteRequest } from '../../src/core/postgres-engine/own-writes.ts';
+import { creditedEngine, type CreditedEngine } from '../helpers/own-write-credit-harness.ts';
+import { PAGE } from '../helpers/follow-producer.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
 const preparedUrl = process.env.GBRAIN_TEST_PREPARED_DATABASE_URL ?? '';
@@ -182,14 +192,310 @@ d('the seal change token on Postgres', () => {
     expect(await sealAt(basis)).toEqual({ refused: 'writes_since_verified' });
   }, 60_000);
 
-  test('a write by this process after the verified point refuses the seal too (the cost of the strict rule)', async () => {
-    const basis = await readBasis();
+  /**
+   * Own-write credit (docs/designs/SHADOW_OWN_WRITE_CREDIT.md): this process's writes in a followed `engine.transaction`
+   * are counted by the engine and booked by the shadow wrapper once the follow batch was published (`ownWrite`); the
+   * seal then holds over them. Nothing else is credited. `countSealWrites` is reached through the module, so a build
+   * without it fails these tests on their assertions.
+   */
+  const counted = async (carried: string | null = null): Promise<ReturnType<typeof deps> & { own: NonNullable<Awaited<ReturnType<typeof sealModule.countSealWrites>>> }> => {
+    const fn = (sealModule as unknown as { countSealWrites?: typeof sealModule.countSealWrites }).countSealWrites;
+    expect(typeof fn).toBe('function');
+    const own = await fn!(deps(), carried);
+    expect(own).not.toBeNull();
+    return { ...deps(), own: own! };
+  };
+  type Counted = Awaited<ReturnType<typeof counted>>;
+  const wrappers = new WeakMap<object, CreditedEngine<PostgresEngine>>();
+  /** The engine wrapped as `attach.ts` wraps it: follow on, the ledger of this count, the seed's copied relations as the follower's. */
+  const wrapped = (c: Counted): CreditedEngine<PostgresEngine> => {
+    let w = wrappers.get(c.own);
+    if (!w) wrappers.set(c.own, w = creditedEngine(engine, c.own.ledger!, { has: (relation) => c.own.copied!.includes(relation) }));
+    return w;
+  };
+  /** One config write in a followed transaction through the real wrapper; the transaction was booked into the ledger. */
+  const ownWrite = async (c: Counted, key: string): Promise<void> => {
+    const w = wrapped(c);
+    const booked = w.records.length;
+    await w.engine.transaction(async (tx) => { await tx.setConfig(key, '1'); });
+    expect(w.records.length).toBe(booked + 1);
+    expect(w.records.at(-1)!.credited.get('config')?.[0]).toBe(1n);
+  };
+  /** A write by this process outside any followed transaction, its counters flushed when the statement ends. */
+  const uncountedWrite = (key: string): Promise<unknown> =>
+    engine.executeRaw(`WITH w AS (INSERT INTO config (key, value) VALUES ($1, '1') RETURNING 1) SELECT pg_stat_force_next_flush() FROM w`, [key]);
+  const sealOwn = (d: ReturnType<typeof deps>, basis: string | null) =>
+    (sealModule.sealMark as unknown as (d: ReturnType<typeof deps>, basis: string | null) => ReturnType<typeof sealMark>)(d, basis);
+  const appName = async (): Promise<string> => (await engine.executeRaw<{ app: string }>(`SELECT current_setting('application_name') AS app`))[0]!.app;
+  /** `config`'s write counters now, as a seal token reads them. */
+  const configCounters = async (): Promise<{ ins: bigint; upd: bigint; del: bigint }> => {
+    const [row] = await engine.executeRaw<{ ins: string; upd: string; del: string }>(`SELECT n_tup_ins::text AS ins, n_tup_upd::text AS upd, n_tup_del::text AS del FROM pg_stat_user_tables WHERE relname = 'config' AND schemaname = current_schema()`);
+    return { ins: BigInt(row!.ins), upd: BigInt(row!.upd), del: BigInt(row!.del) };
+  };
+  const ownTotal = (c: Counted): bigint => { const n = c.own.ledger!.since(0).get('config') ?? [0n, 0n, 0n]; return n[0] + n[1] + n[2]; };
+
+  test('a write by this process after the verified point, outside a followed transaction (a reserved connection in autocommit), still refuses the seal', async () => {
+    const c = await counted();
+    const basis = await readBasisNow(c);
     await engine.withReservedConnection(async (conn) => {
       await conn.executeRaw(`INSERT INTO config (key, value) VALUES ('own-after-basis', '1')`);
       await conn.executeRaw('SELECT pg_stat_force_next_flush()'); // its counters are flushed when it goes idle
       await conn.executeRaw('SELECT 1');
     });
-    expect(await sealAt(basis)).toEqual({ refused: 'writes_since_verified' });
+    expect(ownTotal(c)).toBe(0n);
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('a write by this process after the verified point through a top-level engine.executeRaw is not counted either: refused (writes_since_verified)', async () => {
+    const c = await counted();
+    const basis = await readBasisNow(c);
+    await uncountedWrite('own-top-level');
+    expect(ownTotal(c)).toBe(0n);
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('only this process wrote after the verified point, in a followed transaction: the seal holds, the token holds the write, and the next start finds it quiet', async () => {
+    const c = await counted();
+    const basis = await readBasisNow(c);
+    expect(typeof basis).toBe('string');
+    await ownWrite(c, 'own-counted');
+    const mark = await sealOwn(c, basis);
+    expect(mark).toHaveProperty('token');
+    const token = (mark as { token: string }).token;
+    expect(token).not.toBe(basis!); // the token holds the own write: the counters as they are at close
+    expect(await quietSince(deps(), token)).toEqual({ ok: true }); // the next session, with nothing of its own counted yet
+  }, 60_000);
+
+  test('an own write made before the verified point is already in the basis and is not counted twice: the seal holds and the token is the basis itself', async () => {
+    const c = await counted();
+    await ownWrite(c, 'own-before-point');
+    const basis = await readBasisNow(c);
+    expect(await sealOwn(c, basis)).toEqual({ token: basis! });
+  }, 60_000);
+
+  test('an own counted write and a foreign write after the verified point: refused (writes_since_verified)', async () => {
+    const c = await counted();
+    const basis = await readBasisNow(c);
+    await ownWrite(c, 'own-with-foreign');
+    const sql = connection('psql-beside-own');
+    await sql`INSERT INTO config (key, value) VALUES ('foreign-beside-own', '1')`;
+    await finish(sql, 'psql-beside-own');
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('a foreign write from a client that copies this process\'s connection name is not counted as own: refused (writes_since_verified)', async () => {
+    const c = await counted();
+    const basis = await readBasisNow(c);
+    await ownWrite(c, 'own-with-copycat');
+    const app = await appName();
+    expect(app.length).toBeGreaterThan(0);
+    const sql = connection(app);
+    const [{ pid }] = await sql<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+    await sql`INSERT INTO config (key, value) VALUES ('copycat-after-basis', '1')`;
+    await sql.end({ timeout: 5 });
+    sockets.splice(sockets.indexOf(sql), 1);
+    const alive = async (): Promise<boolean> => (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid = $1 AND datname = current_database()', [pid]))[0]!.n > 0;
+    for (let i = 0; i < 100 && await alive(); i++) await new Promise((r) => setTimeout(r, 100)); // gone, its counters flushed
+    expect(await alive()).toBe(false);
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('a write by this process before its count started is not counted: refused (writes_since_verified)', async () => {
+    const basis = await readBasisNow(deps());
+    await uncountedWrite('own-before-count');
+    const c = await counted(); // the basis was read before the count: no own point for it, the strict rule
+    await ownWrite(c, 'own-after-count');
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('a write in a reserved connection\'s transaction (the lane the follower is not sent) is not counted, even when it asks for a count: refused (writes_since_verified)', async () => {
+    const c = await counted();
+    const basis = await readBasisNow(c);
+    const req: OwnWriteRequest = { counts: null };
+    await engine.withReservedConnection(async (conn) => {
+      await (conn as typeof conn & { transaction: PostgresEngine['transaction'] }).transaction(async (tx) => {
+        await tx.executeRaw(`INSERT INTO config (key, value) VALUES ('reserved-transaction', '1')`);
+      }, { [OWN_WRITE_COUNT]: req } as never);
+      // Not counted, so nothing forced its flush: flushed here, as it is when the connection goes idle.
+      await conn.executeRaw('SELECT pg_stat_force_next_flush()');
+      await conn.executeRaw('SELECT 1');
+    });
+    expect(req.counts).toBeNull();
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  /** Polls until `config`'s insert counter passed `than` (the backend flushes its counters once it went idle). */
+  const insertedPast = async (than: bigint): Promise<bigint> => {
+    let now = (await configCounters()).ins;
+    for (let i = 0; i < 100 && now <= than; i++) { await new Promise((r) => setTimeout(r, 100)); now = (await configCounters()).ins; }
+    return now;
+  };
+
+  test('a rolled-back followed transaction books nothing, though the server counted its insert: refused (writes_since_verified), and the ledger never exceeds the counter movement', async () => {
+    const c = await counted();
+    const basis = await readBasisNow(c);
+    const was = await configCounters();
+    const w = wrapped(c);
+    await expect(w.engine.transaction(async (tx) => {
+      await tx.setConfig('rolled-back', '1');
+      await tx.executeRaw('SELECT pg_stat_force_next_flush()'); // the aborted insert is counted too, and flushed once the backend goes idle
+      throw new Error('abort');
+    })).rejects.toThrow('abort');
+    expect(await insertedPast(was.ins)).toBeGreaterThan(was.ins); // the server counts the aborted insert
+    expect(w.records.length).toBe(0);
+    expect(ownTotal(c)).toBe(0n);
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('a committed followed transaction beside a rolled-back one: the ledger holds only the committed write, below the counter movement, and the seal refuses', async () => {
+    const c = await counted();
+    const basis = await readBasisNow(c);
+    const was = await configCounters();
+    await ownWrite(c, 'committed-beside-rollback');
+    await expect(wrapped(c).engine.transaction(async (tx) => {
+      await tx.setConfig('rolled-back-beside', '1');
+      await tx.executeRaw('SELECT pg_stat_force_next_flush()');
+      throw new Error('abort');
+    })).rejects.toThrow('abort');
+    const after = await insertedPast(was.ins + 1n);
+    expect(after - was.ins).toBeGreaterThan(ownTotal(c)); // the movement holds the aborted insert too
+    expect(ownTotal(c)).toBe(1n);
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('a sealed relation renamed and replaced after the count started: the own write to the old one does not hide a foreign write to the new one (relation_oid_changed)', async () => {
+    const c = await counted();
+    await engine.executeRaw('ALTER TABLE seal_probe_rel RENAME TO seal_probe_rel_old');
+    await engine.executeRaw('CREATE TABLE seal_probe_rel (id int PRIMARY KEY)');
+    await installWriterHooks(engine, dir);
+    const basis = await readBasisNow(c);
+    expect(typeof basis).toBe('string');
+    // A followed transaction on the old relation, counted under the name it had when the count started (the count reads by oid) and booked by hand: the wrapper would not book a write to a relation the follower does not apply.
+    const bucket = c.own.ledger!.open();
+    const req: OwnWriteRequest = { counts: null };
+    await engine.transaction(async (tx) => { await tx.executeRaw('INSERT INTO seal_probe_rel_old (id) VALUES (1)'); }, { [OWN_WRITE_COUNT]: req } as never);
+    expect(req.counts?.get('seal_probe_rel')?.[0]).toBe(1n);
+    c.own.ledger!.commit(bucket, req.counts!);
+    const sql = connection('psql-into-replacement');
+    await sql`INSERT INTO seal_probe_rel (id) VALUES (1)`;
+    await finish(sql, 'psql-into-replacement');
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'relation_oid_changed' });
+  }, 60_000);
+
+  /** A page and its queued rebuild job, written in a followed transaction through the real wrapper. */
+  const ownPage = async (c: Counted, slug: string): Promise<void> => {
+    const w = wrapped(c);
+    const booked = w.records.length;
+    await w.engine.transaction(async (tx) => { await tx.putPage(slug, PAGE(slug)); });
+    expect(w.records.length).toBe(booked + 1);
+  };
+  const jobRows = async (): Promise<number> => (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM page_projection_jobs'))[0]!.n;
+
+  test('a page saved in a followed transaction is credited with its queued rebuild job (it is carried through the page row): the seal holds', async () => {
+    const c = await counted();
+    const basis = await readBasisNow(c);
+    await ownPage(c, 'people/own-job');
+    expect(await jobRows()).toBe(1);
+    const credited = wrapped(c).records.at(-1)!.credited;
+    expect(credited.get('pages')?.[0]).toBe(1n);
+    expect(credited.get('page_projection_jobs')?.[0]).toBe(1n);
+    const mark = await sealOwn(c, basis);
+    expect(mark).toHaveProperty('token');
+    expect(await quietSince(deps(), (mark as { token: string }).token)).toEqual({ ok: true });
+  }, 60_000);
+
+  test('a rebuild job written outside a followed transaction (a projection worker finishing it) refuses the seal (writes_since_verified)', async () => {
+    await engine.putPage('people/worker-job', PAGE('Worker Job')); // queues its job before the verified point
+    expect(await jobRows()).toBe(1);
+    const c = await counted();
+    const basis = await readBasisNow(c);
+    await engine.executeRaw(`WITH w AS (DELETE FROM page_projection_jobs RETURNING 1) SELECT pg_stat_force_next_flush() FROM w`);
+    expect(await jobRows()).toBe(0);
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('a followed transaction that writes only a job row (its frame holds a relation-level item, no page item) gets no credit: refused (writes_since_verified)', async () => {
+    await engine.putPage('people/job-only', PAGE('Job Only'));
+    // The save's counters are flushed when its backend goes idle (within 1 s). Wait, so only the job delete below can move them
+    // after the verified point; otherwise a late flush of the save refuses the seal for a reason that is not under test.
+    await new Promise((r) => setTimeout(r, 1_500));
+    const c = await counted();
+    const basis = await readBasisNow(c);
+    const w = wrapped(c);
+    await w.engine.transaction(async (tx) => { await tx.executeRaw('DELETE FROM page_projection_jobs'); });
+    expect(await jobRows()).toBe(0);
+    expect(w.records.length).toBe(1);
+    expect(w.records[0]!.credited.size).toBe(0);
+    expect(await sealOwn(c, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('the next session writes during its confirmation: counted from the carried token, confirmed, and its own close seals again', async () => {
+    const first = await counted();
+    const basis = await readBasisNow(first);
+    await ownWrite(first, 'first-session');
+    const token = ((await sealOwn(first, basis)) as { token: string }).token;
+    expect(typeof token).toBe('string');
+    const next = await counted();
+    const { calls, rpc } = fakeRpc(token, async () => { await ownWrite(next, 'next-session-confirm'); });
+    expect(await confirmSeal({ ...next, rpc })).toEqual({ doubt: null, basis: token });
+    expect(calls.map((x) => x.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
+    await ownWrite(next, 'next-session-later');
+    const closed = await sealOwn(next, token);
+    expect(closed).toHaveProperty('token');
+    expect(await quietSince(deps(), (closed as { token: string }).token)).toEqual({ ok: true });
+  }, 60_000);
+
+  /**
+   * A serving process writes at start-up (its config update) before it asks the child for the carried seal. The seal's
+   * token is read from disk before the process connects (attach.ts), so `countSealWrites(d, token)` counts those writes
+   * against it; without it they refuse the confirmation.
+   */
+  const carriedSeal = async (key: string): Promise<string> => {
+    const first = await counted();
+    const basis = await readBasisNow(first);
+    await ownWrite(first, key);
+    const mark = await sealOwn(first, basis);
+    expect(mark).toHaveProperty('token');
+    return (mark as { token: string }).token;
+  };
+
+  test('the next session writes at start-up, before it asks for the carried seal: counted from the token read at attach, confirmed', async () => {
+    const token = await carriedSeal('carried-first');
+    const next = await counted(token);
+    await ownWrite(next, 'carried-start-up'); // before the 'state' call: the count from the confirmation on would miss it
+    const { calls, rpc } = fakeRpc(token);
+    expect(await confirmSeal({ ...next, rpc })).toEqual({ doubt: null, basis: token });
+    expect(calls.map((x) => x.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
+  }, 60_000);
+
+  test('control: the same start-up write, counted only from the confirmation on, refuses (writes_since_seal)', async () => {
+    const token = await carriedSeal('uncarried-first');
+    const next = await counted();
+    await ownWrite(next, 'uncarried-start-up');
+    const { calls, rpc } = fakeRpc(token);
+    await confirmSeal({ ...next, rpc });
+    expect(calls.filter((x) => x.method === 'confirmSeal').map((x) => x.args)).toEqual([{ db_at: token, ok: false, reason: 'writes_since_seal' }]);
+  }, 60_000);
+
+  test('a foreign write beside the start-up write, counted from the carried token, still refuses (writes_since_seal)', async () => {
+    const token = await carriedSeal('carried-foreign-first');
+    const next = await counted(token);
+    await ownWrite(next, 'carried-foreign-start-up');
+    const sql = connection('psql-at-start-up');
+    await sql`INSERT INTO config (key, value) VALUES ('foreign-at-start-up', '1')`;
+    await finish(sql, 'psql-at-start-up');
+    const { calls, rpc } = fakeRpc(token);
+    await confirmSeal({ ...next, rpc });
+    expect(calls.filter((x) => x.method === 'confirmSeal').map((x) => x.args)).toEqual([{ db_at: token, ok: false, reason: 'writes_since_seal' }]);
+  }, 60_000);
+
+  test('a start-up write that is not in a followed transaction (top-level SQL), counted from the carried token, still refuses (writes_since_seal)', async () => {
+    const token = await carriedSeal('carried-uncounted-first');
+    const next = await counted(token);
+    await uncountedWrite('carried-uncounted-start-up');
+    const { calls, rpc } = fakeRpc(token);
+    await confirmSeal({ ...next, rpc });
+    expect(calls.filter((x) => x.method === 'confirmSeal').map((x) => x.args)).toEqual([{ db_at: token, ok: false, reason: 'writes_since_seal' }]);
   }, 60_000);
 
   test('with no verified point the close does not seal (no_verified_mark)', async () => {

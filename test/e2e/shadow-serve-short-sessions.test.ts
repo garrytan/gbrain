@@ -90,24 +90,40 @@ async function childGone(): Promise<void> {
   throw new Error('the shadow child did not exit within 15 s of the serve session');
 }
 
-/** One MCP stdio serve session of about `ms`: connect, list pages (optionally write one), idle, close. */
-async function serve(tag: string, o: { write?: boolean; ms?: number } = {}): Promise<{ from: number; to: number }> {
+/**
+ * One MCP stdio serve session of about `ms`: connect, list pages (optionally save once, `writeAfterMs` in: a whole page,
+ * or a tag on `tagPage`; and optionally read status once, `peekAtMs` in), idle, close.
+ */
+async function serve(tag: string, o: { write?: boolean; ms?: number; writeAfterMs?: number; tagPage?: string; peekAtMs?: number } = {}): Promise<{ from: number; to: number; saveMs: number | null; peek: Snapshot | null }> {
   const log = openSync(join(home, `serve-${tag}.log`), 'a');
   const transport = new StdioClientTransport({ command: 'bun', args: ['--no-env-file', CLI, 'serve'], cwd: ROOT, env, stderr: log });
   const client = new Client({ name: 'short-sessions', version: '1.0.0' }, { capabilities: {} });
   const from = Date.now();
+  let saveMs: number | null = null;
+  let peek: Snapshot | null = null;
+  const at = async (ms: number): Promise<void> => { const wait = ms - (Date.now() - from); if (wait > 0) await Bun.sleep(wait); };
+  const save = async (): Promise<void> => {
+    await at(o.writeAfterMs ?? 0);
+    const t = performance.now();
+    const r = o.tagPage
+      ? await client.callTool({ name: 'add_tag', arguments: { slug: o.tagPage, tag } })
+      : await client.callTool({ name: 'put_page', arguments: { slug: `sessions/${tag}`, content: `---\ntitle: Session ${tag}\ntype: concept\n---\n\n# Session ${tag}\n\nbody\n` } });
+    expect(r.isError ?? false).toBe(false);
+    saveMs = Math.round(performance.now() - t);
+  };
+  const look = async (): Promise<void> => { await at(o.peekAtMs!); peek = snapshot(); };
   try {
     await client.connect(transport);
-    if (o.write) await client.callTool({ name: 'put_page', arguments: { slug: `sessions/${tag}`, content: `---\ntitle: Session ${tag}\ntype: concept\n---\n\n# Session ${tag}\n\nbody\n` } });
+    const steps = [...(o.write ? [{ ms: o.writeAfterMs ?? 0, run: save }] : []), ...(o.peekAtMs !== undefined ? [{ ms: o.peekAtMs, run: look }] : [])];
+    for (const step of steps.sort((a, b) => a.ms - b.ms)) await step.run();
     await client.callTool({ name: 'list_pages', arguments: {} });
-    const left = (o.ms ?? SESSION_MS) - (Date.now() - from);
-    if (left > 0) await Bun.sleep(left);
+    await at(o.ms ?? SESSION_MS);
   } finally {
     await client.close().catch(() => undefined);
     closeSync(log);
   }
   await childGone();
-  return { from, to: Date.now() };
+  return { from, to: Date.now(), saveMs, peek };
 }
 
 const describeIf = hasDatabase() && HAVE_ADDON ? describe : describe.skip;
@@ -199,6 +215,54 @@ describeIf('short MCP serve sessions on Postgres', () => {
     expect(after.clean).toBe(0);
   }, 60_000);
 
+  /**
+   * Own-write credit measured through real serve sessions (docs/designs/SHADOW_OWN_WRITE_CREDIT.md). What this test
+   * answers, in the four questions of test/TESTING.md:
+   *  1. Behavior: back-to-back writing sessions (a page save, quiet sessions, tag saves early and late in a session)
+   *     each end with a valid watermark, and a session ends sealed only when a full pass of its own ran after its
+   *     writes.
+   *  2. Breaks if: a session ends valid on a stale carried seal, or seals over a write that no full pass and no
+   *     credited transaction covered.
+   *  3. Kind: a measurement run against a real database, the real addon and real `gbrain serve` children; it asserts
+   *     the outcome measured today and logs the rest as `own-write seal measurement`.
+   *  4. Not covered: other pool sizes, a slow primary, and the per-write credit (seal-token and census tests).
+   *
+   * The measured outcome is narrower than the design's goal of each next session confirming a carried seal. Two
+   * writes of a real session get no credit under the rule: the persistence maintenance record every consumer writes
+   * about 0.2 s after connect (`engine.setConfig` at top level, compaction-pass.ts, an autocommit write), and a tag
+   * save through the serving process (measured below; why it gets no credit is not established here: the save runs
+   * through the persistence write path and may not be a followed outermost `engine.transaction`). So a session that confirmed the carried seal still ends `not_sealed:writes_since_verified`,
+   * and the session after it runs a full pass. The late tag saves below are the clean case: the start-up write is
+   * before their full pass, so the refusal can only come from the save. Flip these expectations when those writes
+   * are credited.
+   */
+  test('writing sessions in a row: every session ends valid, a session seals only over a full pass of its own, and a save after the pass leaves the seal refused', async () => {
+    if (!snapshot().valid) await serve('settle-3');
+    expect(snapshot().valid).toBe(true);
+    const plan: Array<{ tag: string; o: Parameters<typeof serve>[1] }> = [
+      { tag: 'page-save', o: { write: true, writeAfterMs: 0 } },
+      { tag: 'quiet-after-page', o: {} },
+      { tag: 'tag-save-0', o: { write: true, writeAfterMs: 7_000, tagPage: 'sessions/page-save' } },
+      { tag: 'tag-save-1', o: { write: true, writeAfterMs: 7_000, tagPage: 'sessions/page-save' } },
+      { tag: 'tag-save-2', o: { write: true, writeAfterMs: 0, tagPage: 'sessions/page-save' } },
+      { tag: 'quiet-after-tags', o: {} },
+    ];
+    const runs: Array<{ session: string; start: string; valid_at_4s: boolean; end: string; valid: boolean; full_passes: number; save_ms: number | null; lag_ms: number | null }> = [];
+    const outcome = (s: Snapshot | null): string => s?.seal ? `${s.seal.outcome}${s.seal.reason ? `:${s.seal.reason}` : ''}` : 'none';
+    for (const { tag, o } of plan) {
+      const s = await serve(tag, { ...o, peekAtMs: 4_000 });
+      const snap = snapshot();
+      runs.push({ session: tag, start: outcome(s.peek), valid_at_4s: s.peek?.valid === true, end: outcome(snap), valid: snap.valid, full_passes: fullPassesIn(snap, s.from, s.to).length, save_ms: s.saveMs, lag_ms: snap.through ? s.to - Date.parse(snap.through) : null });
+    }
+    console.log(`own-write seal measurement ${JSON.stringify(runs)}`);
+    expect(runs.map((r) => r.valid)).toEqual(plan.map(() => true));
+    // A seal at close rests on a full pass of the session's own: nothing credits a save made through the serving process.
+    for (const r of runs) if (r.end === 'sealed') expect({ session: r.session, full_passes: r.full_passes >= 1 }).toEqual({ session: r.session, full_passes: true });
+    // The first saves of a session, before its pass, are covered by that pass: the session seals.
+    expect(runs.filter((r) => r.session === 'tag-save-2' || r.session === 'page-save').map((r) => r.end)).toEqual(['sealed', 'sealed']);
+    // A save made after the session's verified point is not credited: the close refuses.
+    expect(runs.filter((r) => r.session.startsWith('tag-save-') && r.session !== 'tag-save-2').map((r) => r.end)).toEqual(['not_sealed:writes_since_verified', 'not_sealed:writes_since_verified']);
+  }, 150_000);
   test('a quick clean manual reconcile seals, and the next quiet session confirms it without a full pass', async () => {
     // The command opens the primary (a startup query on its pool) and finishes its pass well inside the pool's idle
     // timeout, so that connection is still open and was used moments ago when it seals. It is the command's own, so
