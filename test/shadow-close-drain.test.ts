@@ -221,9 +221,11 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     expect(Date.now() - started).toBeLessThan(5_000);
   }, 60_000);
 
-  // A relation the drain could not repair in time stays owed: the child still holds its obligation (the sealed file lists the
-  // relation as dirty), and the watermark stays invalid over it, so the next session repairs it with a full pass.
-  test('a relation the drain timed out on stays owed: the obligation is kept and the watermark is not left valid', async () => {
+  // A relation the drain could not repair in time stays owed. The child is held at the store, so it never reads the close's
+  // seal line: the file keeps no seal and an invalid watermark, and the next session starts with a full obligation, which
+  // repairs the row. (A child that did read the seal would list the relation under `seal.dirty`; the close never reports a
+  // repaired relation it did not repair.)
+  test('a relation the drain timed out on stays owed: no seal is written over it and the watermark stays invalid', async () => {
     const never = gate();
     const s = await open(() => never.wait);
     cleanups.push(() => never.open());
@@ -232,8 +234,9 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     await s.primary.disconnect();
     expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(false);
     const file = readFollowerFile(s.dir)!;
-    expect(Object.keys(file.seal?.dirty ?? {})).toEqual(['timeline_entries']); // the obligation the next session takes over
-    expect(file.watermark).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty' });
+    expect(file.seal).toBeUndefined();
+    expect(file.watermark.valid).toBe(false);
+    expect(dirtyPassesFor(s.dir, 'timeline_entries')).toHaveLength(0);
   }, 60_000);
 });
 
