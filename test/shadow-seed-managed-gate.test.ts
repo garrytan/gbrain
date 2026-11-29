@@ -141,11 +141,18 @@ describe('engine shadow seed on a managed-storage brain', () => {
 
 describe('a brain whose storage mode cannot be read does not block the seed', () => {
   const unread = (reason: string) => ({ managed: null, checked_at: NOW.toISOString(), reason });
-  /** The brain, except that its first raw query (the seed's mode read, made right before the snapshot) answers as `first`; every later query is the real one. */
+  /**
+   * The brain, except that its first query on `persistence_brain` (the seed's mode read, made right before the snapshot)
+   * answers as `first`; every other query is the real one. The disk check's row counts run earlier, so the mode read is
+   * found by its table, not by its position.
+   */
   const readFailing = (first: () => Promise<unknown>): (() => Promise<BrainEngine>) => async () => {
-    let calls = 0;
+    let answered = false;
     return Object.create(primary, {
-      executeRaw: { value: (...a: unknown[]) => (calls++ === 0 ? first() : (primary.executeRaw as (...x: unknown[]) => unknown)(...a)) },
+      executeRaw: { value: (...a: unknown[]) => {
+        if (!answered && /persistence_brain/.test(String(a[0]))) { answered = true; return first(); }
+        return (primary.executeRaw as (...x: unknown[]) => unknown)(...a);
+      } },
       transaction: { value: (...a: unknown[]) => (primary.transaction as (...x: unknown[]) => unknown)(...a) },
       disconnect: { value: async () => undefined },
     }) as BrainEngine;

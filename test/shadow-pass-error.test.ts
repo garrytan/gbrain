@@ -61,6 +61,14 @@ describe('safePassError', () => {
     expect(safePassError(null, `not_owner: ${SENTINEL}`)).toBe('repair:not_owner');
   });
 
+  test("gbrain's own fixed messages keep their meaning; any other plain Error text stays failed", () => {
+    expect(classifyPassError('Error: reconciler stopped')).toEqual({ phase: 'repair', code: 'stopped' });
+    expect(classifyPassError('Error: timeout')).toEqual({ phase: 'repair', code: 'timeout' });
+    expect(classifyPassError('Error: timeout after a row value')).toEqual({ phase: 'repair', code: 'failed' });
+    expect(classifyPassError('Error: reconciler stopped ' + SENTINEL)).toEqual({ phase: 'repair', code: 'failed' });
+    expect(safePassError(null, 'Error: reconciler stopped')).toBe('repair:stopped');
+  });
+
   test('a stopped pass repair error in the raw 120-character shape is sanitized at the append boundary', () => {
     const dir = tmp();
     appendPass(dir, {

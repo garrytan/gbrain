@@ -24,6 +24,11 @@ import { join } from 'node:path';
 const CODE = /^[A-Za-z][A-Za-z0-9_]{0,63}$|^[0-9A-Z]{5}$/;
 const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 const SAFE = /^[a-z][a-z0-9_]{0,31}:(?:[A-Za-z][A-Za-z0-9_]{0,63}|[0-9A-Z]{5})(?: relation=[a-z_][a-z0-9_]{0,62})?(?: trace=[0-9a-f]{12})?$/;
+/**
+ * Fixed messages gbrain's own code throws as a plain `Error` (no code), mapped to a code: the reconciler's read after
+ * `stop()` and the shadow child's RPC deadline. They hold no row value, so their meaning survives sanitizing.
+ */
+const OWN_MESSAGES: Readonly<Record<string, string>> = { 'reconciler stopped': 'stopped', timeout: 'timeout' };
 /** The raw text kept per trace, so one huge message cannot fill the disk. */
 const TRACE_RAW_MAX = 2000;
 
@@ -50,9 +55,11 @@ export function classifyPassError(raw: string): SafePassError {
   const colon = raw.indexOf(':');
   const head = (colon >= 0 ? raw.slice(0, colon) : raw).trim();
   const relation = /relation "([^"]{1,63})"/.exec(raw)?.[1];
+  // A plain Error carries no code; a message gbrain itself throws with fixed text keeps its meaning as a code.
+  const own = head === 'Error' && colon >= 0 ? OWN_MESSAGES[raw.slice(colon + 1).trim()] : undefined;
   return {
     phase: 'repair',
-    code: CODE.test(head) && head !== 'Error' ? head : 'failed',
+    code: own ?? (CODE.test(head) && head !== 'Error' ? head : 'failed'),
     ...(relation && IDENT.test(relation) ? { relation } : {}),
   };
 }
