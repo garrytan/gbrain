@@ -23,7 +23,7 @@ const MANAGED_SEGMENTS = [sep + 'plugins' + sep + 'cache' + sep, sep + 'plugins'
 export const draftsRoot = (env: NodeJS.ProcessEnv) => join(resolverHome(env), 'skill-drafts');
 
 export function draftTemplate(name: string, description: string): string {
-  const title = name.split('-').map(w => w[0]!.toUpperCase() + w.slice(1)).join(' ');
+  const title = name.split('-').filter(Boolean).map(w => w[0]!.toUpperCase() + w.slice(1)).join(' ');
   return ['---', 'name: ' + name, 'description: ' + JSON.stringify(description || 'TODO: what this skill does and when to use it, in one or two sentences.'), 'triggers:', '  - "TODO: a phrase the user says"', '---', '', '# ' + title, '', '## When to use', '', '## Steps', '', '1. ', '', '## Done when', '', ''].join('\n');
 }
 
@@ -31,8 +31,9 @@ export function createDraft(name: string, opts: { description?: string; env: Nod
   if (!NAME_RE.test(name)) throw new SkillCheckError('skill_draft_exists', 'A draft name must be lowercase letters, digits and dashes (up to 64): "' + name + '".', 'Pick a name like weekly-report.');
   const root = draftsRoot(opts.env);
   const dir = join(root, name);
-  if (existsSync(dir)) throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + dir + '.', 'Edit that draft, or remove it first: rm -r ' + dir);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const exists = () => new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + dir + '.', 'Edit that draft, or remove it first: rm -r ' + dir);
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw exists(); throw e; }
   writeFileSync(join(dir, 'SKILL.md'), draftTemplate(name, opts.description ?? ''), { mode: 0o600 });
   writeFileSync(join(dir, EXAMPLES_FILE), JSON.stringify({ examples: ['TODO: a request worded differently from the triggers', 'TODO: another', 'TODO: a third'] }, null, 2) + '\n', { mode: 0o600 });
   return { dir, files: ['SKILL.md', EXAMPLES_FILE] };
@@ -56,10 +57,17 @@ export interface ActivateResult {
   record_note: string;
 }
 
+function nearestRealAncestor(p: string): string {
+  let cur = resolvePath(p);
+  const rest: string[] = [];
+  while (!existsSync(cur) && dirname(cur) !== cur) { rest.unshift(basename(cur)); cur = dirname(cur); }
+  return join(realpathSync(cur), ...rest);
+}
+
 function assertWritableSkillsDir(skillsDir: string): string {
   if (!isAbsolute(skillsDir)) throw new TypeError('skillsDir must be an absolute path: ' + skillsDir);
   const managed = (p: string) => MANAGED_SEGMENTS.some(s => (p + sep).includes(s));
-  if (managed(resolvePath(skillsDir))) throw new SkillCheckError('skill_managed_readonly', resolvePath(skillsDir) + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
+  if (managed(resolvePath(skillsDir)) || managed(nearestRealAncestor(skillsDir))) throw new SkillCheckError('skill_managed_readonly', resolvePath(skillsDir) + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
   mkdirSync(skillsDir, { recursive: true });
   const real = realpathSync(skillsDir);
   if (managed(real)) throw new SkillCheckError('skill_managed_readonly', real + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
@@ -73,6 +81,7 @@ function assertWritableSkillsDir(skillsDir: string): string {
  * version history lives in the folder); dot files sit outside the inventory.
  */
 function replaceInPlace(staging: string, target: string, files: string[], rnd: string): void {
+  files = files.filter(p => p.split(sep)[0] !== 'skillopt');
   const keep = new Set(files);
   const drop = skillInventory(target).files.map(f => f.path).filter(p => !keep.has(p) && p.split(sep)[0] !== 'skillopt');
   for (const p of [...files, ...drop]) {

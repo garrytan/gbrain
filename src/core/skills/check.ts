@@ -13,7 +13,7 @@
  */
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve as resolvePath } from 'node:path';
 import { parseSkillDoc, yamlFields } from './resolver/frontmatter.ts';
 import { scanText } from '../secret-scan.ts';
@@ -33,6 +33,7 @@ export const OVERLAP_ADVISORY = 0.75;
 export const STOLEN_SHARE_ADVISORY = 1 / 3;
 export const EXAMPLES_FILE = '.gbrain-examples.json';
 export const CHECK_RECEIPT_FILE = '.gbrain-check.json';
+const EXAMPLES_MAX_BYTES = 64 * 1024;
 const NEAREST_MAX = 10;
 const PHRASES_PER_SKILL = 8;
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -68,8 +69,10 @@ export class SkillCheckError extends Error {
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 
 /** Every regular file under dir (dot entries and node_modules skipped), bounded; a symlink or an oversize tree is a lint error, never followed. */
-export function skillInventory(dir: string): { files: InventoryFile[]; lint: LintFinding[] } {
+/** Reads each file once; contents holds those exact bytes, so lint, the secret scan and the copy all see what was hashed. */
+export function skillInventory(dir: string): { files: InventoryFile[]; lint: LintFinding[]; contents: Map<string, Buffer> } {
   const files: InventoryFile[] = [];
+  const contents = new Map<string, Buffer>();
   const lint: LintFinding[] = [];
   let total = 0;
   const walk = (d: string, depth: number) => {
@@ -85,24 +88,25 @@ export function skillInventory(dir: string): { files: InventoryFile[]; lint: Lin
       }
       if (!ent.isFile()) continue;
       if (files.length >= INVENTORY_MAX_FILES) { lint.push({ code: 'skill_tree_too_large', level: 'error', message: 'More than ' + INVENTORY_MAX_FILES + ' files.' }); return; }
+      if (total + statSync(p).size > INVENTORY_MAX_BYTES) { lint.push({ code: 'skill_tree_too_large', level: 'error', message: 'More than ' + INVENTORY_MAX_BYTES + ' bytes of files.' }); return; }
       const buf = readFileSync(p);
       total += buf.length;
       if (total > INVENTORY_MAX_BYTES) { lint.push({ code: 'skill_tree_too_large', level: 'error', message: 'More than ' + INVENTORY_MAX_BYTES + ' bytes of files.' }); return; }
       if (buf.includes(0) || !isUtf8(buf)) lint.push({ code: 'skill_file_unscannable', level: 'error', message: rel + ' is not UTF-8 text, so it cannot be scanned for secrets; a skill folder holds text files only.' });
       files.push({ path: rel, sha256: sha256(buf), bytes: buf.length });
+      contents.set(rel, buf);
     }
   };
   walk(dir, 0);
-  return { files, lint };
+  return { files, lint, contents };
 }
 
 export const inventoryHash = (files: readonly InventoryFile[]) => sha256(files.map(f => f.path + '\0' + f.sha256).join('\n'));
 
-function lintSkill(dir: string, files: readonly InventoryFile[]): { lint: LintFinding[]; name: string | null; triggers: string[]; text: string } {
+function lintSkill(dir: string, files: readonly InventoryFile[], contents: Map<string, Buffer>): { lint: LintFinding[]; name: string | null; triggers: string[]; text: string } {
   const lint: LintFinding[] = [];
-  const md = join(dir, 'SKILL.md');
   if (!files.some(f => f.path === 'SKILL.md')) return { lint: [{ code: 'skill_md_missing', level: 'error', message: 'No SKILL.md in ' + dir + '.' }], name: null, triggers: [], text: '' };
-  const text = readFileSync(md, 'utf8');
+  const text = contents.get('SKILL.md')!.toString('utf8');
   if (Buffer.byteLength(text) > SKILL_MD_MAX_BYTES) lint.push({ code: 'skill_md_too_large', level: 'error', message: 'SKILL.md is ' + Buffer.byteLength(text) + ' bytes; the limit is ' + SKILL_MD_MAX_BYTES + '.' });
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text.replace(/^\uFEFF/, ''));
   const fm = m ? yamlFields(m[1]!) : null;
@@ -119,19 +123,22 @@ function lintSkill(dir: string, files: readonly InventoryFile[]): { lint: LintFi
   return { lint, name, triggers, text };
 }
 
-function readExamples(dir: string, extra: readonly string[]): { examples: string[]; lint: LintFinding[] } {
+function readExamples(dir: string, extra: readonly string[]): { examples: string[]; lint: LintFinding[]; raw: string } {
   const lint: LintFinding[] = [];
   let fromFile: string[] = [];
+  let raw = '';
   const p = join(dir, EXAMPLES_FILE);
-  if (existsSync(p)) {
+  if (existsSync(p) && lstatSync(p).isFile() && statSync(p).size > EXAMPLES_MAX_BYTES) lint.push({ code: 'skill_examples_invalid', level: 'error', message: EXAMPLES_FILE + ' is over ' + EXAMPLES_MAX_BYTES + ' bytes.' });
+  else if (existsSync(p) && lstatSync(p).isFile()) {
+    raw = readFileSync(p, 'utf8');
     try {
-      const doc = JSON.parse(readFileSync(p, 'utf8')) as { examples?: unknown };
+      const doc = JSON.parse(raw) as { examples?: unknown };
       fromFile = Array.isArray(doc.examples) ? doc.examples.filter((x): x is string => typeof x === 'string' && x.trim() !== '' && !/\bTODO\b/.test(x)) : [];
     } catch { lint.push({ code: 'skill_examples_invalid', level: 'warn', message: EXAMPLES_FILE + ' is not valid JSON ({"examples": ["..."]}).' }); }
   }
   const examples = [...new Set([...fromFile, ...extra].map(s => s.trim()).filter(Boolean))].slice(0, 20);
   if (examples.length < 3) lint.push({ code: 'skill_examples_missing', level: 'warn', message: 'Fewer than 3 example requests; write 3 to 5 in ' + EXAMPLES_FILE + ', worded differently from the triggers, so check can test real routing.' });
-  return { examples, lint };
+  return { examples, lint, raw };
 }
 
 /** The folders a harness loads user skills from: the built catalog's source when there is one, else the harness defaults. */
@@ -165,22 +172,25 @@ export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<Ch
   const harness = opts.harness ?? null;
   const target = opts.target ?? 'local';
   const inv = skillInventory(dir);
-  const base = lintSkill(dir, inv.files);
+  const base = lintSkill(dir, inv.files, inv.contents);
   const ex = readExamples(dir, opts.examples ?? []);
   const lint = [...inv.lint, ...base.lint, ...ex.lint];
 
   const allow = loadWorkspaceAllowlist(dir);
-  const secrets = inv.files.flatMap(f => scanText(readFileSync(join(dir, f.path), 'utf8'), { allowlist: allow, workspaceRoot: dir }).map(s => ({ file: f.path, line: s.line, pattern: s.pattern })));
+  const secrets = [
+    ...inv.files.flatMap(f => scanText(inv.contents.get(f.path)!.toString('utf8'), { allowlist: allow, workspaceRoot: dir }).map(s => ({ file: f.path, line: s.line, pattern: s.pattern }))),
+    ...scanText([ex.raw, ...(opts.examples ?? [])].join('\n'), { allowlist: allow, workspaceRoot: dir }).map(s => ({ file: EXAMPLES_FILE, line: s.line, pattern: s.pattern })),
+  ];
 
   const routing = { own_phrases: base.triggers.length, routed: 0, examples: ex.examples.length, examples_routed: 0, misses: [] as string[] };
   const overlap: OverlapRow[] = [];
   const hd = harnessDirs(harness, home, opts.env);
-  if (base.name && !lint.some(l => l.level === 'error' && l.code.startsWith('skill_md'))) {
+  if (base.name && NAME_RE.test(base.name) && secrets.length === 0 && !lint.some(l => l.level === 'error' && l.code.startsWith('skill_md'))) {
     const tmp = join(home, 'skill-checks', 'tmp-' + randomBytes(6).toString('hex'));
     try {
       const src = join(tmp, 'draft', base.name);
       mkdirSync(src, { recursive: true, mode: 0o700 });
-      for (const f of inv.files) { mkdirSync(dirname(join(src, f.path)), { recursive: true }); copyFileSync(join(dir, f.path), join(src, f.path)); }
+      for (const f of inv.files) { mkdirSync(dirname(join(src, f.path)), { recursive: true }); writeFileSync(join(src, f.path), inv.contents.get(f.path)!, { mode: 0o600 }); }
       const rhome = join(tmp, 'home');
       mkdirSync(rhome, { recursive: true, mode: 0o700 });
       await buildSkillIndex({ catalog: 'check', dirs: [join(tmp, 'draft'), ...hd.dirs] }, { home: rhome, env: opts.env });
@@ -189,7 +199,7 @@ export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<Ch
       for (const t of base.triggers.slice(0, 20)) { if (await hits(t)) routing.routed++; else routing.misses.push(t); }
       for (const e of ex.examples) { if (await hits(e)) routing.examples_routed++; else routing.misses.push(e); }
       const others = readDirSources(hd.dirs).skills.filter(s => s.id !== base.name);
-      const mine = tokens([base.name, ...base.triggers, readFileSync(join(dir, 'SKILL.md'), 'utf8').slice(0, 2000)].join(' '));
+      const mine = tokens([base.name, ...base.triggers, base.text.slice(0, 2000)].join(' '));
       const nearest = others.map(s => ({ s, j: jaccard(mine, skillWords(s)) })).filter(x => x.j > 0).sort((a, b) => b.j - a.j).slice(0, NEAREST_MAX);
       for (const { s, j } of nearest) {
         const phrases = s.triggers.slice(0, PHRASES_PER_SKILL);
@@ -219,6 +229,8 @@ export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<Ch
 
 /** Writes the receipt beside the draft (a dot file: harnesses and the resolver skip it, and activate never copies it). */
 export function writeCheckReceipt(r: CheckResult): void {
-  writeFileSync(join(r.dir, CHECK_RECEIPT_FILE), JSON.stringify(r) + '\n', { mode: 0o600 });
+  const tmpFile = join(r.dir, CHECK_RECEIPT_FILE + '.tmp-' + randomBytes(4).toString('hex'));
+  writeFileSync(tmpFile, JSON.stringify(r) + '\n', { mode: 0o600, flag: 'wx' });
+  renameSync(tmpFile, join(r.dir, CHECK_RECEIPT_FILE));
 }
 
