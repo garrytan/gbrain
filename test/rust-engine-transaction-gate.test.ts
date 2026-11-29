@@ -308,4 +308,48 @@ describe('Rust engine writer gate', () => {
     expect(await within(brain.engine.disconnect(), 15_000)).toBe('resolved');
     expect(await within(tx, 1_000)).toBe('rejected:engine_closed');
   }, 30_000);
+
+  withAddon('a write still pending when its nested transaction fails is rolled back with it', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    // A source_path makes putPage read the sources before its native write, so the write is still pending when the
+    // callback throws.
+    const pendingNote = { ...NOTE, source_path: 'pending/page.md' };
+    let pending: Promise<unknown> | null = null;
+    const outer = brain.engine.transaction(async (tx) => {
+      await tx.putPage('pending/outer', NOTE);
+      try {
+        await tx.transaction(async (child) => {
+          pending = child.putPage('pending/page', pendingNote);
+          pending.catch(() => undefined);
+          throw new Error('child fails');
+        });
+      } catch { /* the caller believes the failed nested transaction wrote nothing */ }
+      await pending?.catch(() => undefined);
+    });
+    expect(await within(outer, 10_000)).toBe('resolved');
+    expect(await brain.engine.getPage('pending/outer')).not.toBeNull();
+    expect(await brain.engine.getPage('pending/page')).toBeNull();
+  }, 30_000);
+
+  withAddon('a parent write made while its nested transaction is open survives that nested transaction\'s rollback', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    let parentWrite: Promise<unknown> | null = null;
+    const outer = brain.engine.transaction(async (tx) => {
+      try {
+        await tx.transaction(async (child) => {
+          await child.putPage('sibling/child', NOTE);
+          parentWrite = tx.putPage('sibling/parent', NOTE);
+          parentWrite.catch(() => undefined);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          throw new Error('child fails');
+        });
+      } catch { /* the nested transaction's own write is meant to be gone, the parent's kept */ }
+      await parentWrite;
+    });
+    expect(await within(outer, 10_000)).toBe('resolved');
+    expect(await brain.engine.getPage('sibling/parent')).not.toBeNull();
+    expect(await brain.engine.getPage('sibling/child')).toBeNull();
+  }, 30_000);
 });

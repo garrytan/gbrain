@@ -25,6 +25,7 @@ import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { openRustStore, type RustStore, type StoreBrain } from './rust-engine/store.ts';
 import { mapStoreError } from './rust-engine/store-errors.ts';
+import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
 import { electOwner, type OwnerRole } from './rust-engine/owner-ipc/election.ts';
@@ -751,10 +752,11 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
     writable: true,
     enumerable: false,
     value: function served(this: RustEngine, ...args: unknown[]): Promise<unknown> {
-      const run = async () => {
+      // On a transaction-bound clone the call keeps its order with the clone's nested transactions (clone-calls.ts).
+      const run = () => runServedCall(this, member, async () => {
         const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
         return this._runAdmitted(member, () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, store.brain, ...args));
-      };
+      });
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
       return !this._txScope && (member === 'transaction' || member === 'transactionDirect')
         ? transactionCallNumber.run(++this._transactionsCalled, run) : run();

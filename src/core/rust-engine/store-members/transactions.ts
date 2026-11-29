@@ -26,6 +26,7 @@ import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
 import { validateSlug } from '../../utils.ts';
 import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
+import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, type CloneCalls } from '../clone-calls.ts';
 import { capabilityMissing } from '../errors.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { RustStore, StoreBrain } from '../store.ts';
@@ -148,6 +149,8 @@ interface BoundEngine extends RustEngine {
   _savepoints: Promise<unknown>;
   /** Nested transactions started on this clone that have not settled, counted from the call (before their savepoint opens). */
   _nestedPending: { count: number };
+  /** The served calls made on this clone (rust-engine/clone-calls.ts). */
+  _cloneCalls: CloneCalls;
 }
 
 /** A clone of `parent` whose served members run on the transaction's store handle. */
@@ -167,6 +170,7 @@ function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: Held
     _heldPageKeys: { value: held, writable: false, enumerable: false },
     _savepoints: { value: Promise.resolve(), writable: true, enumerable: false },
     _nestedPending: { value: { count: 0 }, writable: false, enumerable: false },
+    _cloneCalls: { value: newCloneCalls(), writable: false, enumerable: false },
     openStore: {
       value(member: string): RustStore {
         if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member });
@@ -195,6 +199,9 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
   try {
     await previous.catch(() => undefined);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
+    // A write that started on this clone before this call must not land inside the savepoint (clone-calls.ts).
+    await cloneWritesSettled(engine);
+    if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     const settings = new Map(scope.settings);
     const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
     const depth: number = await storeCall({ member: 'transaction' }, () => brain.savepoint());
@@ -211,6 +218,8 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         value = await fn(asEngine(inner));
       } catch (error) {
         leftPending();
+        // A call `fn` made and left pending ends inside this savepoint, so the rollback drops its writes.
+        await cloneCallsSettled(inner);
         try {
           await brain.rollbackSavepoint(depth);
         } catch (rollbackError) {
@@ -227,6 +236,8 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         throw error;
       }
       leftPending();
+      // A call `fn` made and left pending ends inside this savepoint, so the release keeps its writes.
+      await cloneCallsSettled(inner);
       try {
         await storeCall({ member: 'transaction' }, () => brain.releaseSavepoint(depth));
       } catch (releaseError) {
