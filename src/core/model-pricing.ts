@@ -121,6 +121,29 @@ function anthro(input: number, output: number, cacheReadMult = ANTHROPIC_CACHE_R
   };
 }
 
+/**
+ * Anthropic's Message Batches API bills every token class (input, output,
+ * cache reads and writes, both prompt tiers) at half the synchronous rate
+ * (platform.claude.com/docs/en/build-with-claude/batch-processing, checked
+ * 2026-11-29). Applied in one place, `pricingForRoute`.
+ */
+export const ANTHROPIC_BATCH_MULT = 0.5;
+export type PricingRoute = 'sync' | 'batch';
+
+/** The rates a request pays on `route`: the batch route halves every rate of the row, long-prompt tier included. */
+export function pricingForRoute(pricing: ModelPricing, route: PricingRoute): ModelPricing {
+  if (route === 'sync') return pricing;
+  const half = (n: number | undefined) => (n === undefined ? undefined : n * ANTHROPIC_BATCH_MULT);
+  const scale = <T extends { input: number; output: number; cache_read?: number; cache_write?: number }>(row: T): T => ({
+    ...row,
+    input: row.input * ANTHROPIC_BATCH_MULT,
+    output: row.output * ANTHROPIC_BATCH_MULT,
+    ...(row.cache_read !== undefined ? { cache_read: half(row.cache_read) } : {}),
+    ...(row.cache_write !== undefined ? { cache_write: half(row.cache_write) } : {}),
+  });
+  return { ...scale(pricing), ...(pricing.long_prompt ? { long_prompt: scale(pricing.long_prompt) } : {}) };
+}
+
 /** Per-model cache-read multiplier overrides. Anthropic bills cache hits at
  *  ANTHROPIC_CACHE_READ_MULT (0.1x) except where listed here. Keys match
  *  CANONICAL_PRICING keys; the drift guard asserts both directions. */

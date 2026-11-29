@@ -673,7 +673,7 @@ More: [docs/guides/conversation-archive.md#openclaw](../../docs/guides/conversat
 |---|---|---|---|---|---|---|
 | An atom drain (`gbrain dream --drain`) stopped with atoms still to extract, or with its backlog count unknown; the batches it finished stay committed and running it again continues. | The drain is bounded by its window, batch cap, per-run budget, job deadline and the cycle lock, and a backlog count that fails is never read as drained; each of these stops can clear on the next run. | Run the printed resume_command again (a budget stop also names the cap it hit). Run: gbrain doctor --only extract_atoms_backlog --json | agent | `gbrain doctor --only extract_atoms_backlog --json` | 11 | yes |
 
-Reasons: `window`, `deadline`, `lock_lost`, `aborted`, `max_batches`, `budget`, `count_unavailable`.
+Reasons: `window`, `deadline`, `lock_lost`, `aborted`, `max_batches`, `budget`, `count_unavailable`, `batch_pending`.
 
 ### atom_drain_no_progress
 
@@ -6646,6 +6646,16 @@ More: [docs/guides/skill-resolver.md#skill_resolver_library_missing](../../docs/
 | The installed gbrain CLI is a different version from the library the OpenClaw plugin runs, and a refresh did not bring them in step, so the plugin keeps the last good library and stops retrying for a day. | The request itself was wrong or no longer matches the brain; nothing was changed. | Run gbrain setup openclaw --skills-index-only and read its error. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-resolver.md#skill_resolver_library_skew](../../docs/guides/skill-resolver.md#skill_resolver_library_skew)
+
+### skill_resolver_owner_skill_outside_owner
+
+<a id="skill_resolver_owner_skill_outside_owner"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| In the last 24 hours the OpenClaw skill-resolver plugin logged an owner-only skill (audience: owner or --owner-skill) suggested on a turn that was neither the owner's session nor a verified owner sender's group turn. | The request itself was wrong or no longer matches the brain; nothing was changed. | Check that the gateway runs the current plugin code and whether the named skills were marked owner-only after they were suggested (that clears once the lines are a day old); otherwise report it with the matching turn lines. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-resolver.md#skill_resolver_owner_skill_outside_owner](../../docs/guides/skill-resolver.md#skill_resolver_owner_skill_outside_owner)
 
 ### skill_resolver_owner_unverified
 

@@ -1429,7 +1429,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 197/197 public tables",
+            "message": "RLS enabled on 201/201 public tables",
             "name": "rls",
             "status": "ok"
           },
@@ -1481,14 +1481,14 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1423 column(s) verified against live schema",
+            "message": "1469 column(s) verified against live schema",
             "name": "schema_columns",
             "status": "ok"
           },
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 197 table(s) the applied migrations create exist.",
+            "message": "All 201 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "status": "ok"
           },
@@ -4208,6 +4208,17 @@
             "elapsed_ms": "<volatile>",
             "message": "No managed atom page or transcript is held after repeated extraction failures.",
             "name": "extract_atoms_held_failed",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "batches": [],
+              "unapplied": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No batch needs attention and no stored batch answer is waiting more than 3 days.",
+            "name": "model_batches_stuck",
             "status": "ok"
           },
           {
@@ -7139,7 +7150,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 197/197 public tables",
+            "message": "RLS enabled on 201/201 public tables",
             "name": "rls",
             "status": "ok"
           },
@@ -7191,14 +7202,14 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1423 column(s) verified against live schema",
+            "message": "1469 column(s) verified against live schema",
             "name": "schema_columns",
             "status": "ok"
           },
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 197 table(s) the applied migrations create exist.",
+            "message": "All 201 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "status": "ok"
           },
@@ -9930,6 +9941,17 @@
             "elapsed_ms": "<volatile>",
             "message": "No managed atom page or transcript is held after repeated extraction failures.",
             "name": "extract_atoms_held_failed",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "batches": [],
+              "unapplied": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No batch needs attention and no stored batch answer is waiting more than 3 days.",
+            "name": "model_batches_stuck",
             "status": "ok"
           },
           {
