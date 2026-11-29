@@ -297,6 +297,14 @@ figure that counted cache writes as plain input: no score, verdict or stated ran
 gpt-6.1-sol dollar figure by at most a quarter; some Cat 40 figures are ranges with a higher top, because a session
 there could have passed OpenAI's 272,000-token long-context line. Disclosure: OpenAI began through YC Research, which
 was started by Sam Altman, a former president of Y Combinator. Garry Tan runs Y Combinator.
+The [November 29 human-labelled judge check](benchmarks/2026-11-29-human-labelled-judge-check.md) ([labels and
+recount](benchmarks/2026-11-29-human-labelled-judge-check/)) has people label 736 judged answers and page items: the
+LongMemEval official judge grades like them (kappa 0.91 and 0.81) and four of five LongMemEval verdicts hold, while
+W10c's Sonnet 5.5 non-inferiority result lands on its line; the changing-facts judges match them except on withdrawn
+facts, so the check can't rule out that judge error changes the current-facts rows against the extract-first server;
+people couldn't agree on the session-page rubric (weighted kappa 0.44), so
+that judge is checked by a model panel, not people. gbrain is Garry Tan's own project. Disclosure: OpenAI began through
+YC Research, which was started by Sam Altman, a former president of Y Combinator. Garry Tan runs Y Combinator.
 The [August audit](audit/2026-08-31-eval-audit.md) describes earlier problems in
 scoring and execution. Corrections to published numbers, from the September 28, 2026 audit on, are listed in
 [corrections](corrections.md), with a dated note in each affected report. [Open work](../TODOS.md) distinguishes unfinished
@@ -312,6 +320,11 @@ gbrain or gbrain-evals commit in a time window `yes`, `maybe` or `no` for whethe
 measures.
 
 ## Changelog
+
+### 2026-11-29: Human-labelled judge check
+
+Checking the evidence links the [human-labelled judge check](benchmarks/2026-11-29-human-labelled-judge-check.md),
+which measures three judges behind published gbrain numbers against people's labels.
 
 ### 2026-11-28: Filtered vector search results
 

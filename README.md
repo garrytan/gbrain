@@ -100,7 +100,7 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 <tr>
 <td valign="top">Right answers on 150 LongMemEval questions, against pasting each whole history (about 50 conversations) into the prompt (official GPT-4o judge)<br><sub>gbrain <code>c5fb0201</code> · <a href="docs/benchmarks/2026-10-07-longmemeval-w10c-full-context.md">Whole-history comparison</a></sub></td>
 <td valign="top">whole history: 144 (Sonnet 5.5 reader) and 141 (GPT-6.1 Sol) of 150</td>
-<td valign="top"><h3>Within the margin, at about a seventh of the cost</h3><b>139</b> and <b>137</b> of 150, within the preregistered 7-point margin, at about a seventh of the reader cost per question, with one question per history⁵</td>
+<td valign="top"><h3>Within the margin, at about a seventh of the cost</h3><b>139</b> and <b>137</b> of 150, within the preregistered 7-point margin, at about a seventh of the reader cost per question, with one question per history⁵; people's labels put the Sonnet 5.5 result on the line (whole history ahead 8 to 3, non-inferiority p = 0.0505 against 0.05) and GPT-6.1 Sol's still passes (<a href="docs/benchmarks/2026-11-29-human-labelled-judge-check.md">human labels</a>)</td>
 </tr>
 <tr>
 <td valign="top">Right answers about very long chat histories (BEAM-10M, never used to tune gbrain; answer models Opus 5.5, GPT-6.2 Sol and particle-1; 8,000 tokens of memory)<br><sub>gbrain <code>7f162344</code> (v0.60.748.0), measured 2026-11-20 · <a href="docs/benchmarks/2026-11-19-beam10m-newest/results/README.md">BEAM-10M on the newest release</a></sub></td>
@@ -120,7 +120,7 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 </tr>
 <tr>
 <td valign="top">Right answers on LongMemEval with gbrain's release search settings and a Sonnet 5.5 reader (gbrain's note-taking benchmark reader, not its production <code>think</code>; official GPT-4o judge)<br><sub>gbrain <code>c5fb0201</code> · <a href="docs/benchmarks/2026-10-07-longmemeval-w10a-current-pin.md">End to end at the pin of the day</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md">Baseline</a></sub></td>
-<td valign="top">the whole history in the prompt: 471 of 500, no measurable difference (p = 0.72), at about 7.4 times the reader cost per question²²; plain hybrid search's top five conversations: 445 (gbrain ahead, p = 0.004); the question alone: 58</td>
+<td valign="top">the whole history in the prompt: 471 of 500, no measurable difference (p = 0.72), at about 7.4 times the reader cost per question²²; people's labels put the whole history ahead 18 to 9, 10 or 11 instead of 17 to 14 (p = 0.12 to 0.26), still no measurable difference (<a href="docs/benchmarks/2026-11-29-human-labelled-judge-check.md">human labels</a>); plain hybrid search's top five conversations: 445 (gbrain ahead, p = 0.004); the question alone: 58</td>
 <td valign="top"><h3>+23 over plain hybrid search</h3><b>468 of 500 (93.6%)</b>; level with the whole history, which costs about 7.4 times as much to read</td>
 </tr>
 <tr>
@@ -188,7 +188,7 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 <tr>
 <td valign="top">Useful material kept when an agent session becomes a memory page<br><sub>gbrain <code>079941d2</code> (shipped as v0.47.8.0) · <a href="docs/benchmarks/2026-08-16-brainbench-cat35-transcript-distill.md">Session pages</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
 <td valign="top">the same model (Sonnet 4.6) writing the page from a plain prompt: 80.3% judged, 68.5% with quoted evidence²¹</td>
-<td valign="top"><h3>+7.6 points</h3><b>88.1%</b> judged (paired, 95% interval 0.6 to 14.4)²¹, while the judge's calibration awaits a person's review; 74.9% with quoted evidence</td>
+<td valign="top"><h3>+7.6 points</h3><b>88.1%</b> judged (paired, 95% interval 0.6 to 14.4)²¹, checked by a model panel, not people, on the committed pages (weighted kappa 0.68 to 0.72, lower bounds 0.46 and 0.56; two people agreed with each other too weakly, 0.44, to check it); 74.9% with quoted evidence</td>
 </tr>
 </tbody>
 </table>
@@ -295,7 +295,9 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 21. Paired on 165 items, gbrain's pages keep more (p = 0.005, 7.6 points, 95% interval 0.6 to 14.4); with quoted
     evidence the difference isn't measurable (p = 0.29). The plain pages make fewer unsupported claims (2.7% against
     7.0%). The gbrain run's judge prompt has since been revised; re-judging committed gbrain pages under the new prompt
-    moved them 0.9 points.
+    moved them 0.9 points. Against people's majority labels the judge marks items down on both arms by about the same
+    amount: committed gbrain pages minus plain pages, -2.6 points (95% interval -12.3 to +7.0)
+    ([human labels](docs/benchmarks/2026-11-29-human-labelled-judge-check.md)).
 22. A LongMemEval-S history, about 171,000 tokens, fits the reader's window, so the whole history is the ceiling
     retrieval aims for; the test could detect about 3.1 points. Its small edge sits in questions that need several
     conversations (107 against 103). Two whole-history answers were provider refusals, counted wrong. Reader cost per
@@ -472,6 +474,13 @@ questions about the past (-3.0 points, 95% interval -5.2 to -0.8).
 Most of the loss on the past is in "how did it change" questions, where the values the answer needs reached the reader
 in 85% of gbrain's contexts against 97% and 98% for the two servers; these go to gbrain's maintainers as named failures.
 The lead gbrain showed on development worlds did not carry over to these sealed worlds.
+
+People checked these judges on 180 answers from BG1's public development worlds, which use the same instrument and
+the same two judges: kappa 0.755 and 0.761 against people's labels (95% intervals about 0.54 to 0.97). The judges were
+stricter than people on withdrawn facts, failing replies such as "I don't know where it is; that report was false"
+that people passed, and they did so about equally for every system. 180 answers can't rule out a difference between
+systems small enough to matter here, so this check can't rule out that judge error changes the current-facts results
+against the extract-first server, in this table and in BG1's below ([human labels](docs/benchmarks/2026-11-29-human-labelled-judge-check.md)).
 
 The earlier [changing-facts battleground](docs/benchmarks/2026-11-15-changing-facts-battleground-results.md) (BG1) gave
 gbrain `27f8b9d6` (its `stable` tag, v0.60.593.0), three other memory systems and plain hybrid search the same 30 sealed,
@@ -739,6 +748,15 @@ Garry Tan runs Y Combinator.
 [Disclosures](docs/disclosures.md) lists every relationship and where each line goes.
 
 ## Changelog
+
+### 2026-11-29: Judges checked against people
+
+Four rows gain what people's labels found ([human labels](docs/benchmarks/2026-11-29-human-labelled-judge-check.md)).
+The 150-question whole-history row says people's labels put its Sonnet 5.5 result on the non-inferiority line. The
+500-question whole-history cell gives the people's count beside the judge's (still no measurable difference). The
+changing-facts section says this check can't rule out that judge error changes its current-facts results against the
+extract-first server, for BG1-C and BG1. The session-pages row replaces "while the judge's calibration awaits a
+person's review" with its model-panel check, and footnote 21 adds the judge's bias by arm.
 
 ### 2026-11-27: Cost and speed for a personal agent
 
