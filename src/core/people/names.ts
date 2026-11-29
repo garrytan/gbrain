@@ -63,6 +63,8 @@ function nameRuns(text: string): string[][] {
   return runs;
 }
 
+const relationshipMention = (rel: string): NameMention => ({ kind: 'relationship', name: 'my ' + rel, key: ['relationship', rel].join('/') });
+
 /** The people a claim mentions, one entry per key (first mention wins the display name). */
 export function nameMentions(claim: string): NameMention[] {
   const out = new Map<string, NameMention>();
@@ -75,7 +77,7 @@ export function nameMentions(claim: string): NameMention[] {
   }
   for (const m of claim.matchAll(RELATION_RE)) {
     const rel = RELATIONS[m[1]!.toLowerCase()];
-    if (rel) add({ key: 'relationship/' + rel, name: 'my ' + rel, kind: 'relationship' });
+    if (rel) add(relationshipMention(rel));
   }
   return [...out.values()];
 }
@@ -84,7 +86,7 @@ export function nameMentions(claim: string): NameMention[] {
 export function relationshipOfKey(key: string): NameMention | null {
   const m = /^(?:my|our|users?|the-users?)(?:-s)?-(.+)$/.exec(key);
   const rel = m ? RELATIONS[m[1]!] : undefined;
-  return rel ? { key: 'relationship/' + rel, name: 'my ' + rel, kind: 'relationship' } : null;
+  return rel ? relationshipMention(rel) : null;
 }
 
 /** The display name for a name key (`alice-example`): the capitalised spelling a claim uses, else the key in title case. */

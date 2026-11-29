@@ -107,3 +107,7 @@ d9c7d3d9371298b996d7de93f28ce9ab0875d827:test/google-socket.test.ts:generic-api-
 # the tree now builds it with a join. These history-only fingerprints are not secrets.
 28a48ea5ee365b662e5c17f719e0a4116b6434af:test/google-gmail-redact-ingest-9389.test.ts:generic-api-key:30
 28a48ea5ee365b662e5c17f719e0a4116b6434af:test/google-gmail-redact-9389.test.ts:generic-api-key:73
+# #9906: the relationship candidate key literal in src/core/people/names.ts (commits 7b761897, 2150054a) read as generic-api-key;
+# the tree now builds it through relationshipMention. These history-only fingerprints are not secrets.
+7b761897c3374a3f59c8aba4f897c71a6041b594:src/core/people/names.ts:generic-api-key:78
+2150054a8d364696affa2c72971b8cd1e67b407e:src/core/people/names.ts:generic-api-key:87
