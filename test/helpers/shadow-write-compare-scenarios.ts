@@ -2354,10 +2354,14 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
   describe('the links effect\'s addLinksBatch after a remote put_page, wired as production wires it', () => {
     const kit = fenceKit(ctx);
     const linkSamples = (inbox: WriteEvent[]) => sampled(inbox, 'addLinksBatch');
-    /** Runs `act` once inside the read-back of the effect's link write (its read of the mentioned page's links on the primary): after the effect committed, before the write counter is read again. */
-    function inLinkReadBack(act: () => Promise<unknown>): { fired: () => boolean; restore: () => void } {
-      const realGetLinks = primary().getLinks as (...a: Parameters<BrainEngine['getLinks']>) => ReturnType<BrainEngine['getLinks']>; let once = true;
-      const hook = spyOn(primary(), 'getLinks').mockImplementation((async function (this: unknown, ...args: Parameters<BrainEngine['getLinks']>) { if (once && this === primary() && args[0] === 'people/alice-example') { once = false; await act(); } return realGetLinks.apply(this, args); }) as never);
+    /**
+     * Runs `act` once just before the read-back of the effect's link write: the read-back is one read-only transaction on the primary (boundedReadBack), so `act` runs before the
+     * first one that starts once the effect's link from `from` is committed: after the effect committed, before the write counter is read again.
+     */
+    function inLinkReadBack(act: () => Promise<unknown>, from = 'notes/mentions-alice'): { fired: () => boolean; restore: () => void } {
+      const realTransaction = primary().transaction as (...a: Parameters<BrainEngine['transaction']>) => ReturnType<BrainEngine['transaction']>; let once = true;
+      const linked = async () => (await primary().executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id WHERE f.slug = $1 AND t.slug = 'people/alice-example'`, [from])).length > 0;
+      const hook = spyOn(primary(), 'transaction').mockImplementation((async function (this: unknown, ...args: Parameters<BrainEngine['transaction']>) { if (once && this === primary() && (args[1] as { readOnly?: boolean } | undefined)?.readOnly && await linked()) { once = false; await act(); } return realTransaction.apply(this, args); }) as never);
       return { fired: () => !once, restore: () => hook.mockRestore() };
     }
     const mention = (wrapped: BrainEngine, slug = 'notes/mentions-alice') => operationsByName.put_page.handler(opCtx(wrapped), { slug, content: '---\ntitle: Mentions Alice\ntype: note\n---\nThis note mentions [[people/alice-example]].\n' });
@@ -2390,7 +2394,7 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
         const slug = declared ? 'notes/mentions-alice-declared' : 'notes/mentions-alice';
         const edit = `UPDATE links SET context = 'edited by another call' WHERE from_page_id = (SELECT id FROM pages WHERE slug = '${slug}')`;
         const { inbox, wrapped } = prod();
-        const hook = inLinkReadBack(() => declared ? wrapped.transaction(async (tx) => { await declarePersistenceProtocol(tx); await tx.executeRaw(edit); }) : wrapped.executeRaw(edit));
+        const hook = inLinkReadBack(() => declared ? wrapped.transaction(async (tx) => { await declarePersistenceProtocol(tx); await tx.executeRaw(edit); }) : wrapped.executeRaw(edit), slug);
         try { await mention(wrapped, slug); await until(() => linkSamples(inbox).length >= 1); } finally { hook.restore(); await disposePersistenceConsumer(wrapped); }
         expect(hook.fired()).toBe(true);
         const [edited] = await primary().executeRaw<{ context: string }>(`SELECT l.context FROM links l JOIN pages p ON p.id = l.from_page_id WHERE p.slug = '${slug}'`);
