@@ -14,9 +14,9 @@
  * read usage is (usage.ts), but in a directory of its own so read coverage (criterion 2) never sees a write operation.
  * Content-free: operation names and counts only.
  */
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { flushDirectory } from '../core/fs-durable.ts';
+import { flushDirectory, flushFile } from '../core/fs-durable.ts';
 import { readJsonlStrict } from './ledger.ts';
 import type { UsageLine } from './usage.ts';
 
@@ -50,9 +50,7 @@ export function syncWriteUsage(shadowDir: string, now: Date = new Date()): void 
   if (!existsSync(dir)) return;
   for (const at of [now.getTime() - DAY_MS, now.getTime()]) {
     const file = join(dir, `${new Date(at).toISOString().slice(0, 10)}.jsonl`);
-    if (!existsSync(file)) continue;
-    const fd = openSync(file, 'r');
-    try { fsyncSync(fd); } finally { closeSync(fd); }
+    if (existsSync(file)) flushFile(file);
   }
   flushDirectory(dir);
   flushDirectory(shadowDir);
@@ -76,6 +74,7 @@ export function readQualifyingWrites(shadowDir: string, now: Date = new Date()):
   if (!existsSync(dir)) return out;
   const oldest = new Date(now.getTime() - (WRITE_HISTORY_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
   let names: string[];
+  // silent-read-ok: null is this function's documented unreadable marker; callers report the bar as missing evidence, never zero.
   try { names = readdirSync(dir); } catch { return null; }
   for (const name of names.sort()) {
     if (!name.endsWith('.jsonl')) continue;
