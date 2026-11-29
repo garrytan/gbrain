@@ -360,4 +360,72 @@ d('the own-write count on Postgres', () => {
     expect(ids).toEqual([93]); // 94 stayed inside its own transaction, which rolled back
     expect(own(0).own_parent).toEqual(['1', '0', '0']);
   }, 60_000);
+
+  test('a reserved connection: a raw write sent inside conn.transaction joins that transaction and rolls back with it', async () => {
+    const err = await engine.withReservedConnection(async (conn) => {
+      await (conn as typeof conn & ReservedTransactions).transaction(async (tx) => {
+        await tx.executeRaw(`INSERT INTO own_parent (id, v) VALUES (20, 'through the transaction')`);
+        // The same connection's raw route, while its transaction is open: it must not BEGIN and COMMIT on its own.
+        await conn.executeRaw(`INSERT INTO own_parent (id, v) VALUES (21, 'through the connection')`);
+        throw new Error('roll the transaction back');
+      });
+    }).then(() => null, (e: Error) => e.message);
+    expect(err).toBe('roll the transaction back');
+    const ids = (await observer`SELECT id FROM own_parent WHERE id IN (20, 21) ORDER BY id`).map(r => Number(r.id));
+    expect(ids).toEqual([]); // both rolled back, as they do with the count off
+    expect(own(0).own_parent).toEqual(['0', '0', '0']);
+    // The connection counts again once the transaction is over.
+    const before = await counters();
+    const k = ledger.mark();
+    await engine.withReservedConnection(async (conn) => {
+      await (conn as typeof conn & ReservedTransactions).transaction(async (tx) => { await tx.executeRaw('SELECT 1'); });
+      await conn.executeRaw(`INSERT INTO own_parent (id, v) VALUES (22, 'after the transaction')`);
+    });
+    expect(diff(before, await counters())).toEqual(own(k));
+    expect(own(k).own_parent).toEqual(['1', '0', '0']);
+  }, 60_000);
+
+  test('a pool that does not pipeline: a write whose BEGIN fails is never sent, it gets BEGIN\'s error and the table is untouched', async () => {
+    const pool = postgres(url(), { max: 1, max_pipeline: 0, transaction_pipeline: 0, onnotice: () => undefined } as Parameters<typeof postgres>[1]);
+    sockets.push(pool);
+    expect(Number((pool.options as { max_pipeline?: number }).max_pipeline)).toBe(0);
+    const refusing = new Proxy(pool, {
+      get(target, key) {
+        if (key === 'begin') return (options: object, fn: unknown) => (target.begin as unknown as (o: unknown, f: unknown) => Promise<unknown>)({ ...options, mode: 'isolation level bogus' }, fn);
+        return Reflect.get(target, key, target);
+      },
+    });
+    const counter = (await ownWriteCounter(physicalPool(engine.sql), NAMES))!;
+    const outcome = await counter.pool(refusing).unsafe(`INSERT INTO own_parent (id, v) VALUES (95, 'begin-refused')`).then(() => 'ran', (e: { code?: string }) => e.code);
+    expect(outcome).toBe('42601');
+    expect(Number((await observer`SELECT count(*)::int AS n FROM own_parent WHERE id = 95`)[0]!.n)).toBe(0);
+    expect(counter.ledger.since(0).size).toBe(0);
+  }, 60_000);
+
+  test('a write under SET LOCAL ROLE to a role that may not force a stats flush commits, and the ledger leaves it out', async () => {
+    const role = `own_write_role_${process.pid}_${Math.floor(Math.random() * 1e6)}`;
+    await engine.executeRaw(`CREATE ROLE ${role} BYPASSRLS`); // the brain turns row security on for new tables
+    try {
+      const [{ schema }] = await engine.executeRaw<{ schema: string }>(`SELECT current_schema()::text AS schema`);
+      await engine.executeRaw(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
+      await engine.executeRaw(`GRANT SELECT, INSERT ON own_parent, own_log TO ${role}`);
+      await engine.executeRaw(`GRANT USAGE ON SEQUENCE own_log_id_seq TO ${role}`);
+      // This clone database only: the role may write the table but not call pg_stat_force_next_flush().
+      await engine.executeRaw(`REVOKE EXECUTE ON FUNCTION pg_catalog.pg_stat_force_next_flush() FROM PUBLIC`);
+      const k = ledger.mark();
+      const was = stats();
+      const out = await engine.transaction(async (tx) => {
+        await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+        await tx.executeRaw(`INSERT INTO own_parent (id, v) VALUES (70, 'as the role')`);
+        return 'committed';
+      }).catch((e: { code?: string; message?: string }) => `${e.code}: ${e.message}`);
+      expect(out).toBe('committed');
+      expect(Number((await observer`SELECT count(*)::int AS n FROM own_parent WHERE id = 70`)[0]!.n)).toBe(1);
+      expect(own(k).own_parent).toEqual(['0', '0', '0']); // no forced flush, so no credit: the seal refuses
+      expect(stats().dropped).toBe(was.dropped + 1);
+    } finally {
+      await engine.executeRaw(`DROP OWNED BY ${role}`).catch(() => undefined);
+      await engine.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined);
+    }
+  }, 60_000);
 });

@@ -254,6 +254,31 @@ d('the seal change token on Postgres', () => {
     expect(await sealOwn(d, basis)).toEqual({ refused: 'writes_since_verified' });
   }, 60_000);
 
+  test('a write in a reserved connection\'s transaction (the lane the follower is not sent) is not counted as own: refused (writes_since_verified)', async () => {
+    const d = await counted();
+    const basis = await readBasisNow(d);
+    await engine.withReservedConnection(async (conn) => {
+      await (conn as typeof conn & { transaction: PostgresEngine['transaction'] }).transaction(async (tx) => {
+        await tx.executeRaw(`INSERT INTO config (key, value) VALUES ('reserved-transaction', '1')`);
+      });
+    });
+    expect(await sealOwn(d, basis)).toEqual({ refused: 'writes_since_verified' });
+  }, 60_000);
+
+  test('a sealed relation renamed and replaced after the count started: the own write to the old one does not hide a foreign write to the new one (relation_oid_changed)', async () => {
+    const d = await counted();
+    await engine.executeRaw('ALTER TABLE seal_probe_rel RENAME TO seal_probe_rel_old');
+    await engine.executeRaw('CREATE TABLE seal_probe_rel (id int PRIMARY KEY)');
+    await installWriterHooks(engine, dir);
+    const basis = await readBasisNow(d);
+    expect(typeof basis).toBe('string');
+    await engine.executeRaw('INSERT INTO seal_probe_rel_old (id) VALUES (1)'); // counted under the name it had at the count's start
+    const sql = connection('psql-into-replacement');
+    await sql`INSERT INTO seal_probe_rel (id) VALUES (1)`;
+    await finish(sql, 'psql-into-replacement');
+    expect(await sealOwn(d, basis)).toEqual({ refused: 'relation_oid_changed' });
+  }, 60_000);
+
   test('the next session writes during its confirmation: counted from the carried token, confirmed, and its own close seals again', async () => {
     const first = await counted();
     const basis = await readBasisNow(first);
