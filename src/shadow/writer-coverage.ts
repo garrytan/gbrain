@@ -7,15 +7,13 @@
  *
  *   - a reconcile pass that found follower misses (rows a write changed that no wrapped process published);
  *   - a pass that repaired rows while the follower's coverage watermark was invalid (repaired_rows > follower_misses):
- *     those writes cannot be told apart from an unseen writer. A dirty pass's `known_writer_rows` are left out: a wrapped
- *     process named those tables (or the store displaced their rows), so a known writer accounts for them;
+ *     those writes cannot be told apart from an unseen writer;
  *   - a `writer_observation_failed` record: a process wrote and its observation was lost;
  *   - a torn or unreadable pass or fault record, or one missing its time or a count, or carrying a count of the wrong type: the
  *     evidence itself is incomplete, so it counts rather than reading as old or clean.
  *
  * Known limit, named rather than hidden: reconcile compares final rows, so a write from an unwrapped process that a
- * later wrapped write overwrites before any pass leaves no evidence here; nor does one to a table a wrapped process named
- * relation-level, when that table's dirty pass repairs it. A database-side source would close that gap;
+ * later wrapped write overwrites before any pass leaves no evidence here. A database-side source would close that gap;
  * it is a separate decision. Zero from this source therefore means "no evidence of an unseen writer", never proof.
  */
 import { existsSync, readFileSync } from 'node:fs';
@@ -35,8 +33,7 @@ const isCount = (v: unknown): boolean => typeof v === 'number' && Number.isInteg
 /** A fault record the source can classify: a kind and a time. Anything else is incomplete evidence. */
 const validFault = (r: { ts?: unknown; kind?: unknown }): boolean => typeof r.kind === 'string' && isTime(r.ts);
 /** A pass record the source can classify: a finish time and both counts present as non-negative integers (a missing count is incomplete evidence, never zero). */
-const validPass = (r: Partial<Record<keyof PassRecord, unknown>>): boolean => isTime(r.finished_at) && isCount(r.follower_misses) && isCount(r.repaired_rows)
-  && (r.known_writer_rows === undefined || (isCount(r.known_writer_rows) && r.kind === 'dirty' && (r.known_writer_rows as number) <= (r.repaired_rows as number)));
+const validPass = (r: Partial<Record<keyof PassRecord, unknown>>): boolean => isTime(r.finished_at) && isCount(r.follower_misses) && isCount(r.repaired_rows);
 
 function jsonLines<T>(path: string, valid: (row: T) => boolean): { rows: T[]; torn: number } {
   if (!existsSync(path)) return { rows: [], torn: 0 };
@@ -71,7 +68,7 @@ export function planAsWrittenSource(dir: string): WriterCoverageSource {
       let n = passes.torn + faults.torn;
       for (const p of passes.rows) {
         if (!after(p.finished_at, t)) continue;
-        if ((p.follower_misses ?? 0) > 0 || (p.repaired_rows ?? 0) - (p.known_writer_rows ?? 0) > (p.follower_misses ?? 0)) n++;
+        if ((p.follower_misses ?? 0) > 0 || (p.repaired_rows ?? 0) > (p.follower_misses ?? 0)) n++;
       }
       for (const f of faults.rows) if (f.kind === 'writer_observation_failed' && after(f.ts, t)) n++;
       return n;

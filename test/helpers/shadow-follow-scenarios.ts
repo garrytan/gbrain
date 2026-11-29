@@ -211,7 +211,10 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
-    test('the pass that repairs a table a transaction wrote is not an unknown writer path; a write no wrapped process made still is', async () => {
+    // Known fail, kept on purpose: crediting a table-level recheck to the known writer also hid an unwrapped write to the
+    // same table in the same window (the swap check passed falsely), so the credit was taken out. Until a writer source can
+    // tell those apart, this pass counts as an unknown writer path and the check stays closed until the next full reconcile.
+    test.todo('the pass that repairs a table a transaction wrote is not an unknown writer path; a write no wrapped process made still is', async () => {
       const dirtied: string[] = [];
       const r = await rig({ dirty: (relation) => dirtied.push(relation) });
       try {

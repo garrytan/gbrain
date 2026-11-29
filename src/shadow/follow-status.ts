@@ -68,8 +68,6 @@ export interface PassRecord {
   repaired_by_relation: Record<string, number>;
   /** Repaired rows found while the watermark claimed coverage through the pass's snapshot. */
   follower_misses: number;
-  /** Dirty passes: repaired rows of tables a wrapped process said it wrote without naming the rows (or the store displaced), so a known writer accounts for them. */
-  known_writer_rows?: number;
   nonterminal_refresh_rows?: number; // full passes: primary refresh rows a swap must drain first
   error?: string;
   /** The evidence epoch current when the pass finished; the status counts only passes of the current epoch. */

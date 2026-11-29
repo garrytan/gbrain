@@ -296,24 +296,6 @@ describe('coverage source (plan as written)', () => {
     expect(planAsWrittenSource(dir).unknownPaths(new Date(now - ELIGIBILITY_WINDOW_MS))).toBe(2);
   });
 
-  test('a dirty pass\'s known-writer rows do not count; the rest of its repairs, and a malformed known-writer count, do', () => {
-    const passFile = (rec: Record<string, unknown>): string => {
-      const d = tempDir();
-      mkdirSync(join(d, 'reconcile'), { recursive: true });
-      appendFileSync(join(d, 'reconcile', 'passes.jsonl'), JSON.stringify({ id: 'p', kind: 'dirty', started_at: new Date().toISOString(), finished_at: new Date().toISOString(), repaired_by_relation: {}, follower_misses: 0, ...rec }) + '\n');
-      return d;
-    };
-    const since = new Date(Date.now() - 60_000);
-    expect(planAsWrittenSource(passFile({ repaired_rows: 3, known_writer_rows: 3 })).unknownPaths(since)).toBe(0);
-    expect(planAsWrittenSource(passFile({ repaired_rows: 3, known_writer_rows: 2 })).unknownPaths(since)).toBe(1);
-    expect(planAsWrittenSource(passFile({ repaired_rows: 3 })).unknownPaths(since)).toBe(1);
-    expect(planAsWrittenSource(passFile({ repaired_rows: 3, known_writer_rows: 3, follower_misses: 1 })).unknownPaths(since)).toBe(1);
-    // Only a dirty pass can carry it, never more than it repaired, and only as a count.
-    expect(planAsWrittenSource(passFile({ kind: 'full', repaired_rows: 3, known_writer_rows: 3 })).unknownPaths(since)).toBe(1);
-    expect(planAsWrittenSource(passFile({ repaired_rows: 3, known_writer_rows: 4 })).unknownPaths(since)).toBe(1);
-    expect(planAsWrittenSource(passFile({ repaired_rows: 3, known_writer_rows: '3' })).unknownPaths(since)).toBe(1);
-  });
-
   test('a record that parses to a non-object, and a record file that cannot be read, count as incomplete evidence', () => {
     const dir = tempDir();
     mkdirSync(join(dir, 'reconcile'), { recursive: true });
