@@ -97,7 +97,7 @@ describe(`engine swap refuses a brain with an unfinished worktree refresh (L7-1,
     await addRefresh(engine, state);
     const run = await swapPlan(engine);
     expect(run.code).toBe(0);
-    expect(run.statusReads).toBe(1);
+    expect(run.statusReads).toBe(2); // the settled read, then the epoch re-check
     expect(JSON.parse(run.stdout).refreshes).toEqual({ unsettled: 0, checked: true });
   });
 
