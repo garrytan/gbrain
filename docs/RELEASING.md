@@ -1153,9 +1153,10 @@ Fix waves built from outside PR lists ended on 2026-11-01. Each outside PR is
 now triaged when it arrives, under the rules contributors see in
 [CONTRIBUTING.md](../CONTRIBUTING.md#how-an-outside-pull-request-is-handled):
 documentation people read may be merged as it is after a text read of every
-link, command and install step; a small, plainly correct fix (under about 40
-lines, not counting tests) is rebuilt on current master with credit, at most one
-small PR a day; anything else is read as a report and rebuilt only when it has
+link, command and install step; a small, plainly correct fix in an open area
+(about 40 lines or fewer, not counting tests) gets the `small-fix` label and
+goes into the daily small-fix batch with credit, with a target of landing
+within 48 hours of the label; anything else is read as a report and rebuilt only when it has
 proof and matters. Outside code is never checked out, run or merged. A rebuild
 PR lists the outside PR on a `Supersedes #N` line so the
 [closeout](#fix-wave-closeout) closes it with a link. The steps below are the
