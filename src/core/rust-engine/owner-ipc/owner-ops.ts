@@ -9,14 +9,13 @@
  * owner's own registration is never used. Notices and log lines go back with the result, so the client shows them as
  * the in-process call would.
  *
- * Before the handler runs, the owner computes its own values of the settings that write reads (forward-settings.ts:
- * the target source's schema pack, the content checks, GBRAIN_MAX_CHUNK_TOKENS and the content classifier for page
- * writes, storage for a purge with a relative directory resolved against the caller's working directory, the fact
- * embedding's provider settings for remember) and
- * compares them with the hashes the caller sent. Any difference refuses the write
- * (`engine_capability_missing`, reason `owner_settings`, naming each setting); nothing is written and no provider is
- * called. The handler then runs with the owner's config, its local storage directory resolved against the caller's
- * working directory, which the comparison proved is the caller's own.
+ * Before the handler runs, the owner checks the client writer's grant (the target source, the operation, the write
+ * scope and, for a slug the call names, the slug prefixes) and refuses `permission_denied` when it does not cover the
+ * write, as admission would; nothing runs. It then computes its own values of the settings that write reads
+ * (forward-settings.ts: the target source's schema pack, the content checks, the effective chunk and fence caps and
+ * the content classifier, and for remember the fact embedding's provider settings) and compares them with the hashes
+ * the caller sent. Any difference refuses the write (`engine_capability_missing`, reason `owner_settings`, naming each
+ * setting); nothing is written and no provider is called. The handler then runs with the owner's config.
  */
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../../engine.ts';
@@ -25,10 +24,12 @@ import type { Notice } from '../../agent-output.ts';
 import type { OperationContext } from '../../ops/contract.ts';
 import { importFromContent, importFromFile, importImageFile } from '../../import-file.ts';
 import { importManagedFiles } from '../../persistence/import-mutations.ts';
-import { withVerifiedLocalRegistration, type LocalRegistration } from '../../persistence/identity.ts';
+import { withVerifiedLocalRegistration, type LocalRegistration, type VerifiedLocalWriter } from '../../persistence/identity.ts';
 import { ownerIpcRefusal } from './routes.ts';
-import { opError } from '../../ops/contract.ts';
-import { forwardedSettings, localStorageDir, settingsMismatch } from './forward-settings.ts';
+import { OperationError, opError } from '../../ops/contract.ts';
+import { slugUnderBoundPrefixes } from '../../ops/context.ts';
+import { hasScope } from '../../scope.ts';
+import { forwardedSettings, settingsMismatch } from './forward-settings.ts';
 import { snapshotStatus, snapshotStore, type SnapshotStoreOptions } from '../store-snapshot.ts';
 import type { OwnerWholeOperation } from './server.ts';
 import {
@@ -50,17 +51,30 @@ function clientRegistration(name: string, value: unknown): LocalRegistration {
   return { id: r.id, credential: r.credential, lane: 'cli' };
 }
 
-/** `config` with its local storage directory resolved against the caller's working directory, as in the caller's process. */
-function withCallerStorageDir(config: GBrainConfig, cwd: string): GBrainConfig {
-  const localPath = localStorageDir(config, cwd);
-  if (localPath === undefined) return config;
-  return { ...config, storage: { ...(config as { storage?: object }).storage, localPath } } as GBrainConfig;
+/**
+ * Refuses the write unless the client writer's grant covers it: the source it writes (its `source_id`, else the
+ * caller's source), the operation, the write scope and, when the call names a slug, the slug prefixes. Admission checks
+ * the same again inside the handler; this check runs first, so nothing of the handler runs for a writer it refuses.
+ */
+function requireGrant(writer: VerifiedLocalWriter, name: string, params: Record<string, unknown>, carried: Record<string, unknown>): void {
+  const { grant } = writer;
+  const sourceId = typeof params.source_id === 'string' && params.source_id ? params.source_id
+    : typeof carried.sourceId === 'string' && carried.sourceId ? carried.sourceId : 'default';
+  const deny = (message: string): never => {
+    throw new OperationError('permission_denied', message, 'Inspect the current writer registration and source/operation grants.');
+  };
+  if (!grant.sourceIds.includes('*') && !grant.sourceIds.includes(sourceId)) deny('The local grant excludes this source.');
+  const operations = grant.operations as unknown;
+  const operationAllowed = operations == null || (Array.isArray(operations) && operations.includes(name));
+  const slug = typeof params.slug === 'string' ? params.slug : undefined;
+  const prefixAllowed = grant.slugPrefixes == null || slug === undefined || slugUnderBoundPrefixes(grant.slugPrefixes, slug);
+  if (!hasScope(grant.scopes, 'write') || !operationAllowed || !prefixAllowed) deny('The operation exceeds its original accepted grant.');
 }
 
 /** Refuses the write unless every setting the caller sent equals the owner's own; nothing has run yet. */
 async function requireSameSettings(engine: BrainEngine, config: GBrainConfig, name: string, params: Record<string, unknown>,
-  carried: Record<string, unknown>, sent: unknown, cwd: string): Promise<void> {
-  const own = await forwardedSettings(engine, config, { name, params, cwd,
+  carried: Record<string, unknown>, sent: unknown): Promise<void> {
+  const own = await forwardedSettings(engine, config, { name, params,
     sourceId: typeof carried.sourceId === 'string' ? carried.sourceId : undefined });
   const differ = settingsMismatch(sent, own);
   if (differ.length === 0) return;
@@ -68,7 +82,7 @@ async function requireSameSettings(engine: BrainEngine, config: GBrainConfig, na
     `${name} cannot run from a second process on this brain: the process that owns the brain has other settings than this one (${differ.join(', ')}), so nothing ran.`,
     'Give both processes the same config file, gbrain config values and provider environment variables, or stop the owner process and run the command again here.',
     { reason: 'owner_settings', detail: `member=${name} via=owner_ipc setting=${differ.join(',')} outcome=none written=nothing`,
-      why: 'The owner runs a forwarded write with its own settings. With another schema pack, other content checks, other storage or another embedding provider it would write, delete or send text in a way this process did not configure.' });
+      why: 'The owner runs a forwarded write with its own settings. With another schema pack, other content checks, other chunk or fence caps, another content classifier or another embedding provider it would write or send text in a way this process did not configure.' });
 }
 
 /**
@@ -105,20 +119,23 @@ async function runOperation(engine: BrainEngine, config: GBrainConfig | undefine
   for (const [key, value] of Object.entries(context && typeof context === 'object' ? context : {})) {
     if (CONTEXT_KEYS.has(key) && value !== undefined) carried[key] = value;
   }
-  const sentCwd = (context as { cwd?: unknown } | null)?.cwd;
-  const cwd = typeof sentCwd === 'string' && sentCwd ? resolve(sentCwd) : process.cwd();
+  const args = params as Record<string, unknown>;
   const ownConfig = await effectiveConfig(engine, config, logs);
-  await requireSameSettings(engine, ownConfig, name, params as Record<string, unknown>, carried, (context as { settings?: unknown } | null)?.settings, cwd);
   const ctx = {
     ...carried,
     engine,
-    config: withCallerStorageDir(ownConfig, cwd),
+    config: ownConfig,
     remote: false,
     dryRun: false,
     logger: { info: (m: string) => { logs.push(['info', m]); }, warn: (m: string) => { logs.push(['warn', m]); }, error: (m: string) => { logs.push(['error', m]); } },
     emitNotice: (notice: Notice) => { notices.push(notice); },
   } as unknown as OperationContext;
-  const result = await withVerifiedLocalRegistration(engine, writer, () => operationsByName[name]!.handler(ctx, params as Record<string, unknown>));
+  const result = await withVerifiedLocalRegistration(engine, writer, async verified => {
+    // The grant first: a writer it refuses learns nothing of the owner's settings, and nothing of the handler runs.
+    requireGrant(verified, name, args, carried);
+    await requireSameSettings(engine, ownConfig, name, args, carried, (context as { settings?: unknown } | null)?.settings);
+    return operationsByName[name]!.handler(ctx, args);
+  });
   return { result, notices, logs };
 }
 

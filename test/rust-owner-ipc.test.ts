@@ -665,20 +665,19 @@ describe('a page write sent whole to an owner that reports persistence_journal',
     } finally { close(); }
   });
 
-  // Value: protects=a put run inside a registered checkout keeps naming that checkout's source when the client sends it whole to the owner; fails_when=the owner refuses it slug_in_other_source because the checkout marker was dropped on the way; why_new=the Rust owner cannot write a rooted source yet, so only this PGLite-backed owner shows it; seam=the real owner socket and put_pages registry handler; no_claim=begin_page_upload
-  test('a put_pages run inside a source checkout writes to that source through the owner, as in process', async () => {
+  // Value: protects=a put run inside a registered checkout keeps naming that checkout's source when the client sends it whole to the owner; fails_when=the owner refuses it slug_in_other_source because the checkout marker was dropped on the way; why_new=the Rust owner cannot write a rooted source yet, so only this PGLite-backed owner shows it; seam=the real owner socket and put_page registry handler; no_claim=put_pages (a second process's put_pages is refused, test/rust-owner-forwarded-writes.test.ts), begin_page_upload
+  test('a put_page run inside a source checkout writes to that source through the owner, as in process', async () => {
     mkdirSync(join(dir, 'side'), { recursive: true });
     await owner.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('side', 'side', $1, '{"federated": true}'::jsonb) ON CONFLICT DO NOTHING`, [join(dir, 'side')]);
-    const putPages = (await import('../src/core/operations.ts')).operationsByName.put_pages!.handler as (ctx: never, p: Record<string, unknown>) => Promise<unknown>;
     const fromCheckout = { sourceId: 'side', localSourceImplicit: true, localSourceFromCheckout: true };
     const run = async (engine: BrainEngine, slug: string) => {
       await putPage(localCtx(owner), { slug, content: wholePage('Default'), request_id: crypto.randomUUID() });
-      const out = await putPages(localCtx(engine, fromCheckout), { request_id: crypto.randomUUID(), pages: [{ slug, content: wholePage('Side') }] }) as Record<string, any>;
-      return { state: out.state, source_id: out.source_id, page: { state: out.pages?.[0]?.state, detail: out.pages?.[0]?.error?.detail ?? null },
-        side: (await owner.getPage(slug, { sourceId: 'side' }))?.title ?? null };
+      const out = await putPage(localCtx(engine, fromCheckout), { slug, content: wholePage('Side'), request_id: crypto.randomUUID() }) as Record<string, any>;
+      return { state: out.state, side: (await owner.getPage(slug, { sourceId: 'side' }))?.title ?? null,
+        default: (await owner.getPage(slug, { sourceId: 'default' }))?.title ?? null };
     };
     const local = await run(owner, 'checkout/local');
-    expect(local).toEqual({ state: 'committed', source_id: 'side', page: { state: 'committed', detail: null }, side: 'Side' });
+    expect(local).toEqual({ state: 'committed', side: 'Side', default: 'Default' });
     const { engine, close } = await clientOf(served.socketPath);
     try {
       const before = ran;

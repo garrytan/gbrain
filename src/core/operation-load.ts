@@ -149,8 +149,9 @@ function withPrivacyHoldReplies(op: Operation, handler: Operation['handler']): O
 
 /**
  * A second process on a Rust brain (a client of its owner) cannot open a transaction, so the trusted local CLI's
- * journaled write is sent whole to the owner, which runs this same finalized handler (owner-ipc/whole-op.ts). The
- * owner's result is returned as is; anything not sent (a dry run, another caller, not an owner client) runs here.
+ * journaled writes that owner-ipc/whole-op.ts OWNER_FORWARDED_OPERATIONS names are sent whole to the owner, which runs
+ * this same finalized handler. The owner's result is returned as is; anything not sent (another write, a dry run,
+ * another caller, not an owner client) runs here, where a transaction refuses.
  */
 function withOwnerForwarding(op: Operation, handler: Operation['handler']): Operation['handler'] {
   if (op.mutating !== true) return handler;

@@ -1,14 +1,15 @@
 /**
  * Saves from a second process while another long-running gbrain process owns a Rust brain.
  *
- * 1. Protects: while `gbrain jobs work` (the worker autopilot starts) owns a Rust brain, a second `gbrain` process
- *    saves memory, tags, timeline entries, takes and page deletes with the same exit code and the same output
- *    a PGLite brain gives (src/core/operation-load.ts sends the trusted local CLI's journaled writes whole to the
- *    owner, owner-ipc/whole-op.ts); its link and unlink refuse, naming the operation, and write nothing. The same sequence under a Rust `gbrain serve` owner (the persistence-socket path)
+ * 1. Protects: while `gbrain jobs work` (the worker autopilot starts) owns a Rust brain, a second `gbrain` process's
+ *    remember, tag, untag and put give the same exit code and output a PGLite brain gives (src/core/operation-load.ts
+ *    sends those four operations whole to the owner, owner-ipc/whole-op.ts OWNER_FORWARDED_OPERATIONS); every other
+ *    journaled save (forget, timeline, takes, delete, restore, append, edit, put_pages, capture, revert) refuses with
+ *    `engine_capability_missing` (reason `transactions`) and changes no page; link and unlink refuse, naming the
+ *    operation, and write nothing. The same sequence under a Rust `gbrain serve` owner (the persistence-socket path)
  *    gives the same output as under a PGLite `gbrain serve`, so that path is pinned against its own topology.
- * 2. Fails on: a second process that refuses a save with `engine_capability_missing` (reason `transactions`) because
- *    the owner is not a serve; output (JSON, exit code or stderr) that differs from PGLite for any save; a dry run sent
- *    to the owner; a purge that leaves the page's stored attachment behind.
+ * 2. Fails on: one of the four that refuses or prints differently from PGLite; a save outside the four that is sent to
+ *    the owner or changes a page; a dry run sent to the owner; a step with no class in the jobs-work test.
  * 3. Existing coverage: test/resident-owner-rust-delegates.test.ts routes administration to a stand-in Rust serve;
  *    test/rust-owner-ipc.test.ts covers the owner socket in process; no test ran a real CLI save against a real
  *    `gbrain jobs work` owner.
@@ -21,9 +22,8 @@
  *    at` vs `Rust brain at`) and the vacuum sentence of a purge receipt (Rust CLI parity owns that text). The writer's
  *    own `[persistence] phase=...` log line is printed by the process that runs the write: the in-process PGLite run
  *    prints it, while under any owner (a PGLite serve too) it goes to the owner's log. It is compared apart; everything
- *    else is compared byte for byte. A hard delete with an attachment must also delete the stored file (the owner runs
- *    it with its full config, storage included). The config names its storage directory relatively and the owner runs
- *    in another working directory, so the owner must delete the file the client's directory names.
+ *    else is compared byte for byte. In process a hard delete with an attachment also deletes the stored file; under a
+ *    jobs-work owner the purge is refused and the file stays. The config names its storage directory relatively.
  * 5. Also pinned (findings of the final review): a second writer whose grant covers only one source is refused a save
  *    in another source and can still save in its own, and reads its own write receipt (the journal names it, not the
  *    owner, as author); `gbrain call put_pages` of a slug that lives only in another source refuses
@@ -168,6 +168,8 @@ function normalized(arm: Arm, run: Run) {
   return { exitCode: run.exitCode, stdout: clean(run.stdout), stderr: clean(run.stderr) };
 }
 
+/** The refusal a second process gets for a journaled save that is not sent to a jobs-work owner. */
+const BASE_REFUSAL = 'transaction cannot run from a second process on this brain: transactions, reserved connections and engine callbacks do not cross the owner socket, so nothing ran.';
 const json = (run: Run) => JSON.parse(run.stdout) as Record<string, unknown>;
 
 /** One step: a label, the argv, and whether it reads (reads only feed later steps and are not compared). */
@@ -328,20 +330,54 @@ describeRust('a second process saves while another gbrain process owns a Rust br
     expect(pages(rows)).toEqual(pages(inProcess));
   }, 1_800_000);
 
-  // Value: protects=CLI saves (remember, forget, tag, timeline, takes, delete and the rest) while autopilot's jobs worker owns a Rust brain, under the caller's own writer grant, with the caller's storage directory, source and session, and the link writes' named refusal; fails_when=a save refuses engine_capability_missing (transactions), runs under the owner's grant, deletes a blob relative to the owner's directory, prints anything PGLite does not, or a link write is sent to the owner; why_new=no test ran a real CLI save against a real jobs-work owner; seam=none; no_claim=put_skill, delete_skill and import_skill_proposal (not in the sequence); extract_facts stays in process (the next test)
-  test('`gbrain jobs work` owns the Rust brain: output is identical to PGLite, and link writes refuse by name', async () => {
+  // Value: protects=the four saves sent to a jobs-work owner (remember, tag, untag, put) print what PGLite prints, under the caller's own writer grant, source and session; every other journaled save refuses with the base text and writes nothing; link writes refuse by name; fails_when=a forwarded save prints anything PGLite does not, a save outside the four is sent or changes a page, a link write is sent, or a new step is added without a class here; why_new=no test ran a real CLI save against a real jobs-work owner; seam=none; no_claim=put_skill, delete_skill and import_skill_proposal (not in the sequence); extract_facts stays in process (the next test)
+  test('`gbrain jobs work` owns the Rust brain: remember, tag, untag and put match PGLite; every other save refuses and writes nothing', async () => {
     const [baseline, { arm, rows: all }] = await Promise.all([pglite(), armRun('rust-jobs', 'rust', 'jobs work')]);
-    const rows = splitWriterLog(all);
+    const rows = splitWriterLog(all).rows;
+    const pg = new Map(splitWriterLog(baseline).rows.map(row => [row.label, row]));
     expect(arm.proc?.exitCode ?? null).toBeNull();
-    expect(rows.logged).toEqual([]);
-    // link and unlink are not sent to a jobs-work owner (whole-op.ts OWNER_REFUSED_LINK_WRITES): each refuses, naming
-    // its operation, and writes nothing; with link refused, unlink has nothing to remove, so the brain ends the same.
+    expect(splitWriterLog(all).logged).toEqual([]);
+    const row = (label: string) => rows.find(r => r.label === label);
+    const text = (label: string) => (row(label)?.stdout ?? '') + (row(label)?.stderr ?? '');
+    // Sent to the owner (whole-op.ts OWNER_FORWARDED_OPERATIONS), or refused before any write exactly as in process (a
+    // grant that excludes the source, a slug in another source), or not a journaled save (file_upload, a dry run): byte
+    // for byte what PGLite prints.
+    const same = ['remember', 'tag', 'tag (dry run)', 'untag', 'add_tag (dry run)',
+      'restricted writer: put in a source its grant excludes', 'restricted writer: delete in a source its grant excludes',
+      'restricted writer: put in its own source', 'restricted writer: reads its own receipt',
+      'put_pages of a slug that lives in another source', 'final notes/s in side', 'final notes/s', 'final notes/t in side',
+      'final notes/x', 'file_upload', 'stored attachments after upload'];
+    expect(same.map(label => ({ label, ...row(label) }))).toEqual(same.map(label => ({ label, ...pg.get(label) })));
+    // Link writes are not sent (whole-op.ts OWNER_REFUSED_LINK_WRITES): each refuses, naming its operation.
     const links: Record<string, string> = { link: 'add_link', unlink: 'remove_link' };
-    expect(rows.rows.filter(row => row.label in links).map(row => ({ label: row.label, exitCode: row.exitCode,
-      named: (row.stdout + row.stderr).includes(`${links[row.label]} cannot run from a second process`) })))
-      .toEqual(Object.keys(links).map(label => ({ label, exitCode: 1, named: true })));
-    const others = (all: Transcript) => all.filter(row => !(row.label in links));
-    expect(others(rows.rows)).toEqual(others(splitWriterLog(baseline).rows));
+    // Every other journaled save gets the base refusal (reason transactions) and nothing runs.
+    const refused = ['forget', 'timeline-add', 'takes add', 'delete (no revision)', 'delete (with revision)', 'restore_page',
+      'append_page', 'edit_page', 'put_pages', 'capture', 'takes_add', 'takes_resolve', 'takes_add (hunch)', 'takes_remove',
+      'takes_remove (resolved, refused)', 'takes_rebuild', 'revert_version', 'delete_page (purge)'];
+    // These read a take row from a refused step, so they are refused for want of it.
+    const needRow = ['takes update', 'takes_supersede'];
+    expect([...Object.keys(links).map(label => ({ label, exitCode: row(label)?.exitCode, named: text(label).includes(`${links[label]} cannot run from a second process`) })),
+      ...refused.map(label => ({ label, exitCode: row(label)?.exitCode, named: text(label).includes(BASE_REFUSAL) && /"reason": "transactions"/.test(text(label)) })),
+      ...needRow.map(label => ({ label, failed: (row(label)?.exitCode ?? 0) !== 0, named: /invalid_params/.test(text(label)) }))])
+      .toEqual([...Object.keys(links).map(label => ({ label, exitCode: 1, named: true })),
+        ...refused.map(label => ({ label, exitCode: 1, named: true })),
+        ...needRow.map(label => ({ label, failed: true, named: true }))]);
+    // The session id reaches the fact remembered through the owner; the forgotten fact is still there (forget refused).
+    expect({ exitCode: row('remember (session id)')?.exitCode, session: text('recall (session id)').includes('"source_session": "session-one"'),
+      kept: text('recall (session id)').includes('"fact": "the second process can save a fact"') })
+      .toEqual({ exitCode: 0, session: true, kept: true });
+    // The refused saves changed no page: notes/b has no takes, notes/c is as it was, notes/d and inbox/captured were never
+    // written, and the attachment the refused purge named is still stored.
+    expect({ b: text('final notes/b').includes('## Takes'), c: /\nPage C\.\n/.test(text('final notes/c')) && !/edited|appended/.test(text('final notes/c')),
+      d: [row('final notes/d')?.exitCode, /page_not_found/.test(text('final notes/d'))],
+      captured: [row('final inbox/captured')?.exitCode, /page_not_found/.test(text('final inbox/captured'))],
+      blobs: row('stored attachments after purge')?.stdout })
+      .toEqual({ b: false, c: true, d: [1, true], captured: [1, true], blobs: '1 stored files' });
+    // Every step has a class above, so a new step cannot pass unexamined.
+    const classed = new Set([...same, ...Object.keys(links), ...refused, ...needRow, 'remember (session id)', 'recall (session id)',
+      'final notes/a', 'final notes/b', 'final notes/c', 'final notes/d', 'final inbox/captured', 'stored attachments after purge']);
+    expect(rows.map(r => r.label).filter(label => !classed.has(label))).toEqual([]);
+    expect(rows.length).toBe(classed.size);
   }, 1_800_000);
 
   // Value: protects=a second process's plain saves while a jobs worker owns a Rust brain are not refused over settings they never read; fails_when=add_tag via `gbrain call` refuses owner_settings over a DB-only setting (review finding GPT 7, p5), `gbrain put` refuses over an extra STRIPE_API_KEY (GPT 8), or a plain put or tag fails; why_new=the settings gate compared every setting for every write; seam=none; no_claim=a provider call (no key reaches any child), so extract_facts' refusal at its write (it skips first here)

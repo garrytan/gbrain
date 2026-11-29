@@ -50,8 +50,7 @@ export const PERSISTENCE_IPC_READ_EXTENSIONS: readonly PersistenceIpcOperation[]
 export const LOCAL_CLI_OWNER_OPERATIONS: ReadonlySet<string> = new Set(['purge_fact', 'list_page_purges', 'unpurge_page']);
 export type PersistenceIpcOperation = typeof PERSISTENCE_IPC_OPERATIONS[number];
 const OPERATIONS = new Set<string>(PERSISTENCE_IPC_OPERATIONS);
-/** The registry operations that write through the persistence journal (a page, memory, skill, tag, link, timeline or take). */
-export const PERSISTENCE_IPC_MUTATIONS: ReadonlySet<string> = new Set<string>([
+const MUTATIONS = new Set<string>([
   'put_page', 'put_pages', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page', 'remember', 'forget', 'extract_facts',
   'put_skill', 'delete_skill', 'import_skill_proposal',
   'add_tag', 'remove_tag', 'add_timeline_entry', 'add_link', 'remove_link', 'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove', 'takes_rebuild',
@@ -149,7 +148,7 @@ export function isPersistenceIpcOperation(value: unknown): value is PersistenceI
 }
 
 export function isPersistenceIpcMutation(value: string): boolean {
-  return PERSISTENCE_IPC_MUTATIONS.has(value);
+  return MUTATIONS.has(value);
 }
 
 export function persistenceSocketPathForConfig(config: Parameters<typeof resolveSocketPathForConfig>[0]): string | null {

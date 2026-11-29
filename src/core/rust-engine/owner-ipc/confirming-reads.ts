@@ -119,10 +119,10 @@ export const OWNER_IPC_WHOLE_OP_CONFIRMING_READS: Readonly<Record<string, string
   importFromFile: 'getPage for the slug of that file',
   importImageFile: 'getPage for the slug of that file',
   importManagedFiles: 'getPage for each slug the call named',
-  // A forwarded registry write (whole-op.ts): its request id replays the stored receipt, so the safe check is a rerun
-  // of runOperation with that same id, which also waits here until the earlier call has ended. The receipt reads
-  // (get_write_request, put_pages' batch status) and get_page's snapshot read are named too, so each waits as well.
-  runOperation: 'getPage, readPageSnapshot, getTags, getLinks, getTimeline, listTakes or listFactsByEntity for the page the call named, or the write request the error names (readWriteRequestsByRequestId, readWriteRequest, readWriteRequestById, or readWriteRequestsByRequestIds for a batch); a rerun of runOperation with that same request id replays its receipt and never writes twice',
+  // A forwarded registry write (whole-op.ts: put_page, add_tag, remove_tag, remember): its request id replays the stored
+  // receipt, so the safe check is a rerun of runOperation with that same id, which also waits here until the earlier
+  // call has ended. The receipt reads (get_write_request) and get_page's snapshot read are named too, so each waits as well.
+  runOperation: 'getPage, readPageSnapshot, getTags or listFactsByEntity for the page the call named, or the write request the error names (readWriteRequestsByRequestId, readWriteRequest or readWriteRequestById); a rerun of runOperation with that same request id replays its receipt and never writes twice',
   snapshotStore: 'nothing: a snapshot writes only a new directory, so the brain is as it was; ask snapshotStatus for the operation id',
   snapshotStatus: 'nothing: it only reads what the owner remembers',
 };

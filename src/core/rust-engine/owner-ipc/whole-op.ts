@@ -16,36 +16,36 @@
  * reports `persistence_journal`. A client of an owner without it refuses at once with `engine_capability_missing`
  * (reason `persistence_journal`) and sends nothing.
  *
- * The journaled writes of the operation registry (OWNER_FORWARDED_OPERATIONS: page, memory, skill, tag, timeline and
- * take writes) go the same way through `forwardOwnerOperation`: the owner runs the operation's own handler on its
- * engine, so the caller gets the receipt (or the error) the same handler gives in the owner's process, and through the
- * persistence socket of a `gbrain serve`. operation-load.ts sends every such write of the trusted local CLI before its
+ * Four journaled writes of the operation registry (OWNER_FORWARDED_OPERATIONS: put_page, add_tag, remove_tag and
+ * remember) go the same way through `forwardOwnerOperation`: the owner runs the operation's own handler on its engine,
+ * so the caller gets the receipt (or the error) the same handler gives in the owner's process, and through the
+ * persistence socket of a `gbrain serve`. operation-load.ts sends each of them from the trusted local CLI before its
  * handler runs (`forwardLocalOwnerWrite`), whichever process owns the brain; a dry run stays in process.
- * - The caller's own CLI writer registration goes with it, and the owner runs the handler as that writer: the caller's
- *   grant decides what it may write, and the journal names the caller as author. A caller narrower than the owner is
- *   refused as it would be in process.
- * - Every forwarded write carries a request id (the caller's, else a new one). When its answer is lost (cancel,
- *   deadline, owner gone) the `outcome_unknown` error names that id, and a retry with it replays the stored receipt;
- *   the owner holds a later runOperation, and the reads that confirm one, until a started runOperation has ended.
+ * - The caller's own CLI writer registration goes with it. The owner checks that writer's grant (source, operation,
+ *   scope, slug prefix) before the handler runs, then runs the handler as that writer, so the journal names the
+ *   caller as author. A caller narrower than the owner is refused `permission_denied` and nothing runs.
+ * - Every forwarded write carries a request id (the caller's, else a new one). Every failure of a call that was sent
+ *   (cancel, deadline, owner gone, an answer too large for the socket or one this process cannot read) keeps its own
+ *   code, names that id and the read that answers for it, and is not retryable: a retry with that id replays the
+ *   stored receipt. The owner holds a later runOperation, and the reads that confirm one, until a started one has
+ *   ended.
  * - The owner's hello lists the operations its runOperation runs; any other is refused at the client
  *   (`engine_capability_missing`, reason `owner_operations`) and nothing is sent. An owner from a build before the list
  *   lists none, so a newer client sends it nothing: restarting the owner on the new build lifts it.
  * - The owner runs the handler with its own settings, so a write is run only when the caller's settings that write
- *   reads are the owner's (forward-settings.ts: the target source's schema pack, the content checks, the chunk size
- *   and the content classifier for page writes, storage for a purge, the fact embedding's provider settings for
- *   remember). The caller sends a hash of
- *   each, never a value or a key; any difference refuses the write in the owner before its handler runs
- *   (`engine_capability_missing`, reason `owner_settings`, naming each setting), and nothing is written or sent to a
- *   provider. A relative storage directory and a `local_dir` parameter are resolved against the caller's working
- *   directory, as they would be in the caller's process.
- * - extract_facts is not forwarded: the owner would run its extraction with its own chat model and endpoint, which a
- *   second process cannot check. It stays in process, where a Rust brain owned elsewhere refuses it.
- * - add_link and remove_link are not forwarded either: on a brain without managed persistence they keep no receipt,
- *   so a lost answer could not be read back or replayed. A trusted local CLI client of an owner refuses them before
- *   anything is sent (`engine_capability_missing`, reason `owner_link_writes`, naming the operation); they run in the
- *   owner's own process, or through a `gbrain serve`'s persistence socket.
- * - A lost answer's advice fits the operation (recoveryAdvice): put_pages reads its batch with put_pages and only the
- *   request id; remember with items replays the same batch.
+ *   reads are the owner's (forward-settings.ts: the target source's schema pack, the content checks, the effective
+ *   chunk and fence caps and the content classifier, and for remember the fact embedding's provider settings). The
+ *   caller sends a hash of each, never a value or a key; any difference refuses the write in the owner before its
+ *   handler runs (`engine_capability_missing`, reason `owner_settings`, naming each setting), and nothing is written
+ *   or sent to a provider.
+ * - Every other journaled write (put_pages, capture, delete_page and its purge, restore_page, revert_version,
+ *   edit_page, append_page, forget, extract_facts, the skill writes, add_timeline_entry and the takes writes) is not
+ *   forwarded: it runs in process, where a client's transaction gives the base refusal (`engine_capability_missing`,
+ *   reason `transactions`). It runs in the owner, or through a `gbrain serve`'s persistence socket.
+ * - add_link and remove_link are refused at the client, named (`engine_capability_missing`, reason
+ *   `owner_link_writes`), and nothing is sent: on a brain without managed persistence they keep no receipt, so a lost
+ *   answer could not be read back or replayed. After the owner went away they are refused the same way unless this
+ *   process became the owner.
  *
  * When the owner has gone and the engine registered an election rerun (client.ts `rejoin`), the operation waits for
  * it and goes to the new owner; when this process became the owner it ends `owner_unavailable` (`not_sent`) and the
@@ -60,6 +60,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { Action, Notice } from '../../agent-output.ts';
 import { OperationError, opError, type OperationContext } from '../../ops/contract.ts';
+import type { RegistryCode } from '../../error-registry.ts';
 import { readFix } from '../../ops/op-fix.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter, type LocalRegistration } from '../../persistence/identity.ts';
 import { capabilityMissing } from '../errors.ts';
@@ -67,7 +68,6 @@ import {
   callEndCheck, callerIsRemote, ownerConnectionFor, ownerRejoinFor, rustOwnerServesPersistence, untilCallEnds, type OwnerConnection,
 } from './client.ts';
 import { ownerGone, ownerIpcRefusal } from './routes.ts';
-import { PERSISTENCE_IPC_MUTATIONS } from '../../persistence/ipc.ts';
 import { forwardedSettings, type ForwardedSettings } from './forward-settings.ts';
 
 export type WholeOperationName =
@@ -80,12 +80,11 @@ export const OWNER_RUN_OPERATION = 'runOperation';
 export const OWNER_REFUSED_LINK_WRITES: ReadonlySet<string> = new Set(['add_link', 'remove_link']);
 
 /**
- * Registry operations a client sends whole to an owner that reports persistence_journal: every journaled write but
- * extract_facts, whose chat model and endpoint the owner's settings would choose, and the link writes. The owner runs
- * one only when the settings it reads are the caller's own (forward-settings.ts).
+ * Registry operations a client sends whole to an owner that reports persistence_journal. Any other journaled write
+ * runs in process and gets the client's base refusal (see the header). The owner runs one only when the caller's grant
+ * allows it and the settings it reads are the caller's own (owner-ops.ts, forward-settings.ts).
  */
-export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set([...PERSISTENCE_IPC_MUTATIONS]
-  .filter(name => name !== 'extract_facts' && !OWNER_REFUSED_LINK_WRITES.has(name)));
+export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(['put_page', 'add_tag', 'remove_tag', 'remember']);
 
 /**
  * The context fields a forwarded operation carries to the owner: plain data of a trusted local caller. Engine, config,
@@ -101,8 +100,6 @@ export interface ForwardedOperationContext {
   agentLabel?: string;
   deferEmbeds?: boolean;
   sessionId?: string;
-  /** The caller's working directory: the owner resolves its own relative storage directory against it (owner-ops.ts). */
-  cwd?: string;
   /** A hash of each of the caller's settings (forward-settings.ts); the owner refuses the write unless all are its own. */
   settings?: ForwardedSettings;
 }
@@ -171,17 +168,10 @@ function refuseLinkWrite(connection: OwnerConnection, name: string): never {
 
 /**
  * What a caller whose forwarded write lost its answer should do, true for that operation: read the outcome with the
- * command in `fix`, or replay the call with the same request id.
+ * command in `fix`, or replay the call with the same request id. A remember batch has no one request to read.
  */
 export function recoveryAdvice(name: string, params: Record<string, unknown>, requestId: string): { suggestion: string; fix?: Action } {
   const never = 'Do not retry under a new request id.';
-  if (name === 'put_pages') {
-    const status: Record<string, unknown> = { request_id: requestId, ...(typeof params.source_id === 'string' ? { source_id: params.source_id } : {}) };
-    return { suggestion: `Ask put_pages with only request_id ${requestId} (the command in fix) for the state of each page. To retry, send the same put_pages call with request_id ${requestId}: `
-      + `a page already admitted is never written twice. ${never}`,
-      fix: readFix(`Reads batch ${requestId}, read-only: put_pages with only the request id reports each page's state.`,
-        { argv: ['gbrain', 'call', 'put_pages', JSON.stringify(status)], mcp: { tool: 'put_pages', arguments: status } }) };
-  }
   if (name === 'remember' && Array.isArray(params.items)) {
     return { suggestion: `Each item is saved under an id derived from request ${requestId}, so there is no one request to read. Send the same remember call, `
       + `with the same items and request_id ${requestId}, again: an item already saved is reported as it was saved, never saved twice. ${never}` };
@@ -193,14 +183,22 @@ export function recoveryAdvice(name: string, params: Record<string, unknown>, re
 }
 
 /**
- * The error of a forwarded write whose answer never came back (`outcome_unknown`), naming its request id and the
- * operation's recovery advice (recoveryAdvice).
+ * The error of a forwarded write that was sent and whose answer did not come back usable: lost (`owner_unavailable`,
+ * `outcome_unknown`), too large for the socket (`response_too_large`) or unreadable here (`owner_ipc_protocol`,
+ * `result_undecodable`). The owner may have run it, so the error keeps its code, names the request id and the
+ * operation's recovery advice (recoveryAdvice) instead of "run it again", and is not retryable. A refusal the owner
+ * gave (nothing ran) is returned as is.
  */
-function namingRequestId(error: unknown, name: string, params: Record<string, unknown>, requestId: string | undefined): unknown {
-  if (requestId === undefined || !(error instanceof OperationError) || error.code !== 'owner_unavailable' || error.reason !== 'outcome_unknown') return error;
+function namingRequestId(error: unknown, name: string, params: Record<string, unknown>, requestId: string): unknown {
+  if (!(error instanceof OperationError)) return error;
+  const sentAndUnanswered = (error.code === 'owner_unavailable' && error.reason === 'outcome_unknown')
+    || error.code === 'response_too_large'
+    || (error.code === 'owner_ipc_protocol' && error.reason === 'result_undecodable');
+  if (!sentAndUnanswered) return error;
   const advice = recoveryAdvice(name, params, requestId);
-  return opError('owner_unavailable', `${error.message} Its request id is ${requestId}.`, advice.suggestion,
-    { reason: 'outcome_unknown', retryable: false, detail: `${error.detail ?? `member=${name} via=owner_ipc`} request_id=${requestId}`,
+  return opError(error.code as RegistryCode, `${error.message} Its request id is ${requestId}.`, advice.suggestion,
+    { ...(error.reason ? { reason: error.reason } : {}), retryable: false,
+      detail: `${error.detail ?? `member=${name} via=owner_ipc`} request_id=${requestId}`,
       ...(error.why ? { why: error.why } : {}), ...(advice.fix ? { fix: advice.fix } : {}) });
 }
 
@@ -280,15 +278,11 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
   const registration = await callerRegistration(ctx, name);
   const context: ForwardedOperationContext = {};
   for (const key of FORWARDED_CONTEXT_KEYS) if (ctx[key] !== undefined) (context as Record<string, unknown>)[key] = ctx[key];
-  context.cwd = process.cwd();
-  context.settings = await forwardedSettings(ctx.engine, ctx.config, { name, params, cwd: context.cwd, sourceId: ctx.sourceId });
+  context.settings = await forwardedSettings(ctx.engine, ctx.config, { name, params, sourceId: ctx.sourceId });
   // A retry of this call must reuse its request id, so the owner replays the receipt instead of writing again.
-  // A request id the caller gave goes as given (the owner's handler checks it, as in process); put_pages without one
-  // goes without, so the owner refuses it as in process.
-  const sent: Record<string, unknown> = params.request_id === undefined && name !== 'put_pages' ? { ...params, request_id: randomUUID() } : { ...params };
-  // A relative local_dir names a directory in the caller's working directory, as in process.
-  if (typeof sent.local_dir === 'string' && sent.local_dir) sent.local_dir = resolve(sent.local_dir);
-  const requestId = sent.request_id === undefined ? undefined : String(sent.request_id);
+  // A request id the caller gave goes as given (the owner's handler checks it, as in process).
+  const sent: Record<string, unknown> = params.request_id === undefined ? { ...params, request_id: randomUUID() } : { ...params };
+  const requestId = String(sent.request_id);
   let answer: ForwardedOperationResult;
   try {
     answer = await connection.request('fn', OWNER_RUN_OPERATION, [name, sent, context, registration]) as ForwardedOperationResult;
@@ -303,13 +297,35 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
  * before its handler runs, so a write that opens a transaction runs inside the owner. Returns undefined, and sends
  * nothing, for a dry run, a caller other than the trusted local CLI, an operation outside the set, or an engine that
  * is not an owner client: the handler then runs in process as before (and a client's handler gives its own refusal).
- * A link write (OWNER_REFUSED_LINK_WRITES) on an open owner connection is refused here, named, and nothing is sent.
+ * A link write (OWNER_REFUSED_LINK_WRITES) is refused here, named, and nothing is sent: on an open owner connection,
+ * and after the owner went away unless the election made this process the owner (the handler then runs in process).
  */
 export function forwardLocalOwnerWrite(ctx: OperationContext, name: string, params: Record<string, unknown>): Promise<{ result: unknown } | undefined> | undefined {
   const refused = OWNER_REFUSED_LINK_WRITES.has(name);
   if ((!refused && !OWNER_FORWARDED_OPERATIONS.has(name)) || ctx.dryRun || params.dry_run === true) return undefined;
   const connection = ownerConnectionFor(ctx.engine);
   if (!connection || callerIsRemote() || carriesUnforwardedAuthority(ctx)) return undefined;
-  if (refused) return connection.closed ? undefined : Promise.reject(refuseLinkWrite(connection, name));
+  if (refused) return refuseLinkWriteUnlessOwner(ctx, connection, name);
   return forwardOwnerOperation(ctx, name, params);
+}
+
+/**
+ * A link write from a client: refused, named, while another process owns the brain. When the owner has gone, the
+ * election runs first (as for any forwarded write); the write then runs in process only when this process became the
+ * owner, and is refused, named, when another process did or the election placed it nowhere. An engine with no
+ * election to run ends it `owner_unavailable` (`not_sent`).
+ */
+async function refuseLinkWriteUnlessOwner(ctx: OperationContext, connection: OwnerConnection, name: string): Promise<undefined> {
+  if (!connection.closed) refuseLinkWrite(connection, name);
+  const rejoin = ownerRejoinFor(connection);
+  if (!rejoin) throw ownerGone(name, connection.hello.pid, false);
+  const stillWanted = callEndCheck(name, []);
+  await untilCallEnds(name, [], rejoin()).catch((error: unknown) => {
+    if (!(error instanceof OperationError && error.code === 'owner_unavailable')) throw error;
+  });
+  stillWanted();
+  const next = ownerConnectionFor(ctx.engine);
+  if (next === undefined) return undefined; // this process is the owner now: the handler runs in process
+  if (next === connection) throw ownerGone(name, connection.hello.pid, false);
+  refuseLinkWrite(next, name);
 }
