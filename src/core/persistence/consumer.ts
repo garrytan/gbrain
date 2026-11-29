@@ -258,6 +258,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   private schemaMigrationLoggedAt = -Infinity;
   /** GST-4230: the delay after ticks that waited on a schema migration; doubles per such tick, zero after a tick that did not. */
   private schemaMigrationDelayMs = 0;
+  /** GST-4230: this tick's idle probe waited on a schema migration (the tick still settles normally). */
+  private schemaMigrationWaited = false;
   private abort = new AbortController();
   private phaseObservation: PhaseObservation | undefined;
   private phaseStartedAt = 0;
@@ -622,7 +624,11 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
    */
   async tick(afterProgress = false): Promise<void> {
     if (this.tickPromise) return this.tickPromise;
-    this.tickPromise = this.doTick(afterProgress).then(() => { this.schemaMigrationDelayMs = 0; this.settleTurn(); }, async error => {
+    this.tickPromise = this.doTick(afterProgress).then(() => {
+      if (!this.schemaMigrationWaited) this.schemaMigrationDelayMs = 0;
+      this.schemaMigrationWaited = false;
+      this.settleTurn();
+    }, async error => {
       this.turnClaimed = false;
       if (await this.waitingOnSchemaMigration(error)) this.nextDelayMs = this.schemaMigrationBackoff();
       else this.report(error);
@@ -643,7 +649,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       catch (error) {
         if (this.stopping) throw error;
         // GST-4230: the probe waited on a running schema migration's DDL locks: a full fan-out would only queue behind them too.
-        if (await this.waitingOnSchemaMigration(error)) { this.nextDelayMs = this.schemaMigrationBackoff(); return; }
+        if (await this.waitingOnSchemaMigration(error)) { this.schemaMigrationWaited = true; this.nextDelayMs = this.schemaMigrationBackoff(); return; }
         // One failure per tick: an unknown answer runs the full fan-out on the next tick.
         this.report(error);
         this.fullTickRequested = true;
@@ -1028,10 +1034,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
    * line names it, no error is recorded and no full fan-out is forced, and the ticks back off until the migration ends.
    */
   private async waitingOnSchemaMigration(error: unknown): Promise<boolean> {
-    // Only an engine with a cross-process schema migration lock can wait on another session's migration. A phase that
-    // never got a connection waited on the pool, not on a table.
-    if (this.stopping || typeof this.engine.holdSchemaMigrationLock !== 'function' || !isLockWaitOutcome(error)
-      || this.lastPhaseTiming?.includes('checkout=not_observed')) return false;
+    // Only an engine with a cross-process schema migration lock can wait on another session's migration.
+    if (this.stopping || typeof this.engine.holdSchemaMigrationLock !== 'function' || !isLockWaitOutcome(error)) return false;
     let row: { running: boolean; ddl_pids: number[] } | undefined;
     try {
       [row] = await this.statements.executeRaw<{ running: boolean; ddl_pids: number[] }>(SCHEMA_MIGRATION_RUNNING_SQL, [INIT_SCHEMA_LOCK_KEY, SCHEMA_MIGRATION_LOCK_APPLICATION_NAME],

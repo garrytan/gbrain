@@ -93,6 +93,38 @@ describe.skipIf(!hasDatabase())('consumer statements against a running schema mi
     await c.stop();
   }), 90_000);
 
+  test('a probe on a warm connection, after several ticks, as the deadlock victim of a schema migration: still no error', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const errors: unknown[] = [];
+    const c = consumer(errors, 15_000);
+    const seam = c as unknown as TickSeam;
+    for (let i = 0; i < 3; i++) await c.tick();
+    errors.length = 0;
+    const migration = await holder(true);
+    try {
+      const tick = c.tick();
+      expect(await migration.closeTheCycle()).toBe('locked');
+      await tick;
+    } finally { await migration.end(); }
+    expect(errors).toEqual([]);
+    expect(seam.fullTickRequested).toBe(false);
+    await c.stop();
+  }), 90_000);
+
+  test('an idle probe that waits behind a schema migration backs off, doubling per tick', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const errors: unknown[] = [];
+    const c = consumer(errors, 1_500, { pollMs: 100, idleMaxMs: 10_000 });
+    const seam = c as unknown as TickSeam;
+    await c.tick();
+    errors.length = 0;
+    const migration = await holder(true);
+    const delays: Array<number | undefined> = [];
+    try { for (let i = 0; i < 2; i++) { await c.tick(); delays.push(seam.nextDelayMs); } } finally { await migration.end(); }
+    expect(errors).toEqual([]);
+    expect(seam.fullTickRequested).toBe(false);
+    expect(delays).toEqual([200, 400]);
+    await c.stop();
+  }), 90_000);
+
   test('the idle probe past its deadline behind a schema migration: no error and no forced fan-out', () => withEnv({ GBRAIN_HOME: home }, async () => {
     const errors: unknown[] = [];
     const c = consumer(errors, 1_500);

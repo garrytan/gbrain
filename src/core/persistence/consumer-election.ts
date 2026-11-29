@@ -177,12 +177,19 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
     if (this.opts.log) { this.opts.log(line); return; }
     process.stderr.write(`[persistence] ${line}; fix: gbrain sources writer status --json; docs: docs/guides/live-sync.md#one-consumer-per-host\n`);
   }
-  /** GST-4230: a probing process the pause holds waits as a waiter instead of starting full; true when it did. */
-  private holdInsteadOfConsuming(why: string): boolean {
+  /**
+   * GST-4230: a probing process the pause holds claims nothing instead of starting full; true when it did. With no live
+   * owner it waits as a waiter (it promotes once the pause clears); after an unanswered probe it keeps probing, so the
+   * probe's own fallback still runs once the pause clears.
+   */
+  private holdInsteadOfConsuming(why: string, mode: 'probing' | 'waiter_only'): boolean {
     const hold = this.opts.held?.() ?? null;
     if (hold === null) return false;
-    this._mode = 'waiter_only'; this.heldLogged = true;
-    this.log(`phase=consumer_probe reason=held_by_pause message="${why}, but this ${this.opts.kind} process is paused (${hold.replace(/\s+/g, ' ').slice(0, 160)}); it claims nothing until the pause clears"`);
+    this._mode = mode;
+    if (!this.heldLogged) {
+      this.heldLogged = true;
+      this.log(`phase=consumer_probe reason=held_by_pause message="${why}, but this ${this.opts.kind} process is paused (${hold.replace(/\s+/g, ' ').slice(0, 160)}); it claims nothing until the pause clears"`);
+    }
     this.backoff();
     return true;
   }
@@ -213,7 +220,7 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
       if (cancel.signal.aborted) {
         // The database did not answer in time: stay in this mode for this tick; after three misses a probing consumer starts full.
         if (++this.probeTimeouts >= PROBE_TIMEOUT_MISSES && this._mode === 'probing') {
-          if (this.holdInsteadOfConsuming(`no answer in ${PROBE_TIMEOUT_MISSES} probes`)) return;
+          if (this.holdInsteadOfConsuming(`no answer in ${PROBE_TIMEOUT_MISSES} probes`, 'probing')) return;
           this.log(`phase=consumer_probe reason=probe_timeout message="no answer in ${PROBE_TIMEOUT_MISSES} probes; running own consumer"`); await this.becomeFull('full', 'probe_timeout'); }
         else this.backoff();
         return;
@@ -221,7 +228,7 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
       // A read the database cannot answer (an older schema, a refused statement): today's behaviour, one log line.
       if (this._mode === 'probing') {
         const message = error instanceof Error ? error.message.replace(/\s+/g, ' ').slice(0, 200) : String(error);
-        if (this.holdInsteadOfConsuming(`the probe failed (${message})`)) return;
+        if (this.holdInsteadOfConsuming(`the probe failed (${message})`, 'probing')) return;
         this.log(`phase=consumer_probe reason=probe_failed message="${message}; running own consumer"`); await this.becomeFull('full', 'probe_failed');
       }
       else this.backoff();
@@ -233,10 +240,10 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
     if (this._mode === 'probing') {
       if (!owner) {
         // GST-4230: a held process starting with no live owner waits as a waiter; once the pause clears it promotes, and drains back to a serve.
-        if (!this.holdInsteadOfConsuming('no live owner')) await this.becomeFull('full', 'no_live_owner');
+        if (!this.holdInsteadOfConsuming('no live owner', 'waiter_only')) await this.becomeFull('full', 'no_live_owner');
         return;
       }
-      this.owner = owner; this._mode = 'waiter_only';
+      this.owner = owner; this._mode = 'waiter_only'; this.heldLogged = false;
       this.log(`phase=consumer_probe reason=waiter_only message="deferring to ${owner.kind} pid ${owner.pid} on this host; this process claims nothing"`);
       this.backoff();
       return;

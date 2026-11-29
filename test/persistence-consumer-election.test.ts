@@ -249,26 +249,32 @@ describe('WaiterOnlyConsumer mode machine', () => {
     expect(g.consumer.mode).toBe('promoted');
     await h.consumer.stop(); await g.consumer.stop();
   });
-  test('GST-4230: a held process whose probe fails or times out waits as a waiter instead of starting full', async () => {
+  test('GST-4230: a held process whose probe fails or times out claims nothing, and takes the probe fallback once the pause clears', async () => {
     let pause: string | null = 'Paused by the operator';
     const failing = harness({ rows: () => { throw new Error('relation "persistence_consumers" does not exist'); }, held: () => pause, kind: 'autopilot' });
     failing.consumer.start();
     await failing.consumer.probeTick(); await failing.consumer.probeTick();
-    expect(failing.consumer.mode).toBe('waiter_only');
+    expect(failing.consumer.mode).toBe('probing');
     expect(failing.made).toHaveLength(0);
     expect(failing.fake.heartbeatModes()).toEqual([]);
     expect(failing.logs.filter(line => line.includes('reason=held_by_pause'))).toHaveLength(1);
     expect(failing.logs.some(line => line.includes('reason=probe_failed'))).toBe(false);
-    await failing.consumer.stop();
     const slow = harness({ rows: () => new Promise<ListedConsumer[]>(() => {}), held: () => pause, kind: 'autopilot' });
     slow.consumer.start();
     for (let i = 0; i < PROBE_TIMEOUT_MISSES + 1; i++) await slow.consumer.probeTick();
-    expect(slow.consumer.mode).toBe('waiter_only');
+    expect(slow.consumer.mode).toBe('probing');
     expect(slow.made).toHaveLength(0);
     expect(slow.logs.filter(line => line.includes('reason=held_by_pause'))).toHaveLength(1);
     expect(slow.logs.some(line => line.includes('reason=probe_timeout'))).toBe(false);
-    await slow.consumer.stop();
+    // The pause clears while the database still cannot answer: both start full, as an unpaused process would have.
     pause = null;
+    await failing.consumer.probeTick();
+    expect(failing.consumer.mode).toBe('full');
+    expect(failing.logs.filter(line => line.includes('reason=probe_failed'))).toHaveLength(1);
+    await slow.consumer.probeTick();
+    expect(slow.consumer.mode).toBe('full');
+    expect(slow.logs.filter(line => line.includes('reason=probe_timeout'))).toHaveLength(1);
+    await failing.consumer.stop(); await slow.consumer.stop();
   });
   test('a stale owner (30-60 s) keeps its waiter; a live replacement owner is adopted without a promotion', async () => {
     let rows: ListedConsumer[] = [row()];
