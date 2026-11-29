@@ -16,6 +16,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { KEYWORD_COUNT_GRACE_MS, KEYWORD_COUNT_TIMEOUT_MS, startKeywordCount } from '../src/core/search/keyword-paging.ts';
+import { countKeywordPages } from '../src/core/engine-sql/keyword-pages.ts';
 
 interface Call { at: number; opts: Record<string, unknown> | undefined }
 
@@ -85,5 +86,22 @@ describe('#10613: a CJK keyword count never scans beside its search', () => {
     expect(calls[0]!.opts?.timeoutMs).toBeUndefined();
     search.resolve();
     expect(await counted).toEqual({ total: 4, capped: false });
+  });
+});
+
+describe('the count statement bound (#10613)', () => {
+  const settingsFor = async (statementTimeout: string, timeoutMs: number) => {
+    let seen: Record<string, string> | undefined;
+    const scoped = (async (run: (exec: unknown) => Promise<unknown>, settings?: Record<string, string>) => {
+      seen = settings;
+      return run({ unsafe: async () => ({ rows: [{ n: 0 }] }) });
+    }) as unknown as Parameters<typeof countKeywordPages>[0];
+    await countKeywordPages(scoped, '予算 見直し', {}, { statementTimeout, timeoutMs });
+    return seen?.statement_timeout;
+  };
+
+  test('the wait left shortens the configured keyword statement timeout and never lengthens it', async () => {
+    expect(await settingsFor('8000ms', 1800)).toBe('1800ms');
+    expect(await settingsFor('1000ms', 1800)).toBe('1000ms');
   });
 });
