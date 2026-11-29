@@ -1875,18 +1875,19 @@ describe.skipIf(!NODE)('the gbrain-skill-resolver plugin under Node', () => {
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
     const commits = join(b.root, 'commits');
     mkdirSync(commits);
-    const useLibrary = (waitMs: number) => {
+    const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
+    const useLibrary = (waitMs: number, growOnRebuild = false) => {
       const lib = 'import { writeFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\nlet n = 0;\n'
         + 'export async function resolveSkills(input, opts) { await new Promise((r) => setTimeout(r, ' + waitMs + ')); const name = "deadline-" + opts.deadlineMs; '
         + 'return { output: { block: "<skills>" + name + "</skills>", suggestions: [{ name, path: null, match_strength: "name" }], deduped: [], meta: {} }, pending: { key: name + "-" + n++, delta: {} } }; }\n'
-        + 'export async function commitSessionAsync(home, key) { writeFileSync(' + JSON.stringify(commits + '/') + ' + key, ""); }\nexport async function buildSkillIndex() {}\n';
+        + 'export async function commitSessionAsync(home, key) { writeFileSync(' + JSON.stringify(commits + '/') + ' + key, ""); }\n'
+        + (growOnRebuild ? 'import { readFileSync } from "node:fs";\nexport async function buildSkillIndex() { const r = JSON.parse(readFileSync(' + JSON.stringify(receipt) + ', "utf8")); r.catalog.skill_count = ' + (LARGE_CATALOG_SKILLS + 1) + '; writeFileSync(' + JSON.stringify(receipt) + ', JSON.stringify(r)); }\n' : 'export async function buildSkillIndex() {}\n');
       const sha = createHash('sha256').update(lib).digest('hex');
       writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), lib, { mode: 0o644 });
       const st = readState(b);
       st.library_sha256 = sha;
       writeFileSync(statePath(b), JSON.stringify(st));
     };
-    const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
     const setSkills = (n: number) => { const r = JSON.parse(readFileSync(receipt, 'utf8')); r.catalog.skill_count = n; writeFileSync(receipt, JSON.stringify(r)); };
     const turn = (text: string) => {
       const before = existsSync(join(gbrainHome(b), 'skill-index', 'logs')) ? logLines(b).length : 0;
@@ -1905,6 +1906,11 @@ describe.skipIf(!NODE)('the gbrain-skill-resolver plugin under Node', () => {
     expect(wedged).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
     expect(wedged.ms).toBeLessThan(LARGE_CATALOG_DEADLINE_MS + 200); // gstack-timing-ok: the turn ending at its deadline is the contract under test
     expect(readdirSync(commits).sort()).toEqual(['deadline-' + (WARM_DEADLINE_MS - 5) + '-0', 'deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5) + '-0'].sort());
+    setSkills(3);
+    useLibrary(65, true);
+    const before = logLines(b).length;
+    drive(b, [['turn', { text: 'triage the email inbox' }], ['changed', {}], ['sleep', { ms: 150 }], ['turn', { text: 'triage the email inbox again' }]], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '', DRIVE_LOG_LINES: String(before + 3) });
+    expect(logLines(b).slice(before).filter((l) => l.session_class !== undefined).map((l) => l.deadline_ms ?? l.suggested[0])).toEqual([WARM_DEADLINE_MS, 'deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5)]);
   });
 });
 

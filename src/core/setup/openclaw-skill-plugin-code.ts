@@ -221,7 +221,7 @@ function ensureWorker(s) {
   w.unref();
   w.on('message', (m) => {
     if (m && m.type === 'warm') { if (m.code) log({ outcome: 'error', code: m.code }); return; }
-    if (m && m.type === 'rebuilt') { log({ outcome: 'rebuilt', catalog: m.catalog, code: m.code || null }); if (!m.code) refreshSoon(); return; }
+    if (m && m.type === 'rebuilt') { log({ outcome: 'rebuilt', catalog: m.catalog, code: m.code || null }); if (!m.code) { refreshSkillCount(m.catalog); refreshSoon(); } return; }
     const done = m && waiters.get(m.id);
     if (done) { waiters.delete(m.id); done(m); } else if (m && m.id !== undefined) w.postMessage({ type: 'discard', id: m.id });
   });
@@ -446,7 +446,8 @@ function pinsCurrent(a) {
 
 // How many skills each catalog's newest build holds (its receipt), read off the turn path: a turn takes the last known
 // count and starts a refresh, which re-reads the receipt only when it changed, so the deadline follows the worker's
-// rebuilds without a setup run. No count yet, or an unreadable receipt, keeps the tight deadline.
+// rebuilds without a setup run (each rebuild refreshes it at once). No count yet keeps the tight deadline; a receipt caught
+// mid-write keeps the last count and is read again on the next turn.
 const skillCounts = new Map();
 function refreshSkillCount(catalog) {
   const file = join(HOME, 'skill-index', String(catalog), 'receipt.json');
@@ -457,7 +458,7 @@ function refreshSkillCount(catalog) {
     if (st.mtimeMs === known.mtime) return known;
     const r = JSON.parse(await readFile(file, 'utf8'));
     return { mtime: st.mtimeMs, skills: r && r.catalog && Number.isInteger(r.catalog.skill_count) ? r.catalog.skill_count : 0 };
-  }).catch(() => ({ mtime: -1, skills: 0 })).then((next) => { skillCounts.set(file, { mtime: next.mtime, skills: next.skills }); });
+  }).catch(() => ({ mtime: -1, skills: known.skills })).then((next) => { skillCounts.set(file, { mtime: next.mtime, skills: next.skills }); });
 }
 
 function deadlineOf(a) {

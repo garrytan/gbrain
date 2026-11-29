@@ -105,7 +105,7 @@ function ensureWorker(s) {
   }
   w.on('message', (m) => {
     if (m && m.type === 'warm') { warm = !m.code; if (m.code) log({ outcome: 'error', code: m.code }); return; }
-    if (m && m.type === 'rebuilt') { log({ outcome: 'rebuilt', catalog: m.catalog, code: m.code || null }); return; }
+    if (m && m.type === 'rebuilt') { log({ outcome: 'rebuilt', catalog: m.catalog, code: m.code || null }); if (!m.code) refreshSkillCount(m.catalog); return; }
     if (m && m.type === 'committed') { const c = commits.get(m.id); if (c) { commits.delete(m.id); c.done(); } return; }
     const done = m && waiters.get(m.id);
     if (done) { waiters.delete(m.id); done(m); } else if (m && m.id !== undefined) w.postMessage({ type: 'discard', id: m.id });
@@ -120,7 +120,8 @@ function ensureWorker(s) {
 }
 
 // How many skills the catalog's newest build holds (its receipt), read off the run path: a run takes the last known count
-// and starts a refresh, which re-reads the receipt only when it changed. No count yet, or an unreadable receipt, keeps 50 ms.
+// and starts a refresh, which re-reads the receipt only when it changed (each rebuild refreshes it at once). No count yet
+// keeps 50 ms; a receipt caught mid-write keeps the last count and is read again on the next run.
 let receipt = { file: '', mtime: -1, skills: 0, busy: false };
 function refreshSkillCount(catalog) {
   const file = join(HOME, 'skill-index', String(catalog), 'receipt.json');
@@ -131,7 +132,7 @@ function refreshSkillCount(catalog) {
     if (st.mtimeMs === known.mtime) return known;
     const r = JSON.parse(await readFile(file, 'utf8'));
     return { mtime: st.mtimeMs, skills: r && r.catalog && Number.isInteger(r.catalog.skill_count) ? r.catalog.skill_count : 0 };
-  }).catch(() => ({ mtime: -1, skills: 0 })).then((next) => { receipt = { file, mtime: next.mtime, skills: next.skills, busy: false }; });
+  }).catch(() => ({ mtime: -1, skills: known.skills })).then((next) => { receipt = { file, mtime: next.mtime, skills: next.skills, busy: false }; });
 }
 
 function warmDeadline(s) {

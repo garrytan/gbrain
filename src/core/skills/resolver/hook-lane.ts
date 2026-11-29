@@ -490,10 +490,10 @@ function askWorker(worker: Worker, message: LaneWorkerTurn | LaneWorkerPins): Pr
   });
 }
 
-/** A built catalog's skill count from its receipt (0 when the receipt cannot be parsed); null when the catalog is not built. */
+/** A built catalog's skill count from its receipt (0 when the receipt exists but cannot be read or parsed); null when the catalog is not built. */
 const builtSkills = (home: string, name: string): Promise<number | null> => readFile(catalogFile(home, name, 'receipt.json'), 'utf8').then(
   (t) => { try { const n = JSON.parse(t).catalog?.skill_count; return Number.isInteger(n) ? n : 0; } catch { return 0; /* silent-read-ok: a receipt being replaced still marks the catalog built and counts no skills, so the turn keeps the tight deadline */ } },
-  () => null,
+  (e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? null : 0),
 );
 const isDir = (path: string) => stat(path).then(s => s.isDirectory(), () => false);
 
