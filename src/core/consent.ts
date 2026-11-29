@@ -21,7 +21,8 @@ import { dirname } from 'node:path';
 import { CONTRACT_VERSION, cliRenderContext, renderAction, shellQuote, type Action, type Actor, type CliErrorRender, type Effect, type RenderContext, type RenderedAction } from './agent-output.ts';
 import { agentBlock } from './agent-markers.ts';
 import { writeJsonDocument } from './cli-force-exit.ts';
-import { recordAgentContractEvent } from './agent-contract-log.ts';
+import { agentContractLogPath, appendBoundedJsonl, recordAgentContractEvent } from './agent-contract-log.ts';
+import { VERSION } from '../version.ts';
 import { gbrainPath } from './config.ts';
 import { PREAPPROVE_PAID_MAX_USD_PER_RUN, PREAPPROVE_PERSISTENT_INSTALL, preapprovalCommand, readConsentPreapprovals, type ConsentPreapprovals } from './consent-preapproval.ts';
 import { isInteractive, readLine, type LineRead } from './interaction.ts';
@@ -228,6 +229,12 @@ export async function requireConsent(req: ConsentRequest, env: ConsentEnv = {}):
       .map(e => (e === 'paid' ? PREAPPROVE_PAID_MAX_USD_PER_RUN : PREAPPROVE_PERSISTENT_INSTALL));
     (env.note ?? stderrLine)(`[consent] ${req.command}: proceeding under the user's preapproval ${keys.join(', ')} (remove with: gbrain config unset <key>).`);
     recordAgentContractEvent({ command: req.command, transport: 'cli', code: 'confirmation_required', effects: [...req.effects], outcome: 'preapproved' });
+  }
+  // #10647: a consented destructive run settles that command's earlier refusals, but only once the process exits 0.
+  if (req.effects.includes('destructive')) {
+    const logPath = agentContractLogPath();
+    const event = { command: req.command, transport: 'cli', code: 'confirmation_required', effects: [...req.effects], outcome: 'confirmed', version: VERSION };
+    process.once('exit', (code) => { if (code === 0) appendBoundedJsonl(logPath, { ts: new Date().toISOString(), ...event }); });
   }
   const paidIdx = req.effects.indexOf('paid');
   const cap = paidIdx >= 0
