@@ -527,11 +527,16 @@ describe('a client promoted to store owner holds a full obligation, as a new own
   });
 
   /** An owner whose valid coverage is on disk, and a client started then whose store never opens (it is opening when killed). */
-  async function promotedWhileOpening(): Promise<{ dir: string; child: FollowChild; promote: () => void }> {
+  async function promotedWhileOpening(evidence = false): Promise<{ dir: string; child: FollowChild; promote: () => void }> {
     const dir = brain();
     const a = session(dir);
     await a.ask('watermark', { valid: true, since: 1_500 });
     expect(readFollowerFile(dir)!.watermark.valid).toBe(true);
+    if (evidence) {
+      await a.ask('allocatorCheck', { primaryMax: {} });
+      await a.ask('probe', probe(SAME));
+      expect(criterion7(dir)).toBe('pass');
+    }
     let promoted = false;
     const child = new FollowChild({ dir, store: () => new Promise<FollowStore | null>(() => {}), owner: () => promoted, writeControl: () => {}, now: () => 1_000 });
     return { dir, child, promote: () => { promoted = true; } };
@@ -552,6 +557,20 @@ describe('a client promoted to store owner holds a full obligation, as a new own
       expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: false, invalidated_reason: 'owner_promoted' });
       expect(coverage(dir).valid).toBe(false);
     } finally { spy.mockRestore(); }
+  });
+
+  test('a fact write that promotes it still reaches disk with its count and lag sample: killed right after, criterion 7 does not pass', async () => {
+    const { dir, child, promote } = await promotedWhileOpening(true);
+    promote();
+    // The fact write is what makes it the owner: the promotion's own write goes out first, then this event's.
+    child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'facts', committed_at: 900 } as never);
+    await child.pending();
+    // Killed here: no tick, no close.
+    const disk = readFollowerFile(dir)!;
+    expect(disk.fingerprints).toMatchObject({ checked_rows: 0, mismatches: 0, relation_level_fact_writes: 1 });
+    expect(disk.pending_lag).toEqual({ facts: { first: 900, n: 1 } });
+    expect(disk.watermark).toMatchObject({ valid: false, invalidated_reason: 'owner_promoted' });
+    expect(criterion7(dir)).not.toBe('pass');
   });
 
   test('when that write fails it never reports valid, and every later write is durable and unthrottled until one lands', async () => {
