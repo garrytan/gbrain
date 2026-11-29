@@ -271,35 +271,55 @@ const timeout = <T>(promise: Promise<T>, ms: number, onTimeout: () => void): Pro
 });
 
 /** %TypedArray%.prototype: the prototype of each built-in typed array's own prototype (Uint8Array.prototype, Float32Array.prototype...), not of a subclass's. */
-const TYPED_ARRAY_PROTO: object = Object.getPrototypeOf(Uint8Array.prototype);
+/** The built-in typed array classes, by their prototype: a copy is made with the class itself, never through a constructor or species the value names. */
+const TYPED_ARRAYS: ReadonlyMap<object, new (length: number) => { set(source: ArrayLike<number | bigint>): void }> = new Map(
+  ([Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array,
+    (globalThis as { Float16Array?: unknown }).Float16Array] as unknown[]).filter((c): c is Function => typeof c === 'function').map((c) => [c.prototype as object, c as never]));
+/** Whether a built-in value carries no own property of its own (a typed array's element indices are its contents, not own properties for this rule). */
+function bare(v: object, length = 0): boolean {
+  if (Object.getOwnPropertySymbols(v).length) return false;
+  const names = Object.getOwnPropertyNames(v);
+  return names.length === length && (length === 0 || names[length - 1] === String(length - 1));
+}
 /**
  * The argument list as the caller passed it, copied when the call is made, and whether the copy is whole. A call the hold point queues, and a sampled write whose
  * primary waits for its preimage read, run later than the caller made them, so a caller that changes its argument objects meanwhile must not change what they write.
- * Copied: arrays and plain objects whose properties are all values (with their property flags and frozen state), Dates, Maps, Sets, buffers and typed arrays.
- * Passed as they are, and still whole: functions and abort signals (a callback or a deadline, which the caller means to share). Anything else (a class instance,
- * a subclass of Date, Map, Set or Buffer, whose own methods such as `toJSON` a copy would drop, an object with getters, a value a read throws on) cannot be
- * copied: that value is passed as the caller gave it, the values around it are still copied, and the copy is not whole (`complete` false).
+ * Copied: arrays and plain objects whose properties are all values (with their property flags and frozen state), and Dates, Maps, Sets, buffers and typed arrays
+ * that carry no own property. A typed array is copied with its own class from its bytes: no `constructor`, species or method the value names is read.
+ * Passed as they are, and still whole: functions and abort signals (a callback or a deadline, which the caller means to share). Anything else cannot be copied:
+ * a class instance, a subclass of a built-in class, a built-in value with an own property (an own `toJSON` decides what is stored), a DataView, a shared or
+ * resizable buffer, an object with getters, a value a read throws on. That value is passed as the caller gave it, every other value is still copied, and the
+ * copy is not whole (`complete` false).
  */
 export function copyArgs(args: unknown[]): { args: unknown[]; complete: boolean } {
   const seen = new Map<object, unknown>();
   let complete = true;
-  const copy = (v: unknown): unknown => {
-    if (v === null || typeof v !== 'object') return v; // a function is shared by intent
-    if (seen.has(v)) return seen.get(v);
+  const asGiven = (v: object): unknown => { complete = false; seen.set(v, v); return v; };
+  const copyOne = (v: object): unknown => {
     if (typeof AbortSignal !== 'undefined' && v instanceof AbortSignal) return v;
     const proto = Object.getPrototypeOf(v);
-    // Only the built-in classes themselves are copied: a copy of a subclass would be the base class, without the subclass's own methods (a date-only Date's toJSON).
-    if (proto === Date.prototype) { const out = new Date((v as Date).getTime()); seen.set(v, out); return out; }
-    if (proto === Buffer.prototype) { const out = Buffer.from(v as Buffer); seen.set(v, out); return out; }
-    if (ArrayBuffer.isView(v) && Object.getPrototypeOf(proto) === TYPED_ARRAY_PROTO) { const out = (v as unknown as { slice(): unknown }).slice(); seen.set(v, out); return out; }
-    if (proto === ArrayBuffer.prototype) { const out = (v as ArrayBuffer).slice(0); seen.set(v, out); return out; }
-    if (proto === Map.prototype) { const out = new Map(); seen.set(v, out); for (const [k, x] of v as Map<unknown, unknown>) out.set(copy(k), copy(x)); return out; }
-    if (proto === Set.prototype) { const out = new Set(); seen.set(v, out); for (const x of v as Set<unknown>) out.add(copy(x)); return out; }
+    // Only the built-in classes themselves, and only a value with no own property: a copy of a subclass, or of a value with an own `toJSON`, would serialize otherwise.
+    if (proto === Date.prototype) { if (!bare(v)) return asGiven(v); const out = new Date(Date.prototype.getTime.call(v)); seen.set(v, out); return out; }
+    const typed = proto === Buffer.prototype ? Buffer : TYPED_ARRAYS.get(proto);
+    if (typed && ArrayBuffer.isView(v)) {
+      const view = v as unknown as ArrayLike<number> & { byteLength: number };
+      const length = view.length;
+      if (!bare(v, length) || (view as unknown as { buffer: { detached?: boolean } }).buffer.detached === true) return asGiven(v); // a detached view reads as empty
+      const out = typed === Buffer ? Buffer.alloc(length) : new (typed as new (n: number) => { set(source: ArrayLike<number>): void })(length);
+      (out as { set(source: ArrayLike<number>): void }).set(view); // reads the source's elements, never its constructor
+      seen.set(v, out); return out;
+    }
+    if (proto === ArrayBuffer.prototype) {
+      if (!bare(v) || (v as { resizable?: boolean }).resizable || (v as { detached?: boolean }).detached === true) return asGiven(v);
+      const out = new ArrayBuffer((v as ArrayBuffer).byteLength); new Uint8Array(out).set(new Uint8Array(v as ArrayBuffer)); seen.set(v, out); return out;
+    }
+    if (proto === Map.prototype) { if (!bare(v)) return asGiven(v); const out = new Map(); seen.set(v, out); for (const [k, x] of Map.prototype.entries.call(v)) out.set(copy(k), copy(x)); return out; }
+    if (proto === Set.prototype) { if (!bare(v)) return asGiven(v); const out = new Set(); seen.set(v, out); for (const x of Set.prototype.values.call(v)) out.add(copy(x)); return out; }
     const plain = Array.isArray(v) ? proto === Array.prototype : proto === Object.prototype || proto === null;
-    if (!plain) { complete = false; return v; }
+    if (!plain) return asGiven(v); // a DataView, a shared buffer, a class instance
     const descriptors = Object.getOwnPropertyDescriptors(v) as Record<string | symbol, PropertyDescriptor>;
     const keys = Reflect.ownKeys(descriptors);
-    if (keys.some((k) => !('value' in descriptors[k as string]!))) { complete = false; return v; }
+    if (keys.some((k) => !('value' in descriptors[k as string]!))) return asGiven(v);
     const out: object = Array.isArray(v) ? new Array((v as unknown[]).length) : Object.create(proto);
     seen.set(v, out);
     for (const k of keys) {
@@ -310,7 +330,13 @@ export function copyArgs(args: unknown[]): { args: unknown[]; complete: boolean 
     if (Object.isFrozen(v)) Object.freeze(out); else if (Object.isSealed(v)) Object.seal(out); else if (!Object.isExtensible(v)) Object.preventExtensions(out);
     return out;
   };
-  try { return { args: args.map(copy), complete }; } catch { return { args, complete: false }; } // never fails a call: an argument the copy cannot read is passed as given
+  const copy = (v: unknown): unknown => {
+    if (v === null || typeof v !== 'object') return v; // a function is shared by intent
+    if (seen.has(v)) return seen.get(v);
+    // silent-read-ok: not a read; a value the copy cannot read (a detached buffer, a proxy that throws) is passed as given, and only that value
+    try { return copyOne(v); } catch { return asGiven(v); }
+  };
+  try { return { args: args.map(copy), complete }; } catch { return { args, complete: false }; } // never fails a call: an argument list the copy cannot read is passed as given
 }
 /**
  * An upper bound of the memory a copied argument list holds (strings at two bytes a code unit, buffers at their size), counted only up to `limit`:

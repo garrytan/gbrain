@@ -234,6 +234,7 @@ function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[], hold: { open
     const others = () => [...lane.running].filter((c) => !(self && startedWithin(self, c)) && !(self && c.waitingFor?.some((n) => startedWithin(self, n))));
     // Takes the lane and reads, once no call that runs a callback is ahead (one could be waiting for a call the lane would hold).
     const take = (): Invalidation[] | Promise<Invalidation[]> => {
+      if (lane.escaped) return fallback('tx_store_escaped'); // a store taken while this write waited for a nested transaction: no savepoint either
       const ahead = others();
       if (ahead.some((c) => c.callback)) return fallback('pre_read_busy');
       const waited = hold.open; // the hold taken while waiting for a nested transaction: closed only once the full one is, so no later call slips in between
@@ -242,6 +243,7 @@ function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[], hold: { open
       return (async () => {
         try {
           if (ahead.length && !await settledWithin(ahead.map((c) => c.done), PRE_READ_WAIT_MS)) return fallback('pre_read_busy');
+          if (lane.escaped) return fallback('tx_store_escaped'); // checked again right before the savepoint opens: a call ahead may have taken a store
           return await inSavepoint();
         } catch { return fallback('plan_failed'); }
       })();

@@ -86,6 +86,26 @@ d('shadow follow producer on Postgres', () => {
   test('a nested transaction that waits for a later outer call commits what it commits with shadow off (a nested rollback, a later outer write)', async () => { await nestedThatWaitsForALaterCallMatchesShadowOff(engine); }, 60_000);
   test('a driver query started with .execute() or .forEach() waits behind a shadow pre-read', async () => { await driverNativeExecutionWaitsForPreRead(engine); }, 60_000);
   test('driver queries keep their native contract (start order, cursors, describe, cancel) with shadow on', async () => { await driverQueriesKeepTheirContract(engine); }, 60_000);
+  test('a sql.json() value in a driver query held behind a pre-read is sent as it was when the query started, not as the caller changed it later (outside voice p8 #2)', async () => {
+    await engine.putPage('people/json-held', PAGE('Json Held'));
+    const stored = async () => (await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key = 'test.follow.json'"))[0]?.value;
+    const run = async (e: BrainEngine) => {
+      await e.transaction(async (tx) => {
+        const sql = (tx as unknown as { sql: any }).sql;
+        const pruned = tx.pruneFrontmatterTags('people/json-held', ['kept']); // with shadow on, its slow pre-read holds the transaction's lane
+        const value = { v: 'json-original' }; const list = ['list-original'];
+        const sent = sql`INSERT INTO config (key, value) VALUES ('test.follow.json', ${sql.json(value)}::text || ${sql.array(list)}::text) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`.execute();
+        await new Promise((r) => setTimeout(r, 30)); // shadow off, the driver has built and sent the query by now
+        value.v = 'json-mutated'; list[0] = 'list-mutated';
+        await Promise.all([pruned, sent]);
+      });
+      return stored();
+    };
+    const off = await run(engine);
+    expect(off).toBe('{"v": "json-original"}{list-original}'); // control: shadow off has built the query before the change
+    await engine.executeRaw("DELETE FROM config WHERE key = 'test.follow.json'");
+    expect(await run(followHarness(engine, { preReadSql: 'SELECT pg_sleep(0.3)' }).engine)).toBe(off);
+  }, 60_000);
   test('a call held behind a slow pre-read is rolled back with its transaction when the callback fails', async () => { await heldCallRollsBackWithItsTransaction(engine); }, 60_000);
   test('a write sent while a nested transaction runs is not undone by that nested rollback', async () => { await outerWriteSurvivesNestedRollback(engine); }, 60_000);
   test("a call held behind a pre-read keeps its own caller's context (a stored legacy slug spelling)", async () => { await heldCallKeepsItsContext(engine); }, 60_000);

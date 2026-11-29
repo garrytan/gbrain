@@ -239,7 +239,8 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
         return done;
       };
       // A query the hold point queues is built when it is sent: it is built from its values as they were now (copyArgs over the query's own `args`).
-      const freeze = (): void => { try { if (Array.isArray(query.args)) query.args = copyArgs(query.args).args; } catch { /* the shadow never fails a call */ } };
+      // A typed value (`sql.json(obj)`, `sql.array(list)`) is the driver's Parameter, which it reads when it builds the query: it is copied with its value.
+      const freeze = (): void => { try { if (Array.isArray(query.args)) query.args = copyArgs(query.args).args.map(copyParameter); } catch { /* the shadow never fails a call */ } };
       try {
         const routed = query.onlyDescribe ? asRaw(DESCRIBED_SQL, [], send, freeze) : asRaw(text, params, send, freeze);
         // The wrapping's own outcome is the query's, which its caller holds; a wrapping that failed before the statement went out still sends it.
@@ -248,6 +249,16 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
       return Promise.resolve();
     };
     return query;
+  };
+  /** The driver's own Parameter class, taken from a value it makes (`sql.json`): a typed value is recognised by its class, never by a name. */
+  let parameterProto: object | null | undefined;
+  const copyParameter = (a: unknown): unknown => {
+    if (parameterProto === undefined) { try { parameterProto = typeof raw.json === 'function' ? Object.getPrototypeOf(raw.json(null)) as object : null; } catch { parameterProto = null; } }
+    if (!parameterProto || a === null || typeof a !== 'object' || Object.getPrototypeOf(a) !== parameterProto) return a;
+    const out = Object.create(parameterProto) as Record<string, unknown>;
+    Object.defineProperties(out, Object.getOwnPropertyDescriptors(a));
+    out.value = copyArgs([(a as { value: unknown }).value]).args[0];
+    return out;
   };
   const members = new Map<PropertyKey, { original: unknown; wrapped: unknown }>();
   const statement = (prop: PropertyKey, fn: Function): Function => {

@@ -957,6 +957,117 @@ describe('a sampled write runs the arguments as they were at the call (B19)', ()
       expect(await run(true)).toEqual({ opened: 1, escaped: true });
     } finally { delete (primary as unknown as { transaction?: unknown }).transaction; }
   });
+  // A Date with its own toJSON, and one detached buffer beside other values (outside voice p8 #3 and #4).
+  const followOnly = () => wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, follow: { sink: { publish: () => {} } } } as never) as BrainEngine;
+  const dueDate = () => { const d = new Date('2030-01-02T00:00:00Z') as Date & { toJSON: () => string }; d.toJSON = () => '2030-01-02'; return d; };
+  const detached = () => { const b = new ArrayBuffer(4); const u = new Uint8Array(b); structuredClone(b, { transfer: [b] }); return u; };
+  const heldPut = async (frontmatterOf: (fm: Record<string, unknown>) => Record<string, unknown>, after: (fm: Record<string, unknown>) => void) => {
+    const current = await primary.getPage(ALICE);
+    await followOnly().transaction(async (tx) => {
+      const pruned = tx.pruneFrontmatterTags(ALICE, ['fk-retain']); // its pre-read holds the transaction's lane
+      const fm = frontmatterOf({ ...(current!.frontmatter ?? {}) });
+      const put = tx.putPage(ALICE, { type: current!.type, title: current!.title, compiled_truth: current!.compiled_truth, timeline: current!.timeline ?? '', frontmatter: fm } as never);
+      after(fm);
+      await Promise.all([pruned, put]);
+    });
+    return (await primary.getPage(ALICE))!.frontmatter as Record<string, unknown>;
+  };
+  test('a sampled page write keeps a Date with its own toJSON as the caller gave it, so the page stores what that toJSON says (outside voice p8 #3)', async () => {
+    const { inbox, wrapped, settle } = rig({ tagAliasFamily: false, chunkFamily: false });
+    const current = await primary.getPage(ALICE);
+    await wrapped.putPage(ALICE, { type: current!.type, title: current!.title, compiled_truth: current!.compiled_truth, timeline: current!.timeline ?? '', frontmatter: { ...(current!.frontmatter ?? {}), due: dueDate() } } as never);
+    await settle();
+    expect((await primary.getPage(ALICE))!.frontmatter?.due).toBe('2030-01-02');
+    expect(evidence(inbox)).toEqual([['putPage', 'uncomparable', 'uncopyable_args']]);
+  });
+  test('a page write held behind a pre-read keeps a Date with its own toJSON as the caller gave it (outside voice p8 #3)', async () => {
+    expect((await heldPut((fm) => ({ ...fm, due: dueDate() }), () => {})).due).toBe('2030-01-02');
+  });
+  test('control: the unwrapped engine stores what the Date\'s own toJSON says', async () => {
+    const current = await primary.getPage(ALICE);
+    await primary.putPage(ALICE, { type: current!.type, title: current!.title, compiled_truth: current!.compiled_truth, timeline: current!.timeline ?? '', frontmatter: { ...(current!.frontmatter ?? {}), due: dueDate() } } as never);
+    expect((await primary.getPage(ALICE))!.frontmatter?.due).toBe('2030-01-02');
+  });
+  test('a held page write with one value the copy cannot read still keeps every other value as it was at the call (outside voice p8 #4)', async () => {
+    expect((await heldPut((fm) => ({ ...fm, bad: detached(), l14e: 'orig' }), (fm) => { fm.l14e = 'mutated'; })).l14e).toBe('orig');
+  });
+  test('copyArgs passes a built-in value with any own property as given, and the copy is not whole (outside voice p8 #3)', () => {
+    const map = new Map([['k', 'v']]) as Map<string, string> & { note?: string }; map.note = 'n';
+    const bytes = new Uint8Array([1]) as Uint8Array & { tag?: string }; bytes.tag = 't';
+    const keyed = new Set(['s']); (keyed as unknown as Record<symbol, number>)[Symbol('k')] = 1;
+    const hidden = new Date(0); Object.defineProperty(hidden, 'note', { value: 1, enumerable: false });
+    const named = Buffer.from('b'); Object.defineProperty(named, 'constructor', { value: Buffer });
+    const buffer = new ArrayBuffer(2) as ArrayBuffer & { note?: number }; buffer.note = 1;
+    for (const v of [dueDate(), map, bytes, keyed, hidden, named, buffer]) {
+      const list = ['x'];
+      const out = copyArgs([v, list]);
+      expect(out.complete).toBe(false);
+      expect(out.args[0]).toBe(v);
+      expect(out.args[1]).not.toBe(list); expect(out.args[1]).toEqual(list);
+    }
+  });
+  test('copyArgs still copies a typed array whose only own keys are its elements, with its own class', () => {
+    const values = [new Uint8Array([1, 2, 3]), new Float64Array([1.5]), new BigInt64Array([2n]), new Uint8Array(0), Buffer.from('bc'), new Map([['k', 'v']]), new Date(0)];
+    const out = copyArgs(values);
+    expect(out.complete).toBe(true);
+    values.forEach((v, i) => { expect(out.args[i]).not.toBe(v); expect(Object.getPrototypeOf(out.args[i])).toBe(Object.getPrototypeOf(v)); expect(out.args[i]).toEqual(v); });
+  });
+  test('copyArgs never reads a constructor or species a typed array names: one with its own constructor is passed as given, and a class species is never asked', () => {
+    let calls = 0;
+    const own = new Uint8Array([1, 2, 3]);
+    Object.defineProperty(own, 'constructor', { get() { calls++; return { [Symbol.species]: Float64Array }; } });
+    const ownBuffer = new ArrayBuffer(4); Object.defineProperty(ownBuffer, 'constructor', { get() { calls++; return ArrayBuffer; } });
+    const a = copyArgs([own]); const b = copyArgs([ownBuffer]);
+    expect([a.complete, a.args[0] === own, b.complete, b.args[0] === ownBuffer]).toEqual([false, true, false, true]);
+    Object.defineProperty(Uint8Array, Symbol.species, { configurable: true, get() { calls++; return Float64Array; } });
+    try {
+      const plain = new Uint8Array([4, 5]);
+      const c = copyArgs([plain]);
+      expect(c.complete).toBe(true);
+      expect(Object.prototype.toString.call(c.args[0])).toBe('[object Uint8Array]');
+      expect(Array.from(c.args[0] as Uint8Array)).toEqual([4, 5]);
+    } finally { delete (Uint8Array as unknown as Record<symbol, unknown>)[Symbol.species]; }
+    expect(calls).toBe(0);
+  });
+  test('copyArgs never copies a DataView, a resizable buffer or a detached view, and still copies the values around them (outside voice p8 #4)', () => {
+    for (const v of [new DataView(new ArrayBuffer(4)), new ArrayBuffer(4, { maxByteLength: 8 }), detached()]) {
+      const list = ['x'];
+      const out = copyArgs([v, list]);
+      expect(out.complete).toBe(false);
+      expect(out.args[0]).toBe(v);
+      expect(out.args[1]).not.toBe(list); expect(out.args[1]).toEqual(list);
+    }
+  });
+  test('copyArgs passes as given only a value a read throws on, and copies the others (outside voice p8 #4)', () => {
+    const throws = new Proxy({}, { ownKeys() { throw new Error('unreadable'); } });
+    const list = ['x']; const plain = { a: 1 };
+    const out = copyArgs([list, throws, plain]);
+    expect(out.complete).toBe(false);
+    expect(out.args[1]).toBe(throws);
+    expect(out.args[0]).not.toBe(list); expect(out.args[0]).toEqual(list);
+    expect(out.args[2]).not.toBe(plain); expect(out.args[2]).toEqual(plain);
+  });
+  test('a pre-read that waited for a nested transaction which took a store opens no savepoint, so no store statement can be rolled back with one (outside voice p8 #1)', async () => {
+    const reasons: string[] = [];
+    const publish = (batch: { items: Array<{ reason?: string }> }) => { for (const item of batch.items) if (item.reason) reasons.push(item.reason); };
+    const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, follow: { sink: { publish } } } as never) as BrainEngine;
+    const target = primary as unknown as { transaction: Function };
+    const realTx = target.transaction; let opened = 0;
+    target.transaction = function countedTx(this: unknown, ...rest: unknown[]) { opened++; return realTx.apply(this, rest); };
+    const run = async (store: boolean) => {
+      opened = 0; reasons.length = 0;
+      await wrapped.transaction(async (tx) => {
+        const nested = tx.transaction(async () => { if (store) await tx.writerAdminStore(); });
+        const pruned = tx.pruneFrontmatterTags(ALICE, ['fk-retain']); // waits for the nested transaction, then reads
+        await Promise.all([nested, pruned]);
+      });
+      return { opened, escaped: reasons.includes('tx_store_escaped') };
+    };
+    try {
+      expect(await run(false)).toEqual({ opened: 3, escaped: false }); // control: the transaction, the nested one and the pre-read's savepoint
+      expect(await run(true)).toEqual({ opened: 2, escaped: true }); // no savepoint after the store
+    } finally { delete (primary as unknown as { transaction?: unknown }).transaction; }
+  });
   test('control: the unwrapped engine, same queued calls, commits the original tag', async () => {
     const id = await pageId(ALICE);
     await primary.transaction(async (tx) => {
