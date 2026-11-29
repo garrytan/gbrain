@@ -33,7 +33,7 @@ import {
   RECURS, readHouseholdRecord, strictDate, strictMonthDay, type HouseholdIssue, type HouseholdKind, type HouseholdRecord,
 } from '../household/record.ts';
 import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment, type HouseholdState } from '../household/assess.ts';
-import { aboutOf, classifySubjects, householdWriteAdmission, nonOwnerRoleRefusal, placedReaders, placeHouseholdFrontmatter, placeRecord, readersWiderThanTable, refuseAccountNumbers, roleClass, type SubjectClass } from '../household/placement.ts';
+import { aboutOf, classifySubjects, householdWriteAdmission, nonOwnerRoleRefusal, placedReaders, placeHouseholdFrontmatter, placeRecord, refuseAccountNumbers, roleClass, stalePlacements, type SubjectClass } from '../household/placement.ts';
 import { assertCallerInTeam, assertTeamPlacement } from '../household/team.ts';
 import { refreshAtRiskCandidates } from '../household/at-risk.ts';
 import { TEAM_ID_RE } from '../household/record.ts';
@@ -186,7 +186,7 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
     if (!keep(read.record)) continue;
     records.push(read.record);
   }
-  const stale = ctx.remote === false ? [] : await stalePlacements(ctx, records, rows);
+  const stale = ctx.remote === false ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
   const assessed: HouseholdAssessment[] = [];
   for (const r of records) {
     if (stale.includes(`${r.source_id}:${r.slug}`)) continue;
@@ -211,8 +211,7 @@ function renderAtRisk(items: Array<HouseholdAssessment & { team: string | null }
   if (empty) return [`No home or team records yet, so nothing needs you as of ${asOf}. Add one, for example:`,
     '  gbrain household add renewal --title "Design tool seats" --cancel-by 2026-12-10 --recurs yearly --amount 240 USD',
     'Docs: docs/guides/household.md (a practice brain: scripts/synthetic-household.ts).'].join('\n');
-  const open = items.filter(i => i.state === 'overdue' || i.state === 'at_risk' || i.state === 'upcoming');
-  if (!open.length) return `Nothing at home or on your teams is overdue, at risk or coming up as of ${asOf}.`;
+  if (!(counts.overdue || counts.at_risk || counts.upcoming)) return `Nothing at home or on your teams is overdue, at risk or coming up as of ${asOf}.`;
   const lines = [`What needs you as of ${asOf}: ${counts.overdue} overdue, ${counts.at_risk} at risk, ${counts.upcoming} coming up.`];
   for (const i of items) {
     lines.push(`- [${i.state}] ${JSON.stringify(i.reason)} (${i.slug}${i.team ? `, team ${i.team}` : ''})`);
@@ -297,29 +296,6 @@ async function scanRecords(ctx: OperationContext, opts: { excludePrivate: boolea
     }
     if (batch.length < SCAN_BATCH) return kept;
   }
-}
-
-/**
- * Records whose stored audience or readers are wider than the placement table now says (a subject became a child, or
- * lost its classification, after the record's last write; or the record was written with no reader list while the brain
- * served one person, and it now serves several). A remote read leaves them out until `gbrain household replace`
- * rewrites them, so a reclassification never leaks through a stale readers list.
- */
-async function stalePlacements(ctx: OperationContext, records: HouseholdRecord[], rows: HouseholdPage[]): Promise<string[]> {
-  const stored = new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter]));
-  const out: string[] = [];
-  const bySource = new Map<string, HouseholdRecord[]>();
-  const wider = await readersWiderThanTable(ctx.engine);
-  for (const r of records) bySource.set(r.source_id, [...(bySource.get(r.source_id) ?? []), r]);
-  for (const [sourceId, list] of bySource) {
-    const classes = await classifySubjects(ctx.engine, sourceId, [...new Set(list.flatMap(r => r.about))]);
-    for (const r of list) {
-      const fm = stored.get(`${r.source_id}:${r.slug}`) ?? {};
-      const decision = placeRecord({ kind: r.kind, school: r.tags.includes('school'), subjects: r.about.map(s => classes.get(s) ?? 'unclassified'), requested: fm.audience, team: r.team });
-      if ((decision.audience === 'adults' && fm.household_audience !== 'adults') || await wider(fm, decision.audience)) out.push(`${r.source_id}:${r.slug}`);
-    }
-  }
-  return out;
 }
 
 function serializeRecord(fm: Record<string, unknown>, title: string, body: string, timeline: string, tags: string[]): string {

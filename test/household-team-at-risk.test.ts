@@ -13,7 +13,8 @@ import { describe, expect, test, beforeAll, afterAll, setSystemTime } from 'bun:
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import { addGroup, addMember, bindCredential, removeGroupMembers } from '../src/core/access/members.ts';
+import { addGroup, addMember, bindCredential, removeGroup, removeGroupMembers } from '../src/core/access/members.ts';
+import { KNOWN_CONFIG_KEYS } from '../src/core/config.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
@@ -329,6 +330,61 @@ describe('teams on a shared brain', () => {
     expect(other.code).toBe('idempotency_conflict');
     expect(await engine.getPage('team/team-b/due/deadline/offsite-plan')).toBeNull();
   });
+});
+
+describe('pre-landing review fixes', () => {
+  let engine: PGLiteEngine;
+  const local = (op: string, params: Record<string, unknown>) => handleToolCall(engine, op, params) as Promise<any>;
+  const put = (slug: string, fm: string[]) => local('put_page', { slug, content: ['---', 'type: household', 'household_schema: 1', ...fm, '---', '', '# x'].join('\n') });
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    await engine.setConfig('brain.timezone', TIMEZONE);
+    for (const m of [OWNER, MEMBER_A]) await addMember(engine, m, { remote: false });
+    await addGroup(engine, 'design.ops', [OWNER, MEMBER_A]);
+    await setOwner(engine, OWNER);
+    __resetPrivateVisibilityCacheForTests();
+  }, 60_000);
+  afterAll(async () => { await engine.disconnect(); });
+
+  test('gbrain config set accepts context.at_risk, the documented off switch', () => {
+    expect(KNOWN_CONFIG_KEYS).toContain('context.at_risk');
+  });
+
+  test('a group id with a dot is a team; its record stays writable after the group is removed', async () => {
+    const added = await local('household_add', { kind: 'deadline', title: 'Kickoff deck', due: '2026-12-01', team: 'design.ops' });
+    expect(added.slug).toBe('team/design.ops/due/deadline/kickoff-deck');
+    await removeGroup(engine, 'design.ops');
+    const marked = await local('household_mark', { slug: added.slug, event: 'done', on: AS_OF });
+    expect(marked.status).toBe('done');
+  }, 60_000);
+
+  test('the digest leaves out quarantined pages, and a local pull leaves out private ones unless include_private', async () => {
+    await local('household_add', { kind: 'bill', title: 'Power bill', due: '2026-11-20', recurs: 'monthly' });
+    await put('household/money/bill/quarantined-bill', ['kind: bill', 'title: Quarantined bill', "due: '2026-11-20'"]);
+    await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine": {"reason": "test"}}'::jsonb, updated_at = now() WHERE slug = $1`, ['household/money/bill/quarantined-bill']);
+    await put('household/money/bill/private-bill', ['kind: bill', 'title: Private bill', "due: '2026-11-20'", 'visibility: private']);
+    const digest = await atRiskDigest(engine, { sourceIds: ['default'], allow: null, excludePrivate: false, asOf: AS_OF });
+    expect(digest.state).toBe('complete');
+    const shown = (digest as any).items.map((i: any) => i.slug);
+    expect(shown).toContain('household/money/bill/power-bill');
+    expect(shown).toContain('household/money/bill/private-bill');
+    expect(shown).not.toContain('household/money/bill/quarantined-bill');
+    const pack = await local('context_pack', { at_risk: true });
+    expect(pack.at_risk.items.map((i: any) => i.slug)).not.toContain('household/money/bill/private-bill');
+    const widened = await local('context_pack', { at_risk: true, include_private: true });
+    expect(widened.at_risk.items.map((i: any) => i.slug)).toContain('household/money/bill/private-bill');
+  }, 60_000);
+
+  test('include at_risk with only an upcoming record does not read as an all-clear', async () => {
+    await local('household_add', { kind: 'renewal', title: 'Font license', cancel_by: '2026-12-21', recurs: 'yearly' });
+    const out = await local('at_risk', { as_of: AS_OF, kinds: ['renewal'], include: 'at_risk', window_days: 30 });
+    expect(out.items).toEqual([]);
+    expect(out.counts.upcoming).toBe(1);
+    expect(out.text).not.toContain('Nothing');
+    expect(out.text).toContain('1 coming up');
+  }, 60_000);
 });
 
 describe("OpenClaw's core lane", () => {

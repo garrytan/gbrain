@@ -141,7 +141,11 @@ Needs you this week (at_risk, 2026-12-01): 1 overdue, 2 at risk. Every action ne
 
 It shows at most 5 lines and only when something is overdue or at risk. If the shared session-start budget cannot fit
 it, it shrinks to one line (`at_risk: 3 items need you; call at_risk.`). OpenClaw gets the same block once per
-session through gbrain's core-memory lane, and pull callers get it from `context_pack` with `at_risk: true`.
+session through gbrain's core-memory lane when `gbrain serve` answers it, and pull callers get it from `context_pack`
+with `at_risk: true` (private records only with `include_private: true` on a trusted local call). Only the owner's
+own local session is pushed the block: a member-bound or read-only serve, `gbrain serve --http` and OpenClaw's
+direct-Postgres path push nothing, and their callers ask `at_risk` instead. Quarantined pages and pages under the
+caller's trust floor never count.
 
 ### At-risk digest
 

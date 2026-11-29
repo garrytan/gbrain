@@ -23,7 +23,7 @@ import { opError } from '../ops/contract.ts';
 import { memberIdentity } from '../access/members.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { assertTeamPlacement } from './team.ts';
-import { accountNumberFields, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_STATUSES, HOUSEHOLD_TRANSITIONS, HOUSEHOLD_TYPE, looksLikeAccountNumber, type HouseholdKind, type HouseholdStatus } from './record.ts';
+import { accountNumberFields, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_STATUSES, HOUSEHOLD_TRANSITIONS, HOUSEHOLD_TYPE, looksLikeAccountNumber, type HouseholdKind, type HouseholdRecord, type HouseholdStatus } from './record.ts';
 
 /** team: one team's records (audience: team, team: <group id>), read by the owner and that group. */
 export type HouseholdAudience = 'adults' | 'shared' | 'team';
@@ -219,7 +219,8 @@ export async function placeHouseholdFrontmatter(engine: Pick<BrainEngine, 'execu
   assertHouseholdTransition(previous, frontmatter, previous?.slug ?? 'this page');
   refuseAccountNumbers(recordAccountNumbers(frontmatter, body));
   const about = aboutOf(frontmatter.about);
-  const team = frontmatter.audience === 'team' ? await assertTeamPlacement(engine, frontmatter.team) : null;
+  const sameTeam = !!previous?.frontmatter && !previous.deleted_at && teamOf(previous.frontmatter) === teamOf(frontmatter);
+  const team = frontmatter.audience !== 'team' ? null : sameTeam ? teamOf(frontmatter) : await assertTeamPlacement(engine, frontmatter.team);
   if (team) frontmatter.team = team;
   const classes = await classifySubjects(engine, sourceId, about);
   const decision = placeRecord({ kind: frontmatter.kind, school: tags.map(t => t.toLowerCase()).includes('school'), subjects: [...classes.values()], requested: frontmatter.audience, team });
@@ -237,8 +238,31 @@ export async function placeHouseholdFrontmatter(engine: Pick<BrainEngine, 'execu
   if (!table) { frontmatter.readable_by = authored; return decision; }
   const kept: string[] = [];
   for (const entry of authored) if (await readerCovered(engine, entry, table)) kept.push(entry);
-  frontmatter.readable_by = kept.length ? kept : owner ? [owner] : [`group:${HOUSEHOLD_GROUPS.adults}`];
+  frontmatter.readable_by = kept.length ? kept : owner ? [owner] : team ? table : [`group:${HOUSEHOLD_GROUPS.adults}`];
   return decision;
+}
+
+/**
+ * Records whose stored audience or readers are wider than the placement table now says (a subject became a child, or
+ * lost its classification, after the record's last write; or the record was written with no reader list while the brain
+ * served one person, and it now serves several). Remote reads (household_due, at_risk, the at_risk digest) leave them
+ * out until `gbrain household replace` rewrites them, so a reclassification never leaks through a stale readers list.
+ */
+export async function stalePlacements(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage'>, records: readonly HouseholdRecord[],
+  stored: ReadonlyMap<string, Record<string, unknown> | null | undefined>): Promise<string[]> {
+  const out: string[] = [];
+  const bySource = new Map<string, HouseholdRecord[]>();
+  const wider = await readersWiderThanTable(engine);
+  for (const r of records) bySource.set(r.source_id, [...(bySource.get(r.source_id) ?? []), r]);
+  for (const [sourceId, list] of bySource) {
+    const classes = await classifySubjects(engine, sourceId, [...new Set(list.flatMap(r => r.about))]);
+    for (const r of list) {
+      const fm = stored.get(`${r.source_id}:${r.slug}`) ?? {};
+      const decision = placeRecord({ kind: r.kind, school: r.tags.includes('school'), subjects: r.about.map(s => classes.get(s) ?? 'unclassified'), requested: fm.audience, team: r.team });
+      if ((decision.audience === 'adults' && fm.household_audience !== 'adults') || await wider(fm, decision.audience)) out.push(`${r.source_id}:${r.slug}`);
+    }
+  }
+  return out;
 }
 
 /** The readers the placement table gives an audience on a brain that serves several people; null on a brain that serves one. */

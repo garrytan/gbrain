@@ -7,7 +7,8 @@
  * compaction (at the warn ratio, or earlier when the context grows fast),
  * only when a remember tool is available. Nightly learning's count line (learning/push.ts) rides the same fetch and is
  * added once per session for each run that recorded unseen items. The at_risk block (household/at-risk.ts: what
- * needs the owner this week) rides the same fetch and is added once per session.
+ * needs the owner this week) rides the serve's fetch, only on the owner's lane, and is added once per session; the
+ * direct-Postgres path cannot tell whose lane it is, so it never carries the block.
  *
  * #5575 ENG-11: the memo's identity is the brain's trust policy generation
  * plus the core_delivery eligibility (eligibility/generation.ts). Every
@@ -74,14 +75,13 @@ export async function atRiskLineFromEngine(engine: BrainEngine, sourceId: string
 }
 
 /** The direct-engine refresh: identity first, then assembly only when it changed. The serve's coreOnly arm follows the same order. */
-export async function refreshCoreFromEngine(engine: BrainEngine, sourceId: string, memoIdentity: string | null, wantAtRisk = false): Promise<CoreRefresh> {
+export async function refreshCoreFromEngine(engine: BrainEngine, sourceId: string, memoIdentity: string | null): Promise<CoreRefresh> {
   const identity = await coreTrustIdentity(engine);
   const pressure = await readPressureGate(engine, true).catch(() => null);
   const learned = await learnedLineFromEngine(engine, sourceId);
-  const atRisk = wantAtRisk ? await atRiskLineFromEngine(engine, sourceId) : null;
-  if (identity !== null && identity === memoIdentity) return { kind: 'unchanged', identity, pressure, learned, atRisk };
+  if (identity !== null && identity === memoIdentity) return { kind: 'unchanged', identity, pressure, learned };
   const { loadCoreBlock } = await loadContextModule('src/core/core-memory.ts', () => import('../core-memory.ts'));
-  return { kind: 'fresh', value: { text: (await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true })).text, pressure, learned, atRisk }, identity };
+  return { kind: 'fresh', value: { text: (await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true })).text, pressure, learned }, identity };
 }
 
 /** The engine's token estimate for a message list (chars / 4 per message; content-less messages count 0, #2880). */
@@ -150,7 +150,7 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
         const pg = await getDirectPostgresEngine(cfg);
         if (!pg) return null;
         const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
-        return await refreshCoreFromEngine(pg, await resolveSourceId(pg, null, opts.workspaceDir), memoIdentity, wantAtRisk);
+        return await refreshCoreFromEngine(pg, await resolveSourceId(pg, null, opts.workspaceDir), memoIdentity);
       } catch {
         return null;
       }

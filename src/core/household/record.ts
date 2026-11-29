@@ -23,7 +23,7 @@ export type GiftState = typeof GIFT_STATES[number];
 /** Kinds whose next date comes from `due` (with `recurs`); supply and appointment use cadence, birthday uses `on`. A renewal's due is its cancel-by date. */
 export const DUE_KINDS: readonly HouseholdKind[] = ['bill', 'deadline', 'return', 'credit', 'renewal'];
 /** A team id as stored in `team:` (an access group id). */
-export const TEAM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const TEAM_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** The roles a subject page may carry in `household_role`; anything else (or none) leaves the subject unclassified. */
 export const HOUSEHOLD_ROLES = ['adult', 'child', 'helper', 'pet', 'home', 'other'] as const;
 export type HouseholdRole = typeof HOUSEHOLD_ROLES[number];

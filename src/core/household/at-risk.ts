@@ -18,14 +18,15 @@
  * shown as a count: it renders as incomplete with the call that answers it.
  */
 import type { BrainEngine } from '../engine.ts';
-import type { PageReadScope } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { callerReadersAllow, isPrivacyPrivatePage, resolveExcludePrivatePages, withoutCallerAccess } from '../search/private-visibility.ts';
-import { HOUSEHOLD_TYPE, readHouseholdRecord } from './record.ts';
+import { HOUSEHOLD_TYPE, readHouseholdRecord, type HouseholdRecord } from './record.ts';
 import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment } from './assess.ts';
-import { teamOf } from './placement.ts';
+import { stalePlacements, teamOf } from './placement.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
+import { tiersAtOrAbove } from '../trust/tier.ts';
+import { QUARANTINE_KEY } from '../quarantine.ts';
 
 export const AT_RISK_CANDIDATES_KEY = 'at_risk.candidates';
 /** The session-start section switch: on unless set to off (decision A). */
@@ -51,7 +52,7 @@ const isoOf = (row: Row): string | null => row.updated_at_iso ?? (row.updated_at
 
 /** The newest update among household pages, deleted ones included: the cache is current while this is unchanged. */
 async function watermark(engine: Pick<BrainEngine, 'listPages'>): Promise<string | null> {
-  const [row] = await engine.listPages({ type: HOUSEHOLD_TYPE as never, includeDeleted: true, sort: 'updated_desc', limit: 1, listColumnsOnly: true }) as unknown as Row[];
+  const [row] = await engine.listPages({ type: HOUSEHOLD_TYPE as never, includeDeleted: true, sort: 'updated_desc', limit: 1 }) as unknown as Row[];
   return row ? isoOf(row) : null;
 }
 
@@ -65,7 +66,7 @@ async function buildCandidates(engine: Pick<BrainEngine, 'listPages' | 'setConfi
   let newest: string | null = null;
   let partial = false;
   for (let offset = 0; ; offset += 500) {
-    const rows = await engine.listPages({ type: HOUSEHOLD_TYPE as never, includeDeleted: true, omitBodies: true, sort: 'slug', limit: 500, offset }) as unknown as Row[];
+    const rows = await engine.listPages({ type: HOUSEHOLD_TYPE as never, includeDeleted: true, sort: 'slug', limit: 500, offset }) as unknown as Row[];
     for (const row of rows) {
       const iso = isoOf(row);
       if (iso && (!newest || iso > newest)) newest = iso;
@@ -112,8 +113,8 @@ export interface DigestOptions {
    * remote caller's page reads also apply its own private-page floor.
    */
   excludePrivate: boolean;
-  /** The caller's trust floor, applied to each page read. */
-  readScope?: Pick<PageReadScope, 'minTrust' | 'suppressFlagged'>;
+  /** The caller's trust floor and flagged-page rule; quarantined pages never count. */
+  eligibility?: ReadEligibility;
   /** The calendar day to assess on (default today in brain.timezone). */
   asOf?: string;
 }
@@ -131,7 +132,7 @@ export async function atRiskDigest(engine: BrainEngine, opts: DigestOptions): Pr
     if (set.partial) return { state: 'incomplete', code: 'household_scale', as_of: asOf };
     const sources = opts.sourceIds ? new Set(opts.sourceIds) : null;
     const candidates = rankAssessments(set.candidates.flatMap((c) => {
-      if (sources && !sources.has(c.source_id)) return [];
+      if (c.deleted || (sources && !sources.has(c.source_id))) return [];
       if (opts.allow && !opts.allow(c.fm, c.slug)) return [];
       const read = readHouseholdRecord({ slug: c.slug, source_id: c.source_id, title: c.slug, frontmatter: c.fm });
       if (!read.record) return [];
@@ -139,12 +140,18 @@ export async function atRiskDigest(engine: BrainEngine, opts: DigestOptions): Pr
       return a.state === 'overdue' || a.state === 'at_risk' ? [a] : [];
     }));
     if (candidates.length > AT_RISK_VERIFY_CAP) return { state: 'incomplete', code: 'at_risk_digest_unverifiable', as_of: asOf };
+    const floor = opts.eligibility?.floor ? new Set<string>(tiersAtOrAbove(opts.eligibility.floor)) : null;
+    const trust = candidates.length ? await engine.readPageTrustRows({ keys: candidates.map(c => ({ source_id: c.source_id, slug: c.slug })) }) : [];
+    const eligible = new Set(trust.filter(t => (!floor || floor.has(t.trust_tier)) && !(opts.eligibility?.suppressFlagged && t.flagged)).map(t => `${t.source_id}:${t.slug}`));
     const items: AtRiskItem[] = [];
+    const verified: HouseholdRecord[] = [];
+    const stored = new Map<string, Record<string, unknown>>();
     for (const c of candidates) {
-      const page = await engine.getPage(c.slug, { sourceId: c.source_id, ...(opts.allow && opts.excludePrivate ? { excludePrivate: true } : {}), ...(opts.readScope ?? {}) });
+      if (!eligible.has(`${c.source_id}:${c.slug}`)) continue;
+      const page = await engine.getPage(c.slug, { sourceId: c.source_id, ...(opts.allow && opts.excludePrivate ? { excludePrivate: true } : {}) });
       if (!page || page.deleted_at || page.type !== HOUSEHOLD_TYPE) continue;
       const fm = page.frontmatter ?? {};
-      if (opts.excludePrivate && isPrivacyPrivatePage(page)) continue;
+      if (fm[QUARANTINE_KEY] !== undefined || (opts.excludePrivate && isPrivacyPrivatePage(page))) continue;
       if (opts.allow && !opts.allow(fm, page.slug)) continue;
       const read = readHouseholdRecord({ slug: page.slug, source_id: c.source_id, title: page.title, frontmatter: fm, tags: (page as { tags?: string[] }).tags });
       if (!read.record || read.record.status === 'archived') continue;
@@ -152,10 +159,13 @@ export async function atRiskDigest(engine: BrainEngine, opts: DigestOptions): Pr
       if (a.state !== 'overdue' && a.state !== 'at_risk') continue;
       const team = teamOf(fm);
       items.push({ ...a, audience: team ? 'team' : 'home', team });
+      verified.push(read.record);
+      stored.set(`${c.source_id}:${page.slug}`, fm);
     }
-    const ranked = rankAssessments(items) as AtRiskItem[];
+    const stale = opts.allow && verified.length ? new Set(await stalePlacements(engine, verified, stored)) : new Set<string>();
+    const ranked = rankAssessments(items.filter(i => !stale.has(`${i.source_id}:${i.slug}`))) as AtRiskItem[];
     return { state: 'complete', items: ranked, counts: { overdue: ranked.filter(i => i.state === 'overdue').length, at_risk: ranked.filter(i => i.state === 'at_risk').length }, as_of: asOf, computed_at: set.computed_at };
-  } catch {
+  } catch { // capability-refusal-ok: any failed read, a refusal included, answers the typed incomplete marker (at_risk_read_failed), never an all-clear
     return { state: 'incomplete', code: 'at_risk_read_failed', as_of: asOf };
   }
 }
@@ -179,13 +189,13 @@ export function renderAtRiskSection(digest: AtRiskDigest): { text: string; fallb
  * context_pack's at_risk field for a pull caller: the same digest the session section reads, over the sources the
  * pack reads, under the caller's readers, private-page rule and trust floor.
  */
-export async function atRiskForPack(ctx: OperationContext, sources: readonly string[] | null | undefined, eligibility: ReadEligibility) {
+export async function atRiskForPack(ctx: OperationContext, sources: readonly string[] | null | undefined, eligibility: ReadEligibility, includePrivate: boolean) {
   const remote = ctx.remote !== false;
   const digest = await atRiskDigest(ctx.engine, {
     sourceIds: sources?.length ? sources : [ctx.sourceId ?? 'default'],
     allow: remote ? (fm, slug) => callerReadersAllow(fm, slug) : null,
-    excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
-    readScope: { ...(eligibility.floor ? { minTrust: eligibility.floor } : {}), ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) },
+    excludePrivate: remote ? await resolveExcludePrivatePages(ctx.engine, ctx.remote) : !includePrivate,
+    eligibility,
   });
   const rendered = renderAtRiskSection(digest);
   return digest.state === 'complete'
@@ -197,8 +207,7 @@ export async function atRiskForPack(ctx: OperationContext, sources: readonly str
 export async function atRiskOwnerSection(engine: BrainEngine, sourceId: string): Promise<{ text: string; fallback: string } | null> {
   if (!await atRiskSectionEnabled(engine)) return null;
   const eligibility = await proactiveEligibility({ engine }, 'context_pack');
-  const digest = await atRiskDigest(engine, { sourceIds: [sourceId], allow: null, excludePrivate: true,
-    readScope: { ...(eligibility.floor ? { minTrust: eligibility.floor } : {}), ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) } });
+  const digest = await atRiskDigest(engine, { sourceIds: [sourceId], allow: null, excludePrivate: true, eligibility });
   return renderAtRiskSection(digest);
 }
 
