@@ -771,7 +771,8 @@ export async function submitAutoDrains(
     // source FOREVER once the first job completes. A new UTC-day
     // slot reopens it each day; it also bounds a structural refusal
     // to one dead job per source per day.
-    const idemKey = `autopilot-extract-atoms-drain:${src.id}:${utcDay}`;
+    const dayKey = `autopilot-extract-atoms-drain:${src.id}:${utcDay}`;
+    let idemKey = dayKey;
     try {
       // CODEX (impl review #4): DO NOT use maxWaiting here — it
       // coalesces by (name, queue), NOT by source, so source B's
@@ -785,9 +786,20 @@ export async function submitAutoDrains(
       // index make this pre-check race-free.
       const dupe = await engine.executeRaw<{ one: number }>(
         `SELECT 1 AS one FROM minion_jobs WHERE idempotency_key = $1 LIMIT 1`,
-        [idemKey],
+        [dayKey],
       );
-      if (dupe.length > 0) continue; // already queued/drained for this source today
+      if (dupe.length > 0) {
+        // A job that finished cleanly at its window with backlog left does not close the day: the next
+        // continuation key (`<day key>:<n>`) reopens the source, still bounded by the daily cap above.
+        const prior = await engine.executeRaw<{ status: string; stopped: string | null; failures: number | null }>(
+          `SELECT status, result->>'stopped' AS stopped, (result->>'failure_count')::int AS failures FROM minion_jobs
+            WHERE idempotency_key = $1 OR left(idempotency_key, length($1::text) + 1) = $1::text || ':' ORDER BY id DESC`,
+          [dayKey],
+        );
+        const last = prior[0]!;
+        if (last.status !== 'completed' || last.stopped !== 'window' || Number(last.failures ?? 0) > 0) continue; // queued/drained/failed today
+        idemKey = `${dayKey}:${prior.length}`;
+      }
       const backlog = await countExtractAtomsBacklog(engine, src.id);
       if (backlog === null || backlog <= threshold) continue;
       // #5856: the drain's writer preflight would refuse this source (no
