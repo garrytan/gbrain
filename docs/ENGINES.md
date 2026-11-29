@@ -2133,7 +2133,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   one-connection pool, so the serving pool is never used), and applied to the Rust store, so stored ids and fact
   fingerprints stay identical. A rolled-back transaction changes nothing. Outside a transaction, the rows a write will delete or re-key, and the
   page ids it names, are read first. Inside a transaction nothing is read first: such a write is described relation-level
-  (`pre_read_busy`), so each table it writes gets a table-level recheck. With write sampling off, no shadow read runs in
+  (`pre_read_busy`), so each table it writes gets a table-level recheck, and when any write of a transaction is
+  described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
+  awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in
   a savepoint beside the transaction's statements, so none can undo one of them or hold a call while its caller changes
   the values; with write sampling on, the sampler's own savepoint read can still hold a call. The
   transaction's end waits at most 2 seconds for calls it started and did not await. A statement sent
@@ -2292,7 +2294,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   returns a private page still reads `private_row_returned` and pauses comparison (it fails closed).
 - **Status fields.** `status --json` adds: `follower.state` (`not_seeded`, `needs_reseed`, `stopped`, `invalid`, `behind`,
   `following`), `follower.action` (the reseed steps, or `null`), `lag_ms`, `lag_ms_p99_24h` and `lag_ms_p99_epoch` (a power-of-two bucket upper bound, not an exact
-  value; a write followed relation-level counts from its commit to the reconcile pass that settles its table), `queue_depth`, `applied_rows`, `coverage_watermark`; `reconcile.state` (`never_run`, `ok`, `repaired`,
+  value; a write followed relation-level counts from its commit to the reconcile pass that settles its table, also across a handover between short sessions and when another process becomes the store owner), `queue_depth`, `applied_rows`, `coverage_watermark`; `reconcile.state` (`never_run`, `ok`, `repaired`,
   `error`), `last_pass` (with `repaired_rows`, `repaired_by_relation` and `follower_misses`: repaired rows found while the
   watermark claimed coverage), `consecutive_clean_full_passes`, `last_clean_full_pass_at` (when the newest full pass
   finished, if it was clean; `null` otherwise), `next_full_pass_due` (24 hours after the newest full pass finished, or
