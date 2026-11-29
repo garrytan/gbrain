@@ -31,7 +31,7 @@ use super::site_reads::kept_inbound_links;
 use super::{InboundCountInput, Pages, QUARANTINE_KEY, origin_links};
 use crate::env::{iso, parse_iso};
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
-use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::{LinkRecord, in_links, out_links, put_link};
 use crate::pages::{PageRecord, all_pages, next_id, read_page, read_page_by_id};
@@ -2473,6 +2473,8 @@ impl Store {
         let read = self.read()?;
         let read = &*read;
         let mut out: Vec<String> = Vec::new();
+        // The owner-only sources are read once for the whole lookup.
+        let mut owner_only = OwnerOnlyCache::default();
         for source_id in &input.sources {
             if out.contains(source_id) {
                 continue;
@@ -2481,7 +2483,7 @@ impl Store {
                 continue;
             };
             if let Some(policy) = &input.exclude_private
-                && page_hidden(read, &page, policy)?
+                && owner_only.page_hidden(read, &page, policy)?
             {
                 continue;
             }
