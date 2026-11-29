@@ -9,8 +9,9 @@
  * managed_persistence back, `gbrain engine swap --to rust --plan` shows a plan, reads a readiness criterion or writes
  * anything for a brain whose `persistence_brain.enabled` is true, when the refusal loses its reason, exit code, next step
  * or guide anchor, or when a managed brain on a build that serves managed mode is refused; when that managed plan names
- * any Rust known loss (rows 61a and 64 are closed, so `managed_known_losses` is an empty list and the text plan has no
- * "known loss" line) or an unmanaged plan carries the field; and when `MANAGED_RUST_LOSSES` and the open managed-mode
+ * any Rust known loss other than row 74, the managed connector sync (rows 61a and 64 are closed, so
+ * `managed_known_losses` names row 74 only and the text plan has one "known loss" line) or an unmanaged plan carries the
+ * field; and when `MANAGED_RUST_LOSSES` and the open managed-mode
  * rows of the RUST_ENGINE.md conflict table disagree (the table is read by its `#`, `Class` and `State` headers; a
  * synthetic table proves the check sees an open row and a mismatch). (3) No existing test sets
  * managed storage on a swap. (4) No seam: a real PGLite brain (Postgres too when DATABASE_URL is set) and the real
@@ -48,15 +49,25 @@ async function swapPlan(engine: BrainEngine, json = true, env: Record<string, st
   return { code, stdout, error, statusReads };
 }
 
-/** A managed plan names no Rust known loss: rows 61a and 64 are closed. The field stays, as an empty list. */
-function expectNoNamedLosses(losses: unknown): void {
-  expect(losses).toEqual([]);
+/** A managed plan names one Rust known loss, row 74 (the managed connector sync); rows 61a and 64 are closed. */
+function expectNamedLosses(losses: unknown): void {
+  expect(Array.isArray(losses)).toBe(true);
+  const list = losses as string[];
+  expect(list).toHaveLength(1);
+  for (const closed of ['row 61a', 'row 64', 'isMirrorOnlyPage', 'findLiveFileClaimants']) expect(list[0]).not.toContain(closed);
+  expect(list[0]).toContain('row 74');
+  expect(list[0]).toContain('connector-sync.ts');
+  expect(list[0]).toContain('retry approval');
+  expect(list[0]).toContain('nothing is fetched, admitted or written');
+  expect(list[0]).toContain('Owner: lane LM, due 2026-12-09');
 }
 
-/** The text plan carries one "known loss" line per entry, so none. */
-function expectNoKnownLossLines(stdout: string): void {
+/** The text plan carries one "known loss" line per entry: one, for the connector sync. */
+function expectKnownLossLines(stdout: string): void {
   expect(stdout).toContain('Way back:');
-  expect(stdout).not.toContain('known loss');
+  const lines = stdout.split('\n').filter(l => l.includes('known loss'));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain('row 74');
 }
 
 const CONFLICT_HEADING = '## Open before `rust` can be selected';
@@ -104,13 +115,13 @@ describe('the managed known losses match the open managed-mode rows of the confl
     '| Member | p50 | Meets |', '|---|---|---|', '| a managed mode only read | 1 ms | Open |', '', '## Next section', '',
     '| 11 | After the section | Named stop, managed mode only | Open |'].join('\n');
 
-  test('RUST_ENGINE.md has no open managed-mode row, and MANAGED_RUST_LOSSES names none', () => {
+  test('RUST_ENGINE.md has one open managed-mode row, row 74, and MANAGED_RUST_LOSSES names it', () => {
     const doc = readFileSync(new URL('../docs/designs/RUST_ENGINE.md', import.meta.url), 'utf8');
     // The parser reaches the rows past the prose paragraph in the table: rows 61a and 64 are read, and closed.
     expect(managedRows(doc).filter(r => ['61a', '64'].includes(r.row))).toEqual([{ row: '61a', open: false }, { row: '64', open: false }]);
-    expect(openManagedRows(doc)).toEqual([]);
+    expect(openManagedRows(doc)).toEqual(['74']);
     expect(rowsNamed(MANAGED_RUST_LOSSES)).toEqual(openManagedRows(doc).sort());
-    expect(MANAGED_RUST_LOSSES).toEqual([]);
+    expect(MANAGED_RUST_LOSSES).toHaveLength(1);
   });
 
   test('the check sees an open managed row (positive control) and a list that disagrees with it (mismatch control)', () => {
@@ -193,11 +204,11 @@ describe(`engine swap refuses a managed brain only where this build's Rust canno
     expect(run.code).toBe(0);
     expect(run.statusReads).toBe(1);
     expect(JSON.parse(run.stdout).from).toBe(kind);
-    // RUST_ENGINE.md conflict rows 61a and 64 are closed: a single-host Rust brain serves managed mode with no raw read left.
-    expectNoNamedLosses(JSON.parse(run.stdout).managed_known_losses);
+    // RUST_ENGINE.md conflict rows 61a and 64 are closed; row 74 (the managed connector sync) is the one open loss.
+    expectNamedLosses(JSON.parse(run.stdout).managed_known_losses);
     const text = await swapPlan(engine, false);
     expect(text.code).toBe(0);
-    expectNoKnownLossLines(text.stdout);
+    expectKnownLossLines(text.stdout);
     expect(await persistenceSnapshot(engine)).toBe(before);
   });
 
