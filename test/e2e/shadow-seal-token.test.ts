@@ -1056,4 +1056,30 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
       try { await admin.unsafe(`DROP OWNED BY ${r.role}`).catch(() => undefined); await admin.unsafe(`DROP ROLE IF EXISTS ${r.role}`).catch(() => undefined); } finally { await admin.end({ timeout: 5 }); }
     }
   }, 120_000);
+
+  for (const fn of ['pg_backend_pid()', 'current_database()']) {
+    test(`a direct login that may not run ${fn} still opens the direct pool, with no probe recorded: its recent direct connection refuses the seal (other_backend_recent)`, async () => {
+      const r = await throwawayRole(['GRANT ALL ON ALL TABLES IN SCHEMA public TO $ROLE', 'GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO $ROLE', 'GRANT USAGE, CREATE ON SCHEMA public TO $ROLE'], true);
+      const ownerUrl = url();
+      const dual = await dualTo(ownerUrl, await databaseName(), (was) => {
+        const u = new URL(was);
+        u.username = r.role;
+        Object.assign(u, { password: ['gbtest', r.role].join('_') });
+        return u.toString();
+      });
+      await engine.executeRaw(`REVOKE EXECUTE ON FUNCTION pg_catalog.${fn.replace('()', '')}() FROM PUBLIC`); // this database only
+      try {
+        expect(await dual.executeRawDirect<{ one: number }>('SELECT 1 AS one')).toEqual([{ one: 1 }]); // the direct statement runs
+        expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+        expect(Array.isArray(directPids(dual)) && (directPids(dual) as number[]).length).toBe(1);
+        await expect(dual.executeRawDirect(`SELECT ${fn}`)).rejects.toThrow(/permission denied/); // the revoke holds for this login
+        await dual.executeRawDirect('SELECT 1');
+        expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' });
+      } finally {
+        await dual.disconnect();
+        const admin = postgres(ownerUrl, { max: 1, onnotice: () => undefined });
+        try { await admin.unsafe(`GRANT EXECUTE ON FUNCTION pg_catalog.${fn.replace('()', '')}() TO PUBLIC`).catch(() => undefined); await admin.unsafe(`DROP OWNED BY ${r.role}`).catch(() => undefined); await admin.unsafe(`DROP ROLE IF EXISTS ${r.role}`).catch(() => undefined); } finally { await admin.end({ timeout: 5 }); }
+      }
+    }, 120_000);
+  }
 });
