@@ -1974,7 +1974,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const t0 = Date.now();
       await wrapped.transaction(async (tx) => {
         await Promise.all([
-          tx.keywordBoundedRead(async () => { await new Promise((r) => setTimeout(r, 20)); await tx.addTag('people/alice-example', 'bounded'); return null; }), // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, delay or row id), not the adapter version
+          // pregate-literal: SHADOW_ADAPTER_VERSION=20 a delay in ms, not the adapter version
+          tx.keywordBoundedRead(async () => { await new Promise((r) => setTimeout(r, 20)); await tx.addTag('people/alice-example', 'bounded'); return null; }),
           tx.putPage('people/cb-example', page('Callback Example')),
         ]);
       });

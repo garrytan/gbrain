@@ -20,7 +20,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { registerEngineView } from '../core/persistence/switches.ts';
 import { query as renderPgliteTemplate } from '@electric-sql/pglite/template';
-import { callerAccessRecord } from '../core/search/private-visibility.ts';
+import { callerAccessRecord, scopedSchemaVersion } from '../core/search/private-visibility.ts';
 import { CAPTURE_BUDGET_BYTES, CaptureTooLargeError, encodeArgs, encodeValue } from './codec.ts';
 import { followRaw, followScope, followWrite, type FollowContext, type FollowOptions, type Frame } from './follow.ts';
 import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
@@ -355,6 +355,9 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
       return fn.apply(self, args);
     }
     const access = callerAccessRecord() ?? undefined; // frozen; none outside a caller's record, and then Rust runs under none (a record changes the page policy text Rust serves)
+    // With no remote policy (no record, or a local `--as` record), the engine scope's schema version picks the owner-only form the page policy renders; the child and the serving process's checks have no scope, so they get the version.
+    let schemaVersion: number | undefined;
+    try { schemaVersion = access?.remotePolicy ? undefined : scopedSchemaVersion(); } catch { /* fail open: the child renders the closed form and refuses or differs */ }
     let token: { gen?: number; lsn?: string; behind?: boolean } = {};
     try { token = sink.token?.() ?? {}; } catch { /* no token: the sample is never proven unchanged */ } // taken BEFORE the call: never newer than the snapshot the answer is read from
     const started = now();
@@ -363,7 +366,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     return out.then((result: unknown) => {
       const primaryMs = now() - started;
       try {
-        sink.offer(() => ({ op, args: encodedArgs, result: encodeValue(result, undefined, { left: CAPTURE_BUDGET_BYTES }), primary_ms: primaryMs, at: Date.now(), access, gen: token.gen, lsn: token.lsn, ...(token.behind ? { behind: true } : {}) }), op);
+        sink.offer(() => ({ op, args: encodedArgs, result: encodeValue(result, undefined, { left: CAPTURE_BUDGET_BYTES }), primary_ms: primaryMs, at: Date.now(), access, ...(schemaVersion !== undefined ? { schema_version: schemaVersion } : {}), gen: token.gen, lsn: token.lsn, ...(token.behind ? { behind: true } : {}) }), op);
       } catch { /* the shadow never fails a call */ }
       return result;
     }, (error: unknown) => {

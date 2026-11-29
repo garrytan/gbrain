@@ -216,9 +216,9 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * 27: the write comparison covers six more page and link writes (write-compare.ts PILOT_WRITES) and reads three more page columns; the adapter files are unchanged, and
  * the new epoch keeps no `comparable` an older epoch counted under the old rules. 37: each sample names the adapter version that sent it, so a sample counted
  * under the held-write rules moves to a new epoch again. 40: write sampling is off on Postgres (write-capture.ts POSTGRES_SAMPLING_OFF), so no Postgres write
- * an adapter-37 build compared counts in this build's epoch, and an adapter-37 producer's samples are uncomparable (producer_version). (Other values up to 39 are taken by other branches.)
+ * an adapter-37 build compared counts in this build's epoch, and an adapter-37 producer's samples are uncomparable (producer_version). 45: the same rules as 40 on top of master's adapter 42. (Other values up to 44 are taken by other branches.)
  */
-export const SHADOW_ADAPTER_VERSION = 40;
+export const SHADOW_ADAPTER_VERSION = 45;
 
 /** The adapter identity an epoch records: the adapter version, the engine ABI and the addon's catalog version. */
 export function adapterIdentity(abi: number, catalog: string, adapterVersion: number = SHADOW_ADAPTER_VERSION): string {
