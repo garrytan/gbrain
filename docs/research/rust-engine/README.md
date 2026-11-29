@@ -16,8 +16,10 @@ re-check a citation after gbrain moves.
 |---|---|---|
 | `garrytan/gbrain` (reference) | `master` `8bbfd0b5e8` | VERSION `0.60.733.0`, read on 2026-11-16 |
 | `garrytan/gbrain` (first refresh) | `master` `116d737413` | VERSION `0.60.769.0`, read on 2026-11-24. Some line numbers in the refreshed maps still cite this commit. |
-| `garrytan/gbrain` (current refresh) | `master` `d97ddd139c` | VERSION `0.60.786.0`, read on 2026-11-29. agent-contract.md, brain-engine.md, cli.md, background-jobs.md, brain-format.md and data/ describe this commit. New or changed facts cite it. Line numbers on facts that did not change stay at `8bbfd0b5e8` or `116d737413`, as each map's header says. The other maps still describe `8bbfd0b5e8` (or gbrain-evals `cd447b3ae`). Each says so at its top, except `mcp.md` and `schema.md`, which this refresh did not touch. |
+| `garrytan/gbrain` (current refresh) | `master` `d97ddd139c` | VERSION `0.60.786.0`, read on 2026-11-29. agent-contract.md, brain-engine.md, cli.md, background-jobs.md, brain-format.md and data/ describe this commit. New or changed facts cite it. Line numbers on facts that did not change stay at `8bbfd0b5e8` or `116d737413`, as each map's header says. |
+| `garrytan/gbrain` (second batch) | `master` `cc206354a3` | VERSION `0.60.786.0`, read on 2026-11-29. Its `src/` and `rust/` match `d97ddd139c`. Six files under `test/` differ. subsystems.md, test-suites.md, postgres-features.md, storage-engine.md and agent-and-eval-usage.md describe this commit. The other maps still describe `8bbfd0b5e8` (or gbrain-evals `cd447b3ae`). Each says so at its top, except `mcp.md` and `schema.md`, which neither refresh touched. |
 | `garrytan/gbrain-evals` (parity oracle) | `main` `cd447b3ae` ("Release v0.10.237") | pins gbrain at `6ce7195b44a0` |
+| `garrytan/gbrain-evals` (current) | `main` `1e9bd7e6f` | pins gbrain at `3a360389f152`. agent-and-eval-usage.md describes this commit; gbrain-evals.md and its appendices still describe `cd447b3ae`. |
 
 ## Maps
 
