@@ -204,6 +204,16 @@ function isStorageRefusal(error: unknown): boolean {
   return error instanceof OperationError && error.code === 'storage_error';
 }
 
+/** A copy of `value` with the probe token value cut out of every string in it (keys and values alike). */
+function scrubbedDeep<T>(value: T, token: string): T {
+  if (typeof value === 'string') return value.split(token).join('[token]') as T;
+  if (Array.isArray(value)) return value.map(v => scrubbedDeep(v, token)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [scrubbedDeep(k, token), scrubbedDeep(v, token)])) as T;
+  }
+  return value;
+}
+
 /** Runs (or resumes) `record` to `succeeded`. Throws a typed error at the first state that cannot finish. */
 export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Promise<SwapRecord> {
   const fs = deps.fs ?? REAL_FS;
@@ -356,9 +366,13 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
             'The switch was undone at once, so the old engine keeps authority; both engines stay fenced, so nothing written is lost. Fix what the message names, then run --resume.');
         }
         const presented = credential?.token;
-        let result: Awaited<ReturnType<RouteProber>> = await deps.prober(credential);
-        // The served detail comes from the server's answer; cut the token out in case a server echoes it back.
-        if (presented && result.served?.detail) result = { ...result, served: { ...result.served, detail: scrubbed(new Error(result.served.detail), presented) } };
+        let result: Awaited<ReturnType<RouteProber>>;
+        try { result = await deps.prober(credential); } catch (error) {
+          throw presented ? Object.assign(new Error(scrubbed(error, presented)), { code: (error as { code?: unknown })?.code }) : error;
+        }
+        // The probe's answer carries what the server and the fresh process said (detail, url, ids): cut the token out of
+        // every part of it, in case either echoes it back, before it reaches the record, a message or a progress line.
+        if (presented) result = scrubbedDeep(result, presented);
         record.probe = { ...result, at: (deps.now?.() ?? new Date()).toISOString() };
         // The store fence refuses the token's removal while it stands, so a passed probe removes the token after the fence
         // is lifted (below); a failed one tries now, and the token's expiry is the backstop when the fenced store refuses it.

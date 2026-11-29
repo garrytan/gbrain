@@ -336,6 +336,40 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(await w.primary.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY)).toBeNull();
   }, 120_000);
 
+  test('N1: a probe answer that echoes the token in its url, ids or note never puts it in the record or a message', async () => {
+    const w = await open();
+    let presented = '';
+    const lines: string[] = [];
+    w.deps.progress = line => { lines.push(line); };
+    w.deps.probeCredential = rigCredential(w);
+    w.deps.prober = async (credential) => {
+      presented = credential!.token;
+      return { effective_engine: 'rust', database_path: join(w.deps.shadowDir, 'store'), ok: true, note: `seen ${presented}`,
+        served: { ok: false, url: `gbrain+tls://${presented}@127.0.0.1:1`, reason: 'refused', detail: 'no', server_id: `srv-${presented}` } } as never;
+    };
+    const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, (e: unknown) => e));
+    expect((error as OperationError).reason).toBe('verification_incomplete');
+    expect(presented).toMatch(/^gbrain_/);
+    expect(JSON.stringify({ message: (error as Error).message, ...(error as object) })).not.toContain(presented);
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.probe?.served?.url).toBe('gbrain+tls://[token]@127.0.0.1:1');
+    expect(readFileSync(w.deps.recordPath, 'utf8')).not.toContain(presented);
+    expect(lines.join('\n')).not.toContain(presented);
+  }, 180_000);
+
+  test('N1: a prober that throws with the token in its message: the run throws [token] instead and removes the token', async () => {
+    const v = await open();
+    let thrownWith = '';
+    v.deps.probeCredential = rigCredential(v);
+    v.deps.prober = async (credential) => { thrownWith = credential!.token; throw Object.assign(new Error(`probe broke near ${thrownWith}`), { code: 'probe_broke' }); };
+    const thrown = await inHome(v, async () => runSwapStates(startRecord(v.deps, 'planhash', 'policyhash'), v.deps).then(() => null, (e: unknown) => e));
+    expect(thrownWith).toMatch(/^gbrain_/);
+    expect((thrown as Error).message).toBe('probe broke near [token]');
+    expect((thrown as { code?: string }).code).toBe('probe_broke');
+    expect(readFileSync(v.deps.recordPath, 'utf8')).not.toContain(thrownWith);
+    expect((await probeRows(v, readSwapRecord(v.deps.recordPath)!.run_id)).map(r => r.revoked_at !== null)).toEqual([true]);
+  }, 180_000);
+
   test('A2: a record write that fails as the run records its switch removes the probe token it just minted', async () => {
     let fail = true;
     const fs: SwapFs = { ...REAL_FS, rename: (from, to) => { if (fail && to.endsWith('run.json') && readFileSync(from, 'utf8').includes('"state": "switched"')) { fail = false; throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); } REAL_FS.rename(from, to); } };
