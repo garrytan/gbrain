@@ -222,9 +222,3 @@ export function writeCheckReceipt(r: CheckResult): void {
   writeFileSync(join(r.dir, CHECK_RECEIPT_FILE), JSON.stringify(r) + '\n', { mode: 0o600 });
 }
 
-export function readCheckReceipt(dir: string): CheckResult | null {
-  const file = join(dir, CHECK_RECEIPT_FILE);
-  if (!existsSync(file)) return null;
-  // silent-read-ok: an unreadable or corrupt receipt means not checked, and activate re-runs the check
-  try { return JSON.parse(readFileSync(file, 'utf8')) as CheckResult; } catch { return null; }
-}

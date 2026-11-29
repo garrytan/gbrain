@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { resolverHome } from './resolver/paths.ts';
-import { checkSkill, inventoryHash, readCheckReceipt, skillInventory, writeCheckReceipt, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckResult } from './check.ts';
+import { checkSkill, inventoryHash, skillInventory, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckResult } from './check.ts';
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MANAGED_SEGMENTS = [sep + 'plugins' + sep + 'cache' + sep, sep + 'plugins' + sep + 'marketplaces' + sep, sep + 'node_modules' + sep];
@@ -58,9 +58,11 @@ export interface ActivateResult {
 
 function assertWritableSkillsDir(skillsDir: string): string {
   if (!isAbsolute(skillsDir)) throw new TypeError('skillsDir must be an absolute path: ' + skillsDir);
+  const managed = (p: string) => MANAGED_SEGMENTS.some(s => (p + sep).includes(s));
+  if (managed(resolvePath(skillsDir))) throw new SkillCheckError('skill_managed_readonly', resolvePath(skillsDir) + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
   mkdirSync(skillsDir, { recursive: true });
   const real = realpathSync(skillsDir);
-  if (MANAGED_SEGMENTS.some(s => (real + sep).includes(s))) throw new SkillCheckError('skill_managed_readonly', real + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
+  if (managed(real)) throw new SkillCheckError('skill_managed_readonly', real + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
   try { accessSync(real, constants.W_OK); } catch { throw new SkillCheckError('skill_managed_readonly', real + ' is not writable by you.', 'Save into a skills folder you own (--skills-dir).'); }
   return real;
 }
@@ -104,21 +106,17 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
 }
 
 /**
- * Put a checked draft live in skillsDir/<name>. The check is re-run when the
- * draft has no receipt or its files changed since; a failing check refuses.
- * expectLive pins the live folder's inventory hash the caller saw (evolve
+ * Put a checked draft live in skillsDir/<name>. The check always runs again
+ * here: a receipt inside the draft folder is the draft's own claim, so it is
+ * never trusted, and only files the fresh check read are copied. A failing
+ * check refuses. expectLive pins the live folder's inventory hash the caller saw (evolve
  * passes it); a new skill expects no live folder.
  */
 export async function activateDraft(draftArg: string, opts: { skillsDir: string; harness?: CheckHarness | null; expectLive?: string | null; writeThrough?: boolean; env: NodeJS.ProcessEnv }): Promise<ActivateResult> {
   const draft = resolveDraft(draftArg, opts.env);
   if (!existsSync(draft)) throw new SkillCheckError('skill_check_failed', 'No draft at ' + draft + '.', 'Create one with gbrain skills draft <name>, or pass the draft folder.');
-  let receipt = readCheckReceipt(draft);
-  const current = inventoryHash(skillInventory(draft).files);
-  if (!receipt || receipt.inventory_sha256 !== current) {
-    receipt = await checkSkill(draft, { harness: opts.harness ?? null, env: opts.env });
-    writeCheckReceipt(receipt);
-  }
-  if (receipt.verdict === 'fail' || !receipt.name) throw new SkillCheckError('skill_check_failed', 'The check failed: ' + [...receipt.lint.filter(l => l.level === 'error').map(l => l.code), ...(receipt.privacy.secrets.length ? ['secret_found'] : [])].join(', ') + '.', 'Fix the draft and run gbrain skills check ' + draft + ' --json.');
+  const receipt = await checkSkill(draft, { harness: opts.harness ?? null, env: opts.env });
+  if (receipt.verdict === 'fail' || !receipt.name || !NAME_RE.test(receipt.name)) throw new SkillCheckError('skill_check_failed', 'The check failed: ' + [...receipt.lint.filter(l => l.level === 'error').map(l => l.code), ...(receipt.privacy.secrets.length ? ['secret_found'] : [])].join(', ') + '.', 'Fix the draft and run gbrain skills check ' + draft + ' --json.');
   const name = receipt.name;
   const root = assertWritableSkillsDir(opts.skillsDir);
   const dest = join(root, name);
@@ -131,9 +129,11 @@ export async function activateDraft(draftArg: string, opts: { skillsDir: string;
       linked = true; target = realpathSync(dest); assertWritableSkillsDir(dirname(target));
     }
     if (!statSync(target).isDirectory()) throw new SkillCheckError('skill_activate_conflict', dest + ' exists and is not a skill folder.', 'Move it aside, then activate again.');
-    const liveHash = inventoryHash(skillInventory(target).files);
-    if (opts.expectLive === undefined || opts.expectLive === null) throw new SkillCheckError('skill_activate_conflict', 'A skill named ' + name + ' is already live at ' + dest + '.', 'Improve the live skill instead (gbrain skills evolve ' + name + '), or rename the draft.');
-    if (opts.expectLive !== liveHash) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' changed after the draft was made (someone edited ' + dest + ').', 'Compare first: gbrain skills diff ' + name + ', then re-draft from the live copy.');
+    const liveInv = skillInventory(target);
+    if (liveInv.lint.some(l => l.code === 'skill_file_symlink')) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' at ' + dest + ' holds a symlink, so replacing its files could write outside the folder.', 'Replace the symlink in ' + dest + ' with a real folder or file, then activate again.');
+    const liveHash = inventoryHash(liveInv.files);
+    if (opts.expectLive === undefined || opts.expectLive === null) throw new SkillCheckError('skill_activate_conflict', 'A skill named ' + name + ' is already live at ' + dest + '.', 'Save the draft under another name (change name: in its SKILL.md); replacing a live skill comes with gbrain skills evolve in a later release.');
+    if (opts.expectLive !== liveHash) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' changed after the draft was made (someone edited ' + dest + ').', 'Re-draft from the current live copy at ' + dest + ', then activate again.');
   } else if (opts.expectLive) {
     throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' is gone from ' + dest + '.', 'Activate it as a new skill (no expected live copy).');
   }

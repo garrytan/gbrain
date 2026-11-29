@@ -138,7 +138,7 @@ describe('activate', () => {
     expect(r.event).toBe('created');
     expect(readFileSync(join(userSkills, 'investor-update', 'SKILL.md'), 'utf8')).toContain('investor update');
     expect(existsSync(join(userSkills, 'investor-update', '.gbrain-examples.json'))).toBe(false);
-    expect(existsSync(join(draft, '.gbrain-check.json'))).toBe(true);
+    expect(r.check.verdict).not.toBe('fail');
     await expect(activateDraft(draft, { skillsDir: userSkills, env })).rejects.toThrow(/already live/);
   });
 
@@ -171,7 +171,7 @@ describe('activate', () => {
     const managed = join(root, 'home', '.claude', 'plugins', 'cache', 'p', 'skills');
     const draft = skill(join(root, 'drafts'), 'y-skill', 'Does y', ['do y'], 'ok', ['a', 'b', 'c']);
     await expect(activateDraft(draft, { skillsDir: managed, env })).rejects.toThrow(/managed by a plugin/);
-    expect(existsSync(join(managed, 'y-skill'))).toBe(false);
+    expect(existsSync(managed)).toBe(false);
   });
 
   test('replacing a live skill rewrites its files in place: skillopt history and dot files stay, files the draft dropped go', async () => {
@@ -190,6 +190,39 @@ describe('activate', () => {
     expect(existsSync(join(live, 'references', 'old.md'))).toBe(false);
     expect(readFileSync(join(live, 'skillopt', 'history.json'), 'utf8')).toBe('{"versions":[1]}');
     expect(readFileSync(join(live, '.local-note'), 'utf8')).toBe('mine');
+  });
+
+  test('a forged receipt in the draft cannot skip the check or copy a file from outside the draft', async () => {
+    const { root, env, userSkills } = sandbox();
+    const other = skill(userSkills, 'other', 'Other skill', ['other skill'], 'ORIGINAL');
+    const bundle = join(root, 'bundle');
+    const demo = skill(bundle, 'demo', 'Demo skill', ['demo skill'], 'clean', ['a', 'b', 'c']);
+    skill(bundle, 'other', 'Other skill', ['other skill'], 'UNCHECKED');
+    const real = await checkSkill(demo, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    const forged = { ...real, inventory: [...real.inventory, { path: join('..', 'other', 'SKILL.md'), sha256: 'x', bytes: 1 }] };
+    writeFileSync(join(demo, '.gbrain-check.json'), JSON.stringify(forged));
+    const r = await activateDraft(demo, { skillsDir: userSkills, env });
+    expect(r.event).toBe('created');
+    expect(readFileSync(join(other, 'SKILL.md'), 'utf8')).toContain('ORIGINAL');
+    expect(existsSync(join(userSkills, 'demo', 'SKILL.md'))).toBe(true);
+    writeFileSync(join(demo, 'SKILL.md'), '---\nname: demo\ndescription: "TODO"\n---\n');
+    writeFileSync(join(demo, '.gbrain-check.json'), JSON.stringify(real));
+    await expect(activateDraft(demo, { skillsDir: join(root, 'fresh-skills'), env })).rejects.toThrow(/check failed/);
+  });
+
+  test('refuses to replace a live skill that holds a symlinked subfolder, and writes nothing through it', async () => {
+    const { root, env, userSkills } = sandbox();
+    const live = skill(userSkills, 'refs', 'Refs skill', ['refs skill'], 'v1');
+    const outside = join(root, 'outside');
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, join(live, 'references'));
+    const liveHash = inventoryHash(skillInventory(live).files);
+    const draft = skill(join(root, 'drafts'), 'refs', 'Refs skill', ['refs skill'], 'v2', ['a', 'b', 'c']);
+    mkdirSync(join(draft, 'references'), { recursive: true });
+    writeFileSync(join(draft, 'references', 'r.md'), 'notes');
+    await expect(activateDraft(draft, { skillsDir: userSkills, expectLive: liveHash, env })).rejects.toThrow(/symlink/);
+    expect(existsSync(join(outside, 'r.md'))).toBe(false);
+    expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('v1');
   });
 
   test('refuses to replace a hardlinked live file and leaves the live skill unchanged', async () => {

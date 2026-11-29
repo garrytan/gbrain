@@ -4,20 +4,20 @@
  * instead of printing the skill list. The router (src/cli/command-route.ts,
  * SKILLS_LOOP_VERBS) sends these here before any engine or brain is touched.
  */
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve as resolvePath, sep } from 'node:path';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { opError } from '../core/ops/contract.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import { checkSkill, writeCheckReceipt, SkillCheckError, type CheckHarness, type CheckTarget } from '../core/skills/check.ts';
-import { activateDraft, createDraft, resolveDraft } from '../core/skills/drafts.ts';
+import { activateDraft, createDraft, draftsRoot, resolveDraft } from '../core/skills/drafts.ts';
 
 const CMD = 'skills';
 /** v2 verbs built so far; scripts/build-public-surface.ts lists them in the stable promise. */
 export const SKILLS_LOOP_CLI = {
   check: { valued: ['--harness', '--target', '--example'], booleans: ['--json'] },
   draft: { valued: ['--description'], booleans: ['--json'] },
-  activate: { valued: ['--skills-dir', '--harness'], booleans: ['--write-through', '--json'] },
+  activate: { valued: ['--skills-dir', '--harness'], booleans: ['--json'] },
 } as const;
 /** v2 verbs that later releases add: routed here so they refuse plainly instead of listing skills. */
 export const SKILLS_LOOP_PLANNED = ['evolve', 'diff', 'undo', 'versions', 'retire', 'candidates', 'follow-dir', 'personal-source', 'share'] as const;
@@ -29,9 +29,8 @@ const HELP = 'Usage: gbrain skills <check|draft|activate> [options]\n\n' +
   '  gbrain skills check <draft name|folder> [--harness claude-code|codex] [--target local|personal|shared]\n' +
   '        [--example "<request>"]... [--json]\n' +
   '        lint, secrets and routing against the skills the harness loads; exit 0 pass or advisory, 1 fail\n' +
-  '  gbrain skills activate <draft name|folder> --skills-dir <absolute folder> [--harness <h>] [--write-through] [--json]\n' +
-  '        re-checks when the draft changed, then puts it live in <folder>/<name>; a symlinked skill\n' +
-  '        folder is refused unless --write-through writes into the folder it points to\n';
+  '  gbrain skills activate <draft name|folder> --skills-dir <absolute folder> [--harness <h>] [--json]\n' +
+  '        checks the draft again, then puts it live in <folder>/<name>; a name that is already live is refused\n';
 
 function fail(e: unknown, json: boolean): never {
   if (e instanceof SkillCheckError) exitCliError(opError(e.code as RegistryCode, e.message, e.fix ?? 'See gbrain skills --help.', { docs: 'docs/guides/skill-development.md#' + e.code }), CMD, { json });
@@ -79,7 +78,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const target = (vals['--target']?.[0] ?? 'local') as CheckTarget;
       if (!['local', 'personal', 'shared'].includes(target)) exitCliError(usageError('--target must be local, personal or shared.', 'Omit it for local.'), CMD);
       const r = await checkSkill(resolveDraft(pos[0]!, process.env), { harness: harnessOf(vals['--harness']?.[0]), target, examples: vals['--example'] ?? [], env: process.env });
-      writeCheckReceipt(r);
+      if (resolvePath(r.dir).startsWith(draftsRoot(process.env) + sep)) writeCheckReceipt(r);
       out(r, json, [
         'verdict: ' + r.verdict + (r.name ? ' (' + r.name + ')' : ''),
         'routing: ' + r.routing.routed + ' of ' + r.routing.own_phrases + ' trigger phrases, ' + r.routing.examples_routed + ' of ' + r.routing.examples + ' example requests (catalog: ' + r.catalog + ', word ranking)',
@@ -92,7 +91,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
     }
     const skillsDir = vals['--skills-dir']?.[0];
     if (!skillsDir || !isAbsolute(skillsDir)) exitCliError(usageError('gbrain skills activate needs the absolute folder to save into.', 'Pass --skills-dir <absolute folder your harness loads>, for example --skills-dir ~/.claude/skills (expanded).'), CMD, { json });
-    const r = await activateDraft(pos[0]!, { skillsDir, harness: harnessOf(vals['--harness']?.[0]), writeThrough: flags.has('--write-through'), env: process.env });
+    const r = await activateDraft(pos[0]!, { skillsDir, harness: harnessOf(vals['--harness']?.[0]), env: process.env });
     out(r, json, r.event + ' ' + r.name + ' at ' + r.live_dir + ' (check: ' + r.check.verdict + ')' + (r.advisories.length ? '\n' + r.advisories.map(a => 'advisory: ' + a).join('\n') : ''));
   } catch (e) {
     fail(e, json);

@@ -6577,16 +6577,6 @@ More: [docs/guides/skill-resolver.md#skill_catalog_unknown](../../docs/guides/sk
 
 More: [docs/guides/skill-development.md#skill_check_failed](../../docs/guides/skill-development.md#skill_check_failed)
 
-### skill_check_overlap
-
-<a id="skill_check_overlap"></a>
-
-| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
-|---|---|---|---|---|---|---|
-| The draft overlaps an installed skill above the refusal threshold, so it was not put live as a second skill. | The request itself was wrong or no longer matches the brain; nothing was changed. | Improve the existing skill instead (gbrain skills evolve <existing>), or activate with --new-anyway --reason "<why both are needed>". | agent | `repeat the read that failed` | 1 | no |
-
-More: [docs/guides/skill-development.md#skill_check_overlap](../../docs/guides/skill-development.md#skill_check_overlap)
-
 ### skill_draft_exists
 
 <a id="skill_draft_exists"></a>
@@ -6636,16 +6626,6 @@ More: [docs/guides/skill-resolver.md#skill_index_missing](../../docs/guides/skil
 | The catalog was removed while a build ran, so the build published nothing (a remove always wins). | The request itself was wrong or no longer matches the brain; nothing was changed. | Run the build again if the catalog should exist. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-resolver.md#skill_index_removed](../../docs/guides/skill-resolver.md#skill_index_removed)
-
-### skill_live_changed
-
-<a id="skill_live_changed"></a>
-
-| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
-|---|---|---|---|---|---|---|
-| The live skill was edited since its last recorded version, so undo did not overwrite it. | The request itself was wrong or no longer matches the brain; nothing was changed. | Compare with gbrain skills diff <name>; rerun undo with --force to keep the edit in the ring and restore anyway. | agent | `repeat the read that failed` | 1 | no |
-
-More: [docs/guides/skill-development.md#skill_live_changed](../../docs/guides/skill-development.md#skill_live_changed)
 
 ### skill_managed_readonly
 
@@ -6932,16 +6912,6 @@ More: [docs/guides/skill-resolver.md#skill_source_unreadable](../../docs/guides/
 | The qualified shared skill is not in this installation's current authorized view. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/shared-brain-skills.md#troubleshoot-leave-and-recover](../../docs/guides/shared-brain-skills.md#troubleshoot-leave-and-recover)
-
-### skill_version_missing
-
-<a id="skill_version_missing"></a>
-
-| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
-|---|---|---|---|---|---|---|
-| The skill has no kept earlier version to restore (none recorded, or it aged out of the undo ring); nothing changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | List what is kept: gbrain skills versions <name> --json. | agent | `repeat the read that failed` | 1 | no |
-
-More: [docs/guides/skill-development.md#skill_version_missing](../../docs/guides/skill-development.md#skill_version_missing)
 
 ### skillpack_backup_corrupt
 

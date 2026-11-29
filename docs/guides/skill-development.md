@@ -172,18 +172,18 @@ so a draft whose name or phrases repeat a live skill's can rank differently
 once it is live and the old skill shares the index; overlap is reported for
 that reason.
 
-`activate` reruns the check when the draft changed after its last check, and copies only the files the
-check read (never the dot files) into a staging folder beside the destination.
-A new skill's staging folder is renamed into place. Replacing a live skill
-writes each checked file over the live one (a temporary file, then a rename),
-removes the live files the new version dropped, and leaves the folder's dot
-files and `skillopt/` history alone; a live file with another hard link is
-refused, and a failure part way restores every file it had touched. A skill folder that is a symlink (often a skill another tool
-installed) is refused unless you pass `--write-through`, which writes the new
-files into the real folder it points to and keeps the link. It refuses
-to write into a plugin or marketplace folder, or into a folder you cannot write.
-It also refuses to replace a live skill unless the caller passes the live
-folder's hash and the live folder still matches it.
+`activate` always runs the check again (a receipt left in the draft folder is never
+trusted) and refuses a failing draft. It copies only the files that check read
+(never the dot files) into a staging folder beside the destination, then renames
+that folder into place. It refuses to write into a plugin or marketplace folder,
+or into a folder you cannot write, and it refuses a name that is already live:
+replacing a live skill comes with `gbrain skills evolve` in a later release.
+That replace path is already built and tested: it rewrites each checked file
+over the live one (a temporary file, then a rename), removes the files the new
+version dropped, leaves the folder's dot files and `skillopt/` history alone, refuses
+a live folder that holds a symlink or a hard-linked file, restores every file it
+touched if it fails part way, and keeps a symlinked skill folder a link when asked
+to write through it.
 
 ### Errors
 
@@ -191,9 +191,6 @@ folder's hash and the live folder still matches it.
 |---|---|---|
 | <a id="skills_subcommand_unavailable"></a>`skills_subcommand_unavailable` | 2 | That subcommand comes in a later release: `gbrain upgrade` |
 | <a id="skill_check_failed"></a>`skill_check_failed` | 1 | Fix what `gbrain skills check <draft> --json` lists under `lint` and `privacy` |
-| <a id="skill_check_overlap"></a>`skill_check_overlap` | 1 | Improve the existing skill instead, or pass `--new-anyway --reason` (once overlap refuses) |
-| <a id="skill_activate_conflict"></a>`skill_activate_conflict` | 1 | The skill is already live or changed after the draft was made; compare, then re-draft from the live copy |
+| <a id="skill_activate_conflict"></a>`skill_activate_conflict` | 1 | A skill by that name is already live: save the draft under another name |
 | <a id="skill_managed_readonly"></a>`skill_managed_readonly` | 1 | Save into a skills folder you own |
 | <a id="skill_draft_exists"></a>`skill_draft_exists` | 1 | Edit or remove the existing draft, or pick a valid name |
-| <a id="skill_version_missing"></a>`skill_version_missing` | 1 | No kept earlier version: `gbrain skills versions <name> --json` |
-| <a id="skill_live_changed"></a>`skill_live_changed` | 1 | The live skill was edited since its last version; compare first |
