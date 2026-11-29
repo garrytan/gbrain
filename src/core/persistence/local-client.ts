@@ -160,8 +160,13 @@ async function operationOwnsSource(operation: string): Promise<boolean> {
 /** True when a live process holds the selected PGLite brain's lock (a serve, or another command). */
 export function residentOwnerHolds(hostConfig: GBrainConfig | null, brain?: string | null, cwd = process.cwd()): boolean {
   const brainId = resolveBrainId(brain, cwd);
-  const config = persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts());
-  return config?.engine === 'pglite' && !!config.database_path && !config.database_url && inspectLockHolder(config.database_path).held;
+  const databasePath = pgliteDatabasePath(persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts()));
+  return databasePath !== null && inspectLockHolder(databasePath).held;
+}
+
+/** The selected brain's PGLite datastore, or null for any other engine or a URL-addressed database. */
+function pgliteDatabasePath(config: GBrainConfig | null): string | null {
+  return config?.engine === 'pglite' && config.database_path && !config.database_url ? config.database_path : null;
 }
 
 export async function maybeDelegateLocalOperation(
@@ -183,7 +188,7 @@ export async function maybeDelegateLocalOperation(
     if (PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation) && operation !== 'known_names') return { handled: false };
     throw error;
   }
-  if (config?.engine !== 'pglite' || !config.database_path || config.database_url) return { handled: false };
+  if (!config || pgliteDatabasePath(config) === null) return { handled: false };
   const holder = inspectLockHolder(config.database_path);
   if (!holder.held) return { handled: false };
   const socketPath = persistenceSocketPathForConfig(config);

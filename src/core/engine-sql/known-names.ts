@@ -18,6 +18,7 @@ import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { HANDLE_FRONTMATTER_KEYS } from '../by-mention.ts';
 import type { PageReadScope } from '../types.ts';
+import type { ScopedRead } from './brands.ts';
 
 export interface KnownNamesStatementOpts {
   /** Every returned page stays inside these sources. */
@@ -35,6 +36,12 @@ export interface KnownNamesRow {
   handles: unknown;
   retired: boolean;
   aliases: unknown;
+}
+
+/** BrainEngine#listKnownNames: the one statement below, run on the caller's scoped read. */
+export async function listKnownNames(exec: ScopedRead, opts: KnownNamesStatementOpts): Promise<KnownNamesRow[]> {
+  const { text, params } = knownNamesStatement(opts);
+  return (await exec.query<KnownNamesRow>(text, params)).rows;
 }
 
 export function knownNamesStatement(opts: KnownNamesStatementOpts): { text: string; params: unknown[] } {

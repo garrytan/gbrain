@@ -90,6 +90,7 @@ import { formatEntityResult, markEntityMiss } from './entity-format.ts';
 import { applyCliOpNotices, captureCapacityNotices, captureOpNotice, captureRetrievalNotices, retrievalIncompleteLine, withExplainTargetJson, withRoutedDegradedStamp } from './op-notices.ts';
 import { admitAcrossCliCalls } from '../core/notice-ledger.ts';
 import { searchTimingsDocument, searchTimingsLine, timeCliPhase } from './search-timings.ts';
+import { AMBIENT_FREE_SCOPE_OPS, ambientFreeThinClientScope, knownNamesRemoteError, memberReadBesideServe, takeExplicitSource } from './known-names-cli.ts';
 
 // db-availability loop: best-effort brain-id for the GBRAIN_DB_ACCESS marker,
 // so a MOUNT's DB failure reads as `brain=<id>` instead of masquerading as a
@@ -633,11 +634,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   } catch (e: unknown) {
     exitCliError(e, command);
   }
-  // An ambient-free op takes --source as its per-call source_id, so a GBRAIN_SOURCE / .gbrain-source binding stays out of it on every path.
-  if (AMBIENT_FREE_SCOPE_OPS.has(op.name) && typeof params.source === 'string' && params.source.length > 0) {
-    params.source_id ??= params.source;
-    delete params.source;
-  }
+  takeExplicitSource(op, params); // G8: --source travels as source_id, so ambient routing never narrows known_names
 
   // The live PGLite owner exposes canonical operations over a dedicated
   // local socket. Delegate before opening a competing engine connection.
@@ -649,13 +646,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     }, formatResult)) return;
   }
 
-  // The live owner answers as the owner only: a member's known_names (--as) must not be answered with the owner's list, nor wait on its lock.
-  if (cliOpts.as !== undefined && op.name === 'known_names' && (await import('../core/persistence/local-client.ts')).residentOwnerHolds(cfgPre, cliOpts.brain)) {
-    const { opError } = await import('../core/ops/contract.ts');
-    exitCliError(opError('known_names_owner_busy', 'A running gbrain serve holds this brain, and it answers known_names only as the owner, so the member read (--as) was not run.',
-      "Read as the member through the member's own MCP connection, or stop the serve and run the command again."), command);
-  }
-
+  const busy = await memberReadBesideServe(op.name, cliOpts.as, cfgPre, cliOpts.brain); if (busy) exitCliError(busy, command); // G8: a member read is not the serve's owner answer
   // No live serve owns the selected brain; connect through the normal lock path.
   const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read' }));
   // #2084: the teardown contract (bounded drain of every background-work sink,
@@ -856,6 +847,7 @@ async function runThinClientRouted(
       signal: sigintController.signal,
       ...(op.mutating ? { writeWaitMs: currentCliWriteWait().waitMs } : {}), ...(cliOpts.room !== undefined ? { meta: { room: cliOpts.room } } : {}),
     }).catch(async (e: unknown) => { // large pages: a page too big for one response is paged to its end, verified, then printed
+      if (op.name === 'known_names') throw await knownNamesRemoteError(cfg, e, timeoutMs);
       if (op.name !== 'get_page') throw e;
       const { printPagedPage, remoteErrorCode, wantsWholePage } = await import('./page-render.ts');
       if (remoteErrorCode(e) !== 'page_too_large_for_inline' || !wantsWholePage(params)) throw e;
@@ -1275,8 +1267,6 @@ export async function readStdinBounded(): Promise<string | null> {
 // (getResidentSkillDetail). Ambient env/dotfile scope must never leak into
 // these; an explicit --source-id still passes through untouched above.
 const NON_SCOPE_SOURCE_ID_OPS = new Set(['get_skill']);
-/** Ops whose default reads every source the caller may read: a GBRAIN_SOURCE / .gbrain-source binding never narrows them, only an explicit --source. */
-export const AMBIENT_FREE_SCOPE_OPS: ReadonlySet<string> = new Set(['known_names']);
 
 /**
  * Returns the ambient binding (GBRAIN_SOURCE / .gbrain-source) mapped onto `source_id`
@@ -1296,10 +1286,7 @@ export function applyThinClientSourceScope(
   delete params.source; // never a wire param on these ops — don't leak it
   // Explicit per-call scope already on the wire wins over ambient tiers.
   if (params.source_id !== undefined || params.all_sources === true) return null;
-  if (AMBIENT_FREE_SCOPE_OPS.has(op.name)) {
-    if (explicit) params.source_id = resolveSourceIdEngineFree(explicit, cwd) ?? explicit;
-    return null;
-  }
+  if (AMBIENT_FREE_SCOPE_OPS.has(op.name)) return ambientFreeThinClientScope(params, explicit, cwd); // G8: never the ambient binding
   const resolved = resolveSourceIdEngineFree(explicit, cwd);
   if (!resolved) return null;
   if (!('source_id' in op.params) || NON_SCOPE_SOURCE_ID_OPS.has(op.name)) {

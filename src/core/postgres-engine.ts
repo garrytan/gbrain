@@ -148,6 +148,7 @@ import * as codeEdgesImpl from './engine-sql/code-edges.ts';
 import * as codeTraversalCache from './engine-sql/code-traversal-cache.ts';
 import * as salienceImpl from './engine-sql/salience.ts';
 import * as pageLookupImpl from './engine-sql/page-lookup.ts';
+import * as knownNamesImpl from './engine-sql/known-names.ts';
 import type { FindPagesQuery, FoundPages } from './page-find.ts';
 import type { PageCountQuery, PageCounts, TypeGrouper } from './page-counts.ts';
 import * as healthImpl from './engine-sql/health.ts';
@@ -1146,6 +1147,9 @@ export class PostgresEngine implements BrainEngine {
   }
   async findPages(query: FindPagesQuery): Promise<FoundPages> {
     return this.withScopedReadTransaction(query.sourceIds, query.sourceId, tx => pageLookupImpl.findPages(scopedRead(this.engineSqlOn(tx)), query));
+  }
+  async listKnownNames(opts: knownNamesImpl.KnownNamesStatementOpts): Promise<knownNamesImpl.KnownNamesRow[]> {
+    return this.withScopedReadTransaction(opts.sourceIds, undefined, tx => knownNamesImpl.listKnownNames(scopedRead(this.engineSqlOn(tx)), opts));
   }
   async countPagesBy(query: PageCountQuery, groupTypes?: TypeGrouper): Promise<PageCounts> {
     return this.withScopedReadTransaction(query.sourceIds, query.sourceId, tx => pageLookupImpl.countPagesBy(scopedRead(this.engineSqlOn(tx)), query, groupTypes));

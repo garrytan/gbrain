@@ -29,7 +29,8 @@ function managedLifecycleRefusal(ctx: OperationContext, args: string[]) {
 }
 
 /** GBRA-498: what this server supports, so a harness checks once per connection (room: room-aware results, access/room.ts). */
-const WHOAMI_FEATURES = { room: true } as const;
+/** known_names_v1: the brain has known_names, so an unknown_tool for it means this connection's surface leaves it out (whoami is always on the surface). */
+const WHOAMI_FEATURES = { room: true, known_names_v1: true } as const;
 
 const whoami: Operation = {
   name: 'whoami',

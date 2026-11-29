@@ -27,11 +27,10 @@ import { ALL_SOURCES } from '../source-id.ts';
 import { hasScope } from '../scope.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { frontmatterHandle } from '../by-mention.ts';
-import { knownNamesStatement, type KnownNamesRow } from '../engine-sql/known-names.ts';
+import type { KnownNamesRow } from '../engine-sql/known-names.ts';
 import { encodedFrameBytes, resultByteCap } from '../egress-budget.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { assertUnscopedReadReachesPages } from '../sources-not-readable.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export const KNOWN_NAMES_SCHEMA = 'gbrain.known_names.v1';
 export const KNOWN_NAMES_SCOPE = 'known_names';
@@ -129,14 +128,14 @@ function decodeCursor(raw: string): CursorState | null {
 function unavailable(reason: string, message: string, why: string): Error {
   return opError('known_names_unavailable', message,
     'Treat the brain as unable to check names right now: do not publish on the strength of this answer.',
-    { reason, why, fix: readFix('Read-only: shows the brain, engine and schema pack this connection reads.', { argv: ['gbrain', 'doctor', '--json'], mcp: { tool: 'get_brain_identity', args: {} } }) });
+    { reason, why, fix: readFix('Read-only: shows the brain, engine and schema pack this connection reads.', { argv: ['gbrain', 'doctor', '--json'], mcp: { tool: 'get_brain_identity', arguments: {} } }) });
 }
 
 /** A self-registered (dynamic client registration) OAuth client: a third-party app, never the owner's own credential. */
 async function selfRegisteredClient(ctx: OperationContext): Promise<boolean> {
   if (ctx.auth?.principal?.kind !== 'oauth_client') return false;
-  const [row] = await ctx.engine.executeRaw<{ registered_via: string | null }>('SELECT registered_via FROM oauth_clients WHERE client_id = $1', [ctx.auth.clientId]).catch(() => []);
-  return row === undefined || row.registered_via === 'dcr';
+  const row = await ctx.engine.readOauthClient(ctx.auth.clientId);
+  return row === null || row.registered_via === 'dcr';
 }
 
 /**
@@ -190,8 +189,7 @@ const known_names: Operation = {
   },
   handler: async (ctx, p) => {
     // First engine call: an engine without raw SQL (Rust) refuses engine_capability_missing here, before anything else reads.
-    const [brain] = await ctx.engine.executeRaw<{ brain_id: string }>('SELECT brain_id::text AS brain_id FROM persistence_brain WHERE singleton = 1')
-      .catch((e: unknown) => { rethrowCapabilityRefusal(e); return []; });
+    const brainId = await ctx.engine.readPersistenceBrainId();
     const partition = await assertMayRead(ctx);
     const types = parseTypes(ctx, p.types);
     const ifDigest = p.if_digest === undefined || p.if_digest === null ? undefined : String(p.if_digest);
@@ -199,7 +197,7 @@ const known_names: Operation = {
     const cursor = p.cursor === undefined || p.cursor === null ? undefined : decodeCursor(String(p.cursor));
     if (p.cursor !== undefined && p.cursor !== null && !cursor) throw invalidParam(ctx, 'known_names', 'cursor', 'known_names: cursor is not a next_cursor this op returned', { example: 'eyJ2IjoxLCJzIjoi...' });
 
-    if (!brain?.brain_id) throw unavailable('identity_unavailable', 'This brain has no stored identity, so a names list could not be bound to it.', 'A list that is not bound to one brain could be mistaken for another brain\'s list.');
+    if (!brainId) throw unavailable('identity_unavailable', 'This brain has no stored identity, so a names list could not be bound to it.', 'A list that is not bound to one brain could be mistaken for another brain\'s list.');
 
     const sourceIdParam = parseSourceIdParam(p.source_id, 'known_names', { allowAll: true }) ?? ALL_SOURCES;
     const requested = federatedSearchScope(ctx, sourceIdParam);
@@ -210,7 +208,7 @@ const known_names: Operation = {
     await assertExplicitSourceLive(ctx, p.source_id === undefined ? undefined : sourceIdParam);
     const sourceIds = scope.sourceIds ?? (scope.sourceId !== undefined
       ? [scope.sourceId]
-      : (await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(r => r.id));
+      : (await ctx.engine.listAllSources()).map(r => r.id).sort(codePointCompare));
     const scopeKey = scope.sourceIds ? [...scope.sourceIds].sort(codePointCompare) : scope.sourceId !== undefined ? [scope.sourceId] : ['*'];
 
     // `person` (the default) means each source's person-like types from its schema pack; any other type is taken as named.
@@ -223,13 +221,12 @@ const known_names: Operation = {
       const withExtra = (list: string[]) => [...new Set([...list, ...extra])].sort(codePointCompare);
       filter = { types: withExtra(resolution.filter.types), per_source: resolution.filter.per_source.map(ps => ({ source_id: ps.source_id, types: withExtra(ps.types) })) };
     }
-    const brainScope = createHash('sha256').update(JSON.stringify([KNOWN_NAMES_SCHEMA, brain.brain_id, partition, scopeKey, types ?? 'person'])).digest('hex');
+    const brainScope = createHash('sha256').update(JSON.stringify([KNOWN_NAMES_SCHEMA, brainId, partition, scopeKey, types ?? 'person'])).digest('hex');
 
     const eligibility = await resolveReadEligibility(ctx);
     const policy = { ...(ctx.remote === false && !ctx.applyRemoteReadPolicy ? {} : await readPolicyOpts(ctx, scope)),
       ...(eligibility.floor ? { minTrust: eligibility.floor } : {}), ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) };
-    const statement = sourceIds.length ? knownNamesStatement({ sourceIds, types: filter, policy }) : null;
-    const rows = statement ? await ctx.engine.executeRaw<KnownNamesRow>(statement.text, statement.params) : [];
+    const rows = sourceIds.length ? await ctx.engine.listKnownNames({ sourceIds, types: filter, policy }) : [];
     const people = canonicalPeople(rows);
     // An unscoped remote connection whose readable sources hold nothing while other sources hold pages gets the
     // existing sources_not_readable refusal, never an empty list that reads as "no one to hide".
