@@ -8,5 +8,5 @@
 - The owner's group turns rank against their own session dedupe and token budget, so they never suppress or spend anything for the group's other turns, and a retried attempt never hands one sender's remembered suggestions to another.
 
 ### Added
-- Each turn line in `skill-index/logs/openclaw-<date>.jsonl` carries `owner_sender: true|false`, never the sender's id. `gbrain doctor --only skill_resolver` counts turns by it (lines from older plugin code count as `unrecorded`), the group turns from a verified owner sender, and `owner_skills_outside_owner`, the owner-only suggestions on any other non-owner turn, which should stay 0.
+- Each turn line in `skill-index/logs/openclaw-<date>.jsonl` carries `owner_sender: true|false`, never the sender's id. `gbrain doctor --only skill_resolver` counts turns by it (lines from older plugin code count as `unrecorded`), the group turns from a verified owner sender, and `owner_skills_outside_owner`, the owner-only suggestions on any other non-owner turn, which should stay 0; anything else warns `skill_resolver_owner_skill_outside_owner` (an agent anyone can reach through its main session still reports `skill_resolver_owner_unverified` first).
 - The plugin code is version 10: rerun the `gbrain setup openclaw` command you installed with and restart the gateway (`skill_resolver_plugin_outdated` until then).

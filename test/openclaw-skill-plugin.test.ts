@@ -2242,4 +2242,17 @@ describe.skipIf(!NODE)('owner senders in shared group sessions (plugin code 10)'
     expect(d.details.openclaw.recent).toMatchObject({ by_owner_sender: { owner: 2, other: 3, unrecorded: 1 }, group_owner_turns: 1, owner_skills_outside_owner: 2, owner_skills_outside_owner_ids: ['private-ledger', 'contacts-book'] });
     expect(d.message).toContain('2 owner-only suggestions outside the owner\'s turns');
   });
+
+  test('plugin code 10: an agent anyone can reach through its main session still reports skill_resolver_owner_unverified when owner-only suggestions also went outside the owner\'s turns', async () => {
+    const b = box();
+    ownerSkills(b);
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const dir = join(gbrainHome(b), 'skill-index', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const now = new Date().toISOString();
+    writeFileSync(join(dir, 'openclaw-' + now.slice(0, 10) + '.jsonl'), JSON.stringify({ at: now, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', audience: 'unknown', outcome: 'suggested', session_class: 'channel', owner_sender: false, suggested: ['private-ledger'] }) + '\n');
+    const d = await doctor(b);
+    expect(d.details.code).toBe('skill_resolver_owner_unverified');
+    expect(d.details.openclaw.recent.owner_skills_outside_owner).toBe(1);
+  });
 });
