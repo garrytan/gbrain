@@ -14,13 +14,15 @@ import type { BatchOrigin } from '../ai/batch/ledger.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
 import { effectiveVisibility, folderRestricted } from '../search/private-visibility.ts';
 import { sourceAtomPolicySkip } from './source-atom-policy.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export const EXTRACT_ATOMS_ROUTE_KEY = 'cycle.extract_atoms.route';
 export const BATCH_MAX_REQUESTS_KEY = 'ai.batch.max_requests';
 
 /** `batch` only when the owner set it; anything else is the normal route. */
 export async function extractAtomsRoute(engine: Pick<BrainEngine, 'getConfig'>): Promise<'sync' | 'batch'> {
-  const raw = await engine.getConfig(EXTRACT_ATOMS_ROUTE_KEY);
+  // silent-read-ok: a config read that fails keeps the normal route, like the phase's fail-soft model read
+  const raw = await engine.getConfig(EXTRACT_ATOMS_ROUTE_KEY).catch(err => { rethrowCapabilityRefusal(err); return null; });
   return raw?.trim().toLowerCase() === 'batch' ? 'batch' : 'sync';
 }
 
@@ -94,7 +96,8 @@ export async function discoverAroundAtomBatches<P extends { slug: string; identi
 /** After the run's tracker exists: open the lane, or record why this run keeps the normal route. */
 export async function openAtomBatchLane(engine: BrainEngine, run: AtomBatchRun, opts: { sourceId: string; model: string; tracker: BudgetTracker | null; pricingOverrides?: PricingOverrides; deps?: BatchLaneDeps }): Promise<void> {
   if (run.route !== 'batch') return;
-  const configured = Number(await engine.getConfig(BATCH_MAX_REQUESTS_KEY));
+  // silent-read-ok: a config read that fails uses the default request cap
+  const configured = Number(await engine.getConfig(BATCH_MAX_REQUESTS_KEY).catch(err => { rethrowCapabilityRefusal(err); return null; }));
   const opened = await openBatchLane(engine, { phase: 'extract_atoms', sourceId: opts.sourceId, model: opts.model, tracker: opts.tracker, pricingOverrides: opts.pricingOverrides,
     maxRequests: Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_MAX_REQUESTS, replayOnly: run.replayOnly, deps: opts.deps });
   if ('unavailable' in opened) {

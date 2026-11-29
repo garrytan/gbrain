@@ -10,6 +10,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { modelBatchesStuckEntry } from '../src/commands/doctor/checks/model-batches.ts';
 import { categorizeCheck } from '../src/core/doctor-categories.ts';
+import type { Check } from '../src/commands/doctor.ts';
 import * as ledger from '../src/core/ai/batch/ledger.ts';
 
 let engine: PGLiteEngine;
@@ -17,7 +18,7 @@ beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); a
 afterAll(async () => { await engine.disconnect(); });
 beforeEach(async () => { await resetPgliteState(engine); });
 
-const run = async () => (await modelBatchesStuckEntry.run({ engine } as never))[0]!;
+const run = async () => ((await modelBatchesStuckEntry.run({ engine } as never)) as Check[])[0]!;
 const batch = (id: string) => ({ id, phase: 'extract_atoms' as const, source_id: 'default', source_incarnation: null, model: 'anthropic:claude-haiku-5-5', scope_fingerprint: 'f', request_count: 1, manifest_hash: 'm', reserved_usd: 0.01 });
 
 describe('model_batches_stuck', () => {
