@@ -15,7 +15,7 @@ import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, 
 import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
-import { closeHold, closeHoldInOrder, holdIdle, newHold, plainArgs, registerRootHold, rootHold, type StatementHold } from './statement-hold.ts';
+import { closeHold, closeHoldInOrder, holdIdle, newHold, plainArgs, registerRootHold, rootHold, rootHoldBusy, type StatementHold } from './statement-hold.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL } from '../core/engine-sql/persistence-effect-worker.ts';
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
@@ -349,8 +349,10 @@ export const readLinksAmong = (engine: BrainEngine): LinksAmongRead => async (re
 
 /**
  * The read-back of a sampled write on the primary, after it returns: on Postgres in one read-only REPEATABLE READ transaction (its statements see one snapshot, so a
- * page's body and its state columns, read by two statements, never come from two commits) that the database ends at PREIMAGE_TIMEOUT_MS (a lock a migration holds
- * cannot keep it, or the pool connection under it, waiting), with the links read bounded (readLinksAmong).
+ * page's body and its state columns, read by two statements, never come from two commits), with the links read bounded (readLinksAmong). The database ends each
+ * statement at PREIMAGE_TIMEOUT_MS (`statement_timeout` is per statement), so a lock a migration holds cannot keep one read waiting longer. The whole read-back is not
+ * bounded: up to MAX_PRE_PAGES page reads, the state columns read and the links read run in turn on the one connection, which the read-back keeps until it ends
+ * (named loss, outside-voice p14 finding 7; a deadline for the whole read-back is a follow-up).
  */
 export const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRef[], set: PageRef[]): Promise<{ pages: unknown[]; links: unknown[] }> => {
   const read = (on: BrainEngine) => readBack(on, targets, set, readStateColumns(on), { op, links: readLinksAmong(on) });
@@ -569,9 +571,11 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     fork: () => createWriteSampler(o, unsaid),
     samples: () => rate > 0,
     async settle(ms) {
-      const idle = Promise.all([...reading].map((r) => r.done));
+      // Waits until no read-back runs, within `ms`: a tracked root task that finishes starts its read-back then (readBackAndSend), so one snapshot of `reading` would miss it.
       let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([idle, new Promise((resolve) => { timer = setTimeout(resolve, ms); })]);
+      let late = false;
+      const budget = new Promise<void>((resolve) => { timer = setTimeout(() => { late = true; resolve(); }, ms); });
+      while (reading.size > 0 && !late) await Promise.race([Promise.all([...reading].map((r) => r.done)), budget]);
       clearTimeout(timer);
       for (const r of reading) { r.abandoned = true; if (!(o.lost?.('readback_abandoned'))) unsaid.push('readback_abandoned'); } // not sent later
       reading.clear();
@@ -590,6 +594,9 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         if (ctx.inTransaction) { uncomparable(name, 'in_transaction'); return run(); }
         // Read as plain data only: a getter, a Proxy, a class instance (a query builder) or a callable value is never read by the shadow, and that sample is not compared.
         if (!plainArgs(args)) { uncomparable(name, 'unreadable_args'); return run(); }
+        // Another sampled write's root hold on this engine is closed or still sending: this write is not held, so it overtakes that hold as any other caller
+        // does and is saved after it, in call order (statement-hold.ts `rootHoldBusy`). Neither sample is compared.
+        if (rootHoldBusy(ctx.engine)) { uncomparable(name, 'hold_overtaken'); return run(); }
         return atRoot(ctx.engine, name, args, run);
       };
     },

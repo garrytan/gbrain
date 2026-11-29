@@ -24,7 +24,7 @@ import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loa
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { ensureEpoch, epochPath, readEpoch, withLock } from '../src/shadow/evidence-epoch.ts';
 import { buildFollowStatus, renderFollowStatus } from '../src/shadow/follow-status.ts';
-import { encodeArgs } from '../src/shadow/codec.ts';
+import { encodeArgs, encodeValue } from '../src/shadow/codec.ts';
 import { configDir } from '../src/core/config.ts';
 import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
@@ -572,6 +572,18 @@ describe('the data fence and the scratch location (lane owner ruling)', () => {
     expect(targets).toEqual([{ source: 'default', slug: 'a/x' }]);
     expect(nothingToCompare('removeLink', args, targets, { sources: [], pages: [A], links: [self] })).toBeNull();
     expect(nothingToCompare('removeLink', args, targets, { sources: [], pages: [A], links: [] })).toBe('nothing_to_compare');
+  });
+
+  test('a refreshPageBody that writes the content hash the page already holds, or names a soft-deleted page, compares nothing (outside-voice p14 finding 5)', () => {
+    const args = ['a/x', 'default', 'body', 'timeline', 'hash'];
+    const targets = pageRefs('refreshPageBody', args);
+    expect(targets).toEqual([{ source: 'default', slug: 'a/x' }]);
+    const page = (o: Record<string, string | null>) => ({ sources: [], pages: [{ ...A, compiled_truth: 'body', timeline: 'timeline', content_hash: 'hash', deleted_at: null, ...o }], links: [] });
+    expect(nothingToCompare('refreshPageBody', args, targets, page({}))).toBe('nothing_to_compare'); // master: null, so an identical refresh read as a match
+    expect(nothingToCompare('refreshPageBody', args, targets, page({ deleted_at: '2026-01-01 00:00:00+00' }))).toBe('nothing_to_compare');
+    expect(nothingToCompare('refreshPageBody', args, targets, page({ content_hash: 'old' }))).toBeNull(); // a new hash: compared
+    expect(nothingToCompare('refreshPageBody', args, targets, page({ compiled_truth: null, timeline: null }))).toBe('nothing_to_compare'); // a segmented page: identity is the hash
+    expect(nothingToCompare('refreshPageBody', args, targets, { sources: [], pages: [], links: [] })).toBe('target_absent');
   });
 
   test('a link another process adds between the same two pages, with another type or source, is not the write\'s own (a type or source it leaves out matches any)', () => {
@@ -2022,10 +2034,21 @@ describe('every compared write has an explicit way to name its pages', () => {
 });
 
 describe('the shadow side reads a write\'s arguments only as plain data (plainArgs)', () => {
-  test('plain values, arrays, null-prototype objects, dates, buffers, typed arrays and their subarrays are plain data', () => {
+  test('plain values, arrays, null-prototype objects, dates, typed arrays and their subarrays are plain data', () => {
     const bytes = Uint8Array.of(1, 2, 3, 4);
-    for (const [i, v] of ['a', 1, 1n, true, null, undefined, [1, 'x'], { a: { b: [1] } }, Object.assign(Object.create(null), { a: 1 }), new Date(0), Buffer.from([1]), bytes, bytes.subarray(1, 3), new Float32Array(2), new ArrayBuffer(2), new Map([['k', { v: 1 }]]), new Set([1])].entries()) {
+    for (const [i, v] of ['a', 1, 1n, true, null, undefined, [1, 'x'], { a: { b: [1] } }, Object.assign(Object.create(null), { a: 1 }), new Date(0), bytes, bytes.subarray(1, 3), new Float32Array(2), new Map([['k', { v: 1 }]]), new Set([1])].entries()) {
       expect({ i, plain: plainArgs([v]) }).toEqual({ i, plain: true });
+    }
+  });
+  test('a binary value the codec does not encode exactly is not plain data, and every typed array that is plain encodes exactly (outside-voice p14 finding 6)', () => {
+    // The codec drops a Buffer, a Uint8ClampedArray and a BigInt64/BigUint64 array and reads an ArrayBuffer as {}: a write given one read as a difference.
+    for (const [i, v] of [Buffer.from([1]), Uint8ClampedArray.of(1), BigInt64Array.of(1n), BigUint64Array.of(1n), new ArrayBuffer(2), [Buffer.from([1])], { blob: Uint8ClampedArray.of(1) }].entries()) {
+      expect({ i, plain: plainArgs([v]) }).toEqual({ i, plain: false });
+    }
+    for (const T of [Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array]) {
+      const v = T.of(1, 2);
+      expect(plainArgs([v])).toBe(true);
+      expect(encodeValue(v)).toEqual({ $typed: T.name, v: [1, 2] });
     }
   });
   test('a getter is never run: an object with one is not plain data and the getter runs zero times', () => {

@@ -7,6 +7,7 @@
  */
 import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { types } from 'node:util';
+import { PHYSICAL_POOL } from '../core/pool-budget.ts';
 
 export interface StatementHold {
   /** Closed holds not yet opened: while any is, statements queue. */
@@ -123,6 +124,18 @@ export function overtakeRoot(engine: object): StatementHold | undefined {
   return behind;
 }
 
+/**
+ * True while a root hold of `engine` is closed or still has statements to send. A sampled write called then is not held (write-capture.ts `wrap`): it runs as
+ * another caller does, so its first statement overtakes the closed hold and is queued behind what that hold queued. A hold of its own would send its
+ * statements when its own preimage read ends, which can be before the older hold opens, so the older write would be saved last.
+ */
+export function rootHoldBusy(engine: object): boolean {
+  const set = rootHolds.get(engine);
+  if (!set) return false;
+  for (const entry of set) if (!entry.opened || !holdIdle(entry.hold)) return true;
+  return false;
+}
+
 /** A postgres.js query not sent yet: it sends itself through `handler` one microtask after it is first awaited or started. */
 function isUnsentQuery(value: unknown): value is Promise<unknown> & { handler: Function & { debug?: unknown } } {
   return value instanceof Promise && (value as { executed?: unknown }).executed === false && typeof (value as { handler?: unknown }).handler === 'function';
@@ -181,6 +194,7 @@ export function heldDriver(handle: object, holdOf: () => StatementHold | undefin
   const view = new Proxy(handle, {
     apply(fn, _this, args) { return holdQuery(Reflect.apply(fn as Function, raw, args), holdOf, overtake); }, // a tagged template: sql`...`
     get(target, prop) {
+      if (prop === PHYSICAL_POOL) return (raw as { [PHYSICAL_POOL]?: object })[PHYSICAL_POOL] ?? handle; // the pool budget follows the physical pool (pool-budget.ts)
       const value = Reflect.get(target, prop, target);
       if (typeof value !== 'function') return value;
       const hit = members.get(prop);
@@ -257,13 +271,15 @@ export function holdFacade<E extends object>(raw: E, holdOf: () => StatementHold
 /** The hold `rootHold` names for `raw`, when the current call is a sampled write on it. */
 export const rootHoldOf = (raw: object) => (): StatementHold | undefined => { const store = rootHold.getStore(); return store && store.engine === raw ? store.hold : undefined; };
 
-const EXACT_LEAVES: ReadonlySet<object> = new Set([Date.prototype, ArrayBuffer.prototype, Buffer.prototype,
-  ...[Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array].map((t) => t.prototype)]);
+// Only the classes the codec encodes exactly (codec.ts `TYPED_ARRAYS`, `$date`): it drops a Buffer, a Uint8ClampedArray or a BigInt64/BigUint64 array and
+// reads an ArrayBuffer as an empty object, so a write given one would read as a difference; such an argument is refused (`unreadable_args`).
+const EXACT_LEAVES: ReadonlySet<object> = new Set([Date.prototype,
+  ...[Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array].map((t) => t.prototype)]);
 const OWN_VIEW_KEYS: readonly PropertyKey[] = ['constructor', 'length', Symbol.iterator];
 
 /**
  * True when the shadow can read every argument as plain data without running caller code: primitives (no function or symbol), arrays and plain objects whose
- * own properties are all values under string keys, Maps and Sets of the built-in classes, Dates, buffers and typed arrays of the built-in classes, and abort
+ * own properties are all values under string keys, Maps and Sets of the built-in classes, Dates, the typed arrays the codec encodes exactly, and abort
  * signals (which the codec drops). A getter, a Proxy, a class instance (a query builder) or a callable value is false: that sample is not compared, and the
  * shadow never reads it.
  */

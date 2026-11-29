@@ -223,6 +223,13 @@ export function nothingToCompare(op: string, args: any[], targets: PageRef[], pr
     const signature = (args[1] as { signature?: unknown } | undefined)?.signature;
     return pre.pages.find((p) => p.source_id === targets[0]!.source && p.slug === targets[0]!.slug)?.embedding_signature === signature ? 'nothing_to_compare' : null;
   }
+  // A body refresh that writes the content hash the page already holds, or names a soft-deleted page (which it skips), changes no compared column on either
+  // side (it returns nothing to say so). Identity is the hash, never the body text (a segmented page has none; docs/ci-guards.md#page-body-readers): a caller
+  // whose new hash equals the old one with another body is booked uncomparable, never a match.
+  if (op === 'refreshPageBody') {
+    const page = pre.pages.find((p) => p.source_id === targets[0]!.source && p.slug === targets[0]!.slug);
+    return page && (page.deleted_at != null || page.content_hash === args[4]) ? 'nothing_to_compare' : null;
+  }
   if (op === 'removeLink') {
     // The ends as the delete matches them (exact slugs, from the arguments: the target list holds a self-link's one page once); only an omitted type or source matches any, and a null source matches only a row with none.
     const [from, to] = removalEnds(args).map((r) => (r ? idOf(r) : null));

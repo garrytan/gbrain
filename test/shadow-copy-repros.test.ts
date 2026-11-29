@@ -192,3 +192,19 @@ describe('copy-at-call: a held write saves what shadow off saves', () => {
     expect(on.saved).toBe(off.saved);
   }, 60_000);
 });
+
+describe('settle waits for a read-back a root write starts late (outside-voice p14 finding 8)', () => {
+  // Protects: settle(ms) waits, within ms, for every read-back, including one a root write's tracked task starts after settle began.
+  // Regression it catches: one snapshot of the running read-backs (red before the fix: the write's sample was booked readback_abandoned at once).
+  test('a root write still reading its preimage when settle starts is sent as a sample, not booked lost', async () => {
+    const lines: Array<Record<string, unknown>> = []; const lost: string[] = [];
+    const sampler = createWriteSampler({ rate: 1, random: () => 0, active: () => true, send: (line: string) => { lines.push(JSON.parse(line)); return true; }, lost: (reason: string) => { lost.push(reason); return true; } } as never);
+    const engine = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler } as never) as BrainEngine;
+    const current = await primary.getPage(ALICE);
+    const write = engine.putPage(ALICE, { type: current!.type, title: current!.title, compiled_truth: `${current!.compiled_truth}\nSettled edit.`, timeline: current!.timeline ?? '' } as never);
+    const settled = (sampler as unknown as { settle(ms: number): Promise<void> }).settle(10_000); // starts while only the tracked root task runs
+    await write; await settled;
+    expect(lost).toEqual([]);
+    expect(lines.map((l) => [l.op, l.outcome ?? 'sample', l.reason ?? null])).toEqual([['putPage', 'sample', null]]);
+  }, 30_000);
+});

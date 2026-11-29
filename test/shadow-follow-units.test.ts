@@ -716,6 +716,25 @@ describe('the follower\'s two write counts', () => {
     expect(f.inFlight()).toBe(false);
   });
 
+  test('`inFlight` ignores a batch naming only relations outside the seed plan, so a read sampled across a lock or lease write is not marked behind (outside-voice p14 finding 4, fix-check p13 finding 11)', async () => {
+    const planned = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true,
+      rpc: async () => ({ relations: [{ relation: 'pages' }], carried: [], not_copied: [], gap_columns: [] }) as never });
+    planned.publish(batch(1, [{ kind: 'relation', relation: 'gbrain_cycle_locks', reason: 'raw_sql' }]));
+    expect(planned.inFlight()).toBe(true); // the plan is not read yet: every batch counts
+    await planned.settle();
+    planned.publish(batch(2, [{ kind: 'relation', relation: 'gbrain_cycle_locks', reason: 'raw_sql' }, rows('minion_jobs')]));
+    expect(planned.inFlight()).toBe(false); // master: true, so a real mismatch read now was booked stale
+    await planned.settle();
+    planned.publish(batch(3, [rows('minion_jobs')]));
+    planned.publish(batch(4, [{ kind: 'relation', relation: 'pages', reason: 'raw_sql' }]));
+    expect(planned.inFlight()).toBe(true); // a followed relation behind an unfollowed one still counts
+    await planned.settle();
+    planned.publish(batch(5, [{ kind: 'invalid', reason: 'unmapped_write:somethingNew' }]));
+    expect(planned.inFlight()).toBe(true);
+    await planned.settle();
+    expect(planned.inFlight()).toBe(false);
+  });
+
   test('a batch whose only unmapped writes are journal members that write nothing a comparison reads (the protocol declaration, the counter lock, an effect\'s locks and completion) does not move `pageLinkWrites`; any other unmapped write, or a page or link row beside them, still does', async () => {
     const f = follower();
     const unmapped = (member: string): Invalidation => ({ kind: 'invalid', reason: `unmapped_write:${member}` });

@@ -5,8 +5,10 @@
  * order, and the sample is not compared (`hold_overtaken`).
  * 1. Protects: with sampling on, a sampled setPageEmbeddingSignature followed by an unawaited statement from another caller saves what sampling off saves,
  *    on every statement path of the engine: executeRaw, a tagged sql UPDATE, sql.unsafe, sql.begin, a reserved connection's executeRaw and a transaction.
+ *    Two sampled root writes save in call order too: the second, called while the first one's hold is closed, is not held and overtakes that hold.
  * 2. Regression it catches: the root hold reordering a saved write behind a statement from another caller (red at c644fe07be for every path: the five
- *    one-connection paths saved 'one', the reserved path booked no hold_overtaken).
+ *    one-connection paths saved 'one', the reserved path booked no hold_overtaken); and a second sampled write's own hold sending before the first one's opened
+ *    (outside-voice p14 finding 2, red at 44d14d068a: sampling off saved 0.75, sampling on 0.25).
  * 3. Existing coverage: test/e2e/shadow-statement-hold.test.ts covers holds inside a transaction; none drives a root hold on a one-connection pool.
  * 4. No production seam: the real wrapShadowEngine + createWriteSampler at rate 1 on a real Postgres clone whose pool has one connection (three for the
  *    reserved-connection path: a reserved connection needs two ordinary ones, so a one-connection pool refuses it with sampling off too; on two connections
@@ -82,6 +84,30 @@ const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
       return { saved: rows[0]!.s, events: inbox.filter((x) => x.op === 'setPageEmbeddingSignature') };
     } finally { await c.close(); }
   }
+
+  test('two sampled root writes save in call order, as with sampling off, and neither sample is compared', async () => {
+    async function twoWrites(rate: 0 | 1): Promise<{ saved: number; events: string[] }> {
+      const c = await tpl.clone();
+      const e = c.engine as unknown as BrainEngine;
+      try {
+        await fillSeedFixture(e, 'member_of');
+        const { wrapped, inbox } = prod(e, rate);
+        // The second write names 40 more (missing) pages, so its preimage read can end before the first one's.
+        const extra = Array.from({ length: 40 }, (_, i) => ({ slug: `missing/p${i}`, source_id: 'default', weight: 0.5 }));
+        const first = wrapped.setEmotionalWeightBatch([{ slug: ACME, source_id: 'default', weight: 0.25 }]);
+        const second = wrapped.setEmotionalWeightBatch([{ slug: ACME, source_id: 'default', weight: 0.75 }, ...extra]);
+        await Promise.all([first, second]);
+        if (rate) await until(() => inbox.filter((x) => x.op === 'setEmotionalWeightBatch').length >= 2);
+        const rows = await e.executeRaw<{ w: number }>('SELECT emotional_weight AS w FROM pages WHERE slug = $1 AND source_id = $2', [ACME, 'default']);
+        return { saved: Number(rows[0]!.w), events: inbox.filter((x) => x.op === 'setEmotionalWeightBatch').map((x) => `${x.outcome}:${(x as { reason?: string }).reason ?? ''}`) };
+      } finally { await c.close(); }
+    }
+    const off = await twoWrites(0);
+    const on = await twoWrites(1);
+    expect(off.saved).toBe(0.75);
+    expect(on.saved).toBe(off.saved);
+    expect(on.events).toEqual(['uncomparable:hold_overtaken', 'uncomparable:hold_overtaken']);
+  }, 60_000);
 
   for (const path of Object.keys(paths)) test(`a sampled root write followed by another caller's ${path} saves what sampling off saves, and the sample is hold_overtaken`, async () => {
     const off = await run(path, 0);
