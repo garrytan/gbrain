@@ -295,6 +295,8 @@ const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosine
 /** Read-only members whose names do not start with a read prefix (search-read helpers). */
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'probePurgeDerivations',
+  // The doctor's multi-source slug drift probe (engine-sql/doctor-pages.ts SLUG_SOURCE_PROBE_SQL): one SELECT.
+  'probeSlugSources',
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
   'slugsEndingIn', 'supersedingPageSlugs',
   'dailyDecideSpend', 'decideConflictNoEntityCounts', 'decideSlotUsage',

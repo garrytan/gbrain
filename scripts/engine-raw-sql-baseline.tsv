@@ -306,7 +306,6 @@ src/core/onboard/first-session.ts	execute_raw	3	first-session suggestion: the on
 src/core/onboard/mcp-onboarding.ts	execute_raw	1
 src/core/onboard/propose.ts	execute_raw	7	master #10376 (GST-3955): job proposals read pages, links, open loops and mail from the brain; no typed engine members yet (sync 20)
 src/core/onboard/setup-history.ts	execute_raw	7	setup history import: install-receipt compare-and-swap in config and the card's archive-source counts; converts with src/core/transcripts/archive.ts
-src/core/ops/backlinks-paged.ts	execute_raw	1	sync 21: master 424b0fa0cf kept 3 here; the merged tree has one raw read left (the rest sit behind typed members); no typed member for the remaining read yet
 src/core/ops/jobs.ts	execute_raw	3
 src/core/ops/known-as-of.ts	execute_raw	3
 src/core/ops/page-upload.ts	execute_raw	2
