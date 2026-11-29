@@ -24,7 +24,7 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { actionSlug, validateActionFrontmatter } from '../src/core/ledger/action.ts';
 import { confirmAction, getLedgerAction, ledgerReader, ledgerReport, listLedgerEntries, logAction } from '../src/core/ledger/store.ts';
-import { MINUTES_CAP_PER_ACTION, valueLine } from '../src/core/ledger/totals.ts';
+import { MINUTES_CAP_PER_ACTION, ledgerTotals, valueLine } from '../src/core/ledger/totals.ts';
 import { runLedger } from '../src/commands/ledger.ts';
 import { ownerWriteAgentMarker } from '../src/core/interaction.ts';
 import { caught } from './helpers/agent-envelope.ts';
@@ -106,6 +106,21 @@ for (const kind of testBackends()) describe(`value ledger: minutes and read-back
     const huge2 = await getLedgerAction(ctx, { action_id: huge.action_id });
     expect(huge2.minutes_saved).toBe(600);
     expect((await getLedgerAction(ctx, { action_id: estimated.action_id })).minutes_confirmed).toBe(false);
+  });
+
+  test('fractional minutes add up exactly and round once; a storage error on a request_id read is not reported as not found', async () => {
+    const at = new Date().toISOString();
+    const rows = Array.from({ length: 1000 }, (_, i) => ({ slug: `actions/2026/11/x${i}`, record: { action: { verb: 'send', status: 'done', at, summary: 's', actor: 'owner' }, minutes_saved: 0.333, evidence: [], approval: { by: 'none' }, claim_basis: 'estimated' } as never }));
+    expect(ledgerTotals(rows, new Date()).minutes.estimated).toBe(333);
+    const ctx = ctxFor(engine, false);
+    const request_id = randomUUID();
+    await logAction(ctx, { verb: 'book', summary: 'Booked a desk', estimated: true, request_id });
+    const original = engine.executeRaw.bind(engine);
+    const spy = spyOn(engine, 'executeRaw').mockImplementation(((sql: string, params?: unknown[]) => /FROM persistence_requests WHERE principal_kind/.test(sql) ? Promise.reject(new Error('connection reset')) : original(sql, params as never)) as never);
+    try {
+      const err = await caught(() => getLedgerAction(ctx, { request_id }));
+      expect((err as { code?: string }).code).not.toBe('ledger_action_not_found');
+    } finally { spy.mockRestore(); }
   });
 
   test('confirm --minutes refuses a number the action does not record, and an action with no minutes; nothing is written', async () => {
@@ -210,10 +225,15 @@ for (const kind of testBackends()) describe(`value ledger: minutes and read-back
     expect(guest).toMatchObject({ state: 'complete', scope: 'none', matched: 0, entries: [] });
     const partial = await withCallerAccess(CAROL, () => listLedgerEntries(engine, ledgerReader(true), { since, until, limit: 50, max: 1 }));
     expect(partial).toMatchObject({ state: 'partial', code: 'ledger_scan_too_large', entries: null, fix: { mcp: { tool: 'ledger_entries' } } });
+    const partialFiltered = await withCallerAccess(CAROL, () => listLedgerEntries(engine, ledgerReader(true), { since, until, limit: 5, max: 1, verb: 'send', harness: 'harness-a' }));
+    expect(partialFiltered).toMatchObject({ fix: { mcp: { arguments: { verb: 'send', harness: 'harness-a', limit: 5 } } } });
     const mcp = body(await dispatchToolCall(engine, 'ledger_entries', { since: '1d', verb: 'send', limit: 1 }, REMOTE));
     expect(mcp).toMatchObject({ state: 'complete', scope: 'brain' });
     expect(mcp.entries).toHaveLength(1);
     expect(typeof mcp.next_cursor).toBe('string');
+    const narrowed = await list({ limit: 2, cursor: page1.next_cursor!, since: new Date(Date.now() - 1000) });
+    if (narrowed.state !== 'complete') throw new Error('partial');
+    expect(narrowed.entries.map(e => e.action_id)).toEqual([a1.action_id]);
     const otherFilters = await caught(() => list({ limit: 2, cursor: page1.next_cursor!, verb: 'book' }));
     expect(otherFilters).toMatchObject({ code: 'invalid_params' });
     for (const bad of [{ limit: 0 }, { limit: 201 }, { cursor: 'not-a-cursor' }, { status: 'pending' }]) {
@@ -234,6 +254,13 @@ for (const kind of testBackends()) describe(`value ledger: minutes and read-back
     expect(got).toMatchObject({ action_id: a.action_id, minutes_saved: 40, minutes_confirmed: true, claim_basis: 'user_confirmed' });
     await logAction(ctx, { verb: 'dispute', summary: 'Disputed a second charge', counterparty: 'cli-example', estimated: true });
     expect(await printed(() => runLedger(engine, ['entries', '--counterparty', 'cli-example', '--limit', '1']))).toMatch(/More: gbrain ledger entries --counterparty cli-example --limit 1 --cursor \S+/);
+    for (const summary of ['First spaced', 'Second spaced']) await logAction(ctx, { verb: 'send', summary, counterparty: 'acme example', estimated: true });
+    const spaced = await printed(() => runLedger(engine, ['entries', '--counterparty', 'acme example', '--limit', '1']));
+    expect(spaced).toMatch(/More: gbrain ledger entries --counterparty 'acme example' --limit 1 --cursor \S+/);
+    _resetCliExitVerdictForTests();
+    await asOwnerTerminal(() => printed(() => runLedger(engine, ['confirm', a.action_id, '--minutes'])));
+    expect(currentExitCode()).not.toBe(0);
+    _resetCliExitVerdictForTests();
     expect(await printed(() => runLedger(engine, ['entries', '--counterparty', 'cli-example']))).toContain('Disputed a duplicate charge [cli-example]  saved 25.00 EUR one time, 40 min saved (confirmed by you)  (user_confirmed)');
     expect(await printed(() => runLedger(engine, ['--counterparty', 'cli-example']))).toContain('Time saved: 40 min confirmed by you.');
     _resetCliExitVerdictForTests();

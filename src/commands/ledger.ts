@@ -82,6 +82,8 @@ function totalsText(t: LedgerTotals): string {
   ].join('\n');
 }
 
+const shellQuote = (a: string) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`);
+
 /** The first argument that is neither a flag nor the value of one of `valueFlags`. */
 function positional(args: string[], valueFlags: readonly string[]): string | undefined {
   return args.find((a, i) => !a.startsWith('-') && !valueFlags.includes(args[i - 1] ?? ''));
@@ -157,12 +159,13 @@ export async function runLedger(engine: BrainEngine, args: string[]): Promise<vo
         const report = await listLedgerEntries(engine, ledgerReader(false), { since, until: new Date(now.getTime() + 1), verb, status: status as LedgerEntry['status'] | undefined,
           counterparty: flag(rest, '--counterparty'), harness: flag(rest, '--harness'), limit, cursor });
         out(report, report.state === 'partial' ? `Too many actions in this window to list in one read (${report.scanned} scanned). Next: ${report.fix.argv?.join(' ')}`
-          : [report.entries.length ? report.entries.map(entryText).join('\n') : 'No actions in this window.', ...(report.next_cursor ? [`More: gbrain ledger entries ${[...rest.filter((a, i) => a !== '--cursor' && rest[i - 1] !== '--cursor' && a !== '--json'), '--cursor', report.next_cursor].join(' ')}`] : [])].join('\n'));
+          : [report.entries.length ? report.entries.map(entryText).join('\n') : 'No actions in this window.', ...(report.next_cursor ? [`More: gbrain ledger entries ${[...rest.filter((a, i) => a !== '--cursor' && rest[i - 1] !== '--cursor' && a !== '--json'), '--cursor', report.next_cursor].map(shellQuote).join(' ')}`] : [])].join('\n'));
         return;
       }
       case 'confirm': {
         const id = positional(rest, ['--minutes']);
         const minutes = numberFlag(rest, '--minutes');
+        if (rest.includes('--minutes') && (minutes === undefined || flag(rest, '--minutes')?.startsWith('-'))) throw opError('invalid_params', '--minutes needs the number of minutes the action records, so nothing was confirmed.', `Run gbrain ledger get ${id ?? '<action_id>'} to see it, then gbrain ledger confirm ${id ?? '<action_id>'} --minutes <n>.`);
         if (!id) throw opError('invalid_params', 'confirm needs an action_id.', 'Run gbrain ledger --json to find it, then gbrain ledger confirm <action_id>.');
         const problem = terminalAuthorityProblem();
         if (problem) {

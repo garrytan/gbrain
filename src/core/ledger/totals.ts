@@ -72,7 +72,7 @@ export function ledgerTotals(rows: readonly StoredAction[], now: Date, keep: (ro
     if (a.minutes_saved !== undefined && a.minutes_saved > 0) {
       const confirmed = a.minutes_confirmed === true;
       if (a.minutes_saved > MINUTES_CAP_PER_ACTION) out.minutes.capped++;
-      out.minutes[confirmed ? 'confirmed' : 'estimated'] = Math.round((out.minutes[confirmed ? 'confirmed' : 'estimated'] + Math.min(a.minutes_saved, MINUTES_CAP_PER_ACTION)) * 100) / 100;
+      out.minutes[confirmed ? 'confirmed' : 'estimated'] += Math.min(a.minutes_saved, MINUTES_CAP_PER_ACTION);
       out.minutes[confirmed ? 'confirmed_actions' : 'estimated_actions']++;
     }
     const m = a.money;
@@ -80,6 +80,8 @@ export function ledgerTotals(rows: readonly StoredAction[], now: Date, keep: (ro
     if (m.spent !== undefined) { add(out.spent[a.claim_basis], m.currency, m.spent); add(verb.spent, m.currency, m.spent); if (party) add(party.spent, m.currency, m.spent); }
     if (m.saved !== undefined && m.saved_period) { add(out.saved[m.saved_period][a.claim_basis], m.currency, m.saved); if (party) add(party.saved, `${m.currency} ${m.saved_period}`, m.saved); }
   }
+  out.minutes.confirmed = Math.round(out.minutes.confirmed * 100) / 100;
+  out.minutes.estimated = Math.round(out.minutes.estimated * 100) / 100;
   for (const { record: a } of rows.filter(keep)) {
     if (holdLive(a, now)) { out.holds.live++; add(out.holds.held, a.hold!.currency, a.hold!.amount); }
     else if (holdExpired(a, now)) out.holds.expired_unconfirmed++;
@@ -122,7 +124,7 @@ export function formatMinutes(minutes: number): string {
 export function valueLine(t: LedgerTotals): string {
   const m = t.minutes;
   const plural = (n: number) => (n === 1 ? 'action' : 'actions');
-  let line = m.confirmed > 0 ? `Time saved: ${formatMinutes(m.confirmed)} confirmed by you` : 'Time saved: none confirmed by you yet';
+  let line = Math.round(m.confirmed) > 0 ? `Time saved: ${formatMinutes(m.confirmed)} confirmed by you` : 'Time saved: none confirmed by you yet';
   if (m.estimated_actions > 0) line += `; agents estimate ${formatMinutes(m.estimated)} more over ${m.estimated_actions} ${plural(m.estimated_actions)}`;
   if (m.capped > 0) line += ` (${m.capped} ${plural(m.capped)} counted at most ${formatMinutes(MINUTES_CAP_PER_ACTION)} each)`;
   const saved = (basis: ClaimBasis) => (['one_time', 'monthly', 'yearly'] as const)

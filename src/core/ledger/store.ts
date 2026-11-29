@@ -564,7 +564,7 @@ export async function getLedgerAction(ctx: OperationContext, q: { action_id?: st
     if (reader.kind === 'none') throw actionNotFound(`for request_id ${q.request_id}`);
     const id = writeRequestId(actorFor(remote), q.request_id);
     const prior = await withoutCallerAccess(async () => getWriteRequest(ctx.engine as never, await requestPrincipalForContext(trustedCtx(ctx)), id))
-      .catch(() => null); // silent-read-ok: no local writer registered yet means no write of this request
+      .catch((error: unknown) => { if (error instanceof OperationError && error.code === 'writer_registration_required') return null; throw error; }); // silent-read-ok: only "no local writer registered yet" means no write of this request; a storage error propagates
     if (prior && !isTerminal(prior)) throw stillWriting(q.request_id);
     if (!prior || prior.state !== 'committed') throw actionNotFound(`for request_id ${q.request_id}`);
     slug = prior.slug;
@@ -583,23 +583,29 @@ export type EntriesReport =
   | { state: 'complete'; scope: 'brain' | 'yours' | 'none'; since: string; until: string; matched: number; entries: LedgerEntry[]; next_cursor: string | null }
   | { state: 'partial'; scope: 'brain' | 'yours'; since: string; until: string; entries: null; code: 'ledger_scan_too_large'; scanned: number; fix: Action };
 
+const filterArgs = (q: EntriesQuery) => Object.fromEntries(Object.entries({ verb: q.verb, status: q.status, counterparty: q.counterparty, harness: q.harness, limit: q.limit }).filter(([, v]) => v !== undefined));
+const filterArgv = (q: EntriesQuery) => Object.entries(filterArgs(q)).flatMap(([k, v]) => [`--${k}`, String(v)]);
+
 /** The filters a cursor belongs to, so a next_cursor sent back with different filters is refused instead of paging another list. */
 function filterKey(q: Pick<EntriesQuery, 'verb' | 'status' | 'counterparty' | 'harness'>): string {
   const norm = (v?: string) => v?.trim().toLowerCase() ?? '';
   return createHash('sha256').update(JSON.stringify([q.verb ?? '', q.status ?? '', norm(q.counterparty), norm(q.harness)])).digest('hex').slice(0, 16);
 }
 
-const encodeCursor = (e: { at: string; action_id: string }, key: string) => Buffer.from(JSON.stringify([e.at, e.action_id, key])).toString('base64url');
+const encodeCursor = (e: { at: string; action_id: string }, key: string, since: Date) => Buffer.from(JSON.stringify([e.at, e.action_id, key, since.toISOString()])).toString('base64url');
 
-export function decodeEntriesCursor(raw: string): { at: string; action_id: string; key: string } | null {
+/** A next_cursor: the last entry returned, the filters it belongs to, and the window start of the first page, so later pages read the same window. */
+export function decodeEntriesCursor(raw: string): { at: string; action_id: string; key: string; since: string } | null {
   try {
     const v = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
-    return Array.isArray(v) && typeof v[0] === 'string' && typeof v[1] === 'string' && typeof v[2] === 'string' ? { at: v[0], action_id: v[1], key: v[2] } : null;
+    return Array.isArray(v) && v.length === 4 && v.every(x => typeof x === 'string') && !Number.isNaN(Date.parse(v[3])) ? { at: v[0], action_id: v[1], key: v[2], since: v[3] } : null;
   } catch { return null; } // silent-read-ok: a cursor that does not decode is refused by the caller as invalid
 }
 
 /** ledger_entries: the caller's readable actions in a window, newest first, filtered, a page at a time. */
-export async function listLedgerEntries(engine: BrainEngine, reader: LedgerReader, q: EntriesQuery): Promise<EntriesReport> {
+export async function listLedgerEntries(engine: BrainEngine, reader: LedgerReader, query: EntriesQuery): Promise<EntriesReport> {
+  const pinned = query.cursor ? decodeEntriesCursor(query.cursor) : null;
+  const q = pinned ? { ...query, since: new Date(pinned.since) } : query;
   const scope = reader.kind === 'brain' ? 'brain' : reader.kind === 'member' ? 'yours' : 'none';
   const window = { since: q.since.toISOString(), until: q.until.toISOString() };
   const max = q.max ?? LEDGER_SCAN_MAX;
@@ -607,7 +613,7 @@ export async function listLedgerEntries(engine: BrainEngine, reader: LedgerReade
   if (scan.partial) {
     const days = Math.max(1, Math.floor((q.until.getTime() - q.since.getTime()) / 86_400_000 / 2));
     return { state: 'partial', scope: scope as 'brain' | 'yours', ...window, entries: null, code: 'ledger_scan_too_large', scanned: scan.scanned,
-      fix: { argv: ['gbrain', 'ledger', 'entries', '--since', `${days}d`, '--json'], mcp: { tool: 'ledger_entries', arguments: { since: `${days}d` } }, consent: [], actor: 'agent', requires_exclusive: false,
+      fix: { argv: ['gbrain', 'ledger', 'entries', '--since', `${days}d`, ...filterArgv(q), '--json'], mcp: { tool: 'ledger_entries', arguments: { since: `${days}d`, ...filterArgs(q) } }, consent: [], actor: 'agent', requires_exclusive: false,
         why: `More than ${max} actions fall in this window; a shorter since window fits in one read.` } };
   }
   const party = q.counterparty?.trim().toLowerCase();
@@ -618,14 +624,14 @@ export async function listLedgerEntries(engine: BrainEngine, reader: LedgerReade
     .map(r => ledgerEntry(r.slug, r.record))
     .sort((x, y) => Date.parse(y.at) - Date.parse(x.at) || (x.action_id < y.action_id ? 1 : -1));
   const key = filterKey(q);
-  const after = q.cursor ? decodeEntriesCursor(q.cursor) : null;
+  const after = pinned;
   if (q.cursor && after?.key !== key) {
     throw opError('invalid_params', 'This cursor belongs to a list with other filters (verb, status, counterparty or harness), so no page was read.', 'Send the cursor with the same filters as the call that returned it, or call again without a cursor.');
   }
   const before = (e: LedgerEntry) => !after || Date.parse(e.at) < Date.parse(after.at) || (Date.parse(e.at) === Date.parse(after.at) && e.action_id < after.action_id);
   const rest = matched.filter(before);
   const entries = rest.slice(0, q.limit);
-  return { state: 'complete', scope, ...window, matched: matched.length, entries, next_cursor: rest.length > q.limit ? encodeCursor(entries[entries.length - 1]!, key) : null };
+  return { state: 'complete', scope, ...window, matched: matched.length, entries, next_cursor: rest.length > q.limit ? encodeCursor(entries[entries.length - 1]!, key, q.since) : null };
 }
 
 /** Parse --since/since: <n>d, or an ISO date. */
