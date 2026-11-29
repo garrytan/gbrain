@@ -10,6 +10,7 @@
  * Everything here is bounded: a proxy or container that does not stop in time is reported by name, never ignored.
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import postgres from '#postgres';
@@ -81,19 +82,35 @@ export interface Pgbouncer {
   stop(): Promise<{ removed: boolean }>;
 }
 
-/** Transaction-mode pgbouncer in front of `upstream`. Clients must not use prepared statements. */
-export async function startPgbouncer(runId: string, upstream: { host: string; port: number; user: string }): Promise<Pgbouncer> {
+export type DockerRunner = (args: string[]) => Promise<string>;
+
+/**
+ * Transaction-mode pgbouncer in front of `upstream`. Clients must not use prepared statements.
+ * It removes only containers this call created: each carries a label unique to the call, and every removal and check goes by
+ * that label, never by the requested name. A container that already has the name belongs to someone else (another benchmark's
+ * pooler): the call stops with `pgbouncer_name_in_use` and leaves it alone.
+ */
+export async function startPgbouncer(runId: string, upstream: { host: string; port: number; user: string }, run: DockerRunner = docker): Promise<Pgbouncer> {
   const container = `gbrain-seedbench-pgb-${runId}`;
+  const owner = `gbrain-seedbench-owner=${randomUUID()}`;
+  const mine = (): Promise<string> => run(['ps', '-aq', '--filter', `label=${owner}`]);
   const stop = async (): Promise<{ removed: boolean }> => {
-    try { await docker(['rm', '-f', container]); } catch { /* checked below */ }
-    const left = await docker(['ps', '-aq', '--filter', `name=${container}`]).catch(() => 'unknown');
+    try {
+      const ids = (await mine()).split(/\s+/).filter(Boolean);
+      if (ids.length > 0) await run(['rm', '-f', ...ids]);
+    } catch { /* checked below */ }
+    const left = await mine().catch(() => 'unknown');
     return { removed: left === '' };
   };
-  // `docker run` sometimes leaves a container in "Created" state on this host: remove it and start again, with a new port.
+  // `docker run` sometimes leaves a container in "Created" state on this host: remove ours and start again, with a new port.
   let port = 0;
   for (let attempt = 1; ; attempt++) {
     port = await freePort();
-    try { await docker(runArgs(container, port, upstream)); break; } catch (e) {
+    try { await run(runArgs(container, port, upstream, owner)); break; } catch (e) {
+      // A container with the name that is not ours is someone else's: no retry will get the name, and it must not be touched.
+      const named = (await run(['ps', '-aq', '--filter', `name=^/${container}$`]).catch(() => '')).split(/\s+/).filter(Boolean);
+      const ours = (await mine().catch(() => '')).split(/\s+/).filter(Boolean);
+      if (named.some(id => !ours.some(o => id.startsWith(o) || o.startsWith(id)))) throw new Error('pgbouncer_name_in_use');
       await stop();
       if (attempt >= 3) throw e;
     }
@@ -106,13 +123,13 @@ export async function startPgbouncer(runId: string, upstream: { host: string; po
   }
 }
 
-function runArgs(container: string, port: number, upstream: { host: string; port: number; user: string }): string[] {
+function runArgs(container: string, port: number, upstream: { host: string; port: number; user: string }, owner: string): string[] {
   const env = {
     DB_HOST: upstream.host, DB_PORT: String(upstream.port), DB_USER: upstream.user, AUTH_TYPE: 'trust', LISTEN_ADDR: '127.0.0.1',
     LISTEN_PORT: String(port), POOL_MODE: 'transaction', DEFAULT_POOL_SIZE: '20', MAX_CLIENT_CONN: '200',
     IGNORE_STARTUP_PARAMETERS: 'extra_float_digits,options,statement_timeout,idle_in_transaction_session_timeout',
   };
-  return ['run', '-d', '--rm', '--name', container, '--network', 'host', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), PGBOUNCER_IMAGE];
+  return ['run', '-d', '--rm', '--name', container, '--label', owner, '--network', 'host', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), PGBOUNCER_IMAGE];
 }
 
 function accepts(port: number): Promise<boolean> {
