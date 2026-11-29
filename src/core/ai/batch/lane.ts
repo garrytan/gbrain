@@ -211,7 +211,7 @@ export class BatchLane {
     }
     try {
       const ceiling = resolveChatContextTokens(this.opts.model);
-      return Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : null;
+      return typeof ceiling === 'number' && Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : null;
     } catch {
       return null;
     }
