@@ -181,7 +181,7 @@ Missing items: [check each of the 15]
 
 ## Phase 2: Write SKILL.md + Code (items 1-2)
 
-Save into the folder `gbrain skills save-dir --harness <yours> --skill <slug> --saver skillify` prints (scaffold uses the same one). In a harness folder (`scope: harness_user`) the repo test stub and resolver row of Phases 4-5 do not apply.
+Save into the folder `gbrain skills save-dir --harness <yours> --skill <slug> --saver skillify` prints, and pass that folder to scaffold as `gbrain skillify scaffold <slug> --skills-dir <folder>` so both use it. In a harness folder (`scope: harness_user`) the repo test stub and resolver row of Phases 4-5 do not apply.
 
 ### SKILL.md frontmatter template (copy-paste):
 

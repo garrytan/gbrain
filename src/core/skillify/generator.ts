@@ -219,15 +219,18 @@ function writeScaffoldFiles(plan: Omit<ScaffoldPlan, 'skipped'>): void {
 }
 
 /**
- * The CLI's apply (gskills G5): the files, then the resolver row under the skillpack workspace lock
+ * The CLI's apply (gskills G5): on a project path the files and the resolver row both under the skillpack workspace lock
  * (so it serializes with skillpack installs), with the row's presence and text recomputed under the lock.
  * Returns whether a row was appended.
  */
 export async function applyScaffoldLocked(plan: Omit<ScaffoldPlan, 'skipped'>, skillsDir: string, vars: ScaffoldVars): Promise<boolean> {
-  writeScaffoldFiles(plan);
-  if (!plan.resolverFile || plan.resolverAppend === null) return false;
+  if (!plan.resolverFile || plan.resolverAppend === null) {
+    writeScaffoldFiles(plan);
+    return false;
+  }
   const lock = await acquireFileLock(workspaceLockPath(skillsDir), { code: 'skillpack_workspace_locked' });
   try {
+    writeScaffoldFiles(plan);
     if (detectExistingResolverRow(plan.resolverFile, vars.name)) return false;
     const append = buildResolverAppend(plan.resolverFile, vars);
     const current = existsSync(plan.resolverFile) ? readFileSync(plan.resolverFile, 'utf-8') : '';

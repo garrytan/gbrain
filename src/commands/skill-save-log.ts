@@ -13,7 +13,7 @@
  * breaking change (docs/schemas/skill-saves.v1.json).
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, writeSync, type Stats } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync, type Stats } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import type { Notice } from '../core/agent-output.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
@@ -67,7 +67,7 @@ export interface RecordSaveInput {
 }
 
 export const saveLogDir = (env: NodeJS.ProcessEnv = process.env) => join(resolverHome(env), 'skill-saves');
-const CURRENT = 'saves.jsonl', PREVIOUS = 'saves.1.jsonl', LOCK = '.lock';
+const CURRENT = 'saves.jsonl', PREVIOUS = 'saves.1.jsonl', STAGED = 'saves.jsonl.new', LOCK = '.lock';
 
 function ioError(op: string, path: string, e: unknown, written: string): OperationError {
   const errno = (e as NodeJS.ErrnoException)?.code ?? (e instanceof NativeLockUnavailableError ? e.osError ?? 'native_lock' : 'unknown');
@@ -97,7 +97,7 @@ function assertSafe(dir: string): void {
   check(join(dir, LOCK), 'lock');
 }
 
-/** A new log's prev when the file it replaced had no readable header: no generation matches it, so a reader from the start reports a gap. */
+/** A new log's prev when it replaced a headerless file holding lines (never renamed over saves.1.jsonl): no generation matches it, so a reader from the start reports a gap. */
 const DAMAGED_PREV = 'damaged';
 interface Header { generation: string; prev: string | null }
 function parseHeader(line: string | undefined): Header | null {
@@ -246,10 +246,14 @@ export function recordSkillSave(input: RecordSaveInput): SaveRecord & { cursor: 
     let generation: string;
     let ordinal: number;
     if (!cur || !cur.header || cur.bytes + Buffer.byteLength(line) > (input.rotateBytes ?? SAVES_ROTATE_BYTES)) {
-      const prevGen = cur?.header?.generation ?? null;
-      if (cur) { renameSync(curPath, prevPath); written = 'the full log was rotated to saves.1.jsonl'; }
+      const headerless = !!cur && !cur.header;
+      const prevGen = cur?.header?.generation ?? (headerless && cur!.lines.some((x) => x.trim()) ? DAMAGED_PREV : prev?.header?.generation ?? null);
       generation = newGeneration();
-      appendWhole(curPath, JSON.stringify({ skill_saves: 1, generation, prev: prevGen ?? (cur ? DAMAGED_PREV : prev?.header?.generation ?? null) }) + '\n' + line, true);
+      const staged = join(dir, STAGED);
+      rmSync(staged, { force: true });
+      appendWhole(staged, JSON.stringify({ skill_saves: 1, generation, prev: prevGen }) + '\n' + line, true);
+      if (cur?.header) { renameSync(curPath, prevPath); written = 'the full log was rotated to saves.1.jsonl'; }
+      renameSync(staged, curPath);
       ordinal = 1;
     } else {
       generation = cur.header.generation;

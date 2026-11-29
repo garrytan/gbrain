@@ -15,7 +15,7 @@
  *    (repo-less and brainless); nothing reads the real home.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { routeCommand } from '../src/cli/command-route.ts';
@@ -24,11 +24,13 @@ import { resolveSkillSaveDir, SaveDirUnresolved } from '../src/commands/skill-sa
 import { readSaves, recordSkillSave, saveLogDir } from '../src/commands/skill-save-log.ts';
 import { acquireNativeLockSync } from '../src/core/persistence/native-lock.ts';
 import { applyScaffoldLocked, planScaffold, SkillifyScaffoldError } from '../src/core/skillify/generator.ts';
+import { acquireFileLock, workspaceLockPath } from '../src/core/skillpack/file-lock.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) { try { chmodSync(d, 0o700); } catch { /* gone */ } rmSync(d, { recursive: true, force: true }); } });
-const tmp = () => { const d = realpathSync(mkdtempSync(join(tmpdir(), 'skill-saves-'))); dirs.push(d); return d; };
+const TMP = realpathSync(tmpdir()).startsWith(ROOT + '/') ? '/tmp' : tmpdir();
+const tmp = () => { const d = realpathSync(mkdtempSync(join(TMP, 'skill-saves-'))); dirs.push(d); return d; };
 
 /** A sandbox: HOME, GBRAIN_HOME and a working folder, all scratch. */
 function box() {
@@ -211,6 +213,25 @@ describe('save log', () => {
     expect(r.saves.map((s) => s.id)).toEqual([c.id]);
     expect(r.gap).toBe(true);
     expect(readSaves({ env: b.env, after: a.cursor }).gap).toBe(true);
+  });
+
+  test('an empty current log left by a crash never replaces the previous generation', () => {
+    const b = box();
+    const dir = skill(join(b.root, 'demo'));
+    const save = () => recordSkillSave({ saver: 'manual', event: 'saved', dir, env: b.env, rotateBytes: 1500 });
+    for (let i = 0; i < 4; i++) save();
+    const logDir = saveLogDir(b.env);
+    expect(existsSync(join(logDir, 'saves.1.jsonl'))).toBe(true);
+    const gen = (c: string) => c.split('.')[1];
+    const all = readSaves({ env: b.env }).saves;
+    const kept = all.filter((s) => gen(s.cursor) === gen(all.at(-1)!.cursor));
+    renameSync(join(logDir, 'saves.jsonl'), join(logDir, 'saves.1.jsonl'));
+    writeFileSync(join(logDir, 'saves.jsonl'), '', { mode: 0o600 });
+    const next = save();
+    const r = readSaves({ env: b.env, after: kept[0]!.cursor });
+    expect(r.gap).toBe(false);
+    expect(r.saves.map((s) => s.id)).toEqual([...kept.slice(1).map((s) => s.id), next.id]);
+    expect(readdirSync(logDir).filter((n) => n.endsWith('.new'))).toEqual([]);
   });
 
   test('cursor formats: start, unknown future format, malformed', () => {
@@ -418,6 +439,34 @@ describe('skillify scaffold in a harness folder', () => {
     expect(await applyScaffoldLocked(p, sd, vars).catch((e) => e instanceof SkillifyScaffoldError && e.code)).toBe('exists');
     expect(existsSync(join(sd, 'race-skill', 'SKILL.md'))).toBe(false);
     expect(readFileSync(join(sd, 'race-skill', 'scripts', 'race-skill.mjs'), 'utf8')).toBe('theirs');
+  });
+
+  test('on a project path no file is written until the skillpack workspace lock is held', async () => {
+    const b = box();
+    const sd = join(b.root, 'skills'); mkdirSync(sd); writeFileSync(join(sd, 'RESOLVER.md'), '# Resolver\n');
+    const vars = { name: 'locked-skill', description: 'x', triggers: [], writesTo: [], writesPages: false, mutating: false };
+    const p = planScaffold({ skillsDir: sd, vars, projectLayout: true });
+    expect(p.resolverFile).not.toBeNull();
+    const held = await acquireFileLock(workspaceLockPath(sd), { code: 'skillpack_workspace_locked' });
+    const run = applyScaffoldLocked(p, sd, vars);
+    await Bun.sleep(300);
+    expect(existsSync(join(sd, 'locked-skill', 'SKILL.md'))).toBe(false);
+    held.release();
+    expect(await run).toBe(true);
+    expect(existsSync(join(sd, 'locked-skill', 'SKILL.md'))).toBe(true);
+  });
+
+  test('skillify passes the save-dir folder to scaffold, which writes there even beside a repo-level AGENTS.md', () => {
+    expect(readFileSync(join(ROOT, 'skills', 'skillify', 'SKILL.md'), 'utf8')).toContain('gbrain skillify scaffold <slug> --skills-dir <folder>');
+    const b = box();
+    const repo = join(b.root, 'proj'); mkdirSync(join(repo, 'skills'), { recursive: true }); writeFileSync(join(repo, 'AGENTS.md'), '# agents\n');
+    const env = { ...b.env, CLAUDECODE: '1' };
+    const folder = cli(env, repo, ['skills', 'save-dir']).out.trim();
+    expect(folder).toBe(join(b.home, '.claude', 'skills'));
+    const r = cli(env, repo, [...args, '--skills-dir', folder, '--json']);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out).skillsDir).toBe(folder);
+    expect(readdirSync(join(repo, 'skills'))).toEqual([]);
   });
 
   test('two scaffolds of one name: the second never overwrites the first', async () => {
