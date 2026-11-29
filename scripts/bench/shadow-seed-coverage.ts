@@ -36,6 +36,7 @@ import { safePass } from '../../src/shadow/pass-error.ts';
 import { Reconciler } from '../../src/shadow/reconcile.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState, shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
+import { coverageFromStatus, type Coverage } from './shadow-seed-coverage-gate.ts';
 import { fixtureDbName, urlForDatabase } from './shadow-seed-synthetic-fixture.ts';
 
 const BENCH_VERSION = 1;
@@ -331,17 +332,7 @@ const passSummary = (p: PassRecord): Record<string, unknown> => ({
   follower_misses: p.follower_misses, error: p.error ?? null,
 });
 
-function coverageOf(dir: string): { valid: boolean; reason: string | null; open: string[] } {
-  const s = buildFollowStatus(dir, readShadowState(dir));
-  const w = s.follower.coverage_watermark;
-  const open: string[] = [];
-  if (!w.valid) open.push(`watermark_invalid:${w.invalidated_reason ?? 'unknown'}`);
-  if (s.follower.queue_depth > 0) open.push(`follower_queue:${s.follower.queue_depth}`);
-  if ((s.write_comparisons.unresolved_replays ?? 0) > 0) open.push(`unresolved_replays:${s.write_comparisons.unresolved_replays}`);
-  if ((s.primary_refreshes.nonterminal_rows ?? 0) > 0) open.push(`nonterminal_refresh_rows:${s.primary_refreshes.nonterminal_rows}`);
-  if (s.reconcile.state === 'never_run' || s.reconcile.state === 'error') open.push(`reconcile:${s.reconcile.state}`);
-  return { valid: w.valid && open.length === 0, reason: w.invalidated_reason, open };
-}
+const coverageOf = (dir: string): Coverage => coverageFromStatus(buildFollowStatus(dir, readShadowState(dir)));
 
 /** Reuses a run database a stopped run left (`--resume-database`); it is dropped at the end unless `--keep`. */
 function resumeRunDatabase(r: Run, name: string): { url: string; name: string } {
