@@ -538,9 +538,10 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const harness = flags.harness as SetupHarnessId;
     const plugin = harness === 'codex' ? codexPluginProvidesName(codexSetupPaths(flags.name).configPath, flags.name) : flags.name === 'gbrain' ? claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') : null;
     const withKey: SetupFlags = { ...flags, teamRun: { ...flags.teamRun!, ownerKey: true } };
-    const consent = resolveConsent(flags, null, cfg, 'user', []);
+    const consentNotes: string[] = [];
+    const consent = resolveConsent(flags, null, cfg, 'user', consentNotes);
     return runTeamServerSetup({ harness, label: HARNESS_LABEL[harness], name: flags.name, scope: flags.scope ?? 'user', launcher, source: teamSource, fresh: !cfg, dryRun: flags.dryRun, plugin,
-      hooks: consent.wiring_scope.value.hooks !== 'none', capture: consent.capture.value === 'accepted' }, {
+      hooks: consent.wiring_scope.value.hooks !== 'none', capture: consent.capture.value === 'accepted', consentNotes }, {
       layout: () => layoutFor(harness, withKey, launcher, null, !cfg, teamSource),
       init: () => runBrainInit([launcher, 'init', '--pglite', '--no-embedding', '--json'], out, harness),
       finish: (doc) => finish(out, { ...doc, harness, launcher }),

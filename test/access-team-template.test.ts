@@ -229,8 +229,22 @@ describe('team template refuses a brain that is not fresh, before any write', ()
   test('a kept member key that also reads shared sources is blocked, not handed out again', async () => {
     expect((await run()).error).toBeUndefined();
     await engine.executeRaw("UPDATE access_tokens SET read_shared_revision = grant_revision WHERE name = 'member-alice-example'");
-    const r = await run({ apply: false });
-    expect(r.keys.find(k => k.member === ALICE)!.action).toBe('blocked');
+    expect((await run({ apply: false })).keys.find(k => k.member === ALICE)!.action).toBe('blocked');
+    await engine.executeRaw("UPDATE access_tokens SET read_shared_revision = NULL, private_pages = 'granted_sources' WHERE name = 'member-alice-example'");
+    expect((await run({ apply: false })).keys.find(k => k.member === ALICE)!.action).toBe('blocked');
+  });
+
+  test('a member taken off labelled-only while it runs stops it before any member key is issued', async () => {
+    const original = engine.setConfig.bind(engine);
+    const spy = spyOn(engine, 'setConfig').mockImplementation(async (k: string, v: string) => {
+      await original(k, v);
+      if (k === 'access.serves') await engine.executeRaw("UPDATE access_members SET labelled_only = false WHERE id = 'bob-example'");
+    });
+    try {
+      const r = await run();
+      expect(r.error?.code).toBe('team_template_not_fresh');
+      expect(await liveTokens()).toEqual([]);
+    } finally { spy.mockRestore(); }
   });
 
   test('a group changed while it runs stops it before any member key is issued', async () => {
@@ -340,8 +354,27 @@ describe('team template on a repo-backed brain', () => {
     writeFileSync(join(root, 'skillpack.json'), JSON.stringify({ name: 'gbrain-memory', provenance: { source: 'src/core/shared-skills/setup-bundle.ts', sha256: { 'team/plan.md': createHash('sha256').update(note).digest('hex') } } }));
     const r = await run({ apply: false });
     expect(r.fresh.problems.map(p => p.what)).toEqual(['source default']);
-    expect(r.fresh.problems[0]!.detail).toContain('plan.md');
+    rmSync(join(root, 'skillpack.json'));
+    expect((await run({ apply: false })).fresh.problems[0]!.detail).toContain('plan.md');
+    rmSync(join(root, 'team'), { recursive: true, force: true });
+    writeFileSync(join(root, 'skillpack.json'), JSON.stringify({ name: 'gbrain-memory', notes: 'a private line' }));
+    expect((await run({ apply: false })).fresh.problems[0]!.detail).toContain('skillpack.json');
     await expectNothingWritten();
+  });
+
+  test('with sync.include_hidden on .gbrain/ the template still finishes past the rules file it commits', async () => {
+    await engine.setConfig('sync.include_hidden', '.gbrain/');
+    const r = await run();
+    expect(r.error).toBeUndefined();
+    expect(r.store).toBe('git');
+  });
+
+  test('a hidden note under a source rooted in a repo subfolder is matched by its repo-relative path', async () => {
+    mkdirSync(join(root, 'notes', '.drafts'), { recursive: true });
+    writeFileSync(join(root, 'notes', '.drafts', 'plan.md'), page('draft'));
+    await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [join(root, 'notes')]);
+    await engine.setConfig('sync.include_hidden', 'notes/.drafts/');
+    expect((await run({ apply: false })).fresh.problems[0]!.detail).toContain('plan.md');
   });
 
   test('a note in a dot folder that sync.include_hidden admits is refused, and a pipe is refused without being read', async () => {

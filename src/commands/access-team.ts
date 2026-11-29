@@ -136,13 +136,19 @@ const srcFlag = (s: string) => (s === 'default' ? '' : ` --source ${s}`);
 /** The files gbrain init seeds into a new brain's folder, by path and sha256: this release's packaged setup bundle, never the folder's own manifest. */
 const seededFiles = (): Map<string, string> => new Map(Object.entries(packagedSharedSkills()).map(([path, body]) => [path, createHash('sha256').update(body).digest('hex')]));
 const SEED_MAX_BYTES = 1 << 20;
-const defaultPackManifest = (path: string): boolean => {
-  try { return (JSON.parse(readFileSync(path, 'utf8')) as { name?: unknown }).name === DEFAULT_SHARED_PACK_ID; } catch { return false; } // silent-read-ok: an unreadable manifest is checked as a note (fails closed)
+/** init's catalog rewrites skillpack.json (its skills list, shared_skills, key order); every other field must equal this release's. */
+const seededManifest = (path: string): boolean => {
+  const canon = (text: string): string => {
+    const { skills: _s, shared_skills: _ss, ...rest } = JSON.parse(text) as Record<string, unknown>;
+    return JSON.stringify(rest, Object.keys(rest).sort());
+  };
+  try { return canon(readFileSync(path, 'utf8')) === canon(packagedSharedSkills()['skillpack.json']!); } catch { return false; } // silent-read-ok: an unreadable manifest is checked as a note (fails closed)
 };
 
 /** The first file under `root` a sync would import as a page (dot folders too when sync.include_hidden admits them) and gbrain did not seed itself, or null. */
 function firstNote(root: string, mode: MetafilePagesMode, includeHidden: string[]): string | null {
   const seeded = seededFiles();
+  const gitRoot = gitRootAbove(root);
   const metafilePage = metafilePagePredicate(mode, diskMetafileHeads(root));
   const walk = (dir: string): string | null => {
     let names: string[];
@@ -154,10 +160,12 @@ function firstNote(root: string, mode: MetafilePagesMode, includeHidden: string[
       if (st.isSymbolicLink()) continue;
       const rel = relative(root, p);
       if (st.isDirectory()) { if (name !== '.git' && (includeHidden.length || !name.startsWith('.'))) { const f = walk(p); if (f) return f; } continue; }
-      if (!SYNC_STRATEGIES.some(strategy => isSyncable(rel, { strategy, metafilePage, includeHidden }))) continue;
+      if (rel === '.gbrain/access.yml') continue; // the folder rules the template itself commits
+      const forms = gitRoot ? [rel, relative(gitRoot, p)] : [rel]; // sync matches include_hidden against the repo-relative path
+      if (!forms.some(f => SYNC_STRATEGIES.some(strategy => isSyncable(f, { strategy, metafilePage, includeHidden })))) continue;
       const want = seeded.get(rel);
       if (!want || !st.isFile() || st.size > SEED_MAX_BYTES) return p;
-      if (rel === 'skillpack.json' && defaultPackManifest(p)) continue; // init's catalog rewrites it; its hashes vouch for nothing here
+      if (rel === 'skillpack.json' && seededManifest(p)) continue;
       if (createHash('sha256').update(readFileSync(p)).digest('hex') === want) continue;
       return p;
     }
@@ -286,14 +294,14 @@ async function plan(engine: BrainEngine, opts: TeamOpts): Promise<TeamResult> {
     const name = memberKeyName(m);
     const path = join(keyDir, `${m}.key`);
     const k = (action: TeamKey['action'], detail?: string): TeamKey => ({ member: m, token_name: name, path, action, ...(detail ? { detail } : {}) });
-    const [token] = await engine.executeRaw<{ member_id: string | null; token_hash: string; scopes: string[] | null; source_grant: string | null; source_id: string | null; read_shared_revision: unknown; grant_revision: unknown }>(
-      'SELECT member_id, token_hash, scopes, source_grant, source_id, read_shared_revision, grant_revision FROM access_tokens WHERE name = $1 AND revoked_at IS NULL', [name]);
+    const [token] = await engine.executeRaw<{ member_id: string | null; token_hash: string; scopes: string[] | null; source_grant: string | null; source_id: string | null; read_shared_revision: unknown; grant_revision: unknown; private_pages: string | null; private_facts: string | null }>(
+      'SELECT member_id, token_hash, scopes, source_grant, source_id, read_shared_revision, grant_revision, private_pages, private_facts FROM access_tokens WHERE name = $1 AND revoked_at IS NULL', [name]);
     if (!token && existsSync(path)) keys.push(k('blocked', `a key file is already at ${path} but no live key is named ${name}; move or delete the file, then run this again`));
     else if (!token) keys.push(k('mint'));
     else if (token.member_id !== m) keys.push(k('blocked', `a token named ${name} exists but is not bound to ${m}; revoke it (gbrain auth revoke ${name}), then run this again`));
     else if (!existsSync(path)) keys.push(k('blocked', `the key ${name} exists but its file is gone, and a key is shown only once; revoke it (gbrain auth revoke ${name}) and run this again to issue a new one`));
     else if (hashToken(readFileSync(path, 'utf8').trim()) !== token.token_hash) keys.push(k('blocked', `the file does not hold the live key ${name}; revoke it (gbrain auth revoke ${name}), delete ${path} and run this again`));
-    else if (token.source_grant !== 'scalar' || token.source_id !== source || !token.scopes || !sameSet(token.scopes, KEY_SCOPES) || readSharedFromColumns(token.read_shared_revision, token.grant_revision)) keys.push(k('blocked', `the key ${name} has another grant than read+write on source ${source} only; revoke it (gbrain auth revoke ${name}), delete ${path} and run this again`));
+    else if (token.source_grant !== 'scalar' || token.source_id !== source || !token.scopes || !sameSet(token.scopes, KEY_SCOPES) || readSharedFromColumns(token.read_shared_revision, token.grant_revision) || token.private_pages === 'granted_sources' || token.private_facts === 'granted_sources') keys.push(k('blocked', `the key ${name} has another grant than read+write on source ${source} only; revoke it (gbrain auth revoke ${name}), delete ${path} and run this again`));
     else keys.push(k('keep'));
   }
   steps.push({ id: 'keys', actions: keys.map(x => ({ what: x.member, action: x.action, command: `gbrain auth create ${x.token_name} --member ${x.member} --scopes ${KEY_SCOPES.join(',')} --sources ${source}`, ...(x.detail ? { detail: x.detail } : {}) })) });
@@ -371,7 +379,13 @@ export async function teamTemplate(engine: BrainEngine, opts: TeamOpts): Promise
     try {
       await engine.transaction(async tx => {
         await tx.executeRaw('LOCK TABLE pages IN SHARE ROW EXCLUSIVE MODE');
-        const late = [...await contentProblems(tx), ...await accessProblems(tx, roster, source, teamRules(roster))];
+        const members = new Map((await listMembers(tx)).map(m => [m.id, m]));
+        const groups = new Map((await listGroups(tx)).map(g => [g.id, g.members]));
+        const unfinished = [
+          ...roster.members.filter(m => !members.get(m)?.labelled_only).map(m => ({ what: `member ${m}`, detail: `${m} is no longer labelled-only`, remedy: '' })),
+          ...[{ id: TEAM_GROUP, members: [roster.owner, ...roster.members] }, ...roster.groups].filter(g => !sameSet(groups.get(g.id) ?? [], g.members)).map(g => ({ what: `group ${g.id}`, detail: `group ${g.id} no longer holds exactly ${g.members.join(', ')}`, remedy: '' })),
+        ];
+        const late = [...await contentProblems(tx), ...await accessProblems(tx, roster, source, teamRules(roster)), ...unfinished];
         if (late.length) throw opError('team_template_not_fresh', `Pages, members, groups, rules or credentials changed while the team template ran (${late.map(p => p.detail).join('; ')}), so no member key was issued.`, 'Check who changed the brain (gbrain access who-can-read on new pages, gbrain access group list) before you run this again.');
         for (const k of minting) {
           const [live] = await tx.executeRaw<{ id: string }>('SELECT id FROM access_tokens WHERE name = $1 AND revoked_at IS NULL', [k.token_name]);

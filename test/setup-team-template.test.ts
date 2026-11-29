@@ -140,6 +140,17 @@ describe('setup --template team', () => {
     expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
   }, 120_000);
 
+  test("declining capture removes a gbrain SessionEnd capture hook an earlier setup left in Codex", async () => {
+    const b = box();
+    mkdirSync(join(b.home, '.codex'), { recursive: true });
+    const hooks = join(b.home, '.codex', 'hooks.json');
+    writeFileSync(hooks, JSON.stringify({ hooks: { SessionEnd: [{ hooks: [{ type: 'command', command: '/opt/gbrain hook session-end --harness codex' }] }] } }));
+    const r = await setup(b, [...TEAM, '--yes']);
+    expect(r.exitCode).toBe(0);
+    expect(r.doc.steps.some((s: any) => s.step === 'hooks' && s.action === 'remove')).toBe(true);
+    expect(readFileSync(hooks, 'utf8')).not.toContain('session-end');
+  }, 400_000);
+
   test('a source other than default on a brand-new brain is refused before anything is written', async () => {
     const b = box();
     const r = await setup(b, [...TEAM, '--source', 'nope', '--yes']);

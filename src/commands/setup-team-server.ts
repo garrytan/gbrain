@@ -8,6 +8,7 @@
 import type { Notice } from '../core/agent-output.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
 import { HARNESS_PENDING_VERIFY_EXIT_CODE } from '../core/exit-codes.ts';
+import { removeCodexHooks } from '../core/bootstrap/codex-hooks.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { teamBlocked } from './access-team.ts';
 import type { LayoutOutcome } from './setup-brain-layout.ts';
@@ -27,6 +28,8 @@ export interface TeamServerRun {
   /** setup's own consent: hooks unless --no-hooks or GBRAIN_HOOKS=0, transcript capture only with --capture. */
   hooks: boolean;
   capture: boolean;
+  /** What setup's consent resolution said (an opt-out that won, GBRAIN_HOOKS=0). */
+  consentNotes: string[];
 }
 type Step = { step: string; action: string; detail: string };
 type Verify = { ok: boolean; reason: string; message: string };
@@ -51,13 +54,14 @@ export async function runTeamServerSetup(r: TeamServerRun, d: TeamServerDeps): P
   const wire = [r.launcher, 'bootstrap', 'harness', '--harness', r.harness, '--name', r.name, ...(r.source ? ['--source', r.source] : []), ...(r.hooks ? [] : ['--no-hooks']), ...(r.capture ? [] : ['--no-capture'])];
   const shown = (keyPath: string) => ['gbrain', ...wire.slice(1), '--token-file', keyPath, '--yes'].join(' ');
   const notes = [
+    ...r.consentNotes,
     `A team brain runs as one always-on server on this computer: start and keep \`gbrain serve --http\` running (or \`gbrain mcp expose\`); ${r.label} connects to it at http://127.0.0.1:3131/mcp with the owner's own key.`,
     'When a second computer runs gbrain on this brain, move it to Postgres first: gbrain migrate --to postgres.',
   ];
   const steps: Step[] = r.fresh ? [{ step: 'brain', action: 'create', detail: 'gbrain init --pglite --no-embedding' }] : [];
   if (r.dryRun) {
     steps.push({ step: 'mcp', action: 'write', detail: `${r.label} connects over HTTP with the owner's own key (${shown('<owner key>')})` },
-      { step: 'hooks', action: r.hooks ? 'write' : 'skip', detail: !r.hooks ? 'no hooks (--no-hooks)' : r.capture ? 'per-turn and transcript capture hooks' : 'per-turn hooks; no transcript capture (accept with --capture)' });
+      { step: 'hooks', action: r.hooks ? 'write' : 'skip', detail: !r.hooks ? 'no hooks (--no-hooks)' : r.capture ? 'per-turn and transcript capture hooks' : `per-turn hooks; no transcript capture (accept with --capture)${r.harness === 'codex' ? "; an earlier gbrain SessionEnd capture hook is removed" : ''}` });
     const layout = await d.layout();
     return d.finish({ dryRun: true, steps, states: [], verify: null, notices: layout.notices([]), notes, layout: layout.outcome });
   }
@@ -73,6 +77,11 @@ export async function runTeamServerSetup(r: TeamServerRun, d: TeamServerDeps): P
   const key = team?.keys.find((k) => k.member === team.roster.owner && k.action !== 'blocked');
   if (!team || team.error || teamBlocked(team) || !key) {
     return d.finish({ dryRun: false, steps, states: [], verify: null, notices: layout.notices(notices), notes, layout: layout.outcome });
+  }
+  // bootstrap harness skips the Codex capture hook under --no-capture but never removes one an earlier setup wrote, so a declined capture removes it here.
+  if (r.harness === 'codex' && !r.capture) {
+    const removed = removeCodexHooks();
+    if (removed.removed) steps.push({ step: 'hooks', action: 'remove', detail: `gbrain's SessionEnd transcript capture hook in ${removed.hooksPath} (capture declined)` });
   }
   const child = bunSpawnSync([...wire, '--token-file', key.path, '--yes', '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: process.env });
   let status = 'failed';
