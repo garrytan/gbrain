@@ -24,7 +24,8 @@ import { requestRow } from '../store-codec.ts';
 import { PAGE_REMOVAL_OPERATIONS } from '../../persistence/terminal-constants.ts';
 
 /** The statements that answer `SELECT *` of a request: the rows read as the engine's request rows (dates as `Date`). */
-const REQUEST_ROW_STATEMENTS: ReadonlySet<SyncStatementName> = new Set(['cursor_open_requests', 'request_for_update']);
+const REQUEST_ROW_STATEMENTS: ReadonlySet<SyncStatementName> = new Set(['cursor_open_requests', 'request_for_update', 'request_by_request_source',
+  'connector_retry_blocker', 'retained_publication', 'requests_by_ids']);
 /** The values the SQL text of a statement inlines that the store reads as a trailing parameter (the page-removal operations of `supersessionSql`). */
 const INLINED_TEXT: Partial<Record<SyncStatementName, readonly unknown[]>> = { refused_checkpoint: [[...PAGE_REMOVAL_OPERATIONS]] };
 

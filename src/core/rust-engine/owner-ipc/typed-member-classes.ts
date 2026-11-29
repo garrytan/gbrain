@@ -258,7 +258,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readLiveFactRowTier', 'readLivePageByPath',
   'readLivePagesByIds', 'readLoopFactState', 'readMaxFactRowNum', 'readMigrationPageColumns',
   'readMigrationRows', 'readMovedBeliefLifetimes', 'readOpCheckpointRecord', 'readOpenBeliefLifetimes',
-  'readOriginIndexState', 'readPageDatabaseOnlyReason', 'readProjectionHead', 'readProjectionJobReason',
+  'readOriginIndexState', 'readPageDatabaseOnlyReason', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readProjectionHead', 'readProjectionJobReason',
   'readPurgeReplaySchema', 'readReceiptCompactionWindow', 'readRepairBusyRows', 'readSourceDeleteImpact',
   'readSourcePurgeEpoch', 'readTakeRowTier', 'readTakeRowTierByClaim', 'readTimelineVersionBody',
   'readVersionContent',

@@ -119,13 +119,17 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
     http = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
     port = (http.address() as { port: number }).port;
     await buildServeHttpApp(app, engine as never, { port, tokenTtl: 3600, enableDcr: false, publicUrl: `http://127.0.0.1:${port}` } as never);
-    // Count every look-up in the owner-ipc remote read lists (the hand reads and the whole list built from them): only
-    // a remote client's call consults them (owner-ipc/client.ts, owner-ipc/remote-check.ts, served/client.ts,
-    // served/session.ts), never the brain host's own session.
+    // Count every look-up in the owner-ipc remote read lists (the hand reads and the whole list built from them) that a
+    // remote client's call makes (owner-ipc/client.ts, owner-ipc/remote-check.ts, served/client.ts, served/session.ts),
+    // never the brain host's own session. routes.ts ownerMemberOnlyReads also reads the list, but only to classify a
+    // member as read-only (the host engine's read lane, a rerun's advice), so a look-up made through it is not counted.
     const restores: Array<() => void> = [];
     for (const set of [OWNER_IPC_REMOTE_HAND_READS, OWNER_IPC_REMOTE_READS] as Set<string>[]) {
       const has = set.has.bind(set);
-      (set as { has: (k: string) => boolean }).has = (k: string) => { handReadChecks++; return has(k); };
+      (set as { has: (k: string) => boolean }).has = (k: string) => {
+        if (!(new Error().stack ?? '').includes('ownerMemberOnlyReads')) handReadChecks++;
+        return has(k);
+      };
       restores.push(() => { delete (set as { has?: unknown }).has; });
     }
     restoreHas = () => { for (const r of restores) r(); };

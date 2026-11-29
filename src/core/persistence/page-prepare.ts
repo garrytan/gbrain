@@ -467,19 +467,8 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   // large-file.ts), and the push gate scans a staged file over the cap in bounded windows (workspace-push.ts).
   if (content !== null && !isStreamedContent(content) && Buffer.byteLength(content, 'utf-8') > PUSH_SCAN_MAX_FILE_BYTES) throw opError('request_too_large', 'The canonical file would exceed the pre-push secret-scan cap.',
     `Nothing was written. The rendered file of ${row.slug} is over ${PUSH_SCAN_MAX_FILE_BYTES} bytes, which the pre-push secret scan cannot scan, so it would block every push of source ${row.source_id}. Keep the page under the 24 MiB page ceiling (docs/guides/memory-boundaries.md#large-pages).`);
-  // #6212: a legacy slug (admitted only to delete or restore its existing row) never owns a file: its recorded
-  // source_uri or source_path may name the file of another page, such as the one sync now slugs it to.
-  if (!isOpPageSlug(row.slug)) return undefined;
-  // #5409: a read-only mirror's checkout belongs to its Git remote; nothing is written or removed there.
-  if (await sourceMirrorReadOnly(engine, row.source_id)) return undefined;
-  if (snapshot && !snapshot.page.source_path && await isMirrorOnlyPage(engine, row.source_id, row.slug)) return undefined;
-  // #5254: a page written while its source was unbound stays database-only in
-  // every state (live, tombstone, restore, revert, delete, purge); any file at
-  // its derived path is not its canonical file and is neither written nor removed.
-  if (snapshot && !snapshot.page.source_path && await isUnboundSourcePage(engine, row.source_id, row.slug)) return undefined;
-  // #6948: a page that gave its file up to a duplicate it was merged into never writes or removes a file again (restore,
-  // edit, purge); any file at its slug path is another page's.
-  if (snapshot && !snapshot.page.source_path && await isOriginTwinPage(engine, row.source_id, row.slug)) return undefined;
+  // A legacy slug, a read-only mirror, a mirror-only, unbound-source or origin-twin page owns no file (pageOwnsNoFile).
+  if (await pageOwnsNoFile(engine, row.source_id, row.slug, snapshot)) return undefined;
   const binding = await getWorktreeBinding(engine, row.source_id, hostId);
   if (!binding?.local_path) throw opError('owner_unavailable', 'The canonical worktree is unavailable on this host.',
     `This host does not hold source ${row.source_id}'s canonical worktree (or it has no local path), so the file of ${row.slug} was not written. Inspect the owner before resubmitting; the write publishes on the host that owns the source.`,
@@ -539,6 +528,25 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   try {
     return await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before });
   } finally { if (before instanceof FileBytes) before.close(); }
+}
+
+/**
+ * The database-only checks prepareFileTarget makes before it needs the source's worktree: true when the page owns no file
+ * in it. Admission runs the same reads before an automatic claim (page-mutations.ts), so a read that refuses (a raw
+ * statement on the Rust engine) refuses before the source is claimed.
+ */
+export async function pageOwnsNoFile(engine: BrainEngine, sourceId: string, slug: string, snapshot: PageSnapshot | null): Promise<boolean> {
+  // #6212: a legacy slug (admitted only to delete or restore its existing row) never owns a file: its recorded
+  // source_uri or source_path may name the file of another page, such as the one sync now slugs it to.
+  if (!isOpPageSlug(slug)) return true;
+  // #5409: a read-only mirror's checkout belongs to its Git remote; nothing is written or removed there.
+  if (await sourceMirrorReadOnly(engine, sourceId)) return true;
+  if (!snapshot || snapshot.page.source_path) return false;
+  // #5254: a page written while its source was unbound stays database-only in every state (live, tombstone, restore, revert,
+  // delete, purge); any file at its derived path is not its canonical file and is neither written nor removed.
+  // #6948: a page that gave its file up to a duplicate it was merged into never writes or removes a file again (restore,
+  // edit, purge); any file at its slug path is another page's.
+  return await isMirrorOnlyPage(engine, sourceId, slug) || await isUnboundSourcePage(engine, sourceId, slug) || await isOriginTwinPage(engine, sourceId, slug);
 }
 
 /** prepareFileTarget's comparison of the file at `path` (`before`, its bytes or a piecewise reading) with the snapshot. */
@@ -827,7 +835,8 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     error.detail = 'origin_twin';
     throw error;
   }
-  const prepared: PreparedMutation = { observedRevision, noop, file: committedFile ? undefined : file, ...await pageDatabaseOnlyPublication(engine, row, committedFile ? undefined : file),
+  // A shared file publishes as shared_origin (below), so the generic database-only classifier, whose answer that reason overrides, is not read for it.
+  const prepared: PreparedMutation = { observedRevision, noop, file: committedFile ? undefined : file, ...(shared ? {} : await pageDatabaseOnlyPublication(engine, row, committedFile ? undefined : file)),
     // W1: a purge bumps sources.purge_epoch, so it holds the source row exclusively from the start (retention bumps nothing, #26);
     // the derived rows' and cascaded links' streams are locked with the page.
     ...(purge && !preparedPurge?.retention ? { sourceExclusive: true } : {}),

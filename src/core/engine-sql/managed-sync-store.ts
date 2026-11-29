@@ -16,6 +16,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { LeaseToken } from './lease-token.ts';
+import { CONNECTOR_SYNC_STATEMENTS } from './managed-connector-statements.ts';
 import { KERNEL_PAGE_BY_ID_SQL, KERNEL_PAGE_BY_ID_UNMANIFESTED_SQL, KERNEL_PAGES_BY_SLUG_SQL, KERNEL_PAGES_BY_SLUG_UNMANIFESTED_SQL, REFUSED_CHECKPOINT_SQL, UNFINISHED_PAGE_REQUEST_SQL } from '../persistence/sync-run-sql.ts';
 
 /** A statement: `read` leaves the rows alone, `write` may change them (its `RETURNING` rows come back as rows). */
@@ -416,6 +417,8 @@ export const SYNC_STATEMENTS = {
          AND (e.state IN ('queued','running','recovering') OR e.recovery IS NOT NULL) ORDER BY e.sequence LIMIT 1) h ON r.worktree_id IS NOT NULL
        WHERE r.id = $1::uuid` },
   refused_checkpoint: { kind: 'read', sql: REFUSED_CHECKPOINT_SQL },
+  // The managed connector sync's statements (managed-connector-statements.ts, row 70).
+  ...CONNECTOR_SYNC_STATEMENTS,
 } as const satisfies Record<string, SyncStatement>;
 
 export type SyncStatementName = keyof typeof SYNC_STATEMENTS;

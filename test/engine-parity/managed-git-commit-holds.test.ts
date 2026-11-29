@@ -17,16 +17,15 @@
  *  - Why existing coverage misses it: managed-git-missing-identity.test.ts pins the park on PGLite only and reads no
  *    sync status; no test fed a secret through a git step's stderr.
  *  - Rust: the failure record's recovery probe (persistence/effects.ts recordFailure) is the typed effectRecovering
- *    read, so on a Rust brain (single-host and multi-user) every case but the GCH-03a removal runs equal with no
- *    stand-in (docs/designs/RUST_ENGINE.md conflict row 55a, closed). The second case compares the sync status bytes
+ *    read, and a removal's census of the pages that record the same file is the typed findLiveFileClaimants read, so on
+ *    a Rust brain (single-host and multi-user) every case runs equal with no stand-in (docs/designs/RUST_ENGINE.md
+ *    conflict rows 55a and 61a, closed). The second case compares the sync status bytes
  *    of a seeded source on every arm.
  *  - Slice 4 (GCH-03a, F1, F2a): a put whose push fails is a push hold that names the step and reason (`last_error`,
  *    the text's "at step X (reason: Y)") and pushes once the remote is back, with its tracking ref pruned (F1). A
  *    removal whose push failed, retried after its tracking ref was pruned, pushes and never completes unpushed
  *    (GCH-03a). A commit hold that asks the user still sets `needs_human` (from `git_commit`) while a recovery record is
- *    `next`, so the JSON and the text's ASK THE USER agree (F2a). Rust: F1 and F2a run equal. The GCH-03a removal
- *    STOPS on Rust at delete_page preparation (file-claims.ts findLiveFileClaimants is raw SQL; the page-prepare item,
- *    due 2026-12-10).
+ *    `next`, so the JSON and the text's ASK THE USER agree (F2a). Rust: F1, F2a and the GCH-03a removal run equal.
  *  - Seams: retries come due at once (requeueEffectRow with delayMs 0, a typed member every arm serves). In the two push
  *    cases (`slowPushRecord`) that same member waits SLOW_PUSH_RECORD_MS before it requeues a failed push, so the
  *    attempt is certainly still `running` while the drain starts (a slow `git` cannot do it: the effect runs git
@@ -333,13 +332,11 @@ describe('engine parity: a managed Git commit that cannot be made is loud in gbr
     return { held: { state: held.state, code: held.error_code }, hold: JSON.stringify(hold), done: JSON.stringify(done.outcome) };
   }));
 
-  parityTest('GCH-03a + F1: a removal whose push failed, retried after its tracking ref was pruned, pushes; the push hold names its step and reason (Rust: stops at delete_page preparation)', {
+  parityTest('GCH-03a + F1: a removal whose push failed, retried after its tracking ref was pruned, pushes; the push hold names its step and reason', {
     methods: ['worktreeClaimStore', 'readRequestEffects', 'requeueEffectRow', 'listGitPushHoldRows', 'readSyncStatusCommittedRow'],
     timeout: 120_000,
   }, async (engine, backend) => withNoIdentityCheckout(engine, backend, { source: 'pruned', identity: true, slowPushRecord: true }, async (home, root) => {
-    // STOPPED on Rust: delete_page's preparation reads live file claimants with raw SQL (file-claims.ts
-    // findLiveFileClaimants, via page-prepare.ts prepareFileTarget), the page-prepare item due 2026-12-10, so the Rust arm
-    // stops on executeRaw before any Git step; the F1 case above carries the push-hold evidence on Rust.
+    // Rust too: delete_page's preparation reads the file's live claimants through the typed census members (row 61a).
     const tip = (ref: string) => execFileSync('git', ['-C', ref === 'remote' ? join(home, 'remote.git') : root, 'rev-parse', ref === 'remote' ? 'main' : 'HEAD'], { encoding: 'utf8' }).trim();
     const submit = async (operation: 'put_page' | 'delete_page', params: Record<string, unknown>) => {
       const request_id = randomUUID();

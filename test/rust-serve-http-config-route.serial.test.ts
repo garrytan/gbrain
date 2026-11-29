@@ -25,6 +25,7 @@ import { startHttpTransport } from '../src/mcp/http-transport.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { RUST_MULTIUSER_CONFIG_KEY, rustMultiuserFromEnv } from '../src/core/rust-engine/multiuser-switch.ts';
 import { hashToken } from '../src/core/utils.ts';
+import { countSessions, sessionDelta, sessionMark, type SessionCounter } from './helpers/store-session-counter.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -37,8 +38,7 @@ let engine: RustEngine;
 let http: Server;
 let servePort = 0;
 let transport: { port?: number; stop(force?: boolean): unknown } | undefined;
-let opens = 0;
-let releases = 0;
+let sessions: SessionCounter;
 const BODY = 'Hello from the owner.';
 
 async function token(name: string, secret: string, member: string | null): Promise<void> {
@@ -78,10 +78,8 @@ describeAddon('the member gate on a Rust brain multi-user through its config row
     await engine.setConfig(RUST_MULTIUSER_CONFIG_KEY, 'true');
     await engine.disconnect();
     await engine.connect({ engine: 'rust', database_path: join(dir, 'db') } as never);
-    const brain = engine.openStore('config-route-test').brain as Record<string, (...a: unknown[]) => unknown>;
-    const mint = brain.mintScope!.bind(brain); const release = brain.releaseScope!.bind(brain);
-    brain.mintScope = async (...a: unknown[]) => { const out = await mint(...a); opens++; return out; };
-    brain.releaseScope = (...a: unknown[]) => { releases++; return release(...a); };
+    // Count every session opened and released, on the read-lane handle and the write-lane handle apart.
+    sessions = countSessions(engine.openStore('config-route-test'));
     const app = express();
     http = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
     servePort = (http.address() as { port: number }).port;
@@ -107,21 +105,22 @@ describeAddon('the member gate on a Rust brain multi-user through its config row
 
     for (const [who, bearer] of [['the owner\'s own key', 'secret-owner'], ['another member\'s key', 'secret-alice']] as const) {
       test(`${surface}: ${who} gets in, in a session the store opened and released`, async () => {
-        const before = { opens, releases };
+        const before = sessionMark(sessions);
         const r = await call(port(), bearer, 'get_page', { slug: 'notes/hello' });
         expect({ status: r.status, isError: r.isError }).toEqual({ status: 200, isError: false });
         expect(r.text).toContain(BODY);
-        expect({ opened: opens - before.opens, released: releases - before.releases }).toEqual({ opened: 1, released: 1 });
+        // One session on the read lane, opened and released; none on the write lane; none left in the shared table.
+        expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 1, released: 1 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
       });
     }
 
     test(`${surface}: an unbound key is refused before any tool runs and reads nothing`, async () => {
-      const before = { opens, releases };
+      const before = sessionMark(sessions);
       const r = await call(port(), 'secret-unbound', 'get_page', { slug: 'notes/hello' });
       expect({ isError: r.isError, code: r.code }).toEqual({ isError: true, code: 'permission_denied' });
       expect(r.text).toContain('cannot open a multi-user session on this brain');
       expect(r.text).not.toContain(BODY);
-      expect({ opened: opens - before.opens, released: releases - before.releases }).toEqual({ opened: 0, released: 0 });
+      expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 0, released: 0 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
     });
   }
 });
