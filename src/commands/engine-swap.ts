@@ -391,7 +391,12 @@ function defaultOpenRust(primary: BrainEngine, dir: string): () => Promise<RustS
  */
 export function runProber(base: RouteProber, evidence: Parameters<typeof plannedProbeTarget>[0], env: Readonly<Record<string, string | undefined>>,
   probe: (input: ServedProbeInput, window: ProbeWindow) => Promise<ServedProbeVerdict>, progress: (line: string) => void): RouteProber {
-  const target = plannedProbeTarget(evidence);
+  return runProberFor(base, plannedProbeTarget(evidence), env, probe, progress);
+}
+
+/** `runProber` for a target already chosen: the plan's, or (on --resume) the one the run record carries. */
+export function runProberFor(base: RouteProber, target: ReturnType<typeof plannedProbeTarget>, env: Readonly<Record<string, string | undefined>>,
+  probe: (input: ServedProbeInput, window: ProbeWindow) => Promise<ServedProbeVerdict>, progress: (line: string) => void): RouteProber {
   if (!target) return base;
   return withServedCheck(base, (credential) => {
     // The run's probe token (probe-token.ts) when it minted one, else this host's owner server token by name.
@@ -411,6 +416,26 @@ export function runProber(base: RouteProber, evidence: Parameters<typeof planned
     };
     return probe({ ...target, token, ca }, { onRetry });
   });
+}
+
+/**
+ * The brain server a resumed run probes: the target its record carries, which `startRecord` wrote from the approved
+ * plan, never the destination this host's config names now (removing the served switch after the plan must not let a
+ * served plan pass on the fresh-process probe alone). A target recorded for another plan is refused. A record written
+ * before the field existed has no target, so the config decides, as it did when that run started; the run says so.
+ */
+export function resumedProbeTarget(record: SwapRecord, evidence: Parameters<typeof plannedProbeTarget>[0], progress: (line: string) => void): ReturnType<typeof plannedProbeTarget> {
+  if (!Object.hasOwn(record, 'probe_target')) {
+    progress('engine swap: this run record has no recorded brain server target (an older gbrain started the run), so the probe follows this host\'s config.');
+    return plannedProbeTarget(evidence);
+  }
+  const recorded = record.probe_target;
+  if (!recorded) return null;
+  if (recorded.plan_hash !== record.plan_hash) {
+    throw swapRefusal('verification_incomplete', `the run record's brain server probe target belongs to plan ${recorded.plan_hash}, not to the run's plan ${record.plan_hash}.`,
+      'Nothing was probed or changed. The run record was edited or mixed up: read it with gbrain engine swap --to rust --status and report it.');
+  }
+  return { listen: recorded.listen, expectedBrainId: recorded.expectedBrainId };
 }
 
 function renderStatus(r: SwapRecord | null): string {
@@ -622,14 +647,17 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     }
     if (!brainKey || !config) throw noBrainError();
     const recordPath = resumed ? resumed.path : swapRecordPath(brainKey);
+    // A resumed run probes the target its record carries; a new run, the one its plan bound.
+    const probeTarget = parsed.resume && recorded ? resumedProbeTarget(recorded, evidence, line => err(line)) : plannedProbeTarget(evidence);
     const runDeps: SwapRunDeps = {
       primary: engine, config, brainKey, shadowDir, rustStore: resumed ? resumed.record.rust_store : join(shadowDir, 'store'), hostId: localHostId(),
       ...(postgresSource && config?.database_url ? { postgres: { url: config.database_url, tools: deps.run?.pgTools } } : {}),
       openRust: deps.run?.openRust ?? defaultOpenRust(engine, shadowDir),
       storeFence: deps.run?.storeFence ?? (defaultStoreFence(resumed ? resumed.record.rust_store : join(shadowDir, 'store'))),
-      prober: runProber(deps.run?.prober ?? subprocessProber(), evidence, env, deps.run?.servedProbe ?? probeServedUntil, line => err(line)),
+      prober: runProberFor(deps.run?.prober ?? subprocessProber(), probeTarget, env, deps.run?.servedProbe ?? probeServedUntil, line => err(line)),
+      probeTarget,
       // Only a plan with a served destination checks the brain server, so only it mints a probe token.
-      ...(plannedProbeTarget(evidence) ? { probeCredential: deps.run?.probeCredential ?? storeProbeCredential(() => openRustStoreEngine(resumed ? resumed.record.rust_store : join(shadowDir, 'store')), defaultProbeTokenCall) } : {}),
+      ...(probeTarget ? { probeCredential: deps.run?.probeCredential ?? storeProbeCredential(() => openRustStoreEngine(resumed ? resumed.record.rust_store : join(shadowDir, 'store')), defaultProbeTokenCall) } : {}),
       routeCheck: () => routeOverrideRefusal(envNames, services),
       recordPath, fs: deps.run?.fs, now: deps.now ? () => deps.now! : undefined,
       progress: line => err(line), beforeState: deps.run?.beforeState, onStep: deps.run?.onStep, intervalRows: deps.run?.intervalRows,

@@ -19,6 +19,9 @@ export const SWAP_RECORD_VERSION = 1;
 export const SWAP_STATES = ['planned', 'checkpointed', 'fenced', 'verified', 'switched', 'succeeded'] as const;
 export type SwapState = typeof SWAP_STATES[number];
 
+/** A run's recorded brain server probe target: the listen address and store brain id its plan bound, and that plan's hash. */
+export interface SwapProbeTarget { listen: string; expectedBrainId: string; plan_hash: string }
+
 export interface SwapRecord {
   version: typeof SWAP_RECORD_VERSION;
   run_id: string;
@@ -52,6 +55,10 @@ export interface SwapRecord {
    * run's accepted fence): writes may have reached the Rust store before the fence, so a failed probe never restores
    * the old engine (that would strand them); the run stays switched and fenced until a probe passes. */
   unfenced_switch?: { at: string };
+  /** The brain server the plan bound for the probe (served-probe.ts `plannedProbeTarget`), with the plan's hash, or null
+   * when the plan bound none. A resume probes this target, never what the config names at resume time. Absent on a
+   * record written before the field existed. */
+  probe_target?: SwapProbeTarget | null;
   probe?: { effective_engine: string | null; database_path: string | null; ok: boolean; served?: ServedRouteCheck; at: string };
   /** The last failure: the state it stopped at, its code and a diagnostic id (never a value). */
   error?: { state: SwapState; code: string; reason: string | null; diagnostic_id: string; at: string } | null;
