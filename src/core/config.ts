@@ -1488,6 +1488,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'cycle.extract_atoms.max_input_chars',
   'cycle.extract_atoms.max_output_tokens',
   'cycle.extract_atoms.pacing_ms',
+  'cycle.extract_atoms.route', 'ai.batch.max_requests', // #9820: batch route (sync | batch) and its per-batch request cap; cycle/extract-atoms-batch-route.ts
   'models.dream.patterns',
   'models.dream.synthesize_verdict',
   // #4152: preferred triage-model key (explicit pre-read in loadSynthConfig;
