@@ -6349,7 +6349,10 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   repair is on record even if the next pass starts fresh, and the next full pass is then due. If that record cannot be
   written, the progress keeps the counts: status and writer coverage count them as that stopped pass, and the next full
   pass that does not continue it records them before removing the progress, or fails with `pending_repair_unrecorded`
-  and keeps it. Otherwise only a finished
+  and keeps it. Only a missing or torn resume point owes nothing: one that cannot be read (for example EIO or EACCES)
+  counts the same way (status shows a stopped full pass with error `pending_repair_unrecorded`, so the clean-pass streak is 0;
+  writer coverage counts one in `eligibility.unknown_writer_paths`, so criterion 11 fails as `writer_coverage_unknown`) and fails the next full
+  pass the same way. Otherwise only a finished
   full pass is recorded, and only a clean one counts. A seal or a resumed half never counts as a pass of its own. Swap readiness (criterion 1)
   also needs the newest clean full pass to have finished under 24 hours ago (`reconcile.last_clean_full_pass_at`), so a
   brain that ran its three clean passes and then stopped reconciling is not ready. A pass that
