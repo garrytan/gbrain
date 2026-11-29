@@ -61,7 +61,7 @@ export function classifyPassError(raw: string): SafePassError {
   // Anything else is the repair catch's `<code or name>: <message>` (or a future raw shape): keep the code only.
   const colon = raw.indexOf(':');
   const head = (colon >= 0 ? raw.slice(0, colon) : raw).trim();
-  const relation = /relation "([^"]{1,63})"/.exec(raw)?.[1];
+  const relation = driverRelation(colon >= 0 ? raw.slice(colon + 1) : raw);
   // A plain Error carries no code; a message gbrain itself throws with fixed text keeps its meaning as a code.
   const own = head === 'Error' && colon >= 0 ? OWN_MESSAGES[raw.slice(colon + 1).trim()] : undefined;
   return {
@@ -69,6 +69,22 @@ export function classifyPassError(raw: string): SafePassError {
     code: own ?? (CODE.test(head) && head !== 'Error' ? head : 'failed'),
     ...(relation && IDENT.test(relation) ? { relation } : {}),
   };
+}
+
+/**
+ * The relation a driver error names, from the driver's own phrases (`relation "x" does not exist`, `... already exists`,
+ * `new row for relation "x" violates ...`) and nowhere else. Row and key text reaches an error message inside quotes
+ * (`invalid input syntax ...: "<value>"`) or in the detail, after the first parenthesis (`Key (col)=(<value>)`), so a
+ * phrase there is never read, and a phrase must sit outside any open quote. The result is still checked to be identifier-shaped.
+ */
+function driverRelation(message: string): string | undefined {
+  const cut = message.search(/\(|\bDETAIL\b/);
+  const main = cut >= 0 ? message.slice(0, cut) : message;
+  for (const m of main.matchAll(/\brelation "([^"]{1,63})" (?:does not exist|already exists|violates)\b/g)) {
+    const quotes = main.slice(0, m.index).split('"').length - 1;
+    if (quotes % 2 === 0) return m[1];
+  }
+  return undefined;
 }
 
 export function formatSafePassError(e: SafePassError): string {

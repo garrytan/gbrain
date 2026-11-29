@@ -28,7 +28,7 @@ const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.0
 const PLAN = { relations: [{ relation: 'pages', key: ['id'] }] };
 const VALID = { valid: true, through: null, invalidated_reason: null };
 const readTraces = (dir: string): Array<{ trace_id: string; raw: string }> => readFileSync(passTracesPath(dir), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-const noReads = { pauseMs: 0, read: async () => { throw Object.assign(new Error(`duplicate key value violates unique constraint: relation "pages" Key (slug)=(${SENTINEL})`), { code: '23505' }); }, close: async () => undefined };
+const noReads = { pauseMs: 0, read: async () => { throw Object.assign(new Error(`new row for relation "pages" violates check constraint "pages_slug_check" DETAIL: Failing row contains (${SENTINEL})`), { code: '23505' }); }, close: async () => undefined };
 
 describe('safePassError', () => {
   test('keeps the safe shapes unchanged and is a no-op on its own output', () => {
@@ -43,7 +43,7 @@ describe('safePassError', () => {
 
   test('a raw repair error keeps code, phase and an identifier relation; the raw text goes to a 0600 trace file only', () => {
     const dir = tmp();
-    const safe = safePassError(dir, `23505: duplicate key value violates unique constraint: relation "pages" Key (slug)=(${SENTINEL})`);
+    const safe = safePassError(dir, `23505: new row for relation "pages" violates check constraint "pages_slug_check" DETAIL: Failing row contains (${SENTINEL})`);
     expect(safe).toMatch(/^repair:23505 relation=pages trace=[0-9a-f]{12}$/);
     expect(safe).not.toContain('SENTINEL');
     const [trace] = readTraces(dir);
@@ -59,6 +59,16 @@ describe('safePassError', () => {
     expect(classifyPassError(`probe:${SENTINEL.replace(/\s/g, '')}`)).toEqual({ phase: 'probe', code: 'failed' });
     // With no writable trace file, the raw text is dropped, never kept in the result.
     expect(safePassError(null, `not_owner: ${SENTINEL}`)).toBe('repair:not_owner');
+  });
+
+  test('a relation name is taken only from the driver\'s own phrase, never from row text inside quotes or a detail', () => {
+    // The driver's phrases name the relation.
+    expect(classifyPassError('42P01: relation "pages" does not exist')).toEqual({ phase: 'repair', code: '42P01', relation: 'pages' });
+    // Row text that happens to look like a driver phrase: inside a quoted value, or after the first parenthesis (the detail).
+    expect(classifyPassError('22P02: invalid input syntax for type integer: "relation "secret_name" does not exist"')).toEqual({ phase: 'repair', code: '22P02' });
+    expect(classifyPassError('23505: duplicate key value violates unique constraint "x" (Key (slug)=(relation "secret_name" does not exist))')).toEqual({ phase: 'repair', code: '23505' });
+    expect(classifyPassError('23505: Key (slug)=(a) already exists. DETAIL: relation "secret_name" already exists')).toEqual({ phase: 'repair', code: '23505' });
+    expect(classifyPassError('23505: duplicate key: relation "secret_name"')).toEqual({ phase: 'repair', code: '23505' });
   });
 
   test("gbrain's own fixed messages keep their meaning; any other plain Error text stays failed", () => {
