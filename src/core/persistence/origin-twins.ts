@@ -83,7 +83,8 @@ export interface OriginConflict { canonical: string; claimants: OriginClaimant[]
 
 /**
  * Whether a Markdown file exists at a page's own slug path in the source's checkout (origin form: under the slug root)
- * that is not the origin file itself. #10648: a raw-stem slug (`notes/example-`) names the very file its group records.
+ * that is not the origin file itself. #10648: a raw-stem slug (`notes/example-`) names the very file its group records;
+ * a hard link under another name is another tracked path, so only the same name (up to letter case) is the origin.
  */
 export function slugPathOccupied(context: { root: string; gitRoot: string; slugMode: 'git-root' | 'source-root' }): (slug: string, origin: string) => boolean {
   const base = context.slugMode === 'source-root' ? context.root : context.gitRoot;
@@ -92,7 +93,7 @@ export function slugPathOccupied(context: { root: string; gitRoot: string; slugM
     const file = stat(join(base, origin));
     return ['.md', '.mdx'].some(ext => {
       const found = stat(join(base, `${slug}${ext}`));
-      return !!found && !(file && found.dev === file.dev && found.ino === file.ino);
+      return !!found && !(file && found.dev === file.dev && found.ino === file.ino && `${slug}${ext}`.toLowerCase() === origin.toLowerCase());
     });
   };
 }

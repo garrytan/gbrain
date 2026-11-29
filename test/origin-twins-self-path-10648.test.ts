@@ -9,7 +9,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -63,6 +63,8 @@ describe('#10648 slugPathOccupied: the held file itself is not another document 
       expect(occupied(RAW, FILE)).toBe(false);
       expect(occupied('notes/2026-01-02/example-copy', FILE)).toBe(true);
       expect(occupied('notes/2026-01-02/missing', FILE)).toBe(false);
+      linkSync(join(root, FILE), join(root, 'notes/2026-01-02/example-link.md'));
+      expect(occupied('notes/2026-01-02/example-link', FILE)).toBe(true);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

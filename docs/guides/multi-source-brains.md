@@ -623,7 +623,8 @@ gbrain sync --source api --full   # re-classify files unchanged since the last s
 An explicit `gbrain sync --strategy` still wins for what that run imports, but
 the stored strategy still decides which pages the source keeps: a narrower
 one-off override never soft-deletes a page the stored strategy selects, and a
-file removed from Git is still retired. That run does not import those files,
+file removed from Git since the last sync is still retired (a `--full` run
+under an override reconciles only the files its own strategy selects). That run does not import those files,
 so an edit to one lands when a later sync sees the file change again, or now
 with `gbrain sync --source <id> --full`. A source with an
 unfinished managed sync run refuses the change (`sync_run_unfinished`) until

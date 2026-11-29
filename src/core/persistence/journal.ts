@@ -37,8 +37,7 @@ import { readManagedMode } from './managed-mode.ts';
 import { hostIdFor } from './identity.ts';
 import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
 import { BACKOFF_ELAPSED } from './transient-retry.ts';
-import { maintenanceAttribution } from './attribution.ts';
-import { withCoordinatedWrite } from './context.ts';
+import { segmentWriteScope } from '../page-body/ingest.ts';
 import { sameAttestedActor } from '../access/member-facts.ts';
 import {
   isTerminal, principalKey, requestPrincipal, recoveryFiles,
@@ -1182,9 +1181,9 @@ const SEGMENT_SWEEP_SOURCES_PER_WRITE = 100;
  * and chunk rows go with them), deletes retired chunk rows and manifest rows
  * no retained generation needs, and unreferenced segment texts past the grace
  * window. On a managed brain it collects only the sources this host owns, in
- * coordinated writes of up to SEGMENT_SWEEP_SOURCES_PER_WRITE sources each
- * under one managed-mode read (#10644: a write per source cost every sync's
- * consumer a transaction per owned source). A brain that never staged a
+ * coordinated writes of up to SEGMENT_SWEEP_SOURCES_PER_WRITE sources each,
+ * each declaring only its own sources (#10644: a write per source cost every
+ * sync's consumer a transaction per owned source). A brain that never staged a
  * segment pays one existence probe.
  */
 export async function sweepSegmentStorage(engine: BrainEngine): Promise<void> {
@@ -1196,11 +1195,10 @@ export async function sweepSegmentStorage(engine: BrainEngine): Promise<void> {
     JOIN persistence_worktrees w ON w.id=s.worktree_id WHERE w.owner_host_id=$1::uuid AND w.state='active'`, [hostIdFor(engine)]);
   // Each write declares only its own sources; the native page_body sweep scopes one source, so a Rust brain goes per source.
   const per = engine.kind === 'rust' ? 1 : SEGMENT_SWEEP_SOURCES_PER_WRITE;
-  const attribution = await maintenanceAttribution(engine);
   for (let at = 0; at < owned.length; at += per) {
     const sourceIds = owned.slice(at, at + per).map(row => row.source_id);
-    await engine.transaction(tx => withCoordinatedWrite(tx, sourceIds,
-      () => tx.sweepSegments(per === 1 ? { sourceId: sourceIds[0], expireStagings: true } : { sourceIds, expireStagings: true }), attribution));
+    const writes = await segmentWriteScope(engine, sourceIds);
+    await writes(exec => exec.sweepSegments(per === 1 ? { sourceId: sourceIds[0], expireStagings: true } : { sourceIds, expireStagings: true }));
   }
 }
 

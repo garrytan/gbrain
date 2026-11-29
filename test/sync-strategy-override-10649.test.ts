@@ -49,7 +49,7 @@ for (const backend of testBackends()) {
       }
       home = mkdtempSync(join(tmpdir(), 'gbrain-10649-home-'));
     }, 120_000);
-    afterAll(async () => { await close?.(); rmSync(home, { recursive: true, force: true }); });
+    afterAll(async () => { await close?.(); rmSync(home, { recursive: true, force: true }); if (root) rmSync(root, { recursive: true, force: true }); });
     beforeEach(async () => {
       if (root) rmSync(root, { recursive: true, force: true });
       root = mkdtempSync(join(tmpdir(), 'gbrain-10649-repo-'));
