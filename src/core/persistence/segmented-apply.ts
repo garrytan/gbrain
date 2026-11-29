@@ -269,7 +269,10 @@ export async function stageSegmentedImport(engine: BrainEngine, input: { slug: s
       if (!staged.applied) return undefined;
       if (!staged.applied.complete) await buildSegmentedProjection(target, { sourceId: input.sourceId, slug: input.slug }).catch(() => undefined);
       const pageId = staged.applied.pageId;
-      await segmentWriteScope(target, input.sourceId).then(writes => writes(exec => exec.sweepSegments({ pageId }))).catch(() => undefined);
+      // A write that closed no occurrence and staged no manifest row (an unchanged body) leaves nothing for this page's sweep, so it
+      // skips the coordinated write that sweep costs on a managed brain; the resident sweep collects dead stagings.
+      const sweepless = prepared.textUnchanged && !prepared.createRows && !staged.applied.retireDeferred && live?.storage !== 'inline';
+      if (!sweepless) await segmentWriteScope(target, input.sourceId).then(writes => writes(exec => exec.sweepSegments({ pageId }))).catch(() => undefined);
       return input.chunking.quarantined ? false : segmentedPageSearchable(target, input.sourceId, input.slug);
     } };
   return staged;
