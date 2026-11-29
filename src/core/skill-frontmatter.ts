@@ -110,8 +110,7 @@ export function parseSkillFrontmatter(content: string): ParsedFrontmatter | null
   const mutMatch = raw.match(/^mutating:\s*(true|false)\s*$/m);
   if (mutMatch) out.mutating = mutMatch[1] === 'true';
 
-  const fields = /^\s*["']?deprecated["']?\s*:/m.test(raw) ? yamlFields(raw) : null;
-  if (fields && 'deprecated' in fields) out.deprecated = isDeprecated(fields);
+  if (/^\s*["']?deprecated["']?\s*:/m.test(raw)) out.deprecated = isDeprecated(yamlFields(raw), raw);
 
   // --- writes_to / tools / triggers (arrays, inline or block) ---
   out.writes_to = parseArrayField(raw, 'writes_to');

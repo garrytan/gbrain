@@ -1109,6 +1109,9 @@ describe('deprecated skills', () => {
       const text = `---\nname: reports\ndescription: Write weekly status reports\ndeprecated: ${v}\n---\nBody.\n`;
       expect({ v, deprecated: Boolean(parseSkillFrontmatter(text)?.deprecated) }).toEqual({ v, deprecated: parseSkillDoc(text).deprecated });
     }
+    const broken = '---\nname: reports\ndescription: Use when: writing reports\ndeprecated: true\n---\nBody.\n';
+    expect(parseSkillFrontmatter(broken)?.deprecated).toBe(true);
+    expect(parseSkillDoc(broken).deprecated).toBe(true);
   });
 
   test('a JSON entry takes deprecated and replaced_by the same way, and a deprecated that is not a boolean is refused', async () => {
