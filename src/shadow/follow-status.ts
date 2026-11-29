@@ -176,7 +176,10 @@ export const progressPath = (dir: string): string => join(dir, 'reconcile', 'pro
  */
 export function unrecordedStoppedPass(dir: string, logged?: PassRecord[]): PassRecord | null {
   let p: Record<string, unknown> | null;
-  try { p = JSON.parse(readFileSync(progressPath(dir), 'utf8')) as Record<string, unknown> | null; } catch { return null; } // silent-read-ok: no resume point (missing, or torn though it is only written by rename) holds no counts to owe
+  try { p = JSON.parse(readFileSync(progressPath(dir), 'utf8')) as Record<string, unknown> | null; } catch (error) { // silent-read-ok: only a missing or torn resume point owes nothing; one that cannot be read may hold a repair
+    if (error instanceof SyntaxError || (error as { code?: string } | null)?.code === 'ENOENT') return null;
+    throw Object.assign(new Error(`the resume point could not be read (${(error as { code?: string } | null)?.code ?? 'unknown'})`), { code: 'pending_repair_unrecorded' });
+  }
   if (!p || typeof p !== 'object' || p.version !== 1 || typeof p.id !== 'string' || typeof p.started_at !== 'string') return null;
   const repaired = typeof p.repaired_rows === 'number' ? p.repaired_rows : 0;
   const misses = typeof p.follower_misses === 'number' ? p.follower_misses : 0;
@@ -253,7 +256,8 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
   const pendingMarkers = snapshot.outstanding.filter((n) => /^write-pending\.[A-Za-z0-9_-]+\.json$/.test(n)).map((n) => join(dir, n)); // by path: the operator step names the file
   const unresolved = (writes?.in_flight.length ?? 0) + snapshot.unfolded + receipts.length + unrecorded + snapshot.outstanding.length + (snapshot.unstable ? 1 : 0) + legacy; // a lost sample no tally has taken yet reads as no evidence, like a replay with no verdict
   const logged = readPasses(dir);
-  const owed = unrecordedStoppedPass(dir, logged); // a stopped repair only the resume point holds counts as the stopped pass it was
+  let owed: PassRecord | null; // a stopped repair only the resume point holds counts as the stopped pass it was
+  try { owed = unrecordedStoppedPass(dir, logged); } catch { owed = { id: 'unreadable-resume-point', kind: 'full', started_at: now.toISOString(), finished_at: now.toISOString(), repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'pending_repair_unrecorded', ...(epoch ? { epoch_id: epoch.epoch_id } : {}) }; } // silent-read-ok: an unreadable resume point counts as a stopped full pass
   const everyPass = owed ? [...logged, owed] : logged;
   const passes = epoch ? everyPass.filter((p) => p.epoch_id === epoch.epoch_id && Date.parse(p.started_at) >= Date.parse(epoch.started_at)) : everyPass;
   const last = passes.at(-1) ?? null;
