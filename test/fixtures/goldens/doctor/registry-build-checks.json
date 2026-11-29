@@ -1195,6 +1195,10 @@
       },
       {
         "category": "brain",
+        "name": "model_batches_stuck"
+      },
+      {
+        "category": "brain",
         "name": "conversation_detection_ambiguous"
       },
       {
