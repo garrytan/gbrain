@@ -98,6 +98,15 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
   const end = Date.now() + ms;
   while (!(await check())) { if (Date.now() > end) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 25)); }
 }
+/**
+ * Write sampling is off inside transactions (ruling EMBER-lane12:0055-PST C): a sampled write there is booked in_transaction at its call and sends no preimage
+ * read. Where master waited here for that read to queue on another session's lock (and so held the statements after it), the tests now check that no read
+ * queues on the lock: nothing after the write is held.
+ */
+async function noSamplerRead(waiting: () => Promise<boolean>): Promise<void> {
+  await new Promise((r) => setTimeout(r, 50));
+  expect(await waiting()).toBe(false);
+}
 const ALICE = 'people/alice-example';
 const ACME = 'companies/acme-example';
 
@@ -153,12 +162,14 @@ const ACME = 'companies/acme-example';
       const write = (e: BrainEngine) => { const call = e.setEmotionalWeightBatch([row]); row.slug = ACME; return call; }; // the caller reuses its row at once
       if (inTx) await wrapped.transaction(write); else await write(wrapped);
       if (rate) await until(() => ofOp(inbox, 'setEmotionalWeightBatch').length >= 1);
-      return { weights: await weights(), sampled: rate ? (decodeValue(ofOp(inbox, 'setEmotionalWeightBatch')[0]!.args) as Array<Array<{ slug: string }>>)[0]![0]!.slug : ALICE };
+      // In a transaction the write is booked in_transaction with no arguments (ruling 0055 C); outside one its sample names the row as called.
+      const event = ofOp(inbox, 'setEmotionalWeightBatch')[0];
+      return { weights: await weights(), sampled: rate && !inTx ? (decodeValue(event!.args) as Array<Array<{ slug: string }>>)[0]![0]!.slug : ALICE, booked: rate && inTx ? event!.reason : undefined };
     };
     for (const inTx of [false, true]) {
       const off = await run(0, inTx); const on = await run(1, inTx);
       expect(off.weights[ALICE]).not.toBe(off.weights[ACME]); // the baseline wrote Alice only
-      expect({ inTx, ...on }).toEqual({ inTx, ...off });
+      expect({ inTx, ...on }).toEqual({ inTx, ...off, booked: inTx ? 'in_transaction' : undefined });
     }
   }, 120_000);
 
@@ -323,13 +334,13 @@ const ACME = 'companies/acme-example';
     } finally { hook.mockRestore(); if (holder) await holder.exited; }
   }, 120_000);
 
-  test('a link write on a type with temporal state is uncomparable (temporal_state), outside and inside a transaction', async () => {
+  test('a link write on a type with temporal state is uncomparable (temporal_state) outside a transaction; inside one it is in_transaction (ruling 0055 C)', async () => {
     await primary().addLink(ALICE, ACME, 'works at', 'works_at');
     const { inbox, wrapped } = prod();
     expect(await wrapped.removeLink(ALICE, ACME, 'works_at')).toBe(1);
     await wrapped.transaction(async (tx) => { await tx.addLink(ALICE, ACME, 'works at again', 'works_at'); });
     await until(() => inbox.length >= 2);
-    expect(inbox.map((e) => [e.op, e.outcome, e.reason])).toEqual([['removeLink', 'uncomparable', 'temporal_state'], ['addLink', 'uncomparable', 'temporal_state']]);
+    expect(inbox.map((e) => [e.op, e.outcome, e.reason])).toEqual([['removeLink', 'uncomparable', 'temporal_state'], ['addLink', 'uncomparable', 'in_transaction']]);
   }, 120_000);
 
   /*
@@ -449,9 +460,9 @@ const ACME = 'companies/acme-example';
       const off = await run(0, queued); const on = await run(1, queued);
       expect(off.weights).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
       expect({ queued, weights: on.weights }).toEqual({ queued, weights: off.weights });
-      // Behind a sampled write: the call runs at once and only its statements wait; the sampled write's page is written again later in the transaction, so it is not compared.
-      expect(on.samples).toEqual(queued
-        ? [['setEmotionalWeightBatch', 'uncomparable', 'unreadable_args'], ['setPageEmbeddingSignature', 'uncomparable', 'in_transaction_later_write']]
+      // Behind a sampled write in a transaction: both are booked in_transaction at their call (ruling 0055 C; master: unreadable_args and in_transaction_later_write).
+      expect([...on.samples].sort()).toEqual(queued
+        ? [['setEmotionalWeightBatch', 'uncomparable', 'in_transaction'], ['setPageEmbeddingSignature', 'uncomparable', 'in_transaction']]
         : [['setEmotionalWeightBatch', 'uncomparable', 'unreadable_args']]);
     }
   }, 120_000);
@@ -491,7 +502,7 @@ const ACME = 'companies/acme-example';
           WHERE NOT l.granted AND c.relname = 'links' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`))[0]!.n) >= 1;
         await wrapped.transaction(async (tx: BrainEngine) => {
           const gate = closeGate(tx);
-          if (rate) await untilAsync(waiting);
+          if (rate) await noSamplerRead(waiting);
           const row = new WeightRow(ALICE, 'default', 0.75);
           const call = tx.setEmotionalWeightBatch([row as never]); row.slug = ACME;
           release();
@@ -505,8 +516,8 @@ const ACME = 'companies/acme-example';
     const off = await run(0); const on = await run(1);
     expect(off.weights).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
     expect(on.weights).toEqual(off.weights); // the member read the row at its call
-    expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'unreadable_args']);
-    expect(on.samples.find((s) => s[0] === 'setPageEmbeddingSignature')?.[1]).toBe('uncomparable'); // the read was abandoned: never compared
+    expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'in_transaction']); // master: unreadable_args
+    expect(on.samples.find((s) => s[0] === 'setPageEmbeddingSignature')).toEqual(['setPageEmbeddingSignature', 'uncomparable', 'in_transaction']); // no preimage read at all
   }, 120_000);
 
   // The call runs at its call, so neither the plain row nor the class instance changed during the wait reaches the primary.
@@ -518,7 +529,7 @@ const ACME = 'companies/acme-example';
         const { release, locker, reading } = await lockLinks(f.e, rate === 1);
         await wrapped.transaction(async (tx: BrainEngine) => {
           const gate = closeGate(tx);
-          if (rate) await untilAsync(reading);
+          if (rate) await noSamplerRead(reading);
           const plain = { slug: ALICE, source_id: 'default', weight: 0.25 }; const row = new WeightRow(ACME, 'default', 0.75);
           const call = tx.setEmotionalWeightBatch([plain, row as never]); plain.weight = 0.125; row.weight = 0.5;
           release();
@@ -532,7 +543,7 @@ const ACME = 'companies/acme-example';
     const off = await run(0); const on = await run(1);
     expect(off.weights).toEqual({ [ACME]: '0.75', [ALICE]: '0.25' });
     expect(on.weights).toEqual(off.weights); // both rows were read at the call
-    expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'unreadable_args']);
+    expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'in_transaction']); // master: unreadable_args
   }, 120_000);
 
   /** Holds the links table from another connection, so a sampled write's preimage read is still running while the test acts; `release` lets it go. */
@@ -554,7 +565,7 @@ const ACME = 'companies/acme-example';
         const lock = await lockLinks(f.e, rate === 1);
         await wrapped.transaction(async (tx: BrainEngine) => {
           const gate = closeGate(tx);
-          if (rate) await untilAsync(lock.reading);
+          if (rate) await noSamplerRead(lock.reading);
           const row = { slug: ALICE, source_id: 'default', weight: 0.75 };
           const call = tx.setEmotionalWeightBatch([row]);
           await new Promise((r) => setTimeout(r, 0)); // the call is waiting (with sampling on) when its caller changes the row
@@ -572,7 +583,7 @@ const ACME = 'companies/acme-example';
     expect(on).toEqual(off);
   }, 120_000);
 
-  test('(r2) a sampled putPage whose arguments change before it returns writes the change, as with sampling off, and its sample is uncomparable (args_changed), outside and inside a transaction', async () => {
+  test('(r2) a sampled putPage whose arguments change before it returns writes the change, as with sampling off; outside a transaction its sample is uncomparable (args_changed), inside one in_transaction', async () => {
     const run = async (rate: 0 | 1, inTx: boolean) => {
       const f = await fresh();
       try {
@@ -588,13 +599,13 @@ const ACME = 'companies/acme-example';
       const off = await run(0, inTx); const on = await run(1, inTx);
       expect(off.body).toBe('changed after the call'); // putPage reads its arguments after its first await
       expect({ inTx, body: on.body }).toEqual({ inTx, body: off.body });
-      expect({ inTx, samples: on.samples }).toEqual({ inTx, samples: [['uncomparable', 'args_changed']] });
+      expect({ inTx, samples: on.samples }).toEqual({ inTx, samples: [['uncomparable', inTx ? 'in_transaction' : 'args_changed']] });
     }
   }, 120_000);
 
   // The named residual (ruling EMBER-lane12:1850-PST): a held statement's parameter values are serialized when it is sent. A caller that changes a passed object while
   // it waits (at most the 2-second preimage limit, with a concurrent caller only) changes what is sent, the same as the A2 residual. r3 and r4 pin it.
-  test('(r3) named residual: a driver statement held while the sampled write ahead of it reads its preimage, its values array changed during the wait, sends the changed values', async () => {
+  test('(r3) master named residual, gone in a transaction (ruling 0055 C): a driver statement once held while the sampled write ahead of it reads its preimage, its values array changed during the wait, sends the changed values', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -602,7 +613,7 @@ const ACME = 'companies/acme-example';
         const lock = await lockLinks(f.e, rate === 1);
         await wrapped.transaction(async (tx: BrainEngine) => {
           const gate = closeGate(tx);
-          if (rate) await untilAsync(lock.reading);
+          if (rate) await noSamplerRead(lock.reading);
           const params: unknown[] = [ALICE, '0.75'];
           const sent = (tx as unknown as { sql: { unsafe: (t: string, p: unknown[]) => Promise<unknown> } }).sql.unsafe('UPDATE pages SET emotional_weight = $2 WHERE slug = $1', params);
           const done = Promise.resolve(sent); // sent now: postgres.js reads the values one microtask later
@@ -617,10 +628,10 @@ const ACME = 'companies/acme-example';
     };
     const off = await run(0); const on = await run(1);
     expect(off).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
-    expect(on).toEqual({ [ACME]: '0.75', [ALICE]: '0' }); // the residual: the values array was read when the held statement was sent, after the change
+    expect(on).toEqual(off); // master: { ACME: 0.75, ALICE: 0 }, the residual (values read when the held statement was sent); nothing in a transaction is held now
   }, 120_000);
 
-  test('(r4) named residual: a driver statement held while the sampled write ahead of it reads its preimage, with a buffer beside its row selector, its values array changed during the wait, sends the changed values', async () => {
+  test('(r4) master named residual, gone in a transaction (ruling 0055 C): a driver statement once held while the sampled write ahead of it reads its preimage, with a buffer beside its row selector, its values array changed during the wait, sends the changed values', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -628,7 +639,7 @@ const ACME = 'companies/acme-example';
         const lock = await lockLinks(f.e, rate === 1);
         await wrapped.transaction(async (tx: BrainEngine) => {
           const gate = closeGate(tx);
-          if (rate) await untilAsync(lock.reading);
+          if (rate) await noSamplerRead(lock.reading);
           const blob = Buffer.from([1]); Object.defineProperty(blob, 'slice', { value: Buffer.prototype.slice, configurable: true }); // a buffer with an own property
           const params: unknown[] = [ALICE, '0.75', blob];
           const sent = (tx as unknown as { sql: { unsafe: (t: string, p: unknown[]) => Promise<unknown> } }).sql.unsafe('UPDATE pages SET emotional_weight = $2 WHERE slug = $1 AND $3::bytea IS NOT NULL', params);
@@ -644,7 +655,7 @@ const ACME = 'companies/acme-example';
     };
     const off = await run(0); const on = await run(1);
     expect(off).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
-    expect(on).toEqual({ [ACME]: '0.75', [ALICE]: '0' }); // the residual: the values array was read when the held statement was sent, after the change
+    expect(on).toEqual(off); // master: { ACME: 0.75, ALICE: 0 }, the residual (values read when the held statement was sent); nothing in a transaction is held now
   }, 120_000);
 
   // (p7s) A member that reads one option at call time, and a class instance whose toJSON reads a private field.
@@ -681,7 +692,7 @@ const ACME = 'companies/acme-example';
         try {
           await wrapped.transaction(async (tx: BrainEngine) => {
             const gate = closeGate(tx);
-            if (rate) await untilAsync(lock.reading);
+            if (rate) await noSamplerRead(lock.reading);
             const call = tx.executeRaw('UPDATE pages SET frontmatter = frontmatter || $2::jsonb WHERE slug = $1', [ALICE, new Payload('kept')] as never);
             await new Promise((r) => setTimeout(r, 0));
             lock.release();
@@ -701,7 +712,7 @@ const ACME = 'companies/acme-example';
 
   // The residual of (p7s-2), measured: a class instance is never copied, so a call queued behind a running preimage read waits with the caller's own object.
   // The caller changes it during the wait; the lock holds the read for HOLD_MS, longer than the read's 2-second statement limit, so the wait is the limit's.
-  test('(p7s-3) a class instance queued while a preimage read runs and changed by its caller during the wait: the window is the running read, at most its 2-second limit', async () => {
+  test('(p7s-3) a class instance behind a sampled write in a transaction, changed by its caller right after the call: nothing waits, so the change never reaches the write (master: the residual window, up to the read\'s 2-second limit)', async () => {
     class Payload { #v: string; constructor(v: string) { this.#v = v; } set(v: string) { this.#v = v; } toJSON() { return { note: this.#v }; } }
     const HOLD_MS = 5_000;
     const run = async (rate: 0 | 1) => {
@@ -713,7 +724,7 @@ const ACME = 'companies/acme-example';
         const timer = setTimeout(() => lock.release(), HOLD_MS);
         await wrapped.transaction(async (tx: BrainEngine) => {
           const gate = closeGate(tx);
-          if (rate) await untilAsync(lock.reading);
+          if (rate) await noSamplerRead(lock.reading);
           const payload = new Payload('kept');
           const t0 = performance.now();
           const call = Promise.resolve(tx.executeRaw('UPDATE pages SET frontmatter = frontmatter || $2::jsonb WHERE slug = $1', [ALICE, payload] as never)).then(() => { waited = performance.now() - t0; });
@@ -731,9 +742,9 @@ const ACME = 'companies/acme-example';
     console.log(`P7S3 off=${JSON.stringify(off)} on=${JSON.stringify(on)}`);
     expect(off.note).toBe('kept');
     expect(off.waited).toBeLessThan(500);
-    // With sampling on the change reaches the write (the named residual), and the wait ends with the read's statement limit, never with the lock.
-    expect(on.note).toBe('changed');
-    expect(on.waited).toBeLessThan(HOLD_MS - 1_000);
+    // Master: with sampling on the change reached the write (the named residual) after a wait of up to the read's limit. Nothing in a transaction waits now.
+    expect(on.note).toBe('kept');
+    expect(on.waited).toBeLessThan(500);
   }, 120_000);
 
   // Review p11 (ruling EMBER-lane12:1810-PST A): with sampling on, a saved write is the same as with sampling off, with no caller action.
@@ -746,7 +757,7 @@ const ACME = 'companies/acme-example';
         let reads = 0;
         await wrapped.transaction(async (tx: BrainEngine) => {
           const gate = closeGate(tx);
-          if (rate) await untilAsync(lock.reading);
+          if (rate) await noSamplerRead(lock.reading);
           const payload = { get n() { reads += 1; return reads; } };
           const call = Promise.resolve((tx as unknown as { sql: { unsafe: (t: string, p: unknown[]) => Promise<unknown> } }).sql.unsafe('UPDATE pages SET frontmatter = frontmatter || $2::jsonb WHERE slug = $1', [ALICE, payload]));
           await new Promise((r) => setTimeout(r, 0));
@@ -772,7 +783,7 @@ const ACME = 'companies/acme-example';
         const lock = await lockLinks(f.e, rate === 1);
         await wrapped.transaction(async (tx: BrainEngine) => {
           const gate = closeGate(tx);
-          if (rate) await untilAsync(lock.reading);
+          if (rate) await noSamplerRead(lock.reading);
           const call = tx.executeRaw('UPDATE pages SET frontmatter = frontmatter || $2::jsonb WHERE slug = $1', [ALICE, { blob: tagged().u }] as never);
           await new Promise((r) => setTimeout(r, 0));
           lock.release();
@@ -1050,7 +1061,9 @@ const BURST_IN_FLIGHT = 4;
     };
     expect(lost).toEqual({ pipe_unflushed: 0, pipe_unflushed_nonqualifying: 0, line_unreadable: 0, child_exit_deadline: 0 });
     expect(owedLeft()).toEqual([]);
-    expect(w.comparable).toBeGreaterThan(0);
+    // put_page writes its page (and the links effect its links) in a transaction, so each page write arrives as an in_transaction booking (ruling 0055 C;
+    // master compared them): every one of them reached the tally.
+    expect(w.uncomparable_by_reason?.in_transaction ?? 0).toBeGreaterThanOrEqual(PAGES);
   }, 300_000);
 
   // A longer burst with several page writes in flight at once: about 40 write samples per put_page, so some 10,000 samples reach the child
@@ -1088,6 +1101,6 @@ const BURST_IN_FLIGHT = 4;
     };
     expect(lost).toEqual({ pipe_unflushed: 0, pipe_unflushed_nonqualifying: 0, line_unreadable: 0, child_exit_deadline: 0 });
     expect(owedLeft()).toEqual([]);
-    expect(w.comparable).toBeGreaterThan(before.comparable);
+    expect((w.uncomparable_by_reason?.in_transaction ?? 0) - (before.uncomparable_by_reason?.in_transaction ?? 0)).toBeGreaterThanOrEqual(BURST_PAGES); // each page write's booking arrived (master: comparable grew)
   }, 300_000);
 });

@@ -284,7 +284,16 @@ export function sampledStatements(name: string, args: unknown[]): readonly strin
   if (memberKind(name) === 'raw') return typeof args[0] === 'string' ? [args[0]] : undefined;
   return MEMBER_STATEMENTS.get(name);
 }
-const pageKey = (name: string, args: unknown[]): string => { const r = pageRefs(name === STAMP ? 'putPage' : name, name === STAMP ? [args[0], undefined, { sourceId: args[1] }] : args)[0]; return r ? `${r.source}\0${r.slug}` : ''; };
+/** The key of a write whose arguments the shadow cannot read as plain data (a getter, a Proxy): never read, and judged as the same page as any sample (fails closed). */
+const UNREADABLE_KEY = '\0unreadable';
+/** The page a write names, read as plain data only (plainArgs first: a getter in the caller's arguments is never run). */
+const pageKey = (name: string, args: unknown[]): string => {
+  try {
+    if (!plainArgs(args)) return UNREADABLE_KEY;
+    const r = pageRefs(name === STAMP ? 'putPage' : name, name === STAMP ? [args[0], undefined, { sourceId: args[1] }] : args)[0];
+    return r ? `${r.source}\0${r.slug}` : '';
+  } catch { return UNREADABLE_KEY; }
+};
 
 /** The target page as the transaction commits it (beforeCommit): its revision, and its compared fields as `readBackText` writes them. */
 interface Pin { revision: string; text: string }
@@ -368,7 +377,7 @@ function judge(sc: Scope, s: TxSample): string | null {
   const page = s.op === 'putPage';
   for (const [i, w] of sc.log.entries()) {
     if (i === s.at || w.name === 'createVersion' || w.kind === 'bookkeeping') continue;
-    if (page && ((i > s.at && w.kind === 'seal') || (w.name === 'putPage' && w.key !== s.key) || (i > s.at && LATER_WRITES.has(w.name)))) continue;
+    if (page && ((i > s.at && w.kind === 'seal') || (w.name === 'putPage' && w.key !== s.key && w.key !== UNREADABLE_KEY) || (i > s.at && LATER_WRITES.has(w.name)))) continue;
     return page && w.name === 'putPage' ? 'in_transaction_same_page' : i < s.at ? 'in_transaction_prior_write' : 'in_transaction_later_write';
   }
   return null;
@@ -577,11 +586,11 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         try { sampled = o.active() && random() < rate && ctx.mayWrite(name, args); } catch { /* not sampled */ }
         if (!sampled) return run();
         if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name, sampledStatements(name, args)) }); return run(); }
+        // Write sampling is off inside transactions: the write runs as with sampling off, nothing it sends is held, and its arguments are not read.
+        if (ctx.inTransaction) { uncomparable(name, 'in_transaction'); return run(); }
         // Read as plain data only: a getter, a Proxy, a class instance (a query builder) or a callable value is never read by the shadow, and that sample is not compared.
         if (!plainArgs(args)) { uncomparable(name, 'unreadable_args'); return run(); }
-        const scope = ctx.inTransaction && !ctx.nested ? ctx.scope as Scope | undefined : undefined; // every pilot write of an outermost transaction is compared after its commit
-        if (ctx.inTransaction && !scope) { uncomparable(name, 'in_transaction'); return run(); }
-        return scope ? inTransaction(scope, ctx.engine, name, args, run) : atRoot(ctx.engine, name, args, run);
+        return atRoot(ctx.engine, name, args, run);
       };
     },
     scope(root, opts) {

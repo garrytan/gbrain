@@ -182,26 +182,55 @@ function taggedText(strings: readonly string[], args: readonly unknown[], option
   return { text: state.unreadable ? `${UNREADABLE_DRIVER_SQL} ${text}` : text, params: state.params };
 }
 type RenderState = { params: unknown[]; unreadable: boolean };
-const isQueryFragment = (v: unknown): v is { strings: string[]; args: unknown[] } =>
-  v instanceof Promise && Array.isArray((v as { strings?: unknown }).strings) && Array.isArray((v as { args?: unknown }).args);
+/** What `dataOf` returns for a property only an accessor (a getter the caller wrote) or a Proxy could give: the shadow never runs either. */
+const ACCESSOR = Symbol('accessor');
+/** A data property of `o`, own or inherited, read from its descriptor: a getter or a Proxy trap never runs (ACCESSOR instead); absent is undefined. */
+function dataOf(o: object, key: PropertyKey): unknown {
+  for (let p: object | null = o; p; p = Object.getPrototypeOf(p)) {
+    if (types.isProxy(p)) return ACCESSOR;
+    const d = Object.getOwnPropertyDescriptor(p, key);
+    if (d) return 'value' in d ? d.value : ACCESSOR;
+  }
+  return undefined;
+}
+const isObjectLike = (v: unknown): v is object => v !== null && (typeof v === 'object' || typeof v === 'function');
+/** A postgres.js query used as a fragment: its `strings` and `args` read as data, never through a getter. */
+function fragmentOf(v: unknown): { strings: string[]; args: unknown[] } | undefined {
+  if (!isObjectLike(v) || types.isProxy(v) || !types.isPromise(v)) return undefined;
+  const strings = dataOf(v, 'strings'); const args = dataOf(v, 'args');
+  return Array.isArray(strings) && Array.isArray(args) ? { strings, args } : undefined;
+}
 function renderTagged(strings: readonly string[], args: readonly unknown[], state: RenderState, options: unknown): string {
   let text = strings[0] ?? '';
   for (let i = 1; i < strings.length; i++) text += renderValue(text, args[i - 1], state, options) + strings[i];
   return text;
 }
+/**
+ * One value of a tagged template, read as postgres.js reads it but without running caller code: every property comes from its descriptor (`dataOf`), and a
+ * value the shadow could read only through a getter or a Proxy makes the statement unreadable (UNREADABLE_DRIVER_SQL) while the driver still gets the value itself.
+ */
 function renderValue(before: string, value: unknown, state: RenderState, options: unknown): string {
-  if (isQueryFragment(value)) return renderTagged(value.strings, value.args, state, options);
-  if (Array.isArray(value) && isQueryFragment(value[0])) {
-    return value.map((q) => { if (isQueryFragment(q)) return ' ' + renderTagged(q.strings, q.args, state, options); state.unreadable = true; return ''; }).join('');
+  if (isObjectLike(value) && types.isProxy(value)) { state.unreadable = true; return ''; }
+  const fragment = fragmentOf(value);
+  if (fragment) return renderTagged(fragment.strings, fragment.args, state, options);
+  if (Array.isArray(value) && fragmentOf(dataOf(value, 0))) {
+    let text = '';
+    for (let i = 0; i < value.length; i++) { const q = fragmentOf(dataOf(value, i)); if (q) text += ' ' + renderTagged(q.strings, q.args, state, options); else state.unreadable = true; }
+    return text;
   }
-  const kind = value && typeof value === 'object' ? (value as object).constructor?.name : undefined;
-  if (kind === 'Identifier' && typeof (value as { value?: unknown }).value === 'string') return (value as { value: string }).value;
-  if (kind === 'Parameter') { state.params.push((value as { value?: unknown }).value); return `$${state.params.length}`; }
-  // A column builder (`sql({...})`, `sql(rows)`) is never built here: building runs it, and postgres.js builds it again when it sends the statement. The follower
-  // and the sampler read the statement as unparsable (an invalidation, a write), never as a read.
-  if (kind === 'Builder' || (value && typeof value === 'object' && typeof (value as { build?: unknown }).build === 'function')) {
-    state.unreadable = true;
-    return '';
+  if (isObjectLike(value) && typeof value === 'object') {
+    const ctor = dataOf(value, 'constructor');
+    const kind = isObjectLike(ctor) && !types.isProxy(ctor) ? dataOf(ctor, 'name') : undefined;
+    const inner = dataOf(value, 'value');
+    if (kind === 'Identifier' && typeof inner === 'string') return inner;
+    if (kind === 'Parameter' && inner !== ACCESSOR) { state.params.push(inner); return `$${state.params.length}`; }
+    // A column builder (`sql({...})`, `sql(rows)`) is never built here: building runs it, and postgres.js builds it again when it sends the statement. The follower
+    // and the sampler read the statement as unparsable (an invalidation, a write), never as a read. So is any value whose `build` only a getter could say.
+    const build = dataOf(value, 'build');
+    if (kind === 'Builder' || kind === ACCESSOR || ctor === ACCESSOR || inner === ACCESSOR || build === ACCESSOR || typeof build === 'function') {
+      state.unreadable = true;
+      return '';
+    }
   }
   state.params.push(value);
   return `$${state.params.length}`;
@@ -264,8 +293,9 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
       const out = Reflect.apply(fn, raw, args);
       const strings = args[0] as { raw?: unknown } | undefined;
       if (!Array.isArray(strings) || !Array.isArray(strings.raw)) return out;
-      const { text, params } = taggedText(strings as string[], args.slice(1), raw.options);
-      return lazy(out, text, params);
+      let rendered: { text: string; params: unknown[] };
+      try { rendered = taggedText(strings as string[], args.slice(1), raw.options); } catch { rendered = { text: UNREADABLE_DRIVER_SQL, params: [] }; } // the shadow never fails a statement
+      return lazy(out, rendered.text, rendered.params);
     },
     get(handleTarget, prop) {
       const value = Reflect.get(handleTarget, prop, handleTarget);
@@ -289,11 +319,11 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   // Bound functions cached per member, re-bound when the primary replaces a member (the factory wraps disconnect).
   const cache = new Map<PropertyKey, { original: Function; wrapped: Function }>();
   /**
-   * The engine every member runs on. With write sampling on, a facade of `engine` whose driver handle is held (statement-hold.ts): inside a transaction by the
-   * transaction's hold, outside one by the hold of the sampled write whose call this is. The sampler's own reads (preimage, read-back) and its scopes use `engine`
-   * itself, which nothing holds. With sampling off, `engine` itself: nothing changes.
+   * The engine every member runs on. With write sampling on, outside a transaction, a facade of `engine` whose driver handle is held (statement-hold.ts) by the
+   * hold of the sampled write whose call this is. The sampler's own reads (preimage, read-back) use `engine` itself, which nothing holds. Inside a transaction,
+   * and with sampling off, `engine` itself: write sampling is off inside transactions, so nothing there is held.
    */
-  const self: E = opts.writes?.samples() ? holdFacade(engine, inTransaction ? () => txWrites?.scope?.hold : rootHoldOf(engine), !inTransaction) : engine;
+  const self: E = opts.writes?.samples() && !inTransaction ? holdFacade(engine, rootHoldOf(engine), true) : engine;
 
   const use = (op: string, field: UsageField): void => { try { sink.use?.(op, field); } catch { /* fail open */ } };
 
@@ -351,7 +381,9 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     // A nested transaction (a savepoint) keeps its own mark and hands it to the enclosing one only when it succeeds, so a write
     // that a caught inner rollback undid does not make the outer transaction look like it wrote.
     const outer = txWrites;
-    const scope = outer ? outer.scope : opts.writes?.scope(engine);
+    // Write sampling is off inside transactions: no sampler scope is opened, so nothing a transaction sends is held, noted or read by the sampler, and the sampler
+    // adds no statement (savepoint, preimage read, pin) to it. A pilot write made in one is counted uncomparable (`in_transaction`) and runs as with sampling off.
+    const scope = undefined as TxScope | undefined;
     const writes: TxWrites = { wrote: false, scope, nested: !!outer, path: outer && scope ? [...outer.path, scope.open()] : [] };
     const call = (scope: Frame | null) => fn.apply(self, [
       (tx: BrainEngine) => beforeCommit(drained(() => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, sink, opts, true, scope, writes) : tx), writes.scope, !outer), tx, outer ? undefined : writes.scope),
@@ -468,9 +500,9 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const quietSink: ShadowSink = { ...sink, active: () => false };
     return new Proxy(conn, { get: (target, prop) => (prop !== 'transaction' ? Reflect.get(target, prop, target) : function laneTransaction(callback: unknown, ...rest: unknown[]) {
       if (typeof callback !== 'function') return target.transaction(callback, ...rest);
-      const scope = opts.writes!.scope(engine, { followed: false }); // the lane's writes are not published to the follower: they do not move the write counter
-      const writes: TxWrites = { wrote: false, scope, nested: false, path: [] };
-      return committed(target.transaction((tx: BrainEngine) => beforeCommit(drained(() => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, quietSink, quiet, true, null, writes) : tx), scope, true), tx, scope), ...rest), scope);
+      // No sampler scope (write sampling is off inside transactions): its pilot writes are counted uncomparable (`in_transaction`), and nothing in it is held.
+      const writes: TxWrites = { wrote: false, nested: false, path: [] };
+      return target.transaction((tx: BrainEngine) => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, quietSink, quiet, true, null, writes) : tx), ...rest);
     }) });
   };
 

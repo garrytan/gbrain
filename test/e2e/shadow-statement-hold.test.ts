@@ -9,6 +9,9 @@
  * 3. Existing coverage: test/e2e/shadow-write-compare.test.ts pins p11-1/3/4/5 and the r3/r4 residual; none drives a late-read option, a column builder, a
  *    Proxy, a subarray, a detached view, a callable options object, statement order across a hold or a held statement's error.
  * 4. No production seam: the real wrapShadowEngine + createWriteSampler at rate 1 on a real Postgres clone; a second session's table lock blocks the preimage read.
+ * Under ruling EMBER-lane12:0055-PST C, write sampling is off inside transactions: a write there is booked in_transaction at its call, with no preimage read,
+ * so nothing in a transaction is held. The in-transaction tests below now pin that (a statement behind a sampled write is never held, and sampling on saves
+ * what sampling off saves); the hold itself remains only at the root (p12-4 here, test/e2e/shadow-root-overtake.test.ts).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
@@ -71,7 +74,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
     const strip = (r: unknown) => { const o = (typeof r === 'string' ? JSON.parse(r) : r) as Record<string, unknown>; for (const k of Object.keys(o)) if (/_at$|uuid|revision/.test(k)) delete o[k]; return o; };
     return { pages: pages.map((x) => strip(x.r)), links: links.map((x) => strip(x.r)) };
   };
-  /** A sampled write that closes the transaction's hold: the statements sent right after it are held until its preimage read ends. */
+  /** A sampled write in the transaction: on master it closed the transaction's hold; now it is booked in_transaction at its call and holds nothing. */
   const closeGate = (tx: BrainEngine) => tx.setPageEmbeddingSignature(ACME, { sourceId: 'default', signature: 'gate:1' } as never);
   /** Another session's ACCESS EXCLUSIVE lock on links (sampling on only): the preimage read waits on it until `release`. */
   const lockLinks = async (e: BrainEngine, on: boolean) => {
@@ -83,13 +86,17 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
       WHERE NOT l.granted AND c.relname = 'links' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`))[0]!.n) >= 1;
     return { locker, release, reading };
   };
-  /** Runs `body` in a transaction whose hold a sampled write closed and whose preimage read is blocked (sampling on); the lock is released after `body`'s sync part plus a turn. */
+  /**
+   * Runs `body` in a transaction behind a sampled write while another session locks links (sampling on). On master the write's preimage read waited on the
+   * lock and held `body`'s statements; now no read is sent (none waits on the lock) and `body` runs at once. The lock is released after `body`'s sync part plus a turn.
+   */
   const held = async (e: BrainEngine, wrapped: BrainEngine, on: boolean, body: (tx: BrainEngine) => Promise<unknown> | unknown) => {
     const lock = await lockLinks(e, on);
     try {
       await wrapped.transaction(async (tx: BrainEngine) => {
         const gate = closeGate(tx);
-        await untilAsync(lock.reading);
+        await tick(50);
+        if (on) expect(await lock.reading()).toBe(false); // no sampler read waits on the lock (master: the preimage read did)
         const call = Promise.resolve().then(() => body(tx));
         call.catch(() => undefined); // its caller sees the outcome in Promise.all below
         await tick(20);
@@ -110,7 +117,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
   };
 
   // p12-1: putPage reads opts.sourceId again after its awaits (engine-sql/pages.ts), so a change made after the call reaches the upsert with sampling off.
-  test('(p12-1) an inline tx.putPage whose sourceId its caller changes after the call writes the page where sampling off writes it, and the sample is args_changed', async () => {
+  test('(p12-1) an inline tx.putPage whose sourceId its caller changes after the call writes the page where sampling off writes it, and is booked in_transaction (master: args_changed)', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -129,7 +136,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
     const off = await run(0); const on = await run(1);
     expect(off.rows).toEqual([['default', false], ['src-b', true]]);
     expect(on.rows).toEqual(off.rows);
-    expect(on.samples).toEqual([['uncomparable', 'args_changed']]);
+    expect(on.samples).toEqual([['uncomparable', 'in_transaction']]);
   }, 120_000);
 
   const inlineVariants: Record<string, () => { opts: unknown; after?: () => void }> = {
@@ -206,7 +213,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
     }
   }, 120_000);
 
-  test('(p12-6) a held tx.sql.unsafe whose parameter array has a getter at index 0 reads it as often as sampling off and saves the same value', async () => {
+  test('(p12-6) a tx.sql.unsafe behind a sampled write in a transaction (master: held) whose parameter array has a getter at index 0 reads it as often as sampling off and saves the same value', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -225,7 +232,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
     expect(on).toEqual(off);
   }, 120_000);
 
-  test('(p12-8) a held tagged UPDATE with a column builder builds it as often as sampling off and saves the same title, the follower on', async () => {
+  test('(p12-8) a tagged UPDATE behind a sampled write in a transaction (master: held) with a column builder builds it as often as sampling off and saves the same title, the follower on', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -253,7 +260,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
     'Proxy over a plain object (p12-10)': () => ({ v: new Proxy({ n: 1 }, { get: (t, k) => (k === 'n' ? 2 : Reflect.get(t, k)) }) }),
     'getter that changes a later field (p12-11)': () => { const row = { n: 0 }; return { first: { get x() { row.n = 1; return 'x'; } }, row }; },
   };
-  for (const name of Object.keys(payloads)) test(`a held JSONB parameter is serialized by the driver, never copied by the shadow: ${name} saves what sampling off saves`, async () => {
+  for (const name of Object.keys(payloads)) test(`a JSONB parameter behind a sampled write in a transaction (master: held) is serialized by the driver, never copied by the shadow: ${name} saves what sampling off saves`, async () => {
     const patched = name.includes('built-in prototype');
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
@@ -272,7 +279,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
     expect(on).toEqual(off);
   }, 120_000);
 
-  test('(p12-12) a held JSONB parameter holding a detached Uint8Array is sent as sampling off sends it, no TypeError; a sibling changed while it waits is the named residual', async () => {
+  test('(p12-12) a JSONB parameter holding a detached Uint8Array behind a sampled write in a transaction is sent as sampling off sends it, no TypeError; a sibling changed after the call is not sent (the master residual is gone: nothing in a transaction is held)', async () => {
     const detached = () => { const u = new Uint8Array(new ArrayBuffer(1)); structuredClone(u.buffer, { transfer: [u.buffer] }); return u; };
     const run = async (rate: 0 | 1, change: boolean) => {
       const f = await fresh();
@@ -296,10 +303,10 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
     const offChanged = await run(0, true); const onChanged = await run(1, true);
     expect(offChanged.fm.label).toBe('as called');
     expect(onChanged.failed).toBe('');
-    expect(onChanged.fm.label).toBe('changed while held'); // the residual: values serialized when the held statement is sent
+    expect(onChanged.fm.label).toBe('as called'); // master: 'changed while held' (values serialized when the held statement was sent); no hold in a transaction now
   }, 120_000);
 
-  test('statements held behind a sampled write are sent in the order sampling off sends them, across executeRaw, sql.unsafe, a tagged template and a nested transaction', async () => {
+  test('statements behind a sampled write in a transaction (master: held) are sent in the order sampling off sends them, across executeRaw, sql.unsafe, a tagged template and a nested transaction', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -323,16 +330,17 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
     expect(on).toEqual(off);
   }, 120_000);
 
-  test('a hold opens when the preimage read reaches its limit, not later: a held statement is sent within the limit plus a margin while the lock is still held', async () => {
+  test('a statement after a sampled write in a transaction is never held: it is sent at once while another session still locks links (master: held up to the preimage limit)', async () => {
     const f = await fresh();
     try {
-      const { wrapped } = prod(f.e, 1, 300);
+      const { wrapped, inbox } = prod(f.e, 1, 300);
       const lock = await lockLinks(f.e, true);
       let sentAfter = -1;
       try {
         await wrapped.transaction(async (tx: BrainEngine) => {
           const gate = closeGate(tx);
-          await untilAsync(lock.reading);
+          await tick(50);
+          expect(await lock.reading()).toBe(false); // no preimage read waits on the lock
           const t0 = Date.now();
           await tx.executeRaw('UPDATE pages SET emotional_weight = 0.25 WHERE slug = $1', [ALICE]);
           sentAfter = Date.now() - t0;
@@ -341,12 +349,13 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
         });
       } finally { lock.release(); await lock.locker; }
       expect(sentAfter).toBeGreaterThanOrEqual(0);
-      expect(sentAfter).toBeLessThan(1_200);
+      expect(sentAfter).toBeLessThan(300); // within the 300 ms preimage limit master waited for
       expect((await weightsOf(f.e))[ALICE]).toBe('0.25');
+      expect(ofOp(inbox, 'setPageEmbeddingSignature').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]);
     } finally { await f.close(); }
   }, 120_000);
 
-  test('a held statement that fails keeps the caller\'s savepoint and rollback: a caught nested failure leaves the transaction usable, and a thrown error rolls back everything', async () => {
+  test('a statement behind a sampled write in a transaction (master: held) that fails keeps the caller\'s savepoint and rollback: a caught nested failure leaves the transaction usable, and a thrown error rolls back everything', async () => {
     const run = async (rate: 0 | 1, rollback: boolean) => {
       const f = await fresh();
       try {

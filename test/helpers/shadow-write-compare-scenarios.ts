@@ -43,10 +43,6 @@ import { encodeArgs } from '../../src/shadow/codec.ts';
 import { ensureEpoch, readEpoch } from '../../src/shadow/evidence-epoch.ts';
 import { withEnv } from './with-env.ts';
 import { withStoredSlug } from '../../src/core/utils.ts';
-import { randomUUID } from 'node:crypto';
-import { claimPersistenceEffect } from '../../src/core/persistence/effect-journal.ts';
-import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
-import { lockCounters } from '../../src/core/persistence/journal.ts';
 import { fillSeedFixture as fillSharedFixture, seedInto } from './shadow-seed-fixture.ts';
 
 
@@ -288,17 +284,19 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(readdirSync(out.scratch)).toEqual([]); // every scratch store is deleted
     }, 120_000);
 
-    test('a link write and a page edit inside a transaction are replayed after the commit and counted comparable (master counted the link write in_transaction and the pipelined edit in_transaction_busy)', async () => {
+    test('a link write and a page edit inside a transaction are not compared (write sampling is off inside transactions, ruling 0055 C): each is booked uncomparable (in_transaction) at its call, and both commit', async () => {
       const out = await replay(async (e, sampled) => {
         await e.transaction(async (tx) => { await tx.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'mentions', context: 'in a transaction' }]); }); await sampled(1);
         const snapshot = await primary().readPageSnapshot('companies/acme-example');
         await e.transaction(async (tx) => { await Promise.all([tx.createVersion('companies/acme-example', { sourceId: 'default', preimage: snapshot } as never), tx.putPage('companies/acme-example', page('Acme Edited'), { sourceId: 'default', inline: true })]); }); await sampled(3);
       }, 3);
-      expect(out.inbox.map((e) => [e.op, e.outcome])).toEqual([['addLinksBatch', undefined], ['createVersion', 'capability_missing'], ['putPage', undefined]]); // the version row is a family the pilot does not compare
-      expect(out.tally).toMatchObject({ comparable: 2, unexplained_difference: 0, uncomparable: 0, capability_missing: 1 });
+      expect(out.inbox.map((e) => [e.op, e.outcome, e.reason])).toEqual([['addLinksBatch', 'uncomparable', 'in_transaction'], ['createVersion', 'capability_missing', undefined], ['putPage', 'uncomparable', 'in_transaction']]); // the version row is a family the pilot does not compare
+      expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, capability_missing: 1 });
+      expect((await primary().getPage('companies/acme-example'))?.title).toBe('Acme Edited');
+      expect((await primary().getLinks('people/alice-example')).some((l) => l.to_slug === 'companies/acme-example' && l.link_type === 'mentions')).toBe(true);
     }, 120_000);
 
-    test('addLink, removeLink and deletePage inside a transaction are replayed after the commit and counted comparable; rolled back, they leave no sample and no change', async () => {
+    test('addLink, removeLink and deletePage inside a transaction are booked uncomparable (in_transaction) at their call and never replayed; rolled back, they leave no change (a rolled-back write is still booked: it is booked before it runs)', async () => {
       const out = await replay(async (e, sampled) => {
         await e.transaction(async (tx) => { await tx.addLink('people/alice-example', 'companies/acme-example', 'in a transaction', 'member_of'); }); await sampled(1);
         await e.transaction(async (tx) => { await tx.removeLink('people/alice-example', 'companies/acme-example', 'member_of'); }); await sampled(2);
@@ -306,10 +304,11 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
           await expect(e.transaction(async (tx) => { await undo(tx); throw new Error('roll back'); })).rejects.toThrow('roll back');
         }
         expect(await primary().getPage('people/alice-example')).not.toBeNull();
-        await e.transaction(async (tx) => { await tx.deletePage('people/alice-example'); }); await sampled(3);
-      }, 3);
-      expect(out.inbox.map((e) => [e.op, e.outcome])).toEqual([['addLink', undefined], ['removeLink', undefined], ['deletePage', undefined]]); // the rolled-back ones sent nothing
-      expect(out.tally).toMatchObject({ comparable: 3, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
+        await e.transaction(async (tx) => { await tx.deletePage('people/alice-example'); }); await sampled(6);
+        expect(await primary().getPage('people/alice-example')).toBeNull();
+      }, 6);
+      expect(out.inbox.map((e) => [e.op, e.reason])).toEqual([['addLink', 'in_transaction'], ['removeLink', 'in_transaction'], ['addLink', 'in_transaction'], ['removeLink', 'in_transaction'], ['deletePage', 'in_transaction'], ['deletePage', 'in_transaction']]);
+      expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 6, capability_missing: 0 });
     }, 120_000);
 
     test('forty samples handed to the child together all wait their turn and are replayed: none is shed queue_full (master kept 16 and shed the rest)', async () => {
@@ -739,21 +738,20 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const [row] = await primary().executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', ['companies/acme-example']);
       await wrapped.transaction(async (tx) => { await tx.stripStaleFrontmatterKeys({ sourceId: 'default', ids: [Number(row!.id)] }); });
       await until(() => inbox.length >= 3);
-      expect(inbox[0]).toMatchObject({ op: 'setEmotionalWeightBatch', moved: false });
-      expect(inbox[0]!.pre).toBeDefined();
+      expect([inbox[0]!.op, inbox[0]!.outcome, inbox[0]!.reason, inbox[0]!.pre]).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'in_transaction', undefined]); // write sampling is off inside transactions (ruling 0055 C)
       expect(inbox.slice(1).map((e) => [e.op, e.outcome, e.reason, e.pre])).toEqual([['setPageEmbeddingSignature', 'uncomparable', 'in_transaction', undefined], ['stripStaleFrontmatterKeys', 'capability_missing', undefined, undefined]]);
       return inbox;
     };
 
-    test('a B1 member in the outermost transaction is sampled after the commit; in a nested transaction it is uncomparable (in_transaction); the id-named one is capability_missing (ruling C2)', async () => {
+    test('a B1 member in the outermost transaction and in a nested one is uncomparable (in_transaction: write sampling is off inside transactions, ruling 0055 C); the id-named one is capability_missing (ruling C2)', async () => {
       await b1InTransactions();
     }, 60_000);
 
-    (ctx.addon ? test : test.skip)('and the scratch replay counts the outermost one comparable, the nested one uncomparable and the id-named one capability_missing', async () => {
+    (ctx.addon ? test : test.skip)('and the scratch replay counts the outermost and the nested one uncomparable and the id-named one capability_missing', async () => {
       const inbox = await b1InTransactions();
       const dir = ctx.tempDir(); const on = tallyOn(dir);
       await settle(createWriteComparer({ dir, tally: on.tally, alive: () => true, load: { ok: true, addon: addonOf() } as never, scratchRoot: ctx.tempDir() }), inbox);
-      expect(on.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 1, capability_missing: 1 });
+      expect(on.counts()).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, capability_missing: 1 });
     }, 60_000);
 
     test('only a comparable verdict counts toward criterion 5: every other outcome adds nothing to comparable, and the row stays closed', async () => {
@@ -1218,13 +1216,17 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     }, 60_000);
   });
 
-  describe('a putPage inside a transaction (put_page, sync import) is compared after the commit', () => {
+  // Write sampling is off inside transactions (ruling EMBER-lane12:0055 C): a pilot write in one is booked uncomparable (in_transaction) at its call, with no
+  // preimage read, no hold and no read-back, and runs as with sampling off. These scenarios used to pin the after-commit comparison; each now pins that booking and
+  // that every row the transaction writes commits (or rolls back) as it would with sampling off.
+  describe('a putPage inside a transaction (put_page, sync import) is not compared: it is booked in_transaction and runs as with sampling off', () => {
     const putEvents = (inbox: WriteEvent[]) => inbox.filter((e) => e.op === 'putPage');
     const verdicts = (inbox: WriteEvent[]) => putEvents(inbox).map((e) => [e.outcome ?? 'sample', e.reason]);
     const sampleOf = async (inbox: WriteEvent[], n = 1) => { await until(() => putEvents(inbox).length >= n); return putEvents(inbox); };
     const fresh = async () => { await ctx.reset(); await fillSeedFixture(primary()); return rig(); };
+    const IN_TX = ['uncomparable', 'in_transaction'];
 
-    test('an earlier write in the transaction to a page, link, chunk, tag or raw row is uncomparable (in_transaction_prior_write)', async () => {
+    test('a putPage after an earlier write in the transaction to a page, link, chunk, tag or raw row is uncomparable (in_transaction) and commits', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const priors: Array<(tx: BrainEngine) => Promise<unknown>> = [
         (tx) => tx.addTag('people/alice-example', 'team'),
@@ -1237,50 +1239,64 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         const { inbox, wrapped } = rig();
         await wrapped.transaction(async (tx) => { await prior(tx); await tx.putPage('people/new-example', page('New Example')); });
         await sampleOf(inbox);
-        expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction_prior_write']]);
+        expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction']]);
+        expect(putEvents(inbox)[0]!.pre).toBeUndefined();
+        expect((await primary().getPage('people/new-example'))?.title).toBe('New Example');
+        await primary().deletePage('people/new-example');
       }
     }, 60_000);
 
-    test('two writes to one page, sampled or not, and a link write touching the page, are uncomparable', async () => {
+    test('two writes to one page, sampled or not, and a link write touching the page, are uncomparable (in_transaction), one booking per sampled write', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       let { inbox, wrapped } = rig();
       await wrapped.transaction(async (tx) => { await tx.putPage('people/dora-example', page('Dora One')); await tx.putPage('people/dora-example', page('Dora Two')); });
       await sampleOf(inbox, 2);
-      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction_same_page'], ['uncomparable', 'in_transaction_same_page']]);
+      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction'], ['uncomparable', 'in_transaction']]);
+      expect((await primary().getPage('people/dora-example'))?.title).toBe('Dora Two');
       let n = 0; // the second write to the page is not sampled; the first still cannot be compared
       ({ inbox, wrapped } = rig({ random: () => (n++ === 0 ? 0 : 1) }));
       await wrapped.transaction(async (tx) => { await tx.putPage('people/dora-example', page('Dora Three')); await tx.putPage('people/dora-example', page('Dora Four')); });
       await sampleOf(inbox);
-      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction_same_page']]);
+      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction']]);
+      expect((await primary().getPage('people/dora-example'))?.title).toBe('Dora Four');
       ({ inbox, wrapped } = rig());
       await wrapped.transaction(async (tx) => { await tx.putPage('people/ella-example', page('Ella Example')); await tx.addLink('people/ella-example', 'companies/acme-example', 'x', 'invests_in'); });
       await sampleOf(inbox);
-      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction_later_write']]);
+      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction']]);
+      expect(inbox.map((e) => [e.op, e.reason])).toEqual([['putPage', 'in_transaction'], ['addLink', 'in_transaction']]);
     }, 60_000);
 
-    test('a rolled-back transaction drops its samples: nothing is counted and nothing is replayed', async () => {
+    test('a rolled-back transaction leaves no change; its sampled write was already booked in_transaction at its call (nothing is replayed either way)', async () => {
       const { inbox, wrapped } = await fresh();
       await expect(wrapped.transaction(async (tx) => { await tx.putPage('people/eve-example', page('Eve Example')); throw new Error('roll back'); })).rejects.toThrow('roll back');
-      await new Promise((r) => setTimeout(r, 300));
-      expect(putEvents(inbox)).toEqual([]);
+      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction']]);
       expect(await primary().getPage('people/eve-example')).toBeNull();
       await wrapped.transaction(async (tx) => { await tx.putPage('people/eve-example', page('Eve Example')); });
-      expect((await sampleOf(inbox)).length).toBe(1); // the committed one is sampled, with its rows
+      expect(verdicts(await sampleOf(inbox, 2))).toEqual([['uncomparable', 'in_transaction'], ['uncomparable', 'in_transaction']]);
+      expect(putEvents(inbox).every((e) => e.pre === undefined)).toBe(true);
+      expect((await primary().getPage('people/eve-example'))?.title).toBe('Eve Example');
     }, 60_000);
 
-    test('nothing is sent before the commit, and a sample is sent with the rows read before the write', async () => {
+    test('the booking is sent at the call, before the commit, with no rows read: the shadow reads nothing inside a transaction', async () => {
       const { inbox, wrapped } = await fresh();
-      await wrapped.transaction(async (tx) => {
-        await tx.putPage('companies/acme-example', page('Acme Renamed'));
-        await new Promise((r) => setTimeout(r, 200));
-        expect(putEvents(inbox)).toEqual([]);
-      });
-      const [event] = await sampleOf(inbox);
-      expect(event!.pre!.pages.map((p) => p.title)).toEqual(expect.arrayContaining(['Acme Example'])); // the row before the write, not after
-      expect(event!.moved).toBe(false);
+      let reads = 0;
+      const original = primary().executeRaw as (...a: unknown[]) => Promise<unknown>; // the transaction's engine inherits this member (as in the preimage-failure scenario below)
+      const spy = spyOn(primary(), 'executeRaw').mockImplementation(function (this: unknown, sql: unknown, ...rest: unknown[]) {
+        if (typeof sql === 'string' && sql.includes('shadow write preimage')) reads++;
+        return (original as Function).call(this, sql, ...rest);
+      } as never);
+      try {
+        await wrapped.transaction(async (tx) => {
+          await tx.putPage('companies/acme-example', page('Acme Renamed'));
+          expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction']]);
+        });
+      } finally { spy.mockRestore(); }
+      expect(reads).toBe(0);
+      expect(putEvents(inbox)[0]!.pre).toBeUndefined();
+      expect((await primary().getPage('companies/acme-example'))?.title).toBe('Acme Renamed');
     }, 60_000);
 
-    test('a writer between the commit and the read-back leaves the sample uncomparable (moved), never comparable', async () => {
+    test('a writer after the commit cannot reach the sample: there is no read-back, and it is uncomparable (in_transaction), never comparable', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       let gen = 0; // PGLite has no data fence (one process writes): the serving process\'s write count says it; Postgres is caught by the fence alone
       const { inbox, wrapped } = rig(ctx.kind === 'pglite' ? { generation: () => gen } : {});
@@ -1290,12 +1306,12 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       try {
         await wrapped.transaction(async (tx) => { await tx.putPage('companies/acme-example', page('Acme Renamed')); });
         const events = await sampleOf(inbox);
-        expect(events[0]!.moved).toBe(true);
-        expect(await tallyOf(events)).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { moved: 1 } });
+        expect(once).toBe(true); // no read-back ran
+        expect(await tallyOf(events)).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { in_transaction: 1 } });
       } finally { hook.restore(); }
     }, 60_000);
 
-    test('an option the Rust store does not take is uncomparable (unknown_option), in a transaction or not; the ones it takes are not; the list is the store\'s own', async () => {
+    test('an option the Rust store does not take is uncomparable (unknown_option) outside a transaction; inside one every putPage is in_transaction; the list is the store\'s own', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const unknown = [{ reuseSegments: {} }, { prepare: () => undefined }, { sourceId: 'default', somethingNew: 1 }];
       for (const opts of unknown) {
@@ -1305,19 +1321,19 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
           else await wrapped.putPage('people/opt-example', page('Opt Example'), opts as never);
           await sampleOf(inbox);
           // A function value is never read by the shadow side: the write is booked before its options are looked at.
-          expect(verdicts(inbox)).toEqual([['uncomparable', 'prepare' in opts ? 'unreadable_args' : 'unknown_option']]);
+          expect(verdicts(inbox)).toEqual([['uncomparable', inTransaction ? 'in_transaction' : 'prepare' in opts ? 'unreadable_args' : 'unknown_option']]);
         }
       }
       const { inbox, wrapped } = rig();
       await wrapped.transaction(async (tx) => { await tx.putPage('people/opt-example', page('Opt Example'), { sourceId: 'default', inline: true }); });
       await sampleOf(inbox);
-      expect(verdicts(inbox)).toEqual([['sample', undefined]]); // a full sample: its rows go to the replay
+      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction']]); // options it takes, but in a transaction: not compared
       const source = readFileSync(join(import.meta.dir, '..', '..', 'src', 'core', 'rust-engine', 'store-members', 'pages.ts'), 'utf8');
       const taken = /takeOptions\('putPage', opts, \[([^\]]*)\], \[([^\]]*)\]\)/.exec(source)!.slice(1).flatMap((list) => [...list.matchAll(/'([A-Za-z]+)'/g)].map((m) => m[1]));
       expect([...PUT_PAGE_OPTIONS].sort()).toEqual(taken.sort());
     }, 60_000);
 
-    test('a preimage read that fails on the database leaves the transaction usable: the write and a later one commit, and the sample is uncomparable', async () => {
+    test('a preimage read that would fail on the database is never sent inside a transaction: the write and a later one commit, and the sample is in_transaction', async () => {
       const { inbox, wrapped } = await fresh();
       const original = primary().executeRaw as (...a: unknown[]) => Promise<unknown>; // the transaction's engine inherits this member, so it is called with the caller's own `this`
       const spy = spyOn(primary(), 'executeRaw').mockImplementation(function (this: unknown, sql: unknown, ...rest: unknown[]) {
@@ -1329,7 +1345,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect((await primary().getPage('people/gus-example'))?.title).toBe('Gus Example');
       expect(await primary().getTags('people/gus-example')).toEqual(['kept']);
       await sampleOf(inbox);
-      expect(verdicts(inbox)).toEqual([['uncomparable', 'preimage_unreadable']]);
+      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction']]);
     }, 60_000);
 
     test('a member that returns a plain value is not held while the preimage is read (it returns its function, never a promise)', async () => {
@@ -1345,7 +1361,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect((await sampleOf(inbox)).length).toBe(1);
     }, 60_000);
 
-    test('a write that is not alone on the transaction waits for the calls ahead of it before its savepoint: concurrent inline page writes and a pipelined version row all survive the commit, and each write is compared', async () => {
+    test('concurrent inline page writes and a pipelined version row in one transaction all run at their call and survive the commit; each sampled write is in_transaction', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       await primary().putPage('people/kim-example', page('Kim Example'));
       const { inbox, wrapped } = rig();
@@ -1362,34 +1378,37 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect((await primary().getPage('people/kim-example'))?.title).toBe('Kim Renamed');
       expect(await primary().getVersions('people/kim-example')).toHaveLength(1); // the version row is not rolled back with a savepoint
       await sampleOf(inbox, 3);
-      expect(verdicts(inbox)).toEqual([['sample', undefined], ['sample', undefined], ['sample', undefined]]); // master: the two that were not alone were in_transaction_busy
+      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction'], ['uncomparable', 'in_transaction'], ['uncomparable', 'in_transaction']]);
     }, 60_000);
 
-    test('a member that is queued behind the preimage read waits its turn and is compared too, and nothing it sends is lost', async () => {
+    test('two page writes started together in one transaction both commit, and nothing either sends is lost; each is in_transaction', async () => {
       const { inbox, wrapped } = await fresh();
       await wrapped.transaction(async (tx) => {
         const first = tx.putPage('people/ned-example', page('Ned Example'), { sourceId: 'default', inline: true });
-        const second = tx.putPage('people/oli-example', page('Oli Example'), { sourceId: 'default', inline: true }); // held by the gate: not started
+        const second = tx.putPage('people/oli-example', page('Oli Example'), { sourceId: 'default', inline: true });
         await Promise.all([first, second]);
       });
       expect(await primary().getPage('people/ned-example')).not.toBeNull();
       expect(await primary().getPage('people/oli-example')).not.toBeNull();
       await sampleOf(inbox, 2);
-      expect(verdicts(inbox)).toEqual([['sample', undefined], ['sample', undefined]]); // master: the second was in_transaction_busy
+      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction'], ['uncomparable', 'in_transaction']]);
     }, 60_000);
 
-    test('writes of a rolled-back nested transaction are forgotten: a stamp it made is neither a later write nor replayed, and the outer sample stays', async () => {
+    test('a rolled-back nested transaction undoes its stamp and link and leaves the outer page write; every sampled write is in_transaction and nothing is replayed', async () => {
       const { inbox, wrapped } = await fresh();
       await wrapped.transaction(async (tx) => {
         await tx.putPage('people/pia-example', page('Pia Example'));
         await tx.transaction(async (nested) => { await nested.updatePageContextualRetrievalState('people/pia-example', 'default', 'title', null); await nested.addLink('people/pia-example', 'companies/acme-example', 'x', 'invests_in'); throw new Error('roll back'); }).catch(() => undefined);
       });
       const [event] = await sampleOf(inbox);
-      expect(event!.outcome).toBeUndefined(); // a full sample: the undone link write and stamp are not judged
-      expect(event!.then).toBeUndefined(); // and the stamp is not replayed
+      expect([event!.outcome, event!.reason, event!.then]).toEqual(['uncomparable', 'in_transaction', undefined]);
+      // The stamp is a family the pilot does not compare: it is booked capability_missing before the in_transaction check, in or out of a transaction.
+      expect(inbox.map((e) => [e.op, e.outcome, e.reason])).toEqual([['putPage', 'uncomparable', 'in_transaction'], ['updatePageContextualRetrievalState', 'capability_missing', undefined], ['addLink', 'uncomparable', 'in_transaction']]);
+      expect((await primary().getPage('people/pia-example'))?.title).toBe('Pia Example');
+      expect(await primary().getLinks('people/pia-example')).toEqual([]);
     }, 60_000);
 
-    test('a table lock is benign alone, and cannot hide a write that rides behind it in the same batch (a page update after LOCK is a later write)', async () => {
+    test('a page write followed by a table lock, alone or with a write behind it in the same batch, is in_transaction and commits', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const after = async (statement: (tx: BrainEngine) => Promise<unknown>) => {
         const { inbox, wrapped } = rig();
@@ -1397,14 +1416,14 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await sampleOf(inbox);
         return verdicts(inbox)[0];
       };
-      expect(await after((tx) => tx.executeRaw('LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE NOWAIT'))).toEqual(['sample', undefined]);
+      expect(await after((tx) => tx.executeRaw('LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE NOWAIT'))).toEqual(IN_TX);
       if (ctx.kind !== 'postgres') return; // PGLite refuses a batch of several statements
-      expect(await after((tx) => tx.executeRaw("LOCK TABLE pages IN ROW EXCLUSIVE MODE; UPDATE pages SET contextual_retrieval_mode='title' WHERE slug='people/rex-example'"))).toEqual(['uncomparable', 'in_transaction_later_write']);
-      expect(await after((tx) => tx.executeRaw("LOCK TABLE sources IN ROW EXCLUSIVE MODE; UPDATE facts SET fact = fact WHERE id = -1"))).toEqual(['uncomparable', 'in_transaction_later_write']);
-      expect(await after((tx) => tx.executeRaw("LOCK TABLE sources IN ROW EXCLUSIVE MODE; UPDATE sources SET name = name WHERE id = 'default'"))).toEqual(['sample', undefined]); // every statement is checked, and this one writes bookkeeping only
+      expect(await after((tx) => tx.executeRaw("LOCK TABLE pages IN ROW EXCLUSIVE MODE; UPDATE pages SET contextual_retrieval_mode='title' WHERE slug='people/rex-example'"))).toEqual(IN_TX);
+      expect(await after((tx) => tx.executeRaw("LOCK TABLE sources IN ROW EXCLUSIVE MODE; UPDATE facts SET fact = fact WHERE id = -1"))).toEqual(IN_TX);
+      expect(await after((tx) => tx.executeRaw("LOCK TABLE sources IN ROW EXCLUSIVE MODE; UPDATE sources SET name = name WHERE id = 'default'"))).toEqual(IN_TX);
     }, 60_000);
 
-    test('a raw write is benign when every table it writes is bookkeeping, and not otherwise: a table outside the set, a statement that mixes one in, and a drifted page statement are uncomparable', async () => {
+    test('a page write beside a raw write, bookkeeping or not, before or after it, is in_transaction (the bookkeeping judgment is not used inside a transaction) and commits', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const after = async (statement: (tx: BrainEngine) => Promise<unknown>) => {
         const { inbox, wrapped } = rig();
@@ -1413,23 +1432,24 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         return verdicts(inbox)[0];
       };
       const bookkeeping = "UPDATE sources SET name = name WHERE id = 'default'";
-      expect(await after((tx) => tx.executeRaw(bookkeeping))).toEqual(['sample', undefined]);
-      expect(await after((tx) => tx.executeRaw("UPDATE facts SET fact = fact WHERE id = -1"))).toEqual(['uncomparable', 'in_transaction_later_write']);
-      expect(await after((tx) => tx.executeRaw(`WITH done AS (${bookkeeping} RETURNING 1) UPDATE facts SET fact = fact WHERE id = -1`))).toEqual(['uncomparable', 'in_transaction_later_write']);
+      expect(await after((tx) => tx.executeRaw(bookkeeping))).toEqual(IN_TX);
+      expect(await after((tx) => tx.executeRaw("UPDATE facts SET fact = fact WHERE id = -1"))).toEqual(IN_TX);
+      expect(await after((tx) => tx.executeRaw(`WITH done AS (${bookkeeping} RETURNING 1) UPDATE facts SET fact = fact WHERE id = -1`))).toEqual(IN_TX);
       // The page statement a sync makes after the write: its exact text only.
       const unbound = "UPDATE pages SET database_only_reason=NULL WHERE source_id=$1 AND slug=$2 AND database_only_reason='unbound_source'";
-      expect(await after((tx) => tx.executeRaw(unbound, ['default', 'people/quin-example']))).toEqual(['sample', undefined]);
-      expect(await after((tx) => tx.executeRaw(unbound.replace('unbound_source', 'origin_twin'), ['default', 'people/quin-example']))).toEqual(['uncomparable', 'in_transaction_later_write']);
-      expect(await after((tx) => tx.executeRaw(unbound.replace('NULL', "'x'"), ['default', 'people/quin-example']))).toEqual(['uncomparable', 'in_transaction_later_write']);
-      // The same page statement before the page write is an earlier write to the page, and a bookkeeping write before it is not.
+      expect(await after((tx) => tx.executeRaw(unbound, ['default', 'people/quin-example']))).toEqual(IN_TX);
+      expect(await after((tx) => tx.executeRaw(unbound.replace('unbound_source', 'origin_twin'), ['default', 'people/quin-example']))).toEqual(IN_TX);
+      expect(await after((tx) => tx.executeRaw(unbound.replace('NULL', "'x'"), ['default', 'people/quin-example']))).toEqual(IN_TX);
+      // The same page statement before the page write, and a bookkeeping write before it.
       let { inbox, wrapped } = rig();
       await wrapped.transaction(async (tx) => { await tx.executeRaw(unbound, ['default', 'people/quin-example']); await tx.putPage('people/quin-example', page('Quin Again')); });
       await sampleOf(inbox);
-      expect(verdicts(inbox)).toEqual([['uncomparable', 'in_transaction_prior_write']]);
+      expect(verdicts(inbox)).toEqual([IN_TX]);
       ({ inbox, wrapped } = rig());
       await wrapped.transaction(async (tx) => { await tx.executeRaw(bookkeeping); await tx.putPage('people/quin-example', page('Quin Third')); });
       await sampleOf(inbox);
-      expect(verdicts(inbox)).toEqual([['sample', undefined]]);
+      expect(verdicts(inbox)).toEqual([IN_TX]);
+      expect((await primary().getPage('people/quin-example'))?.title).toBe('Quin Third');
     }, 60_000);
 
     test('the swap report names what criterion 5 leaves uncompared, and the warm single-write path is no longer one of them', () => {
@@ -1443,20 +1463,18 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     const lane = async <T>(wrapped: BrainEngine, run: (tx: BrainEngine) => Promise<T>, opts?: Record<string, unknown>): Promise<T> =>
       (wrapped as any).withReservedConnection((conn: any) => conn.transaction(run, opts));
 
-    test('a page write in the warm lane transaction is sampled after the commit, a rolled-back one is dropped, and the warm transaction itself is unchanged', async () => {
+    test('a page write in the warm lane transaction is booked in_transaction at its call (so is a rolled-back one), and the warm transaction itself is unchanged', async () => {
       if (ctx.kind !== 'postgres') return;
       const { inbox, wrapped } = await fresh();
-      await lane(wrapped, async (tx) => { await tx.putPage('people/una-example', page('Una Example'), { sourceId: 'default', inline: true }); expect(putEvents(inbox)).toEqual([]); });
+      await lane(wrapped, async (tx) => { await tx.putPage('people/una-example', page('Una Example'), { sourceId: 'default', inline: true }); expect(verdicts(inbox)).toEqual([IN_TX]); });
       expect((await primary().getPage('people/una-example'))?.title).toBe('Una Example');
-      expect((await sampleOf(inbox)).length).toBe(1);
-      expect(putEvents(inbox)[0]!.outcome).toBeUndefined(); // a full sample: the rows read before the write travel with it
+      expect(putEvents(inbox)[0]!.pre).toBeUndefined(); // no rows are read inside a transaction
       await expect(lane(wrapped, async (tx) => { await tx.putPage('people/vic-example', page('Vic Example')); throw new Error('roll back'); })).rejects.toThrow('roll back');
-      await new Promise((r) => setTimeout(r, 300));
-      expect(putEvents(inbox)).toHaveLength(1); // nothing more: the rolled-back write is never compared
+      expect(verdicts(inbox)).toEqual([IN_TX, IN_TX]); // booked at its call, before the rollback; never compared
       expect(await primary().getPage('people/vic-example')).toBeNull();
     }, 60_000);
 
-    test('a warm-lane write waits for the calls ahead of it before its savepoint: parallel inline writes and a version row all survive the commit, and each write is compared', async () => {
+    test('parallel inline writes and a version row in the warm lane all run at their call and survive the commit; each sampled write is in_transaction', async () => {
       if (ctx.kind !== 'postgres') return;
       await ctx.reset(); await fillSeedFixture(primary());
       await primary().putPage('people/wes-example', page('Wes Example'));
@@ -1474,10 +1492,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect((await primary().getPage('people/wes-example'))?.title).toBe('Wes Renamed');
       expect(await primary().getVersions('people/wes-example')).toHaveLength(1);
       await sampleOf(inbox, 3);
-      expect(verdicts(inbox)).toEqual([['sample', undefined], ['sample', undefined], ['sample', undefined]]);
+      expect(verdicts(inbox)).toEqual([IN_TX, IN_TX, IN_TX]);
     }, 60_000);
 
-    test('the warm lane keeps its first statement first: with pipelineFirst the declaration is sent before BEGIN is answered, and every preimage statement follows it', async () => {
+    test('the warm lane keeps its first statement first: with pipelineFirst the declaration is sent before BEGIN is answered, and no preimage statement is sent at all', async () => {
       if (ctx.kind !== 'postgres') return;
       const { inbox, wrapped } = await fresh();
       const declaration = "SELECT set_config('gbrain.persistence_protocol','2',true)";
@@ -1492,8 +1510,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const first = seen.findIndex((q) => q === declaration);
       const preimage = seen.map((q, i) => (q.includes('shadow write preimage') ? i : -1)).filter((i) => i >= 0);
       expect(first).toBe(0);
-      expect(preimage.length).toBeGreaterThan(0);
-      expect(preimage.every((i) => i > first)).toBe(true);
+      expect(preimage).toEqual([]); // write sampling is off inside transactions (ruling 0055 C)
+      expect(verdicts(inbox)).toEqual([IN_TX]);
       expect((await primary().getPage('people/zed-example'))?.title).toBe('Zed Example');
     }, 60_000);
 
@@ -1556,15 +1574,15 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         WHERE pages.source_id=$4 AND pages.slug=$5 RETURNING pages.id`));
     });
 
-    test('calls made while the preimage is read keep their order behind the sampled write (a tag added right after a new page lands on it)', async () => {
+    test('calls made right after a sampled write in a transaction keep their order (a tag added right after a new page lands on it), and the write is in_transaction', async () => {
       const { inbox, wrapped } = await fresh();
       await wrapped.transaction(async (tx) => { const put = tx.putPage('people/fay-example', page('Fay Example')); const tag = tx.addTag('people/fay-example', 'first'); await Promise.all([put, tag]); });
       expect(await primary().getTags('people/fay-example')).toEqual(['first']);
-      expect((await sampleOf(inbox)).length).toBe(1);
+      expect(verdicts(await sampleOf(inbox))).toEqual([IN_TX]);
     }, 60_000);
   });
 
-  (ctx.addon ? describe : describe.skip)('sync-import page writes and updates in a transaction, replayed on a scratch Rust store', () => {
+  (ctx.addon ? describe : describe.skip)('sync-import page writes and updates in a transaction reach the scratch Rust store as in_transaction bookings: none is replayed, none is a difference (ruling 0055 C)', () => {
     const putEvents = (inbox: WriteEvent[]) => inbox.filter((e) => e.op === 'putPage');
     const real = async (events: WriteEvent[]) => {
       const dir = ctx.tempDir(); const on = tallyOn(dir);
@@ -1572,29 +1590,30 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       return on.counts();
     };
 
-    test('a version row for the page before its write is allowed, and the write is comparable', async () => {
+    test('a version row for the page before its write: the write is in_transaction, never a difference', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
       await wrapped.transaction(async (tx) => { await tx.createVersion('companies/acme-example'); await tx.putPage('companies/acme-example', page('Acme Renamed')); });
       await until(() => putEvents(inbox).length === 1);
-      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 0 });
+      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { in_transaction: 1 } });
     }, 120_000);
 
-    test('several pages written in one transaction are sent together after the commit, one sample each, and each is comparable', async () => {
+    test('several pages written in one transaction are booked one each, at their call, and each is in_transaction', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       await primary().putPage('people/ivy-example', page('Ivy Example')); await primary().putPage('people/jon-example', page('Jon Example'));
       const { inbox, wrapped } = rig();
       await wrapped.transaction(async (tx) => {
         await tx.createVersion('people/ivy-example'); await tx.putPage('people/ivy-example', page('Ivy Renamed'));
         await tx.createVersion('people/jon-example'); await tx.putPage('people/jon-example', page('Jon Renamed'));
-        expect(putEvents(inbox)).toEqual([]);
+        expect(putEvents(inbox)).toHaveLength(2); // booked at the call, before the commit
       });
       await until(() => putEvents(inbox).length === 2);
-      expect(putEvents(inbox).map((e) => (e.args as string[])[0]).sort()).toEqual(['people/ivy-example', 'people/jon-example']);
-      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 2, unexplained_difference: 0, uncomparable: 0 });
+      expect(putEvents(inbox).map((e) => [e.reason, e.args])).toEqual([['in_transaction', undefined], ['in_transaction', undefined]]); // a booking carries no arguments
+      expect([(await primary().getPage('people/ivy-example'))!.title, (await primary().getPage('people/jon-example'))!.title]).toEqual(['Ivy Renamed', 'Jon Renamed']);
+      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, uncomparable_by_reason: { in_transaction: 2 } });
     }, 120_000);
 
-    test('a page write in the warm lane transaction is replayed and comparable (a create and an update of the same page, default contextual-retrieval mode)', async () => {
+    test('a page write in the warm lane transaction (a create and an update of the same page, default contextual-retrieval mode) is in_transaction, never a difference', async () => {
       if (ctx.kind !== 'postgres') return;
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
@@ -1603,10 +1622,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }));
       await run('Abe Example'); await run('Abe Renamed');
       await until(() => putEvents(inbox).length === 2);
-      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 2, unexplained_difference: 0, uncomparable: 0 });
+      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, uncomparable_by_reason: { in_transaction: 2 } });
     }, 120_000);
 
-    test('a rolled-back nested stamp is not replayed: the sample is comparable', async () => {
+    test('a page write beside a rolled-back nested stamp is in_transaction, never a difference', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
       await wrapped.transaction(async (tx) => {
@@ -1614,10 +1633,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await tx.transaction(async (nested) => { await nested.updatePageContextualRetrievalState('people/ron-example', 'default', 'title', null); throw new Error('roll back'); }).catch(() => undefined);
       });
       await until(() => putEvents(inbox).length === 1);
-      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 0 });
+      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { in_transaction: 1 } });
     }, 120_000);
 
-    test('a typed counter lock before the page write and the request completion after it are bookkeeping, as their raw statements are; a typed link delete before it is not', async () => {
+    test('a page write beside a typed counter lock and request completion, or after a typed link delete, is in_transaction, never a difference', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
       const completion = { id: '00000000-0000-4000-8000-000000000000', state: 'committed', outcome: {}, errorCode: null, errorMessage: null, consumerVersion: 'test', consumerHostId: null,
@@ -1628,7 +1647,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await tx.completeWriteRow(completion as never);
       });
       await until(() => putEvents(inbox).length === 1);
-      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 0 });
+      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { in_transaction: 1 } });
       const second = rig();
       await second.wrapped.transaction(async (tx) => {
         await tx.lockPersistenceCounters(['brain']);
@@ -1636,10 +1655,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await tx.putPage('people/lea-example', page('Lea Example'));
       });
       await until(() => putEvents(second.inbox).length === 1);
-      expect(await real(putEvents(second.inbox))).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { in_transaction_prior_write: 1 } });
+      expect(await real(putEvents(second.inbox))).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { in_transaction: 1 } });
     }, 120_000);
 
-    test('a real put_page through the operation layer, with contextual retrieval off, is compared: its create and its edit are both comparable, never a difference', async () => {
+    test('a real put_page through the operation layer, with contextual retrieval off: its create and its edit (each in its own transaction) are both in_transaction, never a difference', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       await primary().setConfig('search.contextual_retrieval', 'none');
       const { inbox, wrapped } = rig();
@@ -1651,11 +1670,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await until(() => putEvents(inbox).length >= 2);
       } finally { await disposePersistenceConsumer(wrapped); } // the handler's consumer is keyed by this wrapper: left open, it takes later tests' write requests and effects
       const tally = await real(putEvents(inbox));
-      // An update sends its version row (with the page it read) in the same wave as the page write on Postgres: the page write waits for that row before its preimage read.
-      expect(tally).toMatchObject({ comparable: 2, unexplained_difference: 0, uncomparable: 0 }); // master on Postgres: the edit was in_transaction_busy
+      expect(tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, uncomparable_by_reason: { in_transaction: 2 } });
     }, 120_000);
 
-    test('a real managed sync of a new file and then a changed one: every page write ends in the tally, comparable or with a named reason, never a difference', async () => {
+    test('a real managed sync of a new file and then a changed one: every page write ends in the tally as in_transaction, never a difference', async () => {
       await ctx.reset();
       await primary().setConfig('search.contextual_retrieval', 'none');
       const home = ctx.tempDir(); const id = `sync-${Date.now()}`; const root = join(home, id); mkdirSync(root);
@@ -1682,7 +1700,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       console.log('managed sync:', JSON.stringify([tally.comparable, tally.unexplained_difference, tally.uncomparable, tally.uncomparable_by_reason]));
       expect(tally.unexplained_difference).toBe(0);
       expect(tally.comparable + tally.uncomparable).toBe(2); // each page write is counted once
-      for (const reason of Object.keys(tally.uncomparable_by_reason)) expect(['in_transaction_busy', 'preimage_not_loaded']).toContain(reason);
+      expect(tally).toMatchObject({ comparable: 0, uncomparable: 2, uncomparable_by_reason: { in_transaction: 2 } });
     }, 180_000);
 
     test('three arms store the same contextual-retrieval stamp: the primary (PGLite or Postgres) and the Rust engine through its store member', async () => {
@@ -1705,19 +1723,20 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       } finally { await rust.disconnect().catch(() => undefined); }
     }, 120_000);
 
-    test('a real sync import in the default contextual-retrieval mode (title) is compared: the stamp it sends is carried to the replay, and both the new and the changed page are comparable', async () => {
+    test('a real sync import in the default contextual-retrieval mode (title) stamps the page as with sampling off, and the new and the changed page are both in_transaction', async () => {
       await ctx.reset();
       const root = ctx.tempDir(); const file = join(root, 'default-mode.md');
       const { inbox, wrapped } = rig();
       const sync = async (body: string) => { writeFileSync(file, `---\ntype: note\ntitle: Default Mode\n---\n\n${body}\n`); await importFile(wrapped as never, file, 'notes/default-mode.md', { noEmbed: true }); };
       await sync('First body of the page.'); await sync('A changed body of the page.');
       await until(() => putEvents(inbox).length === 2);
-      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 2, unexplained_difference: 0, uncomparable: 0 });
-      const sent = putEvents(inbox).map((e) => (e.args as unknown[])[2] as { contextualRetrieval?: { mode?: string } });
-      expect(sent.map((o) => o.contextualRetrieval?.mode)).toEqual(['title', 'title']); // the default brain sends the option, and it is carried
+      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, uncomparable_by_reason: { in_transaction: 2 } });
+      expect(putEvents(inbox).every((e) => e.args === undefined)).toBe(true); // a booking carries no arguments: nothing is replayed
+      const [row] = await primary().executeRaw<{ contextual_retrieval_mode: string }>("SELECT contextual_retrieval_mode FROM pages WHERE slug = 'notes/default-mode'");
+      expect(row!.contextual_retrieval_mode).toBe('title'); // the default brain still stamps the write, as with sampling off
     }, 120_000);
 
-    test('a real sync import of a new page and then a changed one ends up in the tally: comparable when contextual retrieval is off and when it stamps the write', async () => {
+    test('a real sync import of a new page and then a changed one ends up in the tally as in_transaction, with contextual retrieval off and when it stamps the write', async () => {
       await ctx.reset();
       const root = ctx.tempDir(); const file = join(root, 'sync-example.md');
       const sync = async (body: string) => { writeFileSync(file, `---\ntype: note\ntitle: Sync Example\n---\n\n${body}\n`); await importFile(wrapped as never, file, 'notes/sync-example.md', { noEmbed: true }); };
@@ -1725,23 +1744,23 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       let { inbox, wrapped } = rig();
       await sync('First body of the page.'); await sync('A changed body of the page.');
       await until(() => putEvents(inbox).length === 2);
-      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 2, unexplained_difference: 0, uncomparable: 0 });
+      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, uncomparable_by_reason: { in_transaction: 2 } });
       await primary().setConfig('search.contextual_retrieval', 'title');
       ({ inbox, wrapped } = rig());
       await sync('A third body of the page.');
       await until(() => putEvents(inbox).length === 1);
-      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 0 });
+      expect(await real(putEvents(inbox))).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { in_transaction: 1 } });
     }, 120_000);
   });
 
-  describe('a page edit and a link write inside a transaction are compared after the commit (put_page edits, the links effect)', () => {
+  describe('a page edit and a link write inside a transaction are not compared: each is booked in_transaction and runs as with sampling off (put_page edits, the links effect; ruling 0055 C)', () => {
     const ofOp = (inbox: WriteEvent[], op: string) => inbox.filter((e) => e.op === op);
     const verdictsOf = (inbox: WriteEvent[], op: string) => ofOp(inbox, op).map((e) => [e.outcome ?? 'sample', e.reason]);
     const sampleOf = async (inbox: WriteEvent[], op: string, n = 1) => { await until(() => ofOp(inbox, op).length >= n); return ofOp(inbox, op); };
     const opCtx = (wrapped: BrainEngine) => ({ engine: wrapped, config: {}, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true }) as unknown as OperationContext;
     const note = (v: string) => `---\ntitle: Note\ntype: note\n---\nNote ${v} mentions [[people/alice-example]].\n`;
 
-    test('an edit whose version row is pipelined beside it (how put_page and sync update an existing page) waits for that row, is compared, and the row survives the commit', async () => {
+    test('an edit whose version row is pipelined beside it (how put_page and sync update an existing page) is in_transaction, and the edit and the row both commit', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
       const snapshot = await primary().readPageSnapshot('companies/acme-example');
@@ -1749,13 +1768,12 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await Promise.all([tx.createVersion('companies/acme-example', { sourceId: 'default', preimage: snapshot } as never), tx.putPage('companies/acme-example', page('Acme Renamed'), { sourceId: 'default', inline: true })]);
       });
       const [event] = await sampleOf(inbox, 'putPage');
-      expect([event!.outcome ?? 'sample', event!.reason]).toEqual(['sample', undefined]); // master: uncomparable, in_transaction_busy
-      expect(event!.pre!.pages.map((p) => p.title)).toEqual(expect.arrayContaining(['Acme Example'])); // the row before the edit
+      expect([event!.outcome, event!.reason, event!.pre]).toEqual(['uncomparable', 'in_transaction', undefined]);
       expect((await primary().getPage('companies/acme-example'))?.title).toBe('Acme Renamed');
-      expect(await primary().getVersions('companies/acme-example')).toHaveLength(1); // the version row was not inside the preimage savepoint
+      expect(await primary().getVersions('companies/acme-example')).toHaveLength(1);
     }, 60_000);
 
-    test('a put_page edit of an existing page is a full sample, as its create is', async () => {
+    test('a put_page edit of an existing page is in_transaction, as its create is', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
       try {
@@ -1765,10 +1783,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await operationsByName.put_page.handler(opCtx(wrapped), { slug: 'notes/edit-me', content: note('two'), expected_revision: revision });
         await sampleOf(inbox, 'putPage', 2);
       } finally { await disposePersistenceConsumer(wrapped); } // the handler's consumer is keyed by this wrapper: it must not take the next test's requests
-      expect(verdictsOf(inbox, 'putPage')).toEqual([['sample', undefined], ['sample', undefined]]); // master on Postgres: the edit was in_transaction_busy
+      expect(verdictsOf(inbox, 'putPage')).toEqual([['uncomparable', 'in_transaction'], ['uncomparable', 'in_transaction']]);
     }, 60_000);
 
-    test('the links effect\'s addLinksBatch after a put_page (its own transaction, with its lock and journal statements) is a full sample', async () => {
+    test('the links effect\'s addLinksBatch after a put_page (its own transaction, with its lock and journal statements) is in_transaction, and its link commits', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
       let event: WriteEvent | undefined;
@@ -1776,19 +1794,19 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await operationsByName.put_page.handler(opCtx(wrapped), { slug: 'notes/mentions', content: note('one') });
         [event] = await sampleOf(inbox, 'addLinksBatch');
       } finally { await disposePersistenceConsumer(wrapped); }
-      expect([event!.outcome ?? 'sample', event!.reason]).toEqual(['sample', undefined]); // master: uncomparable, in_transaction
-      expect((event!.args![0] as Array<{ to_slug: string }>).map((l) => l.to_slug)).toEqual(['people/alice-example']);
+      expect([event!.outcome, event!.reason]).toEqual(['uncomparable', 'in_transaction']);
+      expect((await primary().getLinks('notes/mentions')).map((l) => l.to_slug)).toEqual(['people/alice-example']);
     }, 60_000);
 
-    test('a link write is uncomparable when anything else its transaction writes could change what it reads back: a link or page write before it, a page write after it, an unknown raw write', async () => {
+    test('a link write beside any other write of its transaction (a link or page write before it, a page write after it, a raw write, bookkeeping alone) is in_transaction', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const batch = [{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'mentions', context: 'x' }];
       const cases: Array<[(tx: BrainEngine) => Promise<unknown>, string]> = [
-        [async (tx) => { await tx.addLink('people/alice-example', 'companies/acme-example', 'x', 'invests_in'); await tx.addLinksBatch(batch); }, 'in_transaction_prior_write'],
-        [async (tx) => { await tx.putPage('people/other-example', page('Other Example')); await tx.addLinksBatch(batch); }, 'in_transaction_prior_write'],
-        [async (tx) => { await tx.addLinksBatch(batch); await tx.putPage('companies/acme-example', page('Acme Later')); }, 'in_transaction_later_write'],
-        [async (tx) => { await tx.addLinksBatch(batch); await tx.executeRaw("UPDATE links SET context = context WHERE id = -1"); }, 'in_transaction_later_write'],
-        [async (tx) => { await tx.addTag('people/alice-example', 'team'); await tx.addLinksBatch(batch); }, 'in_transaction_prior_write'],
+        [async (tx) => { await tx.addLink('people/alice-example', 'companies/acme-example', 'x', 'invests_in'); await tx.addLinksBatch(batch); }, 'in_transaction'],
+        [async (tx) => { await tx.putPage('people/other-example', page('Other Example')); await tx.addLinksBatch(batch); }, 'in_transaction'],
+        [async (tx) => { await tx.addLinksBatch(batch); await tx.putPage('companies/acme-example', page('Acme Later')); }, 'in_transaction'],
+        [async (tx) => { await tx.addLinksBatch(batch); await tx.executeRaw("UPDATE links SET context = context WHERE id = -1"); }, 'in_transaction'],
+        [async (tx) => { await tx.addTag('people/alice-example', 'team'); await tx.addLinksBatch(batch); }, 'in_transaction'],
       ];
       for (const [body, reason] of cases) {
         const { inbox, wrapped } = rig({ random: () => 0 });
@@ -1797,20 +1815,20 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         expect(verdictsOf(inbox, 'addLinksBatch')).toEqual([['uncomparable', reason]]);
         await ctx.reset(); await fillSeedFixture(primary());
       }
-      const { inbox, wrapped } = rig(); // bookkeeping alone around it (the effect journal's statements, a version row) leaves it comparable
+      const { inbox, wrapped } = rig(); // bookkeeping alone around it (the effect journal's statements, a version row)
       await wrapped.transaction(async (tx) => { await tx.executeRaw("UPDATE persistence_effects SET updated_at = updated_at WHERE id = -1"); await tx.addLinksBatch(batch); await tx.executeRaw("DELETE FROM wanted_links WHERE origin_page_id = -1"); });
       await sampleOf(inbox, 'addLinksBatch');
-      expect(verdictsOf(inbox, 'addLinksBatch')).toEqual([['sample', undefined]]);
+      expect(verdictsOf(inbox, 'addLinksBatch')).toEqual([['uncomparable', 'in_transaction']]);
     }, 120_000);
 
-    test('a callback that throws at once, after starting a sampled link write that waits behind a slow call, rolls it back: nothing is sent after the ROLLBACK', async () => {
+    test('a callback that throws at once, after starting a sampled link write behind a slow call, rolls it back: nothing commits, and the write was booked in_transaction at its call', async () => {
       for (const viaLane of ctx.kind === 'postgres' ? [true, false] : [false]) {
         await ctx.reset(); await fillSeedFixture(primary());
         const { inbox, wrapped } = rig();
         let pending: Promise<unknown> | undefined;
         const body = ((tx: BrainEngine) => {
           void tx.executeRaw('SELECT pg_sleep(0.2)').catch(() => undefined);
-          pending = tx.addLink('people/alice-example', 'companies/acme-example', 'x', 'thrown_away'); // sampled: waits for the call ahead of it
+          pending = tx.addLink('people/alice-example', 'companies/acme-example', 'x', 'thrown_away'); // sampled: booked, then runs as with sampling off
           throw new Error('abort');
         }) as never;
         const run = viaLane ? (wrapped as any).withReservedConnection((conn: any) => conn.transaction(body)) : wrapped.transaction(body);
@@ -1818,26 +1836,26 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await pending?.catch(() => undefined);
         await new Promise((r) => setTimeout(r, 300));
         expect((await primary().getLinks('people/alice-example')).filter((l: { link_type?: string }) => l.link_type === 'thrown_away')).toHaveLength(0); // without the fix (lane): sent after the ROLLBACK, in autocommit
-        expect(inbox.filter((e) => e.op === 'addLink')).toEqual([]);
+        expect(inbox.filter((e) => e.op === 'addLink').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]);
       }
     }, 60_000);
 
-    test('a call held behind a sampled write runs in its own caller\'s context: a write scoped to a page\'s stored legacy spelling updates that page, never a twin', async () => {
+    test('a call beside a sampled write runs in its own caller\'s context: a write scoped to a page\'s stored legacy spelling updates that page, never a twin', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       await primary().putPage('people/legacy-seed', page('Legacy'));
       await primary().executeRaw("UPDATE pages SET slug='People/Legacy' WHERE slug='people/legacy-seed'");
       const { wrapped } = rig();
       await wrapped.transaction(async (tx) => {
         await Promise.all([
-          tx.putPage('people/gate-example', page('Gate Example'), { sourceId: 'default', inline: true }), // sampled: holds the gate
-          withStoredSlug('People/Legacy', () => tx.putPage('People/Legacy', page('Legacy Updated'), { sourceId: 'default', inline: true })), // held behind it
+          tx.putPage('people/gate-example', page('Gate Example'), { sourceId: 'default', inline: true }), // sampled
+          withStoredSlug('People/Legacy', () => tx.putPage('People/Legacy', page('Legacy Updated'), { sourceId: 'default', inline: true })), // beside it
         ]);
       });
       const rows = await primary().executeRaw<{ slug: string; title: string }>("SELECT slug, title FROM pages WHERE lower(slug) = 'people/legacy' ORDER BY slug");
       expect(rows.map((r) => [r.slug, r.title])).toEqual([['People/Legacy', 'Legacy Updated']]); // a lost context created a lowercase twin and left the stored page as it was
     }, 60_000);
 
-    test('a nested transaction the callback already awaited is no longer running: the next sampled write is compared, not busy', async () => {
+    test('a sampled write after a nested transaction the callback already awaited is in_transaction, and it commits', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
       await wrapped.transaction(async (tx) => {
@@ -1845,10 +1863,11 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await tx.putPage('people/after-nested', page('After Nested'), { sourceId: 'default', inline: true });
       });
       await until(() => inbox.some((e) => e.op === 'putPage'));
-      expect(inbox.filter((e) => e.op === 'putPage').map((e) => [e.outcome ?? 'sample', e.reason])).toEqual([['sample', undefined]]); // a finished call left in the running set made it in_transaction_busy
+      expect(inbox.filter((e) => e.op === 'putPage').map((e) => [e.outcome ?? 'sample', e.reason])).toEqual([['uncomparable', 'in_transaction']]);
+      expect((await primary().getPage('people/after-nested'))?.title).toBe('After Nested');
     }, 60_000);
 
-    test('a transaction end waits at most its bound for a call the callback did not await: then it goes ahead as without the shadow, and the unfinished sample is uncomparable (drain_timeout)', async () => {
+    test('a transaction end does not wait for a call the callback did not await: it goes ahead as without the shadow, and the sample is in_transaction', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
       let release!: () => void; const stuck = new Promise<void>((r) => { release = r; });
@@ -1857,10 +1876,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const t0 = Date.now(); let pending: Promise<unknown> | undefined;
       try {
         await wrapped.transaction(async (tx) => { pending = tx.addLink('people/alice-example', 'companies/acme-example', 'x', 'too_slow').catch(() => undefined); });
-        expect(Date.now() - t0).toBeLessThan(4_000); // the bound (2 s), not the stuck call, decided
+        expect(Date.now() - t0).toBeLessThan(4_000); // the stuck call did not hold the end
       } finally { release(); hook.mockRestore(); await pending; }
       await until(() => inbox.some((e) => e.op === 'addLink'));
-      expect(inbox.filter((e) => e.op === 'addLink').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'drain_timeout']]);
+      expect(inbox.filter((e) => e.op === 'addLink').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]);
     }, 60_000);
 
     test('with the follower wired as production wires it, a nested transaction beside a followed write does not stall: its end never waits for the enclosing transaction\'s calls', async () => {
@@ -1898,24 +1917,24 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }
     }, 60_000);
 
-    test('a write the callback started and did not await, held while a sampled write waits, is sent before COMMIT: it commits as it would without the shadow', async () => {
+    test('a sampled write the callback started and did not await, behind a slow call, is sent before COMMIT: it commits as it would without the shadow, and it is in_transaction', async () => {
       for (const viaLane of ctx.kind === 'postgres' ? [false, true] : [false]) {
         await ctx.reset(); await fillSeedFixture(primary());
         const { inbox, wrapped } = rig();
         const failures: unknown[] = [];
         const body = async (tx: BrainEngine) => {
           void tx.executeRaw('SELECT pg_sleep(0.2)').catch((e) => failures.push(e)); // still running when the callback returns
-          void tx.addLink('people/alice-example', 'companies/acme-example', 'x', 'unawaited').catch((e) => failures.push(e)); // sampled: waits for the call ahead of it
+          void tx.addLink('people/alice-example', 'companies/acme-example', 'x', 'unawaited').catch((e) => failures.push(e)); // sampled: booked, then sent at its call
         };
         await (viaLane ? (wrapped as any).withReservedConnection((conn: any) => conn.transaction(body)) : wrapped.transaction(body));
         await until(() => inbox.some((e) => e.op === 'addLink'));
-        expect(failures).toEqual([]); // without the drain: CONNECTION_CLOSED, the write was sent after COMMIT
+        expect(failures).toEqual([]); // a write held past the callback was sent after COMMIT (CONNECTION_CLOSED)
         expect((await primary().getLinks('people/alice-example')).filter((l: { link_type?: string }) => l.link_type === 'unawaited')).toHaveLength(1);
-        expect(inbox.filter((e) => e.op === 'addLink').map((e) => e.outcome ?? 'sample')).toEqual(['sample']);
+        expect(inbox.filter((e) => e.op === 'addLink').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]);
       }
     }, 60_000);
 
-    test('a write held behind the preimage read is never sent after its transaction ends: when a call ahead of a sampled write fails and the transaction rolls back, nothing of it commits', async () => {
+    test('a sampled write is never sent after its transaction ends: when a call ahead of it fails and the transaction rolls back, nothing of it commits (each was booked in_transaction at its call)', async () => {
       for (const viaLane of ctx.kind === 'postgres' ? [false, true] : [false]) {
         await ctx.reset(); await fillSeedFixture(primary());
         const { inbox, wrapped } = rig();
@@ -1924,14 +1943,14 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         const run = viaLane ? (wrapped as any).withReservedConnection((conn: any) => conn.transaction(body)) : wrapped.transaction(body);
         await expect(run).rejects.toThrow();
         await new Promise((r) => setTimeout(r, 300)); // a write sent late would land now
-        expect(await links()).toBe(0); // without the drain (lane): the link write was sent after ROLLBACK and committed on its own
+        expect(await links()).toBe(0); // a write sent after ROLLBACK would commit on its own
         expect(await primary().getPage('people/rolled-example')).toBeNull();
         expect(await primary().getTags('people/alice-example')).not.toContain('rolled');
-        expect(inbox.filter((e) => e.op === 'putPage' || e.op === 'addLink')).toEqual([]); // a rolled-back transaction sends no sample
+        expect(inbox.filter((e) => e.op === 'putPage' || e.op === 'addLink').map((e) => [e.op, e.reason])).toEqual([['addLink', 'in_transaction'], ['putPage', 'in_transaction']]); // booked, never compared
       }
     }, 60_000);
 
-    test('a link write in the warm lane (which the follower does not see) is moved by one write of this process between its commit and read-back; with none it is not', async () => {
+    test('a link write in the warm lane (which the follower does not see) is in_transaction and has no read-back, so a write of this process after its commit cannot reach it', async () => {
       if (ctx.kind !== 'postgres') return; // PGLite's reserved connection has no transaction of its own
       const batch = [{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'mentions', context: 'lane' }];
       for (const other of [false, true]) {
@@ -1941,11 +1960,11 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         let once = true;
         const hook = onReadBack(primary(), async () => { if (once && other) { once = false; gen += 1; } });
         try { await (wrapped as any).withReservedConnection((conn: any) => conn.transaction(async (tx: BrainEngine) => { await tx.addLinksBatch(batch); })); await sampleOf(inbox, 'addLinksBatch'); } finally { hook.restore(); }
-        expect(Boolean(ofOp(inbox, 'addLinksBatch')[0]!.moved)).toBe(other); // master: one other write was read as the sample's own, so not moved
+        expect([ofOp(inbox, 'addLinksBatch')[0]!.reason, once]).toEqual(['in_transaction', true]); // no read-back ran
       }
     }, 60_000);
 
-    (ctx.kind === 'pglite' ? test : test.skip)('a call that runs a callback (a bounded read) is never waited for: the sampled write is busy at once, and a call the callback makes is not held', async () => {
+    (ctx.kind === 'pglite' ? test : test.skip)('a call that runs a callback (a bounded read) is never waited for: the sampled write is in_transaction, and a call the callback makes is not held', async () => {
       // PGLite only: Postgres keywordBoundedRead opens its own scoped transaction, which cannot share the outer transaction's connection with a concurrent call; the rule tested (a running call that took a function is never waited for) is the wrapper's, the same on both engines.
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
@@ -1959,10 +1978,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(Date.now() - t0).toBeLessThan(1_500); // master waited out the 2 s bound
       expect(await primary().getTags('people/alice-example')).toContain('bounded');
       await sampleOf(inbox, 'putPage');
-      expect(verdictsOf(inbox, 'putPage')).toEqual([['uncomparable', 'in_transaction_busy']]);
+      expect(verdictsOf(inbox, 'putPage')).toEqual([['uncomparable', 'in_transaction']]);
     }, 60_000);
 
-    test('many concurrent writes in one transaction all run at their call and all commit; the sampled one is compared, the rest are uncomparable (in_transaction_busy), never queued', async () => {
+    test('many concurrent writes in one transaction all run at their call and all commit; each is in_transaction, never queued', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
       const N = 40;
@@ -1971,11 +1990,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await sampleOf(inbox, 'putPage', N);
       const verdicts = verdictsOf(inbox, 'putPage');
       expect(verdicts.length).toBe(N);
-      expect(verdicts.every(([v, r]) => v === 'sample' || (v === 'uncomparable' && r === 'in_transaction_busy'))).toBe(true);
-      expect(verdicts.some(([v]) => v === 'sample')).toBe(true);
+      expect(verdicts.every(([v, r]) => v === 'uncomparable' && r === 'in_transaction')).toBe(true);
     }, 120_000);
 
-    test('a sampled write is uncomparable (in_transaction_busy) while a nested transaction is still running; beside a slow call it runs at once and is compared, the slow call\'s statements going out after its preimage read; every write commits', async () => {
+    test('a sampled write beside a running nested transaction, or beside a slow call, runs at once and is in_transaction; every write commits', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       let { inbox, wrapped } = rig();
       await wrapped.transaction(async (tx) => {
@@ -1984,7 +2002,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(await primary().getTags('people/alice-example')).toContain('nested');
       expect(await primary().getPage('people/nia-example')).not.toBeNull();
       await sampleOf(inbox, 'putPage');
-      expect(verdictsOf(inbox, 'putPage')).toEqual([['uncomparable', 'in_transaction_busy']]);
+      expect(verdictsOf(inbox, 'putPage')).toEqual([['uncomparable', 'in_transaction']]);
       ({ inbox, wrapped } = rig({ preimageTimeoutMs: 50 }));
       const real = primary().createVersion as (...a: unknown[]) => Promise<unknown>;
       const slow = spyOn(primary(), 'createVersion').mockImplementation(async function (this: unknown, ...a: unknown[]) { await new Promise((r) => setTimeout(r, 300)); return real.apply(this, a); } as never);
@@ -1995,7 +2013,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect((await primary().getPage('companies/acme-example'))?.title).toBe('Acme Slow');
       expect(await primary().getVersions('companies/acme-example')).toHaveLength(1);
       await sampleOf(inbox, 'putPage');
-      expect(verdictsOf(inbox, 'putPage')).toEqual([['sample', undefined]]); // master held the call for its 50 ms bound, then booked it in_transaction_busy
+      expect(verdictsOf(inbox, 'putPage')).toEqual([['uncomparable', 'in_transaction']]);
     }, 60_000);
   });
 
@@ -2016,14 +2034,15 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       if (ctx.addon) expect(await replay([...sampled(inbox, 'removeLink'), ...sampled(inbox, 'addLink')])).toMatchObject({ comparable: 6, unexplained_difference: 0, uncomparable: 0 });
     }, 120_000);
 
-    test('a put_page through the operation layer is compared: the process\'s own journal, effect and link batches after the commit are not another writer (a brain with a data fence; where there is none, the counter decides and only the samples are checked)', async () => {
+    test('a put_page through the operation layer writes its page in a transaction, so each page write is in_transaction and nothing is replayed (ruling 0055 C)', async () => {
       await fresh();
       const { follower, inbox, wrapped } = prod(); const c = opCtx(wrapped);
+      const booked = (box: WriteEvent[]) => box.filter((e) => e.op === 'putPage'); // every page write's event: a booking has an outcome, so `sampled` (full samples only) never lists it
       for (let i = 0; i < 4; i++) await operationsByName.put_page.handler(c, { slug: `notes/put-${i}`, content: `---\ntitle: Note ${i}\ntype: note\n---\nNote ${i} mentions [[people/alice-example]] and [Acme](companies/acme-example).\n\n## Timeline\n\n- 2026-01-0${i + 1}: something happened\n` });
-      if (!pg) { await follower.settle(); return; } // no data fence on PGLite: the counter decides there (a PGLite brain samples no write in production), and these puts end in comparable or named-uncomparable samples the other scenarios count
-      await until(() => sampled(inbox, 'putPage').length >= 4); await follower.settle();
-      expect(sampled(inbox, 'putPage').map((e) => Boolean(e.moved))).toEqual([false, false, false, false]);
-      if (ctx.addon) expect(await replay(sampled(inbox, 'putPage'))).toMatchObject({ comparable: 4, unexplained_difference: 0 });
+      await until(() => booked(inbox).length >= 4); await follower.settle();
+      expect(booked(inbox).map((e) => [e.outcome, e.reason])).toEqual(Array.from({ length: 4 }, () => ['uncomparable', 'in_transaction']));
+      for (let i = 0; i < 4; i++) expect((await primary().getPage(`notes/put-${i}`))?.title).toBe(`Note ${i}`);
+      if (ctx.addon) expect(await replay(booked(inbox))).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 4 });
     }, 120_000);
 
     test('a concurrent wrapped addLink that updates the same edge before the first read-back marks the first sample moved: the fence exempts the write\'s own edge, so the counter still decides for a link write', async () => {
@@ -2038,7 +2057,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(Boolean(first.moved)).toBe(true);
     }, 120_000);
 
-    test('a page imported with tags is compared: the tags it adds later in the same transaction rewrite the revision, and that is not another writer (no counter in this rig, so only the revision check can say moved)', async () => {
+    test('a page imported with tags (the tags added later in the same transaction) is in_transaction, and the page and its tags commit', async () => {
       await fresh();
       const { inbox, wrapped } = rig();
       const root = ctx.tempDir();
@@ -2048,13 +2067,13 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await importFile(wrapped as never, file, `notes/tagged-${i}.md`, { noEmbed: true });
       }
       await until(() => putEvents(inbox).length >= 3);
-      expect(putEvents(inbox).map((e) => [e.outcome ?? 'sample', e.reason ?? null, Boolean(e.moved)])).toEqual([['sample', null, false], ['sample', null, false], ['sample', null, false]]);
+      expect(putEvents(inbox).map((e) => [e.outcome ?? 'sample', e.reason ?? null])).toEqual([['uncomparable', 'in_transaction'], ['uncomparable', 'in_transaction'], ['uncomparable', 'in_transaction']]);
       const [tags] = await primary().executeRaw<{ n: string }>("SELECT count(*)::text AS n FROM tags t JOIN pages p ON p.id = t.page_id WHERE p.slug LIKE 'notes/tagged-%'");
       expect(Number(tags!.n)).toBe(6); // the tags are really there
-      if (ctx.addon) expect(await replay(putEvents(inbox))).toMatchObject({ comparable: 3, unexplained_difference: 0, uncomparable: 0 });
+      if (ctx.addon) expect(await replay(putEvents(inbox))).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 3 });
     }, 120_000);
 
-    test('the counter is kept wherever the fence did not run and complete for the sample (not decided by the engine name): without the capability it decides; with a fence that cannot finish the sample is moved; with a completed fence it does not decide', async () => {
+    test('the counter is kept wherever the fence cannot decide for the sample (not decided by the engine name): without the capability it decides; with a fence that cannot finish the sample is moved; outside a transaction a completed fence does not override it; inside one nothing is read back (in_transaction)', async () => {
       await fresh();
       const jump = (): { gen: () => number; bump: () => void } => { let n = 0; return { gen: () => n, bump: () => { n += 2; } }; };
       const run = async (engine: BrainEngine, g: ReturnType<typeof jump>, sabotage?: () => { restore: () => void }) => {
@@ -2064,14 +2083,16 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         const hook = between(async () => { g.bump(); });
         const fail = sabotage?.();
         try { await wrapped.transaction(async (tx) => { await tx.putPage('companies/acme-example', page(`Acme ${Math.random()}`)); }); await until(() => putEvents(inbox).length >= 1); } finally { hook.restore(); fail?.restore(); }
-        return Boolean(putEvents(inbox)[0]!.moved);
+        return putEvents(inbox)[0]!;
       };
-      const runStandalone = async (engine: BrainEngine, g: ReturnType<typeof jump>) => {
+      const runStandalone = async (engine: BrainEngine, g: ReturnType<typeof jump>, sabotage?: (readBackStarted: () => boolean) => { restore: () => void }) => {
         const inbox: WriteEvent[] = [];
         const sampler = createWriteSampler({ rate: 1, generation: g.gen, send: (line) => { inbox.push(JSON.parse(line)); return true; }, active: () => true });
         const wrapped = wrapShadowEngine(engine, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler });
-        const hook = between(async () => { g.bump(); });
-        try { await wrapped.putPage('companies/acme-example', page(`Acme Alone ${Math.random()}`)); await until(() => putEvents(inbox).length >= 1); } finally { hook.restore(); }
+        let started = false;
+        const hook = between(async () => { started = true; g.bump(); });
+        const fail = sabotage?.(() => started);
+        try { await wrapped.putPage('companies/acme-example', page(`Acme Alone ${Math.random()}`)); await until(() => putEvents(inbox).length >= 1); } finally { fail?.restore(); hook.restore(); }
         return Boolean(putEvents(inbox)[0]!.moved);
       };
       // No data-fence capability (what PGLite is, and what any engine without `postgres_admin` is): the counter decides.
@@ -2079,38 +2100,38 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const without = (): void => { Object.defineProperty(primary(), 'capabilities', { configurable: true, value: new Set([...primary().capabilities].filter((c) => c !== 'postgres_admin')) }); };
       const restore = (): void => { if (own) Object.defineProperty(primary(), 'capabilities', own); else delete (primary() as { capabilities?: unknown }).capabilities; };
       if (pg) without();
-      try { expect(await run(primary(), jump())).toBe(true); } finally { if (pg) restore(); }
+      try { expect(await runStandalone(primary(), jump())).toBe(true); } finally { if (pg) restore(); }
+      // Inside a transaction nothing is read back, so neither the counter nor the fence is asked (write sampling is off there, ruling 0055 C).
+      expect([(await run(primary(), jump())).reason, (await run(primary(), jump())).moved]).toEqual(['in_transaction', undefined]);
       if (pg) {
-        // A completed fence decides: the counter jumped and the rows did not move, so it is not moved.
-        expect(await run(primary(), jump())).toBe(false);
         // A completed fence is not enough where nothing pins the target row: a putPage outside a transaction (and every link write) keeps the counter.
         expect(await runStandalone(primary(), jump())).toBe(true);
         // A fence that cannot finish (its read fails) never passes: moved even though the counter never moved.
-        // The first read-only transaction is the read-back; the fence's reads come after it, and only those fail.
-        const raw = primary().transaction as (this: unknown, fn: unknown, o?: { readOnly?: boolean }) => Promise<unknown>;
-        const sabotage = () => { let reads = 0; const spy = spyOn(primary(), 'transaction').mockImplementation((function (this: unknown, fn: unknown, o?: { readOnly?: boolean }) { return o?.readOnly && reads++ > 0 ? Promise.reject(new Error('fence read failed')) : raw.call(this, fn, o); }) as never); return { restore: () => spy.mockRestore() }; };
+        // At the root the preimage read is a read-only transaction too, so the reads are told apart by time: once the read-back has started (its getPage, where
+        // `between` runs), every later read-only transaction is the fence's, and only those fail.
+        type Tx = (this: unknown, fn: unknown, o?: { readOnly?: boolean }) => Promise<unknown>;
+        // A plain property over `between`'s own spy (installed just before), not a second spyOn: bun hands back the same mock for a spied method, so a second
+        // mockImplementation would replace `between`'s and call itself. Restored first, before `between`'s spy.
+        const sabotage = (readBackStarted: () => boolean) => { const target = primary() as unknown as { transaction: Tx }; const raw = target.transaction; target.transaction = function (this: unknown, fn: unknown, o?: { readOnly?: boolean }) { return o?.readOnly && readBackStarted() ? Promise.reject(new Error('fence read failed')) : raw.call(this, fn, o); }; return { restore: () => { target.transaction = raw; } }; };
         const quiet = jump(); quiet.bump = () => {};
-        expect(await run(primary(), quiet, sabotage)).toBe(true);
+        expect(await runStandalone(primary(), quiet, sabotage)).toBe(true);
       }
     }, 120_000);
 
-    test('a call still running when the callback returns is waited for before the pin, so the pin is taken; a pinned page with tags written after it is not moved', async () => {
+    test('with the follower wired, page writes in a transaction (alone, with tags after them, or with a call still running when the callback returns) are in_transaction and commit', async () => {
       await fresh();
       const { inbox, wrapped } = prod();
       await wrapped.transaction(async (tx) => { await tx.putPage('companies/acme-example', page('Acme No Later Write')); });
-      await until(() => putEvents(inbox).length >= 1);
-      expect(Boolean(putEvents(inbox)[0]!.moved)).toBe(false);
       await wrapped.transaction(async (tx) => { const written = await tx.putPage('companies/acme-example', page('Acme With Tags')); await tx.addPageTagsById(written.id, ['alpha']); });
-      await until(() => putEvents(inbox).length >= 2);
-      expect(Boolean(putEvents(inbox)[1]!.moved)).toBe(false); // the tags rewrote the revision: the pin read just before the commit is the one the page commits with
       await wrapped.transaction(async (tx) => {
         const written = await tx.putPage('people/alice-example', page('Alice Busy'));
         await tx.addPageTagsById(written.id, ['alpha']);
-        void tx.deleteChunks('people/alice-example'); // still running when the callback returns: the transaction's end waits for it, so the pin is taken after it
+        void tx.deleteChunks('people/alice-example'); // still running when the callback returns
       });
       await until(() => putEvents(inbox).length >= 3);
-      expect(putEvents(inbox)[2]!.outcome).toBeUndefined(); // a full sample (before the drain: in_transaction_busy on Postgres)
-      expect(Boolean(putEvents(inbox)[2]!.moved)).toBe(false);
+      expect(putEvents(inbox).map((e) => [e.outcome, e.reason, e.moved])).toEqual(Array.from({ length: 3 }, () => ['uncomparable', 'in_transaction', undefined]));
+      expect((await primary().getPage('companies/acme-example'))?.title).toBe('Acme With Tags');
+      expect(await primary().getTags('people/alice-example')).toContain('alpha');
     }, 120_000);
 
     // The import pipeline (import-file.ts `applyPrepared`; every sync import runs it too), whose calls Postgres starts at once (`pipelined`): the withdrawal check,
@@ -2122,9 +2143,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       ...['', 'createVersion'].flatMap((v) => ['putPage', 'putPage+stamp'].flatMap((p) => ['', 'deleteChunks', 'deleteChunksExcept'].map((d) => ['withdrawals', v, p, d, 'aliases'].filter(Boolean)))),
       ['putPage', 'deleteChunks', 'putPage:alice'], ['createVersion', 'putPage', 'putPage:alice', 'deleteChunks', 'aliases'],
     ];
-    test.each(IMPORT_ORDERS.map((calls) => [calls.join(', '), calls] as const))('pipelined in one transaction with the follower wired (%s): each edit waits only for the calls before it and is compared', async (_name, calls) => {
+    test.each(IMPORT_ORDERS.map((calls) => [calls.join(', '), calls] as const))('pipelined in one transaction with the follower wired (%s): every call runs at once, each edit is in_transaction, and the edit commits', async (_name, calls) => {
       await fresh();
-      // A sampled write that waits more than 50 ms for the calls ahead of it is uncomparable (in_transaction_busy): one that waited for itself, or for a call queued behind it, would.
       const { inbox, wrapped } = prod({ preimageTimeoutMs: 50 });
       const slug = 'companies/acme-example';
       const snapshot = await primary().readPageSnapshot(slug);
@@ -2147,17 +2167,14 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const took = Date.now() - started;
       const edits = calls.filter((c) => c.startsWith('putPage')).length;
       await until(() => putEvents(inbox).length >= edits);
-      // The first edit has no write ahead of it in the transaction, so it is compared. A second edit after it is compared or, by the existing rule, uncomparable for
-      // that earlier write (in_transaction_prior_write); never in_transaction_busy, which is what a wait for itself or for a call behind it gives.
       const events = putEvents(inbox);
       expect(events.length).toBe(edits);
-      expect(events.filter((e) => !e.outcome).map((e) => (e.args as unknown[])[0])).toContain(slug);
-      expect(events.filter((e) => e.outcome).map((e) => e.reason).filter((r) => r !== 'in_transaction_prior_write')).toEqual([]);
+      expect(events.map((e) => [e.outcome, e.reason])).toEqual(Array.from({ length: edits }, () => ['uncomparable', 'in_transaction']));
       expect((await primary().getPage(slug))?.title).toBe('Acme Pipelined'); // the edit committed with the calls beside it
       expect(took).toBeLessThan(1_000); // the follower's pre-read waits up to 2 s for calls ahead of it: a pre-read and a call waiting for each other would use all of it
     }, 120_000);
 
-    test('a real import of a changed page with the follower wired (withdrawal check, edit, chunk delete and aliases pipelined on Postgres; the version row goes first, on its own) is compared and does not wait', async () => {
+    test('a real import of a changed page with the follower wired (withdrawal check, edit, chunk delete and aliases pipelined on Postgres; the version row goes first, on its own) is in_transaction and does not wait', async () => {
       await fresh();
       const { inbox, wrapped } = prod({ preimageTimeoutMs: 50 });
       const root = ctx.tempDir(); const file = join(root, 'pipelined.md');
@@ -2165,7 +2182,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await sync('First body of the page.');
       const took = await sync('A changed body of the page.');
       await until(() => putEvents(inbox).length >= 2);
-      expect(putEvents(inbox).map((e) => e.outcome ?? 'compared')).toEqual(['compared', 'compared']);
+      expect(putEvents(inbox).map((e) => e.reason ?? 'compared')).toEqual(['in_transaction', 'in_transaction']);
+      expect((await primary().getPage('notes/pipelined'))?.compiled_truth).toContain('A changed body of the page.');
       expect(took).toBeLessThan(1_500);
     }, 120_000);
   });
@@ -2212,8 +2230,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     /** A Postgres sync of more than 100 files, or an import with --workers, opens its own worker engines (sync/imports.ts, commands/import.ts); a PGLite brain imports on the primary, serially. */
     const FILES = 104;
     const note = (i: number) => `---\ntitle: W${i}\ntype: note\n---\nW${i} is note ${i}.\n`;
-    /** Page writes that reached the sampler, and those of them that are full samples (read back, with no outcome of their own). */
-    const counts = (inbox: WriteEvent[]) => { const puts = inbox.filter((e) => e.op === 'putPage'); return { sampled: puts.length, full: puts.filter((e) => !e.outcome).length }; };
+    /** Page writes that reached the sampler, those of them that are full samples (read back, with no outcome of their own), and those booked in_transaction
+     *  (an import writes each page in a transaction, and write sampling is off inside transactions: ruling 0055 C). */
+    const counts = (inbox: WriteEvent[]) => { const puts = inbox.filter((e) => e.op === 'putPage'); return { sampled: puts.length, full: puts.filter((e) => !e.outcome).length, in_transaction: puts.filter((e) => e.reason === 'in_transaction').length }; };
     async function bulk(run: (wrapped: BrainEngine, root: string, sourceId: string, git: ReturnType<typeof makeGitFixture> extends Promise<infer G> ? G : never, inbox: WriteEvent[]) => Promise<unknown>, pages = FILES) {
       await ctx.reset(); await primary().setConfig('search.contextual_retrieval', 'none');
       const home = ctx.tempDir(); const sourceId = `bulk${Date.now() % 100000}`; const root = join(home, sourceId); mkdirSync(root);
@@ -2229,16 +2248,16 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       });
       const [{ n }] = await primary().executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM pages WHERE source_id=$1', [sourceId]);
       expect(Number(n)).toBe(pages); // the import itself is unchanged
-      await until(() => counts(inbox).full >= FILES, 60_000).catch(() => undefined);
+      await until(() => counts(inbox).sampled >= FILES, 60_000).catch(() => undefined);
       return counts(inbox);
     }
 
-    test('a full sync at its default concurrency samples every page write, also the ones its worker engines make, and reads each back', async () => {
+    test('a full sync at its default concurrency samples every page write, also the ones its worker engines make (each booked in_transaction)', async () => {
       const got = await bulk((wrapped, root, sourceId) => performSync(wrapped, { full: true, noPull: true, noEmbed: true, noSchemaPack: true, sourceId, repoPath: root } as never));
-      expect(got).toEqual({ sampled: FILES, full: FILES }); // master: 0 on Postgres (four unwrapped workers wrote every page), FILES on PGLite (serial)
+      expect(got).toEqual({ sampled: FILES, full: 0, in_transaction: FILES }); // master: 0 sampled on Postgres (four unwrapped workers wrote every page)
     }, 300_000);
 
-    test('an incremental sync of more than 100 new files (the sync worker loop, not the import one) samples and reads back every page its workers write', async () => {
+    test('an incremental sync of more than 100 new files (the sync worker loop, not the import one) samples every page its workers write (each booked in_transaction)', async () => {
       const got = await bulk(async (wrapped, root, sourceId, git, inbox) => {
         const opts = { noPull: true, noEmbed: true, noSchemaPack: true, sourceId, repoPath: root };
         await performSync(wrapped, { ...opts, concurrency: 1 } as never); // the first sync, serial on the primary
@@ -2247,12 +2266,12 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         inbox.length = 0;
         await performSync(wrapped, opts as never); // 104 new files: past the incremental threshold, so workers import them
       }, 2 * FILES);
-      expect(got).toEqual({ sampled: FILES, full: FILES }); // master: 0 on Postgres
+      expect(got).toEqual({ sampled: FILES, full: 0, in_transaction: FILES }); // master: 0 sampled on Postgres
     }, 300_000);
 
-    test('gbrain import with --workers samples every page write its worker engines make, and reads each back', async () => {
+    test('gbrain import with --workers samples every page write its worker engines make (each booked in_transaction)', async () => {
       const got = await bulk((wrapped, root, sourceId) => runImport(wrapped, [root, '--workers', '4', '--no-embed'], { sourceId } as never));
-      expect(got).toEqual({ sampled: FILES, full: FILES }); // master: 0 on Postgres, FILES on PGLite (a PGLite import never opens workers)
+      expect(got).toEqual({ sampled: FILES, full: 0, in_transaction: FILES }); // master: 0 sampled on Postgres (a PGLite import never opens workers)
     }, 300_000);
 
     test('a worker\'s disconnect waits for its own sampled read-back, and another worker\'s disconnect leaves it running', async () => {
@@ -2291,13 +2310,15 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
   describe('what still marks a sample moved (the data fence alone, on Postgres)', () => {
     const slugOf = (e: WriteEvent) => (e.args as unknown[] | undefined)?.[0];
     const ofPage = (inbox: WriteEvent[], slug: string) => putEvents(inbox).filter((e) => slugOf(e) === slug);
-    /** The positive control of every negative below, in the same wiring: a real put_page with nothing writing beside it is not moved (it is, on master: its own bookkeeping batches move the counter). */
+    /** Runs a real put_page in the same wiring before each negative below. It writes its page in a transaction, so it is booked in_transaction (a booking carries
+     *  no arguments); master read it back as the positive control (not moved). The root writes below are the ones still read back. */
     async function cleanPutPage(wrapped: BrainEngine, inbox: WriteEvent[]): Promise<void> {
+      const seen = putEvents(inbox).length;
       await operationsByName.put_page.handler(opCtx(wrapped), { slug: 'notes/control', content: '---\ntitle: Control\ntype: note\n---\nControl mentions [[people/alice-example]].\n' });
-      await until(() => ofPage(inbox, 'notes/control').length >= 1);
-      expect(Boolean(ofPage(inbox, 'notes/control')[0]!.moved)).toBe(false);
-      // The page's links effect adds its mention link after the commit, and that link write is sampled and read back too: wait for its sample, so its
-      // read-back (a getPage on the primary) is over before a test arms `between` for the next write's read-back, and cannot take that hook.
+      await until(() => putEvents(inbox).length > seen);
+      expect([putEvents(inbox)[seen]!.reason, putEvents(inbox)[seen]!.moved]).toEqual(['in_transaction', undefined]);
+      // The page's links effect adds its mention link after the commit, in its own transaction, so that link write is booked in_transaction at its call:
+      // wait for the booking, so the effect is over before a test arms `between` for the next write's read-back.
       await until(() => inbox.some((e) => e.op === 'addLinksBatch'));
       await disposePersistenceConsumer(wrapped); // its remaining effects (the embedding lease rows) must not run during the next scenario's read-back window
     }
@@ -2316,16 +2337,20 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
       expect(Boolean(linkSamples(inbox)[0]!.moved)).toBe(true);
     }, 120_000);
 
-    test('(ii) a different transaction changing the page between its commit and the read-back fails the revision check, with and without tags written after the page', async () => {
+    test('(ii) a different transaction changing the page between a root putPage\'s commit and the read-back fails the revision check; the same page with tags written after it in a transaction is booked in_transaction and never read back', async () => {
       await linked();
       const { inbox, wrapped } = prod();
       await cleanPutPage(wrapped, inbox);
-      for (const tagged of [false, true]) {
-        const seen = ofPage(inbox, 'people/alice-example').length;
-        const hook = between(() => primary().transaction(async (tx) => { await tx.executeRaw("UPDATE pages SET title = title || ' (edited elsewhere)', knowledge_revision = gen_random_uuid() WHERE slug = 'people/alice-example'"); }));
-        try { await putAlice(wrapped, tagged ? (tx, written) => tx.addPageTagsById(written.id, ['alpha']) : undefined); await until(() => ofPage(inbox, 'people/alice-example').length > seen); } finally { hook.restore(); }
-        expect(Boolean(ofPage(inbox, 'people/alice-example')[seen]!.moved)).toBe(true);
-      }
+      const edit = () => primary().transaction(async (tx) => { await tx.executeRaw("UPDATE pages SET title = title || ' (edited elsewhere)', knowledge_revision = gen_random_uuid() WHERE slug = 'people/alice-example'"); });
+      let hook = between(edit);
+      try { await wrapped.putPage('people/alice-example', page('Alice Renamed')); await until(() => ofPage(inbox, 'people/alice-example').length >= 1); } finally { hook.restore(); }
+      expect(Boolean(ofPage(inbox, 'people/alice-example')[0]!.moved)).toBe(true);
+      // Master read the tagged transaction back after its commit and marked it moved; write sampling is now off inside transactions (ruling 0055 C).
+      hook = between(edit);
+      const seen = putEvents(inbox).length;
+      try { await putAlice(wrapped, (tx, written) => tx.addPageTagsById(written.id, ['alpha'])); await until(() => putEvents(inbox).length > seen); } finally { hook.restore(); }
+      const tagged = putEvents(inbox)[seen]!; // a booking carries no slug: the only page write since `seen`
+      expect([tagged.outcome, tagged.reason, tagged.pre, tagged.moved]).toEqual(['uncomparable', 'in_transaction', undefined, undefined]);
     }, 120_000);
 
     test('(iii) a concurrent write to a target page\'s links outside the footprint (another link between the two pages) marks it moved', async () => {
@@ -2352,16 +2377,18 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
       expect(Boolean(sampled(quiet.inbox, 'addLink')[0]!.moved)).toBe(false); // the same wiring with no writer beside it is clean
     }, 120_000);
 
-    test('a contextual-retrieval stamp written to the target page after the commit and before the read-back marks the sample moved: it changes a compared column but not the revision', async () => {
+    // Named residual (ruling 0055 C): master's case was an in-transaction putPage, caught by the pre-commit pin. At the root nothing pins the page, so only this
+    // process's counter sees a stamp that leaves the revision alone; a stamp from another process (or an unwrapped engine) in the window is not caught, as on master's root path.
+    test('a contextual-retrieval stamp written by another call in this process to the target page after a root putPage\'s commit and before the read-back marks the sample moved: it changes a compared column but not the revision', async () => {
       await linked();
       const { inbox, wrapped } = prod();
       await cleanPutPage(wrapped, inbox);
-      const hook = between(() => primary().updatePageContextualRetrievalState('people/alice-example', 'default', 'title', 'generation-after-commit'));
-      try { await putAlice(wrapped); await until(() => ofPage(inbox, 'people/alice-example').length >= 1); } finally { hook.restore(); }
+      const hook = between(() => wrapped.updatePageContextualRetrievalState('people/alice-example', 'default', 'title', 'generation-after-commit'));
+      try { await wrapped.putPage('people/alice-example', page('Alice Renamed')); await until(() => ofPage(inbox, 'people/alice-example').length >= 1); } finally { hook.restore(); }
       expect(Boolean(ofPage(inbox, 'people/alice-example')[0]!.moved)).toBe(true);
     }, 120_000);
 
-    test('the pin read never waits behind another writer queued on the page row: the save commits within the bound and its sample is sent, moved or not', async () => {
+    test('a transaction never waits behind another writer queued on the page row for the sampler: the save commits within the bound and its write is booked in_transaction', async () => {
       await linked();
       const { inbox, wrapped } = prod();
       let other: Promise<unknown> | undefined; const started = Date.now();
@@ -2369,10 +2396,10 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
         other = primary().executeRaw("UPDATE pages SET title = title || ' (queued)' WHERE slug = 'people/alice-example'"); // waits for the transaction's own row lock until it commits
         await new Promise((r) => setTimeout(r, 300));
       });
-      expect(Date.now() - started).toBeLessThan(2_000); // the pin (statement timeout 2 s) did not queue behind it, nor did the commit
+      expect(Date.now() - started).toBeLessThan(2_000); // no sampler read (master: a pin with a 2 s statement timeout) queued behind it, nor did the commit
       await other;
-      await until(() => ofPage(inbox, 'people/alice-example').length >= 1);
-      expect(['sample', 'uncomparable']).toContain(ofPage(inbox, 'people/alice-example')[0]!.outcome ?? 'sample');
+      await until(() => putEvents(inbox).length >= 1);
+      expect(putEvents(inbox).map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]);
     }, 60_000);
 
     test('the page row stays locked by the transaction\'s own putPage until it commits: another transaction\'s update of it waits, so the revision read just before the commit is the transaction\'s own', async () => {
@@ -2390,7 +2417,7 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
 
   describe('the links effect\'s addLinksBatch after a remote put_page, wired as production wires it', () => {
     const kit = fenceKit(ctx);
-    const linkSamples = (inbox: WriteEvent[]) => sampled(inbox, 'addLinksBatch');
+    const linkSamples = (inbox: WriteEvent[]) => inbox.filter((e) => e.op === 'addLinksBatch'); // a booking too, not only full samples
     /**
      * Runs `act` once just before the read-back of the effect's link write: the read-back is one read-only transaction on the primary (boundedReadBack), so `act` runs before the
      * first one that starts once the effect's link from `from` is committed: after the effect committed, before the write counter is read again.
@@ -2403,40 +2430,21 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
     }
     const mention = (wrapped: BrainEngine, slug = 'notes/mentions-alice') => operationsByName.put_page.handler(opCtx(wrapped), { slug, content: '---\ntitle: Mentions Alice\ntype: note\n---\nThis note mentions [[people/alice-example]].\n' });
 
-    test('the effect worker\'s own bookkeeping transactions between the commit and the read-back (its next claim, a receipt true-up) do not mark the link write moved, and it is comparable', async () => {
+    test('the effect\'s addLinksBatch runs in the effect\'s own transaction, so it is booked in_transaction at its call, no read-back runs, and its link commits (master read it back and needed the fence and counter rules below it)', async () => {
+      // Master also had a test that a write by another call to the effect's own link in the read-back window marked it moved. With write sampling off
+      // inside transactions (ruling 0055 C) that window no longer exists, so that test is gone with it.
       await fresh();
       const { follower, inbox, wrapped } = prod();
-      let claimed: unknown = 'not run';
-      const hook = inLinkReadBack(async () => {
-        claimed = await claimPersistenceEffect(wrapped, randomUUID()); // the worker looking for its next effect: the protocol declaration and a locking select that finds none
-        await wrapped.transaction(async (tx) => { await declarePersistenceProtocol(tx); await lockCounters(tx, ['brain']); }); // a receipt true-up's declaration and counter lock (trueUpRequests)
-      });
+      const hook = inLinkReadBack(async () => undefined);
       try { await mention(wrapped); await until(() => linkSamples(inbox).length >= 1); } finally { hook.restore(); await disposePersistenceConsumer(wrapped); }
-      expect(hook.fired()).toBe(true);
-      expect(claimed).toBeNull();
-      expect((linkSamples(inbox)[0]!.args![0] as Array<{ to_slug: string }>).map((l) => l.to_slug)).toEqual(['people/alice-example']);
-      expect(Boolean(linkSamples(inbox)[0]!.moved)).toBe(false); // master: moved, so the pilot counted every such sample uncomparable
+      expect(hook.fired()).toBe(false); // no read-only read-back transaction ran after the link committed
+      const [event] = linkSamples(inbox);
+      expect([event!.outcome, event!.reason, event!.pre, event!.args]).toEqual(['uncomparable', 'in_transaction', undefined, undefined]);
+      expect((await primary().getLinks('notes/mentions-alice')).map((l) => l.to_slug)).toEqual(['people/alice-example']);
       await follower.settle();
       if (ctx.addon) {
-        // The Rust member already stores link_kind and resolution_type, and the effect sends link_kind: plain, so the replay should be comparable. A base without that
-        // support refuses it (rust_write_failed); the test accepts either, and neither is moved or a difference.
         const counts = await kit.replay(linkSamples(inbox));
-        expect([counts.comparable + (counts.uncomparable_by_reason.rust_write_failed ?? 0), counts.unexplained_difference, counts.uncomparable_by_reason.moved ?? 0]).toEqual([1, 0, 0]);
-      }
-    }, 120_000);
-
-    test('a write by another call in this process to the effect\'s own link in that window still marks it moved, alone or inside a transaction that also declares the protocol (the fence exempts the write\'s own rows, so the counter decides)', async () => {
-      await fresh();
-      for (const declared of [false, true]) {
-        const slug = declared ? 'notes/mentions-alice-declared' : 'notes/mentions-alice';
-        const edit = `UPDATE links SET context = 'edited by another call' WHERE from_page_id = (SELECT id FROM pages WHERE slug = '${slug}')`;
-        const { inbox, wrapped } = prod();
-        const hook = inLinkReadBack(() => declared ? wrapped.transaction(async (tx) => { await declarePersistenceProtocol(tx); await tx.executeRaw(edit); }) : wrapped.executeRaw(edit), slug);
-        try { await mention(wrapped, slug); await until(() => linkSamples(inbox).length >= 1); } finally { hook.restore(); await disposePersistenceConsumer(wrapped); }
-        expect(hook.fired()).toBe(true);
-        const [edited] = await primary().executeRaw<{ context: string }>(`SELECT l.context FROM links l JOIN pages p ON p.id = l.from_page_id WHERE p.slug = '${slug}'`);
-        expect(edited!.context).toBe('edited by another call'); // the other call really changed the effect's link
-        expect(Boolean(linkSamples(inbox)[0]!.moved)).toBe(true);
+        expect([counts.comparable, counts.uncomparable, counts.uncomparable_by_reason.in_transaction, counts.unexplained_difference]).toEqual([0, 1, 1, 0]);
       }
     }, 120_000);
   });
