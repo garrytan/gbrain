@@ -56,6 +56,8 @@ export interface FollowerFile {
   lag: { epoch: number[]; hours: Record<string, number[]> };
   /** `relation_level_fact_writes`: fact writes followed relation-level this epoch; a table recheck repairs them, but no fingerprint checks their rows. */
   fingerprints: { checked_rows: number; mismatches: number; relation_level_fact_writes?: number };
+  /** Relation-level writes of this evidence epoch still waiting for their lag sample (follow-child.ts `deferred`): the earliest commit and how many, per relation. Any later owner session of the epoch samples them when a pass settles the relation, sealed or not. */
+  pending_lag?: Record<string, { first: number; n: number }>;
   probe: ProbeRecord;
   allocators: { verified: boolean; checked_at: string | null };
   /**
@@ -93,8 +95,6 @@ export interface FollowerSeal {
   /** The obligations (follow-child.ts `fullAt` and `dirty`) and the watermark at the seal. */
   full_at: number | null;
   dirty: Record<string, number>;
-  /** Relation-level writes still waiting for a lag sample (follow-child.ts `deferred`): the next owner samples them when it settles the relation. */
-  deferred?: Record<string, { first: number; n: number }>;
   watermark: Watermark;
   /** state.json `started_at` at the seal: a stop and start in between breaks it. */
   state_started_at: string | null;

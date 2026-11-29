@@ -124,7 +124,8 @@ describe('a sealed close', () => {
 
   test('a relation-level write still waiting for its lag sample is carried over: the next session samples it from the original commit when a pass settles it', async () => {
     const { dir } = await sealed({ beforeSeal: (s) => { s.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags', committed_at: 900 }); } });
-    expect(readFollowerFile(dir)!.seal).toMatchObject({ dirty: { tags: 1_000 }, deferred: { tags: { first: 900, n: 1 } } });
+    expect(readFollowerFile(dir)!.seal).toMatchObject({ dirty: { tags: 1_000 } });
+    expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
     const s = next(dir);
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ confirmed: true });
     expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: false, confirmed: true });
@@ -133,6 +134,28 @@ describe('a sealed close', () => {
     const lag = readFollowerFile(dir)!.lag.epoch;
     expect(lag.reduce((a, b) => a + (b ?? 0), 0)).toBe(1);
     expect(lagP99(lag)!).toBeGreaterThanOrEqual(5_000 - 900); // measured from the commit in the sealing session
+  });
+
+  test('a refused seal (PGLite) still carries the waiting lag samples: the next session samples them at its full pass, not at a pass for another relation', async () => {
+    const { dir } = await sealed({ dbAt: null, beforeSeal: (s) => { s.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags', committed_at: 900 }); } });
+    const s = next(dir);
+    expect(await s.ask<State>('state')).toMatchObject({ valid: false, pending_seal: null });
+    const count = (): number => readFollowerFile(dir)!.lag.epoch.reduce((a, b) => a + (b ?? 0), 0);
+    expect(await s.ask('watermark', { valid: true, since: 4_000, relations: ['pages'] })).toMatchObject({ valid: false });
+    expect(count()).toBe(0); // the session's full obligation covers tags too: not settled yet
+    expect(await s.ask('watermark', { valid: true, since: 6_000 })).toMatchObject({ valid: true });
+    expect(count()).toBe(1);
+    expect(lagP99(readFollowerFile(dir)!.lag.epoch)!).toBeGreaterThanOrEqual(5_000 - 900);
+    expect(readFollowerFile(dir)!.pending_lag).toBeUndefined();
+  });
+
+  test('waiting lag samples of another evidence epoch are dropped with that epoch\'s histogram', async () => {
+    const { dir } = await sealed({ epoch: 'e-1', dbAt: null, beforeSeal: (s) => { s.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags', committed_at: 900 }); } });
+    expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
+    const s = next(dir, 'e-2');
+    expect(await s.ask('watermark', { valid: true, since: 6_000 })).toMatchObject({ valid: true });
+    expect(readFollowerFile(dir)!.lag.epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(0);
+    expect(readFollowerFile(dir)!.pending_lag).toBeUndefined();
   });
 
   test('taking a seal over writes the provisional invalid watermark in the same first write that consumes the seal: on disk before any call or close', async () => {

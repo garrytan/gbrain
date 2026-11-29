@@ -190,9 +190,10 @@ export class FollowChild {
     // Why no seal is taken over, named in status: a close that would not seal left its own reason.
     const prior = keep?.seal_outcome;
     const refusal = !keep ? 'follower_state_reset' : !seal ? (prior?.outcome === 'not_sealed' && prior.reason ? prior.reason : 'no_seal') : this.takeSeal(keep, seal);
-    if (refusal === null) { this.syncEpoch(); return; }
+    if (refusal === null) { this.syncEpoch(); this.takePendingLag(); return; }
     this.outcome('refused', refusal);
     this.syncEpoch();
+    this.takePendingLag();
     // A new owner session proves nothing about the writes before it: only a full pass that starts after this settles it.
     this.invalidate(keep ? 'follower_session_start' : 'not_reconciled');
     this.continuity = randomUUID();
@@ -248,9 +249,6 @@ export class FollowChild {
     this.continuity = seal.continuity;
     this.fullAt = typeof seal.full_at === 'number' ? seal.full_at : null;
     for (const [relation, at] of Object.entries(seal.dirty ?? {})) if (typeof at === 'number') this.dirty.set(relation, at);
-    for (const [relation, mark] of Object.entries(seal.deferred ?? {})) {
-      if (Number.isFinite(mark?.first) && Number.isInteger(mark?.n) && mark.n > 0) this.deferred.set(relation, { first: mark.first, n: mark.n });
-    }
     this.pendingSeal = { db_at: seal.db_at ?? null, watermark: { ...seal.watermark } };
     this.provisionalAt = this.now();
     this.changes++;
@@ -275,9 +273,25 @@ export class FollowChild {
     if ((file.evidence_epoch ?? null) === id && file.evidence_epoch !== undefined) return;
     file.evidence_epoch = id;
     file.lag = { epoch: [], hours: {} };
+    delete file.pending_lag; this.deferred.clear(); // a write of another epoch is that epoch's evidence
     file.fingerprints = { checked_rows: 0, mismatches: 0 };
     file.probe = NOT_RUN_PROBE;
     file.allocators = { verified: false, checked_at: null };
+  }
+
+  /**
+   * Takes over the relation-level writes an earlier owner session of this epoch left waiting for their lag sample, with
+   * or without a seal: the first pass that settles each relation samples them from their commit. A malformed entry is
+   * dropped; the obligation to repair the relation is the watermark's, not this record's.
+   */
+  private takePendingLag(): void {
+    const pending = this.file?.pending_lag;
+    if (!pending || typeof pending !== 'object') return;
+    for (const [relation, mark] of Object.entries(pending)) {
+      if (!Number.isFinite(mark?.first) || !Number.isInteger(mark?.n) || mark.n <= 0) continue;
+      const have = this.deferred.get(relation);
+      if (have) { have.first = Math.min(have.first, mark.first); have.n += mark.n; } else this.deferred.set(relation, { first: mark.first, n: mark.n });
+    }
   }
 
   /** Queues one event; ordering is the order of calls. */
@@ -374,7 +388,6 @@ export class FollowChild {
     const fullAt = this.provisionalAt === null ? this.fullAt : Math.max(this.fullAt ?? 0, this.provisionalAt);
     this.seal = {
       version: 1, at: '', continuity: this.continuity, foreign_size: size, full_at: fullAt, dirty: Object.fromEntries(this.dirty),
-      deferred: Object.fromEntries([...this.deferred].map(([relation, mark]) => [relation, { ...mark }])),
       watermark: { ...file.watermark }, state_started_at: readShadowState(this.o.dir)?.started_at ?? null,
       evidence_epoch: this.o.epochId ? this.o.epochId() : null, db_at: dbAt,
     };
@@ -473,7 +486,8 @@ export class FollowChild {
     for (const [relation, at] of this.dirty) if (at < since && (!relations || relations.includes(relation))) this.dirty.delete(relation);
     const done = this.now();
     for (const [relation, mark] of this.deferred) {
-      if (this.dirty.has(relation)) continue; // a later mark is still open: the samples wait for the pass that settles it
+      // A later mark is still open, or a full obligation covers every relation: the samples wait for the pass that settles it.
+      if (this.dirty.has(relation) || this.fullAt !== null || this.provisionalAt !== null) continue;
       this.deferred.delete(relation);
       this.sampleLag(done, done - mark.first, mark.n);
     }
@@ -660,6 +674,7 @@ export class FollowChild {
     this.lastWrite = at;
     file.updated_at = new Date(at).toISOString();
     if (this.seal) file.seal = { ...this.seal, at: file.updated_at }; else delete file.seal;
+    if (this.deferred.size) file.pending_lag = Object.fromEntries([...this.deferred].map(([relation, mark]) => [relation, { ...mark }])); else delete file.pending_lag;
     file.queue_depth = this.servingQueued + this.depth;
     file.lag_ms = this.waiting.length ? Math.max(0, at - Math.min(...this.waiting)) : 0;
     try { writeFollowerFile(this.o.dir, file); return true; } catch { return false; /* a full disk loses the status, never the follower */ }
