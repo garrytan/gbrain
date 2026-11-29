@@ -103,6 +103,6 @@ export function decideOriginTwins(input: OriginTwinInput): OriginTwinVerdict {
   if (twins.some(page => page.private !== survivor.private)) return hold('visibility_differs');
   if (twins.some(page => page.trust_tier !== survivor.trust_tier)) return hold('trust_tier_differs');
   if (twins.some(page => page.restricted)) return hold('twin_has_withdrawals');
-  if (twins.some(page => input.slugPathOccupied?.(page.slug))) return hold('twin_slug_path_occupied');
+  if (twins.some(page => !['.md', '.mdx'].some(ext => `${page.slug}${ext}` === input.sourcePath) && input.slugPathOccupied?.(page.slug))) return hold('twin_slug_path_occupied');
   return { verdict: 'resolve', canonical, survivor, twins };
 }
