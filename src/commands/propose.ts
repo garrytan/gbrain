@@ -87,7 +87,9 @@ export async function runPropose(engine: BrainEngine, args: string[]): Promise<v
     return;
   }
   if (sub === 'accept' || sub === 'decline') {
-    const t = await resolveProposeTarget(engine, args[1], flagValue(args, '--expect'));
+    const expect = flagValue(args, '--expect');
+    if (args.includes('--expect') && (!expect || expect.startsWith('--'))) exitCliError(usageError('--expect needs the signal the list printed beside the rank.', 'For example gbrain propose accept 1 --expect owe_reply.'), 'propose', { json });
+    const t = await resolveProposeTarget(engine, args[1], expect);
     if (!t.ok) {
       exitCliError(t.code === 'invalid_params' ? usageError(t.message, t.suggestion) : opError(t.code, t.message, t.suggestion), 'propose', { json });
       return;
@@ -116,7 +118,7 @@ export async function runPropose(engine: BrainEngine, args: string[]): Promise<v
   const settings = await readEstimateSettings(engine, PROPOSE_SIGNALS, { hourlyUsd: rate, noUsd });
   const r = await proposeJobs(engine, { days: clampDays(days), settings, examples: args.includes('--examples') });
   if (r.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { jobs: r.jobs }).catch(() => null); // silent-read-ok: the session-start cache is optional
-  await recordProposeList(engine, r);
+  if (!json) await recordProposeList(engine, r);
   for (const ig of r.settings_ignored) console.error(`[gbrain notice propose_config_ignored] ${ig.key} holds ${JSON.stringify(ig.value)}, which is out of range, so the default stood. Fix: gbrain config set ${ig.key} <value> (or unset it).`);
   if (json) { console.log(JSON.stringify(r, null, 2)); return; }
   if (!r.jobs.length) { console.log(`No jobs to propose from the last ${r.days} days of this brain. Connect more (gbrain google setup, gbrain transcripts archive) and run it again.`); return; }

@@ -73,7 +73,8 @@ it. Every job keeps that command as `fallback_command` in `--json`.
 ## Answering a job
 
 `gbrain propose accept <rank> --expect <signal>` takes the job at that rank in the list you just read; every listing
-prints this exact line. The rank resolves against the last list `gbrain propose` printed on this brain, for 3 days:
+prints this exact line. The rank resolves against the last list `gbrain propose` printed for a person on this brain
+(a `--json` run stores nothing, so an agent's listing never moves your ranks), for 3 days:
 
 - `propose_list_changed`: a newer listing put a different job at that rank. Nothing was recorded; run `gbrain propose`
   and choose again, or pass the signal.

@@ -275,7 +275,7 @@ export const LOOP_TYPES: Partial<Record<ProposeSignal, string[]>> = { waiting_on
 export async function firstUnitItems(engine: BrainEngine, signal: ProposeSignal, cites: Cite[], opts: { days?: number; now?: Date; sourceIds?: string[] | null; forCaller?: boolean; limit?: number } = {}): Promise<Cite[]> {
   const limit = opts.limit ?? 3;
   const types = LOOP_TYPES[signal];
-  if (!types) return cites.slice(0, signal === 'meeting_prep' ? 1 : limit);
+  if (!types) return cites.slice(0, limit);
   // A thread that also holds a promise belongs to waiting_on_you, as in the count.
   const overlap = signal === 'owe_reply'
     ? `AND NOT EXISTS (SELECT 1 FROM open_loops w WHERE w.source_id = l.source_id AND w.thread_id = l.thread_id AND w.status = 'open'

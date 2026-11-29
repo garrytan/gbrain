@@ -11,6 +11,9 @@
 import { randomUUID } from 'node:crypto';
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
 import { PROPOSE_SIGNALS } from '../onboard/propose-signals.ts';
+import { StructuredAgentError } from '../errors.ts';
+import { GBrainError } from '../types.ts';
+import { classifyPgAccessError } from '../pg-access-classify.ts';
 
 /**
  * The owner's own unnarrowed view: the install's owner, and for a remote call no audience it speaks for, no attested
@@ -26,10 +29,14 @@ async function requireOwner(ctx: OperationContext, action: string): Promise<void
     'Ask the brain owner to run gbrain propose on the brain host.', { why: 'Job proposals read the owner\'s mail, calendar, open loops and agent history; a member-bound connection never sees them.' });
 }
 
-/** Known refusals pass through; anything else is logged on the host under a reference id the caller gets instead. */
+/**
+ * Known refusals and classified failures (typed gbrain errors, database faults the dispatcher maps to a repair step)
+ * pass through; anything else is logged on the host under a reference id the caller gets instead.
+ */
 async function guarded<T>(op: string, fn: () => Promise<T>): Promise<T> {
   try { return await fn(); } catch (e) {
-    if (e instanceof OperationError) throw e;
+    if (e instanceof OperationError || e instanceof StructuredAgentError || e instanceof GBrainError) throw e;
+    if (classifyPgAccessError(e).reason !== 'unknown') throw e;
     const ref = randomUUID().slice(0, 12);
     console.error(`[gbrain ${op} ref=${ref}] ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
     throw opError('propose_unexpected', `${op} failed unexpectedly (reference ${ref}); nothing was changed that the result does not report.`, `Try again; if it repeats, give the brain owner reference ${ref}.`);

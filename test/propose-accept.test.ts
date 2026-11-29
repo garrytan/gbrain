@@ -187,6 +187,27 @@ describe('priced job proposals and answers (repo-less PGLite)', () => {
     }
   });
 
+  test('every signal\'s accept stores its estimate and items as returned', async () => {
+    for (const signal of PROPOSE_SIGNALS) {
+      const a = await answerProposal(engine, { signal, decision: 'accepted', by: 'cli', now: NOW });
+      const stored = JSON.parse((await engine.getConfig(FIRST_SESSION_KEY))!).proposals[signal];
+      expect(stored.estimate ?? null).toEqual(a.estimate);
+      expect(Array.isArray(stored.items)).toBe(true);
+      if (a.estimate && a.estimate.units > 0 && signal !== 'meeting_prep') expect(stored.items.length).toBeGreaterThan(0);
+    }
+  });
+
+  test('MCP failures: a classified database fault keeps its own code; anything else becomes propose_unexpected with a reference id', async () => {
+    const jobs = proposeOperations.find(o => o.name === 'propose_jobs')!;
+    const fail = (err: Error) => ({ engine: new Proxy(engine, { get: (t, k) => (k === 'executeRaw' ? async () => { throw err; } : Reflect.get(t, k)) }), remote: false }) as never;
+    const pg = Object.assign(new Error('relation "open_loops" does not exist'), { code: '42P01' });
+    await expect(jobs.handler(fail(pg), { days: 7 })).rejects.not.toMatchObject({ code: 'propose_unexpected' });
+    const err = await jobs.handler(fail(new Error('boom at /secret/path')), { days: 7 }).catch(e => e) as { code: string; message: string };
+    expect(err.code).toBe('propose_unexpected');
+    expect(err.message).toMatch(/reference [0-9a-f-]{12}/);
+    expect(err.message).not.toContain('/secret/path');
+  });
+
   test('the help names every signal', () => {
     for (const s of PROPOSE_SIGNALS) expect(PROPOSE_HELP).toContain(s);
   });
