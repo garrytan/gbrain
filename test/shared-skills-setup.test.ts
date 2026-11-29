@@ -67,7 +67,8 @@ function asRustBrain(f: ReturnType<typeof fixture>, readPack: (key: { sourceId: 
     readSharedSkillPackRow: async (sourceId: string, incarnation: string) => (await readPack({ sourceId, incarnation })) ?? undefined,
     // No installation has enrolled (the members stage the migration reports last).
     listSharedMemberMigrationRows: async () => [],
-    _admit: async () => {},
+    // Rust-publication helpers run each served call through the writer gate (RustEngine._runAdmitted); with no transaction open it just runs the call.
+    _runAdmitted: async (_member: string, run: () => Promise<unknown>) => run(),
     // The store's shared-publication flag: off, as on a brain nobody activated.
     // With `activated`, shared publication is on and the store's source row registers `localPath` with no alias.
     storeFor: async () => ({ brain: {
