@@ -128,7 +128,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   watch = createLsnWatch(askReads);
   void watch.ready(); // the first freshness token, so a sample captured a moment later has one to be held to
   const asks = makeAskHandler({ engine, reads: askReads, dir, rpc, samples, watch, get follower() { return follower; } });
-  if (reads) sealDeps = { dir, reads, postgres: primaryTakesWriterHooks(state.primary_engine), primary: engine, rpc, revoking: (reason) => { revoking = reason; } };
+  if (reads) sealDeps = { dir, reads, postgres: primaryTakesWriterHooks(state.primary_engine), primary: engine, rpc, revoking: (reason) => { revoking = reason; }, settle: () => Promise.race([follower?.settle(), new Promise<void>((resolve) => { setTimeout(resolve, 2_000).unref?.(); })]).then(() => undefined) };
   const askConfirm = (): Promise<SealConfirmOutcome | void> => {
     if (!sealDeps) return Promise.resolve();
     if (!confirm) {

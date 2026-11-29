@@ -99,6 +99,8 @@ export interface SealDeps {
   revokeRetryMs?: readonly number[];
   /** Told when a revocation starts (its reason) and when the child acknowledged it (null): a close does not seal in between. */
   revoking?: (reason: string | null) => void;
+  /** Resolves once this process's follower has sent the child every write it published (attach.ts, bounded there). */
+  settle?: () => Promise<void>;
 }
 
 /** A confirmation the child may have applied (it was sent) but did not acknowledge: it is revoked, named by this reason. */
@@ -491,7 +493,10 @@ export async function confirmSeal(d: SealDeps): Promise<SealConfirmOutcome> {
     pending = (await d.rpc<{ pending_seal?: { db_at: string | null } | null }>('state', {}, 10_000))?.pending_seal;
   } catch { return SETTLED; } // silent-read-ok: nothing was sent, so the child keeps its own full obligation until a full pass
   if (!pending) return SETTLED;
-  const verdict = await quietSince(d, pending.db_at ?? null);
+  // This process's own setting write (the persistence consumer's compaction record at start) may not have reached the copy yet: read once more after it has.
+  const at = pending.db_at ?? null;
+  const check = async (): Promise<SealVerdict> => { const v = await quietSince(d, at); return v.ok || v.reason !== CONFIG_DIFFERS || !d.settle ? v : d.settle().then(() => quietSince(d, at)); };
+  const verdict = await check();
   try {
     await d.rpc('confirmSeal', { db_at: pending.db_at ?? null, ok: verdict.ok, reason: verdict.ok ? null : verdict.reason }, 10_000);
   } catch {
@@ -500,7 +505,7 @@ export async function confirmSeal(d: SealDeps): Promise<SealConfirmOutcome> {
   }
   if (!verdict.ok) return SETTLED;
   // The child holds the confirmation invalid until the commit, sent only once a second read is quiet too.
-  const again = await quietSince(d, pending.db_at ?? null);
+  const again = await check();
   if (!again.ok) return revoke(d, again.reason);
   try {
     await d.rpc('commitSeal', { db_at: pending.db_at ?? null }, 10_000);
