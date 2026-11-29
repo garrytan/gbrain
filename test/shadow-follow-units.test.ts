@@ -627,6 +627,57 @@ describe('reconciler schedule', () => {
     });
   });
 
+  // Readiness asks for three consecutive clean full passes. A pass whose coverage restore was refused restored nothing, so it
+  // is not a clean pass, and the retries that follow it must not make it look like one.
+  describe('the clean streak after refused restores', () => {
+    const settle = async () => { for (let i = 0; i < 300; i++) await Promise.resolve(); };
+    function refusing(answers: Array<'invalid' | 'valid'>) {
+      const dir = tmp();
+      const starts: number[] = [];
+      const rpc = (async (method: string) => {
+        if (method === 'state') return { valid: false, through: null, invalidated_reason: 'not_reconciled', continuity: null };
+        if (method === 'seedPlan') { starts.push(Date.now()); return { relations: [], carried: [], not_copied: [], gap_columns: [] }; }
+        if (method === 'watermark') { const a = answers[starts.length - 1]!; return { valid: a === 'valid', through: null, invalidated_reason: a === 'valid' ? null : 'relation_dirty' }; }
+        return method === 'allocatorCheck' ? [] : null;
+      }) as never;
+      const reads = { pauseMs: 0, close: async () => undefined, read: async (fn: (tx: unknown, query: unknown) => Promise<unknown>) => fn({ executeRaw: async () => [{ n: '0' }] }, async () => []) } as never;
+      const reconciler = new Reconciler({ dir, rpc, reads });
+      reconciler.startNightly();
+      return { dir, starts, reconciler };
+    }
+    const reconcile = (dir: string) => buildFollowStatus(dir, null).reconcile;
+
+    test('two refused restores and one good retry, through the real timers, leave one clean full pass and not three', async () => {
+      jest.useFakeTimers();
+      try {
+        const { dir, starts, reconciler } = refusing(['invalid', 'invalid', 'valid']);
+        const t0 = Date.now();
+        for (let second = 0; second < 600 && starts.length < 3; second++) { jest.advanceTimersByTime(1_000); await settle(); }
+        await settle();
+        expect(starts.length).toBe(3);
+        expect(Math.round((Date.now() - t0) / 1_000)).toBe(185); // the first check at 5 s, retries a minute and two minutes on
+        expect(reconcile(dir).consecutive_clean_full_passes).toBe(1);
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+
+    test('a pass whose restore was refused shows reconcile state error and no clean pass; the next good one shows ok and one', async () => {
+      jest.useFakeTimers();
+      try {
+        const { dir, starts, reconciler } = refusing(['invalid', 'valid']);
+        jest.advanceTimersByTime(6_000);
+        await settle();
+        expect(starts.length).toBe(1);
+        expect(reconcile(dir)).toMatchObject({ state: 'error', consecutive_clean_full_passes: 0 });
+        jest.advanceTimersByTime(60_000);
+        await settle();
+        expect(starts.length).toBe(2);
+        expect(reconcile(dir)).toMatchObject({ state: 'ok', consecutive_clean_full_passes: 1 });
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+  });
+
   // A retry's delay starts again at a minute after a clean pass: exactly a minute, so a delay that kept doubling would fail.
   describe('the retry delay after a clean pass', () => {
     test('is a minute again, not where the doubling had reached', async () => {
