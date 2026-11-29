@@ -873,7 +873,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
     // followed into the store, and only then is the interval written. The store refuses rows whose page is gone (the
     // whole write rolls back), and that refusal ends the pass. These scenarios pin what the pass does about it.
     describe('a page deleted between the read of an interval and its write', () => {
-      async function raced(opts: { deleteOnce: boolean; failEvery?: boolean }) {
+      async function raced(opts: { deleteOnce: boolean; failEvery?: boolean; invalidateWhole?: boolean }) {
         const r = await rig();
         const base = openReadSource(ctx.primary(), { pauseMs: 0 });
         const writes: Array<{ relation: string; generation: number; rows: number }> = [];
@@ -887,6 +887,8 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
             deleted = true;
             await r.wrapped.deletePage('people/alice-example');
             await r.settle();
+            // A write the follower could not carry (as a full queue loses one) invalidates the whole watermark during the pass.
+            if (opts.invalidateWhole) r.follower.invalidate('queue_overflow');
           }
           if (method === 'replaceInterval' && args?.relation === 'tags') {
             writes.push({ relation: 'tags', generation: args.generation as number, rows: (args.rows as unknown[]).length });
@@ -954,6 +956,60 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
           expect(writes.length - before).toBe(1);
           expect(pass.error).toContain('store_io');
         } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      // The retry timer is the reconciler's own (a serving process has one); the test takes the two timers a started reconciler
+      // sets (its first check, and the retry) out of real time and fires the retry itself, so no pass is started by hand.
+      function takeTimers() {
+        const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+        const held = new Map<unknown, { ms: number; by: string; fire: () => void }>();
+        const set = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+          const by = /planFullRetry|startNightly/.exec(new Error().stack ?? '')?.[0];
+          if (!by) return real.set(fn, ms, ...rest);
+          const handle = real.set(() => undefined, 2 ** 30);
+          (handle as { unref?: () => void }).unref?.();
+          held.set(handle, { ms: ms ?? 0, by, fire: fn });
+          return handle;
+        }) as never);
+        const clear = spyOn(globalThis, 'clearTimeout').mockImplementation(((handle: never) => { held.delete(handle); real.clear(handle); }) as never);
+        return {
+          retries: () => [...held.values()].filter((t) => t.by === 'planFullRetry').map((t) => t.ms),
+          fireRetry: () => { const [handle, t] = [...held].find(([, t]) => t.by === 'planFullRetry')!; held.delete(handle); t.fire(); },
+          release: () => { set.mockRestore(); clear.mockRestore(); },
+        };
+      }
+
+      test('a delete during a repair ends with the shadow valid, without anyone starting a pass: the pass that saw it armed a retry, and the retry restores the watermark', async () => {
+        const { r, base, reconciler } = await raced({ deleteOnce: true });
+        const timers = takeTimers();
+        try {
+          reconciler.startNightly();
+          expect((await reconciler.run('full')).error).toBeUndefined();
+          // The delete dirtied a relation after this pass started, so the child refused its restore: the shadow is invalid.
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(false);
+          expect(timers.retries()).toEqual([60_000]);
+          await tick();
+          timers.fireRetry();
+          await reconciler.idle(60_000);
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+          expect(timers.retries()).toEqual([]); // the retry ended clean, so none is set
+        } finally { timers.release(); reconciler.stop(); await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('a delete during a repair and another write the follower could not carry: the pass restores nothing, a retry is armed anyway, and it ends valid', async () => {
+        const { r, base, reconciler } = await raced({ deleteOnce: true, invalidateWhole: true });
+        const timers = takeTimers();
+        try {
+          reconciler.startNightly();
+          const pass = await reconciler.run('full');
+          expect(pass.error).toBeUndefined();
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(false);
+          expect(timers.retries()).toEqual([60_000]);
+          await tick();
+          timers.fireRetry();
+          await reconciler.idle(60_000);
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+        } finally { timers.release(); reconciler.stop(); await base.close(); await r.close(); }
       }, 90_000);
     });
 
