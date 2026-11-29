@@ -100,7 +100,7 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 <tr>
 <td valign="top">Right answers on 150 LongMemEval questions, against pasting each whole history (about 50 conversations) into the prompt (official GPT-4o judge)<br><sub>gbrain <code>c5fb0201</code> · <a href="docs/benchmarks/2026-10-07-longmemeval-w10c-full-context.md">Whole-history comparison</a></sub></td>
 <td valign="top">whole history: 144 (Sonnet 5.5 reader) and 141 (GPT-6.1 Sol) of 150</td>
-<td valign="top"><h3>Within the margin, at about a seventh of the cost</h3><b>139</b> and <b>137</b> of 150, within the preregistered 7-point margin, at about a seventh of the reader cost per question, with one question per history⁵; people's labels put the Sonnet 5.5 result on the line (whole history ahead 8 to 3, non-inferiority p = 0.0505 against 0.05) and GPT-6.1 Sol's still passes (<a href="docs/benchmarks/2026-11-29-human-labelled-judge-check.md">human labels</a>)</td>
+<td valign="top"><h3>Within the margin, at about a seventh of the cost</h3><b>139</b> and <b>137</b> of 150, within the preregistered 7-point margin, at about a seventh of the reader cost per question, with one question per history⁵; people's labels put the Sonnet 5.5 result on the line (p = 0.0505 against 0.05), while re-judged by gemini-4-neon, as a sensitivity check, both readers pass (p = 0.008 and 0.0002) (<a href="docs/benchmarks/2026-11-29-human-labelled-judge-check.md">human labels</a>)</td>
 </tr>
 <tr>
 <td valign="top">Right answers about very long chat histories (BEAM-10M, never used to tune gbrain; answer models Opus 5.5, GPT-6.2 Sol and particle-1; 8,000 tokens of memory)<br><sub>gbrain <code>7f162344</code> (v0.60.748.0), measured 2026-11-20 · <a href="docs/benchmarks/2026-11-19-beam10m-newest/results/README.md">BEAM-10M on the newest release</a></sub></td>
@@ -748,6 +748,13 @@ Garry Tan runs Y Combinator.
 [Disclosures](docs/disclosures.md) lists every relationship and where each line goes.
 
 ## Changelog
+
+### 2026-11-29: W10c re-judged by gemini-4-neon
+
+The 150-question whole-history row adds a sensitivity check: re-judged on all 600 answers by gemini-4-neon, both
+readers pass non-inferiority, while the Sonnet 5.5 result stays on its line under the preregistered judge with
+people's labels
+([human labels](docs/benchmarks/2026-11-29-human-labelled-judge-check.md)).
 
 ### 2026-11-29: Judges checked against people
 

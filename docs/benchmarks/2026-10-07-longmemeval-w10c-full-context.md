@@ -2,6 +2,15 @@
 
 *Note added 2026-11-21:* the headline counts on this page use the official judge, `gpt-4o-2024-08-06`; the `gpt-6.1-sol` judge column is report-only. New runs no longer use gpt-4o or gpt-4o-mini in any role (suspended 2026-11-21), so these numbers stand as measured but aren't directly comparable with a run graded by a current frontier judge.
 
+*Note added 2026-11-29:* people checked the official judge on these runs ([human-labelled judge
+check](2026-11-29-human-labelled-judge-check.md)). With every settled people label in place of the judge's verdict,
+Sonnet 5.5's non-inferiority test landed on its line (whole history ahead 8 to 3, p = 0.0505 against 0.05). Re-judged
+on all 600 answers by `gemini-4-neon`, a newer judge that scored best or level against those people, as a
+sensitivity check, non-inferiority holds for both
+readers: with Sonnet 5.5, whole history 140 of 150 and gbrain 138 (7 to 5, Holm p = 0.008); with `gpt-6.1-sol`, 138
+and 136 (3 to 1, Holm p = 0.0002). Under the preregistered judge with people's labels, the Sonnet 5.5 test stays on its
+line. No number below changes.
+
 *Note added 2026-11-04, after publication:* gbrain is Garry Tan's own project. Disclosure: OpenAI began through YC Research, which was started by Sam Altman, a former president of Y Combinator. Garry Tan runs Y Combinator. See [disclosures](../disclosures.md).
 
 *Note added 2026-11-10:* Each of these 150 questions comes with its own history, and each history was read once, so every whole-history cost on this page is the cost of one full read of a history. No read could reuse a prompt cache: all 150 `gpt-6.1-sol` whole-history reads were cache writes with no cache reads. "About one seventh of the reader cost" holds when each history is asked one question. A history that answers several questions can stay in a prompt cache, and later questions then pay the cached-input rate for it. This experiment did not measure that, so with several questions per history the whole history would cost less per question than shown here, and gbrain's cost advantage would be smaller. Accuracy figures and verdicts are unchanged. See [corrections](../corrections.md#full-context-reads-and-openais-prompt-cache).
@@ -110,6 +119,12 @@ done
 ```
 
 ## Changelog
+
+### 2026-11-29: Checked against people and re-judged by gemini-4-neon
+
+A note under the title gives what people's labels and a re-judge of all 600 answers by `gemini-4-neon` found:
+with people's labels Sonnet 5.5 sits on its line, and under the re-judge non-inferiority holds for both readers. No
+number on this page changes.
 
 ### 2026-11-21: The headline judge is named under the title
 

@@ -9,9 +9,11 @@ and the published runs' committed rows.
 
 - **We learned that LongMemEval's official GPT-4o judge grades the way people do (kappa 0.91 and 0.81 against two
   pairs of people), and four of the five LongMemEval comparisons we recounted keep their verdict under people's
-  labels. You should read the fifth, gbrain against the whole history on 150 questions with Sonnet 5.5, as unsettled:**
-  its preregistered non-inferiority test passed under the judge (p = 0.035) and lands on its line under people's labels
-  (p = 0.0505 against 0.05). One other row moves closer to its line and now says so.
+  labels. You should read the fifth, gbrain against the whole history on 150 questions with Sonnet 5.5, as on its
+  line under its preregistered judge:** that test passed under the judge (p = 0.035) and lands on its line under
+  people's labels (p = 0.0505 against 0.05). As a sensitivity check, gemini-4-neon, a newer judge that scored best or
+  level against these people on both LongMemEval halves, re-judged all 600 of its answers, and there both readers
+  pass (p = 0.008 and 0.0002). One other row moves closer to its line and now says so.
 - **We learned that the changing-facts judges agree with people except on one kind of question: facts that were
   withdrawn.** Leaving out withdrawn facts and the history lists, whose rules were spelled out for people, they match
   people at kappa 0.92 and 1.0. On withdrawn facts, the judges and nearly every newer model we tried failed "I don't
@@ -44,7 +46,7 @@ labelled. Answers nobody labelled keep the judge's verdict in both.
 | gbrain (Sonnet 5.5) against plain hybrid search | gbrain ahead 41 to 18, +4.6 points (1.6 to 7.6) | 35 to 14, +4.2 (1.5 to 6.9) | 36 to 15, +4.2 (1.4 to 7.0) | holds |
 | gbrain (Opus 5.5) against plain hybrid search | ahead 43 to 14, +5.8 (2.9 to 8.7) | 40 to 11, +5.8 (3.0 to 8.6) | 42 to 11, +6.2 (3.4 to 9.0) | holds |
 | gbrain (Sonnet 5.5) against the whole history | whole history ahead 17 to 14, p = 0.72 | 16 to 9 or 11, p = 0.23 to 0.44 | 18 to 9, 10 or 11, p = 0.12 to 0.26 | holds, closer to the line |
-| W10c, gbrain against the whole history, Sonnet 5.5 | whole history ahead 7 to 2; non-inferior at 7 points, p = 0.035 | 5 to 1 | 8 to 3; non-inferiority p = 0.0505 | **on the line** |
+| W10c, gbrain against the whole history, Sonnet 5.5 | whole history ahead 7 to 2; non-inferior at 7 points, p = 0.035 | 5 to 1 | 8 to 3; non-inferiority p = 0.0505 | on the line; passes re-judged by gemini-4-neon (p = 0.008) |
 | W10c, GPT-6.1 Sol | 5 to 1; non-inferior, p = 0.014 | 3 to 0 | 3 to 0; non-inferior, p = 0.0004 | holds |
 
 The two counts differ because the split-pairs count ignores people's labels on answers in the comparison that were
@@ -57,8 +59,20 @@ On W10c with Sonnet 5.5, 8 of the 50 labelled answers differ from the judge, 5 o
 turns the judge's 7 to 2 into 8 to 3. The gap stays -3.3 points, but its 95% interval runs from -8.0 to +0.7 points,
 past the 7-point margin, and the preregistered test (`compare.ts` with the W10c non-inferiority family, Holm across
 the two readers) gives p = 0.0505. The test's 10,000 random draws carry about ±0.002 of chance error, so this sits on
-the line rather than clearly failing. That row is re-judged next by gemini-4-neon, the newer judge that matched these
-people best, on all 600 W10c answers.
+the line rather than clearly failing.
+
+As a sensitivity check, gemini-4-neon, the newer judge the plan names for re-judging (it scored best or level against
+people on both LongMemEval halves), re-judged all 600 W10c answers with the official prompt (low thinking,
+temperature 0). It agreed with people's settled label on 71 of the 77 W10c answers people labelled, against 66 for the
+official judge and 72 for gemini-4-carbon and for the panel, and all six of its misses pass an answer people failed. Under it, Sonnet
+5.5 scores 140 of 150 with the whole history and 138 with gbrain (whole history ahead 7 to 5, -1.3 points, 95% interval
+-6.0 to +3.3), and the preregistered test passes (Holm p = 0.008). With every settled people label in place of Neon's
+verdict it still passes (whole history ahead 6 to 3, p = 0.008). `gpt-6.1-sol` passes too: 138 and 136 (3 to 1, Holm
+p = 0.0002). So W10c's non-inferiority holds for both readers under gemini-4-neon, while under its preregistered
+judge with people's labels the Sonnet 5.5 test stays on its line. With people's labels in place of either judge's
+verdicts, those two counts differ only on answers people didn't label, where the official judge and gemini-4-neon
+disagree. The script that called Gemini isn't in the repo, because it calls
+a paid provider; each committed verdict keeps the raw reply, its token usage and a SHA-256 hash of its exact prompt.
 
 The whole-history row ranges because all three people said "can't tell" on two whole-history answers, so both are
 counted both ways. With every label its gap grows from 0.6 points to 1.4 to 1.8, which moves the interval's lower edge
@@ -130,7 +144,8 @@ at low thinking, and the session-page judges replied in JSON instead of a tool c
 
 The newer judges lean the same way as the old ones: on LongMemEval almost all their errors pass answers people failed,
 and on changing facts almost all fail withdrawn-fact answers people passed. Gemini 4 Neon scored best or level on both LongMemEval halves, so
-it is the frontier judge the plan names for re-judging the whole-history row at December's refresh. The panel lands
+it is the frontier judge the plan names for re-judging, and it re-judged the W10c whole-history row on 2026-11-29
+(above). The panel lands
 within 0.03 of its best member on LongMemEval and session pages, and 0.02 below Carbon on changing facts (Opus,
 which graded only the GPT answers there, scored 0.83), which supports
 using it for judge checks where people aren't available.
@@ -160,8 +175,22 @@ python3 docs/benchmarks/2026-11-29-human-labelled-judge-check/recount.py
 It reads labels.json and the published runs' committed rows and prints every kappa, interval, error count and paired
 comparison above. To rerun W10c's preregistered non-inferiority test with people's labels, add `--write-w10c DIR`:
 it writes W10c's paired rows with every settled people label in place of the judge's and prints the `compare.ts`
-command that tests them. The bootstrap resamples
+command that tests them. gemini-4-neon's 600 W10c verdicts are in
+[w10c-gemini-4-neon/rows.ndjson](2026-11-29-human-labelled-judge-check/w10c-gemini-4-neon/rows.ndjson) (each reply,
+its token usage and a hash of its prompt), and
+`python3 docs/benchmarks/2026-11-29-human-labelled-judge-check/w10c-gemini-4-neon/paired.py DIR [--with-people]`
+writes W10c's paired rows from them and prints the same `compare.ts` command. The bootstrap resamples
 whole questions (or pages) 2,000 times, so an answer graded in two arms isn't counted as independent evidence.
+
+## Changelog
+
+### 2026-11-29: W10c re-judged by gemini-4-neon
+
+As a sensitivity check, the W10c Sonnet 5.5 row, which people's labels put on its non-inferiority line, was
+re-judged on all 600 W10c answers by gemini-4-neon, a newer judge that scored best or level against these people on
+both LongMemEval halves. Both readers pass under it (Holm p = 0.008 and 0.0002); under the preregistered judge with
+people's labels the row stays on its line, and the first takeaway says both. The verdicts and a paired-rows script
+are in `w10c-gemini-4-neon/`.
 
 ## Disclosures
 
