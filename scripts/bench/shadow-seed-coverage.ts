@@ -25,7 +25,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import postgres from '#postgres';
 import { createEngine } from '../../src/core/engine-factory.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -120,7 +120,11 @@ function pidsMatching(needle: string): number[] {
 function runCli(home: string, args: string[], env: Record<string, string>): Promise<CliRun> {
   return new Promise((resolveRun, reject) => {
     const t0 = performance.now();
-    const child = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, GBRAIN_HOME: home, GBRAIN_RUST_ENGINE_ADDON: ADDON, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    // DATABASE_URL and GBRAIN_DATABASE_URL override the config file, which names the clone: they must not reach the child.
+    const inherited = { ...process.env };
+    delete inherited.DATABASE_URL;
+    delete inherited.GBRAIN_DATABASE_URL;
+    const child = spawn(process.execPath, [CLI, ...args], { env: { ...inherited, GBRAIN_HOME: home, GBRAIN_RUST_ENGINE_ADDON: ADDON, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let peak = 0;
@@ -263,6 +267,8 @@ async function createRunDatabase(r: Run): Promise<{ url: string; name: string }>
   const name = `gbrain_seedbench_cov_${r.a.runId.replace(/-/g, '_')}`;
   const admin = postgres(r.a.adminUrl, { max: 1 });
   try {
+    // The drop is registered only once this run created the database: a name that already exists belongs to another run.
+    await admin.unsafe(`CREATE DATABASE "${name}" TEMPLATE "${fixture}"`);
     r.cleanups.push(async () => {
       const a = postgres(r.a.adminUrl, { max: 1 });
       try {
@@ -270,7 +276,6 @@ async function createRunDatabase(r: Run): Promise<{ url: string; name: string }>
         await a.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
       } finally { await a.end({ timeout: 5 }); }
     });
-    await admin.unsafe(`CREATE DATABASE "${name}" TEMPLATE "${fixture}"`);
   } finally { await admin.end({ timeout: 5 }); }
   return { url: urlForDatabase(r.a.adminUrl, name), name };
 }
@@ -351,6 +356,11 @@ function resumeRunDatabase(r: Run, name: string): { url: string; name: string } 
 }
 
 function resumeHome(r: Run, home: string, url: string): { home: string; config: EngineConfig; dir: string } {
+  // The cleanup below removes `home` recursively, so it must be a home this benchmark made for this database.
+  const inWorkDir = resolve(home).startsWith(`${resolve(r.a.workDir)}${sep}`) && basename(home).startsWith('cov-');
+  let bound = false;
+  try { bound = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8'))?.database_url === url; } catch { /* not a benchmark home */ }
+  if (!inWorkDir || !bound) throw new Error(`--resume-home ${home} is not a home this benchmark made for ${r.a.resumeDatabase ?? 'this database'} (a cov-* directory under the work directory whose config names the database); nothing was changed or removed`);
   r.cleanups.push(async () => { if (r.a.keep) r.retained.push({ kind: 'directory', name: home, note: 'home, store and shadow files, kept by --keep' }); else rmSync(home, { recursive: true, force: true }); });
   const config: EngineConfig = { engine: 'postgres', database_url: url };
   process.env.GBRAIN_HOME = home;
