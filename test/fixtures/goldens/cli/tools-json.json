@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 339356,
-    "stdoutSha256": "3b67ad5590e9305c30ed1bfb5d5d2669c35755bdc0f6c4bbbbe3abf9494e5527",
+    "stdoutBytes": 339192,
+    "stdoutSha256": "e386750506384e0502d154c5996cddad45526212e386239e570244d47f85a1fd",
     "toolNames": [
       "remember",
       "entity",
@@ -5280,7 +5280,7 @@
         "scope": "read"
       },
       {
-        "description": "Read back one outside action you logged or can read, by the action_id log_action or policy_reserve returned, or by the request_id you sent. Writes nothing. After a lost response, call this with the same request_id instead of acting again.",
+        "description": "Read one logged action by action_id or by the request_id you sent. After a lost response, call this instead of acting again.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -5293,11 +5293,11 @@
         "schema": {
           "properties": {
             "action_id": {
-              "description": "The action_id (actions/YYYY/MM/<id>).",
+              "description": "actions/YYYY/MM/<id>.",
               "type": "string"
             },
             "request_id": {
-              "description": "The request_id you sent with log_action or policy_reserve.",
+              "description": "The request_id you sent.",
               "type": "string"
             }
           },

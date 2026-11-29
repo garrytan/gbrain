@@ -4572,15 +4572,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
   },
   {
     "name": "get_action",
-    "description": "Read back one outside action you logged or can read, by the action_id log_action or policy_reserve returned, or by the request_id you sent. Writes nothing. After a lost response, call this with the same request_id instead of acting again.",
+    "description": "Read one logged action by action_id or by the request_id you sent. After a lost response, call this instead of acting again.",
     "params": {
       "action_id": {
         "type": "string",
-        "description": "The action_id (actions/YYYY/MM/<id>)."
+        "description": "actions/YYYY/MM/<id>."
       },
       "request_id": {
         "type": "string",
-        "description": "The request_id you sent with log_action or policy_reserve."
+        "description": "The request_id you sent."
       }
     },
     "callShape": "{\"request_id\":\"<the uuid you sent with log_action>\"}",
@@ -4595,7 +4595,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "annotations": {
-      "title": "get_action (read one ledger action)",
+      "title": "get_action",
       "readOnlyHint": true
     },
     "area": "action-ledger"

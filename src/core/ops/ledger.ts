@@ -127,10 +127,10 @@ const ENTRIES_MAX = 200;
 
 const get_action: Operation = {
   name: 'get_action',
-  description: 'Read back one outside action you logged or can read, by the action_id log_action or policy_reserve returned, or by the request_id you sent. Writes nothing. After a lost response, call this with the same request_id instead of acting again.',
+  description: 'Read one logged action by action_id or by the request_id you sent. After a lost response, call this instead of acting again.',
   params: {
-    action_id: { type: 'string', description: 'The action_id (actions/YYYY/MM/<id>).' },
-    request_id: { type: 'string', description: 'The request_id you sent with log_action or policy_reserve.' },
+    action_id: { type: 'string', description: 'actions/YYYY/MM/<id>.' },
+    request_id: { type: 'string', description: 'The request_id you sent.' },
   },
   callShape: '{"request_id":"<the uuid you sent with log_action>"}',
   scope: 'read',
@@ -138,7 +138,7 @@ const get_action: Operation = {
   idempotent: true,
   outputRedaction: { exempt: 'the fields of one action page the caller can already read with get_page (verb, status, amounts, minutes, claim basis, approval, readers, and the agent-written summary and evidence refs, which are the page body in practice); no fingerprints' },
   cliHints: { name: 'get-action', hidden: true },
-  annotations: { title: 'get_action (read one ledger action)', readOnlyHint: true },
+  annotations: { title: 'get_action', readOnlyHint: true },
   handler: async (ctx, p) => {
     const action_id = str(p.action_id);
     const request_id = str(p.request_id);

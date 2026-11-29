@@ -10,7 +10,7 @@ Every non-localOnly operation on the MCP surface: 200 tools across 33 areas. **S
 
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
-| `get_action` | Read back one outside action you logged or can read, by the action_id log_action or policy_reserve returned, or by the request_id you sent. | read | yes |  |
+| `get_action` | Read one logged action by action_id or by the request_id you sent. | read | yes |  |
 | `ledger` | Totals of the outside actions you can read for a window: minutes saved (confirmed by the user vs estimated), spent and saved per currency split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. | read |  |  |
 | `ledger_entries` | List the outside actions you can read in a window, newest first: verb, status, amounts, minutes saved, claim basis and approval per action. | read |  |  |
 | `log_action` | After you act on the user's behalf outside this brain (send, spend, cancel, sign up...), record it. | write |  |  |
