@@ -67,7 +67,6 @@ mod pending;
 mod rank;
 mod stem;
 pub(crate) mod stem_german;
-mod term_health;
 mod title_fuzzy;
 mod titles;
 mod trgm;
@@ -91,7 +90,6 @@ pub(crate) use index_health::{check as check_index_health, rebuild as rebuild_in
 pub(crate) use index_writer::IndexingWriter;
 #[cfg(test)]
 pub(crate) use pending::fold_all as fold_pending;
-pub use term_health::TermPostingsReport;
 pub use titles::{TitleAttempt, TitleAttemptKind};
 pub(crate) use titles::{check_page_vector, check_sealed_page_vector};
 
