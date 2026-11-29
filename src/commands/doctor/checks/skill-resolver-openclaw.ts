@@ -7,7 +7,8 @@
  * last 24 hours of its daily logs, the turns, outcomes, error codes, the
  * deadline-miss rate and how often a suggested skill was then read, split
  * by session class, by whether OpenClaw sent a memory audience and by the
- * skill's OpenClaw source. A live agent on OpenClaw's shared main DM session
+ * skill's OpenClaw source, plus the p50, p95 and p99 turn durations against
+ * each agent's deadline (50 ms, 100 ms on a catalog over 500 skills). A live agent on OpenClaw's shared main DM session
  * (session.dmScope main) with no owner sender set warns, unless every turn
  * it logged in that window carried OpenClaw's memory audience. An agent whose
  * OpenClaw prompt lists no skills (maxSkillsPromptChars 0) while the
@@ -20,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { catalogStatus } from '../../../core/skills/resolver/build.ts';
+import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../../../core/skills/resolver/limits.ts';
 import { logsDir } from '../../../core/skills/resolver/paths.ts';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../../../core/setup/openclaw-skill-plugin-code.ts';
 import { OPENCLAW_LOG_WINDOW_MS, readOpenclawLogTail, openclawAgentPolicy, openclawGuardRuns, openclawHostDrift, openclawLoaderVersion, openclawOwnerUnverified, openclawSkillLibDir, openclawSkillPluginDir, openclawSkillPluginRegistered, readOpenclawSkillState, type OpenclawPathReads } from '../../../core/setup/openclaw-skill-plugin.ts';
@@ -46,12 +48,18 @@ export interface OpenclawSkillView {
   gbrain_version: string | null;
   /** The gbrain home the plugin state belongs to (the state file's gbrain_home), null for a state written before it was recorded. */
   gbrain_home: string | null;
-  agents: Array<{ id: string; mode: string; catalog: string; fresh: boolean | null; stale_reason: string | null; skills: number; pins: number; conversation_pins: number; suggest_in: string[]; listing: 'on' | 'off'; path_reads: OpenclawPathReads; verdict: string | null; host?: { hidden: string[]; cut: string[] } | null;
+  agents: Array<{ id: string; mode: string; catalog: string; fresh: boolean | null; stale_reason: string | null; skills: number;
+    /** The warm deadline the plugin gives this agent's turns, from its catalog's skill count. */
+    deadline_ms: number; pins: number; conversation_pins: number; suggest_in: string[]; listing: 'on' | 'off'; path_reads: OpenclawPathReads; verdict: string | null; host?: { hidden: string[]; cut: string[] } | null;
     /** Live, on dmScope main, with no owner_sender_ids and no require_owner_sender, and not every recent turn had a memory audience: another person's DM may count as the owner's. */
     owner_unverified: boolean;
     /** --require-owner-sender is set in state (enforced only once a logged turn shows the gateway running version 6 or later). */
     require_owner_sender: boolean }>;
-  recent: { turns: number; outcomes: Record<string, number>; errors: Record<string, number>; deadline_misses: number; miss_rate: number | null; reads: number; reads_of_suggested: number;
+  recent: { turns: number; outcomes: Record<string, number>; errors: Record<string, number>; deadline_misses: number; miss_rate: number | null;
+    /** Nearest-rank percentiles of the resolved turns' logged durations across every agent, null with none logged. */
+    latency: { p50_ms: number; p95_ms: number; p99_ms: number } | null;
+    /** The deadlines the missed turns logged (deadline_ms); empty when they came from plugin code that did not log one. */
+    missed_deadlines_ms: number[]; reads: number; reads_of_suggested: number;
     by_session_class: Record<string, SplitCounts>; by_source: Record<string, SourceCounts>;
     /** Turns by whether OpenClaw sent a memory audience (host), the plugin verified the owner by sender id with none (sender), or the class came from the session key (unknown). */
     by_audience: Record<string, number>;
@@ -63,13 +71,14 @@ export interface OpenclawSkillView {
 
 /** `configSince`: when OpenClaw's config last changed; a memory audience logged before it says nothing about the gateway the config now describes (GST-4004). */
 function recentOpenclaw(home: string, now: number, configSince: number): OpenclawSkillView['recent'] {
-  const recent: OpenclawSkillView['recent'] = { turns: 0, outcomes: {}, errors: {}, deadline_misses: 0, miss_rate: null, reads: 0, reads_of_suggested: 0, by_session_class: {}, by_source: {}, by_audience: {}, by_agent_audience: {}, running_version: null };
+  const recent: OpenclawSkillView['recent'] = { turns: 0, outcomes: {}, errors: {}, deadline_misses: 0, miss_rate: null, latency: null, missed_deadlines_ms: [], reads: 0, reads_of_suggested: 0, by_session_class: {}, by_source: {}, by_audience: {}, by_agent_audience: {}, running_version: null };
   const cls = (v: unknown) => (recent.by_session_class[typeof v === 'string' && v ? v : 'unknown'] ??= { turns: 0, suggested: 0, would_suggest: 0, reads: 0, reads_of_suggested: 0 });
   const src = (v: unknown) => (recent.by_source[typeof v === 'string' && v ? v : 'unknown'] ??= { suggested: 0, would_suggest: 0, reads: 0, reads_of_suggested: 0 });
   const dir = logsDir(home);
   let files: string[] = [];
   try { files = readdirSync(dir).filter((f) => /^openclaw-\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().slice(-2); } catch { return recent; }
   let resolved = 0;
+  const durations: number[] = [];
   for (const f of files) {
     let text = '';
     try {
@@ -77,7 +86,7 @@ function recentOpenclaw(home: string, now: number, configSince: number): Opencla
     } catch { continue; }
     for (const line of text.split('\n')) {
       if (!line) continue;
-      let j: { at?: unknown; agent?: unknown; plugin?: unknown; outcome?: unknown; code?: unknown; suggested?: unknown; session_class?: unknown; audience?: unknown; source?: unknown; sources?: unknown };
+      let j: { at?: unknown; agent?: unknown; plugin?: unknown; outcome?: unknown; code?: unknown; ms?: unknown; deadline_ms?: unknown; suggested?: unknown; session_class?: unknown; audience?: unknown; source?: unknown; sources?: unknown };
       try { j = JSON.parse(line); } catch { continue; }
       if (typeof j.outcome !== 'string' || typeof j.at !== 'string' || now - Date.parse(j.at) > OPENCLAW_LOG_WINDOW_MS) continue;
       if (typeof j.agent === 'string') recent.running_version = Number(j.plugin) || 0;
@@ -105,11 +114,23 @@ function recentOpenclaw(home: string, now: number, configSince: number): Opencla
       recent.turns++;
       recent.outcomes[j.outcome] = (recent.outcomes[j.outcome] ?? 0) + 1;
       if (typeof j.code === 'string') recent.errors[j.code] = (recent.errors[j.code] ?? 0) + 1;
-      if (j.outcome === 'timeout') recent.deadline_misses++;
-      if (!j.outcome.startsWith('skipped_') && j.outcome !== 'retry') resolved++;
+      if (j.outcome === 'timeout' || j.code === 'skill_resolve_timeout') {
+        recent.deadline_misses++;
+        if (typeof j.deadline_ms === 'number' && !recent.missed_deadlines_ms.includes(j.deadline_ms)) recent.missed_deadlines_ms.push(j.deadline_ms);
+      }
+      if (!j.outcome.startsWith('skipped_') && j.outcome !== 'retry') {
+        resolved++;
+        if (typeof j.ms === 'number' && Number.isFinite(j.ms)) durations.push(j.ms);
+      }
     }
   }
   recent.miss_rate = resolved ? recent.deadline_misses / resolved : null;
+  recent.missed_deadlines_ms.sort((x, y) => x - y);
+  if (durations.length) {
+    durations.sort((x, y) => x - y);
+    const at = (q: number) => durations[Math.min(durations.length - 1, Math.ceil(q * durations.length) - 1)]!;
+    recent.latency = { p50_ms: at(0.5), p95_ms: at(0.95), p99_ms: at(0.99) };
+  }
   return recent;
 }
 
@@ -134,7 +155,7 @@ export async function openclawSkillView(home: string, now = Date.now()): Promise
     const ids = a.mode !== 'off' && s ? catalogSkillIds(home, a.catalog) : null;
     const host = ids ? openclawHostDrift(id, [...ids], a.exclude_ids ?? []) : null;
     const policy = openclawAgentPolicy(id);
-    agents.push({ id, mode: a.mode, catalog: a.catalog, fresh: s ? s.fresh : null, stale_reason: s?.stale_reason ?? (s ? null : 'missing'), skills: s?.receipt?.skill_count ?? 0, pins: a.pinned_ids.length,
+    agents.push({ id, mode: a.mode, catalog: a.catalog, fresh: s ? s.fresh : null, stale_reason: s?.stale_reason ?? (s ? null : 'missing'), skills: s?.receipt?.skill_count ?? 0, deadline_ms: warmDeadlineMs(s?.receipt?.skill_count ?? 0), pins: a.pinned_ids.length,
       conversation_pins: a.conversation_pinned_ids?.length ?? 0, suggest_in: a.suggest_classes ?? ['owner', 'conversation'],
       listing: policy.listing, path_reads: policy.path_reads, verdict: null, ...(ids ? { host } : {}), owner_unverified: openclawOwnerUnverified(id, guardRuns ? a : { ...a, require_owner_sender: false }), require_owner_sender: !!a.require_owner_sender });
   }
@@ -153,17 +174,18 @@ export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; pro
   const agents = v.agents.map((a) => `${a.id} ${a.mode}, ${a.skills} skills, ${a.fresh === null ? 'no catalog' : a.fresh ? 'fresh' : `stale (${a.stale_reason})`}, ${a.pins} pinned${a.conversation_pins ? ` (+${a.conversation_pins} for conversations)` : ''}${a.verdict ? `, ${a.verdict}` : ''}`).join('; ');
   const r = v.recent;
   const miss = r.miss_rate === null ? '' : `, deadline misses ${(r.miss_rate * 100).toFixed(1)}%`;
+  const latency = r.latency ? `, p50/p95/p99 ${r.latency.p50_ms}/${r.latency.p95_ms}/${r.latency.p99_ms} ms` : '';
   const reads = r.reads ? `, ${r.reads_of_suggested}/${r.reads} skill reads were suggested` : '';
   const errs = Object.entries(r.errors).map(([c, n]) => `${c} x${n}`).join(', ');
   const keyed = (r.by_audience.sender ? `, ${r.by_audience.sender} owner turns verified by sender id` : '') + (r.by_audience.unknown ? `, ${r.by_audience.unknown} without a memory audience (classed by session key)` : '');
-  const line = `openclaw plugin ${v.plugin}, library ${v.library}; ${agents || 'no agent'}${r.turns ? `; last 24h ${r.turns} turns${keyed}${miss}${reads}${errs ? `, ${errs}` : ''}` : ''}`;
+  const line = `openclaw plugin ${v.plugin}, library ${v.library}; ${agents || 'no agent'}${r.turns ? `; last 24h ${r.turns} turns${keyed}${miss}${latency}${reads}${errs ? `, ${errs}` : ''}` : ''}`;
   let problem: { code: string; what: string; agent?: string } | null = null;
   const exposed = on.find((a) => a.owner_unverified);
   const reachableByPath = (a: OpenclawSkillView['agents'][number]) => a.verdict === LISTING_OFF_RESOLVER_LIVE && a.path_reads === 'any';
   const drift = on.find((a) => a.host && ((a.host.cut.length && !reachableByPath(a)) || a.host.hidden.length));
   const names = (ids: string[]) => `${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ` and ${ids.length - 5} more` : ''}`;
   if (on.length && v.plugin !== 'installed') problem = { code: 'skill_resolver_plugin_not_installed', what: v.plugin === 'absent' ? 'the plugin files are missing' : "OpenClaw's config does not load, enable and allow the plugin" };
-  else if (on.length && (v.loader_version === null || v.loader_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION)) problem = { code: 'skill_resolver_plugin_outdated', what: `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores newer settings (the operator rule, --brief pins, --require-owner-sender, --owner-skill) and may not withdraw the owner's context on another person's turn` };
+  else if (on.length && (v.loader_version === null || v.loader_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION)) problem = { code: 'skill_resolver_plugin_outdated', what: `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores newer settings (the operator rule, --brief pins, --require-owner-sender, --owner-skill), keeps the ${WARM_DEADLINE_MS} ms deadline on catalogs over ${LARGE_CATALOG_SKILLS} skills (now ${LARGE_CATALOG_DEADLINE_MS} ms), and may not withdraw the owner's context on another person's turn` };
   else if (on.length && v.running_version !== null && v.running_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION) problem = { code: 'skill_resolver_plugin_outdated', what: `the gateway still runs older plugin code (${v.running_version ? `version ${v.running_version}` : 'from before version 6'}) on its newest logged turn, so it ignores newer settings until it restarts (the warning clears after the first turn on the new code)` };
   else if (on.length && v.library !== 'ok') problem = { code: v.library === 'mismatch' ? 'skill_resolver_library_mismatch' : 'skill_resolver_library_missing', what: `the library the state names is ${v.library}` };
   else if (on.some((a) => a.fresh === null)) problem = { code: 'skill_index_missing', what: 'an agent has no catalog' };
@@ -175,6 +197,9 @@ export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; pro
       ? { code: 'skill_resolver_host_load_cut', what: `agent ${drift.id}: OpenClaw no longer lists ${cut.length} skill(s) the plugin still suggests (dropped at load by skills.limits.maxCandidatesPerRoot or skills.limits.maxSkillsLoadedPerSource), so skills_read cannot open them: ${names(cut)}` }
       : { code: 'skill_resolver_host_hidden', what: `agent ${drift.id}: OpenClaw now hides ${hidden.length} skill(s) the plugin still suggests from this agent's model (ineligible on this host, outside its skill filter, or model invocation off): ${names(hidden)}` };
   }
-  else if (r.miss_rate !== null && r.miss_rate > OPENCLAW_MISS_RATE_WARN && r.turns >= 20) problem = { code: 'skill_resolve_timeout', what: `${(r.miss_rate * 100).toFixed(1)}% of turns missed the 50 ms deadline and got no suggestions` };
+  else if (r.miss_rate !== null && r.miss_rate > OPENCLAW_MISS_RATE_WARN && r.turns >= 20) {
+    const deadlines = r.missed_deadlines_ms.length ? r.missed_deadlines_ms : [...new Set(on.map((a) => a.deadline_ms))].sort((x, y) => x - y);
+    problem = { code: 'skill_resolve_timeout', what: `${(r.miss_rate * 100).toFixed(1)}% of turns missed the ${(deadlines.length ? deadlines : [WARM_DEADLINE_MS]).map((d) => `${d} ms`).join(' or ')} deadline and got no suggestions${r.latency ? ` (p50/p95/p99 ${r.latency.p50_ms}/${r.latency.p95_ms}/${r.latency.p99_ms} ms)` : ''}` };
+  }
   return { line, problem };
 }

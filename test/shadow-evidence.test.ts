@@ -636,7 +636,7 @@ describe('follower readiness inputs are reported only for the current epoch', ()
     writeFileSync(join(dir, 'follower.json'), JSON.stringify({
       version: 1, epoch_id: 'seed-1', seed_id: 'seed-1', ...(tag === undefined ? {} : { evidence_epoch: tag }), epoch_started_at: 't', updated_at: AT.toISOString(), applied_rows: 12, queue_depth: 0, lag_ms: 0, last_seq: 1, // pregate-literal: SHADOW_ADAPTER_VERSION=12 a sample or row count, not the adapter version
       watermark: { valid: true, through: AT.toISOString(), invalidated_reason: null }, lag: { epoch: lag, hours: { [String(Math.floor(AT.getTime() / 3_600_000))]: lag } },
-      fingerprints: { checked_rows: 50, mismatches: 1 }, probe: { state: 'pass', checked_at: 't', server_version: '16', collation: 'C', mismatches: 0 }, allocators: { verified: true, checked_at: 't' },
+      fingerprints: { checked_rows: 50, mismatches: 1, relation_level_fact_writes: 3 }, probe: { state: 'pass', checked_at: 't', server_version: '16', collation: 'C', mismatches: 0 }, allocators: { verified: true, checked_at: 't' },
     }));
   }
   const pass = (dir: string, over: Record<string, unknown> = {}) => appendPass(dir, {
@@ -647,7 +647,7 @@ describe('follower readiness inputs are reported only for the current epoch', ()
     const { dir, epoch } = epochDir();
     follower(dir, epoch);
     const ok = buildFollowStatus(dir, STATE as never, AT);
-    expect(ok.fingerprints).toMatchObject({ checked_rows: 50, mismatches: 1, probe: { state: 'pass' } });
+    expect(ok.fingerprints).toMatchObject({ checked_rows: 50, mismatches: 1, relation_level_fact_writes: 3, probe: { state: 'pass' } });
     expect(ok.allocators.verified).toBe(true);
     expect(ok.follower.lag_ms_p99_epoch).toBe(8);
     expect(ok.follower.lag_ms_p99_24h).toBe(8);
@@ -655,7 +655,7 @@ describe('follower readiness inputs are reported only for the current epoch', ()
       follower(dir, tag);
       const other = buildFollowStatus(dir, STATE as never, AT);
       expect([tag, other.fingerprints, other.allocators, other.follower.lag_ms_p99_epoch, other.follower.lag_ms_p99_24h]).toEqual([
-        tag, { checked_rows: 0, mismatches: 0, probe: NOT_RUN_PROBE }, { verified: false, checked_at: null }, null, null,
+        tag, { checked_rows: 0, mismatches: 0, relation_level_fact_writes: 0, probe: NOT_RUN_PROBE }, { verified: false, checked_at: null }, null, null,
       ]);
       // pregate-literal: SHADOW_ADAPTER_VERSION=12 a sample or row count, not the adapter version
       expect(other.follower).toMatchObject({ applied_rows: 12, state: 'following' }); // the Rust store's state is the seed's, not the epoch's

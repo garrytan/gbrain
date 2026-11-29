@@ -45,7 +45,7 @@ const rows = (items: Invalidation[], relation: string) => items.filter((i) => i.
 const pageId = async (slug: string): Promise<string> => String((await engine.getPage(slug))!.id);
 
 describe('committed writes publish once after commit', () => {
-  test('a transaction publishes one batch with the rows its writes touched', async () => {
+  test('a transaction publishes one batch with the rows and tables its writes touched', async () => {
     const h = followHarness(engine);
     let insideCount = -1;
     await h.engine.transaction(async (tx) => {
@@ -59,18 +59,27 @@ describe('committed writes publish once after commit', () => {
     expect(insideCount).toBe(0);
     expect(h.batches).toHaveLength(1);
     const batch = h.batches[0]!;
-    const alice = await pageId('people/alice');
-    const acme = await pageId('companies/acme');
-    expect(rows(batch.items, 'pages').map((i) => i.selector)).toEqual(expect.arrayContaining([
-      { source_id: 'default', slug: 'people/alice' }, { source_id: 'default', slug: 'companies/acme' },
-    ]));
-    expect(rows(batch.items, 'links').map((i) => i.selector)).toEqual([{ from_page_id: alice, to_page_id: acme }]);
-    expect(rows(batch.items, 'tags').map((i) => i.selector)).toEqual([{ page_id: alice, tag: 'team' }]);
-    const facts = rows(batch.items, 'facts');
+    // A link or tag selector names a page, which would need a pre-read: inside a transaction none runs, so those tables are relation-level, and so is
+    // pages (a tag or link write also marks its page, and a relation item stands for its rows). A batch with such a table goes whole, so the fact
+    // (whose row needs no pre-read) is relation-level too: a row the follower applied at once could otherwise reach the store before its parent.
+    for (const relation of ['pages', 'links', 'tags', 'facts']) {
+      expect(rows(batch.items, relation)).toEqual([]);
+      expect(batch.items).toContainEqual({ kind: 'relation', relation, reason: 'pre_read_busy' });
+    }
+    expect(batch.items.filter((i) => i.kind === 'invalid')).toEqual([]);
+  });
+
+  test('a transaction whose writes need no pre-read keeps its row items', async () => {
+    const h = followHarness(engine);
+    await engine.putPage('people/alice', PAGE('Alice'));
+    await h.engine.transaction(async (tx) => {
+      await tx.insertFact({ fact: 'Alice likes tea', entity_slug: 'people/alice', source: 'mcp:remember' }, { source_id: 'default' });
+    });
+    expect(h.batches).toHaveLength(1);
+    const facts = rows(h.batches[0]!.items, 'facts');
     expect(facts).toHaveLength(1);
     expect(facts[0]!.selector.id).toMatch(/^\d+$/);
-    expect(batch.items.filter((i) => i.kind === 'invalid')).toEqual([]);
-    expect(rows(batch.items, 'pages').every((i) => i.before_keys === null)).toBe(true);
+    expect(h.batches[0]!.items.filter((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')).toEqual([]);
   });
 
   test('a standalone write publishes right after it resolves; seq rises by one', async () => {
@@ -197,6 +206,20 @@ describe('raw SQL and unmapped writes', () => {
     const h = followHarness(fake as never);
     await (h.engine as unknown as { runMigration(v: number): Promise<void> }).runMigration(1);
     expect(h.batches[0]!.items).toEqual([{ kind: 'invalid', reason: 'schema_change:runMigration' }]);
+  });
+
+  // A Postgres serve start calls onCheckout to add a pool listener: no statement runs, so nothing may invalidate the
+  // follower's coverage watermark. A member nobody listed (here onPoolRelease) still publishes unmapped_write.
+  test('onCheckout publishes nothing, and an unlisted member beside it still publishes unmapped_write', async () => {
+    expect(memberKind('onCheckout')).toBe('ignored');
+    const listener = (): void => undefined;
+    const fake = { kind: 'postgres', onCheckout: async (fn: unknown) => (fn === listener ? 'added' : 'wrong'), onPoolRelease: async () => 'done', registerBeforeDisconnect() {} };
+    const h = followHarness(fake as never);
+    const e = h.engine as unknown as { onCheckout(fn: unknown): Promise<string>; onPoolRelease(): Promise<string> };
+    expect(await e.onCheckout(listener)).toBe('added');
+    expect(h.batches.flatMap((b) => b.items)).toEqual([]);
+    expect(await e.onPoolRelease()).toBe('done');
+    expect(h.batches.flatMap((b) => b.items)).toEqual([{ kind: 'invalid', reason: 'unmapped_write:onPoolRelease' }]);
   });
 
   test('a write member missing from the map publishes unmapped_write', async () => {
@@ -372,6 +395,8 @@ describe('raw SQL write targets', () => {
     ['plain select', 'SELECT * FROM pages WHERE id = 1', []],
     ['select for update', 'SELECT id FROM pages WHERE id = 1 FOR UPDATE', []],
     ['select for no key update', 'SELECT id FROM pages FOR NO KEY UPDATE SKIP LOCKED', []],
+    ['share update exclusive lock', 'LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE', []],
+    ['share update exclusive lock, then a write', 'LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE; UPDATE takes SET weight = 1', rel('takes')],
     ['transaction control', 'BEGIN', []],
     ['ddl create', 'CREATE TABLE x (a int)', [{ kind: 'invalid', reason: 'ddl:create' }]],
     ['ddl alter', 'ALTER TABLE pages ADD COLUMN z int', [{ kind: 'invalid', reason: 'ddl:alter' }]],

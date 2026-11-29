@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { FollowChild, lostWriteRecorder, noteLostWrite, type FollowStore } from '../src/shadow/follow-child.ts';
 import * as followChild from '../src/shadow/follow-child.ts';
 import * as followStatus from '../src/shadow/follow-status.ts';
-import { appendPass, buildFollowStatus, readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
+import { appendPass, buildFollowStatus, lagP99, readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
 import type { ReadSource } from '../src/shadow/read-pool.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
@@ -42,9 +42,9 @@ const rpc = (id: number, method: string, args: Record<string, unknown> = {}) => 
 const apply = (committed_at: number) => ({ t: 'apply' as const, seq: 1, committed_at, relation: 'pages', generation: 1, keys: [], rows: [{ fact: 'x' }], digests: [] });
 
 interface Session { child: FollowChild; lines: Array<Record<string, unknown>>; ask: <T = Record<string, unknown>>(method: string, args?: Record<string, unknown>) => Promise<T> }
-function session(dir: string, o: { clock?: () => number; epoch?: string | null } = {}): Session {
+function session(dir: string, o: { clock?: () => number; epoch?: string | null; owner?: () => boolean } = {}): Session {
   const lines: Array<Record<string, unknown>> = [];
-  const child = new FollowChild({ dir, store: async () => store(), owner: () => true, writeControl: (l) => lines.push(JSON.parse(l)), now: o.clock ?? (() => 1_000), ...(o.epoch !== undefined ? { epochId: () => o.epoch! } : {}) });
+  const child = new FollowChild({ dir, store: async () => store(), owner: o.owner ?? (() => true), writeControl: (l) => lines.push(JSON.parse(l)), now: o.clock ?? (() => 1_000), ...(o.epoch !== undefined ? { epochId: () => o.epoch! } : {}) });
   let id = 0;
   const ask = async <T,>(method: string, args: Record<string, unknown> = {}): Promise<T> => {
     const n = ++id;
@@ -120,6 +120,71 @@ describe('a sealed close', () => {
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
     expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty', confirmed: true });
     expect(await s.ask('watermark', { valid: true, since: 6_000, relations: ['tags'] })).toMatchObject({ valid: true });
+  });
+
+  test('a relation-level write still waiting for its lag sample is carried over: the next session samples it from the original commit when a pass settles it', async () => {
+    const { dir } = await sealed({ beforeSeal: (s) => { s.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags', committed_at: 900 }); } });
+    expect(readFollowerFile(dir)!.seal).toMatchObject({ dirty: { tags: 1_000 } });
+    expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
+    const s = next(dir);
+    expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: false, confirmed: true });
+    expect(readFollowerFile(dir)!.lag.epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(0); // not settled yet
+    expect(await s.ask('watermark', { valid: true, since: 6_000, relations: ['tags'] })).toMatchObject({ valid: true });
+    const lag = readFollowerFile(dir)!.lag.epoch;
+    expect(lag.reduce((a, b) => a + (b ?? 0), 0)).toBe(1);
+    expect(lagP99(lag)!).toBeGreaterThanOrEqual(5_000 - 900); // measured from the commit in the sealing session
+  });
+
+  test('a refused seal (PGLite) still carries the waiting lag samples: the next session samples them at its full pass, not at a pass for another relation', async () => {
+    const { dir } = await sealed({ dbAt: null, beforeSeal: (s) => { s.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags', committed_at: 900 }); } });
+    const s = next(dir);
+    expect(await s.ask<State>('state')).toMatchObject({ valid: false, pending_seal: null });
+    const count = (): number => readFollowerFile(dir)!.lag.epoch.reduce((a, b) => a + (b ?? 0), 0);
+    expect(await s.ask('watermark', { valid: true, since: 4_000, relations: ['pages'] })).toMatchObject({ valid: false });
+    expect(count()).toBe(0); // the session's full obligation covers tags too: not settled yet
+    expect(await s.ask('watermark', { valid: true, since: 6_000 })).toMatchObject({ valid: true });
+    expect(count()).toBe(1);
+    expect(lagP99(readFollowerFile(dir)!.lag.epoch)!).toBeGreaterThanOrEqual(5_000 - 900);
+    expect(readFollowerFile(dir)!.pending_lag).toBeUndefined();
+  });
+
+  test('a child that starts as a client and is later promoted to store owner keeps the last owner\'s waiting lag samples and lag histogram: its first owner write does not erase them', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    writeShadowState(dir, STATE);
+    let clock = 1_000;
+    const a = session(dir, { clock: () => clock });
+    expect(await a.ask('watermark', { valid: true, since: 1_500 })).toMatchObject({ valid: true });
+    let promoted = false;
+    const b = session(dir, { clock: () => clock, owner: () => promoted }); // a client: its start-time copy of follower.json predates what the owner writes below
+    a.child.handle(apply(900)); // one applied write: one lag sample in the owner's histogram
+    a.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags', committed_at: 900 }); // one table-rechecked write still waiting for its pass
+    await a.child.close();
+    a.child.tick();
+    const count = (): number => readFollowerFile(dir)!.lag.epoch.reduce((x, y) => x + (y ?? 0), 0);
+    expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
+    expect(count()).toBe(1);
+    // The owner's process is gone; the client becomes the store owner and writes follower.json for the first time.
+    promoted = true;
+    clock = 6_000;
+    b.child.tick();
+    expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
+    expect(count()).toBe(1);
+    // The first full pass the new owner settles samples the waiting write from its commit, next to the old owner's sample.
+    await b.ask('watermark', { valid: true, since: 5_500 });
+    expect(count()).toBe(2);
+    expect(lagP99(readFollowerFile(dir)!.lag.epoch)!).toBeGreaterThanOrEqual(6_000 - 900);
+    expect(readFollowerFile(dir)!.pending_lag).toBeUndefined();
+  });
+
+  test('waiting lag samples of another evidence epoch are dropped with that epoch\'s histogram', async () => {
+    const { dir } = await sealed({ epoch: 'e-1', dbAt: null, beforeSeal: (s) => { s.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags', committed_at: 900 }); } });
+    expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
+    const s = next(dir, 'e-2');
+    expect(await s.ask('watermark', { valid: true, since: 6_000 })).toMatchObject({ valid: true });
+    expect(readFollowerFile(dir)!.lag.epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(0);
+    expect(readFollowerFile(dir)!.pending_lag).toBeUndefined();
   });
 
   test('taking a seal over writes the provisional invalid watermark in the same first write that consumes the seal: on disk before any call or close', async () => {
