@@ -10,6 +10,7 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as installState from '../src/core/agent-install/state.ts';
@@ -232,6 +233,59 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
         expect(readdirSync(into).filter(name => name.startsWith('.restore-'))).toHaveLength(0);
         expect(reserved(into).state).toBe('restoring');
       } finally { spy.mockRestore(); }
+    });
+
+    /** `rmSync` fails with EBUSY on the one `.restore-*` staging directory directly under `into`, and nowhere else. */
+    function stagingBusy(into: string) {
+      const real = fs.rmSync;
+      const refused: string[] = [];
+      const spy = spyOn(fs, 'rmSync').mockImplementation(((path: fs.PathLike, options?: fs.RmOptions) => {
+        if (String(path).startsWith(join(into, '.restore-')) && !String(path).slice(join(into, '.restore-').length).includes('/')) {
+          refused.push(String(path));
+          throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+        }
+        return real(path, options);
+      }) as typeof fs.rmSync);
+      return { refused, spy };
+    }
+
+    test('a staging directory that cannot be removed after the brain is published is a committed restore with a warning, never a failed one', async () => {
+      const { archive } = await backedUp();
+      const into = fresh('restored');
+      const { refused, spy } = stagingBusy(into);
+      try {
+        const result = await restoreBackup({ archive, into, addon });
+        expect(refused).toHaveLength(1);
+        expect(result.root).toBe(into);
+        expect(result.receipt_finalized).toBeUndefined();
+        expect(result.cleanup_warning).toContain(refused[0]);
+        expect(result.cleanup_warning).toContain('EBUSY');
+        expect(existsSync(join(into, '.gbrain', 'config.json'))).toBe(true);
+        expect(reserved(into)).toMatchObject({ state: 'ready' });
+        expect(readdirSync(into).filter(name => name.startsWith('.restore-'))).toEqual([refused[0].split('/').pop()!]);
+      } finally { spy.mockRestore(); }
+    });
+
+    test('when the receipt could not be finalized either, a staging directory that stays does not turn the committed restore into a failure or hide receipt_finalized: false', async () => {
+      const { archive } = await backedUp();
+      const into = fresh('restored');
+      const real = installState.privateWrite;
+      const written: string[] = [];
+      const receipt = spyOn(installState, 'privateWrite').mockImplementation((path: string, contents: string | Uint8Array, mode?: number) => {
+        const state = path === join(into, 'restore-receipt.json') ? JSON.parse(String(contents)).state : null;
+        if (state) written.push(state);
+        if (state === 'ready') throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+        real(path, contents, mode);
+      });
+      const { refused, spy } = stagingBusy(into);
+      try {
+        const result = await restoreBackup({ archive, into, addon });
+        expect(result.receipt_finalized).toBe(false);
+        expect(result.reconnect_required[0]).toContain('receipt could not be finalized (ENOSPC)');
+        expect(result.cleanup_warning).toContain(refused[0]);
+        expect(written).toEqual(['restoring', 'ready']); // no failed receipt followed
+        expect(existsSync(join(into, '.gbrain', 'config.json'))).toBe(true);
+      } finally { spy.mockRestore(); receipt.mockRestore(); }
     });
 
     test('recovery mode and an addon without the restore step refuse before any folder is reserved', async () => {

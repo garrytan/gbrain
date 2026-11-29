@@ -284,6 +284,8 @@ export interface RustRestoreResult {
   brain_id: { archived: string; restored: string };
   /** False when the brain was published but the ready receipt could not be written: the restore is committed, not failed. */
   receipt_finalized?: false;
+  /** Set when the brain is published but its staging directory could not be removed: the restore is committed, and the retained path is named here. */
+  cleanup_warning?: string;
 }
 
 export async function restoreRustBackup(options: { archive: string; into: string; purgeMirror?: string; addon?: RustAddon } & SharedSkillRestoreOptions): Promise<RustRestoreResult> {
@@ -306,6 +308,13 @@ export async function restoreRustBackup(options: { archive: string; into: string
   privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'restoring', mode }) + '\n');
   const stage = mkdtempSync(join(root, '.restore-')); chmodSync(stage, 0o700);
   let published = false;
+  let stageDone = false;
+  /** Removes the staging directory once the brain is published; a failure is returned as a warning, never thrown. */
+  const removeStage = (): string | null => {
+    stageDone = true;
+    try { rmSync(stage, { recursive: true, force: true }); return null; }
+    catch (cause) { return `The restore is complete, but its staging directory ${stage} could not be removed (${(cause as NodeJS.ErrnoException).code ?? (cause as Error).message}). It holds a copy of the archive's extracted files: delete it once you have verified the brain.`; }
+  };
   try {
     const payload = join(stage, 'payload'); mkdirSync(payload, { mode: 0o700 });
     const manifest = readBackupArchive(resolve(options.archive), payload);
@@ -417,6 +426,8 @@ export async function restoreRustBackup(options: { archive: string; into: string
       result.receipt_finalized = false;
       result.reconnect_required.unshift(`The restore published the brain at ${root}, but its receipt could not be finalized (${(cause as NodeJS.ErrnoException).code ?? (cause as Error).message}). restore-receipt.json may still say restoring. The brain is complete and was not rolled back: verify it before use.`);
     }
+    const retained = removeStage();
+    if (retained) result.cleanup_warning = retained;
     return result;
   } catch (error) {
     const e = error as { code?: unknown; reason?: unknown };
@@ -425,7 +436,7 @@ export async function restoreRustBackup(options: { archive: string; into: string
     throw error;
   } finally {
     // Failed staging is deliberately retained, privately, for inspection.
-    if (published) rmSync(stage, { recursive: true, force: true });
+    if (published && !stageDone) removeStage();
   }
 }
 
