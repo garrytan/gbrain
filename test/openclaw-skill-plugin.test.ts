@@ -1903,7 +1903,7 @@ describe.skipIf(!NODE)('the gbrain-skill-resolver plugin under Node', () => {
     useLibrary(400);
     const wedged = turn('triage the email inbox');
     expect(wedged).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
-    expect(wedged.ms).toBeLessThan(LARGE_CATALOG_DEADLINE_MS + 200);
+    expect(wedged.ms).toBeLessThan(LARGE_CATALOG_DEADLINE_MS + 200); // gstack-timing-ok: the turn ending at its deadline is the contract under test
     expect(readdirSync(commits).sort()).toEqual(['deadline-' + (WARM_DEADLINE_MS - 5) + '-0', 'deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5) + '-0'].sort());
   });
 });
@@ -1976,7 +1976,7 @@ describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
   test('an install from before the large-catalog deadline (plugin code 8) reads as outdated, and setup writes the current code', async () => {
     const b = box();
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
-    expect(OPENCLAW_SKILL_PLUGIN_CODE_VERSION).toBeGreaterThan(8);
+    expect(OPENCLAW_SKILL_PLUGIN_CODE_VERSION).toBeGreaterThan(8); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=8 the installed code from before the large-catalog deadline
     const index = join(pluginDir(b), 'index.js');
     const current = 'const PLUGIN_VERSION = "' + OPENCLAW_SKILL_PLUGIN_CODE_VERSION + '";';
     expect(readFileSync(index, 'utf8')).toContain(current);

@@ -251,8 +251,9 @@ describe('skill-resolver lane: deadline, measured outside the process', () => {
     expect(r.stdout).toBe('');
     const last = laneLog(b).at(-1);
     expect(last).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
+    // gstack-timing-ok: the turn ending at the 100 ms deadline, not before and not long after, is the contract under test
     expect(last.ms).toBeGreaterThanOrEqual(LARGE_CATALOG_DEADLINE_MS - 1);
-    expect(last.ms).toBeLessThan(LARGE_CATALOG_DEADLINE_MS + 250);
+    expect(last.ms).toBeLessThan(LARGE_CATALOG_DEADLINE_MS + 250); // gstack-timing-ok: same contract
     expect(sessions(b).some((s) => readFileSync(join(b.home, '.gbrain', 'skill-index', 'sessions', s), 'utf8').includes('deploy-widget'))).toBe(false);
   });
 
