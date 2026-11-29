@@ -187,7 +187,6 @@ import * as refreshStoreImpl from './engine-sql/refresh-store.ts';
 import * as groupPublishStoreImpl from './engine-sql/group-publish-store.ts';
 import * as manualLinksImpl from './engine-sql/manual-links.ts';
 import * as managedSyncStoreImpl from './engine-sql/managed-sync-store.ts';
-import * as persistenceUpkeepImpl from './engine-sql/persistence-upkeep.ts';
 import * as writerStatusImpl from './engine-sql/writer-status.ts';
 import * as labelDoorImpl from './engine-sql/label-door.ts';
 import * as pagePurgeImpl from './engine-sql/page-purge.ts';
@@ -2904,8 +2903,6 @@ export class PostgresEngine implements BrainEngine {
   listActiveSourceConfigs() { return this.ownRawRead(exec => sourcesImpl.listActiveSourceConfigs(exec)); }
   markSourceSynced(sourceId: string, opts?: sourcesImpl.SourceSyncStampOptions) { return sourcesImpl.markSourceSynced(this.autocommitSql, sourceId, opts); } // autocommitSql: keeps executeRaw's read-only-default retry (#7183)
   readSourceIncarnation(sourceId: string) { return this.ownRawRead(exec => cliReadsImpl.readSourceIncarnation(exec, sourceId)); }
-  hasCompanyBrainReceipt(sourceId: string) { return this.ownRawRead(exec => cliReadsImpl.hasCompanyBrainReceipt(exec, sourceId)); }
-  readGuestSourceRow(sourceId: string) { return this.ownRawRead(exec => cliReadsImpl.readGuestSourceRow(exec, sourceId)); }
 
   // The CLI import and extract reads that ran unscoped through executeRaw (engine-sql/cli-reads-import.ts), on the current connection.
   private get cliReads() { return unscopedExecutor(refuseWrites(this.engineSql), 'cli reads: the import and extract paths ran these unscoped through executeRaw'); }
@@ -3013,7 +3010,6 @@ export class PostgresEngine implements BrainEngine {
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   manualLinkStore() { return manualLinksImpl.manualLinkStore(this); }
   runSyncStatement<R = Record<string, unknown>>(name: managedSyncStoreImpl.SyncStatementName, params?: readonly unknown[], opts?: managedSyncStoreImpl.SyncStatementOptions) { return managedSyncStoreImpl.runSyncStatement<R>(this, name, params, opts); }
-  persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }
   chronicleStore() { return chronicleExecutorImpl.chronicleStore(this); }
   addPersistenceCounters(key: string, delta: Partial<Record<CounterColumn, number>>): Promise<void> { return writerReleaseImpl.addPersistenceCounters(this, key, delta); }
   hasExtractedEvents(sourceId: string, pageId: number) { return whenNotAborted(() => writeMiscImpl.hasExtractedEvents(this.writeMiscReads, sourceId, pageId)); }

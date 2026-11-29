@@ -172,7 +172,6 @@ import * as refreshStoreImpl from './engine-sql/refresh-store.ts';
 import * as groupPublishStoreImpl from './engine-sql/group-publish-store.ts';
 import * as manualLinksImpl from './engine-sql/manual-links.ts';
 import * as managedSyncStoreImpl from './engine-sql/managed-sync-store.ts';
-import * as persistenceUpkeepImpl from './engine-sql/persistence-upkeep.ts';
 import * as writerStatusImpl from './engine-sql/writer-status.ts';
 import * as labelDoorImpl from './engine-sql/label-door.ts';
 import * as pagePurgeImpl from './engine-sql/page-purge.ts';
@@ -3150,7 +3149,6 @@ export class PGLiteEngine implements BrainEngine {
   listSourceRecords() { return cliReadsImpl.listSourceRecords(this); }
   listActiveSourceConfigs() { return sourcesImpl.listActiveSourceConfigs(this); }
   markSourceSynced(sourceId: string, opts?: sourcesImpl.SourceSyncStampOptions) { return sourcesImpl.markSourceSynced(this.engineSql, sourceId, opts); }
-  readGuestSourceRow(sourceId: string) { return cliReadsImpl.readGuestSourceRow(this, sourceId); }
 
   // The CLI import and extract reads that ran unscoped through executeRaw (engine-sql/cli-reads-import.ts), on the current connection.
   private get cliReads() { return unscopedExecutor(this.engineSql, 'cli reads: the import and extract paths ran these unscoped through executeRaw'); }
@@ -3254,7 +3252,6 @@ export class PGLiteEngine implements BrainEngine {
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   manualLinkStore() { return manualLinksImpl.manualLinkStore(this); }
   runSyncStatement<R = Record<string, unknown>>(name: managedSyncStoreImpl.SyncStatementName, params?: readonly unknown[], opts?: managedSyncStoreImpl.SyncStatementOptions) { return managedSyncStoreImpl.runSyncStatement<R>(this, name, params, opts); }
-  persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }
   chronicleStore() { return chronicleExecutorImpl.chronicleStore(this); }
   addPersistenceCounters(key: string, delta: Partial<Record<CounterColumn, number>>): Promise<void> { return writerReleaseImpl.addPersistenceCounters(this, key, delta); }
   hasExtractedEvents(sourceId: string, pageId: number) { return writeMiscImpl.hasExtractedEvents(this.writeMiscReads, sourceId, pageId); }

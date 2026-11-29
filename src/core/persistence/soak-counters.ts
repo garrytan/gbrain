@@ -22,7 +22,6 @@ import type { BrainEngine } from '../engine.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint } from './sync-holds.ts';
 import { syncRows } from '../engine-sql/managed-sync-store.ts';
 import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
-import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 export const SOAK_COUNTERS_OP = 'sync-soak-counters';
 export const SOAK_WINDOW_DAYS = 7;

@@ -197,7 +197,7 @@ describe(`engine swap refuses a managed brain only where Rust cannot hold it (${
   test('on a build that does not serve managed mode, a managed brain is refused with managed_storage, before any criterion is read, and nothing is written', async () => {
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     const before = await persistenceSnapshot(engine);
-    for (const env of [{}, { GBRAIN_RUST_MULTIUSER: '1' }]) {
+    for (const env of [{}, { GBRAIN_RUST_MULTIUSER: '1' }] as Record<string, string>[]) {
       const run = await withoutManagedMode(() => swapPlan(engine, true, env));
       expect(run.code).toBe(3);
       expect(run.stdout).toBe('');
