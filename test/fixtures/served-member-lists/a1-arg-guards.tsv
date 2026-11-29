@@ -54,7 +54,6 @@ getLinks	outbound links for any slug; privacy flag-gated
 getOnThisDay	timeline rows reveal private pages unless excludePrivate forced
 getOntology	ontology rows reveal private entities unless excludePrivate forced
 getPageSealState	client picks page id; the server does not check that the caller may read those pages
-getPageTimestamps	timestamps for any slug, no source or privacy filter
 getRawData	raw page data; privacy flag-gated
 getRecentSalience	salience rows per page; privacy flag-gated
 getSalienceScores	salience scores per page; privacy flag-gated
@@ -64,7 +63,6 @@ getSource	returns host local_path to remote
 getSourceStrictness	source config for any source; no remote need
 getStats	aggregate stats, no row text; counted across every source and private page, with the scope the client chose
 getTags	tags per page; privacy flag-gated
-getTakeEmbeddings	client picks take ids
 getTimeline	timeline rows reveal private pages unless excludePrivate forced
 getTimelineForDate	timeline rows reveal private pages unless excludePrivate forced
 getUnverifiedExtractionPageIds	client picks page ids; the server does not check that the caller may read those pages
@@ -154,11 +152,9 @@ relationalFanout	client picks page ids; the server does not check that the calle
 resolveAliases	alias resolution reveals private slugs unless excludePrivate forced
 resolveCaseSensitiveAliases	alias rows with no privacy filter
 resolveSlugWithAlias	slug resolution reveals private slugs unless excludePrivate forced
-resolveSlugWithAliasDetailed	slug resolution reveals private slugs unless excludePrivate forced
 resolveSlugs	slug list; privacy flag-gated
 resolveSlugsByPaths	path to slug map with no privacy filter
 searchKeyword	keyword search over private pages unless excludePrivate forced
-searchKeywordChunks	chunk search over private pages unless excludePrivate forced
 searchKeywordPages	page search over private pages unless excludePrivate forced
 searchTakes	takes search over private takes unless excludePrivate forced
 searchTakesVector	takes vector search over private takes unless excludePrivate forced

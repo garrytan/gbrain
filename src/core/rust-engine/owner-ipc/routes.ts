@@ -73,9 +73,9 @@ export const OWNER_IPC_REMOTE_HAND_READS: ReadonlySet<string> = new Set([
   'getCalibrationCurve', 'getCalleesOf', 'getCallersOf', 'getChunkPage', 'getChunkWindows', 'getChunks',
   'getChunksWithEmbeddings', 'getConfig', 'getConfigValues', 'getContentFlagsByPageIds', 'getEdgesByChunk',
   'getEffectiveDates', 'getEmbeddingsByChunkIds', 'getFactsHealth', 'getHealth', 'getIngestLog', 'getLastSeen',
-  'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getPageTimestamps', 'getRawData',
+  'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getRawData',
   'getRecentSalience', 'getSalienceScores', 'getScorecard', 'getSince', 'getSource', 'getSourceStrictness',
-  'getStats', 'getTags', 'getTakeEmbeddings', 'getTimeline', 'getTimelineForDate', 'getUnverifiedExtractionPageIds',
+  'getStats', 'getTags', 'getTimeline', 'getTimelineForDate', 'getUnverifiedExtractionPageIds',
   'getVersions', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages', 'isFolderRestricted',
   'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources', 'listChunklessPagesWithContent', 'listConfigKeys',
   'listCorpusSample', 'listEmbeddingStateRows', 'listEnrichCandidates', 'listEntityKeyRows',
@@ -87,8 +87,8 @@ export const OWNER_IPC_REMOTE_HAND_READS: ReadonlySet<string> = new Set([
   'readLedgerSource', 'readLocalWriterRow', 'readManagedModeRows', 'readManifest', 'readPageSnapshot',
   'readPageSnapshotsBatch', 'readPersistenceBrainId', 'readProjectionReadiness', 'readProjectionReadinessGeneration',
   'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings', 'relationalChainHop', 'relationalFanout',
-  'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed',
-  'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes',
+  'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias',
+  'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordPages', 'searchTakes',
   'searchTakesVector', 'searchTitles', 'searchVector', 'slugsEndingIn', 'supersedingPageSlugs', 'traverseGraph',
   'traversePaths', 'traversePathsDetailed',
 ]);
@@ -260,6 +260,12 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   listStalePagesForExtraction: 'the extraction backlog across every page, private ones included; no remote operation reads it',
   listStaleTakes: 'the stale takes across every page, private ones included; no remote operation reads them',
   sumStaleChunkChars: 'a maintenance sum over every stale chunk, private pages included; no remote operation reads it',
+  // Hand reads that no src file outside the engine implementations calls, so no remote operation reaches them (ruling
+  // EMBER-L3-excl-candidates: the served proof inventory's exclusion candidates). Refused by name instead of guarded.
+  getPageTimestamps: 'the timestamps of any slug the client names, with no source or privacy filter; no remote operation reads them',
+  getTakeEmbeddings: 'the embeddings of any take id the client names, with no page binding; no remote operation reads them',
+  resolveSlugWithAliasDetailed: 'resolves any slug or alias, private pages included unless the client asks otherwise; no remote operation reads it',
+  searchKeywordChunks: 'a chunk keyword search whose privacy and sources come from the client; only the shadow compare names it, and no remote operation reads it',
 };
 
 /**
