@@ -695,7 +695,8 @@ impl Store {
             if page.compiled_truth.is_null() {
                 continue;
             }
-            let body_len = page.compiled_truth.chars().count() + page.timeline.chars().count();
+            // Attribution timelines do not develop the body (#9895); match the SQL engines.
+            let body_len = page.compiled_truth.chars().count();
             if (body_len as f64) >= input.thin_threshold {
                 continue;
             }

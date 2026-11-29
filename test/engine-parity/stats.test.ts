@@ -153,7 +153,8 @@ describe('engine parity: stats without vectors', () => {
     'listEnrichCandidates skips deleted, enriched, dream-generated and thick pages, and skips mentions and amends links',
     { methods: ['putPage', 'addLink', 'softDeletePage', 'listEnrichCandidates'] },
     async (engine) => {
-      await engine.putPage('people/e-plain', { type: 'person', title: 'Plain', compiled_truth: 'Short.', timeline: 'Then.' });
+      // #9895: long attribution history is not a developed body on any backend.
+      await engine.putPage('people/e-plain', { type: 'person', title: 'Plain', compiled_truth: 'Short.', timeline: 'Then.'.repeat(100) });
       await engine.putPage('people/e-fresh', { type: 'person', title: 'Fresh', compiled_truth: 'Short.', timeline: '', frontmatter: { enriched_at: '2999-01-01T00:00:00Z' } });
       await engine.putPage('people/e-stale', { type: 'person', title: 'Stale', compiled_truth: 'Short.', timeline: '', frontmatter: { enriched_at: '2000-01-01T00:00:00Z' } });
       await engine.putPage('people/e-dream', { type: 'person', title: 'Dream', compiled_truth: 'Short.', timeline: '', frontmatter: { dream_generated: true } });
@@ -167,6 +168,7 @@ describe('engine parity: stats without vectors', () => {
       const view = (rows: Awaited<ReturnType<typeof engine.listEnrichCandidates>>) =>
         rows.map((r) => `${r.source_id}:${r.slug}|${r.type}|${r.title}|${r.body_len}|${r.inbound_count}`);
       const base = { types: ['person' as const], thinThreshold: 100, order: 'inbound-links' as const, limit: 50 };
+      expect(view(await engine.listEnrichCandidates({ ...base, thinThreshold: 7 }))).toContain('default:people/e-plain|person|Plain|6|0');
       return {
         byInbound: view(await engine.listEnrichCandidates(base)),
         reenrich: view(await engine.listEnrichCandidates({ ...base, reenrichAfterMs: 86_400_000 })),
