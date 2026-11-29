@@ -565,7 +565,7 @@ export class FollowChild {
   private async rpc(e: Extract<FollowEvent, { t: 'rpc' }>): Promise<void> {
     let line: Record<string, unknown>;
     try { line = { t: 'resp', id: e.id, ok: true, value: await this.call(e.method, e.args) }; } catch (error) {
-      this.o.onRustError?.(e.method === 'probe' ? 'fingerprint' : 'reconcile', error);
+      this.o.onRustError?.(e.method === 'probe' || e.method === 'factCheck' ? 'fingerprint' : 'reconcile', error);
       line = { t: 'resp', id: e.id, ok: false, error: { code: errorCode(error), message: errorCode(error) } }; // a code, never the exception's text: the control channel carries no content
     }
     try { this.o.writeControl(JSON.stringify(line) + '\n'); } catch { /* parent gone */ }
@@ -609,6 +609,15 @@ export class FollowChild {
         return file.probe;
       }
       case 'probeReset': file.probe = NOT_RUN_PROBE; return file.probe;
+      // The facts a reconcile interval repaired, with the primary's fingerprints of each (reconcile.ts `checkFacts`).
+      case 'factCheck': {
+        const texts = a.texts as string[];
+        const sql = a.sql as FingerprintPair[];
+        const rust = await store.factFingerprints(texts);
+        file.fingerprints.checked_rows += texts.length;
+        file.fingerprints.mismatches += sql.length === texts.length ? countFingerprintMismatches(sql, rust) : texts.length;
+        return { checked: texts.length };
+      }
       case 'watermark': {
         this.readForeign();
         this.restore(a.since as number, a.relations as string[] | undefined);

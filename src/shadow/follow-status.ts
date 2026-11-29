@@ -54,7 +54,7 @@ export interface FollowerFile {
   watermark: Watermark;
   /** Apply lag histograms: log2 buckets (bucket i holds lags below 2^i ms), the epoch and one per hour (last 25). A relation-level write counts from its commit to the pass that settles it. */
   lag: { epoch: number[]; hours: Record<string, number[]> };
-  /** `relation_level_fact_writes`: fact writes followed relation-level this epoch; a table recheck repairs them, but no fingerprint checks their rows. */
+  /** `relation_level_fact_writes`: fact writes followed relation-level this epoch; the follower fingerprints none of them; the reconcile pass that repairs their rows fingerprint-checks those rows (reconcile.ts). */
   fingerprints: { checked_rows: number; mismatches: number; relation_level_fact_writes?: number };
   /** Relation-level writes of this evidence epoch still waiting for their lag sample (follow-child.ts `deferred`): the earliest commit and how many, per relation. Any later owner session of the epoch samples them when a pass settles the relation, sealed or not. */
   pending_lag?: Record<string, { first: number; n: number }>;

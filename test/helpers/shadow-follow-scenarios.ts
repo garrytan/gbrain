@@ -230,6 +230,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect(s.relation_level_fact_writes ?? 0).toBeGreaterThan(before.relation_level_fact_writes ?? 0);
         expect(s.checked_rows).toBeGreaterThan(before.checked_rows);
         expect(s.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
       } finally { await r.close(); }
     }, 90_000);
 
@@ -245,6 +246,28 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const pass = await scheduledPass(r, dirtied);
         expect(pass.error).toBeUndefined();
         expect(status(r).fingerprints.mismatches).toBeGreaterThanOrEqual(1);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a failed fingerprint check of a repaired fact keeps the repair count, names the error and restores no coverage', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        // Refuses only the repaired fact, so the probe the dirty pass runs still passes and cannot be what keeps coverage invalid.
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Dana reviews budgets monthly.')) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Dana reviews budgets monthly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBe('fact_fingerprint:store_refused');
+        expect(pass.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.checked_rows).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
       } finally { await r.close(); }
     }, 90_000);
 
