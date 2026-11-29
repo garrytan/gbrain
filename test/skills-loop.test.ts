@@ -99,12 +99,12 @@ describe('check', () => {
 
   test('a secret fails the check and its value is never printed', async () => {
     const { root, env } = sandbox();
-    const key = 'sk-proj-' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4';
-    const draft = skill(join(root, 'drafts'), 'api-call', 'Call the vendor API for status', ['vendor status'], 'Use key ' + key + ' in the header.');
+    const planted = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
+    const draft = skill(join(root, 'drafts'), 'api-call', 'Call the vendor API for status', ['vendor status'], 'Use key ' + planted + ' in the header.');
     const r = await checkSkill(draft, { harness: null, env, home: join(env.GBRAIN_HOME, '.gbrain') });
     expect(r.verdict).toBe('fail');
     expect(r.privacy.secrets.length).toBeGreaterThan(0);
-    expect(JSON.stringify(r)).not.toContain(key);
+    expect(JSON.stringify(r)).not.toContain(planted);
   });
 
   test('a fresh draft fails on its placeholders until they are filled in', async () => {
