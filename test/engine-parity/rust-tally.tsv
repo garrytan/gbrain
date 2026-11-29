@@ -90,9 +90,10 @@ test/engine-parity/doctor-derived.test.ts	15	0
 test/engine-parity/doctor-facts-trust.test.ts	6	0
 test/engine-parity/doctor-fence-census.test.ts	5	0
 test/engine-parity/doctor-join-checks.test.ts	4	0
-test/engine-parity/doctor-pages.test.ts	16	0
+test/engine-parity/doctor-pages.test.ts	17	0
 test/engine-parity/doctor-persistence.test.ts	6	0
-test/engine-parity/doctor-reads.test.ts	1	0
+test/engine-parity/doctor-raw-sites.test.ts	3	1
+test/engine-parity/doctor-reads.test.ts	5	0
 test/engine-parity/doctor-search.test.ts	10	0
 test/engine-parity/doctor-sources.test.ts	2	0
 test/engine-parity/doctor-sync.test.ts	1	0
@@ -205,7 +206,7 @@ test/engine-parity/import-folder-stamp.test.ts	5	0
 test/engine-parity/import-members.test.ts	10	0
 test/engine-parity/import-path.test.ts	9	0
 test/engine-parity/import-writes.test.ts	11	0
-test/engine-parity/jobs-checks.test.ts	10	0
+test/engine-parity/jobs-checks.test.ts	11	0
 test/engine-parity/jobs-health.test.ts	11	0
 test/engine-parity/jobs-insight.test.ts	2	0
 test/engine-parity/jobs-queue.test.ts	41	0
@@ -410,6 +411,7 @@ test/engine-parity/session-state-cap.test.ts	13	0
 test/engine-parity/session-state.test.ts	7	0
 test/engine-parity/shared-skill-adoption.test.ts	3	0
 test/engine-parity/shared-skill-members.test.ts	10	1
+test/engine-parity/skill-pack-roots.test.ts	2	0
 test/engine-parity/slot-ends-callers.test.ts	3	0
 test/engine-parity/slot-ends-refusal.test.ts	1	0
 test/engine-parity/slug-normalize.test.ts	3	10

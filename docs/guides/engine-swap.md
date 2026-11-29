@@ -198,6 +198,18 @@ named loss stays: the remote fact floors of a labelled-only member, and of any c
 prefix, refuse by name (`engine_capability_missing`, RUST_ENGINE.md row 32e-b-5). The local CLI reads what it reads on
 the old engine. The swap plan lists it under "Named loss for remote callers".
 
+<a id="doctor-after-swap"></a>
+### Doctor after a swap
+
+The doctor report (`run_doctor`, and the brain-wide report behind it) gives the same rows on a swapped brain as on the
+old engine for `sync_freshness`, `multi_source_drift`, `schema_pack_source_drift`, `contextual_retrieval_coverage`,
+`abandoned_threads` and `grade_confidence_drift`: each reads through a store member, not raw SQL. One named loss stays:
+`timeline_dedup_index` is a skip that names its reason ("the Rust store dedupes timeline entries by a store key, so
+there is no idx_timeline_dedup to check"), because the Rust store keeps no SQL index. Other doctor rows that still read
+raw SQL are open gaps of the Rust engine, listed with their owners in `docs/designs/RUST_ENGINE.md`.
+
+**Say to your agent:** *"Run doctor on my brain and tell me which rows the Rust engine skips."*
+
 <a id="policy"></a>
 ## The readiness policy
 

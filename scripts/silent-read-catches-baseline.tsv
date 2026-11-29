@@ -67,10 +67,7 @@ src/commands/doctor/alert.ts#brainKey	catch_empty	1
 src/commands/doctor/bootstrap-checks.ts#bootstrapDoctorChecks	catch_empty	7
 src/commands/doctor/check-fix.ts#keylessEnablementFix	catch_empty	1
 src/commands/doctor/checks/behavior-changes.ts#checkBehaviorChanges	catch_empty	1
-src/commands/doctor/checks/calibration.ts#checkAbandonedThreads	capability_refusal_swallowed	1
-src/commands/doctor/checks/calibration.ts#checkContextualRetrievalCoverage	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkContextualRetrievalCoverage	catch_empty	1
-src/commands/doctor/checks/calibration.ts#checkGradeConfidenceDrift	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	promise_catch_empty	1
 src/commands/doctor/checks/calibration.ts#checkSubagentHealth	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
 src/commands/doctor/checks/chat-fallback.ts#checkChatFallbackChain	catch_empty	2
@@ -195,10 +192,8 @@ src/commands/doctor/last-known.ts#writeLastKnown	catch_empty	1
 src/commands/doctor/registry.ts#readEntryBudget	promise_catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	promise_catch_empty	1
-src/commands/doctor/report-remote.ts#doctorReportRemote	capability_refusal_swallowed	1
 src/commands/doctor/report-remote.ts#doctorReportRemote	catch_empty	2
 src/commands/doctor/schema-pack-checks.ts#checkSchemaPackActive	catch_empty	1
-src/commands/doctor/schema-pack-checks.ts#checkSchemaPackSourceDrift	capability_refusal_swallowed	1
 src/commands/doctor/skill-checks.ts#skillPreconditionsCheck	catch_empty	1
 src/commands/doctor/skill-checks.ts#skillPreconditionsCheck>countPages	catch_empty	1
 src/commands/doctor/skill-checks.ts#skillPreconditionsCheck>countPagesForSource	catch_empty	1
@@ -1436,7 +1431,6 @@ src/core/setup/skills-block.ts#thinClientIndexView	catch_empty	1
 src/core/setup/turn-hook-check.ts#inspectTurnHook	catch_empty	1
 src/core/setup/turn-hook-check.ts#readJson	catch_empty	1
 src/core/setup/turn-hook.ts#readJson	catch_empty	1
-src/core/shared-skills/adopted-packs.ts#adoptedSkillPackSourceIds	capability_refusal_swallowed	1
 src/core/shared-skills/migration-export.ts#exportDatabaseContent	capability_refusal_swallowed	1
 src/core/shared-skills/migration.ts#runSharedSkillsMigration	catch_empty	1
 src/core/shared-skills/optimizer.ts#authorize	catch_empty	1
@@ -1524,7 +1518,6 @@ src/core/storage/s3.ts#S3Storage.uploadFile	promise_catch_empty	1
 src/core/sweep.ts#bankSegmentLinks	catch_empty	2
 src/core/sweep.ts#corpusHasPendingFiles	promise_catch_empty	1
 src/core/sync-applicability.ts#syncContentDirectory	catch_empty	1
-src/core/sync-attempt.ts#lastSyncJob	capability_refusal_swallowed	1
 src/core/sync-cost-gate.ts#estimateDeltaTokens	catch_empty	1
 src/core/sync-cost-gate.ts#estimateLanguageTokens	catch_empty	2
 src/core/sync-cost-gate.ts#estimateSourceTreeTokens	catch_empty	2
