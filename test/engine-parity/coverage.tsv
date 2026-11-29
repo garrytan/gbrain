@@ -681,7 +681,7 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	204	yes	yes	yes	serves
-insertFacts	facts	yes	319	no	yes	yes	serves
+insertFacts	facts	yes	320	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	101	no	yes	yes	serves
 listFactsByEntity	facts	yes	72	yes	yes	yes	serves
@@ -705,7 +705,7 @@ hasPositionedPageFacts	facts	yes	1	no	yes	yes	serves
 hasFenceAbsentHold	facts	yes	1	no	yes	yes	serves
 listPageTakeRowNums	facts	yes	1	no	yes	yes	serves
 expireFenceFacts	facts	yes	2	no	yes	yes	serves
-refreshFenceFactFields	facts	yes	3	no	yes	yes	serves
+refreshFenceFactFields	facts	yes	4	no	yes	yes	serves
 clearChangedTakeResolutions	facts	yes	2	no	yes	yes	serves
 writeFenceTakeResolutions	facts	yes	4	no	yes	yes	serves
 detachFenceFactRows	facts	yes	1	no	yes	yes	serves
@@ -1527,7 +1527,7 @@ listFreshExtractionOutcomes	facts_cycle	yes	1	no	yes	yes	serves
 listFenceRowGroups	facts_cycle	yes	1	no	yes	yes	serves
 readFactSubject	facts_cycle	yes	1	no	yes	yes	serves
 factsOrAliasesMayMatch	facts_cycle	yes	1	no	yes	yes	serves
-listFactsForPage	facts_cycle	yes	23	no	yes	yes	serves
+listFactsForPage	facts_cycle	yes	24	no	yes	yes	serves
 countLegacyFactsPending	facts_cycle	yes	1	no	yes	yes	serves
 countUnconsolidatedFactsBySource	facts_cycle	yes	2	no	yes	yes	serves
 findBulkFactDays	facts_cycle	yes	2	no	yes	yes	serves

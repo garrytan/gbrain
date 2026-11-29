@@ -283,7 +283,7 @@ test/engine-parity/owner-write-privacy.test.ts	7	0
 test/engine-parity/page-delete-slug-stores.test.ts	2	0
 test/engine-parity/page-embedding-budget.test.ts	9	0
 test/engine-parity/page-extraction-state.test.ts	4	0
-test/engine-parity/page-fence-writes.test.ts	6	0
+test/engine-parity/page-fence-writes.test.ts	7	0
 test/engine-parity/page-lock-anchors.test.ts	1	0
 test/engine-parity/page-mutation-reads.test.ts	4	0
 test/engine-parity/page-purge-holds.test.ts	4	0
