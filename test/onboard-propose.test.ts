@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { ARCHIVE_TIMEZONE_KEY } from '../src/core/transcripts/archive.ts';
+import * as archive from '../src/core/transcripts/archive.ts';
 import { SyncLockBusyError } from '../src/core/sync-lock.ts';
 import { ONBOARD_IMPORT_KEY } from '../src/core/onboard/history-import.ts';
 import { googleCoverage, runOnboardPropose, type OnboardProposeOpts } from '../src/core/onboard/onboard-propose.ts';
@@ -171,13 +172,73 @@ describe('gbrain onboard --propose', () => {
     expect(await googleCoverage(engine, source, since)).toMatchObject({ gmail: { state: 'running', oldest: '2026-11-10T00:00:00.000Z' }, calendar: { state: 'unreadable' } });
   }, 60_000);
 
+
+  test('a stage that fails unexpectedly (a busy archive lock) is reported in place and the jobs still rank', async () => {
+    const dir = await fresh();
+    const spy = spyOn(archive, 'runTranscriptArchive').mockImplementation((() => Promise.reject(Object.assign(new Error('archive busy'), { code: 'archive_run_busy' }))) as never);
+    try {
+      const r = await run(await opts(dir, { history: { mode: 'now' } }));
+      expect(stage(r, 'sessions')).toMatchObject({ status: 'failed', code: 'archive_run_busy' });
+      expect(stage(r, 'proposals').status).toBe('done');
+      expect(r.degraded).toContain('sessions_failed');
+    } finally { spy.mockRestore(); }
+  }, 120_000);
+
+  test('a brain that serves several people or a mounted brain never imports sessions', async () => {
+    let dir = await fresh();
+    await engine.setConfig('access.serves', 'several');
+    const several = await run(await opts(dir, { history: { mode: 'now' } }));
+    expect(stage(several, 'sessions')).toMatchObject({ status: 'skipped', reason: 'member_bound' });
+    dir = await fresh();
+    const mounted = await run(await opts(dir, { history: { mode: 'now' }, brainId: 'team-a' }));
+    expect(stage(mounted, 'sessions')).toMatchObject({ status: 'skipped', reason: 'team_brain' });
+    expect(await archivedPages(engine)).toHaveLength(0);
+  }, 120_000);
+
+  test('a slow yes at the prompt still imports: the wait is not import time', async () => {
+    const dir = await fresh();
+    const r = await run(await opts(dir, { budgetMs: 6_000, confirm: async () => { await Bun.sleep(2_500); return true; } }));
+    expect(stage(r, 'sessions').status).toBe('done');
+    expect((stage(r, 'sessions').detail as { sessions_imported: number }).sessions_imported).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a replaced decision, or one whose files are gone, imports nothing and offers a new preview', async () => {
+    let dir = await fresh();
+    const a = await run(await opts(dir));
+    const oldId = (stage(a, 'sessions').detail as { decision_id: string }).decision_id;
+    await run(await opts(dir));
+    const replaced = await run(await opts(dir, { history: { mode: 'decision', decisionId: oldId } }));
+    expect(stage(replaced, 'sessions')).toMatchObject({ status: 'offered', reason: 'decision_unavailable' });
+    expect(await archivedPages(engine)).toHaveLength(0);
+    dir = await fresh();
+    const b = await run(await opts(dir));
+    const id = (stage(b, 'sessions').detail as { decision_id: string }).decision_id;
+    rmSync(dir, { recursive: true, force: true });
+    const gone = await run(await opts(dir, { history: { mode: 'decision', decisionId: id } }));
+    expect(stage(gone, 'sessions')).toMatchObject({ status: 'skipped', reason: 'nothing_found' });
+    expect(await archivedPages(engine)).toHaveLength(0);
+  }, 120_000);
+
+  test('a decision another run is still importing reports pending, not done', async () => {
+    const dir = await fresh();
+    const a = await run(await opts(dir));
+    const id = (stage(a, 'sessions').detail as { decision_id: string }).decision_id;
+    const rec = JSON.parse((await engine.getConfig(ONBOARD_IMPORT_KEY))!);
+    rec.pending.consumed_at = NOW.toISOString();
+    await engine.setConfig(ONBOARD_IMPORT_KEY, JSON.stringify(rec));
+    const r = await run(await opts(dir, { history: { mode: 'decision', decisionId: id } }));
+    expect(stage(r, 'sessions')).toMatchObject({ status: 'pending', reason: 'import_running' });
+    expect(r.exit).toBe(10);
+    expect(await archivedPages(engine)).toHaveLength(0);
+  }, 120_000);
+
   test('the CLI refuses contradicting flags with exit 2 and prints the JSON envelope', async () => {
     const dir = await fresh();
     const exit = spyOn(process, 'exit').mockImplementation(((c?: number) => { throw new Error('exit ' + c); }) as never);
     const err = spyOn(process.stderr, 'write').mockImplementation(() => true);
     const log = spyOn(console, 'log').mockImplementation(() => {});
     try {
-      for (const args of [['--days', '0'], ['--days', '31'], ['--check'], ['--no-ingest', '--import-history'], ['--import-history', '--history-decision', 'abcdef12'], ['--no-usd', '--hourly-usd', '100'], ['--history-decision', 'nope!'], ['--budget-ms', '5']]) {
+      for (const args of [['--days', '0'], ['--days', '31'], ['--check'], ['--no-ingest', '--import-history'], ['--import-history', '--history-decision', 'abcdef12'], ['--no-usd', '--hourly-usd', '100'], ['--history-decision', 'nope!'], ['--budget-ms', '5'], ['--history-dir', 'relative/sessions']]) {
         await expect(inHome(() => runCli(engine, ['--propose', ...args]))).rejects.toThrow('exit 2');
       }
       log.mockClear();

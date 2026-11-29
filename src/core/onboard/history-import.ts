@@ -21,6 +21,8 @@ import { basename, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
+import { HOST_BRAIN_ID } from '../brain-registry.ts';
+import { readServesPolicy } from '../search/private-visibility.ts';
 import { discoverTranscriptFiles } from '../transcripts/discover.ts';
 import { loadSession, parseFile } from '../transcripts/archive-readers.ts';
 import {
@@ -38,6 +40,8 @@ export const HISTORY_BOUNDS = { files: 500, fileBytes: 16 * 1024 * 1024, totalBy
 export const HISTORY_HARNESSES = ['claude-code', 'codex', 'openclaw'] as const;
 export type HistoryHarness = typeof HISTORY_HARNESSES[number];
 export type BrainBlocker = 'shared_brain' | 'audience_unproven' | 'archive_off';
+/** The onboard door adds setup's own two refusals: a brain that serves several people and a mounted brain. */
+export type OnboardBlocker = BrainBlocker | 'member_bound' | 'team_brain';
 export interface HistoryFileRef { harness: HistoryHarness; path: string }
 export interface LinksEffect {
   status: 'ready' | 'deferred' | 'off' | 'skipped' | 'failed';
@@ -266,24 +270,35 @@ export interface OnboardPreview {
   days: number; from: string; to: string; source_id: string; preview_id: string; sessions: number; bytes: number;
   found: { sessions: number; oversized: number; capped: number }; harnesses: Discovery['per']; files: HistoryFileRef[]; model_calls: 0;
 }
-export type OnboardImportStatus = 'imported' | 'partial' | 'accepted' | 'nothing_found' | 'consumed';
+export type OnboardImportStatus = 'imported' | 'partial' | 'accepted' | 'nothing_found' | 'consumed' | 'running';
 export interface OnboardImportResult extends Omit<ImportOutcome, 'projects' | 'links' | 'write_mode'> {
   status: OnboardImportStatus; exit: 0 | 10; source_id: string; from: string; to: string; decision_id?: string; links: LinksEffect | null; write_mode?: ArchiveRunResult['write_mode'];
 }
 
-const BLOCKER_TEXT: Record<BrainBlocker, string> = {
+const BLOCKER_TEXT: Record<OnboardBlocker, string> = {
+  member_bound: 'the brain serves several people (access.serves)',
+  team_brain: 'this run reads a mounted brain, not the host brain',
   shared_brain: 'the brain is shared (a team or several enabled members)',
   audience_unproven: 'whether the brain is shared could not be checked',
   archive_off: 'the conversation archive is off on this brain (gbrain transcripts archive on turns it on)',
 };
 
-const ineligible = (reason: BrainBlocker) =>
+const ineligible = (reason: OnboardBlocker) =>
   opError('onboard_import_ineligible', 'Local agent sessions are imported only into a personal brain with the conversation archive on, and ' + BLOCKER_TEXT[reason] + '; nothing was read or written.',
     reason === 'archive_off' ? 'Turn the archive on with gbrain transcripts archive on, then run gbrain onboard --propose --import-history.' : 'Propose from what the brain already holds: gbrain propose.', { reason });
 
-/** Refuses with onboard_import_ineligible unless the brain may import the owner's sessions now. */
-export async function requireOnboardImport(engine: BrainEngine): Promise<void> {
+/** Why this run may not import the owner's sessions: historyBlocker, a brain that serves several people, or a mounted brain. */
+export async function onboardBlocker(engine: BrainEngine, brainId?: string): Promise<OnboardBlocker | null> {
   const reason = await historyBlocker(engine);
+  if (reason) return reason;
+  if (brainId && brainId !== HOST_BRAIN_ID) return 'team_brain';
+  const serves = await readServesPolicy(engine).catch(() => null); // silent-read-ok: an unreadable policy refuses the import (audience_unproven)
+  return serves === null ? 'audience_unproven' : serves.several ? 'member_bound' : null;
+}
+
+/** Refuses with onboard_import_ineligible unless the brain may import the owner's sessions now. */
+export async function requireOnboardImport(engine: BrainEngine, brainId?: string): Promise<void> {
+  const reason = await onboardBlocker(engine, brainId);
   if (reason) throw ineligible(reason);
 }
 
@@ -310,8 +325,8 @@ async function updateRecord(engine: BrainEngine, change: (r: OnboardImportRecord
 }
 
 /** What an import of the last `days` days would read, into which source. Reads file names and sizes only. */
-export async function previewOnboardImport(engine: BrainEngine, opts: { days: number; dir?: string; env?: NodeJS.ProcessEnv; home?: string; now?: Date; deadlineAtMs: number }): Promise<OnboardPreview> {
-  await requireOnboardImport(engine);
+export async function previewOnboardImport(engine: BrainEngine, opts: { days: number; dir?: string; env?: NodeJS.ProcessEnv; home?: string; now?: Date; deadlineAtMs: number; brainId?: string }): Promise<OnboardPreview> {
+  await requireOnboardImport(engine, opts.brainId);
   const days = clampDays(opts.days);
   const { sourceId, from, to } = await windowDays(engine, days, opts.now ?? new Date());
   const found = discover(historyRoots(opts), from, opts.deadlineAtMs);
@@ -332,12 +347,16 @@ export async function offerOnboardImport(engine: BrainEngine, preview: OnboardPr
   return decision;
 }
 
-/** Consumes a pending decision once; an answered one returns its record, an expired or unknown id is refused. */
-async function claim(engine: BrainEngine, id: string, now: Date, sourceId: string): Promise<{ decision: OnboardDecision } | { consumed: OnboardImportRecord['last'] }> {
-  let out: { decision: OnboardDecision } | { consumed: OnboardImportRecord['last'] } | null = null;
+/**
+ * Consumes a pending decision once; an answered one returns its record, one another run is still importing says so
+ * (until it expires), and an expired or unknown id is refused.
+ */
+async function claim(engine: BrainEngine, id: string, now: Date, sourceId: string): Promise<{ decision: OnboardDecision } | { consumed: OnboardImportRecord['last'] } | { running: true }> {
+  let out: { decision: OnboardDecision } | { consumed: OnboardImportRecord['last'] } | { running: true } | null = null;
   await updateRecord(engine, r => {
-    if (r.pending?.id !== id || r.pending.consumed_at) {
-      if (r.last?.decision_id === id || (r.pending?.id === id && r.pending.consumed_at)) { out = { consumed: r.last }; return r; }
+    if (r.last?.decision_id === id) { out = { consumed: r.last }; return r; }
+    if (r.pending?.id === id && r.pending.consumed_at && Date.parse(r.pending.expires_at) > now.getTime()) { out = { running: true }; return r; }
+    if (r.pending?.id !== id) {
       throw opError('onboard_import_decision_unavailable', 'No pending session import decision ' + id + ' exists on this brain (a newer preview replaced it); nothing was imported.',
         'Run gbrain onboard --propose to preview the import again.');
     }
@@ -356,19 +375,24 @@ async function claim(engine: BrainEngine, id: string, now: Date, sourceId: strin
 
 /** Imports an answered decision (its exact files) or, with the owner's --import-history, a preview made in this run. */
 export async function runOnboardImport(engine: BrainEngine, opts: {
-  decisionId?: string; preview?: OnboardPreview; deadlineAtMs: number; now?: Date; noExtract?: boolean;
+  decisionId?: string; preview?: OnboardPreview; deadlineAtMs: number; now?: Date; noExtract?: boolean; brainId?: string;
   makeContext?: (sourceId: string) => Promise<OperationContext>; archive?: ImportFilesOpts['archive'];
 }): Promise<OnboardImportResult> {
   const now = opts.now ?? new Date();
-  await requireOnboardImport(engine);
+  await requireOnboardImport(engine, opts.brainId);
   const sourceId = await configuredSource(engine);
   let files: HistoryFileRef[];
   let window: { from: string; to: string };
   let decisionId: string | undefined;
   if (opts.decisionId) {
     const c = await claim(engine, opts.decisionId, now, sourceId);
+    if ('running' in c) return { ...emptyOutcome(), status: 'running', exit: 10, source_id: sourceId, from: '', to: '', decision_id: opts.decisionId, links: null };
     if ('consumed' in c) return { ...emptyOutcome(), status: 'consumed', exit: 0, source_id: sourceId, from: c.consumed?.from ?? '', to: c.consumed?.to ?? '', decision_id: opts.decisionId, sessions_imported: c.consumed?.sessions_imported ?? 0, links: null };
     files = c.decision.files.filter(f => { try { return lstatSync(f.path).isFile(); } catch { return false; } });
+    if (c.decision.files.length && !files.length) {
+      await updateRecord(engine, rec => rec.pending?.id === c.decision.id ? { ...rec, pending: undefined } : rec);
+      throw opError('onboard_import_decision_unavailable', 'The ' + c.decision.files.length + ' session file(s) decision ' + c.decision.id + ' previewed are no longer on disk; nothing was imported.', 'Run gbrain onboard --propose to preview the import again.');
+    }
     window = { from: c.decision.from, to: c.decision.to };
     decisionId = c.decision.id;
   } else {

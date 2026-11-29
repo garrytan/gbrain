@@ -14,10 +14,11 @@ import type { OperationContext } from '../ops/contract.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { readConnectorCursorState, type ConnectorSourceRow } from '../connectors/item-holds-store.ts';
 import { SyncLockBusyError } from '../sync-lock.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PROPOSE_DEFAULT_DAYS, proposeJobs, refreshProposalCache, type ProposeResult } from './propose.ts';
 import { recordProposeList } from './propose-accept.ts';
 import type { EstimateSettings } from './propose-estimate.ts';
-import { HISTORY_MAX_DAYS, historyBlocker, offerOnboardImport, previewOnboardImport, runOnboardImport, type OnboardPreview } from './history-import.ts';
+import { HISTORY_MAX_DAYS, onboardBlocker, offerOnboardImport, previewOnboardImport, runOnboardImport, type OnboardPreview } from './history-import.ts';
 
 export const ONBOARD_PROPOSE_SCHEMA = 'gbrain.onboard_propose';
 export const ONBOARD_PROPOSE_BUDGET_MS = 120_000;
@@ -40,6 +41,8 @@ export type HistoryMode = { mode: 'offer' } | { mode: 'now' } | { mode: 'decisio
 export interface OnboardProposeOpts {
   days: number; budgetMs: number; google: boolean; ingest: boolean; history: HistoryMode; settings: EstimateSettings; examples?: boolean;
   dir?: string; env?: NodeJS.ProcessEnv; home?: string; now?: Date;
+  /** The brain this run reads (resolveBrainId): a mounted brain never imports the owner's sessions. */
+  brainId?: string;
   /** Asked once when the run would only offer the import; true imports the previewed sessions now. */
   confirm?: (preview: OnboardPreview) => Promise<boolean>;
   makeContext?: (sourceId: string) => Promise<OperationContext>;
@@ -122,18 +125,29 @@ async function googleStage(engine: BrainEngine, opts: OnboardProposeOpts, deadli
   return { stage, coverage };
 }
 
+/** One stage's unexpected failure (a busy archive lock, a lost compare-and-set, a read error) reported in place, so the other stages still run. */
+function failedStage(name: 'google' | 'sessions', e: unknown, fallback: string): StageReport {
+  rethrowCapabilityRefusal(e);
+  const code = errCode(e);
+  return { name, status: 'failed', code: typeof code === 'string' ? code : fallback, ...(name === 'google' ? { reason: 'error' } : {}), message: e instanceof Error ? e.message : String(e) };
+}
+
 const acceptArgv = (id: string) => ['gbrain', 'onboard', '--propose', '--history-decision', id];
 
 async function sessionsStage(engine: BrainEngine, opts: OnboardProposeOpts, deadlineAtMs: number): Promise<StageReport> {
   if (!opts.ingest) return { name: 'sessions', status: 'skipped', reason: 'no_ingest' };
-  const blocked = await historyBlocker(engine);
+  const blocked = await onboardBlocker(engine, opts.brainId);
   if (blocked) return { name: 'sessions', status: 'skipped', reason: blocked };
   const sessionDeadline = Math.max(Date.now() + 1_000, deadlineAtMs - AFTER_SESSIONS_MS);
   const days = Math.min(HISTORY_MAX_DAYS, opts.days);
-  const preview = (): Promise<OnboardPreview> => previewOnboardImport(engine, { days, dir: opts.dir, env: opts.env, home: opts.home, now: opts.now, deadlineAtMs: sessionDeadline });
+  const preview = (): Promise<OnboardPreview> => previewOnboardImport(engine, { days, dir: opts.dir, env: opts.env, home: opts.home, now: opts.now, deadlineAtMs: sessionDeadline, brainId: opts.brainId });
   const offer = async (p: OnboardPreview, reason?: string): Promise<StageReport> => {
     if (!p.sessions) return { name: 'sessions', status: 'skipped', reason: 'nothing_found', detail: { from: p.from, to: p.to } };
-    if (opts.confirm && opts.history.mode === 'offer' && await opts.confirm(p)) return run(p);
+    if (opts.confirm && opts.history.mode === 'offer') {
+      const asked = Date.now();
+      // The time the owner took to answer is not import time.
+      if (await opts.confirm(p)) return run(p, undefined, Date.now() - asked);
+    }
     const d = await offerOnboardImport(engine, p, opts.now);
     return {
       name: 'sessions', status: 'offered', ...(reason ? { reason } : {}),
@@ -141,9 +155,10 @@ async function sessionsStage(engine: BrainEngine, opts: OnboardProposeOpts, dead
       detail: { decision_id: d.id, expires_at: d.expires_at, sessions: p.sessions, bytes: p.bytes, from: p.from, to: p.to, harnesses: p.harnesses.map(h => ({ harness: h.harness, sessions: h.sessions })) },
     };
   };
-  const run = async (p?: OnboardPreview, decisionId?: string): Promise<StageReport> => {
+  const run = async (p?: OnboardPreview, decisionId?: string, waitedMs = 0): Promise<StageReport> => {
     try {
-      const r = await runOnboardImport(engine, { ...(decisionId ? { decisionId } : { preview: p }), deadlineAtMs: sessionDeadline, now: opts.now, makeContext: opts.makeContext });
+      const r = await runOnboardImport(engine, { ...(decisionId ? { decisionId } : { preview: p }), deadlineAtMs: sessionDeadline + waitedMs, now: opts.now, makeContext: opts.makeContext, brainId: opts.brainId });
+      if (r.status === 'running') return { name: 'sessions', status: 'pending', reason: 'import_running', detail: { decision_id: r.decision_id } };
       const status: StageStatus = r.status === 'accepted' ? 'pending' : r.status === 'partial' ? 'partial' : r.status === 'nothing_found' ? 'skipped' : 'done';
       return {
         name: 'sessions', status, ...(r.status === 'nothing_found' ? { reason: 'nothing_found' } : r.status === 'consumed' ? { reason: 'already_answered' } : {}),
@@ -151,10 +166,10 @@ async function sessionsStage(engine: BrainEngine, opts: OnboardProposeOpts, dead
         detail: { sessions_imported: r.sessions_imported, days_written: r.days_written, days_accepted: r.days_accepted, from: r.from, to: r.to, ...(r.receipts.length ? { receipts: r.receipts } : {}), ...(r.decision_id ? { decision_id: r.decision_id } : {}) },
       };
     } catch (e) {
-      if (decisionId && errCode(e) === 'onboard_import_decision_expired') return offer(await preview(), 'decision_expired');
       const code = errCode(e);
-      if (typeof code !== 'string' || !code.startsWith('onboard_import_')) throw e;
-      return { name: 'sessions', status: 'failed', code, message: (e as Error).message };
+      if (decisionId && code === 'onboard_import_decision_expired') return offer(await preview(), 'decision_expired');
+      if (decisionId && code === 'onboard_import_decision_unavailable') return offer(await preview(), 'decision_unavailable');
+      throw e;
     }
   };
   if (opts.history.mode === 'decision') return run(undefined, opts.history.decisionId);
@@ -166,8 +181,9 @@ export async function runOnboardPropose(engine: BrainEngine, opts: OnboardPropos
   const now = opts.now ?? new Date();
   const deadlineAtMs = Date.now() + opts.budgetMs;
   const since = new Date(now.getTime() - opts.days * 86_400_000);
-  const google = opts.ingest ? await googleStage(engine, opts, deadlineAtMs, since) : { stage: { name: 'google', status: 'skipped', reason: 'no_ingest' } as StageReport, coverage: [] };
-  const sessions = await sessionsStage(engine, opts, deadlineAtMs);
+  const google = opts.ingest ? await googleStage(engine, opts, deadlineAtMs, since).catch((e: unknown) => ({ stage: failedStage('google', e, 'onboard_ingest_google_failed'), coverage: [] as GoogleCoverage[] }))
+    : { stage: { name: 'google', status: 'skipped', reason: 'no_ingest' } as StageReport, coverage: [] };
+  const sessions = await sessionsStage(engine, opts, deadlineAtMs).catch((e: unknown) => failedStage('sessions', e, 'onboard_import_failed'));
   const proposals = await proposeJobs(engine, { days: opts.days, now, settings: opts.settings, examples: opts.examples });
   if (proposals.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { now, jobs: proposals.jobs }).catch(() => null); // silent-read-ok: the session-start cache is optional
   const list_id = await recordProposeList(engine, proposals, now);

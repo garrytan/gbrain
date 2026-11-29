@@ -4497,7 +4497,7 @@ More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides
 |---|---|---|---|---|---|---|
 | gbrain onboard --propose imports this machine's agent sessions only into a personal brain with the conversation archive on, and this brain is not one, so nothing was read or written. | A shared, team or member-bound brain would show the owner's sessions to other people, and with the archive off there is nowhere to write them. | Propose from what the brain already holds with gbrain propose, or turn the archive on with gbrain transcripts archive on. | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `shared_brain`, `audience_unproven`, `archive_off`.
+Reasons: `shared_brain`, `audience_unproven`, `archive_off`, `member_bound`, `team_brain`.
 
 More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
 

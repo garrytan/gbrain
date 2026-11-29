@@ -4,6 +4,7 @@
  * coverage and the ranked jobs. A thin client has no local mail or sessions to bring in, so it asks the brain host
  * for its proposals (MCP propose_jobs) and reports both ingest stages skipped.
  */
+import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import type { CliDispatchContext } from '../cli/command-table.ts';
 import type { OnboardProposeResult, StageReport, HistoryMode } from '../core/onboard/onboard-propose.ts';
@@ -32,6 +33,8 @@ export async function runOnboardPropose(engine: BrainEngine, args: string[], dis
   const decisionId = flagValue(args, '--history-decision');
   if (noIngest && (importNow || decisionId)) usage('--no-ingest skips the session import, so it contradicts --import-history and --history-decision.', 'Pass one of them.');
   if (importNow && decisionId) usage('--import-history and --history-decision both answer the import question.', 'Pass --history-decision <id> to import the sessions a preview showed, or --import-history to preview and import now.');
+  const historyDir = flagValue(args, '--history-dir');
+  if (historyDir !== undefined && !isAbsolute(historyDir)) usage('--history-dir needs an absolute path.', 'For example gbrain onboard --propose --history-dir /home/alice-example/sessions.');
   if (decisionId !== undefined && !/^[0-9a-f-]{8,40}$/.test(decisionId)) usage('--history-decision needs the decision id an earlier run printed.', 'Run gbrain onboard --propose to get a new one.');
   const { PROPOSE_SIGNALS } = await import('../core/onboard/propose.ts');
   const { HISTORY_MAX_DAYS } = await import('../core/onboard/history-import.ts');
@@ -65,7 +68,8 @@ export async function runOnboardPropose(engine: BrainEngine, args: string[], dis
   const { runOnboardPropose: run } = await import('../core/onboard/onboard-propose.ts');
   const makeContext = dispatch.makeContext;
   const r = await run(engine, {
-    days, budgetMs, google: !args.includes('--no-google'), ingest: !noIngest, history, examples: args.includes('--examples'), dir: flagValue(args, '--history-dir'), env: process.env,
+    days, budgetMs, google: !args.includes('--no-google'), ingest: !noIngest, history, examples: args.includes('--examples'), dir: historyDir, env: process.env,
+    brainId: (await import('../core/brain-resolver.ts')).resolveBrainId((await import('../core/cli-options.ts')).getCliOptions().brain ?? null),
     settings: await readEstimateSettings(engine, PROPOSE_SIGNALS, { hourlyUsd: rate, noUsd }),
     ...(interactive ? { confirm: p => promptYesNo(`Import ${p.sessions} agent session(s) from ${p.from} to ${p.to} on this machine into this brain? No model call is made. [y/N] `) } : {}),
     ...(makeContext ? { makeContext: (source: string) => makeContext(engine, { source }) } : {}),
@@ -92,7 +96,8 @@ const STAGE_LABEL: Record<StageReport['name'], string> = { google: 'Mail and cal
 const REASON_TEXT: Record<string, string> = {
   no_google: 'skipped (--no-google)', no_ingest: 'skipped (--no-ingest)', not_connected: 'not connected', sync_running: 'a sync is already running',
   thin_client: 'read on the brain host', nothing_found: 'nothing found in the window', already_answered: 'already imported by this decision',
-  decision_expired: 'the decision expired, so here is a new preview', shared_brain: 'not offered on a shared brain', audience_unproven: 'not offered until the brain\'s audience is known',
+  decision_expired: 'the decision expired, so here is a new preview', decision_unavailable: 'that decision can no longer be used, so here is a new preview', import_running: 'another run is importing this decision',
+  member_bound: 'not offered on a brain that serves several people', team_brain: 'not offered on a mounted brain', shared_brain: 'not offered on a shared brain', audience_unproven: 'not offered until the brain\'s audience is known',
   archive_off: 'the conversation archive is off', budget: 'stopped at the time budget', some_failed: 'some sources failed', held_items: 'some items are held', auth: 'sign-in problem', quota: 'Google quota', aborted: 'stopped at the time budget',
 };
 
