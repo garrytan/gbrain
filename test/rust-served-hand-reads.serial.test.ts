@@ -10,9 +10,11 @@
  *    - getPage of a private page and of a page readable only by another member, with the flag missing and false, answers
  *      null for the caller; a page whose readers name the caller, and an open page, still answer their text (the caller
  *      is a plain member under the access record her bound credential gets, as in process);
- *    - getAllConfig (the whole config table, across every caller) is refused for a remote caller.
- * 2. Fails on: a server that runs getPage with the privacy flag the client sent, or that serves getAllConfig to a remote
- *    caller.
+ *    - getAllConfig (the whole config table, across every caller) is refused for a remote caller;
+ *    - the hand reads that read across every caller with no scope a server can narrow, and that no remote operation
+ *      reaches, are refused for a remote caller (UNSCOPED_UNREACHED).
+ * 2. Fails on: a server that runs getPage with the privacy flag the client sent, or that serves getAllConfig or an
+ *    UNSCOPED_UNREACHED member to a remote caller.
  * 3. Seam: none below the engine: a real owner, a real v3 listener, a real served client, raw frames through the client.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -64,6 +66,23 @@ async function sendMember(member: string, args: unknown[]): Promise<{ plain: Out
     return { plain, held: await asAlice(() => settle(conn.request('call', member, args, { txn: ref }))) };
   } finally { await asAlice(() => conn.txn('rollback', { txn: ref })).catch(() => undefined); }
 }
+
+/**
+ * Hand reads with no scope a server can narrow, which read across every caller, and which no remote operation reaches
+ * (the h0 call graph from every remote-reachable operation, without name fallbacks, and the served flow trace): each is
+ * sent with arguments a hostile client chose.
+ */
+const UNSCOPED_UNREACHED: ReadonlyArray<[string, unknown[]]> = [
+  ['batchLoadEmotionalInputs', [['notes/secret']]],
+  ['getChunkReuseRows', ['notes/secret', {}]],
+  ['getContradictionCacheEntry', [{ chunk_a_hash: 'a', chunk_b_hash: 'b', model_id: 'm', prompt_version: 'p', truncation_policy: 't' }]],
+  ['getDreamVerdict', ['notes/secret.md', 'hash']],
+  ['getFile', ['default', 'notes/secret.md']],
+  ['listEvalCandidates', [{}]],
+  ['listStalePagesForExtraction', [{ batchSize: 10 }]],
+  ['listStaleTakes', [{}]],
+  ['sumStaleChunkChars', [{}]],
+];
 
 describeAddon('served hand reads with hostile scope arguments', () => {
   beforeAll(async () => {
@@ -121,5 +140,14 @@ describeAddon('served hand reads with hostile scope arguments', () => {
   test('getAllConfig is refused for a remote caller on both routes', async () => {
     const { plain, held } = await sendMember('getAllConfig', []);
     expect([plain.code, held.code]).toEqual(['engine_capability_missing', 'engine_capability_missing']);
+  });
+
+  test('each unscoped hand read that no remote operation reaches is refused for a remote caller on both routes', async () => {
+    const got: Record<string, string> = {};
+    for (const [member, args] of UNSCOPED_UNREACHED) {
+      const { plain, held } = await sendMember(member, args);
+      got[member] = `${plain.code} ${held.code}`;
+    }
+    expect(got).toEqual(Object.fromEntries(UNSCOPED_UNREACHED.map(([m]) => [m, 'engine_capability_missing engine_capability_missing'])));
   });
 });
