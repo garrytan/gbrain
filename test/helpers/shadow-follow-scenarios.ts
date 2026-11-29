@@ -214,29 +214,11 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
-    // Known fail, kept on purpose: crediting a table-level recheck to the known writer also hid an unwrapped write to the
-    // same table in the same window (the swap check passed falsely), so the credit was taken out. Until a writer source can
-    // tell those apart, this pass counts as an unknown writer path until its record ages out of the writer window: up to
-    // 7 days, longer while tag writes keep coming. It errs closed.
-    test.todo('the pass that repairs a table a transaction wrote is not an unknown writer path; a write no wrapped process made still is', async () => {
-      const dirtied: string[] = [];
-      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
-      try {
-        const since = new Date();
-        await r.wrapped.transaction(async (tx) => { await tx.addTag('people/alice-example', 'team-probe'); });
-        const pass = await scheduledPass(r, dirtied);
-        expect(pass.error).toBeUndefined();
-        expect(pass.repaired_by_relation).toMatchObject({ tags: 1 });
-        expect(await r.rust.getTags('people/alice-example')).toContain('team-probe');
-        expect(planAsWrittenSource(r.dir).unknownPaths(since)).toBe(0);
-        // A row no wrapped process wrote, found by a full pass: still an unknown writer path.
-        await ctx.primary().executeRaw(`UPDATE pages SET title = 'Changed Elsewhere' WHERE slug = 'people/alice-example'`);
-        await tick();
-        const full = await r.reconciler.run('full');
-        expect(full.repaired_by_relation).toMatchObject({ pages: 1 });
-        expect(planAsWrittenSource(r.dir).unknownPaths(since)).toBe(1);
-      } finally { await r.close(); }
-    }, 90_000);
+    // Not tested here, by design (residual F4): a pass that repairs a table a transaction wrote counts as an unknown writer
+    // path. Crediting that table-level recheck to the known writer also hid an unwrapped write to the same table in the
+    // same window (the swap check passed falsely), so the credit was taken out. Until a writer source can tell those
+    // apart, the pass counts as an unknown writer path until its record ages out of the writer window: up to 7 days,
+    // longer while tag writes keep coming. It errs closed. The PR that adds that writer source adds the test.
   });
 
   describe('coverage watermark', () => {
