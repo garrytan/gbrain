@@ -1,11 +1,10 @@
 /**
  * gbrain skills check | draft | activate (skill loop v2, PR 1), and the
- * subcommand gate for every other v2 verb. The router (src/cli/command-route.ts)
- * sends these here before any engine or brain is touched. An unknown first
- * positional after gbrain skills refuses with skills_subcommand_unknown
- * (exit 2) instead of printing the skill list, so an agent never reads an
- * older or mistyped call as a pass.
+ * gate for the planned v2 verbs, which exit 2 with skills_subcommand_unavailable
+ * instead of printing the skill list. The router (src/cli/command-route.ts,
+ * SKILLS_LOOP_VERBS) sends these here before any engine or brain is touched.
  */
+import { isAbsolute } from 'node:path';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { opError } from '../core/ops/contract.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
@@ -20,7 +19,7 @@ export const SKILLS_LOOP_CLI = {
   activate: { valued: ['--skills-dir', '--harness'], booleans: ['--write-through', '--json'] },
 } as const;
 /** v2 verbs that later releases add: routed here so they refuse plainly instead of listing skills. */
-export const SKILLS_LOOP_PLANNED = ['save-dir', 'saved', 'saves', 'evolve', 'diff', 'undo', 'versions', 'retire', 'candidates', 'follow-dir', 'personal-source', 'share'] as const;
+export const SKILLS_LOOP_PLANNED = ['evolve', 'diff', 'undo', 'versions', 'retire', 'candidates', 'follow-dir', 'personal-source', 'share'] as const;
 
 const HELP = 'Usage: gbrain skills <check|draft|activate> [options]\n\n' +
   'Test a skill before it goes live, then put it live. No brain connection or key is needed.\n\n' +
@@ -63,7 +62,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
   const [sub, ...rest] = args;
   if (sub === undefined || sub === 'help') { process.stdout.write(HELP); return; }
   if ((SKILLS_LOOP_PLANNED as readonly string[]).includes(sub)) exitCliError(opError('skills_subcommand_unavailable', 'gbrain skills ' + sub + ' is not in this gbrain release yet.', 'Upgrade gbrain (gbrain upgrade) and check gbrain skills --help.', { docs: 'docs/guides/skill-development.md#skills_subcommand_unavailable' }), CMD);
-  if (!(sub in SKILLS_LOOP_CLI)) exitCliError(opError('skills_subcommand_unknown', 'gbrain skills has no subcommand "' + sub + '".', 'Use one of: index, resolve, library, pin, check, draft, activate (or plain gbrain skills, or gbrain skills list, to list skills).', { docs: 'docs/guides/skill-development.md#skills_subcommand_unknown' }), CMD);
+  if (!(sub in SKILLS_LOOP_CLI)) exitCliError(usageError('gbrain skills-loop has no subcommand "' + sub + '".', 'Use one of: ' + Object.keys(SKILLS_LOOP_CLI).join(', ') + '.'), CMD);
   const spec = SKILLS_LOOP_CLI[sub as keyof typeof SKILLS_LOOP_CLI];
   const { pos, vals, flags } = parse(rest, spec.valued, spec.booleans);
   const json = flags.has('--json');
@@ -91,7 +90,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       return;
     }
     const skillsDir = vals['--skills-dir']?.[0];
-    if (!skillsDir) exitCliError(opError('skill_save_dir_unresolved', 'gbrain skills activate needs the folder to save into.', 'Pass --skills-dir <absolute folder your harness loads>, for example ~/.claude/skills expanded.', { docs: 'docs/guides/skill-development.md#skill_save_dir_unresolved' }), CMD, { json });
+    if (!skillsDir || !isAbsolute(skillsDir)) exitCliError(usageError('gbrain skills activate needs the absolute folder to save into.', 'Pass --skills-dir <absolute folder your harness loads>, for example --skills-dir ~/.claude/skills (expanded).'), CMD, { json });
     const r = await activateDraft(pos[0]!, { skillsDir, harness: harnessOf(vals['--harness']?.[0]), writeThrough: flags.has('--write-through'), env: process.env });
     out(r, json, r.event + ' ' + r.name + ' at ' + r.live_dir + ' (check: ' + r.check.verdict + ')' + (r.advisories.length ? '\n' + r.advisories.map(a => 'advisory: ' + a).join('\n') : ''));
   } catch (e) {

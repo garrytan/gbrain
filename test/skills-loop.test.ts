@@ -49,19 +49,13 @@ const INSTALLED: [string, string, string[]][] = [
 ];
 
 describe('routing', () => {
-  test('check, draft, activate, planned verbs and typos go to skills-loop; listing and the resolver are unchanged', () => {
-    for (const s of ['check', 'draft', 'activate', 'evolve', 'undo', 'chek']) expect(routeCommand('skills', [s]).command).toBe('skills-loop');
+  test('check, draft, activate and planned verbs go to skills-loop; listing, other words and the resolver are unchanged', () => {
+    for (const s of ['check', 'draft', 'activate', 'evolve', 'undo']) expect(routeCommand('skills', [s]).command).toBe('skills-loop');
+    expect(routeCommand('skills', ['chek']).command).not.toBe('skills-loop');
     expect(routeCommand('skills', []).command).toBe('skills');
     expect(routeCommand('skills', ['list']).command).toBe('skills');
     expect(routeCommand('skills', ['--json']).command).toBe('skills');
     expect(routeCommand('skills', ['index', 'build']).command).toBe('skill-resolver');
-  });
-
-  test('an unknown subcommand exits 2 with skills_subcommand_unknown and never lists skills', () => {
-    const { env } = sandbox();
-    const r = cli(env, ['skills', 'chek', 'foo', '--json']);
-    expect(r.code).toBe(2);
-    expect(JSON.parse(r.out).code).toBe('skills_subcommand_unknown');
   });
 
   test('a planned verb exits 2 with skills_subcommand_unavailable', () => {
@@ -209,11 +203,11 @@ describe('activate', () => {
     expect(readFileSync(join(root, 'elsewhere.md'), 'utf8')).toContain('v1');
   });
 
-  test('the CLI refuses activate without a folder (skill_save_dir_unresolved, exit 2)', () => {
+  test('the CLI refuses activate without an absolute folder (usage error, exit 2)', () => {
     const { root, env } = sandbox();
     skill(join(root, 'drafts'), 'z-skill', 'Does z', ['do z']);
     const r = cli(env, ['skills', 'activate', join(root, 'drafts', 'z-skill'), '--json']);
     expect(r.code).toBe(2);
-    expect(JSON.parse(r.out).code).toBe('skill_save_dir_unresolved');
+    expect(r.out + r.err).toContain('--skills-dir');
   });
 });

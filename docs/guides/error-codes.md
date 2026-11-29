@@ -6903,16 +6903,6 @@ More: [docs/guides/skill-resolver.md#skill_resolver_worker_unavailable](../../do
 |---|---|---|---|---|---|---|
 | Retained skill revisions exceed this source storage budget. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
-### skill_save_dir_unresolved
-
-<a id="skill_save_dir_unresolved"></a>
-
-| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
-|---|---|---|---|---|---|---|
-| No folder to save the skill into was given or found, so nothing was written. | The request itself was wrong or no longer matches the brain; nothing was changed. | Pass --skills-dir <absolute folder your harness loads> (for example ~/.claude/skills expanded). | agent | `repeat the read that failed` | 2 | no |
-
-More: [docs/guides/skill-development.md#skill_save_dir_unresolved](../../docs/guides/skill-development.md#skill_save_dir_unresolved)
-
 ### skill_source_invalid
 
 <a id="skill_source_invalid"></a>
@@ -7022,16 +7012,6 @@ More: [docs/guides/skillpacks-as-scaffolding.md#updating-installed-skills](../..
 | The gbrain skills subcommand is planned but not in this release; nothing ran. | The request itself was wrong or no longer matches the brain; nothing was changed. | Upgrade gbrain (gbrain upgrade), then check gbrain skills --help. | agent | `repeat the read that failed` | 2 | no |
 
 More: [docs/guides/skill-development.md#skills_subcommand_unavailable](../../docs/guides/skill-development.md#skills_subcommand_unavailable)
-
-### skills_subcommand_unknown
-
-<a id="skills_subcommand_unknown"></a>
-
-| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
-|---|---|---|---|---|---|---|
-| gbrain skills got a subcommand it does not have; nothing ran (it no longer prints the skill list for an unknown word). | The request itself was wrong or no longer matches the brain; nothing was changed. | Use index, resolve, library, pin, check, draft or activate, or plain gbrain skills to list skills. Run: gbrain skills --help | agent | `repeat the read that failed` | 2 | no |
-
-More: [docs/guides/skill-development.md#skills_subcommand_unknown](../../docs/guides/skill-development.md#skills_subcommand_unknown)
 
 ### slug_page_mismatch
 

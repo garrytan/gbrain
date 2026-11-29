@@ -23,7 +23,7 @@ import { readReceipt } from './resolver/catalog-files.ts';
 import { readDirSources, type SkillRecord } from './resolver/sources.ts';
 import { resolverHome } from './resolver/paths.ts';
 
-export const CHECK_SCHEMA_VERSION = 1;
+export const CHECK_SCHEMA_VERSION = 1 as const;
 export const SKILL_MD_MAX_BYTES = 16 * 1024;
 export const DESCRIPTION_MAX_BYTES = 1024;
 export const INVENTORY_MAX_FILES = 64;
@@ -158,7 +158,7 @@ const skillWords = (s: Pick<SkillRecord, 'name' | 'description' | 'triggers'>) =
 
 export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env: NodeJS.ProcessEnv; home?: string }
 
-export async function checkSkill(dirArg: string, opts: CheckOptions = {}): Promise<CheckResult> {
+export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<CheckResult> {
   const dir = resolvePath(dirArg);
   if (!existsSync(dir) || !lstatSync(dir).isDirectory()) throw new SkillCheckError('skill_check_failed', dir + ' is not a skill folder.', 'Pass the folder that holds SKILL.md (gbrain skills draft <name> prints one).');
   const home = opts.home ?? resolverHome(opts.env);

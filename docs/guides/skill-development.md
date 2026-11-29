@@ -189,12 +189,10 @@ folder's hash and the live folder still matches it.
 
 | Code | Exit | What to do |
 |---|---|---|
-| <a id="skills_subcommand_unknown"></a>`skills_subcommand_unknown` | 2 | Use a listed subcommand; plain `gbrain skills` lists skills |
 | <a id="skills_subcommand_unavailable"></a>`skills_subcommand_unavailable` | 2 | That subcommand comes in a later release: `gbrain upgrade` |
 | <a id="skill_check_failed"></a>`skill_check_failed` | 1 | Fix what `gbrain skills check <draft> --json` lists under `lint` and `privacy` |
 | <a id="skill_check_overlap"></a>`skill_check_overlap` | 1 | Improve the existing skill instead, or pass `--new-anyway --reason` (once overlap refuses) |
 | <a id="skill_activate_conflict"></a>`skill_activate_conflict` | 1 | The skill is already live or changed after the draft was made; compare, then re-draft from the live copy |
-| <a id="skill_save_dir_unresolved"></a>`skill_save_dir_unresolved` | 2 | Pass `--skills-dir <absolute folder your harness loads>` |
 | <a id="skill_managed_readonly"></a>`skill_managed_readonly` | 1 | Save into a skills folder you own |
 | <a id="skill_draft_exists"></a>`skill_draft_exists` | 1 | Edit or remove the existing draft, or pick a valid name |
 | <a id="skill_version_missing"></a>`skill_version_missing` | 1 | No kept earlier version: `gbrain skills versions <name> --json` |

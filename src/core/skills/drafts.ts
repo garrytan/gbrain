@@ -57,7 +57,7 @@ export interface ActivateResult {
 }
 
 function assertWritableSkillsDir(skillsDir: string): string {
-  if (!isAbsolute(skillsDir)) throw new SkillCheckError('skill_save_dir_unresolved', '--skills-dir must be an absolute path: ' + skillsDir, 'Pass the folder your harness loads, for example --skills-dir ~/.claude/skills (expanded).');
+  if (!isAbsolute(skillsDir)) throw new TypeError('skillsDir must be an absolute path: ' + skillsDir);
   mkdirSync(skillsDir, { recursive: true });
   const real = realpathSync(skillsDir);
   if (MANAGED_SEGMENTS.some(s => (real + sep).includes(s))) throw new SkillCheckError('skill_managed_readonly', real + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
