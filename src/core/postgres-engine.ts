@@ -647,8 +647,6 @@ export class PostgresEngine implements BrainEngine {
         this.connectionManager.setReadPool(db.getConnection());
       }
     }
-    // GST-4141: warm the chunk estimate in the background (a 2 s catalog read) for a one-shot command's first dated search.
-    this.brainChunkEstimate(() => this.executeRaw<{ chunks: unknown }>(BRAIN_CHUNK_ESTIMATE_SQL, undefined, { timeoutMs: BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS }));
   }
 
   async disconnect(): Promise<void> {

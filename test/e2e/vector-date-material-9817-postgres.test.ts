@@ -15,9 +15,8 @@ import { hasDatabase } from './helpers.ts';
 (hasDatabase() ? describe : describe.skip)('#9817 date-bound materialization on Postgres', () => {
   let engine: PostgresEngine;
   let close: () => Promise<void>;
-  let databaseUrl: string;
   beforeAll(async () => {
-    ({ engine, close, databaseUrl } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
     await seedVectorWalkFixture(engine);
   }, 120_000);
   afterAll(async () => { await close?.(); });
@@ -63,26 +62,6 @@ import { hasDatabase } from './helpers.ts';
     const typed = await attempts({ type: 'note' }, DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS * 4);
     expect(typed.estimates).toBe(0);
     for (const settings of typed.applied) { expect(settings.enable_material).toBeUndefined(); expect(settings.enable_sort).toBeUndefined(); }
-  }, 60_000);
-
-  test('GST-4141: connect warms the estimate in the background, so a one-shot process\'s first dated search reads it', async () => {
-    await engine.executeRaw('ANALYZE content_chunks');
-    const [catalog] = await engine.executeRaw<{ chunks: number }>(BRAIN_CHUNK_ESTIMATE_SQL);
-    const { PostgresEngine } = await import('../../src/core/postgres-engine.ts');
-    const fresh = new PostgresEngine();
-    await fresh.connect({ database_url: databaseUrl, poolSize: 2 });
-    try {
-      const cached = () => (fresh as unknown as { brainChunkEstimate: () => number | undefined }).brainChunkEstimate();
-      const until = performance.now() + 2_000;
-      while (cached() === undefined && performance.now() < until) await new Promise(resolve => setTimeout(resolve, 10));
-      expect(cached()).toBe(Number(catalog!.chunks));
-      let estimate: number | undefined;
-      const withEstimate = fresh as unknown as { brainChunkEstimate: (refresh?: unknown) => number | undefined };
-      const readEstimate = withEstimate.brainChunkEstimate;
-      withEstimate.brainChunkEstimate = refresh => (estimate = readEstimate(refresh));
-      await fresh.searchVector(vec(11), { limit: 5, embeddingColumn: column, afterDate: '2000-01-01' });
-      expect(estimate).toBe(Number(catalog!.chunks));
-    } finally { await fresh.disconnect(); }
   }, 60_000);
 
   test('a dated search refreshes the estimate in the background on the pool, never inside the caller\'s transaction', async () => {
