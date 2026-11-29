@@ -4,8 +4,8 @@
  * The swap run's route probe checks this very server, so the server must start while the store refuses writes: it
  * skips the local writer registrations the fence refuses and makes them once the fence lifts. Fails on: a serve that
  * exits on the refusal (the probe then never reaches it and the swap gives authority back), a registration that never
- * lands after the fence lifts, another error swallowed as if it were the fence, a retry loop that logs every attempt,
- * or one that keeps writing after the engine disconnects.
+ * lands after the fence lifts, another error swallowed as if it were the fence, a retryable error after the fence that
+ * drops the lane for good, a retry loop that logs every attempt, or one that keeps writing after the engine disconnects.
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -23,7 +23,8 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 /** A brain whose writer rows refuse while `fenced` is true; `refusal` replaces the fence error when set. */
 function fakeBrain(refusal?: () => Error) {
   const rows = new Map<string, { id: string; lane: string; credential_hash: string; revoked_at: null }>();
-  const state = { fenced: true, inserts: 0, attempts: 0 };
+  /** `transient`: how many unfenced attempts fail with a retryable owner_unavailable before one lands. */
+  const state = { fenced: true, inserts: 0, attempts: 0, transient: 0 };
   const stops: Array<() => Promise<void>> = [];
   const engine = {
     readPersistenceBrainId: async () => BRAIN,
@@ -32,6 +33,7 @@ function fakeBrain(refusal?: () => Error) {
       state.attempts++;
       if (refusal) throw refusal();
       if (state.fenced) throw opError('engine_swap_write_fenced', 'An engine swap fences this store.', 'Wait for the swap.');
+      if (state.transient > 0) { state.transient--; throw opError('owner_unavailable', 'busy for a moment', 'retry'); }
       state.inserts++;
       rows.set(row.id, { id: row.id, lane: row.lane, credential_hash: row.credentialHash, revoked_at: null });
       return true;
@@ -102,5 +104,27 @@ describe('serve local writer registration under the engine swap fence', () => {
       expect(b.rows.size).toBe(0);
       expect(identity.pendingLocalWriterLanes(BRAIN)).toEqual([]);
     });
+  });
+
+  test('a retryable error after the fence lifts keeps the lane waiting, logs once, and the registration still lands', async () => {
+    const b = fakeBrain();
+    const lines: string[] = [];
+    const write = spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => { lines.push(String(chunk)); return true; }) as never);
+    try {
+      await withEnv({ GBRAIN_HOME: home() }, async () => {
+        await registerServeLocalWriters(b.engine as never, 2);
+        await until(() => b.state.attempts >= 4);
+        b.state.transient = 10;
+        b.state.fenced = false;
+        await until(() => b.rows.size >= 2 && b.stops.length === 0);
+      });
+    } finally { write.mockRestore(); }
+    expect([...b.rows.values()].map(r => r.lane).sort()).toEqual(['cli', 'stdio']);
+    expect(identity.pendingLocalWriterLanes(BRAIN)).toEqual([]);
+    const serveLines = lines.filter(l => l.startsWith('[gbrain serve]'));
+    // Fenced, then one line per lane for the retryable error, then registered: never one per attempt.
+    expect(serveLines).toHaveLength(4);
+    expect(serveLines.filter(l => l.includes('busy for a moment'))).toHaveLength(2);
+    expect(serveLines[3]).toContain('the cli and stdio local writer registration is made');
   });
 });

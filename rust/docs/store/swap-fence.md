@@ -73,7 +73,9 @@ pages and jobs, which the fence refuses anyway.
 A `gbrain serve` started on the fenced store (the brain server the probe checks) cannot write its local writer rows.
 It starts without them and retries every second until the fence is accepted
 (`src/core/persistence/provider.ts` `registerServeLocalWriters`); any other error at startup still stops it. The retry
-logs once when it starts waiting and once when the registrations land, and ends when the engine disconnects. While a
+logs once when it starts waiting and once when the registrations land, and ends when the engine disconnects. A
+retryable error after the fence lifts (a busy registration lock) keeps the lane waiting and logs once for that lane; a
+non-retryable one ends that lane with one line, and serve keeps running. While a
 lane waits, a caller of that lane is refused `writer_registration_pending` (retryable, nothing written): the serve
 reports the waiting lanes in its persistence capabilities, so a CLI with no credential file yet is told to retry, and
 the serve's own check refuses the same way. That refusal lasts up to about a second after the accept.

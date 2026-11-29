@@ -2,6 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { operations } from '../operations.ts';
 import { opError, OperationError, type AuthInfo } from '../ops/contract.ts';
+import { CODES } from '../error-registry.ts';
 import { hasScope, operationScopesAllowed } from '../scope.ts';
 import { localFederatedSourceIds, resolveSourceId } from '../source-resolver.ts';
 import { dispatchToolCall } from '../../mcp/dispatch.ts';
@@ -69,11 +70,18 @@ export async function registerServeLocalWriters(engine: BrainEngine, retryMs = S
 
 const SWAP_FENCE_RETRY_MS = 1_000;
 const isSwapFenced = (error: unknown): boolean => error instanceof OperationError && error.code === 'engine_swap_write_fenced';
+/** A registered error code the catalogue marks retryable (a busy registration lock, an owner briefly unavailable). */
+const isRetryableCode = (error: unknown): boolean => {
+  if (!(error instanceof OperationError)) return false;
+  const entry = (CODES as Record<string, { class: string; retryable?: boolean }>)[error.code];
+  return !!entry && (entry.retryable ?? entry.class === 'retryable');
+};
 
 /**
- * Retries `lanes` every `retryMs` until each is registered or ends another way (revoked, another error). It logs once
- * per change of state: one line when the registrations have landed, one per lane that fails otherwise. It stops, silently,
- * when the engine disconnects (serve shutdown), after the attempt in flight settles.
+ * Retries `lanes` every `retryMs` until each is registered or ends another way (revoked, a non-retryable error). A
+ * retryable error keeps the lane waiting. It logs once per change of state: one line when the registrations have landed,
+ * one per lane on its first retryable error, one per lane that fails otherwise. It stops, silently, when the engine
+ * disconnects (serve shutdown), after the attempt in flight settles.
  */
 async function registerAfterSwapFence(engine: BrainEngine, brain: string, lanes: Array<'cli' | 'stdio'>, retryMs: number): Promise<void> {
   let pending = lanes;
@@ -82,6 +90,7 @@ async function registerAfterSwapFence(engine: BrainEngine, brain: string, lanes:
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempt: Promise<void> = Promise.resolve();
   const made: Array<'cli' | 'stdio'> = [];
+  const noted = new Set<'cli' | 'stdio'>();
   const lifecycle = engine as BrainEngine & { registerBeforeDisconnect?: (run: () => Promise<void>) => unknown };
   const unregister = lifecycle.registerBeforeDisconnect?.(async () => { stopped = true; clearTimeout(timer); wake?.(); await attempt; });
   const end = (lane: 'cli' | 'stdio') => setLocalWriterRegistrationPending(brain, lane, false);
@@ -95,8 +104,16 @@ async function registerAfterSwapFence(engine: BrainEngine, brain: string, lanes:
           try { await registerLocalWriter(engine, lane); made.push(lane); end(lane); }
           catch (error) {
             if (isSwapFenced(error)) { still.push(lane); continue; }
+            if (stopped) { end(lane); continue; }
+            if (isRetryableCode(error)) {
+              still.push(lane);
+              if (!noted.has(lane)) {
+                noted.add(lane);
+                process.stderr.write(`[gbrain serve] the ${lane} local writer registration hit a retryable error after the engine swap fence and keeps retrying: ${error instanceof Error ? error.message : String(error)}\n`);
+              }
+              continue;
+            }
             end(lane);
-            if (stopped) continue;
             if (!(error instanceof OperationError && error.code === 'permission_denied')) {
               process.stderr.write(`[gbrain serve] the ${lane} local writer registration failed after the engine swap fence: ${error instanceof Error ? error.message : String(error)}\n`);
             }
