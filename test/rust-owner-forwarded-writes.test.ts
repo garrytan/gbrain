@@ -11,8 +11,9 @@
  *    exactly one tag or fact; the reads that confirm it, and the retry itself, wait while the earlier call still runs.
  *    The owner checks the caller's grant before the handler runs. An owner that does not list an operation in its hello
  *    refuses it at the client, typed. An owner whose settings for that write are not the caller's (the target source's
- *    schema pack, the content checks, the effective chunk cap, the fence cap, the content classifier's resolved module,
- *    remember's embedding settings) refuses it, typed and naming the setting; a setting the write never reads, or a raw
+ *    schema pack, the content checks, the effective chunk cap, the fence cap and parse limits, the content classifier
+ *    module each process loaded, remember's embedding settings and embed timeout) refuses it, typed and naming the
+ *    setting; a refused retry under a request id the caller gave names the outcome unknown, never "nothing ran"; a setting the write never reads, or a raw
  *    value that does not change the effective one, does not refuse it.
  * 2. Fails on: a dropped write sent to the owner, a link write run after the owner went away, an error with no request
  *    id, a retry that writes a second row, a confirming read that answers while the abandoned write can still commit,
@@ -40,7 +41,7 @@ import { OWNER_FORWARDED_OPERATIONS, OWNER_RUN_OPERATION } from '../src/core/rus
 import { forwardedSettings } from '../src/core/rust-engine/owner-ipc/forward-settings.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
-import { registerGuardrailProvider, unregisterGuardrailProvider } from '../src/core/guardrails.ts';
+import { __resetGuardrailProvidersForTests, loadGuardrailProvidersFromEnv, registerGuardrailProvider, unregisterGuardrailProvider } from '../src/core/guardrails.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
@@ -88,13 +89,16 @@ function gatedOperations(config: Record<string, unknown> = {}) {
 
 /**
  * Runs put_page (or `op`) in a real second process, a client of the owner at `socketPath`, with `env` over this
- * process's environment; returns the receipt state or the error it got.
+ * process's environment; returns the receipt state or the error it got. `CHILD_GATEWAY` (JSON) configures its gateway
+ * and `CHILD_LOAD_GUARDRAILS` loads its GBRAIN_GUARDRAILS_MODULE, as the CLI does at startup.
  */
 async function secondProcess(socketPath: string, env: Record<string, string>, params: Record<string, unknown>, op = 'put_page'):
   Promise<{ ok: boolean; state?: string; code?: string; reason?: string; detail?: string; message?: string }> {
   const script = `
     const { connectOwner, installOwnerClient } = await import(${JSON.stringify(join(repoRoot, 'src/core/rust-engine/owner-ipc/client.ts'))});
     const { operationsByName } = await import(${JSON.stringify(join(repoRoot, 'src/core/operations.ts'))});
+    if (process.env.CHILD_GATEWAY) (await import(${JSON.stringify(join(repoRoot, 'src/core/ai/gateway.ts'))})).configureGateway(JSON.parse(process.env.CHILD_GATEWAY));
+    if (process.env.CHILD_LOAD_GUARDRAILS) await (await import(${JSON.stringify(join(repoRoot, 'src/core/guardrails.ts'))})).loadGuardrailProvidersFromEnv(process.env, { skipCwdCheck: true });
     const connection = await connectOwner(process.env.CHILD_SOCKET);
     const engine = { kind: 'rust', capabilities: new Set() };
     const close = installOwnerClient(engine, connection);
@@ -276,6 +280,15 @@ describe('a forwarded write whose caller stopped waiting', () => {
     try { await operations.remember!(localCtx(client.engine), { ...params }); } finally { client.close(); }
     const facts = (await owner.listFactsByEntity('default', 'advice/to')).map(f => f.fact).filter(f => f.startsWith('batch fact')).sort();
     expect(facts).toEqual(['batch fact one', 'batch fact two']);
+  }, 60_000);
+
+  // Value: protects=a lost forwarded write's request id is a field of the error, not only text (ruling 1803 item 5, GPT finding #6); fails_when=error.requestId is unset, so a JSON caller gets no request_id; why_new=the id was only in the message and detail; seam=gated runOperation on a real owner socket, an add_tag sent with no request_id; no_claim=the id's format
+  test('an abandoned add_tag with no request id carries the generated id in its request_id field', async () => {
+    const error = await abandonedThenEnded('add_tag', { slug: 'advice/tag', tag: 'id-field' });
+    const requestId = requestIdOf(error);
+    expect(requestId).toBeDefined();
+    expect(error.requestId).toBe(requestId);
+    expect(error.toJSON()).toMatchObject({ request_id: requestId });
   }, 60_000);
 
   /** Asserts `error` names the request id of a write that was sent and ran, and the read that answers for it. */
@@ -746,6 +759,98 @@ describe('an owner whose grant or settings are not the caller\'s', () => {
       });
       expect(await owner.getPage('settings/home')).toBeNull();
     } finally { rmSync(home, { recursive: true, force: true }); rmSync(childHome, { recursive: true, force: true }); }
+  }, 120_000);
+
+  // Value: protects=a put_page whose fence parse time limits differ between caller and owner refuses, naming each (ruling 1803 item 2, GPT finding #7); fails_when=the owner parses the page's fences with limits the caller did not set; why_new=the fence parse limits were not compared; seam=real owner socket, the caller's environment differs while it computes its settings; no_claim=what a parse timeout does to a fence
+  test('a put_page whose caller\'s fence parse timeout or budget differs refuses, naming the setting, and writes nothing', async () => {
+    for (const [name, setting] of [['GBRAIN_FENCE_PARSE_TIMEOUT_MS', 'chunking.fence_parse_timeout_ms'], ['GBRAIN_FENCE_PARSE_BUDGET_MS', 'chunking.fence_parse_budget_ms']]) {
+      const slug = `settings/${setting.replace(/\W/g, '-')}`;
+      const refused = await heldCall('put_page', { slug, content: page(setting), request_id: crypto.randomUUID() },
+        start => withEnv({ [name!]: '50' }, start), () => {});
+      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+      expect(String(refused!.detail)).toContain(`setting=${setting} `);
+      expect(await owner.getPage(slug)).toBeNull();
+    }
+  }, 60_000);
+
+  // Value: protects=a retry with a request id the caller gave never says "nothing ran" when the owner refuses it (ruling 1803 item 4, GPT finding #4); fails_when=a retry of a committed put_page, refused over a setting changed since, says nothing ran, so the caller writes again under a new id; why_new=the owner's settings refusal was returned as is; seam=real owner socket, a put_page committed under R, then the same call under R with the caller's content checks off; no_claim=the refusal of a call with no request id, which did not run
+  test('a retry under a committed request id refused over changed settings names the outcome unknown, the request id and the receipt read', async () => {
+    const requestId = crypto.randomUUID();
+    const params = { slug: 'settings/retried', content: page('Retried'), request_id: requestId };
+    expect(await heldCall('put_page', params, start => start(), () => {})).toBeNull();
+    const refused = await heldCall('put_page', { ...params }, start => withEnv({ GBRAIN_NO_SANITY: '1' }, start), () => {});
+    expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings', retryable: false, requestId });
+    expect(refused!.message).not.toContain('nothing ran');
+    expect(refused!.message).toContain(`An earlier call with request id ${requestId} may have committed, so its outcome is unknown.`);
+    expect(String(refused!.detail)).toContain('outcome=unknown');
+    expect(String(refused!.detail)).not.toContain('written=nothing');
+    expect(refused!.fix?.argv).toEqual(['gbrain', 'write-request', '--', requestId]);
+    // A remember batch has no receipt: the advice is to send the same items with the same request id.
+    const batchId = crypto.randomUUID();
+    const batch = { items: [{ fact: 'retried batch fact', entity: 'settings/fact' }], content_origin: 'user_said', provenance: 'test', request_id: batchId };
+    expect(await heldCall('remember', batch, start => start(), () => {})).toBeNull();
+    const batchRefused = await heldCall('remember', { ...batch }, start => withEnv({ GBRAIN_NO_SANITY: '1' }, start), () => {});
+    expect(batchRefused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings', requestId: batchId });
+    expect(batchRefused!.message).not.toContain('nothing ran');
+    expect(batchRefused!.message).toContain('outcome is unknown');
+    expect(batchRefused!.suggestion).toContain('same items');
+    expect(batchRefused!.suggestion).toContain(`request_id ${batchId}`);
+    expect(batchRefused!.fix).toBeUndefined();
+    expect((await owner.listFactsByEntity('default', 'settings/fact')).filter(f => f.fact === 'retried batch fact')).toHaveLength(1);
+  }, 60_000);
+
+  // Value: protects=remember from a process whose embed timeout differs refuses, naming it (ruling 1803 item 1, GPT finding #8); fails_when=the owner embeds the fact with its own timeout, so a timeout the caller never set falls back to no vector and skips the duplicate check; why_new=the embed timeout was not compared; seam=a real second process with the owner's gateway config and another GBRAIN_AI_EMBED_TIMEOUT_MS (read once at load), a control process without it; no_claim=what a provider does on timeout
+  test('remember from a second process with another embed timeout refuses, naming only embedding.timeout_ms; one without it runs', async () => {
+    const config = { embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'test' } };
+    configureGateway(config as never);
+    __setEmbedTransportForTests((async ({ values }: { values: string[] }) => { embedCalls++; return { embeddings: values.map(() => new Array(1536).fill(0.01)) }; }) as never);
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-owner-embed-timeout-'));
+    const fact = (text: string) => ({ fact: text, entity: 'settings/fact', content_origin: 'user_said', provenance: 'test', request_id: crypto.randomUUID() });
+    try {
+      const callsBefore = embedCalls;
+      const refused = await secondProcess(served.socketPath, { GBRAIN_HOME: home, CHILD_GATEWAY: JSON.stringify(config), GBRAIN_AI_EMBED_TIMEOUT_MS: '1234' },
+        fact('a fact under another embed timeout'), 'remember');
+      expect(refused).toMatchObject({ ok: false, code: 'engine_capability_missing', reason: 'owner_settings' });
+      expect(String(refused.detail)).toContain('setting=embedding.timeout_ms outcome=');
+      expect(embedCalls).toBe(callsBefore);
+      expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).not.toContain('a fact under another embed timeout');
+      const control = await secondProcess(served.socketPath, { GBRAIN_HOME: home, CHILD_GATEWAY: JSON.stringify(config) },
+        fact('a fact under the same embed timeout'), 'remember');
+      expect(control).toMatchObject({ ok: true });
+      expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).toContain('a fact under the same embed timeout');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      __setEmbedTransportForTests((async () => { embedCalls++; throw new Error('no provider call is expected'); }) as never);
+      resetGateway();
+    }
+  }, 120_000);
+
+  // Value: protects=the classifier compared is the one the owner loaded at startup, not the file on disk now (ruling 1803 item 3, GPT finding #2); fails_when=the module file is swapped while the owner runs, a second process loads the new file, and the owner runs the page through the old classifier because both hash the new bytes; why_new=the module was fingerprinted from disk at compare time; seam=this process loads module A as the owner, the file is rewritten to B with the same provider id, a real second process loads it, and a control loads A again; no_claim=what either classifier does
+  test('a put_page from a process that loaded a swapped classifier file refuses, naming content_classifier; one that loaded the owner\'s file runs', async () => {
+    const module = join(dir, `loaded-classifier-${crypto.randomUUID()}.mjs`);
+    const version = (label: string) => `export default [{ id: 'test-loaded-classifier', classify() { return ${JSON.stringify(label)}; } }];\n`;
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-owner-loaded-classifier-'));
+    writeFileSync(module, version('A'));
+    try {
+      await withEnv({ GBRAIN_GUARDRAILS_MODULE: module }, async () => {
+        await loadGuardrailProvidersFromEnv(process.env, { skipCwdCheck: true });
+        writeFileSync(module, version('B'));
+        const refused = await secondProcess(served.socketPath, { GBRAIN_HOME: home, CHILD_LOAD_GUARDRAILS: '1' },
+          { slug: 'settings/swapped-classifier', content: page('Swapped'), request_id: crypto.randomUUID() });
+        expect(refused).toMatchObject({ ok: false, code: 'engine_capability_missing', reason: 'owner_settings' });
+        expect(String(refused.detail)).toContain('setting=content_classifier');
+        expect(await owner.getPage('settings/swapped-classifier')).toBeNull();
+        writeFileSync(module, version('A'));
+        const control = await secondProcess(served.socketPath, { GBRAIN_HOME: home, CHILD_LOAD_GUARDRAILS: '1' },
+          { slug: 'settings/same-classifier', content: page('Same'), request_id: crypto.randomUUID() });
+        expect(control).toMatchObject({ ok: true, state: 'committed' });
+        expect(await owner.getPage('settings/same-classifier')).not.toBeNull();
+      });
+    } finally {
+      unregisterGuardrailProvider('test-loaded-classifier');
+      __resetGuardrailProvidersForTests();
+      rmSync(home, { recursive: true, force: true });
+    }
   }, 120_000);
 
   // Value: protects=add_tag from a caller whose config lacks a setting the owner reads from the brain's DB runs; fails_when=the owner refuses it over embedding_multimodal, a setting no tag write reads (review finding GPT 7, p5); why_new=multimodal settings were compared for every write, from configs merged differently; seam=real owner socket, a DB-only setting in the owner's merged config; no_claim=multimodal embedding

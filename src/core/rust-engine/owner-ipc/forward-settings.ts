@@ -83,7 +83,8 @@ async function contentChecksValue(engine: BrainEngine): Promise<unknown> {
  * path whose file changed, is not the same classifier. A spec that loader refuses (a relative path or a package name)
  * is compared as spelled; a file that cannot be read is compared by its error code.
  */
-function classifierModule(): unknown {
+function classifierModule(loaded: unknown): unknown {
+  if (loaded) return { loaded }; // what this process runs, fingerprinted when it loaded (guardrails.ts)
   const spec = process.env.GBRAIN_GUARDRAILS_MODULE?.trim();
   if (!spec) return null;
   const homePath = spec.startsWith('~/') || spec.startsWith('~\\');
@@ -99,17 +100,18 @@ function classifierModule(): unknown {
 
 /** The content classifier import-file.ts runs on the page (guardrails.ts): the module named, resolved, and the providers registered. */
 async function contentClassifierValue(): Promise<unknown> {
-  const { guardrailProviderIds } = await import('../../guardrails.ts');
-  return { module: classifierModule(), providers: guardrailProviderIds() };
+  const { guardrailProviderIds, loadedGuardrailModule } = await import('../../guardrails.ts');
+  return { module: classifierModule(loadedGuardrailModule()), providers: guardrailProviderIds() };
 }
 
 /** The chunk and fence caps page preparation applies, as it reads them (the effective chunk cap, the loaded fence cap). */
 async function chunkingValues(engine: BrainEngine): Promise<Record<string, unknown>> {
-  const [{ withEngineScope }, { resolveMaxChunkTokens }, { MAX_FENCES_PER_PAGE }] = await Promise.all([
-    import('../../engine-scope.ts'), import('../../embedding-input-limit.ts'), import('../../fence-scan.ts')]);
+  const [{ withEngineScope }, { resolveMaxChunkTokens }, { MAX_FENCES_PER_PAGE }, { fenceParseTimeoutMs, fenceParseBudgetMs }] = await Promise.all([
+    import('../../engine-scope.ts'), import('../../embedding-input-limit.ts'), import('../../fence-scan.ts'), import('../../markdown-chunks.ts')]);
   let chunk: unknown;
   try { chunk = withEngineScope(engine, () => resolveMaxChunkTokens()); } catch (error) { chunk = { unresolved: (error as Error).name }; }
-  return { 'chunking.max_chunk_tokens': chunk, 'chunking.max_fences_per_page': MAX_FENCES_PER_PAGE };
+  return { 'chunking.max_chunk_tokens': chunk, 'chunking.max_fences_per_page': MAX_FENCES_PER_PAGE,
+    'chunking.fence_parse_timeout_ms': fenceParseTimeoutMs(), 'chunking.fence_parse_budget_ms': fenceParseBudgetMs() };
 }
 
 /** The source a page write targets, as pageMutationSource resolves it: its `source_id`, else the caller's. */
@@ -162,6 +164,7 @@ async function rememberValues(engine: BrainEngine, config: GBrainConfig | undefi
     'embedding.model': withEngineScope(engine, () => gateway.getEmbeddingModel()),
     'embedding.dimensions': gw.embedding_dimensions,
     'embedding.endpoint': await embeddingEndpoint(gw),
+    'embedding.timeout_ms': gateway.AI_EMBED_TIMEOUT_MS, // the embed call's own timeout, read when the gateway loaded
   };
 }
 

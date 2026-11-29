@@ -187,19 +187,26 @@ export function recoveryAdvice(name: string, params: Record<string, unknown>, re
  * `outcome_unknown`), too large for the socket (`response_too_large`) or unreadable here (`owner_ipc_protocol`,
  * `result_undecodable`). The owner may have run it, so the error keeps its code, names the request id and the
  * operation's recovery advice (recoveryAdvice) instead of "run it again", and is not retryable. A refusal the owner
- * gave (nothing ran) is returned as is.
+ * gave (nothing ran) is returned as is, unless the caller gave the request id: an earlier call under that id may have
+ * committed, so the refusal names the outcome as unknown with the same advice. Every named error carries `requestId`.
  */
-function namingRequestId(error: unknown, name: string, params: Record<string, unknown>, requestId: string): unknown {
+function namingRequestId(error: unknown, name: string, params: Record<string, unknown>, requestId: string, callerGaveId: boolean): unknown {
   if (!(error instanceof OperationError)) return error;
   const sentAndUnanswered = (error.code === 'owner_unavailable' && error.reason === 'outcome_unknown')
     || error.code === 'response_too_large'
     || (error.code === 'owner_ipc_protocol' && error.reason === 'result_undecodable');
-  if (!sentAndUnanswered) return error;
+  const earlierMayHaveRun = callerGaveId && error.message.endsWith(', so nothing ran.');
+  if (!sentAndUnanswered && !earlierMayHaveRun) return error;
   const advice = recoveryAdvice(name, params, requestId);
-  return opError(error.code as RegistryCode, `${error.message} Its request id is ${requestId}.`, advice.suggestion,
+  const message = earlierMayHaveRun
+    ? `${error.message.slice(0, -', so nothing ran.'.length)}. An earlier call with request id ${requestId} may have committed, so its outcome is unknown.`
+    : `${error.message} Its request id is ${requestId}.`;
+  const named = opError(error.code as RegistryCode, message, earlierMayHaveRun ? `${error.suggestion ?? ""} ${advice.suggestion}`.trim() : advice.suggestion,
     { ...(error.reason ? { reason: error.reason } : {}), retryable: false,
-      detail: `${error.detail ?? `member=${name} via=owner_ipc`} request_id=${requestId}`,
+      detail: `${(error.detail ?? `member=${name} via=owner_ipc`).replace(' outcome=none written=nothing', ' outcome=unknown')} request_id=${requestId}`,
       ...(error.why ? { why: error.why } : {}), ...(advice.fix ? { fix: advice.fix } : {}) });
+  named.requestId = requestId;
+  return named;
 }
 
 /** True when `engine` reaches its brain through another process (a client of the Rust brain's owner). */
@@ -286,7 +293,7 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
   let answer: ForwardedOperationResult;
   try {
     answer = await connection.request('fn', OWNER_RUN_OPERATION, [name, sent, context, registration]) as ForwardedOperationResult;
-  } catch (error) { throw namingRequestId(error, name, sent, requestId); }
+  } catch (error) { throw namingRequestId(error, name, sent, requestId, params.request_id !== undefined); }
   for (const notice of answer.notices) ctx.emitNotice?.(notice);
   for (const [level, message] of answer.logs) ctx.logger?.[level]?.(message);
   return { result: answer.result };

@@ -1746,12 +1746,13 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
   build is refused `engine_capability_missing` reason `owner_operations`. The owner runs it with its own settings, so a
   write sent over the owner socket runs only when the settings that write reads equal the caller's (under a ready
   `gbrain serve` a CLI write goes over the serve's persistence socket instead, which carries no setting hashes): the
-  target source's schema pack, the content checks, the effective chunk cap, the fence cap and the content classifier
-  (its module file by real path and content), and for `remember` whether the fact is embedded and with which model,
-  dimensions and endpoint. Any difference refuses `engine_capability_missing` reason `owner_settings`, naming each
+  target source's schema pack, the content checks, the effective chunk cap, the fence cap and parse limits and the content
+  classifier (the module loaded, by real path and content), and for `remember` whether the fact is embedded and with which model,
+  dimensions, endpoint and embed timeout. Any difference refuses `engine_capability_missing` reason `owner_settings`, naming each
   setting, and nothing is written; give both processes the same config, or stop the owner. A setting the write does
   not read (another provider key, a DB-only setting) never refuses it. A forwarded write whose answer is lost names its
-  request id and the receipt read (`gbrain write-request -- <id>`); a rerun with that id never writes twice. The other
+  request id and the receipt read (`gbrain write-request -- <id>`); a rerun with that id never writes twice. A `remember`
+  batch has no receipt: the caller resends the same items with the same request_id. The other
   journaled writes (`forget`, `put_pages`, `append_page`, `edit_page`, `capture`, `delete_page` and purges,
   `restore_page`, `revert_version`, timeline and takes writes, skill writes, `extract_facts`) from a second process
   refuse while a jobs worker owns a Rust brain (reason `transactions`, nothing written); run them in the owner or
