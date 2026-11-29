@@ -46,8 +46,9 @@ export interface ShadowStatus {
     pending_markers?: string[];
   };
   fingerprints?: {
+    /** Fact rows fingerprinted this epoch; criterion 7 reads no evidence unless it is a count above zero. */
     checked_rows?: number;
-    /** Fact writes followed relation-level this epoch (no fingerprint checks them); with zero checked rows, criterion 7 reads no evidence. */
+    /** Fact writes followed relation-level this epoch (no fingerprint checks them); named in the detail when criterion 7 reads no evidence. */
     relation_level_fact_writes?: number;
     mismatches?: number;
     probe?: { state?: 'pass' | 'fail' | 'not_run'; checked_at?: string; server_version?: string; collation?: string; mismatches?: number };
@@ -378,12 +379,14 @@ function fingerprintsAndAllocators(r: Reader): Check {
     if (mismatches > 0) fails.push(`${mismatches} fingerprint mismatches`);
     if (!allocators) fails.push('allocator verification has not passed');
     if (fails.length) return { state: 'fail', detail: fails.join('; ') };
-    // Zero mismatches over zero checked rows proves nothing when the epoch's fact writes were rechecked only table-level.
+    // Zero mismatches over zero checked rows proves nothing, so criterion 7 never passes on it: a follower killed before
+    // it wrote its counts, or an epoch whose fact writes were rechecked only table-level, shows zero checked rows.
     const tableLevel = r.peek<unknown>('fingerprints.relation_level_fact_writes');
     const checked = r.peek<unknown>('fingerprints.checked_rows');
     if (tableLevel !== undefined && !num(tableLevel)) return { state: 'missing', detail: 'no evidence: fingerprints.relation_level_fact_writes is not a count' };
-    if (num(tableLevel) && tableLevel > 0 && !(num(checked) && checked > 0)) {
-      return { state: 'missing', detail: `no evidence: ${tableLevel} fact writes this epoch were rechecked table-level and no fact row was fingerprinted` };
+    if (!(num(checked) && checked > 0)) {
+      if (num(tableLevel) && tableLevel > 0) return { state: 'missing', detail: `no evidence: ${tableLevel} fact writes this epoch were rechecked table-level and no fact row was fingerprinted` };
+      return { state: 'missing', detail: 'no evidence: zero fact rows were fingerprinted this epoch' };
     }
     return { state: 'pass', detail: 'zero fingerprint mismatches, probe passed, allocators verified' };
   });

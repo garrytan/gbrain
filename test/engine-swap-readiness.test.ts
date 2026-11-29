@@ -248,9 +248,37 @@ describe('criterion 7 with relation-level fact writes', () => {
     expect(row(v, 7).detail).toContain('3 fact writes this epoch were rechecked table-level');
   });
 
-  test('an unreadable count is missing; fingerprinted rows, or no relation-level fact write, still pass', () => {
+  test('an unreadable count is missing; fingerprinted rows still pass', () => {
     expect(row(evaluateReadiness(edit(d => { (d.fingerprints as Record<string, unknown>).relation_level_fact_writes = '3'; }), NOW), 7).state).toBe('missing');
     expect(row(evaluateReadiness(edit(d => { d.fingerprints!.relation_level_fact_writes = 3; }), NOW), 7).state).toBe('pass');
-    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.relation_level_fact_writes = 0; }), NOW), 7).state).toBe('pass');
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.relation_level_fact_writes = 0; }), NOW), 7).state).toBe('pass');
+  });
+});
+
+/**
+ * Zero mismatches over zero checked rows proves nothing, whatever else the epoch did: a follower killed before it wrote
+ * its counts, or an epoch with no fingerprinted fact write, shows zero checked rows. Criterion 7 never passes on that.
+ */
+describe('criterion 7 at zero checked rows', () => {
+  test('zero checked rows and no relation-level fact write: missing, not pass, and the verdict is NOT READY', () => {
+    const v = evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.relation_level_fact_writes = 0; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 7).state).toBe('missing');
+    expect(row(v, 7).detail).toBe('no evidence: zero fact rows were fingerprinted this epoch');
+  });
+
+  test('an absent or unreadable checked-row count is missing too', () => {
+    expect(row(evaluateReadiness(edit(d => { delete d.fingerprints!.checked_rows; }), NOW), 7).state).toBe('missing');
+    expect(row(evaluateReadiness(edit(d => { (d.fingerprints as Record<string, unknown>).checked_rows = '900'; }), NOW), 7).state).toBe('missing');
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = -1; }), NOW), 7).state).toBe('missing');
+  });
+
+  test('one fingerprinted row is enough to pass when nothing else fails', () => {
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 1; }), NOW), 7).state).toBe('pass');
+  });
+
+  test('a mismatch or a failed probe still fails at zero checked rows: fail outranks no evidence', () => {
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.mismatches = 1; }), NOW), 7).state).toBe('fail');
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.probe!.state = 'fail'; }), NOW), 7).state).toBe('fail');
   });
 });
