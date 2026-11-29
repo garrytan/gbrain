@@ -1,5 +1,7 @@
 # Subsystem map (`src/core`)
 
+> This map is not yet refreshed. It describes gbrain at `8bbfd0b5e8` (VERSION `0.60.733.0`, read on 2026-11-16), not current master `d97ddd139c`. The maps refreshed to `d97ddd139c` are listed in [README.md](README.md#reference-pins).
+
 Top-level map of every `src/core` subsystem in the TypeScript reference, so later research maps and port plans can link into it. Reference: [garrytan/gbrain](https://github.com/garrytan/gbrain) at `origin/master` commit `8bbfd0b5e8` (v0.60.x), read on 2026-11-16. All paths are relative to that repo root. Statements were checked in code unless marked "(unverified)".
 
 Related maps: [background-jobs.md](./background-jobs.md) and [test-suites.md](./test-suites.md). The BrainEngine interface, schema tables and Postgres features are in [brain-engine.md](./brain-engine.md), [schema.md](./schema.md) and [postgres-features.md](./postgres-features.md); this map names those features only where a subsystem depends on them.
