@@ -92,6 +92,8 @@ export interface EvidenceOptions {
   epoch?: EpochManifest | null;
   /** Days of shadowing criterion 1 needs; default 14. */
   readinessDays?: number;
+  /** When those days stop applying (a dated override): days that end at or after it give the 14-day default instead. */
+  readinessUntil?: string;
 }
 
 /** The outcomes that settle the privacy question of a private read: a completed comparison with an outcome (`stale` is the lagged mismatch). `order_diff` settles only because the child's judge (child.ts) turns any non-clean privacy verdict into `inconclusive` or `privacy_diverged` before it can be written. Not `inconclusive`, `capability_missing`, `error`, `timeout`, `addon_unavailable`. */
@@ -202,7 +204,6 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   const epoch = o.epoch === undefined ? readEpoch(o.dir) : o.epoch;
   if (!epoch) return {};
   const out: EvidenceStatus = {};
-  const days = o.readinessDays ?? DEFAULT_READINESS_DAYS;
   const usageLines = readEpochUsage(o.dir, epoch.epoch_id);
   const fold = usageLines === null ? null : foldLedger(o.dir, epoch, now);
   const usage: Record<string, OpUsage> = {};
@@ -238,6 +239,9 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   const mean = (pick: (l: { vector: number; primary: number; overlap: number }) => number): number => recall!.reduce((n, l) => n + pick(l), 0) / recall!.length;
   if (recall && recall.length >= RECALL_MIN_SAMPLES) out.search = { ...out.search, vector_recall_at_10: mean((l) => l.vector), primary_recall_at_10: mean((l) => l.primary) };
   const started = Date.parse(epoch.started_at);
+  const asked = o.readinessDays ?? DEFAULT_READINESS_DAYS;
+  const until = o.readinessUntil === undefined ? null : Date.parse(o.readinessUntil);
+  const days = until !== null && (!Number.isFinite(until) || started + asked * DAY_MS >= until) ? DEFAULT_READINESS_DAYS : asked;
   out.evidence = {
     epoch_id: epoch.epoch_id, epoch_started_at: epoch.started_at, readiness_days: days,
     earliest_ready_at: new Date(started + days * DAY_MS).toISOString(), min_successful_per_op: MIN_SUCCESSFUL_PER_OP,

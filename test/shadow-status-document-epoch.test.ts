@@ -17,6 +17,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 import { capabilitySetHash, ensureEpoch, readEpoch, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
+import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 
 const INPUTS: EpochInputs = {
   seed_id: 'seed-1', rust_addon_sha256: 'a'.repeat(64), comparator_version: 1, adapter_version: 'abi1.catalog3',
@@ -66,5 +67,46 @@ describe('the shadow status document', () => {
     const doc = await shadowStatusDocument({ key: 'pglite-test', dir }, NOW);
     expect(doc.epoch_id).toBe(e.epoch_id);
     expect(doc.evidence?.epoch_id).toBe(e.epoch_id);
+  });
+});
+
+/**
+ * The earliest READY date uses the same minimum the swap plan applies (policy.ts `policyInForce`): five days for a brain
+ * whose recorded storage mode is unmanaged while override c1-dec1-swap is in force, else 14. Fails when the status
+ * document keeps the 14-day default for such a brain, so an operator would wait past the end of the override.
+ */
+describe('the earliest READY date follows the minimum in force', () => {
+  const DAY = 86_400_000;
+  async function docFor(started: string, now: string, managed: boolean | null | undefined) {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-status-min-'));
+    dirs.push(dir);
+    const state: ShadowState = {
+      version: SHADOW_STATE_VERSION, enabled: true, started_at: started, sample_rate: 0.1, queue_bound: 64, plan_hash: 'h', brain: 'b',
+      primary_engine: 'pglite', ...(managed === undefined ? {} : { storage: { managed, checked_at: started } }),
+    };
+    writeShadowState(dir, state);
+    ensureEpoch(dir, INPUTS, Date.parse(started));
+    return (await shadowStatusDocument({ key: 'pglite-test', dir }, new Date(now))).evidence;
+  }
+
+  test('an unmanaged brain gets five days while the override is in force, and 14 once it has expired', async () => {
+    expect(await docFor('2026-12-03T00:00:00.000Z', '2026-12-05T00:00:00.000Z', false))
+      .toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-08T00:00:00.000Z' });
+    expect(await docFor('2026-12-03T00:00:00.000Z', '2026-12-09T08:00:00.000Z', false))
+      .toMatchObject({ readiness_days: 14, earliest_ready_at: '2026-12-17T00:00:00.000Z' });
+  });
+
+  test('five days that would end at or after the expiry give the 14-day date, since the override is gone by then', async () => {
+    const started = new Date(Date.parse('2026-12-09T08:00:00.000Z') - 5 * DAY).toISOString(); // five days end exactly at expiry
+    expect(await docFor(started, '2026-12-05T00:00:00.000Z', false))
+      .toMatchObject({ readiness_days: 14, earliest_ready_at: new Date(Date.parse(started) + 14 * DAY).toISOString() });
+    const earlier = new Date(Date.parse(started) - 1).toISOString(); // one millisecond earlier still makes it
+    expect(await docFor(earlier, '2026-12-05T00:00:00.000Z', false)).toMatchObject({ readiness_days: 5 });
+  });
+
+  test('a managed brain, an unread mode or a state without a recorded mode keeps 14 days', async () => {
+    for (const managed of [true, null, undefined]) {
+      expect(await docFor('2026-12-03T00:00:00.000Z', '2026-12-05T00:00:00.000Z', managed)).toMatchObject({ readiness_days: 14 });
+    }
   });
 });

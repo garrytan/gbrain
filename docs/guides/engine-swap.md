@@ -35,7 +35,8 @@ status --json` prints for this brain; with no shadow for it, the verdict is `NOT
   sets, by name only. A definition the plan could not read is marked `unread: "read_failed"` in the JSON plan and
   "unreadable, names unknown" in the text plan; it is not listed as setting none, so read it yourself;
 - the free disk space where the brain lives;
-- a plan hash that binds the verdict, each criterion's state and the routes, and ignores the time and the free space.
+- a plan hash that binds the verdict, each criterion's state, the routes and the readiness policy in force (an override
+  applying or expiring changes it), and ignores the time and the free space.
 
 Two plan items wait for the run's machinery, and the plan names them instead of guessing:
 
@@ -53,7 +54,7 @@ The plan reads the shadow status (`gbrain engine shadow status --json`). A missi
 never a pass. With no shadow running, every criterion is `missing`.
 
 1. At least 14 days of shadowing in the epoch (a dated override can lower this: until the end of 2026-12-08 PST, 5 days count
-   for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion), follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
+   for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` uses the same minimum for its earliest READY date), follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
    the newest of which finished under 24 hours ago (`reconcile.last_clean_full_pass_at`; only a finished clean full
    pass counts, never a carried seal or a half-done pass, and a status without the field is `missing`), no unseeded gap
    rows, and a follower that is caught up. "Caught up" needs the follower's current lag, queue depth

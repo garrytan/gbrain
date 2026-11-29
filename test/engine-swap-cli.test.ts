@@ -118,6 +118,14 @@ describe('engine swap --plan', () => {
     expect(c.plan_hash).not.toBe(a.plan_hash);
   });
 
+  test('the plan hash moves when the minimum in force changes, even when every criterion state stays the same', async () => {
+    const plan = async (now: string) => JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { now: new Date(now) })).stdout);
+    const before = await plan('2026-12-09T07:59:59Z');
+    const after = await plan('2026-12-09T08:00:00Z');
+    expect(after.criteria.map((c: { n: number; state: string }) => [c.n, c.state])).toEqual(before.criteria.map((c: { n: number; state: string }) => [c.n, c.state]));
+    expect(after.plan_hash).not.toBe(before.plan_hash);
+  });
+
   test.each([
     [['--to', 'rust'], 'add --plan'],
     [['--to', 'rust', '--yes', '--expect', 'abc'], 'not supported yet: --yes --expect'],

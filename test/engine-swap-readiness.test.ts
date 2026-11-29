@@ -284,6 +284,12 @@ describe('criterion 1 uses the minimum in force (override c1-dec1-swap)', () => 
     expect(crit1(LAST_DAY, true).lines).toEqual(['minimum in force: 14 days, the default (override c1-dec1-swap does not apply: this brain uses managed storage)']);
   });
 
+  test.each([[5 * 86_400_000 - 1, 'fail'], [5 * 86_400_000, 'pass']] as const)('while the override applies, an epoch %i ms old gives %s: the five days are still checked', (age, expected) => {
+    const doc = fiveDays(LAST_DAY);
+    doc.epoch_started_at = new Date(LAST_DAY.getTime() - age).toISOString();
+    expect(row(evaluateReadiness(doc, LAST_DAY, policyInForce(READINESS_POLICY, null, LAST_DAY, { managed: false })), 1).state).toBe(expected);
+  });
+
   test('the fix opens no evidence epoch: policyHash of the shipped policy is unchanged', () => {
     expect(policyHash(READINESS_POLICY)).toBe('69c02b309b037f6b');
   });

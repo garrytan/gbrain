@@ -114,11 +114,12 @@ export async function assertNotManaged(engine: BrainEngine): Promise<false> {
   return false;
 }
 
-/** The plan hash binds what a run would act on, never volatile readings (time, free space). */
-function planHash(p: Omit<SwapPlan, 'plan_hash'>): string {
+/** The plan hash binds what a run would act on and the readiness policy in force (`PolicyInForce.hash`: an override
+ * applying or expiring changes it), never volatile readings (time, free space). */
+function planHash(p: Omit<SwapPlan, 'plan_hash'>, policy: string): string {
   const bound = {
     to: p.to, from: p.from, verdict: p.verdict, reason: p.reason,
-    criteria: p.criteria.map(c => [c.n, c.state]), routes: p.routes,
+    criteria: p.criteria.map(c => [c.n, c.state]), routes: p.routes, policy,
   };
   return createHash('sha256').update(JSON.stringify(bound)).digest('hex').slice(0, 16);
 }
@@ -147,5 +148,5 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
     disk: deps.disk ?? { path: '', free_bytes: null },
     deferred: DEFERRED_TO_S5B,
   };
-  return { ...base, plan_hash: planHash(base) };
+  return { ...base, plan_hash: planHash(base, policy.hash) };
 }
