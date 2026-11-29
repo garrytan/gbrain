@@ -13,7 +13,7 @@
  *    and a scratch HOME so no real harness folder is read.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { routeCommand } from '../src/cli/command-route.ts';
@@ -178,6 +178,35 @@ describe('activate', () => {
     const draft = skill(join(root, 'drafts'), 'y-skill', 'Does y', ['do y'], 'ok', ['a', 'b', 'c']);
     await expect(activateDraft(draft, { skillsDir: managed, env })).rejects.toThrow(/managed by a plugin/);
     expect(existsSync(join(managed, 'y-skill'))).toBe(false);
+  });
+
+  test('replacing a live skill rewrites its files in place: skillopt history and dot files stay, files the draft dropped go', async () => {
+    const { root, env, userSkills } = sandbox();
+    const live = skill(userSkills, 'brief', 'Write a brief', ['write a brief'], 'v1');
+    mkdirSync(join(live, 'references'), { recursive: true });
+    writeFileSync(join(live, 'references', 'old.md'), 'old notes');
+    mkdirSync(join(live, 'skillopt'), { recursive: true });
+    writeFileSync(join(live, 'skillopt', 'history.json'), '{"versions":[1]}');
+    writeFileSync(join(live, '.local-note'), 'mine');
+    const liveHash = inventoryHash(skillInventory(live).files);
+    const draft = skill(join(root, 'drafts'), 'brief', 'Write a brief', ['write a brief'], 'v2', ['a', 'b', 'c']);
+    const r = await activateDraft(draft, { skillsDir: userSkills, expectLive: liveHash, env });
+    expect(r.event).toBe('updated');
+    expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('v2');
+    expect(existsSync(join(live, 'references', 'old.md'))).toBe(false);
+    expect(readFileSync(join(live, 'skillopt', 'history.json'), 'utf8')).toBe('{"versions":[1]}');
+    expect(readFileSync(join(live, '.local-note'), 'utf8')).toBe('mine');
+  });
+
+  test('refuses to replace a hardlinked live file and leaves the live skill unchanged', async () => {
+    const { root, env, userSkills } = sandbox();
+    const live = skill(userSkills, 'linked', 'Linked skill', ['linked skill'], 'v1');
+    linkSync(join(live, 'SKILL.md'), join(root, 'elsewhere.md'));
+    const liveHash = inventoryHash(skillInventory(live).files);
+    const draft = skill(join(root, 'drafts'), 'linked', 'Linked skill', ['linked skill'], 'v2', ['a', 'b', 'c']);
+    await expect(activateDraft(draft, { skillsDir: userSkills, expectLive: liveHash, env })).rejects.toThrow(/hard link/);
+    expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('v1');
+    expect(readFileSync(join(root, 'elsewhere.md'), 'utf8')).toContain('v1');
   });
 
   test('the CLI refuses activate without a folder (skill_save_dir_unresolved, exit 2)', () => {

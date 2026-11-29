@@ -43,9 +43,9 @@ function parse(args: string[], valued: readonly string[], booleans: readonly str
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === '--help' || a === '-h') { process.stdout.write(HELP); process.exit(0); }
-    if (valued.includes(a)) { const v = args[++i]; if (v === undefined) exitCliError(usageError(a + ' needs a value.', 'See gbrain skills --help.'), CMD); (vals[a] ??= []).push(v); continue; }
+    if (valued.includes(a)) { const v = args[++i]; if (v === undefined) exitCliError(usageError(a + ' needs a value.', 'Pass it as ' + a + ' <value>, for example gbrain skills check weekly-report --harness claude-code.'), CMD); (vals[a] ??= []).push(v); continue; }
     if (booleans.includes(a)) { flags.add(a); continue; }
-    if (a.startsWith('--')) exitCliError(usageError('Unknown flag ' + a + '.', 'See gbrain skills --help.', { code: 'unknown_flag' }), CMD);
+    if (a.startsWith('--')) exitCliError(usageError('Unknown flag ' + a + '.', 'Remove ' + a + '; this subcommand takes ' + [...valued, ...booleans].join(', ') + '.', { code: 'unknown_flag' }), CMD);
     pos.push(a);
   }
   return { pos, vals, flags };
@@ -70,15 +70,15 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
   try {
     if (sub === 'draft') {
       if (pos.length !== 1) exitCliError(usageError('gbrain skills draft takes one name.', 'Example: gbrain skills draft weekly-report'), CMD);
-      const r = createDraft(pos[0]!, { description: vals['--description']?.[0] });
+      const r = createDraft(pos[0]!, { description: vals['--description']?.[0], env: process.env });
       out({ schema_version: 1, ...r }, json, 'Draft at ' + r.dir + '. Fill in SKILL.md and 3 to 5 example requests in .gbrain-examples.json, then: gbrain skills check ' + pos[0]);
       return;
     }
-    if (pos.length !== 1) exitCliError(usageError('gbrain skills ' + sub + ' takes one draft name or folder.', 'See gbrain skills --help.'), CMD);
+    if (pos.length !== 1) exitCliError(usageError('gbrain skills ' + sub + ' takes one draft name or folder.', 'Pass exactly one, for example gbrain skills ' + sub + ' weekly-report.'), CMD);
     if (sub === 'check') {
       const target = (vals['--target']?.[0] ?? 'local') as CheckTarget;
       if (!['local', 'personal', 'shared'].includes(target)) exitCliError(usageError('--target must be local, personal or shared.', 'Omit it for local.'), CMD);
-      const r = await checkSkill(resolveDraft(pos[0]!), { harness: harnessOf(vals['--harness']?.[0]), target, examples: vals['--example'] ?? [] });
+      const r = await checkSkill(resolveDraft(pos[0]!, process.env), { harness: harnessOf(vals['--harness']?.[0]), target, examples: vals['--example'] ?? [], env: process.env });
       writeCheckReceipt(r);
       out(r, json, [
         'verdict: ' + r.verdict + (r.name ? ' (' + r.name + ')' : ''),
@@ -92,7 +92,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
     }
     const skillsDir = vals['--skills-dir']?.[0];
     if (!skillsDir) exitCliError(opError('skill_save_dir_unresolved', 'gbrain skills activate needs the folder to save into.', 'Pass --skills-dir <absolute folder your harness loads>, for example ~/.claude/skills expanded.', { docs: 'docs/guides/skill-development.md#skill_save_dir_unresolved' }), CMD, { json });
-    const r = await activateDraft(pos[0]!, { skillsDir, harness: harnessOf(vals['--harness']?.[0]), writeThrough: flags.has('--write-through') });
+    const r = await activateDraft(pos[0]!, { skillsDir, harness: harnessOf(vals['--harness']?.[0]), writeThrough: flags.has('--write-through'), env: process.env });
     out(r, json, r.event + ' ' + r.name + ' at ' + r.live_dir + ' (check: ' + r.check.verdict + ')' + (r.advisories.length ? '\n' + r.advisories.map(a => 'advisory: ' + a).join('\n') : ''));
   } catch (e) {
     fail(e, json);

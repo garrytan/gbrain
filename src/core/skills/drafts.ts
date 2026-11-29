@@ -4,26 +4,30 @@
  * harness loads, until gbrain skills activate puts it live. Activation stages
  * a dot folder inside the destination skills folder (same volume, so the
  * final step is a rename), refuses a destination whose live skill changed
- * since the check, refuses a symlinked skill folder unless the caller asks to
- * write through it (the link then stays a link), and restores the old folder when the swap fails half way. Engine-free.
+ * since the check, and refuses a symlinked skill folder unless the caller asks
+ * to write through it (the link then stays a link). Replacing a live skill
+ * rewrites only the files of the inventory the caller pinned, one temp file
+ * and rename each, so skillopt/ history and dot files in the folder stay; a
+ * hard-linked live file is refused, and a failure half way restores every
+ * file from memory. Engine-free.
  */
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { resolverHome } from './resolver/paths.ts';
 import { checkSkill, inventoryHash, readCheckReceipt, skillInventory, writeCheckReceipt, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckResult } from './check.ts';
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MANAGED_SEGMENTS = [sep + 'plugins' + sep + 'cache' + sep, sep + 'plugins' + sep + 'marketplaces' + sep, sep + 'node_modules' + sep];
 
-export const draftsRoot = (env: NodeJS.ProcessEnv = process.env) => join(resolverHome(env), 'skill-drafts');
+export const draftsRoot = (env: NodeJS.ProcessEnv) => join(resolverHome(env), 'skill-drafts');
 
 export function draftTemplate(name: string, description: string): string {
   const title = name.split('-').map(w => w[0]!.toUpperCase() + w.slice(1)).join(' ');
   return ['---', 'name: ' + name, 'description: ' + JSON.stringify(description || 'TODO: what this skill does and when to use it, in one or two sentences.'), 'triggers:', '  - "TODO: a phrase the user says"', '---', '', '# ' + title, '', '## When to use', '', '## Steps', '', '1. ', '', '## Done when', '', ''].join('\n');
 }
 
-export function createDraft(name: string, opts: { description?: string; env?: NodeJS.ProcessEnv } = {}): { dir: string; files: string[] } {
+export function createDraft(name: string, opts: { description?: string; env: NodeJS.ProcessEnv }): { dir: string; files: string[] } {
   if (!NAME_RE.test(name)) throw new SkillCheckError('skill_draft_exists', 'A draft name must be lowercase letters, digits and dashes (up to 64): "' + name + '".', 'Pick a name like weekly-report.');
   const root = draftsRoot(opts.env);
   const dir = join(root, name);
@@ -35,7 +39,7 @@ export function createDraft(name: string, opts: { description?: string; env?: No
 }
 
 /** A draft argument is a path, or a name under the drafts folder. */
-export function resolveDraft(arg: string, env: NodeJS.ProcessEnv = process.env): string {
+export function resolveDraft(arg: string, env: NodeJS.ProcessEnv): string {
   if (arg.includes('/') || arg.includes(sep) || arg.startsWith('.')) return resolvePath(arg);
   return join(draftsRoot(env), arg);
 }
@@ -62,12 +66,50 @@ function assertWritableSkillsDir(skillsDir: string): string {
 }
 
 /**
+ * Write the staged files over the live folder one file at a time. The swap
+ * owns the live inventory the caller pinned by hash, except skillopt/ (its
+ * version history lives in the folder); dot files sit outside the inventory.
+ */
+function replaceInPlace(staging: string, target: string, files: string[], rnd: string): void {
+  const keep = new Set(files);
+  const drop = skillInventory(target).files.map(f => f.path).filter(p => !keep.has(p) && p.split(sep)[0] !== 'skillopt');
+  for (const p of [...files, ...drop]) {
+    const st = (() => { try { return lstatSync(join(target, p)); } catch { return null; } })();
+    if (st?.isFile() && st.nlink > 1) throw new SkillCheckError('skill_activate_conflict', join(target, p) + ' has another hard link, so replacing it would leave the other copy behind.', 'Replace the hard link with a plain copy of the file, then activate again.');
+  }
+  const backups: { path: string; data: Buffer | null; mode: number }[] = [];
+  try {
+    for (const p of files) {
+      const full = join(target, p);
+      const st = existsSync(full) ? statSync(full) : null;
+      backups.push({ path: full, data: st ? readFileSync(full) : null, mode: st ? st.mode & 0o777 : 0 });
+      mkdirSync(dirname(full), { recursive: true });
+      const tmpFile = join(dirname(full), '.' + basename(full) + '.gbrain-tmp-' + rnd);
+      copyFileSync(join(staging, p), tmpFile);
+      if (st) chmodSync(tmpFile, st.mode & 0o777);
+      renameSync(tmpFile, full);
+    }
+    for (const p of drop) {
+      const full = join(target, p);
+      backups.push({ path: full, data: readFileSync(full), mode: statSync(full).mode & 0o777 });
+      rmSync(full);
+    }
+  } catch (e) {
+    for (const b of backups.reverse()) {
+      if (b.data === null) rmSync(b.path, { force: true });
+      else { mkdirSync(dirname(b.path), { recursive: true }); writeFileSync(b.path, b.data, { mode: b.mode }); chmodSync(b.path, b.mode); }
+    }
+    throw e;
+  }
+}
+
+/**
  * Put a checked draft live in skillsDir/<name>. The check is re-run when the
  * draft has no receipt or its files changed since; a failing check refuses.
  * expectLive pins the live folder's inventory hash the caller saw (evolve
  * passes it); a new skill expects no live folder.
  */
-export async function activateDraft(draftArg: string, opts: { skillsDir: string; harness?: CheckHarness | null; expectLive?: string | null; writeThrough?: boolean; env?: NodeJS.ProcessEnv }): Promise<ActivateResult> {
+export async function activateDraft(draftArg: string, opts: { skillsDir: string; harness?: CheckHarness | null; expectLive?: string | null; writeThrough?: boolean; env: NodeJS.ProcessEnv }): Promise<ActivateResult> {
   const draft = resolveDraft(draftArg, opts.env);
   if (!existsSync(draft)) throw new SkillCheckError('skill_check_failed', 'No draft at ' + draft + '.', 'Create one with gbrain skills draft <name>, or pass the draft folder.');
   let receipt = readCheckReceipt(draft);
@@ -98,7 +140,6 @@ export async function activateDraft(draftArg: string, opts: { skillsDir: string;
   const parent = dirname(target);
   const rnd = randomBytes(4).toString('hex');
   const staging = join(parent, '.' + name + '.gbrain-staging-' + rnd);
-  const old = join(parent, '.' + name + '.gbrain-old-' + rnd);
   mkdirSync(staging, { mode: 0o755 });
   try {
     for (const f of receipt.inventory) {
@@ -106,13 +147,8 @@ export async function activateDraft(draftArg: string, opts: { skillsDir: string;
       copyFileSync(join(draft, f.path), join(staging, f.path));
     }
     if (inventoryHash(skillInventory(staging).files) !== receipt.inventory_sha256) throw new SkillCheckError('skill_activate_conflict', 'The draft changed while it was being copied.', 'Run gbrain skills activate again.');
-    if (exists) {
-      renameSync(target, old);
-      try { renameSync(staging, target); } catch (e) { renameSync(old, target); throw e; }
-      rmSync(old, { recursive: true, force: true });
-    } else {
-      renameSync(staging, target);
-    }
+    if (exists) replaceInPlace(staging, target, receipt.inventory.map(f => f.path), rnd);
+    else renameSync(staging, target);
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }

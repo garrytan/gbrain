@@ -135,7 +135,7 @@ function readExamples(dir: string, extra: readonly string[]): { examples: string
 }
 
 /** The folders a harness loads user skills from: the built catalog's source when there is one, else the harness defaults. */
-export function harnessDirs(harness: CheckHarness | null, home: string, env: NodeJS.ProcessEnv = process.env): { dirs: string[]; catalog: 'harness' | 'transient' | 'none' } {
+export function harnessDirs(harness: CheckHarness | null, home: string, env: NodeJS.ProcessEnv): { dirs: string[]; catalog: 'harness' | 'transient' | 'none' } {
   if (!harness) return { dirs: [], catalog: 'none' };
   const receipt = readReceipt(home, harness + '-user');
   const fromReceipt = receipt?.catalog.source.kind === 'dir' ? receipt.catalog.source.dirs ?? [] : [];
@@ -156,7 +156,7 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 }
 const skillWords = (s: Pick<SkillRecord, 'name' | 'description' | 'triggers'>) => tokens([s.name, s.description, ...s.triggers].join(' '));
 
-export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env?: NodeJS.ProcessEnv; home?: string }
+export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env: NodeJS.ProcessEnv; home?: string }
 
 export async function checkSkill(dirArg: string, opts: CheckOptions = {}): Promise<CheckResult> {
   const dir = resolvePath(dirArg);
@@ -223,5 +223,8 @@ export function writeCheckReceipt(r: CheckResult): void {
 }
 
 export function readCheckReceipt(dir: string): CheckResult | null {
-  try { return JSON.parse(readFileSync(join(dir, CHECK_RECEIPT_FILE), 'utf8')) as CheckResult; } catch { return null; }
+  const file = join(dir, CHECK_RECEIPT_FILE);
+  if (!existsSync(file)) return null;
+  // silent-read-ok: an unreadable or corrupt receipt means not checked, and activate re-runs the check
+  try { return JSON.parse(readFileSync(file, 'utf8')) as CheckResult; } catch { return null; }
 }

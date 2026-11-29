@@ -154,6 +154,10 @@ gbrain skills activate weekly-report --skills-dir ~/.claude/skills --json
 - `advisory`: it routes weakly or overlaps a skill you already have. You can still activate it, but read the advisory first.
 - `fail`: it has a lint error, a placeholder or a secret. Activate refuses it.
 
+`check` exits 0 on `pass` and `advisory` and 1 on `fail`. With `--json` it prints
+the same full result document on stdout in all three cases, so read `verdict`
+rather than the exit code alone. It exits 2 only for a usage error.
+
 It runs the draft's trigger phrases and example requests through gbrain's word ranker, over
 a temporary catalog of the draft plus the skill folders the harness loads (the
 built `<harness>-user` catalog's folders when there is one, else the harness
@@ -163,11 +167,18 @@ scanner, and the result gives the file, line and pattern but never the value; a
 `.gbrain-scan-allow` file in the skill folder accepts a known false positive.
 Known person names are not checked yet (`privacy.names_source: unavailable`).
 Overlap stays advisory until a calibration run measures how often a refusal
-would be wrong.
+would be wrong. The draft is ranked inside the catalog it is checked against,
+so a draft whose name or phrases repeat a live skill's can rank differently
+once it is live and the old skill shares the index; overlap is reported for
+that reason.
 
 `activate` reruns the check when the draft changed after its last check, and copies only the files the
 check read (never the dot files) into a staging folder beside the destination.
-It then renames that folder into place. A skill folder that is a symlink (often a skill another tool
+A new skill's staging folder is renamed into place. Replacing a live skill
+writes each checked file over the live one (a temporary file, then a rename),
+removes the live files the new version dropped, and leaves the folder's dot
+files and `skillopt/` history alone; a live file with another hard link is
+refused, and a failure part way restores every file it had touched. A skill folder that is a symlink (often a skill another tool
 installed) is refused unless you pass `--write-through`, which writes the new
 files into the real folder it points to and keeps the link. It refuses
 to write into a plugin or marketplace folder, or into a folder you cannot write.
