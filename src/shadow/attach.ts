@@ -176,8 +176,9 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       clearInterval(usageTimer);
       flushUsage();
       // The repairs still owed get one bounded wait (they are not lost: a relation left owed is the next session's full pass), then stop.
-      if (reconciler) await reconciler.drainThenStop(DRAIN_AT_CLOSE_MS).catch(() => undefined);
-      if (reconciler) await reconciler.idle(1_000); // a pass in flight stops at its next read and keeps its progress
+      // A drain that ended on its bound leaves its pass blocked on a store call, which waiting cannot end (the supervisor stop below does), so the close does not wait for it again: the added wait is the bound, once.
+      const capped = reconciler ? await reconciler.drainThenStop(DRAIN_AT_CLOSE_MS).catch(() => false) : false;
+      if (reconciler && !capped) await reconciler.idle(1_000); // a pass in flight stops at its next read and keeps its progress
       follower?.close(); // from here a write is only recorded as lost
       // Seal: tell the child its store holds every write this process committed, so the next session can carry the
       // watermark on (follow-child.ts, seal.ts). Only when the follower finished, holds nothing, and no other writer may

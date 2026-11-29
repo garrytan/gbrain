@@ -238,20 +238,24 @@ export class Reconciler {
    * a dirty pass already queued or running (its set is empty already). With nothing owed it just stops, so a quiet close
    * costs nothing. On the deadline `stop()` ends the pass at its next read, keeping its progress; the relation stays owed to
    * the child (its obligation is kept until a pass starting after it settles it), so the next session repairs it. A drain that
-   * ends on its deadline with relations coalesced also appends an `exit_cap` pass record naming them (`recordExitCap`).
+   * ends on its deadline with relations coalesced also appends an `exit_cap` pass record naming them (`recordExitCap`). Returns whether it ended on the deadline: the pass is then
+   * blocked on a store call, and the caller must not wait for it again (only `stop()` ends it), or the close takes the bound twice.
    */
-  async drainThenStop(ms: number): Promise<void> {
+  async drainThenStop(ms: number): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let capped = false;
     try {
-      if (this.stopped) return;
+      if (this.stopped) return false;
       if (this.debounce) clearTimeout(this.debounce);
       this.debounce = null;
       const relations = [...this.dirty];
       this.dirty.clear();
-      if (relations.length === 0 && this.dirtyPasses === 0) return;
+      if (relations.length === 0 && this.dirtyPasses === 0) return false;
       const owed = relations.length > 0 ? this.run('dirty', relations) : this.chain;
       const outcome = await Promise.race([owed, new Promise<'cap'>((resolve) => { timer = setTimeout(() => resolve('cap'), ms); unref(timer); })]);
-      if (outcome === 'cap' && relations.length > 0) this.recordExitCap(relations);
+      capped = outcome === 'cap';
+      if (capped && relations.length > 0) this.recordExitCap(relations);
+      return capped;
     } finally {
       if (timer) clearTimeout(timer);
       this.stop();
