@@ -198,6 +198,22 @@ describe('engine parity: readFactWrittenDates, the date column of memory_recall'
     expect(out.none).toEqual([]);
     return out;
   });
+
+  parityTest('a fact with no event date gets the UTC day it was saved', {
+    methods: ['insertFacts', 'readFactWrittenDates'],
+  }, async (engine) => {
+    const day = () => new Date().toISOString().slice(0, 10);
+    const before = day();
+    const inserted = await engine.insertFacts([{
+      fact: 'undated', kind: 'fact', visibility: 'world', source: 'test', entity_slug: null, source_markdown_slug: 'open/plain', row_num: 1, valid_from: null,
+    }] as never, { source_id: 'default' });
+    const rows = await engine.readFactWrittenDates([Number(inserted.ids[0])]);
+    const after = day();
+    // The save day is the test's own day; a run that crosses UTC midnight may see either side.
+    const out = rows.map(r => ({ d: r.d === before || r.d === after ? 'the save day' : r.d }));
+    expect(out).toEqual([{ d: 'the save day' }]);
+    return out;
+  });
 });
 
 /**
