@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { FollowChild } from '../../src/shadow/follow-child.ts';
+import * as fingerprints from '../../src/shadow/fingerprints.ts';
 import * as followStatus from '../../src/shadow/follow-status.ts';
 import { buildFollowStatus, readFollowerFile, readPasses } from '../../src/shadow/follow-status.ts';
 import { rowDigest, sortKey } from '../../src/shadow/follow-digest.ts';
@@ -332,6 +333,27 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect(status(r).fingerprints.mismatches).toBe(0);
         expect(status(r).follower.coverage_watermark.valid).toBe(true);
       } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    test('a primary that gains the fingerprint functions while the reconciler runs has the next facts it repairs checked', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      const original = fingerprints.hasFingerprintFunctions;
+      let absent = true; // an older schema first, then an online upgrade adds the functions
+      const lookup = spyOn(fingerprints, 'hasFingerprintFunctions').mockImplementation(async (tx) => (absent ? false : original(tx)));
+      try {
+        const write = (fact: string) => r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact, entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        await write('Frank tracks shipments daily.');
+        expect((await scheduledPass(r, dirtied)).error).toBeUndefined();
+        const before = status(r).fingerprints.checked_rows;
+        absent = false;
+        await write('Grace plans releases monthly.');
+        expect((await scheduledPass(r, dirtied)).error).toBeUndefined();
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThan(before);
+      } finally { lookup.mockRestore(); await r.close(); }
     }, 90_000);
 
     // Not tested here, by design (residual F4): a pass that repairs a table a transaction wrote counts as an unknown writer

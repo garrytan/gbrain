@@ -544,7 +544,8 @@ export class Reconciler {
    * functions (an older schema) checks nothing. A row the store only had (deleted by the rewrite) has nothing to check.
    */
   private async checkFacts(texts: string[]): Promise<void> {
-    this.fingerprintFunctions ??= await this.read((tx) => hasFingerprintFunctions(tx));
+    // Only a yes is kept: a primary upgraded while this runs gains the functions, and the facts repaired after are checked.
+    if (!this.fingerprintFunctions) this.fingerprintFunctions = await this.read((tx) => hasFingerprintFunctions(tx));
     if (!this.fingerprintFunctions) return;
     const sql = await this.read((tx) => sqlFingerprints(tx, texts));
     await this.o.rpc('factCheck', { texts, sql }, 60_000);
