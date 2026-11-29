@@ -844,7 +844,10 @@ mod tests {
     /// A request of the page `s` (sequence `n`, its own digest) with the given fields.
     fn on_page(n: u64, extra: Value) -> Request {
         let mut fields = json!({ "sequence": n, "id": n.to_string(), "request_id": format!("b0000000-0000-4000-8000-{n:012}"), "digest": format!("d{n}") });
-        fields.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         request(fields)
     }
 
@@ -860,20 +863,38 @@ mod tests {
         // A later sync import (bound to a worktree) and a caller page write settle it.
         let sync = json!({ "state": "committed", "intent": { "kind": "managed_sync_import" }, "worktree_id": worktree });
         assert!(settled_by(on_page(2, sync)));
-        assert!(settled_by(on_page(2, json!({ "state": "committed", "operation": "edit_page" }))));
+        assert!(settled_by(on_page(
+            2,
+            json!({ "state": "committed", "operation": "edit_page" })
+        )));
         // A database-only job (no worktree), a tag write, and an uncommitted sync import do not.
         let take = json!({ "state": "committed", "intent": { "kind": "managed_maintenance_takes_reextract" }, "worktree_id": null });
         assert!(!settled_by(on_page(2, take)));
-        assert!(!settled_by(on_page(2, json!({ "state": "committed", "operation": "add_tag" }))));
+        assert!(!settled_by(on_page(
+            2,
+            json!({ "state": "committed", "operation": "add_tag" })
+        )));
         let queued = json!({ "state": "queued", "intent": { "kind": "managed_sync_import" }, "worktree_id": worktree });
         assert!(!settled_by(on_page(2, queued)));
         // A refused row of another kind (a take extraction) is not settled by a sync write.
-        let other = on_page(1, json!({ "intent": { "kind": "managed_maintenance_takes_reextract" } }));
-        let all = [other, on_page(2, json!({ "state": "committed", "operation": "put_page" }))];
+        let other = on_page(
+            1,
+            json!({ "intent": { "kind": "managed_maintenance_takes_reextract" } }),
+        );
+        let all = [
+            other,
+            on_page(2, json!({ "state": "committed", "operation": "put_page" })),
+        ];
         assert!(Journal::new(&all).superseding(&all[0], &rules).is_empty());
         // On the checkpoint slug only a sync page write settles: a plain worktree job does not.
-        let checkpoint = on_page(1, json!({ "slug": "__managed_sync_checkpoint__", "intent": { "kind": "managed_sync_import" } }));
-        let job = on_page(2, json!({ "slug": "__managed_sync_checkpoint__", "state": "committed", "intent": { "kind": "managed_sync_checkpoint" }, "worktree_id": worktree }));
+        let checkpoint = on_page(
+            1,
+            json!({ "slug": "__managed_sync_checkpoint__", "intent": { "kind": "managed_sync_import" } }),
+        );
+        let job = on_page(
+            2,
+            json!({ "slug": "__managed_sync_checkpoint__", "state": "committed", "intent": { "kind": "managed_sync_checkpoint" }, "worktree_id": worktree }),
+        );
         let all = [checkpoint, job];
         assert!(Journal::new(&all).superseding(&all[0], &rules).is_empty());
     }

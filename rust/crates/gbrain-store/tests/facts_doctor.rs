@@ -667,7 +667,14 @@ fn a_link_the_author_wrote_after_a_miss_re_arms_it_whatever_its_reason() {
     b.clock.advance(1);
     // A reason no newer page re-arms: the rows are tried until an authored link arrives.
     for id in [by_markdown, by_frontmatter] {
-        attempt(&b, id, "conversation_unresolved", Some("memoized"), Some("mention"), None);
+        attempt(
+            &b,
+            id,
+            "conversation_unresolved",
+            Some("memoized"),
+            Some("mention"),
+            None,
+        );
     }
     let tried = |b: &Brain| -> u64 {
         let q = unlinked(json!({
@@ -686,7 +693,8 @@ fn a_link_the_author_wrote_after_a_miss_re_arms_it_whatever_its_reason() {
     b.add_link("conv/m", "people/ada", &derived).unwrap();
     assert_eq!(tried(&b), 2);
     // An authored link leaving the page re-arms its row.
-    let authored: AddLinkOptions = args(json!({ "linkType": "mentions", "linkSource": "markdown" }));
+    let authored: AddLinkOptions =
+        args(json!({ "linkType": "mentions", "linkSource": "markdown" }));
     b.add_link("conv/m", "people/ada", &authored).unwrap();
     assert_eq!(tried(&b), 1);
     // A frontmatter link whose origin is the page re-arms its row, though it leaves another page.

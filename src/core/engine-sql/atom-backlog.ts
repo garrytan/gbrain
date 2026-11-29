@@ -45,7 +45,7 @@ export interface AtomBacklogQuery {
   renamedReoffer?: string;
 }
 
-export const ATOM_BACKLOG_SCOPED_SQL = (renamed: string): string => `SELECT COUNT(*) AS cnt FROM pages p
+const ATOM_BACKLOG_SCOPED_SQL_TEXT = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.source_id = $1
            AND p.type = ANY($2::text[])
            AND p.deleted_at IS NULL
@@ -93,7 +93,7 @@ export const ATOM_BACKLOG_SCOPED_SQL = (renamed: string): string => `SELECT COUN
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))) OR ${renamed})
+  ))) OR __RENAMED_REOFFER__)
            AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
            AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
            AND NOT EXISTS (SELECT 1 FROM derived_generations dg
@@ -102,7 +102,7 @@ export const ATOM_BACKLOG_SCOPED_SQL = (renamed: string): string => `SELECT COUN
           AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 /** ATOM_BACKLOG_SCOPED_SQL, counting only the pages a source's extract_atoms opt-out keeps out (doctor's policy_excluded note). */
-export const ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL = (renamed: string): string => `SELECT COUNT(*) AS cnt FROM pages p
+const ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL_TEXT = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.source_id = $1
            AND p.type = ANY($2::text[])
            AND p.deleted_at IS NULL
@@ -150,7 +150,7 @@ export const ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL = (renamed: string): string => `
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))) OR ${renamed})
+  ))) OR __RENAMED_REOFFER__)
            AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
            AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
            AND NOT EXISTS (SELECT 1 FROM derived_generations dg
@@ -158,7 +158,7 @@ export const ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL = (renamed: string): string => `
           AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
           AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
-export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL = (renamed: string): string => `SELECT COUNT(*) AS cnt FROM pages p
+const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL_TEXT = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.source_id = $1
            AND p.type = ANY($2::text[])
            AND p.deleted_at IS NULL
@@ -206,7 +206,7 @@ export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL = (renamed: string): string 
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))) OR ${renamed})
+  ))) OR __RENAMED_REOFFER__)
            AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($5::text[]) AND EXISTS (SELECT 1 FROM sources cs
         WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($6::text[])))
            AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
@@ -216,7 +216,7 @@ export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL = (renamed: string): string 
           AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 /** ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL, counting only the pages a source's extract_atoms opt-out keeps out (doctor's policy_excluded note). */
-export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL = (renamed: string): string => `SELECT COUNT(*) AS cnt FROM pages p
+const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL_TEXT = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.source_id = $1
            AND p.type = ANY($2::text[])
            AND p.deleted_at IS NULL
@@ -264,7 +264,7 @@ export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL = (renamed: strin
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))) OR ${renamed})
+  ))) OR __RENAMED_REOFFER__)
            AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($5::text[]) AND EXISTS (SELECT 1 FROM sources cs
         WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($6::text[])))
            AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
@@ -273,7 +273,7 @@ export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL = (renamed: strin
           AND dg.hold_id = ANY($7::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
           AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
-export const ATOM_BACKLOG_ALL_SQL = (renamed: string): string => `SELECT COUNT(*) AS cnt FROM pages p
+const ATOM_BACKLOG_ALL_SQL_TEXT = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.type = ANY($1::text[])
            AND p.deleted_at IS NULL
            AND p.content_hash IS NOT NULL
@@ -320,7 +320,7 @@ export const ATOM_BACKLOG_ALL_SQL = (renamed: string): string => `SELECT COUNT(*
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))) OR ${renamed})
+  ))) OR __RENAMED_REOFFER__)
            AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
            AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
            AND NOT EXISTS (SELECT 1 FROM derived_generations dg
@@ -329,7 +329,7 @@ export const ATOM_BACKLOG_ALL_SQL = (renamed: string): string => `SELECT COUNT(*
           AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 /** ATOM_BACKLOG_ALL_SQL, counting only the pages a source's extract_atoms opt-out keeps out (doctor's policy_excluded note). */
-export const ATOM_BACKLOG_ALL_POLICY_OFF_SQL = (renamed: string): string => `SELECT COUNT(*) AS cnt FROM pages p
+const ATOM_BACKLOG_ALL_POLICY_OFF_SQL_TEXT = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.type = ANY($1::text[])
            AND p.deleted_at IS NULL
            AND p.content_hash IS NOT NULL
@@ -376,7 +376,7 @@ export const ATOM_BACKLOG_ALL_POLICY_OFF_SQL = (renamed: string): string => `SEL
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))) OR ${renamed})
+  ))) OR __RENAMED_REOFFER__)
            AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
            AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
            AND NOT EXISTS (SELECT 1 FROM derived_generations dg
@@ -384,7 +384,7 @@ export const ATOM_BACKLOG_ALL_POLICY_OFF_SQL = (renamed: string): string => `SEL
           AND dg.hold_id = ANY($4::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
           AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
-export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL = (renamed: string): string => `SELECT COUNT(*) AS cnt FROM pages p
+const ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL_TEXT = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.type = ANY($1::text[])
            AND p.deleted_at IS NULL
            AND p.content_hash IS NOT NULL
@@ -431,7 +431,7 @@ export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL = (renamed: string): string => 
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))) OR ${renamed})
+  ))) OR __RENAMED_REOFFER__)
            AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($4::text[]) AND EXISTS (SELECT 1 FROM sources cs
         WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($5::text[])))
            AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
@@ -441,7 +441,7 @@ export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL = (renamed: string): string => 
           AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 /** ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL, counting only the pages a source's extract_atoms opt-out keeps out (doctor's policy_excluded note). */
-export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL = (renamed: string): string => `SELECT COUNT(*) AS cnt FROM pages p
+const ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL_TEXT = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.type = ANY($1::text[])
            AND p.deleted_at IS NULL
            AND p.content_hash IS NOT NULL
@@ -488,7 +488,7 @@ export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL = (renamed: string):
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))) OR ${renamed})
+  ))) OR __RENAMED_REOFFER__)
            AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($4::text[]) AND EXISTS (SELECT 1 FROM sources cs
         WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($5::text[])))
            AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
@@ -496,6 +496,25 @@ export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL = (renamed: string):
         WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
           AND dg.hold_id = ANY($6::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
           AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
+
+/**
+ * One statement with its `__RENAMED_REOFFER__` marker replaced by the renamed-private re-offer clause (a vetted builder of
+ * the dynamic-SQL guard). The clause is constant SQL text built by `renamedPrivateReofferSql()` from the privacy
+ * configuration, or `FALSE`; it binds no value and carries no `$n` placeholder, so the statement's numbering is unchanged.
+ */
+export function withRenamedReoffer(sql: string, renamed: string): string {
+  if (/\$\d/.test(renamed)) throw new Error('the renamed re-offer clause must not carry a $n placeholder');
+  return sql.replace('__RENAMED_REOFFER__', renamed);
+}
+
+export const ATOM_BACKLOG_SCOPED_SQL = (renamed: string): string => withRenamedReoffer(ATOM_BACKLOG_SCOPED_SQL_TEXT, renamed);
+export const ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL = (renamed: string): string => withRenamedReoffer(ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL_TEXT, renamed);
+export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL = (renamed: string): string => withRenamedReoffer(ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL_TEXT, renamed);
+export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL = (renamed: string): string => withRenamedReoffer(ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL_TEXT, renamed);
+export const ATOM_BACKLOG_ALL_SQL = (renamed: string): string => withRenamedReoffer(ATOM_BACKLOG_ALL_SQL_TEXT, renamed);
+export const ATOM_BACKLOG_ALL_POLICY_OFF_SQL = (renamed: string): string => withRenamedReoffer(ATOM_BACKLOG_ALL_POLICY_OFF_SQL_TEXT, renamed);
+export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL = (renamed: string): string => withRenamedReoffer(ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL_TEXT, renamed);
+export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL = (renamed: string): string => withRenamedReoffer(ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL_TEXT, renamed);
 
 /** Pages awaiting atom extraction (no atom of their current content yet, no held or tombstoned disposition) in `query`'s scope. */
 export async function countAtomExtractionBacklog(raw: EngineRawRead, query: AtomBacklogQuery): Promise<number> {

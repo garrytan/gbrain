@@ -262,8 +262,12 @@ describe('persistence-journal bookkeeping', () => {
     for (let p: object | null = PostgresEngine.prototype; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const key of Object.getOwnPropertyNames(p)) candidates.add(key);
     for (let p: object | null = PGLiteEngine.prototype; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const key of Object.getOwnPropertyNames(p)) candidates.add(key);
     expect([...candidates].filter((name) => journalItems(name) !== null).sort()).toEqual([...LISTED].sort());
-    // The write sampler's bookkeeping rule (write-capture.ts `bookkeepingMember`, follower.ts `movesComparedRows`) names the same members as the follower's exemption.
-    expect([...candidates].filter((name) => bookkeepingMember(name)).sort()).toEqual([...LISTED].sort());
+    // The write sampler's bookkeeping rule (write-capture.ts `bookkeepingMember`, follower.ts `movesComparedRows`) names the follower's exemption and, on the
+    // multi-user trunk, the typed journal members whose statements write no compared table (write-capture.ts noComparedWrites): the follower maps them or
+    // publishes them unmapped, and an unmapped one still moves no compared row. This literal is the only other place that second list is written.
+    const SAMPLER_ONLY = ['advanceSyncCheckpoint', 'deleteStalePageWriteGateReceipts', 'deleteTakeRows', 'lockWriteRequest', 'publicationJournalStore', 'removeTimelineRows',
+      'replaceWantedLinkRows', 'updateTimelineDetails', 'writeOpCheckpointRecords', 'writeSyncPassRow'];
+    expect([...candidates].filter((name) => bookkeepingMember(name)).sort()).toEqual([...LISTED, ...SAMPLER_ONLY].sort());
     for (const name of UNMAPPED_WRITE_MEMBERS) {
       const items = await call(name);
       if (LISTED.includes(name)) expect(items.filter((i) => i.kind === 'invalid')).toEqual([]);

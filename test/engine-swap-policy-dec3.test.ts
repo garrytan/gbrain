@@ -28,12 +28,14 @@ function doc(startedAt: string): ShadowStatus {
   return {
     epoch_id: 'e1', epoch_started_at: startedAt,
     follower: { state: 'following', lag_ms: 0, lag_ms_p99_24h: 900, lag_ms_p99_epoch: 1200, queue_depth: 0, applied_rows: 5000, coverage_watermark: { valid: true, through: 'x', invalidated_reason: null } },
-    reconcile: { state: 'idle', consecutive_clean_full_passes: 3 },
+    reconcile: { state: 'idle', consecutive_clean_full_passes: 3, last_clean_full_pass_at: null },
     seed: { seed_id: 's', finished_at: startedAt, unseeded_gap_rows_total: 0 },
   };
 }
+/** The document as read at `now`: its newest clean full pass finished an hour earlier, so the pass-age rule (master #10635) holds. */
+const at = (d: ShadowStatus, now: Date): ShadowStatus => ({ ...d, reconcile: { ...d.reconcile, last_clean_full_pass_at: new Date(now.getTime() - 3_600_000).toISOString() } });
 const criterion1 = (d: ShadowStatus, now: Date, brainId: string | null) =>
-  evaluateReadiness(d, now, policyInForce(READINESS_POLICY, brainId, now).policy).criteria.find(c => c.n === 1)!;
+  evaluateReadiness(at(d, now), now, policyInForce(READINESS_POLICY, brainId, now).policy).criteria.find(c => c.n === 1)!;
 
 describe('the opt-in short shadow: 5 days for every opt-in brain until the end of Dec 8 PST', () => {
   test('the shipped override no longer names Dec 1, covers every opt-in brain and quotes the Nov 25 ruling', () => {
@@ -80,7 +82,7 @@ describe('the opt-in short shadow: 5 days for every opt-in brain until the end o
     const d = doc('2026-11-28T00:00:00Z');
     d.follower!.lag_ms_p99_epoch = 90_000;
     expect(criterion1(d, now, ANOTHER).state).toBe('fail');
-    expect(evaluateReadiness(d, now, policyInForce(READINESS_POLICY, ANOTHER, now).policy).verdict).toBe('NOT READY');
+    expect(evaluateReadiness(at(d, now), now, policyInForce(READINESS_POLICY, ANOTHER, now).policy).verdict).toBe('NOT READY');
   });
 });
 

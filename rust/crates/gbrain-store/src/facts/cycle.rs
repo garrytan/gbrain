@@ -190,10 +190,7 @@ fn iso_at(chars: &[char], at: usize) -> bool {
 
 /// A date token of `fact` starts at `at`: `YYYY-MM-DD` with no digit right after it.
 fn date_at(chars: &[char], at: usize) -> bool {
-    iso_at(chars, at)
-        && chars
-            .get(at + 10)
-            .is_none_or(|c| !c.is_ascii_digit())
+    iso_at(chars, at) && chars.get(at + 10).is_none_or(|c| !c.is_ascii_digit())
 }
 
 /// `fact !~ DATE_IN_REFERENCE` is false (#9886): somewhere the text has a date inside a wiki link (`[[` then no `]` or

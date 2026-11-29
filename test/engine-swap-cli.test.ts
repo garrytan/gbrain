@@ -328,12 +328,17 @@ describe('the swap report names each write type criterion 5 does not compare', (
     const after = { ...named, raw_sql: 2559 + 4263 - Object.values(named).reduce((a, b) => a + b, 0) };
     expect(after.raw_sql).toBeGreaterThan(0);
     const doc = (byFamily: Record<string, number>) => ({
-      write_comparisons: { state: 'measured', sample_rate: 1, comparable: 575, unexplained_difference: 0, uncomparable: 0, capability_missing: 6822, capability_missing_by_family: byFamily },
+      write_comparisons: { state: 'measured', sample_rate: 1, comparable: 575, unexplained_difference: 0, uncomparable: 0, capability_missing: 6822, capability_missing_by_family: byFamily,
+        // The trunk's criterion 5 needs the qualifying-write history (write-bar.ts): 20 days of 200 calls a day put the bar at its
+        // ceiling of 1,000, as in that run.
+        qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10), 200])),
+          first_seen: new Date(Date.now() - 20 * 86_400_000).toISOString() } },
     }) as unknown as ShadowStatus;
     const rows = await Promise.all([before, after].map(async b => ((await plan(doc(b), true)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!));
     for (const row of rows) {
       expect(row.state).toBe('fail');
-      expect(String(row.detail).startsWith('575 of 1000 comparable write comparisons; ')).toBe(true);
+      // The trunk's criterion 5 detail opens with the compared writes against the bar (master words it as comparable write comparisons).
+      expect(String(row.detail).startsWith('575 of 1000 compared writes; ')).toBe(true);
       // Only the not-verified line speaks of the comparable count or the bar, and it says none of these counts toward them.
       expect((row.lines as string[]).filter(l => /comparable|write bar|toward/.test(l))).toEqual([NOT_VERIFIED]);
     }

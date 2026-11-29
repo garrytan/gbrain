@@ -650,27 +650,65 @@ fn a_refused_sync_import_a_committed_page_write_settled_leaves_the_last_day_coun
     let mut seed = Seed { n: 0 };
     let sync = json!({ "kind": "managed_sync_import" });
     let refuse = |seed: &mut Seed, slug: &str, digest: &str| {
-        let (id, _) = seed.admit(&s, "default", slug, "submit_job", digest, sync.clone(), "0.60.300.0");
-        seed.end(&s, &id, "failed", Some("source_changed"), Some("x"), Value::Null);
+        let (id, _) = seed.admit(
+            &s,
+            "default",
+            slug,
+            "submit_job",
+            digest,
+            sync.clone(),
+            "0.60.300.0",
+        );
+        seed.end(
+            &s,
+            &id,
+            "failed",
+            Some("source_changed"),
+            Some("x"),
+            Value::Null,
+        );
     };
     refuse(&mut seed, "sync/settled", "d1");
     refuse(&mut seed, "sync/alone", "d2");
     refuse(&mut seed, "sync/retried", "d3");
     clock.now.fetch_add(DAY / 4, Ordering::SeqCst);
     // The caller wrote the page's content since: the refused import is history, and it is not a new failure.
-    let (put, _) = seed.admit(&s, "default", "sync/settled", "put_page", "p1", json!({}), "0.60.300.0");
+    let (put, _) = seed.admit(
+        &s,
+        "default",
+        "sync/settled",
+        "put_page",
+        "p1",
+        json!({}),
+        "0.60.300.0",
+    );
     seed.end(&s, &put, "committed", None, None, Value::Null);
     // A retry of the same intent that has not committed resolves its refusal but does not settle it.
-    let (retry, _) = seed.admit(&s, "default", "sync/retried", "submit_job", "d3", sync.clone(), "0.60.300.0");
+    let (retry, _) = seed.admit(
+        &s,
+        "default",
+        "sync/retried",
+        "submit_job",
+        "d3",
+        sync.clone(),
+        "0.60.300.0",
+    );
     let _ = retry;
     let rows = s.read_terminal_failure_groups(&groups_query(None)).unwrap();
     let all = total(&rows, "default");
-    assert_eq!(all["n_24h"], 2, "the settled import leaves the last-day count, the retried one stays");
+    assert_eq!(
+        all["n_24h"], 2,
+        "the settled import leaves the last-day count, the retried one stays"
+    );
     let rows_of = |resolved: bool| {
         rows.iter()
             .find(|r| r["set"] == 0 && r["resolved"] == resolved)
             .map(|r| r["rows"].as_u64().unwrap())
     };
-    assert_eq!(rows_of(true), Some(2), "the settled and the retried import are both resolved");
+    assert_eq!(
+        rows_of(true),
+        Some(2),
+        "the settled and the retried import are both resolved"
+    );
     assert_eq!(rows_of(false), Some(1));
 }

@@ -333,6 +333,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'countMemberPage', 'countMemberPageFacts', 'countMemberBoundCredentials',
   // Lane 15 reads whose names carry no read prefix: the schema-pack retype probe and the explain-target probe.
   'probeRetypeRows', 'probeTargetRows',
+  // The multi-source drift probe (engine-sql/doctor-pages.ts probeSlugSources, doctor multi_source_drift): SELECT only.
+  'probeSlugSources',
   // Batch 12: row-lock and existence reads (SELECTs only) of the persistence, repair and secret-store lanes.
   'filterPageIdsByFrontmatter', 'lockEffectRow', 'secretEntryExists',
   // Lane 15 reads whose names carry no read prefix: the schema-pack sync probe and the who-read tally.
@@ -364,6 +366,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'clearWantedMarker', 'closeMutedLoops', 'closeThreadLoops', 'coalesceOnIdempotencyKey', 'compactTerminalIntent',
   'completeEffectRow', 'completeHousekeepingTurn', 'completeJob', 'completeSubagentToolExecution', 'completeSyncedRefresh',
   'completeWriteRow', 'convertLegacyAccessTokenGrant', 'deactivateDerivedTakes', 'decideWriteGateHold',
+  // A purged page's model batch items (master v346, engine-sql page-purge-sweep.ts): model_batch_items only, not a compared table.
+  'discardPurgedPageBatchItems',
   'declarePersistence', 'declareSyncImportPageCursor', 'deferClaimForQuietHours', 'deferProjectionJob', 'delayActiveJob', 'deleteAccessGroup',
   'deleteAccessMemberLink', 'deleteChunksForPages', 'deleteConsumerRow', 'deleteConversationOutcomeRows',
   'deleteDerivedAliasesForSlugs', 'deleteEventProjections', 'deleteExpiredOauthCredentials', 'deleteFactRelinkMemos',

@@ -97,6 +97,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   factSourceScopeSql: 'src/core/engine-sql/facts-doctor.ts: constant optional-source scope over the facts alias f with the hand-numbered $1 source id bound by the caller; no values',
 
   // doctor-derived.ts builders
+  withRenamedReoffer: 'src/core/engine-sql/atom-backlog.ts: constant statement with one __RENAMED_REOFFER__ marker replaced by the constant renamed-private re-offer clause (renamedPrivateReofferSql(), master GST-4061) or FALSE; refuses a $n placeholder; no values',
   withEmbeddingColumn: 'src/core/engine-sql/doctor-derived.ts: constant statement with one "__COL__" marker replaced by an embedding column that matches COLUMN_NAME_REGEX (^[a-z_][a-z0-9_]*$) or throws; no values',
 
   // facts-cycle.ts builders

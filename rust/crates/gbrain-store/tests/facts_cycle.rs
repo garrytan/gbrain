@@ -593,7 +593,9 @@ fn a_date_that_dates_a_referenced_document_is_not_a_dated_claim() {
         .collect();
     insert(&b, "default", Value::Array(rows));
     let q = BulkDayQuery {
-        ..args(json!({ "sourceIds": null, "rule": { "minFacts": 7.0, "minShare": 0.5, "minEntities": 3.0 } }))
+        ..args(
+            json!({ "sourceIds": null, "rule": { "minFacts": 7.0, "minShare": 0.5, "minEntities": 3.0 } }),
+        )
     };
     let days = b.find_bulk_fact_days(&q).unwrap();
     assert_eq!(days.len(), 1);
@@ -622,9 +624,12 @@ fn a_consolidation_close_takes_the_successors_time_and_keeps_an_earlier_expiry()
             .unwrap();
     }
     // A missing successor, a missing fact and a negative id close nothing.
-    b.set_consolidated_fact_valid_until(9_999, successor as i64).unwrap();
-    b.set_consolidated_fact_valid_until(successor as i64, 9_999).unwrap();
-    b.set_consolidated_fact_valid_until(-1, successor as i64).unwrap();
+    b.set_consolidated_fact_valid_until(9_999, successor as i64)
+        .unwrap();
+    b.set_consolidated_fact_valid_until(successor as i64, 9_999)
+        .unwrap();
+    b.set_consolidated_fact_valid_until(-1, successor as i64)
+        .unwrap();
     let rows = b
         .list_facts_by_entity(&args::<FactQuery>(json!({
             "sourceId": "default", "entitySlug": "people/a", "activeOnly": false, "limit": 10,

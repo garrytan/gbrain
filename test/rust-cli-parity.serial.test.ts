@@ -567,7 +567,9 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       // page id (the hold-by-page-id swap row, due Fri Nov 27), so the check stops on the typed refusal rather than answer a quiet zero.
       // legacy_slug_spellings is gone from this list: its row-security and candidate page reads are typed members the store
       // serves (readRowSecurityTables, listSlugSpellingCandidates), so it answers ok as it does on PGLite.
-      typedRefusals: ['access_disabled_member_credentials', 'write_gate_hold_ambiguous'],
+      // model_batches_stuck (master #10660, v346) reads the model batch ledger, which the Rust store does not model yet: the
+      // check stops on the typed engine_capability_missing refusal (named loss of the Nov 29 sync; gbrain batch refuses too).
+      typedRefusals: ['access_disabled_member_credentials', 'model_batches_stuck', 'write_gate_hold_ambiguous'],
     });
     const count = (s: string) => checks.filter((c) => c.status === s).length;
     table.push({ command: 'doctor --json', state: 'runs', note: ` ${checks.length} checks, ${count('ok')} ok, ${count('warn')} warn, 0 fail; PGLite ${pgReport!.checks!.length}` });

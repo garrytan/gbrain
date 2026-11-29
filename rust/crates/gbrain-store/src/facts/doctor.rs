@@ -133,7 +133,8 @@ fn newest_window(mut rows: Vec<FactRecord>, window: usize) -> Vec<FactRecord> {
 
 /// The attempts memos of the `hasAttempts` form, or `None` (every memo `false`) without it.
 fn memos<'a>(read: &'a dyn KvRead, q: &'a UnlinkedQuery) -> Option<Memos<'a>> {
-    q.has_attempts.then(|| Memos::new(read, &q.rearmed_reasons, &q.authored_link_sources))
+    q.has_attempts
+        .then(|| Memos::new(read, &q.rearmed_reasons, &q.authored_link_sources))
 }
 
 /// `texts` with each re-armed reason, for the NUL check.

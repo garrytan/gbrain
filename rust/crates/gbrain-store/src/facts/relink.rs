@@ -241,7 +241,11 @@ impl<'a> Memos<'a> {
         if let Some(page) = read_page(self.read, &row.source_id, slug)? {
             let mut keep = |at: i64| newest = Some(newest.map_or(at, |n| n.max(at)));
             for link in out_links(self.read, page.id)? {
-                if link.link_source.as_deref().is_some_and(|s| self.authored.contains(s)) {
+                if link
+                    .link_source
+                    .as_deref()
+                    .is_some_and(|s| self.authored.contains(s))
+                {
                     keep(link.created_at_us);
                 }
             }
