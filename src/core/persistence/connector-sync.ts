@@ -1199,8 +1199,8 @@ export class ManagedConnectorSync {
         // that finds another run's approval admits nothing, so a flag set by an earlier, rolled-back run must not count.
         const approval = await this.engine.transaction(async (tx): Promise<{ row: WriteRequest; admitted: boolean }> => {
           await declarePersistenceProtocol(tx);
-          if (this.binding) await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [this.binding.worktree_id]);
-          await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [this.sourceId]);
+          if (this.binding) await syncRows(tx, 'worktree_shared', [this.binding.worktree_id]);
+          await tx.lockSourceForUpdate(this.sourceId);
           await this.validate(tx, slug);
           await authorizeWrite(tx, this.authority.writer, 'submit_job', slug, true);
           const current = await selected(tx);
@@ -1210,8 +1210,7 @@ export class ManagedConnectorSync {
           await authorizeStoredRequest(tx, current.row, true);
           if (!mayRetry(current.row)) return { row: current.row, admitted: false };
           await this.refuseRetryBlocker(tx);
-          const [checkpoint] = await tx.executeRaw<{ completed_keys: unknown[] }>(
-            "SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1 FOR UPDATE", [this.checkpointKey]);
+          const [checkpoint] = await syncRows<{ completed_keys: unknown[] }>(tx, 'connector_checkpoint_locked', [this.checkpointKey]);
           if (digest(checkpoint?.completed_keys ?? []) !== digest(this.checkpointRow)) throw opError('revision_conflict', 'The connector cursor changed before retry approval.',
             `Another run moved the connector cursor of ${this.sourceId} while this one re-approved ${slug}; nothing was admitted. Run gbrain sync --source ${this.sourceId} to continue from the new cursor.`,
             { fix: connectorSyncFix(this.sourceId, 'A new run reads the current cursor and resolves the recorded pending set first.') });
@@ -1220,8 +1219,7 @@ export class ManagedConnectorSync {
             principalId: principal.id, principalKind: principal.kind, baseRequestId, retryOf: current.row.request_id, attempt,
             requestId: stableId({ baseRequestId, retryOf: current.row.request_id, attempt }) };
           const accepted = await admitWriteInTransaction(tx, admission(retry));
-          await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-connector-retry',$1,$2::text::jsonb)
-            ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [baseRequestId, JSON.stringify([retry])]);
+          await syncRows(tx, 'slice_put', ['managed-connector-retry', baseRequestId, JSON.stringify([retry])]);
           return { row: accepted, admitted: true };
         });
         row = approval.row;

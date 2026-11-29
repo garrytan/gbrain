@@ -7,6 +7,7 @@
 //! held for the checkpoint save (`FOR UPDATE`, a stated guarantee as below) and the committed page receipts it depends on.
 //! Slice 4 adds the connector item holds' statements (src/core/connectors/item-holds-store.ts): the host that owns the
 //! source's worktree, a held item's failed receipt, and the hold retry request's upsert, key removal and empty-row drop.
+//! Slice 5 adds the retry approval's shared hold on the bound worktree row (connector-sync.ts).
 //!
 //! Each name answers what its Postgres text answers, from the records the store keeps. `read` and `write` return `None` for
 //! a name that is not one of these, and the caller falls through to managed_sync_run_store.rs and managed_sync_store.rs. The
@@ -334,6 +335,17 @@ pub(super) fn read(
                             && r.state == "committed"
                     })
                     .map(|r| json!({ "id": r.id.to_lowercase() }))
+                    .collect(),
+            )
+        }
+        // Slice 5: the retry approval holds the bound worktree row shared (worktree_lock is the exclusive form; both
+        // are stated guarantees, as above).
+        "worktree_shared" => {
+            let id = uuid_param(&text(p, 0)?, "worktreeId")?;
+            rows(
+                read_worktree_record(read, &id)?
+                    .map(|_| json!({ "id": id }))
+                    .into_iter()
                     .collect(),
             )
         }
