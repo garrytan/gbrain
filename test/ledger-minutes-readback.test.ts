@@ -214,6 +214,8 @@ for (const kind of testBackends()) describe(`value ledger: minutes and read-back
     expect(mcp).toMatchObject({ state: 'complete', scope: 'brain' });
     expect(mcp.entries).toHaveLength(1);
     expect(typeof mcp.next_cursor).toBe('string');
+    const otherFilters = await caught(() => list({ limit: 2, cursor: page1.next_cursor!, verb: 'book' }));
+    expect(otherFilters).toMatchObject({ code: 'invalid_params' });
     for (const bad of [{ limit: 0 }, { limit: 201 }, { cursor: 'not-a-cursor' }, { status: 'pending' }]) {
       expect((await dispatchToolCall(engine, 'ledger_entries', bad, REMOTE)).isError).toBe(true);
     }
@@ -230,11 +232,32 @@ for (const kind of testBackends()) describe(`value ledger: minutes and read-back
     expect((await engine.getPage(a.action_id, { sourceId: 'default' }))!.frontmatter.minutes_confirmed).toBe(true);
     const got = JSON.parse(await printed(() => runLedger(engine, ['get', a.action_id, '--json'])));
     expect(got).toMatchObject({ action_id: a.action_id, minutes_saved: 40, minutes_confirmed: true, claim_basis: 'user_confirmed' });
+    await logAction(ctx, { verb: 'dispute', summary: 'Disputed a second charge', counterparty: 'cli-example', estimated: true });
+    expect(await printed(() => runLedger(engine, ['entries', '--counterparty', 'cli-example', '--limit', '1']))).toMatch(/More: gbrain ledger entries --counterparty cli-example --limit 1 --cursor \S+/);
     expect(await printed(() => runLedger(engine, ['entries', '--counterparty', 'cli-example']))).toContain('Disputed a duplicate charge [cli-example]  saved 25.00 EUR one time, 40 min saved (confirmed by you)  (user_confirmed)');
     expect(await printed(() => runLedger(engine, ['--counterparty', 'cli-example']))).toContain('Time saved: 40 min confirmed by you.');
     _resetCliExitVerdictForTests();
     await printed(() => runLedger(engine, ['get', actionSlug(new Date(), 'owner:local', randomUUID())]));
     expect(currentExitCode()).not.toBe(0);
+  });
+
+  test('each entry says who reads it: an owner-logged action has readers null, a member-logged one names the member and the owner', async () => {
+    await engine.setConfig('access.owner_member', 'owner-example');
+    try {
+      const owned = await logAction(ctxFor(engine, false), { verb: 'send', summary: 'Sent the owner note' });
+      const mine = await withCallerAccess(ALICE, () => logAction(ctxFor(engine, true), { verb: 'send', summary: 'Sent the member note' }));
+      const ownerView = await getLedgerAction(ctxFor(engine, false), { action_id: owned.action_id });
+      expect(ownerView).toMatchObject({ readers: null, visible_to: 'owner_and_private_grant_members' });
+      const memberView = await withCallerAccess(ALICE, () => getLedgerAction(ctxFor(engine, true), { action_id: mine.action_id }));
+      expect(memberView.visible_to).toBe('owner_and_listed');
+      expect([...(memberView.readers ?? [])].sort()).toEqual(['member:alice-example', 'member:owner-example']);
+      const listed = await withCallerAccess(ALICE, () => listLedgerEntries(engine, ledgerReader(true), { ...hour(), limit: 200 }));
+      if (listed.state !== 'complete') throw new Error('partial');
+      expect(listed.entries.find(x => x.action_id === mine.action_id)).toMatchObject({ readers: memberView.readers, visible_to: 'owner_and_listed' });
+      expect(listed.entries.some(x => x.action_id === owned.action_id)).toBe(false);
+    } finally {
+      await engine.unsetConfig('access.owner_member');
+    }
   });
 
   test('the starter surface lists get_action (read-only reconciliation); ledger_entries stays on the full surface', () => {

@@ -56,14 +56,14 @@ The owner, local commands and the owner's own agents read every action. A member
 
 ## Reading actions back
 
-`get_action` returns one action by its `action_id`, or by the `request_id` you sent with `log_action` or `policy_reserve`. `ledger_entries` lists the actions you can read in a window (`since`, default 30 days), newest first, filtered by `verb`, `status`, `counterparty` or `harness`, up to `limit` (default 50, at most 200) per page; pass the `next_cursor` it returns as `cursor` for the next page. Both return the action's fields (verb, status, time, summary, counterparty, harness, actor, amounts, minutes, claim basis, approval, evidence refs, supersedes, hold) and never the page body or gbrain's call fingerprints, and both write nothing. They read only actions you may read, by the rules above: a missing action and one you cannot read both answer `ledger_action_not_found`. `get_action` is on the starter tool list.
+`get_action` returns one action by its `action_id`, or by the `request_id` you sent with `log_action` or `policy_reserve`. `ledger_entries` lists the actions you can read in a window (`since`, default 30 days), newest first, filtered by `verb`, `status`, `counterparty` or `harness`, up to `limit` (default 50, at most 200) per page; pass the `next_cursor` it returns as `cursor`, with the same filters, for the next page (a cursor sent with other filters is refused). Both return the action's fields (verb, status, time, summary, counterparty, harness, actor, amounts, minutes, claim basis, approval, evidence refs, supersedes, hold) and never gbrain's call fingerprints, and both write nothing. Each entry also says who can read it: `readers` is the page's `readable_by` list (a member's action names the member and the owner), or `null` when it names none, and `visible_to` is `owner_and_listed` when readers are set, else `owner_and_private_grant_members`: an action with no readers is readable by the owner and by any member key with private-page grants on the `default` source. They read only actions you may read, by the rules above: a missing action and one you cannot read both answer `ledger_action_not_found`. `get_action` is on the starter tool list.
 
 When a `log_action` or `policy_reserve` response is lost, do not act again. Read the action back with the same `request_id`:
 
 1. Call `get_action {request_id}`.
 2. If it answers `write_pending`, wait a few seconds and call it again, at most five times.
 3. If it returns the action, the call landed: carry on with its `action_id`.
-4. If it answers `ledger_action_not_found`, the call did not land: send the same `log_action` again with the same `request_id` (a replay never records twice). Never repeat the outside effect itself.
+4. If it answers `ledger_action_not_found`, the action was not found or is not readable to you (a connection that may record but not read actions always gets this). Send the same `log_action` again with the same `request_id`: a replay never records twice, and it returns the `action_id` with `replayed: true` when the first call landed. Never repeat the outside effect itself.
 
 ## Budget holds
 
@@ -100,7 +100,7 @@ The `action_id` names no action this caller logged or can read. Use the `action_
 
 ### ledger_action_not_found
 
-`get_action` found no action with that `action_id` or `request_id` that you can read. A missing action and another member's action answer the same. A `request_id` finds only the calls this connection made. Use the `action_id` that `log_action` or `policy_reserve` returned, or list what you can read with `ledger_entries`. After a lost response this means the call did not land: send the same `log_action` again with the same `request_id`.
+`get_action` found no action with that `action_id` or `request_id` that you can read. A missing action and another member's action answer the same. A `request_id` finds only the calls this connection made. Use the `action_id` that `log_action` or `policy_reserve` returned, or list what you can read with `ledger_entries`. After a lost response, send the same `log_action` again with the same `request_id`: it returns the `action_id` with `replayed: true` if the first call landed, and records it once if it did not.
 
 ### action_transition_invalid
 

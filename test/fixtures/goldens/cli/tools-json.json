@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 339328,
-    "stdoutSha256": "b8fbf909becf418f3062cb8b5ef6c23bf95f6404148685be53b3e86b641858aa",
+    "stdoutBytes": 339356,
+    "stdoutSha256": "3b67ad5590e9305c30ed1bfb5d5d2669c35755bdc0f6c4bbbbe3abf9494e5527",
     "toolNames": [
       "remember",
       "entity",
@@ -5329,7 +5329,7 @@
               "type": "string"
             },
             "cursor": {
-              "description": "next_cursor from the previous page.",
+              "description": "next_cursor from the previous page, sent with the same filters.",
               "type": "string"
             },
             "harness": {

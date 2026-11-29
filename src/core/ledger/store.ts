@@ -525,16 +525,22 @@ export interface LedgerEntry {
   supersedes?: string;
   hold?: ActionRecord['hold'];
   request_id?: string;
+  /** The page's normalized readable_by, or null when it names none. */
+  readers: string[] | null;
+  /** Who reads it at the page layer: the owner and the listed readers, or (no readers) the owner and any member key with private-page grants on the source. */
+  visible_to: 'owner_and_listed' | 'owner_and_private_grant_members';
 }
 
 export function ledgerEntry(slug: string, r: ActionRecord): LedgerEntry {
   const a = r.action;
+  const readers = r.readable_by === undefined ? null : normalizeReaders({ readable_by: r.readable_by });
   return {
     action_id: slug, verb: a.verb, ...(a.purpose ? { purpose: a.purpose } : {}), status: a.status, at: a.at, summary: a.summary,
     ...(a.counterparty ? { counterparty: a.counterparty } : {}), ...(a.harness ? { harness: a.harness } : {}), actor: a.actor,
     ...(r.money ? { money: r.money } : {}), ...(r.minutes_saved !== undefined ? { minutes_saved: r.minutes_saved } : {}), minutes_confirmed: r.minutes_confirmed === true,
     claim_basis: r.claim_basis, approval: r.approval, evidence: (r.evidence ?? []).map(e => e.ref), ...(r.supersedes ? { supersedes: r.supersedes } : {}),
     ...(r.hold ? { hold: r.hold } : {}), ...(r.request_id ? { request_id: r.request_id } : {}),
+    readers, visible_to: readers ? 'owner_and_listed' : 'owner_and_private_grant_members',
   };
 }
 
@@ -577,12 +583,18 @@ export type EntriesReport =
   | { state: 'complete'; scope: 'brain' | 'yours' | 'none'; since: string; until: string; matched: number; entries: LedgerEntry[]; next_cursor: string | null }
   | { state: 'partial'; scope: 'brain' | 'yours'; since: string; until: string; entries: null; code: 'ledger_scan_too_large'; scanned: number; fix: Action };
 
-const encodeCursor = (e: { at: string; action_id: string }) => Buffer.from(JSON.stringify([e.at, e.action_id])).toString('base64url');
+/** The filters a cursor belongs to, so a next_cursor sent back with different filters is refused instead of paging another list. */
+function filterKey(q: Pick<EntriesQuery, 'verb' | 'status' | 'counterparty' | 'harness'>): string {
+  const norm = (v?: string) => v?.trim().toLowerCase() ?? '';
+  return createHash('sha256').update(JSON.stringify([q.verb ?? '', q.status ?? '', norm(q.counterparty), norm(q.harness)])).digest('hex').slice(0, 16);
+}
 
-export function decodeEntriesCursor(raw: string): { at: string; action_id: string } | null {
+const encodeCursor = (e: { at: string; action_id: string }, key: string) => Buffer.from(JSON.stringify([e.at, e.action_id, key])).toString('base64url');
+
+export function decodeEntriesCursor(raw: string): { at: string; action_id: string; key: string } | null {
   try {
     const v = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
-    return Array.isArray(v) && typeof v[0] === 'string' && typeof v[1] === 'string' ? { at: v[0], action_id: v[1] } : null;
+    return Array.isArray(v) && typeof v[0] === 'string' && typeof v[1] === 'string' && typeof v[2] === 'string' ? { at: v[0], action_id: v[1], key: v[2] } : null;
   } catch { return null; } // silent-read-ok: a cursor that does not decode is refused by the caller as invalid
 }
 
@@ -605,11 +617,15 @@ export async function listLedgerEntries(engine: BrainEngine, reader: LedgerReade
       && (!party || a.counterparty?.trim().toLowerCase() === party) && (!harness || a.harness?.trim().toLowerCase() === harness))
     .map(r => ledgerEntry(r.slug, r.record))
     .sort((x, y) => Date.parse(y.at) - Date.parse(x.at) || (x.action_id < y.action_id ? 1 : -1));
+  const key = filterKey(q);
   const after = q.cursor ? decodeEntriesCursor(q.cursor) : null;
+  if (q.cursor && after?.key !== key) {
+    throw opError('invalid_params', 'This cursor belongs to a list with other filters (verb, status, counterparty or harness), so no page was read.', 'Send the cursor with the same filters as the call that returned it, or call again without a cursor.');
+  }
   const before = (e: LedgerEntry) => !after || Date.parse(e.at) < Date.parse(after.at) || (Date.parse(e.at) === Date.parse(after.at) && e.action_id < after.action_id);
   const rest = matched.filter(before);
   const entries = rest.slice(0, q.limit);
-  return { state: 'complete', scope, ...window, matched: matched.length, entries, next_cursor: rest.length > q.limit ? encodeCursor(entries[entries.length - 1]!) : null };
+  return { state: 'complete', scope, ...window, matched: matched.length, entries, next_cursor: rest.length > q.limit ? encodeCursor(entries[entries.length - 1]!, key) : null };
 }
 
 /** Parse --since/since: <n>d, or an ISO date. */

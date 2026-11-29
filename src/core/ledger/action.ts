@@ -49,6 +49,7 @@ export interface ActionRecord {
   request_id?: string;
   request_hash?: string;
   last_request?: { id: string; hash: string };
+  readable_by?: string[];
 }
 
 /** Keys the write path stamps on every page (trust tier and provenance); never part of the action. */

@@ -157,7 +157,7 @@ export async function runLedger(engine: BrainEngine, args: string[]): Promise<vo
         const report = await listLedgerEntries(engine, ledgerReader(false), { since, until: new Date(now.getTime() + 1), verb, status: status as LedgerEntry['status'] | undefined,
           counterparty: flag(rest, '--counterparty'), harness: flag(rest, '--harness'), limit, cursor });
         out(report, report.state === 'partial' ? `Too many actions in this window to list in one read (${report.scanned} scanned). Next: ${report.fix.argv?.join(' ')}`
-          : [report.entries.length ? report.entries.map(entryText).join('\n') : 'No actions in this window.', ...(report.next_cursor ? [`More: gbrain ledger entries --cursor ${report.next_cursor}`] : [])].join('\n'));
+          : [report.entries.length ? report.entries.map(entryText).join('\n') : 'No actions in this window.', ...(report.next_cursor ? [`More: gbrain ledger entries ${[...rest.filter((a, i) => a !== '--cursor' && rest[i - 1] !== '--cursor' && a !== '--json'), '--cursor', report.next_cursor].join(' ')}`] : [])].join('\n'));
         return;
       }
       case 'confirm': {

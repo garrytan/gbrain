@@ -136,7 +136,7 @@ const get_action: Operation = {
   scope: 'read',
   mutating: false,
   idempotent: true,
-  outputRedaction: { exempt: 'derived ledger fields of one action the caller can read (its verb, status, amounts, minutes, claim basis, approval, evidence refs and summary); no page body' },
+  outputRedaction: { exempt: 'the fields of one action page the caller can already read with get_page (verb, status, amounts, minutes, claim basis, approval, readers, and the agent-written summary and evidence refs, which are the page body in practice); no fingerprints' },
   cliHints: { name: 'get-action', hidden: true },
   annotations: { title: 'get_action (read one ledger action)', readOnlyHint: true },
   handler: async (ctx, p) => {
@@ -157,12 +157,12 @@ const ledger_entries: Operation = {
     counterparty: { type: 'string', description: 'Only this counterparty.' },
     harness: { type: 'string', description: 'Only actions this agent or harness logged.' },
     limit: { type: 'number', description: `Entries per page, 1 to ${ENTRIES_MAX} (default 50).` },
-    cursor: { type: 'string', description: 'next_cursor from the previous page.' },
+    cursor: { type: 'string', description: 'next_cursor from the previous page, sent with the same filters.' },
   },
   scope: 'read',
   mutating: false,
   idempotent: true,
-  outputRedaction: { exempt: 'derived ledger fields of actions the caller can read (verb, status, amounts, minutes, claim basis, approval, evidence refs and summary); no page body' },
+  outputRedaction: { exempt: 'the fields of action pages the caller can already read with get_page (verb, status, amounts, minutes, claim basis, approval, readers, and the agent-written summary and evidence refs, which are the page body in practice); no fingerprints' },
   cliHints: { name: 'ledger-entries', hidden: true },
   annotations: { title: 'ledger_entries (list ledger actions)', readOnlyHint: true },
   handler: async (ctx, p) => {
