@@ -1,14 +1,15 @@
 /**
- * The owner-only gate (ruling A1) of `gbrain serve --http` and the legacy HTTP transport when the serving process is a
- * served client of a multi-user brain server (protocol v3): the client has no store to open a principal session in, so
- * the gate reads the brain's owner member from the server and admits only a credential bound to it.
+ * The member gate of `gbrain serve --http` and the legacy HTTP transport when the serving process is a served client of a
+ * multi-user brain server (protocol v3): the client has no store to open a principal session in, so the gate admits a
+ * credential bound to a member of a brain whose owner member the server names (ruling A1 taken 2026-11-28); the server
+ * then bounds each member call by the store's own record for it (served/remote-claim.ts).
  *
  * Mode: the owner opens with GBRAIN_RUST_MULTIUSER=1 set in-run (after the preload); the test asserts its store reports
  * `multiuser: true` and the client reports `served` and `multi_writer`.
  *
- * 1. Protects: over a served client, the owner's own key gets in; another member's key and an unbound key
- *    are refused `permission_denied` with the owner-only message and read nothing, on both HTTP surfaces.
- * 2. Fails on: a gate that only looks for a local store (a served client then serves every key, A1 bypassed).
+ * 1. Protects: over a served client, the owner's own key and another member's key get in; an unbound key is refused
+ *    `permission_denied` with the session message and reads nothing, on both HTTP surfaces.
+ * 2. Fails on: a gate that only looks for a local store (a served client then serves every key, unbound ones too).
  * 3. Existing coverage: rust-serve-http*.serial.test.ts run the gate on the process that owns the store.
  * 4. Seam: none below HTTP: a real owner, a real v3 listener, a real served client, the real apps.
  */
@@ -58,7 +59,7 @@ async function call(port: number, bearer: string, name: string, args: Record<str
   return { status: response.status, isError: body.result?.isError === true, code, text: resultText };
 }
 
-describeAddon('the owner-only gate on a served client of a multi-user brain server', () => {
+describeAddon('the member gate on a served client of a multi-user brain server', () => {
   beforeAll(async () => {
     process.env.GBRAIN_RUST_MULTIUSER = '1';
     const addon = await loadRustArmAddon();
@@ -107,20 +108,20 @@ describeAddon('the owner-only gate on a served client of a multi-user brain serv
   for (const surface of ['serve --http', 'legacy transport'] as const) {
     const port = () => (surface === 'serve --http' ? servePort : transport!.port!);
 
-    test(`${surface}: the owner's own key gets in (whoami answers for its token)`, async () => {
-      // whoami, not get_page: a remote get_page also needs pageAwaitsRederive on the remote read list (batch 3).
-      const r = await call(port(), 'secret-owner', 'whoami', {});
-      expect({ status: r.status, isError: r.isError }).toEqual({ status: 200, isError: false });
-      expect(r.text).toContain('owner-key');
-    });
+    for (const [who, bearer, name] of [['the owner\'s own key', 'secret-owner', 'owner-key'], ['another member\'s key', 'secret-alice', 'alice-key']] as const) {
+      test(`${surface}: ${who} gets in (whoami answers for its token)`, async () => {
+        // whoami, not get_page: a remote get_page also needs pageAwaitsRederive on the remote read list (batch 3).
+        const r = await call(port(), bearer, 'whoami', {});
+        expect({ status: r.status, isError: r.isError }).toEqual({ status: 200, isError: false });
+        expect(r.text).toContain(name);
+      });
+    }
 
-    test(`${surface}: another member's key and an unbound key are refused with the owner-only message and read nothing`, async () => {
-      for (const bearer of ['secret-alice', 'secret-unbound']) {
-        const r = await call(port(), bearer, 'get_page', { slug: 'notes/hello' });
-        expect({ bearer, isError: r.isError, code: r.code }).toEqual({ bearer, isError: true, code: 'permission_denied' });
-        expect(r.text).toContain("only the brain owner's own key is admitted");
-        expect(r.text).not.toContain(BODY);
-      }
+    test(`${surface}: an unbound key is refused with the session message and reads nothing`, async () => {
+      const r = await call(port(), 'secret-unbound', 'get_page', { slug: 'notes/hello' });
+      expect({ isError: r.isError, code: r.code }).toEqual({ isError: true, code: 'permission_denied' });
+      expect(r.text).toContain('cannot open a multi-user session on this brain');
+      expect(r.text).not.toContain(BODY);
     });
   }
 });
