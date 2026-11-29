@@ -12,7 +12,8 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
@@ -169,6 +170,54 @@ describe('lifecycle lock across processes', () => {
     expect(lock.ok).toBe(true);
     if (lock.ok) lock.release();
   });
+
+  /** A lock file whose holder is a process that has already exited. */
+  function staleLock(dir: string): { holder: { pid: number; phase: string; started_at: string }; text: string } {
+    const dead = spawnSync(process.execPath, ['-e', '0']).pid!;
+    const holder = { pid: dead, phase: 'seed', started_at: '2026-11-29T00:00:00.000Z' };
+    const text = JSON.stringify(holder);
+    mkdirSync(join(dir, '..'), { recursive: true });
+    writeFileSync(lifecycleLockPath(dir), text, { mode: 0o600 });
+    return { holder, text };
+  }
+
+  withAddon('a stale lock that another live taker is already reclaiming is left alone, not moved aside', () => {
+    const dir = join(scratch, 'claimed', 'brain');
+    const { holder, text } = staleLock(dir);
+    const claim = `${lifecycleLockPath(dir)}.reclaim-${holder.pid}-${createHash('sha256').update(holder.started_at).digest('hex').slice(0, 12)}`;
+    writeFileSync(claim, JSON.stringify({ pid: process.pid }), { mode: 0o600 });
+    const lock = takeLifecycleLock(dir, 'seed');
+    expect(lock.ok).toBe(false);
+    expect(readFileSync(lifecycleLockPath(dir), 'utf8')).toBe(text);
+    expect(existsSync(claim)).toBe(true);
+  });
+
+  withAddon('a reclaim claim whose taker died is cleared, and the stale lock is then taken exactly once', () => {
+    const dir = join(scratch, 'dead-claim', 'brain');
+    const { holder } = staleLock(dir);
+    const dead = spawnSync(process.execPath, ['-e', '0']).pid!;
+    const claim = `${lifecycleLockPath(dir)}.reclaim-${holder.pid}-${createHash('sha256').update(holder.started_at).digest('hex').slice(0, 12)}`;
+    writeFileSync(claim, JSON.stringify({ pid: dead }), { mode: 0o600 });
+    const lock = takeLifecycleLock(dir, 'seed');
+    expect(lock.ok).toBe(true);
+    expect(JSON.parse(readFileSync(lifecycleLockPath(dir), 'utf8')).pid).toBe(process.pid);
+    expect(takeLifecycleLock(dir, 'seed').ok).toBe(false);
+    if (lock.ok) lock.release();
+    expect(existsSync(lifecycleLockPath(dir))).toBe(false);
+  });
+
+  withAddon('of six processes racing for a stale lock, exactly one takes it and the lock is never vacant', async () => {
+    const dir = join(scratch, 'stale-race', 'brain');
+    staleLock(dir);
+    const at = Date.now() + 1500;
+    const racers = Array.from({ length: 6 }, () => holder(dir, at));
+    const said = await Promise.all(racers.map(r => r.said));
+    expect(said.filter(s => s === 'held')).toHaveLength(1);
+    expect(said.filter(s => s === 'busy')).toHaveLength(5);
+    expect(existsSync(lifecycleLockPath(dir))).toBe(true);
+    for (const r of racers) r.child.kill('SIGKILL');
+    await Promise.all(racers.map(r => gone(r.child)));
+  }, 60_000);
 
   withAddon('the real seed command refuses with seed_busy while another process holds the lock, then seeds once it is gone', async () => {
     resetShadow();
