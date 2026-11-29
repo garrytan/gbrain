@@ -297,8 +297,7 @@ export class FollowChild {
   private promoted(): void {
     const file = this.file;
     if (!file) return;
-    let disk: FollowerFile | null = null;
-    try { disk = readFollowerFile(this.o.dir); } catch { return; }
+    const disk = readFollowerFile(this.o.dir); // null for a missing or unreadable file: nothing to take in
     if (!disk || disk.seed_id !== file.seed_id || (disk.evidence_epoch ?? null) !== (file.evidence_epoch ?? null)) return;
     if (disk.lag && typeof disk.lag === 'object') file.lag = disk.lag;
     this.deferred.clear(); // the file is the record of what is still waiting: a sample this child wrote before may since have been taken
