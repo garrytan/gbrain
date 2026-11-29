@@ -199,6 +199,22 @@ describe('engine parity: readFactWrittenDates, the date column of memory_recall'
     return out;
   });
 
+  parityTest('a fact saved in another source gets its date by id, with no source asked', {
+    methods: ['insertFacts', 'readFactWrittenDates'],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    const insert = async (fact: string, source_id: string, validFrom: string) => Number((await engine.insertFacts([{
+      fact, kind: 'fact', visibility: 'world', source: 'test', entity_slug: null, source_markdown_slug: 'open/plain', row_num: 1, valid_from: new Date(validFrom),
+    }] as never, { source_id })).ids[0]);
+    const here = await insert('in default', 'default', '2026-03-04T00:00:00Z');
+    const there = await insert('in other', 'other', '2025-07-09T12:00:00Z');
+    const label = new Map([[here, 'default'], [there, 'other']]);
+    const rows = await engine.readFactWrittenDates([here, there]);
+    const out = rows.map(r => ({ source: label.get(Number(r.id)) ?? `unknown:${r.id}`, d: r.d })).sort((a, b) => a.source.localeCompare(b.source));
+    expect(out).toEqual([{ source: 'default', d: '2026-03-04' }, { source: 'other', d: '2025-07-09' }]);
+    return out;
+  });
+
   parityTest('a fact with no event date gets the UTC day it was saved', {
     methods: ['insertFacts', 'readFactWrittenDates'],
   }, async (engine) => {
