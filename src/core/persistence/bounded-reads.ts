@@ -132,6 +132,8 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
  * through the view's `executeRaw` and end at the deadline, as the raw statements they replaced did.
  * groupPublishStore: an owner-source import reads its source's trust config through it (trust/channel.ts ownerImportTrust),
  * the statement that ran through this view's `executeRaw` before managed mode on Rust moved it into the store.
+ * It also carries a managed sync's import checkpoints (persistence/import-mutations.ts), op_checkpoints statements the
+ * engineReads view bounded when they were raw.
  */
 export const VIEW_BOUND_STORES: ReadonlySet<string> = new Set(['publicationJournalStore', 'groupPublishStore']);
 
