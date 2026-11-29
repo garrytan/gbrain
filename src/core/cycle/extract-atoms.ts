@@ -96,7 +96,7 @@ import { effectiveVisibility, folderRestricted } from '../search/private-visibil
 import { OperationError } from '../ops/contract.ts';
 import { isOpPageSlug } from '../ops/context.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
-import { atomBatchAnswered, atomBatchApplied, atomBatchChat, atomBatchDetails, atomBatchOrigin, atomBatchSummary, discoverAroundAtomBatches, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch.ts';
+import { atomBatchAnswered, atomBatchApplied, atomBatchChat, atomBatchDetails, atomBatchOrigin, atomBatchSummary, discoverAroundAtomBatches, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch-route.ts';
 import type { BatchLaneDeps } from '../ai/batch/lane.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
