@@ -328,6 +328,16 @@ snapshot is reflected. A later withdrawal does not rewrite an already-created
 historical export. Re-import is still subject to the current withdrawal ledger;
 do not restore an old database over committed withdrawal intent.
 
+An export never holds a signed storage link. A link whose query carries an
+expiring token or signature (a Supabase `/object/sign/` link, an S3, R2 or B2
+presigned URL, a Google Cloud Storage or CDN signed URL) is written as the
+object's stable reference instead: `supabase://<bucket>/<path>`,
+`s3://<bucket>/<key>` or `gs://<bucket>/<key>`, the form `gbrain files upload`
+records, or the link without its query string when no bucket can be read from
+it. This covers page bodies, frontmatter, timelines and `.raw` sidecars, and
+`gbrain profile export`. Export prints how many links it replaced. When someone
+needs to open the object, `gbrain files signed-url <path>` makes a fresh link.
+
 All planned paths are staged privately before destination publication. Duplicate
 slugs across sources, same-source aliases, case/Unicode aliases, page/sidecar and
 file-prefix conflicts refuse without publishing files. Export sources separately

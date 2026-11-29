@@ -15,6 +15,7 @@ import { exportBodyLedger, inlineExportMarkdown, readExportPage, readExportWithd
 import { segmentedPageCeiling } from '../core/page-body/limits.ts';
 import { exportPolicyFiles } from '../core/access/policy-transfer.ts';
 import { isSegmentedPage } from '../core/page-body/page-shape.ts';
+import { replaceSignedStorageLinks, replaceSignedStorageLinksStream, type StableRefCount } from '../core/signed-storage-links.ts';
 
 function option(args: string[], name: string): string | undefined {
   const indices = args.flatMap((arg, i) => arg === name || arg.startsWith(name + '=') ? [i] : []);
@@ -39,7 +40,7 @@ export interface EscapedExportPage {
   fix: { argv: string[] } | null;
 }
 
-export interface ExportReport { pages: number; escaped: EscapedExportPage[] }
+export interface ExportReport { pages: number; escaped: EscapedExportPage[]; signed_links_replaced: number }
 
 interface ExportCollision { key: string; path: string; prior: string; source_id: string; slug: string }
 
@@ -85,6 +86,9 @@ Colliding planned paths and occupied output paths refuse (every collision is
 listed); nothing is overwritten. A page whose slug is not a portable file name
 (a ':', a Windows reserved name such as aux) is written under an escaped name
 with a slug: line, and import restores its slug.
+A signed storage link (an expiring URL with a token or signature in its query)
+is written as its stable reference (supabase://, s3:// or gs://<bucket>/<path>),
+never with its credential; gbrain files signed-url <path> makes a fresh link.
 Existing empty directories and unrelated files are preserved. There is no force option.
 The reserved .gbrain-export-status starts incomplete and ends with COMPLETE only
 after successful publication. On failure, preserve partial output and retry into
@@ -102,6 +106,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     stage = new ExportStage();
     const staged = stage;
     const escaped: EscapedExportPage[] = [];
+    const signedLinks: StableRefCount = { replaced: 0 };
     const collisions: ExportCollision[] = [];
     const owners = new Map<string, { source_id: string; label: string }>();
     const started = Date.now();
@@ -143,11 +148,11 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
               if (isSegmentedPage(page)) {
                 streamedBytes += Number(key.bytes);
                 await staged.addStream(target.path, Number(key.bytes), segmentedLimit,
-                  segmentedExportMarkdown(tx, page, exportBodyLedger(page.slug, withdrawals), segmentedExportHead(snapshot, target.escaped)));
-              } else staged.add(target.path, 'file', inlineExportMarkdown(snapshot, target.escaped));
+                  replaceSignedStorageLinksStream(segmentedExportMarkdown(tx, page, exportBodyLedger(page.slug, withdrawals), segmentedExportHead(snapshot, target.escaped)), signedLinks));
+              } else staged.add(target.path, 'file', replaceSignedStorageLinks(inlineExportMarkdown(snapshot, target.escaped), signedLinks));
               owners.set(target.path, { source_id: page.source_id, label });
               if (raw.length) {
-                staged.add(target.rawPath, 'file', JSON.stringify(Object.fromEntries(raw.map(row => [row.source, row.data])), null, 2) + '\n');
+                staged.add(target.rawPath, 'file', replaceSignedStorageLinks(JSON.stringify(Object.fromEntries(raw.map(row => [row.source, row.data])), null, 2) + '\n', signedLinks));
                 owners.set(target.rawPath, { source_id: page.source_id, label });
               }
             } catch (error) {
@@ -176,7 +181,8 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     progress.finish();
     console.log(`${restoreOnly ? 'Restored' : 'Exported'} ${stage.pages} pages to ${outDir}/`);
     printEscaped(escaped);
-    return { pages: stage.pages, escaped };
+    if (signedLinks.replaced) console.log(`${signedLinks.replaced} signed storage link(s) were written as stable references (supabase://, s3:// or gs://), without their expiring credentials; gbrain files signed-url <path> makes a fresh link.`);
+    return { pages: stage.pages, escaped, signed_links_replaced: signedLinks.replaced };
   } catch (error) {
     console.error(`Error: Export failed: ${(error as Error).message}\nNo complete export was produced. If ${'.gbrain-export-status'} exists without a final COMPLETE line, the destination is incomplete. Preserve its files and retry into a fresh directory. See docs/storage-tiering.md#safe-export.`);
     if (stage) { stage.close(); stage = undefined; }

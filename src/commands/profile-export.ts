@@ -11,6 +11,7 @@ import { EXPORT_FORMATS, mergeMuseBlock, renderMarkdown, renderMemoryText, rende
 import { PROFILE_CLAIM_CAP, type ProfileBlock } from '../core/profile/read.ts';
 import type { ImportCall } from '../core/profile/import-run.ts';
 import { opError } from '../core/ops/contract.ts';
+import { replaceSignedStorageLinks } from '../core/signed-storage-links.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 
 export const EXPORT_HELP = `Usage:
@@ -92,7 +93,7 @@ export async function runProfileExport(args: string[], call: ImportCall): Promis
   const privateIncluded = facts.filter(x => x.visibility === 'private').length;
   const withheld = block.withheld ?? 0;
   const cut = facts.filter(x => x.claim.length >= PROFILE_CLAIM_CAP).length;
-  const text = f.format === 'memory-text' ? renderMemoryText(facts) : f.format === 'markdown' ? renderMarkdown(block, facts) : renderMuseBlock(facts);
+  const text = replaceSignedStorageLinks(f.format === 'memory-text' ? renderMemoryText(facts) : f.format === 'markdown' ? renderMarkdown(block, facts) : renderMuseBlock(facts));
   const into = f.into === undefined ? undefined : destination(f.into);
   if (into && block.partial) {
     throw opError('unavailable', `profile export: the brain returned an incomplete profile (too many facts on your page, or a failed read), so ${into} was left as it is rather than replace its GBrain block with part of your profile.`,
