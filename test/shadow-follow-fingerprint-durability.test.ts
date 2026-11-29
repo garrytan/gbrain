@@ -16,6 +16,10 @@
  *   holds a mismatch or a failed probe no later write (the heartbeat, the close) replaces it without a flush.
  * - Fingerprint counters read from disk that are not whole numbers are not taken (never written back as NaN/null).
  * - A dirty pass for facts that fails for any reason is retried by itself.
+ * - A failed allocator check is on disk, durably, before it is acknowledged, and later writes stay durable.
+ * - The write that consumes a seal is durable while the file holds a mismatch, a failed probe or a failed allocator check.
+ * - A client promoted to store owner holds a full obligation, as a new owner session does: coverage is invalid until a
+ *   full pass that started after the promotion.
  * Regression it catches: an acknowledged mismatch lost to the one-second write throttle, erased by a promoted owner's
  * first write, or hidden by a row committed before its mismatch was recorded. Existing seal tests cover only the lag
  * evidence across a promotion.
@@ -426,5 +430,98 @@ describe('a dirty pass for facts that fails is retried by itself', () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(states).toBe(1);
     } finally { r.stop(); await r.idle(2_000); }
+  });
+});
+
+describe('a failed allocator check is on disk before it is acknowledged', () => {
+  /** A store whose allocator check passes until `fail` is set. */
+  const allocators = (): { st: FollowStore; fail: () => void } => {
+    let ok = true;
+    return { st: { ...store(), allocatorCheck: async () => [{ ok }] as never }, fail: () => { ok = false; } };
+  };
+
+  test('a worker killed right after acknowledging a failed allocator check does not leave the earlier verified check on disk', async () => {
+    const dir = brain();
+    const { st, fail } = allocators();
+    const a = session(dir, () => true, st);
+    await a.ask('watermark', { valid: true, since: 1_500 });
+    await a.ask('allocatorCheck', { primaryMax: {} });
+    await a.ask('probe', probe(SAME));
+    expect(criterion7(dir)).toBe('pass');
+    fail();
+    expect((await a.send('allocatorCheck', { primaryMax: {} })).ok).toBe(true);
+    // Killed here: no tick, no close.
+    expect(readFollowerFile(dir)!.allocators.verified).toBe(false);
+    expect(criterion7(dir)).not.toBe('pass');
+  });
+
+  test('a failed allocator check is written durably, a failed write refuses it, and later writes stay durable', async () => {
+    const dir = brain();
+    const { st, fail } = allocators();
+    const s = session(dir, () => true, st);
+    await s.ask('watermark', { valid: true, since: 1_500 });
+    fail();
+    const { events, spy } = recorder();
+    try {
+      expect((await s.send('allocatorCheck', { primaryMax: {} })).ok).toBe(true);
+      expect(events).toEqual(['write:true']);
+      events.length = 0;
+      s.child.tick();
+      expect(events).toEqual(['write:true']);
+      spy.mockImplementation(ENOSPC);
+      const refused = await s.send('allocatorCheck', { primaryMax: {} });
+      expect(refused.ok).toBe(false);
+      expect(refused.error?.code).toBe('fingerprint_unrecorded');
+    } finally { spy.mockRestore(); }
+  });
+});
+
+describe('taking a seal over keeps flushed evidence flushed', () => {
+  for (const [what, method, args, failing] of [
+    ['a mismatch', 'factCheck', factCheck(OTHER), false],
+    ['a failed probe', 'probe', probe(OTHER), false],
+    ['a failed allocator check', 'allocatorCheck', { primaryMax: {} }, true],
+  ] as const) {
+    test(`the write that consumes the seal is durable while the file holds ${what}`, async () => {
+      const dir = brain();
+      const st = failing ? { ...store(), allocatorCheck: async () => [{ ok: false }] as never } : store();
+      const a = session(dir, () => true, st);
+      await a.ask('watermark', { valid: true, since: 1_500 });
+      await a.ask(method, args);
+      a.child.handle({ t: 'seal', db_at: 'mark-1' } as never);
+      await a.child.close();
+      expect(readFollowerFile(dir)!.seal).toBeDefined();
+      const { events, spy } = recorder();
+      try {
+        session(dir);
+        expect(readFollowerFile(dir)!.seal_outcome?.outcome).toBe('taken');
+        expect(events[0]).toBe('write:true');
+      } finally { spy.mockRestore(); }
+    });
+  }
+});
+
+describe('a client promoted to store owner holds a full obligation, as a new owner session does', () => {
+  test('coverage is invalid after the promotion until a full pass that started after it, so a write the last owner left unrepaired is never shown covered', async () => {
+    const dir = brain();
+    const a = session(dir);
+    await a.ask('watermark', { valid: true, since: 1_500 });
+    let promoted = false;
+    const b = session(dir, () => promoted); // a client: its start-time copy shows valid coverage
+    // The last owner gets a write a table recheck must repair, then its process is gone before that pass.
+    a.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'facts', committed_at: 900 } as never);
+    await a.child.close();
+    expect(readFollowerFile(dir)!.watermark.valid).toBe(false);
+    promoted = true;
+    b.child.tick();
+    expect(readFollowerFile(dir)!.watermark.valid).toBe(false);
+    // A pass for other relations, or one that started before the promotion, settles nothing.
+    await b.ask('watermark', { valid: true, since: 1_500, relations: ['pages'] });
+    expect(readFollowerFile(dir)!.watermark.valid).toBe(false);
+    await b.ask('watermark', { valid: true, since: 900 });
+    expect(readFollowerFile(dir)!.watermark.valid).toBe(false);
+    // A full pass that started after it does.
+    await b.ask('watermark', { valid: true, since: 1_500 });
+    expect(readFollowerFile(dir)!.watermark.valid).toBe(true);
   });
 });
