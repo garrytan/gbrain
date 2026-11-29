@@ -463,9 +463,18 @@ fn int8(op: &str, column: &str, value: f64) -> Result<i64> {
     Ok(value as i64)
 }
 
-/// `column::text` of JSON text bound to a `::text::jsonb` cast that `jsonb_text` took as `value`.
-fn kept_text(text: &str, value: &Value) -> String {
-    pg_jsonb::parse(text).map_or_else(|| jsonb_text_of(value), |parsed| parsed.text())
+/// `column::text` of JSON text bound to a `::text::jsonb` cast that `jsonb_text` took. `jsonb_text`
+/// has checked the syntax, so a text the reader refuses holds a number past Postgres's `numeric`
+/// range, which Postgres refuses too.
+fn kept_text(op: &str, column: &str, text: &str) -> Result<String> {
+    pg_jsonb::parse(text)
+        .map(|parsed| parsed.text())
+        .ok_or_else(|| {
+            StoreError::new(
+                INVALID_ARGUMENT,
+                format!("{op}: value overflows numeric format ({column})"),
+            )
+        })
 }
 
 /// `(completeness->'fence')::text` of the completeness JSON text, or None without a `fence` key.
@@ -643,8 +652,8 @@ impl Store {
             .map(|v| int8(OP, "restore_of", v))
             .transpose()?;
         let completeness = jsonb_text(OP, "completeness", &row.completeness)?;
+        let completeness_kept = kept_text(OP, "completeness", &row.completeness)?;
         let completeness_fence = fence_text(&row.completeness, &completeness);
-        let completeness_kept = kept_text(&row.completeness, &completeness);
         let mut ledger = Vec::with_capacity(items.len());
         for item in items {
             no_nul(
@@ -798,7 +807,7 @@ impl Store {
                 ));
             }
             let held_context = jsonb_text(OP, "held_context", &row.context)?;
-            let held_context_text = kept_text(&row.context, &held_context);
+            let held_context_text = kept_text(OP, "held_context", &row.context)?;
             let proposal = row
                 .proposal
                 .as_deref()
@@ -807,8 +816,8 @@ impl Store {
             let proposal_text = row
                 .proposal
                 .as_deref()
-                .zip(proposal.as_ref())
-                .map(|(text, value)| kept_text(text, value));
+                .map(|text| kept_text(OP, "proposal", text))
+                .transpose()?;
             crate::sources::require_source(&*tx, &key.source_id)?;
             let id = crate::pages::next_id(tx, ID_COUNTER)?;
             let record = GenerationRecord {
@@ -2090,6 +2099,35 @@ mod tests {
         assert_eq!(
             text(&store).as_deref(),
             Some(r#"{"exact": 123456789.12345679, "scale": 8675309.00}"#)
+        );
+    }
+
+    #[test]
+    fn a_number_past_the_numeric_range_is_refused_and_a_zero_keeps_the_other_digits() {
+        let store = store();
+        // Postgres refuses `1e-16384` ("value overflows numeric format") and takes `0e1000001`.
+        let mut row = activation("op1", 1.0);
+        row.completeness = r#"{"tiny":1e-16384}"#.into();
+        let err = store
+            .activate_generation_rows(&key(), None, &row, &[owned("notes/a")])
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("value overflows numeric format"),
+            "{err}"
+        );
+        let mut overflow = held("h1", "no_proof");
+        overflow.context = r#"{"tiny":1e-16384}"#.into();
+        assert!(store.record_held_generation_row(&key(), &overflow).is_err());
+        row.completeness = r#"{"zero":0e1000001,"scale":8675309.00}"#.into();
+        store
+            .activate_generation_rows(&key(), None, &row, &[owned("notes/a")])
+            .unwrap();
+        assert_eq!(
+            row_of(&store, &key(), "live")
+                .unwrap()
+                .completeness_text
+                .as_deref(),
+            Some(r#"{"zero": 0, "scale": 8675309.00}"#)
         );
     }
 

@@ -424,13 +424,26 @@ describe('engine parity: the eval harness reads', () => {
         operationId: 'op-digits', inputPin: null, inputSize: null, completeness, setHash: 'hash', restoreOf: null,
         activationId: null, locator: null }, []);
     });
+    // A number past Postgres's numeric range is refused; a zero with a large exponent is taken and
+    // leaves the digits of the other keys.
+    const activate = (kind: string, text: string) => engine.transaction(async tx => {
+      await tx.activateGenerationRows({ sourceId: 'default', kind, ownerKey: 'owner' }, null, { generation: 1, runId: null,
+        operationId: `op-${kind}`, inputPin: null, inputSize: null, completeness: text, setHash: 'hash', restoreOf: null,
+        activationId: null, locator: null }, []);
+    });
+    const overflow = await activate('scan-overflow', '{"tiny":1e-16384}').then(
+      () => 'taken', (e: Error) => (/value overflows numeric format/.test(e.message) ? 'refused' : e.message));
+    await activate('scan-zero', '{"zero":0e1000001,"kept":5551212.00}');
     const values = async (pattern: string) =>
       (await engine.scanTextColumns({ pattern, activeOnly: false })).map(h => [h.column, h.value]);
     const before = await values('123456789.1234567');
     const scale = await values('8675309.00');
+    const zero = await values('5551212.00');
     await engine.scrubGenerationTextRows('default', ['fencescantoken']);
-    const result = { before, scale, after: await values('123456789.1234567'), fence: await values('fencescantoken') };
+    const result = { before, scale, overflow, zero, after: await values('123456789.1234567'), fence: await values('fencescantoken') };
     expect(result).toEqual({
+      overflow: 'refused',
+      zero: [['completeness', '{"kept": 5551212.00, "zero": 0}']],
       before: [['completeness', '{"exact": 123456789.12345679, "fence": {"text": "fencescantoken"}, "scale": 8675309.00}']],
       scale: [['completeness', '{"exact": 123456789.12345679, "fence": {"text": "fencescantoken"}, "scale": 8675309.00}']],
       after: [['completeness', '{"exact": 123456789.12345679, "scale": 8675309.00}']],
