@@ -302,6 +302,7 @@ src/core/advisor/collect-mcp-client-fit.ts	execute_raw	1
 src/core/advisor/collect-stalled-jobs.ts	execute_raw	1
 src/core/agent-install/setup.ts	execute_raw	2
 src/core/agent-install/shared-skills.ts	execute_raw	1
+src/core/ai/batch/ledger.ts	execute_raw	30	#9820 opt-in Anthropic batch route: the model-batch ledger over the four new v346 tables (model_batches, model_batch_items, model_batch_attempts, model_batch_source_grants) plus the live-slug lookup for stored answers; every batch-lane statement lives in this one file so it converts to engine-sql/model-batches.ts in one step
 src/core/ai/chat-usage.ts	execute_raw	1
 src/core/ai/decide/egress.ts	execute_raw	1
 src/core/ai/decide/proposals-store.ts	execute_raw	6

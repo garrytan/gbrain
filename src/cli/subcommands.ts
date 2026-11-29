@@ -28,6 +28,7 @@ export const CONFIG_SUBCOMMANDS = ['show', 'get', 'set', 'unset'] as const;
 export const QUARANTINE_SUBCOMMANDS = ['list', 'clear', 'scan', 'release', 'drop'] as const;
 export const CORE_SUBCOMMANDS = ['list', 'show', 'status', 'add', 'remove', 'diff', 'ack', 'init', 'suggest'] as const;
 export const LOOPS_SUBCOMMANDS = ['list', 'show', 'done', 'drop', 'mute', 'unmute'] as const;
+export const BATCH_SUBCOMMANDS = ['status', 'cancel', 'release', 'pickup', 'allow', 'revoke'] as const;
 export const HOUSEHOLD_SUBCOMMANDS = ['due', 'add', 'mark', 'list', 'replace', 'template'] as const;
 export const CORRECT_SUBCOMMANDS = ['status', 'resume'] as const;
 export const RULES_SUBCOMMANDS = ['list', 'show', 'approve', 'retire', 'check'] as const;
@@ -65,6 +66,7 @@ export const ROUTERS: Readonly<Record<string, RouterInventory>> = {
   // so `core list --help` ran `list` against a null engine and `loops show --help` exited 2 "needs a loop id".
   core: { subcommands: CORE_SUBCOMMANDS, bareHelpFirst: true },
   loops: { subcommands: LOOPS_SUBCOMMANDS, bareHelpFirst: true },
+  batch: { subcommands: BATCH_SUBCOMMANDS, bareHelpFirst: true },
   household: { subcommands: HOUSEHOLD_SUBCOMMANDS, bareHelpFirst: true },
   guests: { subcommands: GUESTS_SUBCOMMANDS, bareHelpFirst: true },
   claims: { subcommands: CLAIMS_SUBCOMMANDS, bareHelpFirst: true },
