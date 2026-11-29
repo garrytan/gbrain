@@ -243,8 +243,9 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
       try {
         const routed = query.onlyDescribe ? asRaw(DESCRIBED_SQL, [], send) : asRaw(text, params, send);
         // Held (not sent yet): postgres.js reads the values one microtask after the query is sent, so they are copied then; a caller that changes them while the
-        // statement waits changes nothing it sends. A value the copy cannot take (a fragment of another query, a class instance) alone is sent as it is then.
-        if (!sent) void Promise.resolve().then(() => { if (sent || !Array.isArray(query.args)) return; values = copyArgs(query.args, true).args; });
+        // statement waits changes nothing it sends. A value the copy cannot take exactly (a fragment of another query, a class instance, an object with getters) alone
+        // is sent as the caller's own, read by the driver when it is sent, as with sampling off; the copy never runs a getter.
+        if (!sent) void Promise.resolve().then(() => { if (sent || !Array.isArray(query.args)) return; values = copyArgs(query.args).args; });
         // The wrapping's own outcome is the query's, which its caller holds; a wrapping that failed before the statement went out still sends it.
         if (isThenable(routed)) routed.then(undefined, () => { send(); }); else send();
       } catch { send(); }
@@ -443,17 +444,17 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     // A call either gate holds runs later than it was made: it runs with its arguments as they were when it was made, copied now, so a caller that changes its objects
     // meanwhile changes nothing it writes. Arguments that cannot be copied (a class instance, a getter) do not wait behind a sampled write's gate: that write gives up
     // its sample and opens the gate (TxScope.abandon) before this call queues. When the gate cannot open yet (its read is running, until the statement ends) or a
-    // follow pre-read holds the call, the call waits with a plain object's getters pinned as they read now (copyArgs `pin`); a class instance is never pinned: it
-    // alone stays the caller's own, its other arguments wait as copied (the named residual: a change made to that instance during the wait reaches it). A late reader (LATE_READERS) reads its arguments
+    // follow pre-read holds the call, the value the copy cannot take exactly (a class instance, an object with getters) alone stays the caller's own and its other
+    // arguments wait as copied (the named residual: a change made to that value during the wait reaches it). A late reader (LATE_READERS) reads its arguments
     // after its own first await even with no shadow: it waits with the caller's own, so it writes what it would write with sampling off, the wait aside.
-    let uncopyable = false; let pinned = false;
+    let uncopyable = false; let copiedAround = false;
     if (!LATE_READERS.has(name as string) && (scope?.gate || (lane && laneHeld(lane, caller)))) { const copied = copyArgs(args); if (copied.complete) args = copied.args; else uncopyable = true; }
     if (scope) scope.inflight++; // counted from the call to the settling of its promise, queued ones included (beforeCommit pins nothing while one is open)
     const start = (): unknown => {
       for (let gate = scope?.gate; uncopyable && gate && scope!.abandon; gate = scope!.gate) { scope!.abandon(); if (scope!.gate === gate) break; } // a gate abandoned mid-read opens after its next statement
       // A held call starts later from whichever call opens its gate: bound to its own caller's async context, so request-scoped state (a stored slug spelling, a caller record) stays its own.
       const queue = scope?.gate ? scope.waiters : lane && laneHeld(lane, caller) ? lane.waiters : undefined;
-      if (queue && uncopyable && !pinned) { pinned = true; const copied = copyArgs(args, true); args = copied.args; uncopyable = !copied.complete; }
+      if (queue && uncopyable && !copiedAround) { copiedAround = true; const copied = copyArgs(args); args = copied.args; uncopyable = !copied.complete; }
       if (queue) return new Promise((resolve, reject) => { enqueue(queue, order, AsyncResource.bind(() => { try { resolve(start()); } catch (error) { reject(error); } }), caller); });
       // In the lane from before the member is entered (a callback member can run its callback at once), until it settles; its own pre-read finds this entry and does not wait for it.
       let settle!: () => void;

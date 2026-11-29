@@ -341,23 +341,55 @@ export const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRe
 
 const EXACT_BUILT_INS: ReadonlySet<object> = new Set([Date.prototype, Map.prototype, Set.prototype, ArrayBuffer.prototype, DataView.prototype,
   ...[Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array].map((t) => t.prototype)]);
-// A view is copied with these intrinsics only, never its own methods; one with any own symbol or one of these own names is not copied (the driver would use them). A DataView is never copied.
-const VIEW_OWN = ['toJSON', 'toString', 'valueOf', 'slice', 'subarray', 'buffer', 'byteOffset', 'byteLength', 'length', 'constructor'];
-const TYPED_SLICE = Object.getPrototypeOf(Uint8Array.prototype).slice as (this: unknown) => unknown;
+// A view is copied with these intrinsics only, never its own methods, and only when its own keys are its indexes alone: an own name or symbol of any kind (a method the
+// driver would call, a field JSON keeps) leaves it the caller's own. Counting its own keys costs one key per element, so a view longer than VIEW_EXACT_MAX elements is
+// not counted and not copied: it stays the caller's own and the copy is not whole. A DataView is never copied.
+export const VIEW_EXACT_MAX = 4096;
+const TYPED_PROTO = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const TYPED_SLICE = (TYPED_PROTO as { slice: (this: unknown) => unknown }).slice;
+const TYPED_LENGTH = Object.getOwnPropertyDescriptor(TYPED_PROTO, 'length')!.get as (this: unknown) => number;
+
+/** An options object as its caller's own, except the keys named here, which read as they were when the call was made. */
+const heldAtCall = (opts: unknown, keys: readonly string[]): unknown => {
+  if (opts === null || typeof opts !== 'object') return opts;
+  const held = new Map(keys.map((k) => [k, (opts as Record<string, unknown>)[k]] as const));
+  return new Proxy(opts, { get: (target, key) => typeof key === 'string' && held.has(key) ? held.get(key) : Reflect.get(target, key) });
+};
+/**
+ * A sampled write's primary call runs later than its caller made it (behind its preimage read). For a member whose engine reads part of its arguments at the call
+ * and passes a caller's object on for the driver to read later, the primary call gets the caller's own arguments, with the values the engine reads before its first
+ * await held as they were at the call: so it writes what it writes with sampling off, whether its caller changes them in the same tick (which sampling off sends)
+ * or after it. Pinned by tests (p11-1) and (p11-5) in test/e2e/shadow-write-compare.test.ts.
+ * - putPage reads `opts.inline` at the call, and `opts.sourceId` too when it writes inline in the engine's own page transaction (both engines' putPage).
+ * - removeLinksByPagesAndSource returns at once for an empty page list, and reads `opts.linkSource` and the `opts.keepTypedNerPairs` list at the call; the driver
+ *   serializes the page list and that keep list later (engine-sql/links.ts).
+ */
+const CALL_TIME_VIEWS: Readonly<Record<string, (args: unknown[], self: unknown) => unknown[]>> = {
+  putPage: (args, self) => {
+    const opts = args[2] as { inline?: unknown } | undefined;
+    if (opts === null || typeof opts !== 'object') return args;
+    const inline = Boolean(opts.inline) && Boolean((self as { _pageTransaction?: unknown } | null)?._pageTransaction);
+    return Object.assign([...args], { 2: heldAtCall(opts, inline ? ['inline', 'sourceId'] : ['inline']) });
+  },
+  removeLinksByPagesAndSource: (args) => {
+    const out = [...args];
+    if (Array.isArray(args[0]) && args[0].length === 0) out[0] = [];
+    if (args.length > 1) out[1] = heldAtCall(args[1], ['linkSource', 'keepTypedNerPairs']);
+    return out;
+  },
+};
 
 /**
  * The argument list as the caller passed it, copied when the call is made, and whether the copy is whole. A call the hold point queues, and a sampled write whose
  * primary waits for its preimage read, run later than the caller made them, so a caller that changes its argument objects meanwhile must not change what they write.
  * Copied: arrays and plain objects whose properties are all values (with their property flags and frozen state), Dates, Maps, Sets, buffers and typed arrays
  * of the built-in classes themselves (a subclass, or a Date, Map or Set with properties added, is not copied: it would lose what it adds). A buffer or typed array
- * is told by its prototype and VIEW_OWN, never its indexes, so a large one costs one intrinsic byte copy; another added property is not kept (the named residual).
- * Passed as they are, and still whole: functions and abort signals (a callback or a deadline, which the caller means to share). Anything else (a class instance,
- * an object with getters, a value a read throws on) cannot be copied: it is passed as the caller gave it and the copy is not whole (`complete` false).
- * `pin`: a call that must wait with such arguments (TxScope.abandon cannot open a gate whose read is already running) takes a plain object with getters as it reads
- * now instead: a plain object holding each getter's value, read once. A class instance is never pinned (a copy would lose its private fields and internal slots):
- * it alone stays the caller's own object, every other argument is still copied, and the copy is not whole.
+ * is copied only when its own keys are its indexes alone and it has at most VIEW_EXACT_MAX elements (see there). Every copy is exact: nothing is ever dropped or read
+ * into a new shape. Passed as they are, and still whole: functions and abort signals (a callback or a deadline, which the caller means to share). Anything else (a
+ * class instance, an object with getters, a longer or named view, a value a read throws on) cannot be copied exactly: it alone is passed as the caller gave it, every
+ * other argument is still copied, and the copy is not whole (`complete` false). A getter is never run by the copy.
  */
-export function copyArgs(args: unknown[], pin = false): { args: unknown[]; complete: boolean } {
+export function copyArgs(args: unknown[]): { args: unknown[]; complete: boolean } {
   const seen = new Map<object, unknown>();
   let complete = true;
   const copy = (v: unknown): unknown => {
@@ -369,8 +401,8 @@ export function copyArgs(args: unknown[], pin = false): { args: unknown[]; compl
     // internal slots cannot be pinned. A promise is never copied.
     if (v instanceof Date || v instanceof Map || v instanceof Set || v instanceof ArrayBuffer || ArrayBuffer.isView(v) || v instanceof Promise) {
       const exact = Buffer.isBuffer(v) ? proto === Buffer.prototype : EXACT_BUILT_INS.has(proto);
-      const view = ArrayBuffer.isView(v) && (Object.getOwnPropertySymbols(v).length > 0 || VIEW_OWN.some((k) => Object.hasOwn(v, k)));
-      if (!exact || view || v instanceof DataView || (!ArrayBuffer.isView(v) && Reflect.ownKeys(v).length > 0)) { complete = false; return v; } // a view by its prototype and a closed list of own names, never its indexes
+      const named = ArrayBuffer.isView(v) && !(v instanceof DataView) && exact && (Reflect.apply(TYPED_LENGTH, v, []) > VIEW_EXACT_MAX || Reflect.ownKeys(v).length !== Reflect.apply(TYPED_LENGTH, v, []));
+      if (!exact || named || v instanceof DataView || (!ArrayBuffer.isView(v) && Reflect.ownKeys(v).length > 0)) { complete = false; return v; } // a view only when its own keys are its indexes
     }
     if (v instanceof Date) { const out = new Date(v.getTime()); seen.set(v, out); return out; }
     if (ArrayBuffer.isView(v)) { const out = Buffer.isBuffer(v) ? Buffer.from(v) : Reflect.apply(TYPED_SLICE, v, []); seen.set(v, out); return out; }
@@ -380,13 +412,7 @@ export function copyArgs(args: unknown[], pin = false): { args: unknown[]; compl
     const plain = Array.isArray(v) ? proto === Array.prototype : proto === Object.prototype || proto === null;
     const descriptors = Object.getOwnPropertyDescriptors(v) as Record<string | symbol, PropertyDescriptor>;
     const keys = Reflect.ownKeys(descriptors);
-    if (!plain || keys.some((k) => !('value' in descriptors[k as string]!))) {
-      if (!pin || !plain || Array.isArray(v)) { complete = false; return v; } // a class instance is never pinned
-      const out: object = Object.create(proto);
-      seen.set(v, out);
-      for (const k of keys) { const d = descriptors[k as string]!; Object.defineProperty(out, k, { value: copy('value' in d ? d.value : Reflect.get(v, k)), writable: true, enumerable: d.enumerable, configurable: true }); }
-      return out;
-    }
+    if (!plain || keys.some((k) => !('value' in descriptors[k as string]!))) { complete = false; return v; } // a class instance or a getter: the caller's own
     const out: object = Array.isArray(v) ? new Array((v as unknown[]).length) : Object.create(proto);
     seen.set(v, out);
     for (const k of keys) {
@@ -554,10 +580,12 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name) }); return run(); }
         const copied = copyArgs(args); // before the first await: the primary call and the sample both take the arguments as they were when the call was made
         if (!copied.complete) { uncomparable(name, 'uncopyable_args'); return run(); } // a caller-owned object it cannot copy: sent at once, as given, never delayed
-        // A late reader (LATE_READERS) reads its arguments after its own first await, so its primary call gets the caller's own: what it writes is what it writes with
-        // sampling off. The sample keeps the copy and is not compared when the arguments changed before the write returned (the primary may have read the change).
-        const late = LATE_READERS.has(name);
-        if (!late) callArgs = copied.args;
+        // A late reader (LATE_READERS, and a member whose driver reads a caller's object after the call: CALL_TIME_VIEWS) reads part of its arguments after its own
+        // first await, so its primary call gets the caller's own, with only the values the engine reads at the call held as they were then (callTimeArgs): what it
+        // writes is what it writes with sampling off. The sample keeps the copy and is not compared when the arguments changed before the write returned.
+        const view = CALL_TIME_VIEWS[name];
+        const late = LATE_READERS.has(name) || view !== undefined;
+        callArgs = !late ? copied.args : view ? view(args, this) : args;
         args = copied.args;
         const changed = (): boolean => {
           if (!late) return false;

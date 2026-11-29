@@ -442,21 +442,25 @@ const ACME = 'companies/acme-example';
     expect((out.args[0] as unknown[])[49_999]).toEqual(rows[49_999]);
     expect((out.args[0] as unknown[])[49_999]).not.toBe(rows[49_999]);
   });
-  test('(b) copy cost: a 1 MiB Buffer and a 1 MiB Uint8Array are copied by their prototype, never key by key', async () => {
-    const { copyArgs } = await import('../../src/shadow/write-capture.ts');
-    for (const [kind, make] of [['Buffer', () => Buffer.alloc(1 << 20, 7)], ['Uint8Array', () => new Uint8Array(1 << 20).fill(7)]] as const) {
-      const v = make();
-      copyArgs([make().subarray(0, 16)]); // warm
+  test('(b) copy cost: a 1 MiB Buffer and a 1 MiB Uint8Array are longer than VIEW_EXACT_MAX, so they are neither counted nor copied: each stays the caller\'s own; a view at the limit is counted and copied', async () => {
+    const { copyArgs, VIEW_EXACT_MAX } = await import('../../src/shadow/write-capture.ts');
+    for (const [kind, make] of [['Buffer', (n: number) => Buffer.alloc(n, 7)], ['Uint8Array', (n: number) => new Uint8Array(n).fill(7)], ['Float32Array', (n: number) => new Float32Array(n).fill(7)]] as const) {
+      const big = make(1 << 20);
+      copyArgs([make(16)]); // warm
       Bun.gc(true);
       const rss0 = process.memoryUsage().rss;
-      const t0 = performance.now(); const out = copyArgs([v]); const ms = performance.now() - t0;
+      const t0 = performance.now(); const out = copyArgs([big]); const ms = performance.now() - t0;
       const rssMiB = (process.memoryUsage().rss - rss0) / (1 << 20);
-      console.log(`COPY_COST ${kind} bytes=${1 << 20} ms=${ms.toFixed(1)} rss_delta_mib=${rssMiB.toFixed(1)}`);
-      expect(out.complete).toBe(true);
-      expect(out.args[0]).not.toBe(v);
-      expect(Buffer.compare(Buffer.from(out.args[0] as Uint8Array), Buffer.from(v))).toBe(0);
-      expect(Object.getPrototypeOf(out.args[0])).toBe(Object.getPrototypeOf(v));
+      const edge = make(VIEW_EXACT_MAX);
+      const t1 = performance.now(); const atLimit = copyArgs([edge]); const edgeMs = performance.now() - t1;
+      console.log(`COPY_COST ${kind} elements=${1 << 20} live ms=${ms.toFixed(3)} rss_delta_mib=${rssMiB.toFixed(1)} | elements=${VIEW_EXACT_MAX} counted+copied ms=${edgeMs.toFixed(3)}`);
+      expect(out.complete).toBe(false);
+      expect(out.args[0]).toBe(big);
       expect(rssMiB).toBeLessThan(32);
+      expect(atLimit.complete).toBe(true);
+      expect(atLimit.args[0]).not.toBe(edge);
+      expect(Buffer.compare(Buffer.from((atLimit.args[0] as ArrayBufferView).buffer), Buffer.from(edge.buffer))).toBe(0);
+      expect(Object.getPrototypeOf(atLimit.args[0])).toBe(Object.getPrototypeOf(edge));
     }
   });
 
@@ -762,6 +766,110 @@ const ACME = 'companies/acme-example';
     // With sampling on the change reaches the write (the named residual), and the wait ends with the read's statement limit, never with the lock.
     expect(on.note).toBe('changed');
     expect(on.waited).toBeLessThan(HOLD_MS - 1_000);
+  }, 120_000);
+
+  // Review p11 (ruling EMBER-lane12:1810-PST A): with sampling on, a saved write is the same as with sampling off, with no caller action.
+  test('(p11-3) a held driver statement whose JSONB parameter has a getter runs that getter once, as with sampling off, and saves the same value', async () => {
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
+        const lock = await lockLinks(f.e, rate === 1);
+        let reads = 0;
+        await wrapped.transaction(async (tx: BrainEngine) => {
+          const gate = closeGate(tx);
+          if (rate) await untilAsync(lock.reading);
+          const payload = { get n() { reads += 1; return reads; } };
+          const call = Promise.resolve((tx as unknown as { sql: { unsafe: (t: string, p: unknown[]) => Promise<unknown> } }).sql.unsafe('UPDATE pages SET frontmatter = frontmatter || $2::jsonb WHERE slug = $1', [ALICE, payload]));
+          await new Promise((r) => setTimeout(r, 0));
+          lock.release();
+          await Promise.all([gate, call]);
+        });
+        await lock.locker;
+        const fm = (await f.e.executeRaw<{ fm: unknown }>('SELECT frontmatter AS fm FROM pages WHERE slug = $1', [ALICE]))[0]!.fm;
+        return { n: (typeof fm === 'string' ? JSON.parse(fm) : fm as Record<string, unknown>).n ?? null, reads };
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off).toEqual({ n: 1, reads: 1 });
+    expect(on).toEqual(off);
+  }, 120_000);
+
+  test('(p11-4) a held driver statement whose JSONB parameter holds a typed array with an own named key saves that key, as with sampling off; the copy never drops it', async () => {
+    const { copyArgs } = await import('../../src/shadow/write-capture.ts');
+    const tagged = () => { const u = Uint8Array.of(7); (u as unknown as { unit: string }).unit = 'ms'; const b = Buffer.from([7]); (b as unknown as { unit: string }).unit = 'ms'; return { u, b }; };
+    const probe = tagged();
+    expect(copyArgs([probe.u]).complete).toBe(false);
+    expect(copyArgs([probe.u]).args[0]).toBe(probe.u);
+    expect(copyArgs([probe.b]).args[0]).toBe(probe.b);
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
+        const lock = await lockLinks(f.e, rate === 1);
+        await wrapped.transaction(async (tx: BrainEngine) => {
+          const gate = closeGate(tx);
+          if (rate) await untilAsync(lock.reading);
+          const call = tx.executeRaw('UPDATE pages SET frontmatter = frontmatter || $2::jsonb WHERE slug = $1', [ALICE, { blob: tagged().u }] as never);
+          await new Promise((r) => setTimeout(r, 0));
+          lock.release();
+          await Promise.all([gate, call]);
+        });
+        await lock.locker;
+        const fm = (await f.e.executeRaw<{ fm: unknown }>('SELECT frontmatter AS fm FROM pages WHERE slug = $1', [ALICE]))[0]!.fm;
+        return (typeof fm === 'string' ? JSON.parse(fm) : fm as Record<string, unknown>).blob ?? null;
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off).toEqual({ 0: 7, unit: 'ms' });
+    expect(on).toEqual(off);
+  }, 120_000);
+
+  test('(p11-1) a sampled removeLinksByPagesAndSource whose page list its caller changes right after the call removes the links sampling off removes, outside and inside a transaction', async () => {
+    const run = async (rate: 0 | 1, inTx: boolean) => {
+      const f = await fresh();
+      try {
+        await f.e.addLink(ALICE, ACME, 'alice to acme', 'knows', 'manual');
+        await f.e.addLink(ACME, ALICE, 'acme to alice', 'knows', 'manual');
+        const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
+        let removed = -1;
+        const write = async (e: BrainEngine) => { const pages = [{ slug: ALICE, source_id: 'default' }]; const call = e.removeLinksByPagesAndSource(pages, { linkSource: 'manual' }); pages[0]!.slug = ACME; removed = await call; };
+        if (inTx) await wrapped.transaction(write); else await write(wrapped);
+        if (rate) await until(() => ofOp(inbox, 'removeLinksByPagesAndSource').length >= 1);
+        const left = await f.e.executeRaw<{ f: string }>(`SELECT f.slug AS f FROM links l JOIN pages f ON f.id = l.from_page_id WHERE l.link_source = 'manual' ORDER BY 1`);
+        return { removed, left: left.map((r) => r.f) };
+      } finally { await f.close(); }
+    };
+    for (const inTx of [false, true]) {
+      const off = await run(0, inTx); const on = await run(1, inTx);
+      expect({ inTx, off }).toEqual({ inTx, off: { removed: 1, left: [ALICE] } });
+      expect({ inTx, on }).toEqual({ inTx, on: off });
+    }
+  }, 120_000);
+
+  test('(p11-5) a sampled putPage in a transaction whose caller changes opts.inline right after the call keeps the savepoint sampling off opens: a failed write it catches leaves the transaction usable', async () => {
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        await f.e.executeRaw(`ALTER TABLE pages ADD CONSTRAINT p11_refused_title CHECK (title <> 'refused title')`);
+        const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
+        let caught = ''; let failed = '';
+        try {
+          await wrapped.transaction(async (tx: BrainEngine) => {
+            const opts = { inline: false };
+            const call = tx.putPage(ALICE, { type: 'person', title: 'refused title', compiled_truth: 'body', timeline: '' } as never, opts as never);
+            opts.inline = true;
+            try { await call; } catch (error) { caught = String((error as Error)?.message).slice(0, 40); }
+            await tx.executeRaw('UPDATE pages SET emotional_weight = 0.5 WHERE slug = $1', [ACME]);
+          });
+        } catch (error) { failed = String((error as Error)?.message).slice(0, 60); }
+        return { caught: caught !== '', failed, weights: await weightsOf(f.e) };
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off.caught).toBe(true);
+    expect(off.failed).toBe('');
+    expect(on).toEqual(off);
   }, 120_000);
 
   test('(r4) a frontmatter date of a Date subclass is stored as the caller\'s own class writes it, and the sample is uncopyable_args', async () => {
