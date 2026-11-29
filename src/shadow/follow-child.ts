@@ -170,6 +170,8 @@ export class FollowChild {
   private readonly deferred = new Map<string, { first: number; n: number }>();
   /** Whether this child owned the store when it last looked: a false-to-true change is a promotion (`owner()`). */
   private wasOwner = false;
+  /** A promotion whose invalid coverage is not on disk yet: every write is flushed, and none is throttled, until one lands. */
+  private promotionUnflushed = false;
   /** Counts everything that can change what the store holds or whether it is covered; a stable read needs it unmoved (`barrier`, `exclusive`). */
   private changes = 0;
   private foreignOffset = 0;
@@ -302,7 +304,14 @@ export class FollowChild {
   /** Whether this child owns the Rust store now; a child that becomes the owner first takes in the last owner's lag evidence (`promoted`). */
   private owner(): boolean {
     const owns = this.o.owner();
-    if (owns && !this.wasOwner) { this.wasOwner = true; this.promoted(); } else if (!owns) this.wasOwner = false;
+    if (owns && !this.wasOwner) {
+      this.wasOwner = true;
+      this.promoted();
+      // Until this write lands, follower.json is the last owner's and may still show its coverage valid: it goes out
+      // flushed now, before the caller awaits anything (the store's open). A failed write is retried by every later one.
+      this.promotionUnflushed = true;
+      this.write(true, true);
+    } else if (!owns) this.wasOwner = false;
     return owns;
   }
 
@@ -769,20 +778,22 @@ export class FollowChild {
    * False only when the write was attempted and failed. `durable`: flushed to disk before it returns (`writeFollowerFile`).
    * Every write is durable while the file holds a fingerprint mismatch, a failed probe or a failed allocator check
    * (`holdsVeto`), so no later write (a heartbeat, the close) replaces the flushed evidence with a file a power loss could
-   * leave empty.
+   * leave empty. After a promotion every write is also durable and unthrottled until one lands (`promotionUnflushed`).
    */
   private write(force: boolean, durable = false): boolean {
     const file = this.file;
     if (!file || !this.owner()) return true;
-    durable ||= holdsVeto(file);
+    durable ||= holdsVeto(file) || this.promotionUnflushed;
     const at = this.now();
-    if (!force && at - this.lastWrite < WRITE_EVERY_MS) return true;
+    if (!force && !this.promotionUnflushed && at - this.lastWrite < WRITE_EVERY_MS) return true;
     this.lastWrite = at;
     file.updated_at = new Date(at).toISOString();
     if (this.seal) file.seal = { ...this.seal, at: file.updated_at }; else delete file.seal;
     if (this.deferred.size) file.pending_lag = Object.fromEntries([...this.deferred].map(([relation, mark]) => [relation, { ...mark }])); else delete file.pending_lag;
     file.queue_depth = this.servingQueued + this.depth;
     file.lag_ms = this.waiting.length ? Math.max(0, at - Math.min(...this.waiting)) : 0;
-    try { writeFollowerFile(this.o.dir, file, { durable }); return true; } catch { return false; /* a full disk loses the status, never the follower */ }
+    try { writeFollowerFile(this.o.dir, file, { durable }); } catch { return false; /* a full disk loses the status, never the follower */ }
+    this.promotionUnflushed = false;
+    return true;
   }
 }
