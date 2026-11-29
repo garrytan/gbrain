@@ -361,6 +361,50 @@ d('the seal change token on Postgres', () => {
       await finish(sql, 'psql-config-order');
       expect(await sealAt(basis)).toEqual({ refused: 'writes_since_verified' });
     }, 60_000);
+
+    // The comparison is stateless: a config write that lands after the second read's snapshot (while the child answers the
+    // digest) is not seen by that read, but the committed seal is then re-read by every later check, which compares the
+    // primary's config with the copy's again. The copy never applied the write, so the later check refuses.
+    test('a config write that lands while the second confirmation read waits on the child is refused at the next close and the next start', async () => {
+      await engine.executeRaw(setting);
+      const basis = (await readBasis())!;
+      await copyNow();
+      let digestCalls = 0;
+      const { calls, rpc: fake } = fakeRpc(basis);
+      const inner = fake as unknown as (method: string, args: Record<string, unknown>) => Promise<unknown>;
+      const rpc = (async (method: string, args: Record<string, unknown> = {}) => {
+        if (method === 'relationDigest' && ++digestCalls === 2) {
+          const answer = await inner(method, args); // the copy as it stood before the write
+          const sql = connection('psql-config-in-window');
+          await sql.unsafe("UPDATE config SET value = 'mallory' WHERE key = 'access.owner_member'");
+          await finish(sql, 'psql-config-in-window');
+          return answer;
+        }
+        return inner(method, args);
+      }) as never;
+      expect(await confirmSeal({ ...deps(), rpc })).toEqual({ doubt: null, basis });
+      expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']); // the write was not seen by that read
+      expect(digestCalls).toBe(2);
+      expect(await configDigestNow()).not.toEqual(copy!); // the copy never applied it
+      expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
+      expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
+    }, 60_000);
+
+    // The copy's config is read in pages of 1,000 keys: a brain with more keys than a page must still seal when the copy
+    // matches, and a change on the last page must still be refused at both boundaries.
+    test('a config with more keys than one page seals when it matches the copy, and a change on the last page is refused', async () => {
+      await engine.executeRaw("INSERT INTO config (key, value) SELECT 'zz.page.' || lpad(g::text, 5, '0'), g::text FROM generate_series(1, 2500) g");
+      const basis = (await readBasis())!;
+      await copyNow();
+      expect(copy!.rows).toBeGreaterThan(2_000);
+      expect(await sealAt(basis)).toEqual({ token: basis });
+      expect(await quietSince(deps(), basis)).toEqual({ ok: true });
+      const sql = connection('psql-config-last-page');
+      await sql.unsafe("UPDATE config SET value = 'changed' WHERE key = 'zz.page.02500'");
+      await finish(sql, 'psql-config-last-page');
+      expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
+      expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
+    }, 60_000);
   });
 
   test('control: nothing changed, the seal is confirmed and no revoke follows', async () => {

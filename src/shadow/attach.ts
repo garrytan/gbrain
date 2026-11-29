@@ -186,7 +186,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       // A close that does not seal tells the child why, so status names the reason.
       try {
         if (follower && sealDeps && supervisor.active() && supervisor.childPid !== null) {
-          let refused: string | null = !settled ? 'follower_not_settled' : !follower.idle() ? 'follower_not_idle' : !lost.flush() ? LOST_WRITE_UNRECORDED : null;
+          // A capped drain leaves a relation owed, which no seal is written over; the child's confirmation would queue behind the same stuck repair, so it is not asked.
+          let refused: string | null = capped ? 'drain_capped' : !settled ? 'follower_not_settled' : !follower.idle() ? 'follower_not_idle' : !lost.flush() ? LOST_WRITE_UNRECORDED : null;
           let token: string | null = null;
           if (!refused) {
             const pending = Symbol('pending');

@@ -265,8 +265,8 @@ A serving process closing with unrepaired relations waits up to 2 seconds for on
 close can take up to 2 s longer. A pass that does not finish in that time is stopped, and its relations stay owed to the
 next session. The close appends an `exit_cap` pass to `reconcile/passes.jsonl` (`error` is `exit_cap`, `unreconciled`
 lists the relations it gave up on), and the status reads `reconcile.state: error` until the next pass is logged; no
-readiness criterion reads that field. If the store is so slow that the shadow child never reads the close's seal line, the
-close writes no seal at all: the next session starts with an invalid watermark and a full obligation. That obligation is
+readiness criterion reads that field. When the wait runs out the close does not ask the child to confirm a seal (it would queue behind the same slow repair),
+and it tells the child the seal is refused (`drain_capped`), so the close writes no seal at all: the next session starts with an invalid watermark and a full obligation. That obligation is
 not recorded per relation; only the `exit_cap` pass names them.
 
 On Postgres, shadow mode hooks every table in the brain's schema, including tables gbrain did not create; stop removes the

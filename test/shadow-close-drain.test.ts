@@ -57,7 +57,7 @@ function recordingStore(digest: () => Promise<void> = async () => undefined) {
 interface Session { rig: Rig; primary: PGLiteEngine; dir: string; held: (relation: string, text: string) => boolean; dirtied: string[]; page: { id: number; source_id: string } }
 
 /** `spawn`: a session with no child, whose supervisor reports every spawn it is asked for (the child never starts). */
-async function open(digest?: () => Promise<void>, spawn?: () => never): Promise<Session> {
+async function open(digest?: () => Promise<void>, spawn?: () => never, checks: typeof sealChecks = sealChecks): Promise<Session> {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-'));
   const dataDir = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-db-'));
   cleanups.push(() => { rmSync(dir, { recursive: true, force: true }); rmSync(dataDir, { recursive: true, force: true }); });
@@ -68,7 +68,7 @@ async function open(digest?: () => Promise<void>, spawn?: () => never): Promise<
   await primary.connect({ engine: 'pglite', database_path: dataDir } as never);
   await primary.initSchema();
   const { store, held } = recordingStore(digest);
-  const rig = await startRig({ primary, dir, state: STATE as never, store: store as never, attach: { sealChecks }, ...(spawn ? { supervisor: { spawn } } : {}) });
+  const rig = await startRig({ primary, dir, state: STATE as never, store: store as never, attach: { sealChecks: checks }, ...(spawn ? { supervisor: { spawn } } : {}) });
   cleanups.push(() => { rig.attached.supervisor.stop(); rig.attached.reconciler?.stop(); });
   const reconciler = rig.attached.reconciler!;
   const dirtied: string[] = [];
@@ -255,6 +255,28 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     const took = Date.now() - started;
     expect(took).toBeGreaterThanOrEqual(DRAIN_AT_CLOSE_MS - 100); // it did wait the bound
     expect(took).toBeLessThan(DRAIN_AT_CLOSE_MS + 500);
+  }, 60_000);
+
+  // The seal question goes to the same child whose repair is stuck, so it queues behind that repair: after a capped drain
+  // the close must not ask it (a seal over an owed relation is refused anyway), or the close adds a second wait. With a
+  // follower that settles in 1.5 s, drain (2 s) plus an asked confirmation (2 s) would pass the 5 s PGLite budget.
+  test('a stuck-store close does not ask the stuck child to confirm a seal it will refuse: it fits the PGLite 5 s budget with a slow follower', async () => {
+    const never = gate();
+    const confirmAsked: number[] = [];
+    const queuedBehindRepair = { mark: sealChecks.mark, confirm: () => { confirmAsked.push(Date.now()); return never.wait.then(() => ({ doubt: null })); } };
+    const s = await open(() => never.wait, undefined, queuedBehindRepair);
+    cleanups.push(() => never.open());
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    const follower = s.rig.attached.follower!;
+    const settle = follower.settle.bind(follower);
+    follower.settle = async () => { await sleep(1_500); return settle(); };
+    const askedBefore = confirmAsked.length; // the child's own start may have asked once already
+    const started = Date.now();
+    await withEnv({ GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: undefined }, () => s.primary.disconnect()); // rejects PgliteClosingError past the budget
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(confirmAsked).toHaveLength(askedBefore);
+    expect(readFollowerFile(s.dir)!.seal).toBeUndefined();
   }, 60_000);
 
   // PR 10623's `exit_cap` record (src/shadow/reconcile.ts `drainDirty`), field for field and in its key order: one dirty line
