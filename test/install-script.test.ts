@@ -240,7 +240,7 @@ describe.skipIf(TARGET === null)('scripts/install.sh', () => {
     const ok = await run(['--json', '--unattended', '--setup', 'codex']);
     expect(ok.code).toBe(0);
     expect(ok.doc).toMatchObject({ ok: true, setup: 'codex', setup_result: { status: 'ok' } });
-    expect(ok.log()).toContain(`run setup codex --gbrain-bin ${ok.bin} --no-providers --history none --json`);
+    expect(ok.log()).toContain(`run setup codex --gbrain-bin ${ok.bin} --history none --json`);
     expect(ok.log()).not.toContain('run init');
     expect(ok.doc).toMatchObject({ brain: 'setup' });
     expect(ok.log()).toContain('stdin closed');
@@ -250,6 +250,17 @@ describe.skipIf(TARGET === null)('scripts/install.sh', () => {
     expect(bad.doc.fix).toContain(`setup codex --gbrain-bin ${bad.bin}`);
     expect(bad.doc.fix).not.toContain('claude-code');
     expect(bad.doc.child).toEqual({ status: 'ok', receipt: 'r-123' });
+  });
+
+  test('a reinstall with --setup never overrides the provider choice setup already recorded', async () => {
+    mode = { archive: false, raw: true, attest: 'ok' };
+    const first = await run(['--json', '--unattended', '--setup', 'claude-code']);
+    expect(first.code).toBe(0);
+    const again = await sh(['bash', SCRIPT, '--prefix', join(first.home, 'bin'), '--json', '--unattended', '--setup', 'claude-code'], envFor(first.home));
+    expect(again.code).toBe(0);
+    const setups = first.log().split('\n').filter(l => l.startsWith('run setup '));
+    expect(setups.length).toBe(2);
+    for (const line of setups) expect(line).not.toContain('--no-providers');
   });
 
   test('gbrain registry exits (10 pending, 3 needs the user, 13 verify pending) pass through with the child document', async () => {

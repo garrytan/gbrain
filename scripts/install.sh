@@ -5,7 +5,7 @@
 #
 # Installs the gbrain release binary for darwin-arm64 or linux-x64 (glibc) into ~/.local/bin (or --prefix), then
 # creates a keyless local brain (PGLite, no embedding provider) unless one exists; with --setup, gbrain setup
-# claude-code or codex does that (--no-providers keeps it keyless) and connects the agent. It needs no Bun, no git and
+# claude-code or codex does that (keyless unless the user already accepted providers) and connects the agent. It needs no Bun, no git and
 # no API key.
 #
 # Trust: before any downloaded byte is unpacked or run, its SHA-256 must appear as a subject of a build-provenance
@@ -245,8 +245,9 @@ relay_child() {
   exit "$1"
 }
 
-# With --setup, setup owns brain creation (it keeps an existing brain and writes its own receipt), kept keyless by
-# --no-providers; without it, a keyless PGLite init runs here unless a brain exists.
+# With --setup, setup owns brain creation (it keeps an existing brain and writes its own receipt); it stays keyless by
+# default and keeps a provider choice the user already made, so no --no-providers here. Without --setup, a keyless
+# PGLite init runs here unless a brain exists.
 brain=skipped
 has_brain=0
 [ -f "$brain_home/config.json" ] && grep -Eq '"(engine|database_path|database_url)"' "$brain_home/config.json" && has_brain=1
@@ -279,7 +280,7 @@ init_doc=null
 [ "$json" = 1 ] && [ "$brain" = created ] && init_doc="$(child_doc "$tmp/init.json")"
 if [ "$brain" = setup ]; then
   say "Connecting $harness..."
-  set -- setup "$harness" --gbrain-bin "$bin" --no-providers
+  set -- setup "$harness" --gbrain-bin "$bin"
   if [ "$import_history" = 1 ]; then set -- "$@" --history latest; elif [ "$unattended" = 1 ]; then set -- "$@" --history none; fi
   input=/dev/null
   if [ "$unattended" = 0 ] && (exec < /dev/tty) 2>/dev/null; then input=/dev/tty; fi
