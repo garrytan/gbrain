@@ -60,8 +60,8 @@ export const READINESS_POLICY: ReadinessPolicy = {
   shadow_min: { kind: 'days', days: DEFAULT_SHADOW_MIN_DAYS },
   approved_by: 'D14 (docs/designs/RUST_ENGINE.md "Swap readiness")',
   overrides: [{
-    // C1 of the Dec 1 swap ask (the maintainer, "Do it", 2026-11-21 at 1:17 PM PST, Slack channel C0CJDTJG5PE,
-    // thread 1795295460.046919, message 1795295827.787139) kept the Dec 1 opt-in swap with a dated 5-day override of
+    // C1 of the Dec 1 swap ask (the maintainer's dated ruling, "Do it", 2026-11-21 at 1:17 PM PST) kept the Dec 1
+    // opt-in swap with a dated 5-day override of
     // criterion 1. A1 (below) applies it to every opt-in brain until the end of Dec 8 PST: `brain_ref` null means every
     // brain without managed storage, and the expiry is 2026-12-09 at 12:00 AM PST.
     id: 'c1-dec1-swap',
@@ -70,7 +70,7 @@ export const READINESS_POLICY: ReadinessPolicy = {
     expires: '2026-12-09T08:00:00.000Z',
     ruling: {
       words: 'Do it', by: 'the maintainer', at: '2026-11-25 at 3:20 PM PST',
-      place: 'Slack channel C0CJDTJG5PE, thread 1795647713.176099, message 1795648831.786269 (A1)',
+      place: 'maintainer ruling (2026-11-25, A1)',
     },
   }],
 };
