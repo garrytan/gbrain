@@ -474,8 +474,8 @@ fn kept_text_fields(key: &[u8]) -> &'static [KeptText] {
 
 /// `completeness::text` of a generation record written before `completeness_text` but with
 /// `fence_text`: the value's text with its `fence` entry read from `fence_text`, so the scan still
-/// sees the fence digits it found when it scanned `fence_text` itself. None for any other field
-/// or record.
+/// sees the fence digits it found when it scanned `fence_text` itself (as written, when it holds a
+/// number past Postgres's numeric range). None for any other field or record.
 fn fence_kept_completeness(
     kept: &[KeptText],
     field: &str,
@@ -485,7 +485,10 @@ fn fence_kept_completeness(
     if field != "completeness" || !kept.iter().any(|(_, text)| *text == "fence_text") {
         return None;
     }
-    let fence = pg_jsonb::parse(record.get("fence_text")?.as_str()?)?;
+    let saved = record.get("fence_text")?.as_str()?;
+    // A fence number past Postgres's numeric range, written before the writer refused one, keeps
+    // the saved text: the scan read that text when it scanned `fence_text` itself.
+    let fence = pg_jsonb::parse(saved).unwrap_or_else(|| Jsonb::Saved(saved.to_string()));
     let Jsonb::Object(mut entries) = pg_jsonb::parse(&value.to_string())? else {
         return None;
     };
@@ -1096,6 +1099,29 @@ mod tests {
                 ("source_id", "default"),
                 ("content_hash", "abc123")
             ]
+        );
+    }
+
+    #[test]
+    fn an_old_fence_past_the_numeric_scale_keeps_its_saved_text() {
+        // A generation written before the writer refused numbers Postgres cannot store keeps
+        // `fence_text` with more fraction digits than `numeric` takes. The scan reads that saved
+        // text as written, as it did when it scanned `fence_text` itself, not the rounded value.
+        let generation = [keys::DERIVED_GENERATION, 0x01, 0, 0, 0, 0, 0, 0, 0, 1];
+        let tiny = format!("0.{}5551212", "0".repeat(16_400));
+        let fence = format!(r#"{{"tiny": {tiny}}}"#);
+        let record = json!({
+            "completeness": {"scale": 2, "fence": {"tiny": 0.0}},
+            "fence_text": fence,
+        });
+        let (cols, _) = text_columns("h/h", &generation, record.to_string().as_bytes());
+        assert_eq!(
+            cols,
+            vec![(
+                "completeness".to_string(),
+                format!(r#"{{"fence": {fence}, "scale": 2}}"#),
+                "jsonb"
+            )]
         );
     }
 

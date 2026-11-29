@@ -18,6 +18,10 @@ pub(crate) enum Jsonb {
     String(String),
     Array(Vec<Jsonb>),
     Object(Vec<(String, Jsonb)>),
+    /// A jsonb text saved as Postgres printed it, printed as written. It holds a value this
+    /// reader does not take (a number past `numeric_text`'s range written before the writer
+    /// refused one), so it is never built from parsed input.
+    Saved(String),
 }
 
 impl Jsonb {
@@ -40,7 +44,7 @@ impl Jsonb {
         match self {
             Jsonb::Null => out.push_str("null"),
             Jsonb::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Jsonb::Number(n) => out.push_str(n),
+            Jsonb::Number(n) | Jsonb::Saved(n) => out.push_str(n),
             Jsonb::String(s) => out.push_str(&Value::String(s.clone()).to_string()),
             Jsonb::Array(items) => {
                 out.push('[');

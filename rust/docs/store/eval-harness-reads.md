@@ -45,7 +45,8 @@ The store has no SQL catalog, so the catalog reads and the text scan answer from
   (`KEPT_TEXT`: a generation's `completeness_text`, `held_context_text` and `proposal_text`) is read
   from that text, so the scale (`8675309.00`) and Postgres's key order match, and the kept text
   fields are not columns; a generation written before `completeness_text` reads its `fence` entry
-  from `fence_text`, so the fence digits stay findable; any other number or
+  from `fence_text`, so the fence digits stay findable (as saved, when the saved text holds a number
+  past Postgres's `numeric` range, written before the writer refused one); any other number or
   boolean is a SQL number or boolean column, not text. A string field that a SQL engine keeps in a
   column that is not text is not read either: a link transition's `occurred_on` and a link
   relationship's `valid_ranges`, `first_start`, `last_start` and `last_end` (`NOT_TEXT_FIELDS`). A config row is raw text (it may parse as
