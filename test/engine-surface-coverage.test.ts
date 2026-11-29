@@ -636,7 +636,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // The enforced member CLI's pre-write and output-guard reads (engine-sql/page-mutation-reads.ts).
   'readStoredPageLabels', 'readMemberPageReadable', 'readSlugFolderRules', 'readHiddenPageSlugs',
   // The shared-skill catalog, members and delivery batches (engine-sql/shared-skill-members.ts).
-  'readSharedSkillCatalogIdentity', 'listSharedSkillCatalogHeads', 'readSharedSkillPolicyRow', 'writeSharedSkillPolicy', 'writeSharedSkillRevision',
+  'readSharedSkillCatalogIdentity', 'listSharedSkillCatalogHeads', 'readSharedSkillPackRow', 'readSharedSkillPolicyRow', 'writeSharedSkillPolicy', 'writeSharedSkillRevision',
   'readSharedSkillRevision', 'listSharedSkillFollowSources', 'lockSharedSkillBrainId', 'readSharedSkillMember', 'countSharedSkillMembers',
   'enrollSharedSkillMember', 'rebindSharedSkillMember', 'leaveSharedSkillMember', 'issueSharedSkillDeliveryBatch', 'readSharedSkillDeliveryBatch',
   'acknowledgeSharedSkillDeliveryBatch',
