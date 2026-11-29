@@ -96,7 +96,7 @@ import { effectiveVisibility, folderRestricted } from '../search/private-visibil
 import { OperationError } from '../ops/contract.ts';
 import { isOpPageSlug } from '../ops/context.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
-import { atomBatchApplied, atomBatchChat, atomBatchDetails, atomBatchOrigin, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch.ts';
+import { atomBatchAnswered, atomBatchApplied, atomBatchChat, atomBatchDetails, atomBatchOrigin, atomBatchSummary, discoverAroundAtomBatches, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch.ts';
 import type { BatchLaneDeps } from '../ai/batch/lane.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
@@ -774,13 +774,8 @@ export async function runPhaseExtractAtoms(
       ...page, identity: await readAtomPageIdentity(engine, sourceId, page),
     })));
   } else {
-    // #9820: pages with a stored batch answer come first; pages still in a batch do not use the discovery window.
-    const ready = batchRun.readySlugs.length ? await discoverExtractablePages(engine, sourceId, batchRun.readySlugs, batchRun.readySlugs.length, { signal: opts.signal, stopSignal: opts.stopSignal }) : [];
-    const rest = batchRun.replayOnly ? [] : await discoverExtractablePages(engine, sourceId, opts.affectedSlugs,
-      await resolvePageDiscoveryLimit(engine) + batchRun.inFlightPageIds.size, { signal: opts.signal, stopSignal: opts.stopSignal });
-    const inFlight = rest.filter(page => page.identity && batchRun.inFlightPageIds.has(page.identity.pageId));
-    batchRun.pending += inFlight.length;
-    pages = [...ready, ...rest.filter(page => !inFlight.includes(page) && !ready.some(r => r.slug === page.slug))];
+    pages = await discoverAroundAtomBatches(batchRun, (slugs, limit) => discoverExtractablePages(engine, sourceId, slugs, limit, { signal: opts.signal, stopSignal: opts.stopSignal }),
+      opts.affectedSlugs, await resolvePageDiscoveryLimit(engine)); // #9820: stored batch answers first; pages still in a batch skip the window
   }
 
   // 2. Apply transcript-side source-hash idempotency in ONE batch query
@@ -1025,6 +1020,7 @@ export async function runPhaseExtractAtoms(
   /** Large pages A7: a page's watermark moves past the text this item read once its writes committed (a pending batch keeps the old one). */
   async function commitAtomsWatermark(item: ExtractAtomsItem, input: ExtractAtomsInput, published: readonly { state: string }[]): Promise<void> {
     if (item.kind === 'page' && item.identity && input.plan && published.every(receipt => receipt.state === 'committed')) await commitExtractionPlan(engine, item.identity.pageId, input.plan);
+    await atomBatchApplied(batchRun, item, published); // #9820: a replayed batch answer is consumed here
   }
 
   /**
@@ -1080,6 +1076,7 @@ export async function runPhaseExtractAtoms(
   // gbrain#4148 content-deterministic classes: hash-keyed bounded tombstone (v146: transcripts too).
   async function recordDeterministicFailure(item: WorkItem, source: string, error: string): Promise<void> {
     hardFailureCount++;
+    await atomBatchApplied(batchRun, item); // #9820: a replayed answer that fails deterministically is consumed too
     const failCount = await recordItemFailureCount(item);
     failures.push({ source, error: error + (failCount != null ? ` (consecutive failure ${failCount} on this content)` : '') });
     if (failCount == null || failCount < MAX_DETERMINISTIC_FAILURES || opts.dryRun) return;
@@ -1111,7 +1108,6 @@ export async function runPhaseExtractAtoms(
     // #6503: a cut item is extracted once from its head and gets a partial
     // disposition instead of a completion stamp (extract-atoms-input.ts).
     let origin: AtomOrigin | null = null;
-    let batchItemId: number | null = null; // #9820: the ledger item whose stored answer this item replays
     try {
       const input = item.kind === 'page'
         ? extractAtomsInput(item, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored,
@@ -1142,15 +1138,13 @@ export async function runPhaseExtractAtoms(
       const cutLine = truncated ? inputTruncatedLine(originLabel, input, maxInputChars) : null; // A7: a complete appended-tail read prints nothing
       if (cutLine) { inputTruncated++; console.error(cutLine); } // counted only for a model call
       if (await sourceAtomPolicySkip(engine, sourceId)) { stoppedEarly = true; break; } // #9888: read at dispatch, so an opt-out sends nothing more
-      const answered = await atomBatchChat(batchRun, atomBatchOrigin(item), item.kind === 'page' ? item.slug : null, {
+      const result = await atomBatchChat(batchRun, item, {
         model: extractModel,
         ...atomsPrompt(dateGrounding, originLabel, promptContent),
         maxTokens: maxOutputTokens, responseSchema: ATOMS_RESPONSE_SCHEMA,
         abortSignal: opts.signal,
-      }, { private: visibility === 'private' }, chat);
-      if (answered.kind !== 'answer') continue; // #9820: queued for a batch (not stamped) or no stored answer in a replay-only run
-      const result = answered.result;
-      batchItemId = answered.itemId;
+      }, visibility === 'private', chat);
+      if (!result) continue; // #9820: queued for a batch (not stamped), or no stored answer in a replay-only run
       // Post-await yield: closes the "long LLM call past TTL" hazard
       // codex flagged. The 30s throttle inside maybeYield bounds the
       // actual refresh rate so this is cheap when calls are fast.
@@ -1158,7 +1152,7 @@ export async function runPhaseExtractAtoms(
       llmHalt.reset();
       // #4540: optional per-item pacing between successful LLM calls.
       // setTimeout (not setImmediate) so the lock-refresh interval fires.
-      if (pacingMs > 0 && batchItemId === null) await abortableSleep(pacingMs, opts.signal);
+      if (pacingMs > 0 && !atomBatchAnswered(batchRun, item)) await abortableSleep(pacingMs, opts.signal);
       throwIfAborted(opts.signal, 'extract_atoms');
 
       estimatedSpendUsd = budgetTracker.totalSpent;
@@ -1170,7 +1164,6 @@ export async function runPhaseExtractAtoms(
         if (parseOutcome.stopped) stoppedOutputs++; else malformedOutputs++;
         if (!opts.dryRun && managed && origin) writeRequests.push(...await publishManagedAtoms(engine, managed, origin, [], parseOutcome.reason));
         await recordDeterministicFailure(item, originLabel, parseOutcome.stopped ? parseOutcome.reason : `malformed model output: ${parseOutcome.reason}`);
-        await atomBatchApplied(batchRun, batchItemId);
         continue;
       }
       const atoms = parseOutcome.atoms;
@@ -1204,7 +1197,6 @@ export async function runPhaseExtractAtoms(
           else if (!origin && item.kind === 'page') await stampAtomsScanHash(item, input.inputSha256);
           else if (!origin && item.kind === 'transcript') await stampTranscriptTombstone(engine, sourceId, item.filePath, item.contentHash);
           await commitAtomsWatermark(item, input, published);
-          await atomBatchApplied(batchRun, batchItemId, published);
         }
         if (item.kind === 'transcript') transcriptsProcessed++;
         else pagesProcessed++;
@@ -1346,7 +1338,6 @@ export async function runPhaseExtractAtoms(
           if (published.some(receipt => receipt.state !== 'committed')) writesPending++;
           totalAtomsExtracted += managedAtoms.length;
           await commitAtomsWatermark(item, input, published);
-          await atomBatchApplied(batchRun, batchItemId, published);
         } else {
         throwIfAborted(opts.signal, 'extract_atoms');
         const renamed = item.kind === 'page' && !truncated ? await retireRenamedOriginAtoms(engine, sourceId, item, { runId, originLabel, signal: opts.signal }) : [];
@@ -1356,7 +1347,6 @@ export async function runPhaseExtractAtoms(
         if (truncated) await recordPartialDisposition(engine, sourceId, item, maxInputChars);
         else if (item.kind === 'page') await stampAtomsScanHash(item, input.inputSha256);
         await commitAtomsWatermark(item, input, []);
-        await atomBatchApplied(batchRun, batchItemId);
         }
       } else {
         totalAtomsExtracted += atoms.length; // count for dry-run reporting
@@ -1422,8 +1412,8 @@ export async function runPhaseExtractAtoms(
       });
     }
   }
-  if (!opts.signal?.aborted) await submitAtomBatch(engine, sourceId, batchRun, opts.signal);
   });
+  if (!opts.signal?.aborted) await submitAtomBatch(engine, sourceId, batchRun, opts.signal);
   estimatedSpendUsd = budgetTracker.totalSpent;
 
   // v0.42 Wave B2: write extract receipt + rollup row when the phase
@@ -1484,8 +1474,7 @@ export async function runPhaseExtractAtoms(
       (transcriptsSkipped + pagesSkipped > 0
         ? ` (${transcriptsSkipped + pagesSkipped} budget-skipped)`
         : '') +
-      (inputTruncated > 0 ? ` (${inputTruncated} input-truncated: the model did not read the tail)` : '') +
-      (batchRun.pending > 0 ? ` (${batchRun.pending} waiting on a batch)` : ''),
+      (inputTruncated > 0 ? ` (${inputTruncated} input-truncated: the model did not read the tail)` : '') + atomBatchSummary(batchRun),
     details: {
       atoms_extracted: totalAtomsExtracted,
       transcripts_processed: transcriptsProcessed,
@@ -1509,8 +1498,7 @@ export async function runPhaseExtractAtoms(
       model: extractModel,
       budget_exhausted: budgetExhausted,
       source_id: sourceId,
-      dry_run: opts.dryRun ?? false,
-      ...atomBatchDetails(batchRun),
+      dry_run: opts.dryRun ?? false, ...atomBatchDetails(batchRun),
     },
   }, atomFiles, 'atom'), sourceRouting, sourceId, 'extract_atoms');
 }

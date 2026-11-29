@@ -219,3 +219,41 @@ export async function heldUsd(db: Raw, sourceId: string | null): Promise<number>
       WHERE state = ANY($1::text[]) AND state <> 'collected' AND ($2::text IS NULL OR source_id=$2)`, [[...OPEN_BATCH_STATES], sourceId]);
   return num(row?.usd);
 }
+
+/** Whether migration v346's ledger tables exist (a brain not yet migrated has no batch route). */
+export async function ledgerPresent(db: Raw): Promise<boolean> {
+  const [row] = await db.executeRaw<{ present: boolean }>(`SELECT to_regclass('model_batch_items') IS NOT NULL AND to_regclass('model_batches') IS NOT NULL AS present`);
+  return row?.present === true;
+}
+
+/** An answer whose origin settled elsewhere (its managed write committed) no longer keeps its text. */
+export async function settlePublishingOrigin(db: Raw, phase: BatchPhase, sourceId: string, origin: BatchOrigin): Promise<void> {
+  await db.executeRaw(
+    `UPDATE model_batch_items SET state='applied', result_body=NULL, applied_at=now(), updated_at=now()
+      WHERE phase=$1 AND source_id=$2 AND origin_kind=$3 AND origin_key=$4 AND state='publishing'`,
+    [phase, sourceId, origin.kind, origin.key]);
+}
+
+/** Sources holding stored answers the phase has not applied yet. */
+export async function sourcesWithAnswers(db: Raw, phase: BatchPhase): Promise<string[]> {
+  return (await db.executeRaw<{ source_id: string }>(
+    `SELECT DISTINCT source_id FROM model_batch_items WHERE phase=$1 AND state IN ('succeeded','publishing')`, [phase])).map(r => r.source_id);
+}
+
+/** Live page slugs for page ids of one source. */
+export async function livePageSlugs(db: Raw, sourceId: string, pageIds: readonly number[]): Promise<string[]> {
+  return (await db.executeRaw<{ slug: string }>(
+    `SELECT slug FROM pages WHERE source_id=$1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL`, [sourceId, [...pageIds]])).map(r => r.slug);
+}
+
+/** What the model_batches_stuck doctor check reports: batches that need a person or a pickup, and answers left unapplied for 3 days. */
+export async function stuckBatches(db: Raw): Promise<{ batches: BatchRow[]; unapplied: { source_id: string; items: number }[] }> {
+  const batches = (await db.executeRaw<Record<string, unknown>>(
+    `SELECT * FROM model_batches WHERE state IN ('unknown_submission','quarantined','preparing')
+        OR (state IN ('in_progress','ended') AND expires_at IS NOT NULL AND expires_at < now())
+      ORDER BY created_at`)).map(batchRow);
+  const unapplied = (await db.executeRaw<{ source_id: string; items: number }>(
+    `SELECT source_id, count(*)::int AS items FROM model_batch_items
+      WHERE state IN ('succeeded','publishing') AND updated_at < now() - interval '3 days' GROUP BY source_id ORDER BY source_id`)).map(r => ({ source_id: r.source_id, items: num(r.items) }));
+  return { batches, unapplied };
+}

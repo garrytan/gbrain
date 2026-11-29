@@ -20,7 +20,7 @@ export const BATCH_MAX_REQUESTS_KEY = 'ai.batch.max_requests';
 
 /** `batch` only when the owner set it; anything else is the normal route. */
 export async function extractAtomsRoute(engine: Pick<BrainEngine, 'getConfig'>): Promise<'sync' | 'batch'> {
-  const raw = await engine.getConfig(EXTRACT_ATOMS_ROUTE_KEY).catch(() => null);
+  const raw = await engine.getConfig(EXTRACT_ATOMS_ROUTE_KEY);
   return raw?.trim().toLowerCase() === 'batch' ? 'batch' : 'sync';
 }
 
@@ -47,6 +47,8 @@ export interface AtomBatchRun {
   applied: number;
   syncReasons: Record<string, number>;
   slugs: Map<string, string>;
+  /** Origin key -> ledger item id of each stored answer this run replayed and has not yet consumed. */
+  answered: Map<string, number>;
 }
 
 /**
@@ -56,7 +58,7 @@ export interface AtomBatchRun {
  */
 export async function startAtomBatchRun(engine: BrainEngine, sourceId: string, opts: { dryRun?: boolean; replayOnly?: boolean; deps?: BatchLaneDeps; signal?: AbortSignal }): Promise<AtomBatchRun> {
   const run: AtomBatchRun = { route: opts.replayOnly ? 'batch' : await extractAtomsRoute(engine), replayOnly: opts.replayOnly === true, lane: null, unavailable: null,
-    pickup: null, submit: null, readySlugs: [], inFlightPageIds: new Set(), readyTranscriptKeys: new Set(), pending: 0, applied: 0, syncReasons: {}, slugs: new Map() };
+    pickup: null, submit: null, readySlugs: [], inFlightPageIds: new Set(), readyTranscriptKeys: new Set(), pending: 0, applied: 0, syncReasons: {}, slugs: new Map(), answered: new Map() };
   if (opts.dryRun) return { ...run, route: 'sync' };
   run.pickup = await pickupBatches(engine, { phase: 'extract_atoms', sourceId, deps: opts.deps, signal: opts.signal }).catch(err => {
     console.error(`[extract_atoms] batch pickup failed (answers stay at the provider until the next run): ${err instanceof Error ? err.message : String(err)}`);
@@ -67,8 +69,7 @@ export async function startAtomBatchRun(engine: BrainEngine, sourceId: string, o
   const readyPageIds = ready.filter(i => i.origin_kind === 'page' && /^\d+$/.test(i.origin_key)).map(i => Number(i.origin_key));
   for (const i of ready) if (i.origin_kind === 'transcript') run.readyTranscriptKeys.add(i.origin_key);
   if (readyPageIds.length) {
-    run.readySlugs = (await engine.executeRaw<{ slug: string }>(
-      `SELECT slug FROM pages WHERE source_id=$1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL`, [sourceId, readyPageIds])).map(r => r.slug);
+    run.readySlugs = await ledger.livePageSlugs(engine, sourceId, readyPageIds);
   }
   for (const i of await ledger.itemsInState(engine, 'extract_atoms', sourceId, ['in_batch'])) {
     if (i.origin_kind === 'page' && /^\d+$/.test(i.origin_key)) run.inFlightPageIds.add(Number(i.origin_key));
@@ -76,10 +77,24 @@ export async function startAtomBatchRun(engine: BrainEngine, sourceId: string, o
   return run;
 }
 
+/**
+ * Discovery around the batch: pages with a stored answer come first, and pages
+ * still in a batch neither take the discovery window nor get asked again.
+ */
+export async function discoverAroundAtomBatches<P extends { slug: string; identity?: { pageId: number } | null }>(
+  run: AtomBatchRun, discover: (slugs: string[] | undefined, limit: number) => Promise<P[]>, affectedSlugs: string[] | undefined, limit: number,
+): Promise<P[]> {
+  const ready = run.readySlugs.length ? await discover(run.readySlugs, run.readySlugs.length) : [];
+  const rest = run.replayOnly ? [] : await discover(affectedSlugs, limit + run.inFlightPageIds.size);
+  const inFlight = rest.filter(page => page.identity && run.inFlightPageIds.has(page.identity.pageId));
+  run.pending += inFlight.length;
+  return [...ready, ...rest.filter(page => !inFlight.includes(page) && !ready.some(r => r.slug === page.slug))];
+}
+
 /** After the run's tracker exists: open the lane, or record why this run keeps the normal route. */
 export async function openAtomBatchLane(engine: BrainEngine, run: AtomBatchRun, opts: { sourceId: string; model: string; tracker: BudgetTracker | null; pricingOverrides?: PricingOverrides; deps?: BatchLaneDeps }): Promise<void> {
   if (run.route !== 'batch') return;
-  const configured = Number(await engine.getConfig(BATCH_MAX_REQUESTS_KEY).catch(() => null));
+  const configured = Number(await engine.getConfig(BATCH_MAX_REQUESTS_KEY));
   const opened = await openBatchLane(engine, { phase: 'extract_atoms', sourceId: opts.sourceId, model: opts.model, tracker: opts.tracker, pricingOverrides: opts.pricingOverrides,
     maxRequests: Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_MAX_REQUESTS, replayOnly: run.replayOnly, deps: opts.deps });
   if ('unavailable' in opened) {
@@ -90,25 +105,43 @@ export async function openAtomBatchLane(engine: BrainEngine, run: AtomBatchRun, 
   run.lane = opened;
 }
 
-export type AtomChatOutcome = { kind: 'answer'; result: ChatResult; itemId: number | null } | { kind: 'pending' } | { kind: 'skip' };
+type AtomBatchItem = Parameters<typeof atomBatchOrigin>[0];
 
-/** One item's model call: the lane when it can take it, else the normal route (never in a replay-only run). */
-export async function atomBatchChat(run: AtomBatchRun, origin: BatchOrigin, slug: string | null, chatOpts: ChatOpts, item: { private: boolean }, normal: (o: ChatOpts) => Promise<ChatResult>): Promise<AtomChatOutcome> {
-  if (!run.lane) return run.replayOnly ? { kind: 'skip' } : { kind: 'answer', result: await normal(chatOpts), itemId: null };
-  if (slug) run.slugs.set(origin.key, slug);
-  const outcome = await run.lane.chat(origin, chatOpts, item);
-  if (outcome.kind === 'pending') { run.pending++; return outcome; }
-  if (outcome.kind === 'skip') return outcome;
-  if (outcome.kind === 'answer') { run.applied++; return { kind: 'answer', result: outcome.result, itemId: outcome.itemId }; }
+/**
+ * One item's model call: a stored answer, the lane, or the normal route.
+ * Null means no answer this run: the request waits on a batch (the item is
+ * not stamped, so it comes back), or a replay-only run has nothing stored.
+ */
+export async function atomBatchChat(run: AtomBatchRun, item: AtomBatchItem, chatOpts: ChatOpts, isPrivate: boolean, normal: (o: ChatOpts) => Promise<ChatResult>): Promise<ChatResult | null> {
+  if (!run.lane) return run.replayOnly ? null : normal(chatOpts);
+  const origin = atomBatchOrigin(item);
+  if (item.kind === 'page') run.slugs.set(origin.key, item.slug);
+  const outcome = await run.lane.chat(origin, chatOpts, { private: isPrivate });
+  if (outcome.kind === 'pending') { run.pending++; return null; }
+  if (outcome.kind === 'skip') return null;
+  if (outcome.kind === 'answer') { run.applied++; run.answered.set(origin.key, outcome.itemId); return outcome.result; }
   run.syncReasons[outcome.reason] = (run.syncReasons[outcome.reason] ?? 0) + 1;
-  return run.replayOnly ? { kind: 'skip' } : { kind: 'answer', result: await normal(chatOpts), itemId: null };
+  return run.replayOnly ? null : normal(chatOpts);
 }
 
-/** The phase consumed a replayed answer; a publication that has not committed keeps the text until it does. */
-export async function atomBatchApplied(run: AtomBatchRun, itemId: number | null, published: readonly WriteReceipt[] = []): Promise<void> {
-  if (itemId === null || !run.lane) return;
-  const pending = published.some(r => r.state !== 'committed');
-  await run.lane.applied(itemId, published.length ? published.map(r => r.request_id).join(',') : null, pending);
+/** Whether this item's answer came from a batch (no provider call, so no pacing). */
+export function atomBatchAnswered(run: AtomBatchRun, item: AtomBatchItem): boolean {
+  return run.answered.has(atomBatchOrigin(item).key);
+}
+
+/** The phase consumed this item's replayed answer; a publication that has not committed keeps the text until it does. No-op for any other item. */
+export async function atomBatchApplied(run: AtomBatchRun, item: AtomBatchItem, published: readonly { state: string }[] = []): Promise<void> {
+  const key = atomBatchOrigin(item).key;
+  const itemId = run.answered.get(key);
+  if (itemId === undefined || !run.lane) return;
+  run.answered.delete(key);
+  const requestIds = published.map(r => (r as Partial<WriteReceipt>).request_id).filter(Boolean);
+  await run.lane.applied(itemId, requestIds.length ? requestIds.join(',') : null, published.some(r => r.state !== 'committed'));
+}
+
+/** The summary's batch suffix. */
+export function atomBatchSummary(run: AtomBatchRun): string {
+  return run.pending > 0 ? ` (${run.pending} waiting on a batch)` : '';
 }
 
 /**

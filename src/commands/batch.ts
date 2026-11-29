@@ -78,8 +78,7 @@ export async function batchCancel(engine: BrainEngine, args: string[]): Promise<
 /** One pickup pass: collect, then apply stored answers for every source that has them. */
 export async function pickupPass(engine: BrainEngine, sourceId: string | undefined): Promise<{ collected: PickupReport; applied: Record<string, number>; open: number }> {
   const collected = await pickupBatches(engine, { phase: 'extract_atoms', sourceId });
-  const sources = sourceId ? [sourceId] : (await engine.executeRaw<{ source_id: string }>(
-    `SELECT DISTINCT source_id FROM model_batch_items WHERE phase='extract_atoms' AND state IN ('succeeded','publishing')`)).map(r => r.source_id);
+  const sources = sourceId ? [sourceId] : await ledger.sourcesWithAnswers(engine, 'extract_atoms');
   const applied: Record<string, number> = {};
   const { runPhaseExtractAtoms } = await import('../core/cycle/extract-atoms.ts');
   for (const source of sources) {

@@ -130,8 +130,7 @@ export async function openBatchLane(engine: BrainEngine, opts: OpenLaneOpts): Pr
   const eligible = batchLaneEligibility(opts.model);
   if (!eligible.ok) return { unavailable: eligible.reason };
   if (!priceFor(opts.model, 'chat', opts.pricingOverrides)) return { unavailable: `no price is known for ${opts.model}, so its batch hold cannot be bounded` };
-  const [schema] = await engine.executeRaw<{ present: boolean }>(`SELECT to_regclass('model_batch_items') IS NOT NULL AS present`);
-  if (!schema?.present) return { unavailable: 'the batch ledger (migration v346) is not applied; run gbrain apply-migrations --yes' };
+  if (!await ledger.ledgerPresent(engine)) return { unavailable: 'the batch ledger (migration v346) is not applied; run gbrain apply-migrations --yes' };
   const grant = await ledger.hasSourceGrant(engine, opts.sourceId);
   return new BatchLane(engine, opts, eligible.apiKey, grant);
 }
@@ -196,10 +195,7 @@ export class BatchLane {
 
   /** An item settled elsewhere (its managed write committed, or its origin left the phase) no longer keeps its answer. */
   async settleOrigin(origin: BatchOrigin): Promise<void> {
-    await this.engine.executeRaw(
-      `UPDATE model_batch_items SET state='applied', result_body=NULL, applied_at=now(), updated_at=now()
-        WHERE phase=$1 AND source_id=$2 AND origin_kind=$3 AND origin_key=$4 AND state='publishing'`,
-      [this.opts.phase, this.opts.sourceId, origin.kind, origin.key]);
+    await ledger.settlePublishingOrigin(this.engine, this.opts.phase, this.opts.sourceId, origin);
   }
 
   /** Upper bound on a request's input tokens: the token count (only for items that passed the recheck) or the model's enforced input ceiling. */
@@ -212,7 +208,7 @@ export class BatchLane {
     try {
       const ceiling = resolveChatContextTokens(this.opts.model);
       return typeof ceiling === 'number' && Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : null;
-    } catch {
+    } catch { // silent-read-ok: no known ceiling means no bound; submit counts the item unbounded and leaves it unsent
       return null;
     }
   }
@@ -315,8 +311,7 @@ export class BatchLane {
  */
 export async function pickupBatches(engine: BrainEngine, scope: { phase?: BatchPhase; sourceId?: string; deps?: BatchLaneDeps; pricingOverrides?: PricingOverrides; signal?: AbortSignal }): Promise<PickupReport> {
   const report: PickupReport = { batches_checked: 0, collected: 0, deleted: 0, quarantined: 0, held_scope: 0, unknown_adopted: 0, answers_stored: 0, requeued: 0, config_errors: 0, discarded: 0, settled_usd: 0, expired_answers: 0, errors: [] };
-  const [schema] = await engine.executeRaw<{ present: boolean }>(`SELECT to_regclass('model_batches') IS NOT NULL AS present`);
-  if (!schema?.present) return report;
+  if (!await ledger.ledgerPresent(engine)) return report;
   for (const batch of await ledger.openBatches(engine, scope.phase ?? null, scope.sourceId ?? null)) {
     report.batches_checked++;
     try {
