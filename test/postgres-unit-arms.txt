@@ -79,6 +79,7 @@ test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
 test/chronicle-backfill-max-usd.test.ts
+test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
 test/claude-cli-output-cap.test.ts
@@ -97,6 +98,7 @@ test/concept-rename-history-gst2687.test.ts
 test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
+test/consolidate-undated-chain-gst4049.test.ts
 test/contact-rows-drift-8109.test.ts
 test/conversation-facts-keep-quiet-gst3170.test.ts
 test/conversation-facts-outcome-marker-purge-7778.test.ts
@@ -222,6 +224,7 @@ test/extract-atoms-concurrent-run-7923.test.ts
 test/extract-atoms-input-truncated-6503.test.ts
 test/extract-atoms-raised-cap-drain-7391.test.ts
 test/extract-atoms-scan-input-gst4020.test.ts
+test/extract-atoms-withdrawal-rename-gst4061.test.ts
 test/extract-atoms-world-fence-rows.test.ts
 test/extract-endpoint-revision.serial.test.ts
 test/extract-entities-managed.test.ts
@@ -265,6 +268,7 @@ test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
 test/get-chunks-paging.test.ts
+test/get-versions-alias-10586.test.ts
 test/ghost-pages-git-canonical-7967.test.ts
 test/ghost-pages-move-evidence.test.ts
 test/ghost-pages-only-copy-gst3637.test.ts
@@ -510,6 +514,7 @@ test/migration-0-53-host-move-7900.test.ts
 test/migration-persistence-foreground-committed-index.test.ts
 test/migration-persistence-request-id-index.test.ts
 test/migration-persistence-request-slug-index.test.ts
+test/migration-persistence-request-window-indexes.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/moved-pages-gst2584.test.ts
@@ -771,6 +776,7 @@ test/repair-file-drift-provenance-gbra133.test.ts
 test/repair-file-drift-whole-class.test.ts
 test/repair-frontmatter-keys-sweep-6454.test.ts
 test/repair-frontmatter.test.ts
+test/repair-generations-managed-release-preview-9842.test.ts
 test/repair-ghost-database-ahead-gbra133.test.ts
 test/repair-lost-fence-rows.test.ts
 test/repair-open-facts-8194.test.ts
@@ -912,6 +918,7 @@ test/sync-pass-phase-lines-7243.serial.test.ts
 test/sync-pass-readers-7614.test.ts
 test/sync-pass-stop-in-level-gbra133.test.ts
 test/sync-plain-directory-7973.test.ts
+test/sync-plain-directory-lock-8362.test.ts
 test/sync-prescreen-both-delta-6712.test.ts
 test/sync-prescreen-drift-6712.test.ts
 test/sync-restored-deleted-file-lc1.test.ts

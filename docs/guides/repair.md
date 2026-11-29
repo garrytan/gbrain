@@ -2209,8 +2209,10 @@ page for extraction again, so restoring a deleted page and running
 with the preview and apply commands; a stale hash refuses with
 [`preview_changed`](#preview-changed). An apply under a different `--source`
 than the preview also refuses with `preview_changed`. Doctor
-`atom_provenance_drift` names this command when drift crosses its warn
-threshold. An atom whose page changed only in its frontmatter or in gbrain's
+`atom_provenance_drift` names this command when the atoms it can retire cross
+its warn threshold. Atoms of an edited page that was not extracted again are
+the extract_atoms backlog, which this repair never retires, so the check lists
+them as `awaiting_reextraction` and does not warn about them (#8848). An atom whose page changed only in its frontmatter or in gbrain's
 facts and takes sections is not drift when one of the page's recent versions
 still holds the edition it was extracted from (#6825).
 
@@ -3357,8 +3359,9 @@ gbrain repair fact-claim-dates --source <id> --apply --expect <hash> --yes
 A candidate is an active fact whose `valid_from` falls on a loaded day and
 whose claim holds exactly one `YYYY-MM-DD` date, a real calendar date from
 1900 up to the day before. Facts with no date (`no_date`), several dates
-(`several_dates`), or one out of range (`date_not_earlier`) keep the load
-day and are counted, and so is a fact whose `valid_until` falls before its
+(`several_dates`), one that only names a cited document (`referenced_date`:
+inside a wiki link, a Markdown link target, or right before a quoted title),
+or one out of range (`date_not_earlier`) keep the load day and are counted, and so is a fact whose `valid_until` falls before its
 claim's date (`ends_before_claim_date`).
 
 A fact held by a page's facts fence is moved in the page: only that row's
