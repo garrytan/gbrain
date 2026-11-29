@@ -15,6 +15,8 @@
  *    and the constraint, table and schema names. The Postgres `detail` line (the key values) is not reproduced.
  *  - `timeout` (multi-user mode only: a deadline passed in the store) is the `timeout` operation error with the reason
  *    the store's message starts with (`transaction_deadline`, `key_wait`); nothing was committed.
+ *  - `engine_swap_write_fenced` is the typed refusal of the same name: an engine swap run fences the store until its
+ *    route probe passes (rust/docs/store/swap-fence.md). It names the member and the run, never a value.
  *  - Every other code stays on the original error, which already carries it (`invalid_slug`, `empty_overwrite`, ...).
  */
 import type { Capability } from '../engine-capabilities.ts';
@@ -62,6 +64,8 @@ export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
     case 'store_locked':
       return opError('rust_store_locked', 'Another gbrain process or engine has this brain open, so the Rust engine opened nothing.',
         'Stop the other process that is using this brain, or disconnect the other engine, then try again.', { retryable: true, detail });
+    case 'engine_swap_write_fenced':
+      return swapWriteFenced(detail, ctx);
     case 'format_unknown':
     case 'store_corrupt':
     case 'store_io':
@@ -187,4 +191,21 @@ function storeTimeout(message: string, member: string): unknown {
   return opError('timeout', `${what}, so nothing was committed (ids it took may be skipped).`,
     'Retry the call; if it keeps timing out, give it a longer deadline or retry when fewer writers use the same pages.',
     { reason, detail: `member=${member} written=nothing` });
+}
+
+/**
+ * `engine_swap_write_fenced`: this write did not happen. A compound operation may have made writes before it. The
+ * recovery runs on the brain's host (the swap holds it): read the run, then resume it, which either finishes the swap
+ * or keeps the old engine. A remote client cannot run either, so it relays the fix to that host's operator.
+ */
+function swapWriteFenced(detail: string, ctx: StoreErrorContext): unknown {
+  const run = /run ([A-Za-z0-9_-]{1,64})/.exec(detail)?.[1] ?? null;
+  return opError('engine_swap_write_fenced',
+    `An engine swap${run ? ` (run ${run})` : ''} fences this brain's Rust store until its route probe passes, so ${ctx.member} wrote nothing.`,
+    'On the brain\'s host, read the run with `gbrain engine swap --status --json`, then finish it with `gbrain engine swap --to rust --resume`. Retry the write after the run reports succeeded.',
+    {
+      retryable: false, detail: `member=${ctx.member}${run ? ` run=${run}` : ''}`, docs: 'docs/guides/engine-swap.md#write-fence',
+      fix: { argv: ['gbrain', 'engine', 'swap', '--status', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
+        why: 'Reads the swap run that holds the fence, on the brain\'s host, without opening the brain.' },
+    });
 }
