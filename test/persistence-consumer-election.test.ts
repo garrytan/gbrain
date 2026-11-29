@@ -166,6 +166,9 @@ describe('WaiterOnlyConsumer mode machine', () => {
     expect(h.consumer.mode).toBe('waiter_only');
     expect(h.made).toHaveLength(0);
     expect(h.logs.filter(line => line.includes('reason=owner_restarting'))).toHaveLength(1);
+    // The stopped serve is no longer the owner: status and writer_pending name nobody during the grace.
+    expect(h.consumer.electedOwner()).toBeNull();
+    expect((h.consumer.status().consumer_election as { owner: unknown }).owner).toBeNull();
     // The restarted serve registers with a new pid: adopted, nothing promoted, no row written by this process.
     rows = [row({ pid: 5151, nonce: 'restarted-serve' })];
     await h.consumer.probeTick();
@@ -210,6 +213,7 @@ describe('WaiterOnlyConsumer mode machine', () => {
     rows = [row({ renewed_age_ms: CONSUMER_LAPSED_MS })];
     await h.consumer.probeTick(); await h.consumer.probeTick();
     expect(h.consumer.mode).toBe('waiter_only');
+    expect(h.consumer.electedOwner()).toBeNull();
     expect(h.made).toHaveLength(0);
     expect(h.fake.heartbeatModes()).toEqual([]);
     expect(h.logs.filter(line => line.includes('reason=held_by_pause'))).toHaveLength(1);
@@ -244,6 +248,27 @@ describe('WaiterOnlyConsumer mode machine', () => {
     await g.consumer.probeTick();
     expect(g.consumer.mode).toBe('promoted');
     await h.consumer.stop(); await g.consumer.stop();
+  });
+  test('GST-4230: a held process whose probe fails or times out waits as a waiter instead of starting full', async () => {
+    let pause: string | null = 'Paused by the operator';
+    const failing = harness({ rows: () => { throw new Error('relation "persistence_consumers" does not exist'); }, held: () => pause, kind: 'autopilot' });
+    failing.consumer.start();
+    await failing.consumer.probeTick(); await failing.consumer.probeTick();
+    expect(failing.consumer.mode).toBe('waiter_only');
+    expect(failing.made).toHaveLength(0);
+    expect(failing.fake.heartbeatModes()).toEqual([]);
+    expect(failing.logs.filter(line => line.includes('reason=held_by_pause'))).toHaveLength(1);
+    expect(failing.logs.some(line => line.includes('reason=probe_failed'))).toBe(false);
+    await failing.consumer.stop();
+    const slow = harness({ rows: () => new Promise<ListedConsumer[]>(() => {}), held: () => pause, kind: 'autopilot' });
+    slow.consumer.start();
+    for (let i = 0; i < PROBE_TIMEOUT_MISSES + 1; i++) await slow.consumer.probeTick();
+    expect(slow.consumer.mode).toBe('waiter_only');
+    expect(slow.made).toHaveLength(0);
+    expect(slow.logs.filter(line => line.includes('reason=held_by_pause'))).toHaveLength(1);
+    expect(slow.logs.some(line => line.includes('reason=probe_timeout'))).toBe(false);
+    await slow.consumer.stop();
+    pause = null;
   });
   test('a stale owner (30-60 s) keeps its waiter; a live replacement owner is adopted without a promotion', async () => {
     let rows: ListedConsumer[] = [row()];

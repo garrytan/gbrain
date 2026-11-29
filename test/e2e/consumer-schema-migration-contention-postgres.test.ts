@@ -31,26 +31,28 @@ let databaseUrl = '';
 let close: (() => Promise<void>) | undefined;
 let admin: ReturnType<typeof postgres> | undefined;
 
-type TickSeam = { fullTickRequested: boolean; status(): { last_error?: { code: string } } };
+type TickSeam = { fullTickRequested: boolean; nextDelayMs: number | undefined; status(): { last_error?: { code: string } };
+  waitingOnSchemaMigration(error: unknown): Promise<boolean> };
 const LATE_TABLE = 'persistence_topology_changes';
 const EARLY_TABLE = 'persistence_requests';
 
-function consumer(errors: unknown[], phaseMs: number) {
+function consumer(errors: unknown[] | null, phaseMs: number, timing: { pollMs: number; idleMaxMs?: number } = { pollMs: 1_000_000 }) {
   return new PersistenceConsumer(engine, { engine: 'postgres' }, async () => { throw new Error('no preparation in this test'); },
-    { hostId: randomUUID(), pollMs: 1_000_000, phaseMs, onError: error => errors.push(error) });
+    { hostId: randomUUID(), ...timing, phaseMs, ...(errors ? { onError: (error: unknown) => errors.push(error) } : {}) });
 }
 
-/** A session that holds `LATE_TABLE` exclusively, as a schema replay does mid-run; `migrating` takes the schema migration lock first. */
-async function holder(migrating: boolean) {
+/** A session that holds `tables` exclusively, as a schema replay does mid-run; `migrating` takes the schema migration lock first. */
+async function holder(migrating: boolean, tables: string[] = [LATE_TABLE]) {
   const session = await admin!.reserve();
   await session.unsafe('BEGIN');
   if (migrating) {
     await session.unsafe(`SET LOCAL application_name = '${SCHEMA_MIGRATION_LOCK_APPLICATION_NAME}'`);
     await session.unsafe(`SELECT pg_advisory_xact_lock(${INIT_SCHEMA_LOCK_KEY})`);
   }
-  await session.unsafe(`LOCK TABLE ${LATE_TABLE} IN ACCESS EXCLUSIVE MODE`);
+  for (const table of tables) await session.unsafe(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
   const [{ pid }] = await session.unsafe('SELECT pg_backend_pid() AS pid');
   return {
+    pid: Number(pid),
     /** Waits until another backend is parked on a lock this session holds, then asks for `EARLY_TABLE`, which that backend holds. */
     async closeTheCycle(): Promise<string> {
       await waitFor(async () => (await admin!.unsafe('SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = \'relation\' AND relation = $1::regclass AND pid <> $2', [LATE_TABLE, pid])).length > 0,
@@ -118,8 +120,60 @@ describe.skipIf(!hasDatabase())('consumer statements against a running schema mi
       await tick;
     } finally { await other.end(); }
     expect(errors.map(error => (error as { code?: unknown }).code)).toEqual(['40P01']);
+    // The deadlock report's detail reaches the consumer through the engine: attribution reads the pids it names.
+    expect(String((errors[0] as { detail?: unknown }).detail)).toMatch(new RegExp(`process ${other.pid}\\b`, 'i'));
     expect(seam.fullTickRequested).toBe(true);
     expect(seam.status().last_error?.code).toBe('40P01');
+    await c.stop();
+  }), 90_000);
+
+  test('a deadlock during a migration counts as waiting on it only when it names a backend holding DDL locks', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const c = consumer([], 15_000);
+    const seam = c as unknown as TickSeam;
+    const deadlock = (detail: string) => Object.assign(new Error('deadlock detected'), { code: '40P01', detail });
+    // The migration holds its lock and a DDL lock on a table the consumer never reads.
+    const migration = await holder(true, ['oauth_clients']);
+    try {
+      expect(await seam.waitingOnSchemaMigration(deadlock(`Process 2147483000 waits for ShareLock on transaction 9; blocked by process 2147483001.`))).toBe(false);
+      expect(await seam.waitingOnSchemaMigration(deadlock(`Process 2147483000 waits for AccessShareLock on relation 1 of database 1; blocked by process ${migration.pid}.`))).toBe(true);
+    } finally { await migration.end(); }
+    // Holding only the migration lock, with no DDL lock anywhere, a deadline is not attributed to it.
+    const lockOnly = await holder(true, []);
+    try {
+      expect(await seam.waitingOnSchemaMigration(Object.assign(new Error('aborted'), { name: 'AbortError' }))).toBe(false);
+    } finally { await lockOnly.end(); }
+    await c.stop();
+  }), 90_000);
+
+  test('a full pass that fails behind a schema migration backs off, doubling per failed tick, and records no error', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const errors: unknown[] = [];
+    const c = consumer(errors, 1_500, { pollMs: 100, idleMaxMs: 10_000 });
+    const seam = c as unknown as TickSeam;
+    await c.tick();
+    errors.length = 0;
+    const tables = (await admin!.unsafe("SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'persistence\\_%'")).map(row => String(row.tablename));
+    const migration = await holder(true, tables);
+    const delays: Array<number | undefined> = [];
+    try {
+      for (let i = 0; i < 2; i++) { seam.fullTickRequested = true; await c.tick(); delays.push(seam.nextDelayMs); }
+    } finally { await migration.end(); }
+    expect(errors).toEqual([]);
+    expect(delays).toEqual([200, 400]);
+    await c.tick();
+    expect(errors).toEqual([]);
+    await c.stop();
+  }), 90_000);
+
+  test('with stderr logging, the schema_migration line is written even when the throttle drops the first one', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const c = consumer(null, 1_500);
+    await c.tick();
+    const lines: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => { lines.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    const migration = await holder(true);
+    try { await c.tick(); await c.tick(); }
+    finally { process.stderr.write = write; await migration.end(); }
+    expect(lines.filter(line => line.includes('reason=schema_migration'))).toHaveLength(1);
     await c.stop();
   }), 90_000);
 
