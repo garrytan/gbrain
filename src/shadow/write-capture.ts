@@ -365,7 +365,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   };
   const forks = new Set<Peer>(); // the live forks of this sampler: the root's settle waits for theirs too, and one that settles itself leaves
   const peer: Peer = {
-    idle: () => Promise.all([...reading].map((r) => r.done).concat([...forks].map((f) => f.idle()))),
+    idle: () => Promise.all([...[...reading].map((r) => r.done), ...[...forks].map((f) => f.idle())]),
     busy: () => reading.size > 0 || [...forks].some((f) => f.busy()),
     abandon: () => { for (const r of reading) { r.abandoned = true; if (!(o.lost?.('readback_abandoned'))) unsaid.push('readback_abandoned'); } reading.clear(); for (const f of forks) f.abandon(); }, // not sent later
   };
