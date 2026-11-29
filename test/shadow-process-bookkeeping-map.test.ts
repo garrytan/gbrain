@@ -42,6 +42,7 @@ const MEMBERS: Record<string, (exec: any) => Promise<unknown>> = {
 
 /** The one copied table an entry may name: the true-up's clamp counter in config, which the follower re-reads as it did for the raw statement. */
 const COPIED: Record<string, string[]> = { trueUpReservations: ['config'] };
+// test-reads-source-ok[structural]: the seed's not-copied table list lives only in Rust; the entries must name tables it leaves out.
 const NOT_COPIED = readFileSync(join(import.meta.dir, '..', 'rust', 'crates', 'gbrain-store', 'src', 'seed', 'not_copied.rs'), 'utf8');
 
 describe('process bookkeeping members in the shadow write map', () => {
