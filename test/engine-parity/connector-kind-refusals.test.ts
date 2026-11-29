@@ -124,7 +124,9 @@ async function sourceSnapshot(engine: BrainEngine) {
 describe('engine parity: a managed sync of a connector kind the Rust engine does not serve refuses before any fetch', () => {
   for (const kind of Object.keys(CONFIGS) as UnservedKind[]) {
     parityTest(`a managed ${kind} connector sync refuses on Rust before its provider is asked, and writes nothing`, {
-      methods: [], requires: 'raw_sql', timeout: 120_000,
+      // Every arm reads the source's pages before and after the sync (sourceSnapshot). The source and state rows go
+      // through syncRows, which is the runSyncStatement member only on Rust, so that member is not declared here.
+      methods: ['listPages'], requires: 'raw_sql', timeout: 120_000,
     }, async (engine, backend) => withKindBrain(engine, backend, kind, async (home, dir) => {
       const calls: string[] = [];
       const before = await sourceSnapshot(engine);
