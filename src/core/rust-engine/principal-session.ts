@@ -13,8 +13,9 @@
  * HTTP transport uses (grants/model.ts), never from anything else the client sent. `session.release()` when the
  * connection closes.
  *
- * Fail closed: only the brain owner's own key opens a session for now; every other credential refuses
- * `permission_denied` with one message. Sessions exist only on a store in multi-user mode (I-0.v2).
+ * Fail closed: a live key bound to an enabled member of a brain with a live owner member opens a session, and each call
+ * runs as that member (the store's own privacy derivation for it); every other credential refuses `permission_denied`
+ * with one message that names no case. Sessions exist only on a store in multi-user mode (I-0.v2).
  */
 import { opError } from '../ops/contract.ts';
 import { grantFromTokenRow, type PrincipalGrant } from '../grants/model.ts';
@@ -51,11 +52,14 @@ export interface SessionCallOptions {
   privateFactSources?: readonly string[];
 }
 
-const DENIED = 'This credential cannot open a multi-user session on this brain (only the brain owner\'s own key is admitted for now).';
+const DENIED = 'This credential cannot open a multi-user session on this brain.';
 
-/** The one `permission_denied` every owner-only refusal gives (also the served client's gate, served/http-session.ts). */
+/**
+ * The one `permission_denied` every session refusal gives (also the served client's gate, served/http-session.ts): the
+ * same words for an unknown, revoked or unbound key, a disabled or missing member and a brain with no owner member.
+ */
 export function denied(detail: string) {
-  return opError('permission_denied', DENIED, 'Connect with the brain owner\'s own key, or run the call on the brain host.', { detail });
+  return opError('permission_denied', DENIED, 'Connect with a live key bound to an enabled member of this brain, or run the call on the brain host.', { detail });
 }
 
 /** Maps the store's refusal to the one `permission_denied` every session refusal gives. */

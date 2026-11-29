@@ -65,7 +65,10 @@ fn a_key_bound_to_another_enabled_member_is_admitted_as_that_member() {
     assert_eq!(p.member_id(), Some("alice-example"));
     let scope = Scope::from_principal(&s, &p).unwrap();
     assert!(scope.is_principal());
-    assert_eq!(scope.principal().and_then(|p| p.member_id()), Some("alice-example"));
+    assert_eq!(
+        scope.principal().and_then(|p| p.member_id()),
+        Some("alice-example")
+    );
     scope.revalidate(&s).unwrap();
 }
 
@@ -83,7 +86,8 @@ fn every_other_credential_gets_the_same_refusal() {
     s.tombstone_access_member("carol-example").unwrap();
     let unknown = denied(s.authenticate_bearer("no-such-secret"));
     let empty = denied(s.authenticate_bearer(""));
-    let scope_of = |secret: &str| Scope::from_principal(&s, &s.authenticate_bearer(secret).unwrap());
+    let scope_of =
+        |secret: &str| Scope::from_principal(&s, &s.authenticate_bearer(secret).unwrap());
     let unbound = denied(scope_of("secret-unbound"));
     let disabled = denied(scope_of("secret-bob"));
     let tombstoned = denied(scope_of("secret-carol"));
