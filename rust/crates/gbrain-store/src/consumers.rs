@@ -228,12 +228,18 @@ impl Store {
         if !self.multiuser() {
             return Ok(());
         }
-        self.write(|tx| {
+        // The engine swap's fence (rust/docs/store/swap-fence.md): a process that already has its row keeps it fresh
+        // through the probe wait; a new row is refused, and no other row is purged, until the fence is accepted.
+        crate::swap_fence::renewal(|| self.write(|tx| {
             fence::begin(self, tx, r.fence.as_ref(), "renew_consumer_row")?;
             let now = self.env.now_micros();
             let purge_floor = now - r.purge_ms.saturating_mul(1000);
+            let swap_fenced = crate::swap_fence::fenced(&*tx)?;
             for old in host_rows(tx, &r.host_id)? {
-                if old.renewed_at_us < purge_floor && !(old.pid == r.pid && old.nonce == r.nonce) {
+                if !swap_fenced
+                    && old.renewed_at_us < purge_floor
+                    && !(old.pid == r.pid && old.nonce == r.nonce)
+                {
                     tx.delete(&row_key(&old.host_id, old.pid, &old.nonce))?;
                 }
             }
@@ -250,6 +256,7 @@ impl Store {
                     old.capabilities = CAPABILITIES.iter().map(|c| c.to_string()).collect();
                     old
                 }
+                None if swap_fenced => return Err(crate::swap_fence::refuse_new(&*tx).unwrap_err()),
                 None => ConsumerRecord {
                     host_id: r.host_id.clone(),
                     pid: r.pid,
@@ -273,7 +280,7 @@ impl Store {
                 },
             };
             put_json(tx, &key, &row)
-        })
+        }))
     }
 
     /// `deleteConsumerRow(key)`: deletes the caller's row (a missing row changes nothing).
@@ -330,6 +337,57 @@ mod tests {
             boot_id: None,
             process_start: None,
             fence: None,
+        }
+    }
+
+    /// Engine swap condition B: under the swap fence a process that already has a row keeps it fresh, a new row is
+    /// refused, and nothing is purged until the fence is accepted.
+    #[test]
+    fn under_a_swap_fence_only_an_existing_row_renews_and_nothing_is_purged() {
+        for (mode, kv) in [
+            ("single", mem_kv()),
+            ("concurrent", Arc::new(occ_kv()) as Arc<dyn crate::kv::Kv>),
+        ] {
+            let clock = Arc::new(Clock(AtomicI64::new(1_800_000_000_000_000)));
+            let store = Store::open_kv(
+                kv,
+                clock.clone(),
+                OpenOptions {
+                    multiuser: true,
+                    ..OpenOptions::default()
+                },
+            )
+            .unwrap();
+            store
+                .renew_consumer_row(&renewal("h1", 10, "a", "full"))
+                .unwrap();
+            store
+                .renew_consumer_row(&renewal("h1", 12, "z", "full"))
+                .unwrap();
+            store.install_swap_fence("run-s").unwrap();
+            // Past the purge window: the renewal goes through and purges nothing while the store is fenced.
+            clock.0.fetch_add(200_000_000, Ordering::SeqCst);
+            store
+                .renew_consumer_row(&renewal("h1", 10, "a", "full"))
+                .unwrap();
+            let rows = store.list_host_consumer_rows("h1").unwrap();
+            assert_eq!(rows.len(), 2, "{mode}");
+            assert_eq!(rows[0]["renewed_age_ms"], "0", "{mode}");
+            let e = store
+                .renew_consumer_row(&renewal("h1", 11, "b", "full"))
+                .unwrap_err();
+            assert_eq!(e.code, crate::error::ENGINE_SWAP_WRITE_FENCED, "{mode}: {e}");
+            store.accept_swap_fence("run-s").unwrap();
+            store
+                .renew_consumer_row(&renewal("h1", 11, "b", "full"))
+                .unwrap();
+            let nonces = store
+                .list_host_consumer_rows("h1")
+                .unwrap()
+                .iter()
+                .map(|r| r["nonce"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(nonces, ["a", "b"], "{mode}: the lapsed row is purged once the fence is accepted");
         }
     }
 
