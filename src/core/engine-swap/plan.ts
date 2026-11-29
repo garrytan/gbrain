@@ -147,10 +147,12 @@ export async function assertNotManaged(engine: BrainEngine, destination?: Destin
  * MULTIUSER_WITHHELD are empty), so each raw read a managed write still runs is reachable and is named here, with its
  * RUST_ENGINE.md conflict row. An entry leaves this list in the same commit that closes its row, with its pin in
  * test/engine-swap-managed-storage.test.ts, which also checks this list against the open managed-mode rows of the
- * RUST_ENGINE.md conflict table. The list is empty since row 64 closed. A managed plan carries the field, empty too;
- * an unmanaged plan does not.
+ * RUST_ENGINE.md conflict table. It names row 70 (the managed connector sync); rows 55a, 61a and 64 are closed. A managed
+ * plan carries the field; an unmanaged plan does not.
  */
-export const MANAGED_RUST_LOSSES: readonly string[] = [];
+export const MANAGED_RUST_LOSSES: readonly string[] = [
+  'A managed connector sync (gbrain sync of a GitHub, Google, Slack or other connector source, and its connector retry approval) stops before it reads the source (RUST_ENGINE.md conflict row 70): ManagedConnectorSync in persistence/connector-sync.ts reads and writes the source row, the connector cursor, the receipts and the retry approval through raw SQL (the first read is in beginConnectorSync), so on a Rust brain the sync refuses raw_sql, and nothing is fetched, admitted or written. PGLite and Postgres run the sync. Owner: lane LM, due 2026-12-09.',
+];
 
 /** The plan hash binds what a run would act on, never volatile readings (time, free space). */
 function planHash(p: Omit<SwapPlan, 'plan_hash'>, dest: DestinationOptions | undefined): string {
