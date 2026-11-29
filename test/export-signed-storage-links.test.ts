@@ -144,7 +144,7 @@ describe('stableStorageRef', () => {
 
   test('keys: an unchanged key keeps its own entry beside a rewritten one, and a __proto__ key stays a key', () => {
     const ref = 's3://bucket-a/archive/2026/report.pdf';
-    expect(replaceSignedStorageLinksDeep({ [S3_SIGNED]: 'a', [ref]: 'b' })).toEqual({ [`${ref}~2`]: 'a', [ref]: 'b' });
+    expect(replaceSignedStorageLinksDeep<Record<string, string>>({ [S3_SIGNED]: 'a', [ref]: 'b' })).toEqual({ [`${ref}~2`]: 'a', [ref]: 'b' });
     const raw = '{"__proto__":{"a":1},"b":2}';
     expect(JSON.stringify(replaceSignedStorageLinksDeep(JSON.parse(raw)))).toBe(raw);
   });
