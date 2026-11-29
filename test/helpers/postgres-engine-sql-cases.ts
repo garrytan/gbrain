@@ -1644,6 +1644,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readAccessTokenMemberGrant': OOS.accessGrants, 'readLocalWriterMemberGrant': OOS.accessGrants, 'readSharedSkillServingEpoch': OOS.accessGrants,
   'setAccessMemberLabelledOnly': OOS.accessMembers, 'readSharedSkillCatalogIdentity': OOS.sharedSkillMembers,
   'listSharedSkillCatalogHeads': OOS.sharedSkillMembers, 'readSharedSkillPolicyRow': OOS.sharedSkillMembers,
+  'readSharedSkillPackRow': OOS.sharedSkillMembers,
   'listSharedSkillFollowSources': OOS.sharedSkillMembers, 'lockSharedSkillBrainId': OOS.sharedSkillMembers,
   'readSharedSkillMember': OOS.sharedSkillMembers, 'countSharedSkillMembers': OOS.sharedSkillMembers,
   'enrollSharedSkillMember': OOS.sharedSkillMembers, 'rebindSharedSkillMember': OOS.sharedSkillMembers,
