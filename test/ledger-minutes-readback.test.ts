@@ -240,11 +240,20 @@ for (const kind of testBackends()) describe(`value ledger: minutes and read-back
     const forge = (since: string) => { const c = JSON.parse(Buffer.from(page1.next_cursor!, 'base64url').toString('utf8')); c[3] = since; return Buffer.from(JSON.stringify(c)).toString('base64url'); };
     const scans = spyOn(engine, 'listPages');
     try {
-      for (const since of ['-200000-01-01T00:00:00.000Z', new Date(Date.now() + 86_400_000).toISOString()]) {
-        expect(await caught(() => list({ limit: 2, cursor: forge(since) }))).toMatchObject({ code: 'invalid_params' });
-      }
+      expect(await caught(() => list({ limit: 2, cursor: forge(new Date(Date.now() + 86_400_000).toISOString()) }))).toMatchObject({ code: 'invalid_params' });
       expect(scans).toHaveBeenCalledTimes(0);
+      const farPast = await list({ limit: 2, cursor: forge('-200000-01-01T00:00:00.000Z') });
+      expect(farPast).toMatchObject({ state: 'complete' });
+      expect(Date.parse(farPast.since)).toBeGreaterThanOrEqual(Date.now() - 3660 * 86_400_000 - 60_000);
+      expect(scans.mock.calls.length).toBeLessThan(Math.ceil(3660 / 28) + 3);
     } finally { scans.mockRestore(); }
+    const full1 = body(await dispatchToolCall(engine, 'ledger_entries', { since: '3660d', verb: 'send', limit: 1 }, REMOTE));
+    expect(typeof full1.next_cursor).toBe('string');
+    await Bun.sleep(5);
+    const full2 = body(await dispatchToolCall(engine, 'ledger_entries', { since: '3660d', verb: 'send', limit: 1, cursor: full1.next_cursor }, REMOTE));
+    expect(full2).toMatchObject({ state: 'complete' });
+    expect(full2.entries).toHaveLength(1);
+    expect(full2.entries[0].action_id).not.toBe(full1.entries[0].action_id);
     const otherFilters = await caught(() => list({ limit: 2, cursor: page1.next_cursor!, verb: 'book' }));
     expect(otherFilters).toMatchObject({ code: 'invalid_params' });
     for (const bad of [{ limit: 0 }, { limit: 201 }, { cursor: 'not-a-cursor' }, { status: 'pending' }]) {
@@ -268,6 +277,12 @@ for (const kind of testBackends()) describe(`value ledger: minutes and read-back
     for (const summary of ['First spaced', 'Second spaced']) await logAction(ctx, { verb: 'send', summary, counterparty: 'acme example', estimated: true });
     const spaced = await printed(() => runLedger(engine, ['entries', '--counterparty', 'acme example', '--limit', '1']));
     expect(spaced).toMatch(/More: gbrain ledger entries --counterparty 'acme example' --limit 1 --cursor \S+/);
+    const more = /More: gbrain ledger entries (.+)/.exec(await printed(() => runLedger(engine, ['entries', '--since', '3660d', '--limit', '1'])))![1]!.trim().split(' ');
+    expect(more).toEqual(['--since', '3660d', '--limit', '1', '--cursor', expect.any(String)]);
+    await Bun.sleep(5);
+    _resetCliExitVerdictForTests();
+    expect(await printed(() => runLedger(engine, ['entries', ...more]))).not.toContain('invalid_params');
+    expect(currentExitCode()).toBe(0);
     _resetCliExitVerdictForTests();
     await asOwnerTerminal(() => printed(() => runLedger(engine, ['confirm', a.action_id, '--minutes'])));
     expect(currentExitCode()).not.toBe(0);

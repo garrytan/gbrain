@@ -609,10 +609,10 @@ export async function listLedgerEntries(engine: BrainEngine, reader: LedgerReade
   if (query.cursor && pinned?.key !== key) {
     throw opError('invalid_params', 'This cursor belongs to a list with other filters (verb, status, counterparty or harness), so no page was read.', 'Send the cursor with the same filters as the call that returned it, or call again without a cursor.');
   }
-  if (pinned && !(Date.parse(pinned.since) >= Date.now() - MAX_SINCE_DAYS * 86_400_000 && Date.parse(pinned.since) <= query.until.getTime())) {
-    throw opError('invalid_params', `This cursor's window starts outside the last ${MAX_SINCE_DAYS} days, so no page was read.`, 'Send the next_cursor a previous ledger_entries call returned, or call again without a cursor.');
+  if (pinned && Date.parse(pinned.since) > query.until.getTime()) {
+    throw opError('invalid_params', 'This cursor\'s window starts after its end, so no page was read.', 'Send the next_cursor a previous ledger_entries call returned, or call again without a cursor.');
   }
-  const q = pinned ? { ...query, since: new Date(pinned.since) } : query;
+  const q = pinned ? { ...query, since: new Date(Math.max(Date.parse(pinned.since), Date.now() - MAX_SINCE_DAYS * 86_400_000)) } : query;
   const scope = reader.kind === 'brain' ? 'brain' : reader.kind === 'member' ? 'yours' : 'none';
   const window = { since: q.since.toISOString(), until: q.until.toISOString() };
   const max = q.max ?? LEDGER_SCAN_MAX;
