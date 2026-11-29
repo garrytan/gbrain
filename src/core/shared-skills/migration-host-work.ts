@@ -26,13 +26,31 @@ export async function sharedSkillsHostWork(engine: BrainEngine): Promise<{ sourc
   }
   const sources: string[] = [];
   for (const row of report?.sources ?? []) {
+    // #10640: a source recorded with nothing to export owes the migration again once it holds a page or gains a root.
+    if (row.stages.some(s => s.stage === 'inventory' && s.reason?.startsWith('no_pages'))
+      && await rootlessSourceContent(engine, row.source_id) === 'changed') { sources.push(row.source_id); continue; }
     const open = row.stages.filter(s => s.stage !== 'members' && (s.status === 'action_required' || s.status === 'conflict'));
     if (open.length === 0) continue;
+    // #10640: an export an older report asked of a source that still has no root and no page exports nothing.
+    if (open.every(s => s.stage === 'inventory' && s.status === 'action_required' && s.reason?.startsWith('db_only_export_required'))
+      && await rootlessSourceContent(engine, row.source_id) === 'empty') continue;
     const policyBlocked = open.every(s => s.stage === 'projection' && s.status === 'action_required')
       && (await sharedSkillSourcePolicyOrPreserve(engine, row.source_id)).mode !== 'content';
     if (!policyBlocked) sources.push(row.source_id);
   }
   return { sources, pending_actions: report?.pending_actions?.length ?? 0 };
+}
+
+/**
+ * #10640: `empty` when a live source has no content root and holds no live page, so a database-only export has nothing
+ * to write (a conversation archive's source is registered before its first archived day); `changed` when it has a root
+ * or a page; null when no live source has that id.
+ */
+export async function rootlessSourceContent(engine: BrainEngine, sourceId: string): Promise<'empty' | 'changed' | null> {
+  const source = await engine.readSourceRow(sourceId);
+  if (!source || source.archived) return null;
+  if (source.local_path) return 'changed';
+  return (await engine.listPages({ sourceId, limit: 1 })).length === 0 ? 'empty' : 'changed';
 }
 
 /** The applied migrations whose recorded host work is still open (today only v0.53.0). */

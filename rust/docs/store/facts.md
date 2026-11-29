@@ -80,13 +80,23 @@ record of only its reader identity and private-readable grant is served, and the
 both. The provenance gate reads neither, with one exception in the first form: its member-page CASE
 judges the caller's own member page (`memory/members/<member>`, the actor's member or the first
 `member:` principal) with the identity. The member then sends that slug as `memberPage`, and
-`hidden_by_private_provenance` reads the identity on that page only (`provenance_identity`). The
+`hidden_by_private_provenance` reads the identity on that page only when the policy carries no `provenanceLineage` (`provenance_judge` in `facts/privacy.rs`; the lineage forms are below). The
 second form has no CASE and sends no `memberPage`. A labelled-only caller is served too: the member sends `labelledOnly: { identity, satisfiedRuleIds, member }`, and the
 store hides a fact unless it sits on `memory/members/<member>` and that page names `member:<member>` (`own_page_fact`,
 `labelledOnlyFactSql`); the entity and holding pages are judged without the labelled-only conjunct, as
-`privateEntityFilterForCaller` does. A non-owner caller under `access.members_read_lineage` (ordinary or labelled-only), or an
-audience whose policy matches none of the reference renderings (including a labelled-only audience of several identities),
-is refused with `engine_capability_missing` (row 32e-b-4 for lineage; `src/core/rust-engine/store-members/private-provenance.ts`). A keyed-slug entity
+`privateEntityFilterForCaller` does. A non-owner caller under `access.members_read_lineage` (ordinary or labelled-only) is served too (row 32e-b-4): the member sends
+`provenanceLineage` (`provenance_lineage` in `facts/privacy.rs`) and `callerRecord`, with the record's satisfied rules and pending prefixes.
+In the first form (`privateProvenanceFilterUnderPolicy`) the provenance page is judged by `provenance_judge`: the caller's own member page by its
+identity and the plain origin rule, any other `memory/members/` page by the empty identity, and every other page by the member's lineage as an
+origin (`lineageAccessSql`, `derived` true) and the privacy part. In the second form (`privateFactFilterForCaller`) the provenance part is the plain
+no-caller fragment, so lineage changes only the entity gate (the policy's `owner_read`) and the labelled-only conjunct. A labelled-only caller with lineage
+reads a fact on its own member page or on a provenance page (the fact's source and slug, a soft-deleted page included) that `page_labelled` passes
+(`fact_labelled`, `labelledOnlyFactSql`). An audience whose policy matches none of the reference renderings (including a labelled-only audience of several identities)
+is refused with `engine_capability_missing` (row 32e-b-5; `src/core/rust-engine/store-members/private-provenance.ts`). The brain owner's lineage read (the opt-in off, no audience) is served: the member sends `ownerRead` and, with the first fact form only, `ownerLineage`; the plain form (`privateFactFilterForCaller`) is sent as `ownerRead` with `provenanceLineage` false, its provenance page judged with no identity. With `ownerLineage`,
+the store judges a provenance page that is neither the owner's member page nor another `memory/members/` page by the owner's
+identity under the owner read rule (`lineageAccessSql` in `privateProvenanceFilterUnderPolicy`), so the facts of the owner's own
+`readable_by` page and of a page derived from it are read while a page derived from another member's origin stays hidden; the
+member pages keep the ordinary origin test (`test/engine-parity/owner-fact-reads.test.ts`). A keyed-slug entity
 (an `entity_slug` with no `/`) is judged at the name-key page directories (`NAME_KEY_PAGE_DIRS`) by
 `facts/privacy.rs`, as `privateEntityFilterForCaller` does.
 An anonymous caller on a brain that never named readers (`restricted` false in its
@@ -114,8 +124,7 @@ bare list. Otherwise it sends `widen` only when the caller's text matches a fres
 identity, private-readable grant and private-facts grant, plus the supported labelled-only and lineage fields from
 `callerReference`, optionally with its satisfied folder rules and pending prefixes. `member` is the member that
 record reads as; `memberPagePolicy` carries its page policy and reference flags. A caller whose text matches none
-of these renderings refuses with `engine_capability_missing`. The separate private-provenance fact gate still
-refuses non-owner lineage reads (row 32e-b-4). Covered by
+of these renderings refuses with `engine_capability_missing`. The private-provenance fact gate serves non-owner lineage reads (row 32e-b-4). Covered by
 `test/engine-parity/fact-visibility-widening.test.ts`, `fact-trajectory-widening.test.ts` and
 `fact-pool-widening.test.ts`, which share `fact-widening-fixture.ts`.
 
@@ -243,7 +252,10 @@ the source's rows in one snapshot and counts, per `source_markdown_slug`, the li
 a conversation extractor (not an audit row), user or unattributed, with no entity (or, with
 `unbacked`, on an unbacked name key). With `skipTried` it leaves out a row whose attempt is a
 `conversation_unresolved` miss, unless a live page created at or after the attempt re-armed the reason (`rearmedReasons`,
-passed from `REARMED_REASONS` of facts/conversation-memo.ts). Pages sort by count, most first,
+passed from `REARMED_REASONS` of facts/conversation-memo.ts), and whatever the reason, a miss is
+also left in once an authored link (`authoredLinkSources`, `AUTHORED_LINK_SOURCES` passed from
+facts/conversation-memo.ts) leaves the row's page, or a `frontmatter` link has the page as its
+origin, created after the attempt. Pages sort by count, most first,
 then by slug in byte order (COLLATE "C"), and the list stops at `limit`.
 
 ## Lookups and hooks for other families
@@ -460,6 +472,7 @@ Members whose SQL has no order (`RETURNING`, `UNION`) answer sorted, as the SQL 
 | `deletePageStagings(sourceId, slug, pageId)`, `deletePageSegmentTexts(sourceId, shas)` | how many stagings of the slug or page (with their client keys and recorded texts) and how many unreferenced, unrecorded texts among the shas |
 | `sweepPageTextsForClaims(sourceId, cursor, forms, chunkBytes)` | `{ last, deleted }`: one statement of the claim sweep over the source's unreferenced texts after the cursor, 4096 at most, bounded by `chunkBytes` before each text, deleting those whose lowered text holds a form and that no live staging recorded |
 | `listPageChangeReasons(sourceId, slug, pageId)`, `listRequestsRecordingReasons(sourceId, slug)` | `[{ reason }]` (NULL first, then byte order); `[{ id, principal_kind, principal_id }]` by sequence, first 10000 |
+| `deletePurgedSlugHolds(sourceId, pages)` | `{ write_gate_holds, write_gate_receipts }`: the holds of each page's slug in the source, with their dedupe keys, and the receipts of those holds. A page with `deletedAt` (ISO text) loses only holds last seen (the later of created and last seen) up to it; a slug named by several pages loses what any of them covers. The holds are read through the dedupe index by slug prefix, not by loading the table; the store keeps holds by slug alone, so a page id is not read and there is no candidate or recheck state to settle |
 | `deletePurgedSlugStoreRows(sourceId, slugs)` | `{ removed, secretStore }`: rows scrubbed from take proposals, open loops, page aliases, slug aliases and rename history; a slug named twice counts once |
 | `listPageSecretOccurrences(pageIds)` | `[]`, without a store call |
 
@@ -721,7 +734,7 @@ Parity: `test/engine-parity/remember-members.test.ts` (the members one by one) a
 
 ## Recall candidate-pool reads (`facts/recall.rs`)
 
-Six of the `facts-recall.ts` members are served: the pool reads a recall, a search that adds facts and a question recall make
+Seven of the `facts-recall.ts` members are served (`listPooledFactRows` is the seventh, wired in the adapter at sync 21): the pool reads a recall, a search that adds facts and a question recall make
 (`search/fact-relevance.ts`). The TypeScript members are `rust-engine/store-members/facts-recall.ts`; the napi family is
 `families/facts_recall.rs`. Every read admits a row as `listFactsForRelevance` does (`Pool::admits` in `facts/trust.rs`: the
 source, the expiry clauses, the audit sources, a quarantined provenance page, the visibility and private-provenance policies,
@@ -735,10 +748,11 @@ a soft-deleted page, the trust floor and the filters), so a row the caller canno
 | `listPoolUnbackedKeys(scope, keys, limit)` | The distinct `(source, entity)` pairs of pool rows whose entity is in `keys` and has no live page (none, or soft-deleted), by source then slug, at most `limit`. |
 | `listCallOffCueFacts(scope, pairs)` | For each pair, the newest 50 pool rows (by `valid_from`, then id) whose text holds one of 28 retraction or call-off phrases as whole words, case-insensitive (`\m...\M`, so `cancelledX` and `retractor` do not match; `called off-site` does). |
 | `listPoolEntityPairs(scope, filters)` | The distinct `(source, entity)` pairs of pool rows that have an entity. |
+| `listPooledFactRows(scope, filters, ids)` | The whole rows of the given ids that the pool admits now, in id order (recall's second read of its ranked ids, #10225: a fact narrowed since the pool read is left out). Unbuilt, and the TypeScript store member (`store-members/facts-recall.ts`) is not wired yet. |
 
 The TypeScript members refuse (`engine_capability_missing`) a vector-typed column (the store keeps `halfvec`) and any visibility
 or private-provenance policy whose text matches none of the supported reference renderings described above. Supported
-labelled-only callers with lineage off are served; non-owner lineage reads remain refused by the private-provenance
+labelled-only callers, with lineage off or on, and non-owner lineage reads are served by the private-provenance
 fact gate (row 32e-b-4). `hnswIterativeScan` only changes the Postgres plan, so the store ignores it.
 Parity: `test/engine-parity/recall-members.test.ts` (edges of each member and the pool functions a search and a recall call, whole),
 and the same members in `facts-rest-sites.test.ts`.
@@ -1194,12 +1208,13 @@ Thirty members, the statements `facts/conversation-publication.ts`, `relink-publ
 | --- | --- |
 | `readNewestConversationFactId`, `maxConversationRowNum`, `countActiveConversationFacts`, `countPageConversationFacts`, `countConversationWindowFacts`, `countConversationFactsOutsideWindows`, `listHeldFactSlots`, `readConversationSlotValueHash` | The page's fact rows by (source, `source_markdown_slug`). A window key is `source_window->>'start'`, `'end'` and `'hash'` joined by `:`; a missing part or a window that is not an object gives no key, so the SQL's three-valued `IN` holds (an unanchored row is outside no list of keys and inside none). `valid_from` crosses as ISO text; the TypeScript side makes it a `Date`. |
 | `stampConversationSourceWindows`, `moveConversationSourceWindows` | `source_window` is a fact record field, stored as JSON in key order (`jsonb_order`); a record with no window omits the field, so earlier records stay byte-identical. A move reads every row's key before it writes any row, as one `UPDATE ... FROM (VALUES ...)` does, so a chain of moves applies at once. |
-| `deleteConversationOutcomeRows`, `clearConversationPageFacts` | One store write. The clear runs the SQL's five steps in order with one `now`: delete spent relinked rows, unslot expired rows, expire relinked rows, expire rows an open loop or another fact's `superseded_by` references, delete the rest. Each step picks its rows before it writes; rows a repair retired stay expired. It returns the sum of the expired and deleted counts. |
+| `narrowConversationExpiredCopies(sourceId, slug, facts)` | One store write (#10443). Sets to `private` each of the page's expired rows whose `source` starts with `cli:extract-conversation-facts`, whose visibility is wider, and whose claim fingerprint (`gbrain_fact_fingerprint`, so case and spacing fold) is one of `facts`', so history never shows a claim wider than the active row that replaced it. An active row, a row of another source and a row of another page stay as they are; a repeat changes nothing. |
+| `deleteConversationOutcomeRows`, `clearConversationPageFacts` | One store write. The clear runs the SQL's three steps in order with one `now` (#10443): unslot the expired rows, delete the page's audit rows (a window clear leaves them), expire every active row that is not an audit row. Each step picks its rows before it writes; an expired row keeps its row, so the open loops and `superseded_by` links that name it still resolve. It returns the sum of the deleted audit and expired counts. |
 | `listPurgeTombstoneMatches` | The fact purge ledger (`purge_hash_under`), with the unbacked-entity rule: an entity with no `/` that names no live page matches a tombstone under any subject. An outcome marker from no source or an audit source is excluded, as the SQL's `NOT (NULL AND true)` is. |
 | `findSpentConversationRequest`, `listConversationBatchRequests`, `readStoredConversationEntry`, `readPrincipalCounters` | The write journal records the store keeps under `keys::REQUEST` and the principal counters (`persistence::read_counter`). Batch requests sort by sequence, and a compacted request is left out. |
 | `countConversationPagesToExtract`, `listMergedEntityAliases`, `listEntityHintPages` | The source's live pages by type, the slug alias records, and hint pages with `retired` and `folder_restricted`. |
 | `findSameClaimFenceRow`, `findOntologyTwin`, `readRelinkSource`, `readReextractOutcomeRow` | Fence rows (`row_num`), the twin with the same (dimension, `value_hash`) preferring an active row, the source record, and the newest active terminal outcome row with the live page's content hash. |
-| `listUnbackedConversationRows`, `listUnlinkedConversationRows`, `listClearedRelinkedFacts`, `countEmbeddedFactsAmong` | Derived rows by page slug in byte order then id; cleared relinked rows newest first; distinct ids that carry an embedding. |
+| `listUnbackedConversationRows`, `listUnlinkedConversationRows`, `listClearedRelinkedFacts`, `countEmbeddedFactsAmong` | Derived rows by page slug in byte order then id; the page's expired conversation rows newest first with a `carried` flag for a relinked row whose entity page is live; distinct ids that carry an embedding. |
 | `lockPageById`, `factRelinkAttemptsTableExists` | No store call. A store write runs alone, so there is no row lock to take; the store always keeps the relink attempts records, so the table exists. |
 
 Two parity cases stop on Rust because their fixtures write through `executeRaw` (a compacted request; a restricted
@@ -1459,7 +1474,7 @@ Served on Rust: `listClaimConflictPairs`, `countClaimConflictPairs`, `listUnarch
 - `readLiveFactEntityPage` is none for a soft-deleted page or one the remote page-read floor hides. Its TypeScript
   member uses `storePageTextPolicy(remoteReadFloorSql)`, which serves supported labelled-only callers, including
   lineage reads, and ordinary callers carrying pending folder prefixes when their policy text matches. This is
-  distinct from the fact-provenance floor (`storeFloorPolicy`) and the non-owner lineage fact-policy refusal.
+  distinct from the fact-provenance floor (`storeFloorPolicy`), which still refuses a labelled-only caller and a caller whose record holds a pending folder prefix (row 32e-b-5).
 - `expireFactsOfGonePages` expires, in one write, the facts filed on a gone page (an ontology observation is not
   filed there), the conversation slots filed on it (the row gives up its dimension, value and slot), the facts extracted
   from it and filed on none, and the facts about it that no other page row holds. The first rule that matches a row

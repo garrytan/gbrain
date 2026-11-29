@@ -188,7 +188,7 @@ export interface HeldConceptRow { id: number; source_id: string; slug: string; p
 export async function readHeldConceptRows(engine: Raw): Promise<HeldConceptRow[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT p.id, p.source_id, p.slug,
     NOT ${trustedSql(privacyPartSql('p'))} AS private,
-    EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages m ON m.id::text = d.input_id AND d.input_table = 'pages'
+    EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages m ON m.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END) AND d.input_table = 'pages'
       WHERE d.derived_table = 'pages' AND d.derived_id = p.id::text AND m.deleted_at IS NULL AND NOT (${trustedSql(privatePagesFilterFragment('m'))})) AS members_private
     FROM (SELECT ${OWED_PURGE_OP}::text AS owed_op) q, pages p WHERE ${trustedSql(HELD_CONCEPT_SQL)} ORDER BY p.source_id, p.slug`);
   return engine.executeRaw<HeldConceptRow>(text, params);

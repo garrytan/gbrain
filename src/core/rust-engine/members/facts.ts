@@ -201,6 +201,7 @@ export const FACTS_MEMBERS = {
   // The deletes and reads of a page purge's sweep and of its segment storage (engine-sql/page-purge-sweep.ts).
   deletePurgedPageTrustProposals: 'facts',
   deletePurgedPageHolds: 'facts',
+  discardPurgedPageBatchItems: 'facts',
   deletePurgedPageGateReceipts: 'facts',
   deletePurgedPageFacts: 'facts',
   deletePurgedPageFiles: 'facts',
@@ -244,6 +245,10 @@ export const FACTS_MEMBERS = {
   listReleasedPurgeOrigins: 'pages',
   listManagedPurgeCandidates: 'pages',
   listExpiringOriginPages: 'pages',
+  listRederiveHeldConceptIds: 'pages',
+  listExpiredPages: 'pages',
+  listExpiredPageIds: 'pages',
+  listOwedExpiredPages: 'pages',
   deleteOriginHoldRows: 'persistence_journal',
   readDeletePageRequest: 'facts',
   listPurgeEffects: 'facts',
@@ -409,6 +414,7 @@ export const FACTS_MEMBERS = {
   countConversationWindowFacts: 'facts',
   countConversationFactsOutsideWindows: 'facts',
   clearConversationPageFacts: 'facts',
+  narrowConversationExpiredCopies: 'facts',
   findSameClaimFenceRow: 'facts',
   findOntologyTwin: 'facts',
   readRelinkSource: 'facts',
@@ -460,6 +466,7 @@ export const FACTS_MEMBERS = {
   listCallOffCueFacts: 'facts',
   listPoolEntityPairs: 'facts',
   listFactRowsByIds: 'facts',
+  listPooledFactRows: 'facts',
   listReadablePageSlugs: 'facts',
 
   // ontology

@@ -248,7 +248,7 @@ impl Store {
         if let Some(rows) = super::managed_sync_status::read(&*read, &*self.env, name, params)? {
             return Ok(rows);
         }
-        // Row 70: the managed connector sync's statements (managed_connector_store.rs).
+        // Row 74: the managed connector sync's statements (managed_connector_store.rs).
         if let Some(rows) = super::managed_connector_store::read(&*read, &*self.env, name, params)?
         {
             return Ok(rows);

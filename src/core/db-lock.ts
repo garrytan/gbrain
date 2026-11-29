@@ -27,7 +27,6 @@ import type { BrainEngine, CycleLockFilter } from './engine.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { isRustEngineKind } from './sql-engine-kind.ts';
 import { syncRows } from './engine-sql/managed-sync-store.ts';
-import { ASSERT_LEASE_SQL } from './engine-sql/cycle-locks.ts';
 import { boundFenceOpts, fenceOpts } from './persistence/host-fence.ts';
 import type { LeaseToken } from './engine-sql/lease-token.ts';
 

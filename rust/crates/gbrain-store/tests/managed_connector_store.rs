@@ -1,4 +1,4 @@
-//! The managed connector sync's named statements (`runSyncStatement`, row 70): the source row, the lease, the page-purge
+//! The managed connector sync's named statements (`runSyncStatement`, row 74): the source row, the lease, the page-purge
 //! probe, the managed-connector checkpoint and retry-pointer rows, the pending ledger's request read, the connector state
 //! row and its lease-guarded upsert, and the strict-source probe, matched to the Postgres text each name replaces
 //! (src/core/engine-sql/managed-connector-statements.ts).

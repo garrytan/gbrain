@@ -71,6 +71,6 @@ export function blockerRefusal(b: SwapBlocker): OperationError {
   return b.reason === 'folder_rules_unserved'
     ? swapRefusal('folder_rules_unserved', `this brain has folder rules (${b.detail}), which the Rust engine cannot edit yet.`,
       'gbrain access rule add, rm, revert and import refuse on this build\'s Rust engine (it does not report access_control), so a swapped brain could not change who reads its folders.')
-    : swapRefusal('remote_access_unserved', `remote callers use this brain (${b.detail}), and the Rust engine cannot check their tokens yet.`,
-      'The Rust engine does not check a bearer token yet, so every remote caller would be refused after the swap.');
+    : swapRefusal('remote_access_unserved', `remote callers use this brain (${b.detail}), and the swap does not move a brain with remote callers yet.`,
+      'The Rust engine checks bearer tokens, but some remote fact reads refuse by name (RUST_ENGINE.md row 32e-b-5) and OAuth apps get no refresh token (row OA-1).');
 }

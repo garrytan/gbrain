@@ -235,6 +235,8 @@ export interface SyncOpts {
   githubItem?: { repo: string; number: number; kind: 'issue' | 'pr'; deleted?: boolean };
   /** Multi-repo: sync strategy override (markdown, code, auto). */
   strategy?: 'markdown' | 'code' | 'auto';
+  /** #10649: the source's stored strategy when an explicit `strategy` differs (set by preflight); it decides which pages are kept or retired. */
+  persistedStrategy?: 'markdown' | 'code' | 'auto';
   /**
    * #753/#774 — sync only files under this subdirectory of the git repo.
    * Git operations (pull, diff, rev-parse) still run against the repo root

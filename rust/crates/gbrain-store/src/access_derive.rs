@@ -1338,6 +1338,13 @@ pub enum DeriveRequest {
         view: EnforcedView,
         identity: Vec<String>,
         satisfied: Vec<String>,
+        /// The read is a labelled-only member's (`memberViewPolicySql(.., labelled)`): its text is the member-access policy
+        /// ANDed with the labelled-only conjunct for `identity` as one audience entry.
+        #[serde(default)]
+        labelled: bool,
+        /// The output guard's form: the labelled-only grant is in the caller's record, and the access part renders it.
+        #[serde(default, rename = "recordLabelled")]
+        record_labelled: bool,
     },
 }
 
@@ -1461,7 +1468,8 @@ fn with_open(mut v: Map<String, Value>, open: bool) -> Value {
     Value::Object(v)
 }
 
-/// `CallerReference` (private-provenance.ts `callerReference`): what the caller's own grants add to a fresh reference record\n/// (`record`: the labelled-only grant and a member's lineage read) and to the policy the store reads (`flags`: `ownerRead`, and\n/// `labelledOnly` with the member a fact is read on).
+/// `CallerReference` (private-provenance.ts `callerReference`): what the caller's own grants add to a fresh reference record
+/// (`record`: the labelled-only grant and a member's lineage read) and to the policy the store reads (`flags`: `ownerRead`, and\n/// `labelledOnly` with the member a fact is read on).
 struct CallerReference {
     record: Patch,
     flags: Map<String, Value>,
@@ -1577,6 +1585,26 @@ fn derive_page_text(
             m.insert("privateReadableSources".into(), json!([]));
             m.insert("callerRecord".into(), json!(true));
             return Some(m);
+        }
+        // The remote owner's read floor (an unbound owner connection's sources_not_readable test): the same floor without the
+        // owner-only test, since the owner reads its own owner-only pages. The flags read off it carry `owner_only` off, which
+        // is what the text applies.
+        if access.owner {
+            let owner_floor_patch = Patch {
+                hide_private: Some(true),
+                owner: Some(true),
+                restricted: Some(!open),
+                owner_reads: (access.owner_reads == Some(true)).then_some(true),
+                ..Patch::default()
+            };
+            let owner_floor = page_plain(&reference(cur2, owner_floor_patch, false, s), false, cx);
+            if text == owner_floor {
+                let mut m = page_flags(&owner_floor, s);
+                m.insert("identity".into(), json!([]));
+                m.insert("privateReadableSources".into(), json!([]));
+                m.insert("callerRecord".into(), json!(true));
+                return Some(m);
+            }
         }
         // The remote read floor under a caller record that holds pending folder prefixes, and that of a labelled-only caller: the
         // plain fragment (ANDed, for a labelled-only caller, with its conjunct), rendered in the caller's record. The record's
@@ -1724,7 +1752,10 @@ fn derive_page_text(
 struct FactRecord {
     owner: bool,
     folders: bool,
+    /// The owner's own lineage read (the owner record with lineage).
     lineage: bool,
+    /// A member's lineage read: the reference record carries the caller's lineage grant (`callerReference`).
+    member_lineage: bool,
 }
 
 /// The remote owner's lineage read is served as the owner read rule: a lineage read with the owner opt-in off and
@@ -1786,27 +1817,27 @@ fn derive_fact(
             p.satisfied_rule_ids = Some(satisfied.clone());
             p.folder_coverage = Some(cov.clone());
         };
-        // A labelled-only grant rides in the reference record and the flags (`callerReference`). A lineage read refuses: the
-        // fact policy under lineage judges every provenance page by the member's lineage, which the store does not model.
-        let reference_grants = if access.lineage && !access.owner {
-            None
-        } else {
-            caller_reference(cur2, s)
-        };
-        let grants = reference_grants?;
+        // A labelled-only grant and a member's lineage read ride in the reference record and the flags (`callerReference`):
+        // the canonical text is rendered under the same lineage record as the caller's own, so a text match is the proof.
+        let grants = caller_reference(cur2, s)?;
+        let member_lineage = grants.record.lineage == Some(true);
         let mut records: Vec<(Patch, FactRecord)> = Vec::new();
         let mut reader = readers_patch(readers);
         reader.hide_private = Some(true);
         reader.restricted = Some(!open);
         records.push((
             with_grants(reader.clone(), &grants.record),
-            FactRecord::default(),
+            FactRecord {
+                member_lineage,
+                ..FactRecord::default()
+            },
         ));
         if !satisfied.is_empty() || !cov.is_empty() {
             let mut folder = with_grants(reader.clone(), &grants.record);
             with_folders(&mut folder);
             let kind = FactRecord {
                 folders: true,
+                member_lineage,
                 ..FactRecord::default()
             };
             records.push((folder, kind));
@@ -1832,6 +1863,7 @@ fn derive_fact(
                     owner: true,
                     folders: true,
                     lineage: true,
+                    member_lineage: false,
                 };
                 records.push((lineage, kind));
             }
@@ -1871,8 +1903,28 @@ fn derive_fact(
                     m.insert("provenancePrivacyOff".into(), json!(true));
                 }
                 merge_flags(&mut m, &grants.flags);
+                // A member's lineage read (never an owner record: its text holds no lineage reference). The lineage case of the
+                // first form is read off the canonical text (the provenance page judged by lineage); the second form has none.
+                if kind.member_lineage {
+                    let lineage_case = member_case
+                        && matches!(
+                            &canonical,
+                            FactKey::UnderPolicy { otherwise, .. }
+                                if matches!(otherwise.as_ref(), ProvenancePolicy::Lineage { .. })
+                        );
+                    m.insert("provenanceLineage".into(), json!(lineage_case));
+                    m.insert("callerRecord".into(), json!(true));
+                }
+                // The owner's own lineage read (GST-2490): the first form judges the provenance page by the owner read rule
+                // (`ownerLineage`); the second form's provenance part is the plain no-caller fragment, so only its entity gate
+                // reads the owner's lineage (`ownerRead` with `provenanceLineage` false, never `ownerLineage`).
                 if kind.lineage {
                     m.insert("ownerRead".into(), json!(true));
+                    if member_case {
+                        m.insert("ownerLineage".into(), json!(true));
+                    } else {
+                        m.insert("provenanceLineage".into(), json!(false));
+                    }
                 }
                 return Some(m);
             }
@@ -2674,14 +2726,20 @@ fn derive_snapshot_policy(
 }
 
 /// `enforcedMemberPolicy`: the member read text, compared with the same text rendered for a fresh record of just the member's
-/// identity and rules (no labelled-only grant, lineage, audience or owner record), so the store applies exactly the text that
-/// was rendered. The sets sent are the ones the SQL applies, never the raw ones.
+/// identity and rules (no lineage, audience or owner record), so the store applies exactly the text that was rendered. The
+/// sets sent are the ones the SQL applies, never the raw ones. With `labelled` the text is that policy ANDed with the
+/// labelled-only conjunct for the member (the conjunct reads no record, so it is the same in both renderings) and the
+/// conjunct goes to the store as data (`labelledOnly`, the sets `labelledOnlySql` embeds); `record_labelled` is the output
+/// guard's form, where the labelled-only grant is in the caller's record and the reference record carries it too. Any other
+/// difference, and a labelled read of the hidden-slugs view (which has no such conjunct), refuses.
 fn derive_enforced_member_policy(
     cur: &Cur,
     s: &AccessSettings,
     view: EnforcedView,
     identity: &[String],
     satisfied: &[String],
+    labelled_read: bool,
+    record_labelled: bool,
 ) -> Derived {
     let cx = Cx { s, norm: true };
     let access = eff(cur, s);
@@ -2715,12 +2773,18 @@ fn derive_enforced_member_policy(
         restricted: Some(access.restricted),
         satisfied_rule_ids: Some(applied_rules.clone()),
         folder_coverage: Some(access.folder_coverage.clone()),
+        labelled_only: record_labelled.then_some(true),
         ..Patch::default()
     };
     let reference_text = render(&reference(cur, patch, false, s));
     if render(cur) != reference_text {
         return Derived::Refuse(
-            "a member whose labelled-only grant, lineage, audience or owner record changes the read policy",
+            "a member whose lineage, audience or owner record changes the read policy",
+        );
+    }
+    if labelled_read && view != EnforcedView::MemberView {
+        return Derived::Refuse(
+            "a labelled-only read whose policy is not the member-access policy and the labelled-only conjunct",
         );
     }
     let mut m = page_flags(&reference_text, s);
@@ -2734,6 +2798,21 @@ fn derive_enforced_member_policy(
     m.insert("callerRecord".into(), json!(true));
     if !access.restricted {
         m.insert("open".into(), json!(true));
+    }
+    if labelled_read || record_labelled {
+        // `labelledOnlyTerms({ identity: [], audienceIdentities: [identity], satisfiedRuleIds: satisfied })`.
+        let terms = labelled(&CallerRecord {
+            identity: vec![],
+            audience_identities: vec![identity.to_vec()],
+            satisfied_rule_ids: satisfied.to_vec(),
+            lineage: false,
+            owner: false,
+            ..eff(&None, s)
+        });
+        m.insert(
+            "labelledOnly".into(),
+            json!({ "identity": terms.identity, "satisfiedRuleIds": terms.satisfied }),
+        );
     }
     Derived::Value(Value::Object(m))
 }
@@ -2793,7 +2872,17 @@ pub fn derive(ctx: &AccessContext) -> Derived {
             view,
             identity,
             satisfied,
-        } => derive_enforced_member_policy(cur, s, *view, identity, satisfied),
+            labelled,
+            record_labelled,
+        } => derive_enforced_member_policy(
+            cur,
+            s,
+            *view,
+            identity,
+            satisfied,
+            *labelled,
+            *record_labelled,
+        ),
         DeriveRequest::SnapshotPolicy {
             identity,
             private_readable_sources,
@@ -2877,7 +2966,7 @@ mod tests {
     }
 
     #[test]
-    fn an_audience_or_lineage_caller_refuses() {
+    fn an_audience_caller_refuses_and_a_member_lineage_read_is_served() {
         let record = json!({ "identity": [], "audienceIdentities": [["member:a"], ["member:b"]], "audience": ["member:a", "member:b"] });
         let got = derive_json(&ctx(
             Some(record),
@@ -2885,9 +2974,12 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(got["$refuse"], json!(true));
+        // A member's lineage read is no longer refused: the reference record carries the lineage grant (`callerReference`).
         let record = json!({ "identity": ["member:a"], "lineage": true });
         let got = derive_json(&ctx(Some(record), json!({ "mode": "fact", "excludePrivate": true, "fragment": "under_policy", "callerReaders": true }))).unwrap();
-        assert_eq!(got["$refuse"], json!(true));
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert_eq!(got["callerRecord"], json!(true), "got {got}");
+        assert!(got["provenanceLineage"].is_boolean(), "got {got}");
     }
 
     /// Family `page_text`: main's `storePageTextPolicy` compares the plain text with a canonical record that carries the
@@ -2912,10 +3004,11 @@ mod tests {
         assert_eq!(got["$refuse"], json!(true), "got {got}");
     }
 
-    /// Family `fact`: main's `factPolicy` takes `reference = (access.lineage && !access.owner) ? undefined : callerReference()`
-    /// and refuses when there is none. A non-owner lineage read is therefore refused for every fragment, `for_caller` included.
+    /// Family `fact`: `factPolicy` takes `reference = callerReference()`, which carries a member's lineage read in the reference
+    /// record, so a non-owner lineage read is served for every fragment: `callerRecord` and `provenanceLineage` (false for the
+    /// `for_caller` form, whose provenance part has no lineage case).
     #[test]
-    fn fact_refuses_a_non_owner_lineage_read_for_every_fragment() {
+    fn fact_serves_a_non_owner_lineage_read_for_every_fragment() {
         // The record `callerAccessRecord()` holds for that caller (an invalid identity and rule id are normalised away).
         let record = json!({
             "identity": [], "audience": ["member:alice-example"], "audienceIdentities": [],
@@ -2931,7 +3024,9 @@ mod tests {
             json!({ "mode": "fact", "excludePrivate": true, "fragment": "for_caller", "callerReaders": true }),
         ))
         .unwrap();
-        assert_eq!(got["$refuse"], json!(true), "got {got}");
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert_eq!(got["callerRecord"], json!(true), "got {got}");
+        assert_eq!(got["provenanceLineage"], json!(false), "got {got}");
     }
 
     #[test]
@@ -2999,6 +3094,115 @@ mod tests {
         assert!(!owner_lineage_served(&rec(
             json!({ "identity": ["member:a"], "owner": true })
         )));
+    }
+
+    fn enforced(record: Option<Value>, view: &str, extra: Value) -> Value {
+        let mut req = json!({ "mode": "enforced_member_policy", "view": view, "identity": ["member:alice-example"], "satisfied": [] });
+        if let (Some(r), Some(e)) = (req.as_object_mut(), extra.as_object()) {
+            for (k, v) in e {
+                r.insert(k.clone(), v.clone());
+            }
+        }
+        derive_json(&ctx(record, req)).unwrap()
+    }
+
+    /// `enforcedMemberPolicy` with `labelled`: the member-access policy plus the labelled-only conjunct, whose sets go as data.
+    #[test]
+    fn an_enforced_labelled_member_view_sends_the_labelled_only_terms() {
+        let member = || {
+            Some(
+                json!({ "identity": ["member:alice-example"], "hidePrivate": true, "restricted": true }),
+            )
+        };
+        let plain = enforced(member(), "member_view", json!({}));
+        assert!(
+            plain.get("$refuse").is_none() && plain.get("labelledOnly").is_none(),
+            "got {plain}"
+        );
+        let got = enforced(member(), "member_view", json!({ "labelled": true }));
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert!(got["labelledOnly"]["identity"].is_array(), "got {got}");
+        assert!(
+            got["labelledOnly"]["satisfiedRuleIds"].is_array(),
+            "got {got}"
+        );
+        // The rest of the flags are the unlabelled member's.
+        let mut rest = got.clone();
+        rest.as_object_mut().unwrap().remove("labelledOnly");
+        assert_eq!(rest, plain);
+    }
+
+    /// The labelled-only conjunct is the member view's alone: the hidden-slugs view has none, so a labelled read of it refuses.
+    #[test]
+    fn an_enforced_labelled_hidden_slugs_read_refuses() {
+        let got = enforced(None, "hidden_slugs", json!({ "labelled": true }));
+        assert_eq!(got["$refuse"], json!(true), "got {got}");
+    }
+
+    /// `recordLabelled`: the output guard's form, where the caller's record is labelled-only and the reference record carries it.
+    #[test]
+    fn an_enforced_record_labelled_hidden_slugs_read_matches_a_labelled_caller_only() {
+        let labelled_caller = json!({ "identity": ["member:alice-example"], "labelledOnly": true, "hidePrivate": true, "restricted": true });
+        let got = enforced(
+            Some(labelled_caller.clone()),
+            "hidden_slugs",
+            json!({ "recordLabelled": true }),
+        );
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert!(got["labelledOnly"].is_object(), "got {got}");
+        // A labelled-only record read as an unlabelled one is not the member-access policy: it refuses.
+        let got = enforced(Some(labelled_caller), "hidden_slugs", json!({}));
+        assert_eq!(got["$refuse"], json!(true), "got {got}");
+        // And an unlabelled record claimed labelled refuses too.
+        let got = enforced(None, "hidden_slugs", json!({ "recordLabelled": true }));
+        assert_eq!(got["$refuse"], json!(true), "got {got}");
+    }
+
+    /// The remote owner's record as the dispatcher builds it for a credential bound to the owner (GST-2490).
+    fn owner_record(lineage: bool) -> Value {
+        json!({
+            "hidePrivate": true, "restricted": true, "applyRemoteReadPolicy": true,
+            "identity": ["member:owner-example"], "owner": true, "ownerReads": true, "lineage": lineage
+        })
+    }
+
+    /// An owner's lineage fact read is served as `ownerRead`, with `ownerLineage` for the member-case form and
+    /// `provenanceLineage: false` for the other (`factPolicy`'s `ownerLineageFlags`).
+    #[test]
+    fn an_owner_lineage_fact_read_is_served_in_both_forms() {
+        let got = derive_json(&ctx(
+            Some(owner_record(true)),
+            json!({ "mode": "fact", "excludePrivate": true, "fragment": "under_policy", "callerReaders": true }),
+        ))
+        .unwrap();
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert_eq!(got["ownerRead"], json!(true), "got {got}");
+        assert_eq!(got["ownerLineage"], json!(true), "got {got}");
+        assert!(got.get("provenanceLineage").is_none(), "got {got}");
+        let got = derive_json(&ctx(
+            Some(owner_record(true)),
+            json!({ "mode": "fact", "excludePrivate": true, "fragment": "for_caller", "callerReaders": true }),
+        ))
+        .unwrap();
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert_eq!(got["ownerRead"], json!(true), "got {got}");
+        assert_eq!(got["provenanceLineage"], json!(false), "got {got}");
+        assert!(got.get("ownerLineage").is_none(), "got {got}");
+    }
+
+    /// The remote owner's read floor: the no-caller page policy of a fresh owner record without the owner-only test, served as
+    /// a caller record with no readers (the plain fragment is rendered in the owner's own record, which is that floor).
+    #[test]
+    fn the_remote_owner_read_floor_is_served_as_a_caller_record() {
+        let got = derive_json(&ctx(
+            Some(owner_record(false)),
+            json!({ "mode": "page_text", "fragment": "plain", "callerReaders": true }),
+        ))
+        .unwrap();
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert_eq!(got["callerRecord"], json!(true), "got {got}");
+        assert_eq!(got["identity"], json!([]), "got {got}");
+        assert_eq!(got["privateReadableSources"], json!([]), "got {got}");
     }
 
     #[test]

@@ -140,11 +140,10 @@ describe.skipIf(!rustArmRequested())('an engine without the managed_persistence 
       expect(after.page).toBeNull();
       expect(after.stamped).toBeNull();
     }), 120_000);
-
   /** The statements of the page-fault proofs, the older cursor's publication, `sync status`, the hold sweep and the freshness read (lane LM slice 2, part B). */
   const PART_B: SyncStatementName[] = ['page_revision_writer', 'request_writer', 'page_deleted_revision_writer', 'live_page_at_origin', 'manifest_entry', 'cursor_keys_locked', 'manifest_length',
     'cursor_mark_done', 'failure_supersession', 'source_company_brain', 'source_live_incarnation', 'knock_on_requests', 'live_cursor_rows', 'open_writer_requests', 'recorded_stop',
-    'freshness_aggregate', 'hold_needs_human_stamp', 'landing_binding', 'landing_receipts', 'landing_live_slugs'];
+    'freshness_aggregate', 'soak_counter_add', 'hold_needs_human_stamp', 'landing_binding', 'landing_receipts', 'landing_live_slugs'];
 
   test('the page-fault proofs, the dry-run writer state, the stop record, the hold sweep and every part-B statement refuse as executeRaw did; nothing changed', () =>
     withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
@@ -206,7 +205,7 @@ describe.skipIf(!rustArmRequested())('an engine without the managed_persistence 
       expect(await engine.getPage('notes/alice-example', { sourceId: 'work' })).toBeNull();
     }), 120_000);
 
-  test('the managed connector statements (row 70) and their callers refuse as the executeRaw they replaced did; no state row appears', () =>
+  test('the managed connector statements (row 74) and their callers refuse as the executeRaw they replaced did; no state row appears', () =>
     withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
       expect(engine.capabilities.has('managed_persistence')).toBe(false);
       const out: Record<string, unknown> = {};
