@@ -250,7 +250,7 @@ export function storePrivacyPolicy(
         // only its entity gate reads the owner's lineage, so it is served as `ownerRead` with `provenanceLineage` false
         // (the provenance page judged with no identity), never `ownerLineage`.
         const ownerLineageFlags = record.lineage === true && record.owner === true
-          ? (form.memberCase ? { ownerRead: true, ownerLineage: true } : { ownerRead: true, provenanceLineage: false })
+          ? (form.memberCase ? { ownerRead: true, ownerLineage: true, callerRecord: true } : { ownerRead: true, provenanceLineage: false, callerRecord: true })
           : {};
         const recordFlags = recordRenderingFlag(record);
         return { ...factPolicyFlags(canonical), ...readers, ...(withFolders ? stored : {}), ...(judged ? { memberPage } : {}), ...(provenancePrivacyOff ? { provenancePrivacyOff: true } : {}), ...reference.flags, ...recordFlags, ...lineageFlags, ...ownerLineageFlags };
@@ -607,6 +607,31 @@ export function callerFoldersPagePolicy(readers: StoreCallerReaders, folders: Re
     ...(folders.satisfiedRuleIds.length ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
     ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
   };
+}
+
+/**
+ * The remote owner's records a member-page admission is compared with (memberFactAdmitSql inside a fact list's visibility or
+ * `readOwnMemberFactIds`): the owner record, and for the owner's lineage read (GST-2490, the opt-in off, no audience) the same
+ * record with `lineage`. `record` is what the caller's text is rendered from, `policy` the page policy the store judges the member
+ * page by, as storePageTextPolicy serves an owner (`callerRecord`, and `ownerRead` for the lineage read). Empty for a caller that
+ * is not the owner.
+ */
+export function ownerMemberRecords(readers: StoreCallerReaders): Array<{ record: Partial<CallerAccess>; policy: StorePrivacyPolicy }> {
+  const access = currentCallerAccess();
+  if (!access.owner) return [];
+  const folders = callerFolders();
+  const stored = {
+    ...(folders.satisfiedRuleIds.length ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
+    ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
+  };
+  const base: Partial<CallerAccess> = { ...readers, ...folders, hidePrivate: access.hidePrivate, restricted: access.restricted !== false, owner: true,
+    ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) };
+  const records: Array<{ record: Partial<CallerAccess>; ownerRead: boolean }> = [{ record: base, ownerRead: false }];
+  if (access.lineage && !access.ownerReadsRestricted && access.audienceKindMembers.length === 0) records.push({ record: { ...base, lineage: true }, ownerRead: true });
+  return records.map(({ record, ownerRead }) => {
+    const canonical = renderForStoreCaller(record, () => privatePagesFilterForCaller('p'));
+    return { record, policy: { ...pagePolicyFlags(canonical), ...readers, ...stored, callerRecord: true, ...(ownerRead ? { ownerRead: true } : {}) } };
+  });
 }
 
 /**

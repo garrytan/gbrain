@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2520/2553
+# covered: 2522/2555
 # lifecycle: 21/22
 # pages: 141/143
 # search: 8/8
@@ -56,7 +56,7 @@
 # projection_rebuild: 32/36
 # facts_repair: 76/77
 # facts_trust: 56/57
-# facts_recall: 12/12
+# facts_recall: 14/14
 # facts_conversation: 31/31
 # belief_ledger: 21/21
 # cycle_reads: 3/3
@@ -148,7 +148,7 @@ getPage	pages	yes	299	yes	yes	yes	serves
 readPageSnapshot	pages	yes	131	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	8	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1486	yes	yes	yes	serves
+putPage	pages	yes	1493	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	45	yes	yes	yes	serves
@@ -667,11 +667,11 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	203	yes	yes	yes	serves
-insertFacts	facts	yes	334	no	yes	yes	serves
+insertFacts	facts	yes	344	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	102	no	yes	yes	serves
 listFactsByEntity	facts	yes	72	yes	yes	yes	serves
-listFactsSince	facts	yes	56	yes	yes	yes	serves
+listFactsSince	facts	yes	61	yes	yes	yes	serves
 listFactsKeyset	facts	yes	12	no	yes	yes	serves
 listFactsBySession	facts	yes	14	yes	yes	yes	serves
 listSupersessions	facts	yes	8	yes	yes	yes	serves
@@ -1826,6 +1826,8 @@ listPoolUnbackedKeys	facts_recall	yes	6	no	yes	yes	serves
 listCallOffCueFacts	facts_recall	yes	5	no	yes	yes	serves
 listPoolEntityPairs	facts_recall	yes	6	no	yes	yes	serves
 listFactRowsByIds	facts_recall	yes	2	no	yes	yes	serves
+readFactWrittenDates	facts_recall	yes	7	no	yes	yes	serves
+readOwnMemberFactIds	facts_recall	yes	5	no	yes	yes	serves
 listPooledFactRows	facts_recall	yes	2	no	yes	yes	serves
 listReadablePageSlugs	facts_recall	yes	1	no	yes	yes	serves
 readNewestConversationFactId	facts_conversation	yes	1	no	yes	yes	serves
@@ -2128,7 +2130,7 @@ topologyStore	write_misc	yes	1	no	yes	yes	serves
 manualLinkStore	write_misc	no	0	no	-	-	-
 listAppliedPolicyRevisions	write_misc	yes	6	no	yes	yes	serves
 readLiveMember	write_misc	yes	13	no	yes	yes	serves
-readFolderAccess	write_misc	yes	13	no	yes	yes	serves
+readFolderAccess	write_misc	yes	15	no	yes	yes	serves
 readMayActFor	write_misc	yes	4	no	yes	yes	serves
 readJobPrincipal	write_misc	yes	6	no	yes	yes	serves
 readAudiencePrincipals	write_misc	yes	5	no	yes	yes	serves
@@ -2474,7 +2476,7 @@ readSharedSkillDeliveryBatch	shared_skill_members	yes	5	no	yes	yes	serves
 acknowledgeSharedSkillDeliveryBatch	shared_skill_members	yes	2	no	yes	yes	serves
 readBriefMeetingPages	brief_reads	yes	1	no	yes	yes	serves
 readBriefEmailAliasPages	brief_reads	yes	1	no	yes	yes	serves
-readBriefWorldFacts	brief_reads	yes	4	no	yes	yes	serves
+readBriefWorldFacts	brief_reads	yes	5	no	yes	yes	serves
 readBriefEditPage	brief_reads	yes	1	no	yes	yes	serves
 readBriefTimelineEntry	brief_reads	yes	1	no	yes	yes	serves
 readBriefPageVersions	brief_reads	yes	1	no	yes	yes	serves

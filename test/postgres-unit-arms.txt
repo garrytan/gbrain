@@ -404,6 +404,7 @@ test/engine-parity/meeting-pages.test.ts
 test/engine-parity/meetings-sync.test.ts
 test/engine-parity/memory-mutation-reads.test.ts
 test/engine-parity/memory-proposal-reads.test.ts
+test/engine-parity/memory-recall-dates.test.ts
 test/engine-parity/mention-coverage.test.ts
 test/engine-parity/mention-pass.test.ts
 test/engine-parity/migrate-embeddings-usage.test.ts
@@ -424,6 +425,7 @@ test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/open-pages.test.ts
 test/engine-parity/orphan-lifetimes.test.ts
+test/engine-parity/owner-captured-record.test.ts
 test/engine-parity/owner-fact-reads.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-only-reads.test.ts
