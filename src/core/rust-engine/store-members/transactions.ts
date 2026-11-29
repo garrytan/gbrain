@@ -218,10 +218,12 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
           // still in the transaction, so it must not commit. The caller still gets the original error.
           scope.savepointRollbackFailed ??= rollbackError;
         }
-        // ROLLBACK TO SAVEPOINT restores the settings too; a name first set inside reads '' (its placeholder stays).
+        // ROLLBACK TO SAVEPOINT restores the settings too; a name first set inside reads '' (its placeholder stays), and a
+        // name never set still reads null. A restore the store refuses leaves the savepoint's trust in the transaction,
+        // so the transaction must not commit.
         scope.settings.clear();
         for (const [name, kept] of settings) scope.settings.set(name, kept);
-        await brain.applyWriteTrust([...TRUST_SETTINGS], trust.map((value) => value ?? '')).catch(() => undefined);
+        await restoreWriteTrust(brain, trust).catch((restoreError: unknown) => { scope.savepointRollbackFailed ??= restoreError; });
         throw error;
       }
       leftPending();
@@ -240,6 +242,18 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     siblings.count--;
     finished();
   }
+}
+
+/**
+ * Writes back the trust settings a savepoint rollback must restore: each name whose value changed since `saved` was
+ * read. A name set before gets its value back; a name first set inside gets '' (Postgres keeps its placeholder); a name
+ * still unset is left alone, so it reads null.
+ */
+async function restoreWriteTrust(brain: StoreBrain, saved: ReadonlyArray<string | null>): Promise<void> {
+  const names = [...TRUST_SETTINGS];
+  const now: Array<string | null> = await brain.readWriteTrust(names);
+  const changed = names.flatMap((name, index) => ((now[index] ?? null) === (saved[index] ?? null) ? [] : [[name, saved[index] ?? ''] as const]));
+  if (changed.length) await brain.applyWriteTrust(changed.map(([name]) => name), changed.map(([, value]) => value));
 }
 
 export const transaction = async function transaction<T>(this: RustEngine, brain: StoreBrain, fn: TransactionFn<T>, opts?: TransactionOptions): Promise<T> {

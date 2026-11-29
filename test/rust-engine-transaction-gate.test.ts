@@ -284,4 +284,17 @@ describe('Rust engine writer gate', () => {
     // The writer is free again: a write after the refused transaction commits.
     expect(await within(brain.engine.putPage('readonly/after', NOTE), 5_000)).toBe('resolved');
   }, 30_000);
+
+  withAddon('a nested transaction\'s rollback leaves unset trust settings unset', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    const names = ['gbrain.write_request', 'gbrain.write_principal_id'];
+    const read = await brain.engine.transaction(async (tx) => {
+      const before = await tx.readTransactionSettings(names);
+      await tx.transaction(async () => { throw new Error('child fails'); }).catch(() => undefined);
+      return { before, after: await tx.readTransactionSettings(names) };
+    });
+    // As on PGLite and Postgres: a setting nobody set reads null before and after.
+    expect(read).toEqual({ before: [null, null], after: [null, null] });
+  }, 30_000);
 });
