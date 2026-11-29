@@ -3,6 +3,11 @@
 ### Fixed
 - The guarded remote reads of a page, a fact, a source or a link answer only what the connection's sources allow. A read the connection may not make gives the same empty answer the member would get for a page that does not exist, and a link whose origin lies outside the caller's sources is not counted.
 - The page-id reads guarded by `remote-arg-scope.ts` read nothing when the call carries no member claim.
+- A remote core-page read with no member claim, or with an empty source list, now reads nothing instead of failing or returning the whole grant, as it does in process.
+- A member claim that lists more than 4096 sources is refused with `claim_invalid` and never answers silently empty.
+- A remote context pack for a caller bound to one source, with no source allowlist, now matches the in-process answer, including the default-source core block and no private core page.
 
 ### Changed
-- Other remote reads are not guarded yet, and the multi-user server stays owner-only until they are. New tests pin the rule on the served brain, and the multi-user server design now states the readable-target rule, the empty answers and the two-read gap. Two known limits remain. These guarded reads answer empty when the call's member claim lists more than 256 sources; a remote context pack bound to one non-default source omits the default-source core block.
+- Four reads are now refused for remote callers: `getPageTimestamps`, `getTakeEmbeddings`, `resolveSlugWithAliasDetailed` and `searchKeywordChunks`. Local callers keep the read treatment they had for these reads.
+- Other remote reads are not guarded yet, and the multi-user server stays owner-only until they are. New tests pin the rule on the served brain, and the multi-user server design now states the readable-target rule, the empty answers and the two-read gap.
+- One known limit remains. A remote context pack for a caller whose federation or connection binding gives a source allowlist without the default source omits the default-source core block, so that caller gets less core memory than in process, never more. An older owner-socket client that sends no member claim reads nothing from the guarded reads.
