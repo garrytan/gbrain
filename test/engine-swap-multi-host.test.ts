@@ -54,7 +54,7 @@ function status(hosts: number | null): ShadowStatus {
   return {
     epoch_id: 'e1', epoch_started_at: '2026-11-10T00:00:00Z',
     follower: { state: 'following', lag_ms: 0, lag_ms_p99_24h: 900, lag_ms_p99_epoch: 1200, queue_depth: 0, applied_rows: 5000, coverage_watermark: { valid: true, through: 'x', invalidated_reason: null } },
-    reconcile: { state: 'idle', consecutive_clean_full_passes: 3 },
+    reconcile: { state: 'idle', consecutive_clean_full_passes: 3, last_clean_full_pass_at: '2026-11-30T12:00:00Z' },
     write_comparisons: { state: 'on', sample_rate: 1, comparable: 1500, unexplained_difference: 0, uncomparable: 2, capability_missing: 0,
       // Criterion 5's qualifying-write window (the same 20 days as test/helpers/swap-ready-status.ts).
       qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(Date.parse('2026-12-01T00:00:00Z') - i * 86_400_000).toISOString().slice(0, 10), 100])), first_seen: '2026-11-10T00:00:00Z' } },
@@ -510,7 +510,11 @@ describe('engine swap --plan with the switch on only through the brain\'s config
   test('neither the switch nor the row: the plan hash is the one the build before the row read printed', async () => {
     // Printed by rust-engine/multiuser 59141461ed, the build before the row read, for these exact plans: the answer resolves
     // false, no destination counts and none is bound. (e39124ba6e printed other values: the plan bound fewer fields then.)
-    const PINNED: Record<string, string> = { 1: '56f801e63ae175ab', 2: 'a9615cb275ad9058', null: '573716f6e87cc6b6' };
+    // Each hash binds every criterion's text. The Nov 29 sync with master and rust-engine/main changed that text (criterion 1
+    // names the last clean full pass age, criterion 5 names more unsampled write classes, new tables and known losses), so
+    // the hashes were reprinted on the synced tree; the switch and the row still change none of them (the tests below).
+    // Before the sync: { 1: '56f801e63ae175ab', 2: 'a9615cb275ad9058', null: '573716f6e87cc6b6' }.
+    const PINNED: Record<string, string> = { 1: '5ef986775fc71574', 2: '11c605c7b418ffbe', null: 'b25fbfdbe8540bca' };
     for (const hosts of [1, 2, null]) {
       // An injected environment: engine-selecting variables of the machine running the test (DATABASE_URL) are bound too.
       const r = await run({ hosts, resolveDestination: served, env: { HOME: home } });

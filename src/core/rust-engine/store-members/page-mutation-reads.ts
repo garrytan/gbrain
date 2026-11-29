@@ -6,7 +6,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import { hiddenSlugsPolicySql, memberViewPolicySql } from '../../engine-sql/page-mutation-reads.ts';
 import { currentCallerAccess } from '../../search/private-visibility.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storeCall, type StoreMember } from './common.ts';
 import { enforcedMemberPolicy } from './enforced-member-policy.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -21,8 +21,7 @@ export const readStoredPageLabels: Member<'readStoredPageLabels'> = (brain, sour
   storeCall({ member: 'readStoredPageLabels', sourceId, slug }, () => brain.readStoredPageLabels(sourceId, slug));
 
 export const readMemberPageReadable: Member<'readMemberPageReadable'> = async (brain, sourceId, slug, identity, satisfied, labelled) => {
-  if (labelled) refuseMember('readMemberPageReadable', 'a labelled-only member (its labelled read is not served yet)');
-  const policy = enforcedMemberPolicy('readMemberPageReadable', 'member_view', () => memberViewPolicySql(identity, satisfied, false), identity, satisfied);
+  const policy = enforcedMemberPolicy('readMemberPageReadable', 'member_view', () => memberViewPolicySql(identity, satisfied, labelled), identity, satisfied, labelled);
   return await storeCall({ member: 'readMemberPageReadable', slug, sourceId }, () => brain.readMemberPageReadable(sourceId, slug, policy)) as boolean | null;
 };
 
@@ -31,7 +30,7 @@ export const readSlugFolderRules: Member<'readSlugFolderRules'> = async (brain, 
 
 export const readHiddenPageSlugs: Member<'readHiddenPageSlugs'> = async (brain, slugs, hiddenSources) => {
   const access = currentCallerAccess();
-  const policy = enforcedMemberPolicy('readHiddenPageSlugs', 'hidden_slugs', hiddenSlugsPolicySql, access.identity, access.satisfiedRuleIds);
+  const policy = enforcedMemberPolicy('readHiddenPageSlugs', 'hidden_slugs', hiddenSlugsPolicySql, access.identity, access.satisfiedRuleIds, false, access.labelledOnly === true);
   if (!slugs.length) return [];
   return await storeCall({ member: 'readHiddenPageSlugs' }, () => brain.readHiddenPageSlugs([...slugs], [...hiddenSources], policy)) as string[];
 };

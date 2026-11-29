@@ -14,8 +14,9 @@ listed as row 50 of docs/designs/RUST_ENGINE.md. A `Page` is PGLite's `Page` plu
 (`2026-08-10T12:00:00.000123Z`) or `null`, and the TypeScript wrapper turns them into `Date`.
 A page's `knowledge_revision` is a UUID that changes when its type, kind, title, body, timeline,
 frontmatter, deletion or tags change. `text_projection_revision` is `null` until chunks are
-installed for that revision. `listPages` and `resolveSlugs` scan every page; there are no
-secondary indexes yet.
+installed for that revision. `resolveSlugs` scans every page. `listPages` sorted by `updated_at` with no type, tag or
+slug filter walks the updated-order keyed lookup ([keyed-index.md](keyed-index.md)) and reads only the pages it
+returns; any other `listPages` scans every page.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
@@ -60,6 +61,11 @@ secondary indexes yet.
 - `pruneHoldingPageVersions(pageId)` is the holding-page cap a fence fact append runs after its snapshot: it keeps the
   page's newest `LARGE_PAGE_VERSIONS_KEPT` versions that are not segmented, deletes at most 100 of the older ones,
   oldest first, marks the history as every prune does and answers how many it deleted (0 for an unknown page).
+- `pruneInlineVersionsById({ pageId, sourceId, slug, type?, keep?, versionIds })` (#9737, `gbrain pages prune-history`)
+  deletes exactly the named versions that are not segmented, and only while the page is still live at the named source
+  and slug, of the named `type` when one is given, and not an `agent_policy` page; otherwise it deletes nothing. `keep`
+  also spares the page's newest `keep` versions of any storage. It marks the history it cut as every prune does and
+  answers how many it deleted (0 for an unknown or negative page id, an empty list or an unknown version id).
 - `restorePageTrust({ pageId, trustTier, writeOrigin })` sets back the tier and origin a fence append's page write
   restamped (`src/core/trust/fence-append.ts`). It goes through the same trust stamp as the PGLite `UPDATE`: a lower
   always lands, and a raise lands only under a promotion that covers it, else the stored tier stays. `writeOrigin` is
@@ -114,7 +120,7 @@ PGLite lets four `pages` columns hold NULL, and the page record holds NULL in th
   throws the raw Postgres error (code `23514`); the store uses `constraint_violation` with the same message.
 - A version snapshot copies the page's NULLs.
 - Format: records written before these fields were nullable hold strings and read unchanged; a record without
-  `chunker_version` reads it as NULL, and `chunker_version` is written only when set. This change took no format number; the store is at format 7
+  `chunker_version` reads it as NULL, and `chunker_version` is written only when set. This change took no format number; the store is at format 14
   now ([format.md](format.md)).
 
 ## Search timeline

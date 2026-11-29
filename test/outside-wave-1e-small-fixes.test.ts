@@ -75,6 +75,18 @@ describe('#10039 unlinked_facts conversation hint', () => {
     expect(verdict.message).not.toContain(`${real} --dry-run`);
     expect(verdict.message).toContain('only the real run moves this warning');
   });
+
+  test('the message says to repeat the real run until a pass reports no pages', () => {
+    const verdict = unlinkedFactsVerdict({
+      sources: 1,
+      window: { active: 60, unlinked: 40, fence_owned: 0, conversation: 40, capped: false },
+      conversation: { source_id: 'default', fix: 'relink', pages: 2, slugs: ['meetings/a-example', 'meetings/b-example'] },
+      new_7d: { facts: 60, unlinked: 40, no_subject: 0, conversation_unresolved: 0 },
+      no_subject: 0, origins: [{ origin: 'conversation', unlinked: 40 }], inferred_7d: { page: 0, mention: 0 }, relinked_7d: {},
+    });
+    expect(verdict.message).toContain('afterwards run gbrain facts relink --conversation --source default (no --slugs, so each pass takes the next pages it has not tried) and repeat it until a pass reports no pages');
+    expect(verdict.message).toContain('records what it tried even when it links nothing');
+  });
 });
 
 describe('#10351 interrupted PostgreSQL data-file reads', () => {
@@ -94,6 +106,10 @@ describe('#10351 interrupted PostgreSQL data-file reads', () => {
     const out = JSON.parse(renderCliError(pg(message), { json: true, command: 'jobs submit', tty: false }).stdout!);
     expect(out).toMatchObject({ code: 'database_error', reason: 'storage_interrupted' });
     expect(out.suggestion).toContain('original job or write receipt');
+    // #10408: a host storage fault goes to the host admin; db-repair only probes the connection and reports healthy.
+    expect(out.fix).toMatchObject({ actor: 'host_admin', next: 'report' });
+    expect(out.fix.argv).toBeUndefined();
+    expect(JSON.stringify(out)).not.toContain('db-repair');
   });
   test('a real damaged read and an unrelated interrupted call keep their classes', () => {
     expect(classifyPgAccessError(pg('could not read block 3 in file "base/42/83": read only 0 of 8192 bytes')).reason).toBe('storage_corrupt');

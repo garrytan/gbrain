@@ -2,7 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { overrideFor, priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { lookupEmbeddingPrice } from '../embedding-pricing.ts';
-import type { ModelPricing } from '../model-pricing.ts';
+import { pricingForRoute, type ModelPricing } from '../model-pricing.ts';
 import { withAIInvocationGuard, type AIInvocation, type AIInvocationUsage } from '../ai/invocation-guard.ts';
 import { reserve, settle } from './budget-meter.ts';
 import { effectiveDelegation, type DelegationSnapshot } from './delegated-policy.ts';
@@ -21,8 +21,9 @@ function rowFor(call: AIInvocation, overrides?: PricingOverrides): ModelPricing 
 }
 
 function prices(call: AIInvocation, overrides?: PricingOverrides): { input: number; output: number; read: number; write: number } | null {
-  const p = rowFor(call, overrides);
-  if (!p) return null;
+  const row = rowFor(call, overrides);
+  if (!row) return null;
+  const p = pricingForRoute(row, call.route ?? 'sync');
   return { input: p.input, output: p.output, read: p.cache_read ?? p.input,
     write: call.cacheWriteTtl === '1h' ? p.input * 2 : p.cache_write ?? p.input };
 }
@@ -67,6 +68,6 @@ export function withDelegatedSpend<T>(engine: BrainEngine, snapshot: DelegationS
       const cents = actualCents(call, usage, overrides);
       if (cents !== null) await settle(engine, hold.reservationId, cents, call.operation);
       else await engine.markSpendUsageUnknown(hold.reservationId, usage === null ? 'provider_usage_unknown' : 'pricing_unknown');
-    } };
+    }, reservationIds: [hold.reservationId], async defer() { /* the hold stays open at its maximum until settled by id */ } };
   }, run, { inherit: true });
 }

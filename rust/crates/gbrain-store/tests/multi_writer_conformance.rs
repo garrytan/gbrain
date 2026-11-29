@@ -2201,21 +2201,31 @@ fn c19_child_writer() {
                     // writer's. A line the kill cuts in half has no newline and is dropped by the parent.
                     let outcome: std::result::Result<Value, String> = if explicit {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            // Optimistic needs multi-user mode on the concurrent store; any other brain runs the
-                            // explicit transaction serialized (optimistic mode is refused there, never faked).
-                            let tx = if logged && optimistic {
-                                begin_host(store, w)
-                            } else {
-                                store
-                                    .begin_with(TxnOptions {
-                                        origin: Some(origin(w)),
-                                        ..TxnOptions::default()
-                                    })
-                                    .unwrap_or_else(|e| panic!("{e}"))
-                            };
-                            let receipt = tx.store().submit_page_mutation(&m, None).unwrap();
-                            commit_host(store, tx);
-                            receipt
+                            // A typed write_conflict is the retryable answer of an optimistic transaction: writers on
+                            // disjoint pages still meet on the keyword pending count when it reaches its fold threshold
+                            // (keyword/pending.rs FOLD_AT), so a conflicted writer begins again. Only an acknowledged
+                            // commit is reported, and any other refusal still fails the writer.
+                            for _attempt in 0..1000 {
+                                // Optimistic needs multi-user mode on the concurrent store; any other brain runs the
+                                // explicit transaction serialized (optimistic mode is refused there, never faked).
+                                let tx = if logged && optimistic {
+                                    begin_host(store, w)
+                                } else {
+                                    store
+                                        .begin_with(TxnOptions {
+                                            origin: Some(origin(w)),
+                                            ..TxnOptions::default()
+                                        })
+                                        .unwrap_or_else(|e| panic!("{e}"))
+                                };
+                                let receipt = tx.store().submit_page_mutation(&m, None).unwrap();
+                                match store.commit_position(tx) {
+                                    Ok(_) => return receipt,
+                                    Err(e) if is_conflict(&e) => continue,
+                                    Err(e) => panic!("{e}"),
+                                }
+                            }
+                            panic!("a writer kept conflicting after 1000 attempts")
                         }))
                         .map_err(|_| "a panic in the explicit transaction".to_string())
                     } else {

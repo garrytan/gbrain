@@ -118,6 +118,25 @@ describe('a bar the compared writes do not reach: the reason and the counts', ()
     expect(row.detail).toContain('in a transaction 250');
   });
 
+  test('compared writes the call history does not count are named as missing history, never as none compared', () => {
+    // An empty call history (no write-usage file) with 1 compared write: the bar is the floor, and the plan must not say
+    // that none of the writes was compared.
+    const empty = criterion5({ write_comparisons: { state: 'measured', sample_rate: 1, comparable: 1, unexplained_difference: 0, uncomparable: 0, capability_missing: 1,
+      qualifying_writes: { by_day: {}, first_seen: null } } }, UNDER_OVERRIDE);
+    expect(empty.state).toBe('fail');
+    expect(empty.detail).toContain('1 of 100 compared writes');
+    expect(empty.detail).not.toContain('write_bar_unreachable');
+    expect(empty.detail).not.toContain('none of the');
+    expect(empty.detail).toContain('write_bar_not_reached: 1 write was compared, but the call history counts only 0 qualifying writes of the epoch');
+    expect(empty.detail).toContain('the call history is missing writes');
+    // A history that counts some writes, but fewer than were compared, says the same and gives no day estimate.
+    const short = criterion5(epoch(1, 0, 40), UNDER_OVERRIDE);
+    expect(short.detail).toContain('write_bar_not_reached: 40 writes were compared, but the call history counts only 5 qualifying writes of the epoch');
+    expect(short.detail).not.toMatch(/reached after about/);
+    // Nothing compared stays unreachable.
+    expect(criterion5(epoch(50, 50, 0), UNDER_OVERRIDE).detail).toContain('write_bar_unreachable: none of the 250 qualifying writes');
+  });
+
   test('a call inside a transaction is counted in W and as in a transaction', async () => {
     const noted: Array<[string, string]> = [];
     const tx = { kind: 'pglite', putPage: async () => ({}) } as unknown as BrainEngine;

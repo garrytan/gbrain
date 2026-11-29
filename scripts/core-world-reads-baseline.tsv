@@ -107,6 +107,7 @@ src/core/backup/repository.ts	process_env	2	W6: settings plane out of the core
 src/core/backup/repository.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/backup/runtime-artefacts.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/snapshot.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/backup/rust-snapshot.ts	fs_import	1	W7: filesystem boundary moves to the local app (the Rust half of backup create and restore, as snapshot.ts)
 src/core/backup/status-file.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/status-file.ts	process_env	5	W6: settings plane out of the core
 src/core/behavior-change-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -636,6 +637,7 @@ src/core/ops/schema-packs.ts	fs_import	2	W7: filesystem boundary moves to the lo
 src/core/ops/skillopt.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ops/slug-params.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (carries the spellings a read was offered to the handler, per call)
 src/core/persistence/host-fence.ts	module_collection	2	L5: per-engine state (a WeakMap keyed by the engine object: the host registration of that engine, never shared between engines); and a Map of claim execution token to the fence the claim was stamped under (bounded at 16384, entries die with the claim's process)
+src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
 src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/rust-engine/access-self-check.ts	als_store	1	Rust multi-user access self-check (lane L4): the served store's multi-user answer and its derivation for one member call, so two brains in one process never share a mode; W2: engine scope (decision E) carries it
 src/core/rust-engine/fence-dispatch.ts	als_store	1	Rust multi-user host fence (lane L5, decision A): marks a client's call the owner runs over the owner socket so the owner's registration never refuses it; W2: engine scope (decision E) carries it
@@ -1329,3 +1331,6 @@ src/core/policy/store.ts	load_config	1	W6: settings plane out of the core (GST-3
 src/core/rules/admission.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3827 C2: the rule-writer scope of the correct verb and gbrain rules)
 src/core/rules/correct.ts	load_config	1	W6: settings plane out of the core (GST-3827 C2: the trusted local write context of gbrain rules approve and retire, as in policy/store.ts)
 src/core/setup/brain-first-upgrade-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app (GST-3824 L1: rewrites installed brain-first blocks when the policy line setting changes)
+src/core/telemetry/client.ts	fs_import	1	opt-in telemetry is per machine, not per brain: its consent, queue and counts live under GBRAIN_HOME/telemetry and work with no brain or engine open (docs/guides/telemetry.md); stays
+src/core/telemetry/client.ts	process_env	4	opt-in telemetry reads the person's machine settings, GBRAIN_TELEMETRY (force off) and GBRAIN_TELEMETRY_SOURCE, plus the runtime's NODE_ENV and CI to label test and CI traffic; no brain or engine is open; stays
+src/core/telemetry/endpoint.ts	process_env	2	opt-in telemetry's address override, GBRAIN_TELEMETRY_URL and GBRAIN_TELEMETRY_KEY, used by tests and the deploy check; no brain or engine is open; stays

@@ -15,8 +15,9 @@
 
 use super::repair::folder_restricted;
 use super::{
-    FactRecord, PrivacyPolicy, ROW, any_entity_slug, bigint, count_arg, fact_by_number,
-    hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine, page_rows, real,
+    FactRecord, OwnerOnlyCache, PrivacyPolicy, ROW, any_entity_slug, bigint, count_arg,
+    fact_by_number, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine, page_rows,
+    real,
 };
 use crate::Store;
 use crate::alias_fanout_reads::alias_row_exists;
@@ -172,22 +173,76 @@ pub struct WorldFactCount {
     pub suppress_flagged: bool,
 }
 
-/// A date token of `fact` starts at `at`: `YYYY-MM-DD` with no digit right after it.
-fn date_at(chars: &[char], at: usize) -> bool {
+/// The shape `[0-9]{4}-[0-9]{2}-[0-9]{2}` starts at `at` (`ISO_DATE`, src/core/engine-sql/facts-cycle.ts).
+fn iso_at(chars: &[char], at: usize) -> bool {
     let shape = b"dddd-dd-dd";
     if at + shape.len() > chars.len() {
         return false;
     }
-    let fits = shape
+    shape
         .iter()
         .zip(&chars[at..])
         .all(|(&want, &c)| match want {
             b'd' => c.is_ascii_digit(),
             _ => c == '-',
-        });
-    fits && chars
-        .get(at + shape.len())
-        .is_none_or(|c| !c.is_ascii_digit())
+        })
+}
+
+/// A date token of `fact` starts at `at`: `YYYY-MM-DD` with no digit right after it.
+fn date_at(chars: &[char], at: usize) -> bool {
+    iso_at(chars, at) && chars.get(at + 10).is_none_or(|c| !c.is_ascii_digit())
+}
+
+/// `fact !~ DATE_IN_REFERENCE` is false (#9886): somewhere the text has a date inside a wiki link (`[[` then no `]` or
+/// line break up to a date), inside a Markdown link destination (`](` then plain characters or one-level parenthesised
+/// groups up to a date) or right before a quoted title (a date, spaces or tabs, then an opening quote).
+fn date_in_reference(chars: &[char]) -> bool {
+    // `[^\]\r\n]*` consumes characters up to the date, so no terminator may come before it.
+    let wiki = |from: usize| {
+        let mut k = from;
+        loop {
+            if iso_at(chars, k) {
+                return true;
+            }
+            match chars.get(k) {
+                Some(']' | '\r' | '\n') | None => return false,
+                Some(_) => k += 1,
+            }
+        }
+    };
+    let link = |from: usize| {
+        let mut k = from;
+        loop {
+            if iso_at(chars, k) {
+                return true;
+            }
+            match chars.get(k) {
+                Some('(') => {
+                    let close = chars[k + 1..]
+                        .iter()
+                        .position(|c| matches!(c, '(' | ')' | '\r' | '\n'));
+                    match close {
+                        Some(n) if chars[k + 1 + n] == ')' => k += n + 2,
+                        _ => return false,
+                    }
+                }
+                Some(')' | '\r' | '\n') | None => return false,
+                Some(_) => k += 1,
+            }
+        }
+    };
+    let quoted = |at: usize| {
+        iso_at(chars, at)
+            && chars[at + 10..]
+                .iter()
+                .find(|c| !matches!(c, ' ' | '\t'))
+                .is_some_and(|c| matches!(c, '「' | '『' | '《' | '“' | '"'))
+    };
+    (0..chars.len()).any(|i| {
+        (chars[i..].starts_with(&['[', '[']) && wiki(i + 2))
+            || (chars[i..].starts_with(&[']', '(']) && link(i + 2))
+            || quoted(i)
+    })
 }
 
 /// The matches of `regexp_matches(fact, '(^|[^0-9])([0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9])', 'g')`, group 2 of each.
@@ -210,12 +265,16 @@ fn date_tokens(text: &str) -> Vec<String> {
     tokens
 }
 
-/// `claimDateSql(fact, day)`: the fact's only date token is a real calendar date from 1900-01-01 up to the day before `day`.
+/// `claimDateSql(fact, day)`: the fact's only date token is a real calendar date from 1900-01-01 up to the day before `day`,
+/// and the text does not match `DATE_IN_REFERENCE` (#9886).
 fn dated_claim(fact: &str, day: &str) -> bool {
     let tokens = date_tokens(fact);
     let [token] = tokens.as_slice() else {
         return false;
     };
+    if date_in_reference(&fact.chars().collect::<Vec<_>>()) {
+        return false;
+    }
     let number = |range: std::ops::Range<usize>| token[range].parse::<u32>().unwrap_or(0);
     let (year, month, date) = (number(0..4), number(5..7), number(8..10));
     if token.as_str() < "1900-01-01"
@@ -394,7 +453,7 @@ impl Store {
                     "id": r.id, "fact": r.fact, "source": r.source, "row_num": r.row_num,
                     "superseded_by": r.superseded_by, "expired_at": time(r.expired_at_us),
                     "kind": r.kind, "visibility": r.visibility, "notability": r.notability,
-                    "context": r.context, "valid_from": iso(r.valid_from_us), "valid_until": time(r.valid_until_us),
+                    "context": r.context, "valid_from": r.valid_from().map(iso), "valid_until": time(r.valid_until_us),
                     "confidence": real(r.confidence), "claim_metric": r.claim_metric,
                     "claim_value": r.claim_value, "claim_unit": r.claim_unit, "claim_period": r.claim_period,
                     "has_embedding": r.embedding.is_some(),
@@ -508,9 +567,12 @@ impl Store {
             let total = active.len() as i64;
             let mut days: BTreeMap<String, Vec<&FactRecord>> = BTreeMap::new();
             for row in &active {
-                days.entry(iso(row.valid_from_us)[..10].to_string())
-                    .or_default()
-                    .push(row);
+                // `a.day IS NOT NULL`: a fact with no event date is in the source's total and in no day.
+                if let Some(from) = row.valid_from() {
+                    days.entry(iso(from)[..10].to_string())
+                        .or_default()
+                        .push(row);
+                }
             }
             for (day, rows) in days {
                 let n = rows.len() as i64;
@@ -637,11 +699,12 @@ impl Store {
         let trust = TrustPolicy::parse(q.min_trust.as_deref(), q.suppress_flagged)?;
         let read = self.read()?;
         let mut count = 0;
+        let mut owner_only = OwnerOnlyCache::default();
         for slug in slugs {
             for row in super::entity_rows(&*read, &q.source_id, slug)? {
                 if row.expired_at_us.is_none()
                     && (!q.world_only || row.visibility == "world")
-                    && !hidden_by_policy(&*read, &row, &q.exclude_private)?
+                    && !hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                     && !hidden_by_deleted_page(&*read, &row)?
                     && !hidden_by_quarantine(&*read, &row)?
                     && !super::hidden_by_rederive(&*read, &row)?

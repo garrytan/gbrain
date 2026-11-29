@@ -135,6 +135,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'unwithdrawn_facts',
   'purged_page_facts',
   'loop_facts_drift',
+  // #9906: people promotes that stopped before their receipt settled (doctor/checks/people-promotions.ts).
+  'people_promotions_pending',
   'ontology_facts_fenced',
   'orphan_persistence_bindings',
   'foreign_ownership_marker',
@@ -191,6 +193,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'extract_atoms_backlog',
   // #6325: managed atom origins held after repeated extraction failures.
   'extract_atoms_held_failed',
+  // #9820: batch route batches that need a pickup or a person, and answers unapplied for 3 days.
+  'model_batches_stuck',
   'extract_health',
   // Large pages A7: page extractions that read only part of their input.
   'extraction_input_truncated',

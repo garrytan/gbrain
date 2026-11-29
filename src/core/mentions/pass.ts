@@ -127,10 +127,13 @@ export async function countMentionDuePages(engine: Pick<BrainEngine, 'countPages
  * Index-due live pages of one source: mention-due pages plus linkable entity
  * pages (`types`) whose derived aliases are behind their content or
  * ALIAS_DERIVATION_VERSION. The status row's `pending` holds this count.
+ * `excludePrivate` leaves out the pages the caller may not read: a count for
+ * one untrusted caller (mentions/coverage.ts), never saved on the row.
  */
-export async function countIndexDuePages(engine: Pick<BrainEngine, 'countPagesDueForMentions'>, sourceId: string, types: string[]): Promise<number> {
+export async function countIndexDuePages(engine: Pick<BrainEngine, 'countPagesDueForMentions'>, sourceId: string, types: string[],
+  opts: { excludePrivate?: boolean } = {}): Promise<number> {
   return engine.countPagesDueForMentions({ sourceId, mentionVersion: MENTION_EXTRACTOR_VERSION,
-    aliases: { types, version: ALIAS_DERIVATION_VERSION } });
+    aliases: { types, version: ALIAS_DERIVATION_VERSION }, ...(opts.excludePrivate ? { excludePrivate: true } : {}) });
 }
 
 /**
@@ -375,12 +378,13 @@ async function refreshAliases(engine: BrainEngine, managed: boolean, sourceId: s
  * statement never reads a whole source looking for a rare name). `through` is the last page id read when the deadline stopped the scan, null
  * when every page was read.
  */
-async function pagesMatchingNames(engine: BrainEngine, sourceIds: string[], added: Gazetteer, allowCrossSource: boolean, deadline: number): Promise<{ ids: number[]; through: number | null }> {
-  const longest = [...added.values()].flat().map(e => [...e.tokens].sort((a, b) => b.length - a.length)[0]!);
-  // ASCII tokens: lower() in SQL agrees with the scanner's NFC+toLowerCase, so LIKE is a superset.
-  // Otherwise every page in scope is scanned in JS.
-  const ascii = longest.every(t => /^[\x20-\x7e]+$/.test(t));
-  const patterns = [...new Set(longest)].map(t => `%${t.replace(/[\\%_]/g, m => `\\${m}`)}%`);
+export async function pagesMatchingNames(engine: BrainEngine, sourceIds: string[], added: Gazetteer, allowCrossSource: boolean, deadline: number): Promise<{ ids: number[]; through: number | null }> {
+  // ASCII tokens: lower() in SQL agrees with the scanner's NFC+toLowerCase, so LIKE on them is a superset. #10529: a name's
+  // pattern holds every ASCII token of it, in order (the scanner needs them adjacent), so a common longest word alone passes
+  // nothing. A name with no ASCII token scans every page in scope in JS.
+  const names = [...added.values()].flat().map(e => e.tokens.filter(t => /^[\x20-\x7e]+$/.test(t)));
+  const ascii = names.every(tokens => tokens.length > 0);
+  const patterns = [...new Set(names.map(tokens => `%${tokens.map(t => t.replace(/[\\%_]/g, m => `\\${m}`)).join('%')}%`))];
   const out: number[] = [];
   let after = 0;
   for (;;) {

@@ -100,6 +100,26 @@ export interface SwapPlanInputs {
   remoteMcpConfigured?: boolean;
   /** The capabilities the Rust engine serves (default: this build's member table); tests pass another. */
   rustServes?: EngineCapabilities;
+  /** Seams for tests only: the wait below is a constant, never a setting. */
+  clock?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** How long the swap check waits for a moment with every sample settled (a constant, not a knob): it takes the first read with nothing unsettled, and past it reads the busy brain as it is (criterion 5 then says "brain busy"). */
+export const SWAP_SETTLE_WAIT_MS = 60_000;
+const SETTLE_POLL_MS = 1_000;
+const unsettled = (status: ShadowStatus | null): boolean => { const n = status?.write_comparisons?.unresolved_replays; return typeof n === 'number' && n > 0; };
+
+/** Reads the shadow status until nothing in it is unsettled (a lull), at most `SWAP_SETTLE_WAIT_MS`; the last read otherwise. A status with nothing unsettled, or none at all, is returned at once. */
+async function readSettledStatus(engine: BrainEngine, deps: SwapPlanInputs): Promise<ShadowStatus | null> {
+  if (!deps.readShadowStatus) return null;
+  const clock = deps.clock ?? Date.now; const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
+  const start = clock();
+  for (;;) {
+    const status = await deps.readShadowStatus(engine);
+    if (!unsettled(status) || clock() - start >= SWAP_SETTLE_WAIT_MS) return status;
+    await sleep(SETTLE_POLL_MS);
+  }
 }
 
 /** Non-terminal refresh rows (draining, fenced, merged, syncing, recovery_required), through the reader
@@ -151,11 +171,11 @@ export async function assertNotManaged(engine: BrainEngine, destination?: Destin
  * MULTIUSER_WITHHELD are empty), so each raw read a managed write still runs is reachable and is named here, with its
  * RUST_ENGINE.md conflict row. An entry leaves this list in the same commit that closes its row, with its pin in
  * test/engine-swap-managed-storage.test.ts, which also checks this list against the open managed-mode rows of the
- * RUST_ENGINE.md conflict table. It names row 70a (the managed connector sync of every kind but GitHub); rows 55a, 61a, 64
- * and 70 are closed. A managed plan carries the field; an unmanaged plan does not.
+ * RUST_ENGINE.md conflict table. It names row 74a (the managed connector sync of every kind but GitHub); rows 55a, 61a, 64
+ * and 74 are closed. A managed plan carries the field; an unmanaged plan does not.
  */
 export const MANAGED_RUST_LOSSES: readonly string[] = [
-  'A managed connector sync of a Google, meetings, Slack, iMessage or Apple Contacts source (gbrain sync of that source) stops before it asks the provider for anything (RUST_ENGINE.md conflict row 70a): those kinds still read and write their receipts, items and cursors through raw SQL, so on a Rust brain the sync refuses engine_capability_missing (raw_sql) before the sync lock, the provider and any write (persistence/connector-kind-stop.ts), and nothing is fetched, admitted or written. A GitHub connector source syncs on a Rust brain as on PGLite. PGLite and Postgres run every kind. Owner: lane LM, due 2026-12-18.',
+  'A managed connector sync of a Google, meetings, Slack, iMessage or Apple Contacts source (gbrain sync of that source) stops before it asks the provider for anything (RUST_ENGINE.md conflict row 74a): those kinds still read and write their receipts, items and cursors through raw SQL, so on a Rust brain the sync refuses engine_capability_missing (raw_sql) before the sync lock, the provider and any write (persistence/connector-kind-stop.ts), and nothing is fetched, admitted or written. A GitHub connector source syncs on a Rust brain as on PGLite. PGLite and Postgres run every kind. Owner: lane LM, due 2026-12-18.',
 ];
 
 /** The plan hash binds what a run would act on, never volatile readings (time, free space). */
@@ -187,7 +207,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   await assertRefreshesSettled(engine);
   const now = deps.now ?? new Date();
   const inForce = policyInForce(deps.policy ?? READINESS_POLICY, await engine.readPersistenceBrainId(), now);
-  const status = deps.readShadowStatus ? await deps.readShadowStatus(engine) : null;
+  const status = await readSettledStatus(engine, deps);
   // An unmanaged brain is the one that can opt in: its shadow must compare every write (criterion 5).
   const readiness = evaluateReadiness(status, now, inForce.policy, { ...destination, optInBrain: managed === false });
   const base: Omit<SwapPlan, 'plan_hash'> = {

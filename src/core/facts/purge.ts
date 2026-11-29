@@ -53,6 +53,8 @@ import { appendPurgeCommitted, appendPurgeIntent } from '../belief/purge-mirror.
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { recordReasonTombstones, redactGitEffectReasons, scanPurgeTrailers } from './purge-reasons.ts';
 import { clearReasonScanCache } from '../reason-trailers.ts';
+import { sweepPeopleStores } from '../people/purge.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
 
@@ -518,6 +520,9 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const proposals = await tx.deletePurgeTakeProposals(p.sourceId, current.fact_hash);
       const notices = await tx.blankPurgeCoreEditNotices(p.sourceId, current.fact.toLowerCase());
       const facts = await tx.deletePurgedFacts(ids, p.sourceId);
+      // #9906: the people stores (promote receipts, candidate labels) naming the purged facts. The Rust store keeps no people
+      // stores (named loss: `gbrain people` needs raw SQL), so there is nothing to sweep there.
+      if (!lacksRawSql(ctx.engine)) await sweepPeopleStores(tx, p.sourceId, { factIds: ids });
       const bodies = await rewritePageBodies(tx, p.sourceId, plan.pages);
       ({ rewritten, unsealed } = bodies);
       const pageIds = plan.pages.map(page => page.page_id);

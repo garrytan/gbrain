@@ -7,7 +7,7 @@
  * guess at the cast error.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { REARMED_REASONS } from '../../facts/conversation-memo.ts';
+import { AUTHORED_REARM_SOURCES, REARMED_REASONS } from '../../facts/conversation-memo.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -37,7 +37,7 @@ export const linkConversationFact: Member<'linkConversationFact'> = async (brain
 
 export const listConversationRelinkPages: Member<'listConversationRelinkPages'> = async (brain, sourceId, q) => {
   const slugs: string[] = await storeCall({ member: 'listConversationRelinkPages', sourceId }, () => brain.listConversationRelinkPages(sourceId, {
-    limit: q.limit, unbacked: q.unbacked, skipTried: q.skipTried, rearmedReasons: REARMED_REASONS,
+    limit: q.limit, unbacked: q.unbacked, skipTried: q.skipTried, rearmedReasons: REARMED_REASONS, authoredLinkSources: AUTHORED_REARM_SOURCES,
   }));
   return slugs;
 };

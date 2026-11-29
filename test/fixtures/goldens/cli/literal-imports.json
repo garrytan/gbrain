@@ -171,6 +171,9 @@
       "pages": [
         "./commands/pages.ts"
       ],
+      "people": [
+        "./commands/people.ts"
+      ],
       "policy": [
         "./commands/policy.ts"
       ],

@@ -19,7 +19,7 @@ use super::{DAY_US, FactRecord, bigint, text_key, time_bytes};
 use crate::Store;
 use crate::error::{Result, StoreError};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
-use crate::links::no_nul;
+use crate::links::{no_nul, origin_page_links, out_links};
 use crate::pages::read_page;
 use crate::{get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
@@ -169,19 +169,24 @@ fn target_ids(read: &dyn KvRead, source_id: &str, tier: &str, slug: &str) -> Res
 
 /// The tried and paid memos the doctor's unlinked-fact reads take from the attempts, read through
 /// one snapshot. `rearmed` is `REARMED` of facts/conversation-memo.ts: the reasons a newer page
-/// re-arms.
+/// re-arms. `authored` is `AUTHORED_LINK_SOURCES` of facts/conversation-entity-hints.ts: the link
+/// sources whose arrival on the row's page re-arms a miss whatever its reason.
 pub(super) struct Memos<'a> {
     read: &'a dyn KvRead,
     rearmed: BTreeSet<&'a str>,
+    authored: BTreeSet<&'a str>,
+    newest_link: HashMap<(String, String), Option<i64>>,
     newest_page: HashMap<String, Option<i64>>,
     paid_pages: HashMap<(String, String), bool>,
 }
 
 impl<'a> Memos<'a> {
-    pub(super) fn new(read: &'a dyn KvRead, rearmed: &'a [String]) -> Self {
+    pub(super) fn new(read: &'a dyn KvRead, rearmed: &'a [String], authored: &'a [String]) -> Self {
         Memos {
             read,
             rearmed: rearmed.iter().map(String::as_str).collect(),
+            authored: authored.iter().map(String::as_str).collect(),
+            newest_link: HashMap::new(),
             newest_page: HashMap::new(),
             paid_pages: HashMap::new(),
         }
@@ -220,10 +225,45 @@ impl<'a> Memos<'a> {
         Ok(newest)
     }
 
+    /// `created_at` of the newest link that re-arms the row's page: a link leaving the page whose
+    /// `link_source` is an authored one, or a `frontmatter` link whose origin is the page. The
+    /// page is read by `(source_id, source_markdown_slug)` with no `deleted_at` test, as the SQL
+    /// does; a row with no page slug, or whose page is gone, has none.
+    fn newest_authored_link(&mut self, row: &FactRecord) -> Result<Option<i64>> {
+        let Some(slug) = row.source_markdown_slug.as_deref() else {
+            return Ok(None);
+        };
+        let cache = (row.source_id.clone(), slug.to_string());
+        if let Some(at) = self.newest_link.get(&cache) {
+            return Ok(*at);
+        }
+        let mut newest: Option<i64> = None;
+        if let Some(page) = read_page(self.read, &row.source_id, slug)? {
+            let mut keep = |at: i64| newest = Some(newest.map_or(at, |n| n.max(at)));
+            for link in out_links(self.read, page.id)? {
+                if link
+                    .link_source
+                    .as_deref()
+                    .is_some_and(|s| self.authored.contains(s))
+                {
+                    keep(link.created_at_us);
+                }
+            }
+            for link in origin_page_links(self.read, page.id)? {
+                if link.link_source.as_deref() == Some("frontmatter") {
+                    keep(link.created_at_us);
+                }
+            }
+        }
+        self.newest_link.insert(cache, newest);
+        Ok(newest)
+    }
+
     /// `conversationTriedSql`: the row's attempt has outcome `conversation_unresolved`, and it is
     /// not the case that its reason is a re-armed one and a live page of the source was created
     /// at or after the attempt (`>=`: a page in the attempt's clock tick re-arms it, as on the SQL
-    /// engines). A NULL reason makes `reason IN (...)` NULL, so a newer page leaves the
+    /// engines), and no authored link has arrived on the row's page since the attempt (`>`, any
+    /// reason: the author's new link is new evidence the miss did not see). A NULL reason makes `reason IN (...)` NULL, so a newer page leaves the
     /// `NOT (...)` NULL (not tried) and no newer page leaves it true (tried).
     pub(super) fn tried(&mut self, row: &FactRecord) -> Result<bool> {
         let Some(a) = self.attempt(row)? else {
@@ -236,7 +276,12 @@ impl<'a> Memos<'a> {
             .newest_live_page(&row.source_id)?
             .is_some_and(|at| at >= a.attempted_at_us);
         let rearmed = a.reason.as_deref().map(|r| self.rearmed.contains(r));
-        Ok(!(newer && rearmed != Some(false)))
+        if newer && rearmed != Some(false) {
+            return Ok(false);
+        }
+        Ok(!self
+            .newest_authored_link(row)?
+            .is_some_and(|at| at > a.attempted_at_us))
     }
 
     /// `conversationPaidSql`: some attempt of the source with tier `paid_reextract` names the

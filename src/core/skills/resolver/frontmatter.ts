@@ -37,7 +37,7 @@ export function boundBody(text: string): string {
   return buf.subarray(0, BODY_CAP_BYTES).toString('utf8').replace(/\uFFFD+$/, '');
 }
 
-function yamlFields(raw: string): Record<string, unknown> | null {
+export function yamlFields(raw: string): Record<string, unknown> | null {
   try {
     const v = loadBoundedYaml(raw, { schema: CORE_SCHEMA, json: true });
     return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -45,6 +45,11 @@ function yamlFields(raw: string): Record<string, unknown> | null {
     return null;
   }
 }
+
+const DEPRECATED_LINE = /^deprecated:\s*["']?true["']?\s*(?:#.*)?$/im;
+
+/** `deprecated: true` (or the string "true"); fails closed on a `deprecated: true` line when the front matter does not parse. The trigger index reads it through this too. */
+export const isDeprecated = (fm: Record<string, unknown> | null, raw: string): boolean => fm ? fm.deprecated === true || fm.deprecated === 'true' : DEPRECATED_LINE.test(raw);
 
 /** Any non-empty `audience` keeps a skill to the owner: only `owner` is defined, and an unknown value or a typo fails closed. */
 export function restricted(v: unknown): boolean {
@@ -87,7 +92,7 @@ export function parseSkillDoc(input: string): SkillDoc {
     triggers: fm ? stringList(fm.triggers) : [],
     modelInvocable: !(fm && (fm['disable-model-invocation'] === true || fm['disable-model-invocation'] === 'true')),
     eligible: !(fm && (fm.eligible === false || fm.eligible === 'false')),
-    deprecated: Boolean(fm && (fm.deprecated === true || fm.deprecated === 'true')),
+    deprecated: isDeprecated(fm, raw),
     ...(replacedBy ? { replacedBy } : {}),
     ...(ownerOnly(text, m ? raw : null, fm) ? { audience: 'owner' as const } : {}),
     body: boundBody(text),
