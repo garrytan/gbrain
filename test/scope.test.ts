@@ -164,6 +164,13 @@ describe('ALLOWED_SCOPES — exact list pinned', () => {
   });
 });
 
+describe('admin SPA scope mirror', () => {
+  test('admin/src/lib/scope-constants.ts lists exactly ALLOWED_SCOPES_LIST', async () => {
+    const admin = await import('../admin/src/lib/scope-constants.ts');
+    expect([...admin.ALLOWED_SCOPES_LIST]).toEqual([...ALLOWED_SCOPES_LIST]);
+  });
+});
+
 describe('isScope', () => {
   test('accepts allowed strings', () => {
     expect(isScope('read')).toBe(true);
