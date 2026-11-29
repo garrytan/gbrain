@@ -257,8 +257,10 @@ describe.skipIf(!HAVE_ADDON || !HAVE_CARGO)('gbrain doctor on a damaged Rust key
     expect(await searchBeta()).toEqual(OK_SEARCH);
 
     // The open's own background build may complete the index before the check reads it; then --fix has nothing to do.
+    // While that build still runs the row is `building` and --fix leaves the index to it, so ask again until it stops.
     damage('heal-page-id');
-    const fixed = (await doctor(['--fix', '--only', CHECK])).row;
+    let fixed = (await doctor(['--fix', '--only', CHECK])).row;
+    for (let i = 0; i < 5 && fixed?.details?.keyword?.status === 'building'; i++) fixed = (await doctor(['--fix', '--only', CHECK])).row;
     expect({ status: fixed?.status, keyword: fixed?.details?.keyword?.status, record_writes: fixed?.details?.rebuild?.record_writes ?? 0 })
       .toEqual({ status: 'ok', keyword: 'ok', record_writes: 0 });
     expect(await searchBeta()).toEqual(OK_SEARCH);
