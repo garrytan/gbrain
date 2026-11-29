@@ -9,7 +9,8 @@
  *    - the protocol v3 network admission (served/auth.ts authenticateToken) refuses every principal that is not a listed
  *      owner token with read, write and admin and no narrowing, and the principal it returns has the owner floor (never
  *      a remote floor, never a store-built record);
- *    - no served module builds a principal with a remote floor, and the principal kinds are the two owner kinds;
+ *    - no served module builds a principal with a remote floor, and the principal kinds are the two owner kinds plus the
+ *      engine swap's probe token, which the session lets make only the `readPersistenceBrainId` call (no row here);
  *    - a multi-user HTTP session opens only for the owner's own key (principal-session.ts gives the owner-only refusal,
  *      and the store's owner gate in rust/crates/gbrain-store/src/scope.rs refuses any member but the owner member;
  *      test/rust-principal-session.serial.test.ts runs that refusal on a real store).
@@ -92,9 +93,20 @@ describe('while the A1 pin file has rows, only the owner is admitted', () => {
     expect({ kind: owner.kind, floorRemote: owner.floorRemote, record: owner.record }).toEqual({ kind: 'owner_token', floorRemote: false, record: undefined });
   });
 
-  test('the principal kinds are the two owner kinds, and no served module builds a remote floor or a store-built record', () => {
+  test('the principal kinds are the two owner kinds and the gated probe kind, and no served module builds a remote floor or a store-built record', () => {
     if (!locked) return; // the lock holds only while the file has rows
-    expect(read('src/core/rust-engine/served/auth.ts')).toContain("kind: 'local_owner' | 'owner_token';");
+    // The two owner kinds plus the engine swap's probe token. The probe kind is not a retrieval caller: the session
+    // refuses every call but `readPersistenceBrainId`, and every transaction, before it runs, and that one call is no
+    // a1-arg-guards.tsv row. A new kind, or a probe gate that stops guarding calls or transactions, fails here.
+    const auth = read('src/core/rust-engine/served/auth.ts');
+    expect(auth).toContain("kind: 'local_owner' | 'owner_token' | 'probe_token';");
+    expect(auth).toContain("export const PROBE_TOKEN_MEMBER = 'readPersistenceBrainId';");
+    expect(auth).toContain("const allowed = kind === 'call' && member === PROBE_TOKEN_MEMBER && frame.txn === undefined && frame.access === undefined;");
+    expect(auth).toContain("return { kind: 'probe_token', key: `probe_token:${principal.id}`, floorRemote: false, expiresAt };");
+    const session = read('src/core/rust-engine/served/session.ts');
+    expect(session).toContain('probeCallRefusal(principal!, kind, member, frame)');
+    expect(session).toContain("probeCallRefusal(principal, 'txn', 'transaction', frame)");
+    expect(rows.map(r => r.member)).not.toContain('readPersistenceBrainId');
     const dir = 'src/core/rust-engine/served';
     const hits = readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.ts'))
       .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess)\w/.test(read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, '')));
