@@ -297,6 +297,35 @@ describe('engine parity: the remote fact floors of a labelled-only member and of
     expect(answers).toEqual({ off: both, on: both });
     return answers;
   });
+  // A request captures the caller's folder rules and pending prefixes once (remoteCallerAccess). A narrowing that becomes pending after
+  // that capture is judged by the captured record on PGLite and Postgres (its coverage, empty here), so the member's own page still
+  // widens the world-only check to its private fact; a record captured after the narrowing holds the prefix and hides it on every engine.
+  parityTest('a member\'s own private fact passes the widened world-only check under the record captured before a folder narrowing became pending, and fails under one captured after', {
+    methods: ['putPage', 'insertFacts', 'factReadableUnder'], timeout: 240_000,
+  }, async (engine, backend) => {
+    await members(engine, backend);
+    await note(engine, ENTITY, {}, 'person');
+    await note(engine, `memory/members/${DANA}`, { readable_by: [`member:${DANA}`] });
+    await drainProjections(engine);
+    const id = (await engine.insertFacts([{ fact: 'zzcaptured own', source_markdown_slug: `memory/members/${DANA}`, row_num: 1, kind: 'fact', visibility: 'private', source: 'test', entity_slug: ENTITY }] as never, { source_id: 'default' })).ids[0]!;
+    const check = async (rec: Record<string, unknown>, excludePrivate: boolean): Promise<unknown> => {
+      try { return await withCallerAccess(rec as never, () => engine.factReadableUnder({ id, sourceId: 'default', anyVisibility: false, eligibility: undefined, excludePrivate })); }
+      catch (e) {
+        if ((e as { code?: string } | null)?.code === 'engine_capability_missing') return { refused: 'engine_capability_missing' };
+        throw e;
+      }
+    };
+    const before = await record(engine, DANA, false);
+    expect({ satisfied: [...((before.satisfiedRuleIds as string[] | undefined) ?? [])], coverage: [...((before.folderCoverage as unknown[] | undefined) ?? [])] }).toEqual({ satisfied: [], coverage: [] });
+    await restrictFolder(engine, backend, 'default', 'memory/members/', 'pending');
+    const after = await record(engine, DANA, false);
+    const out = {
+      capturedBefore: { plain: await check(before, false), floor: await check(before, true) },
+      capturedAfter: { plain: await check(after, false), floor: await check(after, true) },
+    };
+    expect(out).toEqual({ capturedBefore: { plain: true, floor: true }, capturedAfter: { plain: false, floor: false } });
+    return out;
+  });
   parityTest('as_of reads an edition of a page a labelled-only member may read when the edition names it or its live page is labelled for it, and never one of a page it is not labelled on, lineage off and on, on every arm', {
     methods: ['putPage', 'createVersion', 'getPage', 'pickValidTimeEdition'], timeout: 240_000,
   }, async (engine, backend) => {
