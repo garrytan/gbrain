@@ -22,6 +22,7 @@ mod fingerprints;
 mod remove_core;
 mod remove_history;
 mod remove_ops;
+mod remove_state;
 #[cfg(test)]
 mod tests;
 
@@ -110,6 +111,7 @@ pub(super) fn follow_spec(relation: &str) -> Option<&'static Follow> {
         .iter()
         .chain(remove_history::SPECS)
         .chain(remove_ops::SPECS)
+        .chain(remove_state::SPECS)
         .find(|(name, _)| *name == relation)
         .map(|(_, spec)| spec)
 }
@@ -396,6 +398,21 @@ pub fn relation_digest_stream(
     lo: Option<&[u8]>,
     hi: Option<&[u8]>,
 ) -> Result<IntervalDigest> {
+    relation_digest_stream_until(read, relation, lo, hi, &|| false)?.ok_or_else(|| {
+        StoreError::new(crate::error::STORE_CORRUPT, "the digest scan stopped early")
+    })
+}
+
+/// [`relation_digest_stream`] that asks `stop` before every entry and returns `None` the moment
+/// it says yes, with nothing hashed kept. The store snapshot passes its cancellation here, so a
+/// cancelled copy gives its pinned read back at the next entry, not at the end of the relation.
+pub(crate) fn relation_digest_stream_until(
+    read: &dyn KvRead,
+    relation: &str,
+    lo: Option<&[u8]>,
+    hi: Option<&[u8]>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<IntervalDigest>> {
     let prefix = digest_prefix(relation);
     let start = digest_key(relation, lo.unwrap_or_default());
     let end = match hi {
@@ -405,8 +422,13 @@ pub fn relation_digest_stream(
     let mut hasher = Sha256::new();
     let mut rows = 0u64;
     let mut failure = None;
+    let mut stopped = false;
     if start < end {
         read.scan(&start, &end, false, &mut |k, v| {
+            if stop() {
+                stopped = true;
+                return false;
+            }
             if v.len() < 40 {
                 failure = Some(StoreError::new(
                     crate::error::STORE_CORRUPT,
@@ -422,12 +444,15 @@ pub fn relation_digest_stream(
             true
         })?;
     }
+    if stopped {
+        return Ok(None);
+    }
     failure.map_or_else(
         || {
-            Ok(IntervalDigest {
+            Ok(Some(IntervalDigest {
                 rows,
                 digest: to_hex(&hasher.finalize()),
-            })
+            }))
         },
         Err,
     )
@@ -585,7 +610,10 @@ impl<'a> Apply<'a> {
         let named: BTreeSet<&[u8]> = todo.iter().map(|t| t.sort).collect();
         let mut kept = Vec::new();
         for t in todo {
-            if self.moves_key(&t) && self.blocked(tx, &t, &named).map_err(|e| wrap(t.n, e))? {
+            // A row that takes a hash a stored token holds is checked the same way, whatever its old version held.
+            let takes =
+                self.moves_key(&t) || self.held_by(&*tx, &t).map_err(|e| wrap(t.n, e))?.is_some();
+            if takes && self.blocked(tx, &t, &named).map_err(|e| wrap(t.n, e))? {
                 self.result.skipped_older += 1;
             } else {
                 kept.push(t);
@@ -710,6 +738,20 @@ impl<'a> Apply<'a> {
         Ok(false)
     }
 
+    /// The identity of the stored row, other than the call's own, that holds a unique key the digest identity does not
+    /// carry. Only `access_tokens` has one: its hash, which stays out of every digest entry.
+    fn held_by(&self, tx: &dyn KvRead, todo: &Todo) -> Result<Option<Identity>> {
+        if self.relation != "access_tokens" {
+            return Ok(None);
+        }
+        let Some(hash) = todo.row.value("token_hash") else {
+            return Ok(None);
+        };
+        Ok(crate::jobs::token_hash_holder(tx, hash)?
+            .filter(|id| todo.fresh.get("id") != Some(id))
+            .map(|id| Identity::from([("id".to_owned(), id)])))
+    }
+
     /// The live entries, other than the call's own, that hold a unique natural key of the row.
     fn holders(
         &mut self,
@@ -717,7 +759,8 @@ impl<'a> Apply<'a> {
         todo: &Todo,
         sorts: &BTreeSet<&[u8]>,
     ) -> Result<Vec<(Vec<u8>, Entry)>> {
-        if self.follow.unique.is_empty() {
+        let held = self.held_by(&*tx, todo)?;
+        if self.follow.unique.is_empty() && held.is_none() {
             return Ok(Vec::new());
         }
         if self.live.is_none() {
@@ -725,12 +768,13 @@ impl<'a> Apply<'a> {
         }
         let unique = self.follow.unique;
         let holds = |entry: &Entry| {
-            unique.iter().any(|set| {
-                set.iter().any(|col| todo.fresh.contains_key(*col))
-                    && set
-                        .iter()
-                        .all(|col| entry.identity.get(*col) == todo.fresh.get(*col))
-            })
+            held.as_ref() == Some(&entry.identity)
+                || unique.iter().any(|set| {
+                    set.iter().any(|col| todo.fresh.contains_key(*col))
+                        && set
+                            .iter()
+                            .all(|col| entry.identity.get(*col) == todo.fresh.get(*col))
+                })
         };
         Ok(self
             .live
@@ -1019,6 +1063,19 @@ const DEPENDENTS: &[(&str, &[Dependent])] = &[
                 &[("synthesis_page_id", "id"), ("take_page_id", "id")],
             ),
             ("page_facts_reconcile", &[("page_id", "id")]),
+            ("entity_identities", &[("page_id", "id")]),
+            (
+                "link_relationships",
+                &[("from_page_id", "id"), ("to_page_id", "id")],
+            ),
+            (
+                "link_transitions",
+                &[
+                    ("from_page_id", "id"),
+                    ("to_page_id", "id"),
+                    ("origin_page_id", "id"),
+                ],
+            ),
         ],
     ),
     (

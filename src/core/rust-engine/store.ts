@@ -74,19 +74,6 @@ export interface RustStore {
    */
   seedPlan(): Promise<SeedPlan>;
   /**
-   * `gbrain backup restore` only (not a BrainEngine member): one read of what could still run in a restored store, the
-   * authority it holds and the settings a restore changes, with the named `blockers` that refuse a publish. An addon built
-   * before the restore step lacks it (`restoreAddonSupportsSafety`).
-   */
-  restoreCensus(purgeRequestIds: string[]): Promise<RestoreCensus>;
-  /**
-   * `gbrain backup restore` only: detaches sources, rebases managed paths and origins, turns off automation settings,
-   * cancels unfinished jobs and revokes archived local writers and OAuth clients, in one write transaction. Rejects
-   * `restore_refused` while a blocker stands, `invalid_argument` when the plan does not match the store and
-   * `invalid_state` for a restore id already applied; each leaves the store as it was.
-   */
-  restoreQuarantine(plan: RestoreQuarantinePlan): Promise<RestoreQuarantineReport>;
-  /**
    * Copies the open brain at one committed generation into the new directory `target` (rust/docs/store/snapshot.md).
    * Writers are never blocked and none of their later commits is in the copy. Resolves the manifest, or rejects, only
    * after the Rust call has returned: the read of the brain is released and a cancelled or failed copy has removed
@@ -96,6 +83,19 @@ export interface RustStore {
   snapshotTo(target: string, options: StoreSnapshotOptions): Promise<StoreSnapshotManifest>;
   /** Asks the snapshot `opId` to stop; true when one was running. It returns at once and does not wait for the copy. */
   snapshotCancel(opId: string): boolean;
+  /**
+   * `gbrain backup restore` only (not a BrainEngine member): one read of what could still run in a restored store, the
+   * authority it holds and the settings a restore changes, with the named `blockers` that refuse a publish. An addon built
+   * before the restore step lacks it (`restoreAddonSupportsSafety`).
+   */
+  restoreCensus(purgeRequestIds: string[]): Promise<RestoreCensus>;
+  /**
+   * `gbrain backup restore` only: detaches sources, rebases managed paths and origins, turns off automation settings,
+   * cancels unfinished jobs, in one write transaction. It revokes nothing: a live OAuth client or local writer is the
+   * blocker `archived_authority`. Rejects `restore_refused` while a blocker stands, `invalid_argument` when the plan
+   * does not match the store and `invalid_state` for a restore id already applied; each leaves the store as it was.
+   */
+  restoreQuarantine(plan: RestoreQuarantinePlan): Promise<RestoreQuarantineReport>;
   close(): Promise<void>;
 }
 
@@ -219,7 +219,7 @@ export interface FactFingerprints {
 /** A primary table the seed leaves behind on purpose, and the read that differs on the seeded store. */
 export interface SeedNotCopied {
   table: string;
-  kind: 'jobs' | 'telemetry' | 'cache' | 'machine_local' | 'segmented_body';
+  kind: 'jobs' | 'telemetry' | 'cache' | 'machine_local' | 'segmented_body' | 'lock_anchor';
   read: string;
   /** Rows of the table that are brain state: counted as the gap `gap`, not lost. */
   gap_rows: { gap: string; column: string; equals: string } | null;
@@ -280,13 +280,13 @@ export async function openRustStore(addon: object, databasePath: string): Promis
     allocatorCheck: (seedId, primaryMax) => call('allocatorCheck', () => brain.allocatorCheck(seedId, primaryMax)),
     factFingerprints: (texts) => call('factFingerprints', () => brain.factFingerprints(texts)),
     seedPlan: () => call('seedPlan', () => brain.seedPlan()),
-    restoreCensus: (purgeRequestIds) => call('restoreCensus', () => brain.restoreCensus(purgeRequestIds)),
-    restoreQuarantine: (plan) => call('restoreQuarantine', () => brain.restoreQuarantine(plan)),
     snapshotTo: (target, options) => call('snapshotTo', () => brain.snapshotTo(target, { v: 1, ...options })),
     snapshotCancel: opId => {
       if (typeof brain.snapshotCancel !== 'function') throw mapStoreError(new Error('this addon has no snapshotCancel'), { member: 'snapshotCancel' });
       return brain.snapshotCancel(opId) as boolean;
     },
+    restoreCensus: (purgeRequestIds) => call('restoreCensus', () => brain.restoreCensus(purgeRequestIds)),
+    restoreQuarantine: (plan) => call('restoreQuarantine', () => brain.restoreQuarantine(plan)),
     async close() {
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }
     },

@@ -8,8 +8,9 @@
  * (Codex adds the SKILL.md path); dedupe and the compaction reset; the 50 ms
  * deadline, measured from outside the process, for a blocking, hung and late
  * worker (exit 0, no output, no dedupe commit), counted from the worker's
- * ready message, so a slow worker start still delivers and a worker that
- * never starts ends at the start bound; a brainless install stays
+ * ready message and the end of the stdin read, so a slow worker start or a
+ * history still arriving down the pipe still delivers, and a worker that
+ * never starts or a stdin that never ends ends at the start bound; a brainless install stays
  * brainless; an unreadable config fails open with its code; a block over the
  * payload budget is dropped whole and counted; one owner per event; the
  * project catalog (Claude Code's .claude/skills, Codex's .agents/skills from the
@@ -24,6 +25,9 @@
  * nothing when neither is set, the lane is off or the value is bad, under the
  * harness's own output cap rather than lane_payload_chars; a pin added
  * mid-session stays suggestible, and an outdated install is told to rerun setup.
+ * With skill vectors, the deadline waits for the message's embedding (a
+ * no-word-match message is delivered by meaning) and a hung provider costs at
+ * most the vector wait before the words block is delivered.
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -31,7 +35,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { runCli } from './helpers/cli-spawn.ts';
-import { CLAUDE_PLUGINS_CATALOG, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
+import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
+import { cpuMsAsync } from './helpers/cpu-time.ts';
 import { HOOK_FIELD_CAP, readHookFields, readJsonFields } from '../src/core/skills/resolver/hook-input.ts';
 import { historyShrank, sessionKey } from '../src/core/skills/resolver/session.ts';
 import { MESSAGE_CAP_BYTES } from '../src/core/skills/resolver/resolve.ts';
@@ -91,13 +96,31 @@ function wired(b: Box, harness: 'claude-code' | 'codex', event: 'UserPromptSubmi
 
 interface Run { stdout: string; stderr: string; exitCode: number; wallMs: number }
 /** Run a hook command the way the harness does: sh -c, the event JSON on stdin. Wall time is measured outside the process. */
-async function hook(b: Box, command: string, payload: Record<string, unknown> | string, env: Record<string, string | undefined> = {}, cwd = b.project): Promise<Run> {
+function hookEnv(b: Box, env: Record<string, string | undefined>): Record<string, string> {
   const merged: Record<string, string> = {};
   for (const [k, v] of Object.entries({ ...process.env, ...b.env, GBRAIN_SKIP_STARTUP_HOOKS: '1', ...env })) if (v !== undefined) merged[k] = v;
+  return merged;
+}
+async function hook(b: Box, command: string, payload: Record<string, unknown> | string, env: Record<string, string | undefined> = {}, cwd = b.project): Promise<Run> {
   const t0 = performance.now();
   const stdin = new TextEncoder().encode(typeof payload === 'string' ? payload : JSON.stringify({ cwd, ...payload }));
-  const proc = Bun.spawn(['sh', '-c', command], { env: merged, cwd, stdin, stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn(['sh', '-c', command], { env: hookEnv(b, env), cwd, stdin, stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  return { stdout, stderr, exitCode, wallMs: performance.now() - t0 };
+}
+/** hook() over a real pipe whose last byte is held back for holdMs (or until the process exits): a harness still writing a long history to stdin. */
+async function hookHeld(b: Box, command: string, payload: Record<string, unknown>, holdMs: number, env: Record<string, string | undefined> = {}, cwd = b.project): Promise<Run> {
+  const bytes = new TextEncoder().encode(JSON.stringify({ cwd, ...payload }));
+  const t0 = performance.now();
+  const proc = Bun.spawn(['sh', '-c', command], { env: hookEnv(b, env), cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+  const out = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  proc.stdin.write(bytes.subarray(0, -1));
+  await proc.stdin.flush();
+  if (!(await Promise.race([Bun.sleep(holdMs).then(() => false), proc.exited.then(() => true)]))) {
+    proc.stdin.write(bytes.subarray(-1));
+    await proc.stdin.end();
+  }
+  const [stdout, stderr, exitCode] = await out;
   return { stdout, stderr, exitCode, wallMs: performance.now() - t0 };
 }
 const WIDE = { GBRAIN_TEST_SKILL_LANE_DEADLINE_MS: '10000' };
@@ -303,6 +326,42 @@ describe('skill-resolver lane: turn settings from config', () => {
     const invalid = await ask(claude, 'd5');
     expect([invalid.exitCode, invalid.stdout]).toEqual([0, '']);
     expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'error', code: 'skill_resolver_config_invalid' });
+  });
+});
+
+describe('skill-resolver lane: the model picker', () => {
+  const NO_KEYS = { ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: undefined, GOOGLE_GENERATIVE_AI_API_KEY: undefined, GEMINI_API_KEY: undefined };
+  test('claude-code and codex with skills.resolver.router on: a turn the picker cannot answer delivers the words block and logs why', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    seedSkills(codexSkills(b));
+    await setup(b, 'claude-code');
+    await setup(b, 'codex');
+    const cfgPath = join(b.home, '.gbrain', 'config.json');
+    const cfg = readJson(cfgPath);
+    cfg.skills.resolver.router = true;
+    writeFileSync(cfgPath, JSON.stringify(cfg));
+    const ask = (cmd: string, s: string) => hook(b, cmd, { prompt: 'deploy the widget service', session_id: s, hook_event_name: 'UserPromptSubmit' }, { ...WIDE, ...NO_KEYS });
+    expect(contextOf(await ask(wired(b, 'claude-code'), 'r1'))).toContain('id: "deploy-widget"');
+    expect(contextOf(await ask(wired(b, 'codex'), 'r2'))).toContain('deploy-widget');
+    expect(laneLog(b).map((l) => [l.harness, l.outcome, l.router?.by, l.router?.code])).toEqual([['claude-code', 'delivered', 'words', 'missing_key'], ['codex', 'delivered', 'words', 'missing_key']]);
+    cfg.skills.resolver.router_timeout_ms = 5;
+    writeFileSync(cfgPath, JSON.stringify(cfg));
+    expect(contextOf(await ask(wired(b, 'claude-code'), 'r3'))).toContain('id: "deploy-widget"');
+    expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'delivered', router: { by: 'words', code: 'config_invalid' } });
+  });
+
+  test('hermes never calls the picker, even with the setting on', async () => {
+    const b = box();
+    const dir = join(b.home, '.hermes', 'skills');
+    seedSkills(dir);
+    await buildCatalog(b, 'hermes-user', dir, 'hermes');
+    writeFileSync(join(b.home, '.gbrain', 'config.json'), JSON.stringify({ skills: { resolver: { enabled: true, harnesses: ['hermes'], router: true } } }));
+    const cmd = `env GBRAIN_HOOK_LANE=skill-resolver GBRAIN_HOME='${b.home}' '${b.bin}' hook user-prompt --harness hermes`;
+    const r = await hook(b, cmd, { session_id: 'h1', extra: { user_message: 'please deploy the widget to staging', conversation_history: [] } }, { ...WIDE, ...NO_KEYS });
+    expect(JSON.parse(r.stdout).context).toContain('id: "deploy-widget"');
+    expect(laneLog(b).at(-1)).toMatchObject({ harness: 'hermes', outcome: 'delivered' });
+    expect(laneLog(b).at(-1).router).toBeUndefined();
   });
 });
 
@@ -679,23 +738,46 @@ describe('skill-resolver lane: hermes', () => {
   test('a 5 MB conversation_history before and after user_message is read, never refused, and still delivers within a turn budget', async () => {
     const b = await hermesBox();
     const before = history(2.5e6), after = history(2.5e6);
-    const smallMs: number[] = [], bigMs: number[] = [];
-    for (let n = 0; n < 3; n++) {
-      const small = await hook(b, hermesCmd(b), { session_id: `h2a-${n}`, extra: { user_message: 'please deploy the widget to staging' } }, WIDE);
-      expect(JSON.parse(small.stdout).context).toContain('id: "deploy-widget"');
-      smallMs.push(laneLog(b).at(-1).ms);
-      const turn = { session_id: `h2-${n}`, extra: { conversation_history: before, user_message: 'please deploy the widget to staging', later_history: after } };
-      expect(JSON.stringify(turn).length).toBeGreaterThan(5e6);
-      const r = await hook(b, hermesCmd(b), turn, WIDE);
-      expect(r.exitCode).toBe(0);
-      expect(JSON.parse(r.stdout).context).toContain('id: "deploy-widget"');
-      const big = laneLog(b).at(-1);
-      expect(big).toMatchObject({ outcome: 'delivered' });
-      bigMs.push(big.ms);
-    }
-    // Reading 5 MB adds less than one lane deadline to a small turn; a buffering or quadratic reader would not.
-    // Each side's fastest of three runs, so one turn a busy machine descheduled cannot decide it.
-    expect(Math.min(...bigMs) - Math.min(...smallMs)).toBeLessThan(LANE_DEADLINE_MS);
+    const small = { session_id: 'h2a', extra: { user_message: 'please deploy the widget to staging' } };
+    const turn = { session_id: 'h2', extra: { conversation_history: before, user_message: 'please deploy the widget to staging', later_history: after } };
+    expect(JSON.stringify(turn).length).toBeGreaterThan(5e6);
+    const r = await hook(b, hermesCmd(b), turn, WIDE);
+    expect(r.exitCode).toBe(0);
+    expect(JSON.parse(r.stdout).context).toContain('id: "deploy-widget"');
+    expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'delivered' });
+    // Reading 5 MB adds less than one lane deadline of work to a small turn; a buffering or quadratic reader would not.
+    // The work is the lane's own read of the same bytes in pipe-sized chunks, timed in thread CPU (test/helpers/cpu-time.ts):
+    // a turn's wall time on a loaded runner also counts the time the process sat descheduled (51.8 ms against this bound
+    // on a GitHub shard, 91.6 ms beside 32 busy loops on 4 cores), and a process's CPU time counts the engine's JIT and GC
+    // threads, which moved a 5 MB turn by more than the bound from one run to the next. Each side's least of three.
+    const readCpuMs = async (payload: Record<string, unknown>) => {
+      const bytes = Buffer.from(JSON.stringify({ cwd: b.project, ...payload }));
+      const pipe = () => Readable.from(Array.from({ length: Math.ceil(bytes.length / 65_536) }, (_, i) => bytes.subarray(i * 65_536, (i + 1) * 65_536)));
+      const ms: number[] = [];
+      for (let n = 0; n < 3; n++) ms.push(await cpuMsAsync(async () => expect((await readHookFields(pipe(), HERMES_HOOK_FIELDS, HOOK_FIELD_CAP))?.strings['extra.user_message']).toBe('please deploy the widget to staging')));
+      return Math.min(...ms);
+    };
+    const [bigCpu, smallCpu] = [await readCpuMs(turn), await readCpuMs(small)];
+    expect(bigCpu - smallCpu).toBeLessThan(LANE_DEADLINE_MS);
+  });
+
+  test('a history still arriving down the pipe after the worker loaded does not spend the turn deadline (#10334)', async () => {
+    const b = await hermesBox();
+    const turn = { session_id: 'h-slow-pipe', extra: { conversation_history: history(256 * 1024), user_message: 'please deploy the widget to staging' } };
+    // The last byte lands 1.5 s after spawn, long after the worker loaded; the 300 ms turn clock runs from the read, inside a 10 s start bound.
+    const r = await hookHeld(b, hermesCmd(b), turn, 1500, { GBRAIN_TEST_SKILL_LANE_DEADLINE_MS: '300', GBRAIN_TEST_SKILL_LANE_START_MS: '10000' });
+    expect(r.exitCode).toBe(0);
+    expect(laneLog(b).at(-1)).toMatchObject({ harness: 'hermes', outcome: 'delivered' });
+    expect(JSON.parse(r.stdout).context).toContain('id: "deploy-widget"');
+  });
+
+  test('stdin that never finishes still ends at the start bound: exit 0, no output, logged as a timeout', async () => {
+    const b = await hermesBox();
+    const turn = { session_id: 'h-stuck-pipe', extra: { user_message: 'please deploy the widget to staging', conversation_history: [] } };
+    const r = await hookHeld(b, hermesCmd(b), turn, 30_000, { GBRAIN_TEST_SKILL_LANE_START_MS: '300' });
+    expect(r).toMatchObject({ exitCode: 0, stdout: '' });
+    expect(r.wallMs).toBeLessThan(10_000);
+    expect(laneLog(b).at(-1)).toMatchObject({ harness: 'hermes', outcome: 'timeout', code: 'skill_resolve_timeout' });
   });
 
   test('malformed Hermes JSON fails open: exit 0, no stdout, skill_resolve_no_input', async () => {
@@ -974,6 +1056,65 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
     const context = startContext(r);
     expect(context).toContain('id: "deploy-widget"');
     expect(context.endsWith(note)).toBe(true);
+  });
+});
+
+
+describe('skill-resolver lane: skill vectors', () => {
+  const AXES: [RegExp, number][] = [[/deploy|ship|release|production|go live/i, 0], [/changelog|release notes/i, 1], [/bug|crash|broken/i, 2]];
+  const vec = (text: string) => { const v = [0, 0, 0, 0.05]; for (const [re, i] of AXES) if (re.test(text)) v[i] = 1; return v; };
+  /** An OpenAI-shaped embeddings endpoint on localhost: skill texts answer at once, a message's vector after queryDelayMs. */
+  function fakeEmbedder(queryDelayMs: number) {
+    const queries: string[] = [];
+    const server = Bun.serve({ port: 0, async fetch(req) {
+      const body = await req.json() as { input: string[] };
+      if (!body.input.some(t => t.includes('Steps for'))) { queries.push(...body.input); await Bun.sleep(queryDelayMs); }
+      return Response.json({ data: body.input.map((t, index) => ({ index, embedding: vec(t) })) });
+    } });
+    return { server, queries };
+  }
+  async function withVectors(b: Box, harness: 'claude-code' | 'codex', port: number) {
+    b.env.OPENAI_BASE_URL = `http://127.0.0.1:${port}/v1`;
+    b.env.OPENAI_API_KEY = 'test-key';
+    const cfgPath = join(b.home, '.gbrain', 'config.json');
+    writeFileSync(cfgPath, JSON.stringify({ ...readJson(cfgPath), embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 4 }));
+    await buildCatalog(b, `${harness}-user`, harness === 'codex' ? codexSkills(b) : claudeSkills(b), harness);
+    expect(readJson(join(b.home, '.gbrain', 'skill-index', `${harness}-user`, 'receipt.json')).vectors).toEqual({ model: 'openai:text-embedding-3-small', dims: 4, count: 3 });
+  }
+
+  test('claude-code: a message that shares no word with any skill is delivered by meaning, inside the real deadline, which waits for the embedding', async () => {
+    const fake = fakeEmbedder(300);
+    try {
+      const b = box();
+      seedSkills(claudeSkills(b));
+      await setup(b, 'claude-code');
+      const cmd = wired(b, 'claude-code');
+      const prompt = { prompt: 'can we go live with it today?', hook_event_name: 'UserPromptSubmit' };
+      expect((await hook(b, cmd, { ...prompt, session_id: 'v0' }, WIDE)).stdout).toBe('');
+      await withVectors(b, 'claude-code', fake.server.port!);
+      const r = await hook(b, cmd, { ...prompt, session_id: 'v1' });
+      expect(r.exitCode).toBe(0);
+      expect(contextOf(r)).toContain('id: "deploy-widget"');
+      expect(r.wallMs).toBeGreaterThan(300);
+      expect(fake.queries).toEqual(['can we go live with it today?']);
+      expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'delivered', vectors: { used: true } });
+      expect(laneLog(b).at(-1).vectors.ms).toBeGreaterThanOrEqual(250);
+    } finally { fake.server.stop(true); }
+  });
+
+  test('codex: a provider that never answers costs at most the vector wait; the words block is delivered and the log says timeout', async () => {
+    const fake = fakeEmbedder(30_000);
+    try {
+      const b = box();
+      seedSkills(codexSkills(b));
+      await setup(b, 'codex');
+      await withVectors(b, 'codex', fake.server.port!);
+      const r = await hook(b, wired(b, 'codex'), { prompt: 'write the changelog for this release', session_id: 'v2', hook_event_name: 'UserPromptSubmit' });
+      expect(r.exitCode).toBe(0);
+      expect(contextOf(r)).toContain('write-changelog');
+      expect(r.wallMs).toBeLessThan(3000);
+      expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'delivered', vectors: { used: false, code: 'timeout' } });
+    } finally { fake.server.stop(true); }
   });
 });
 

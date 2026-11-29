@@ -17,6 +17,7 @@ import { smallBrainBacklogNote } from '../../../core/link-extraction-watermark.t
 import { extractionLagVerdict, extractionRoutes, heldExtractionReport, readExtractionLag } from '../../../core/extraction-lag.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { ATOM_PROVENANCE_CTE, unchangedBodyAtoms } from './atom-body-recheck.ts';
+import { countRetirableStaleAtoms } from '../../../core/repair/stale-atoms.ts';
 import {
   loadStorageConfig,
   effectiveDbOnlyDirs,
@@ -663,10 +664,15 @@ async function brainShapeCanCarryCycleStamps(engine: BrainEngine): Promise<boole
  * at runtime; this counts DB pages only — labeled in details. No
  * synthesize_concepts sibling this wave (Codex #12: that phase is a stub with
  * no real eligibility predicate; a check would be a fake signal).
+ * #9888: pages of a source with `extract_atoms` off are not backlog; the check names them apart (cycle/source-atom-policy.ts).
  */
-export async function computeExtractAtomsBacklogCheck(
+export async function computeExtractAtomsBacklogCheck(engine: BrainEngine, opts: { sourceIds?: string[] } = {}): Promise<Check> {
+  return (await import('../../../core/cycle/source-atom-policy.ts')).withSourcePolicyNote(engine, await extractAtomsBacklogCheck(engine, opts), opts.sourceIds);
+}
+
+async function extractAtomsBacklogCheck(
   engine: BrainEngine,
-  opts: { sourceIds?: string[] } = {},
+  opts: { sourceIds?: string[] },
 ): Promise<Check> {
   const name = 'extract_atoms_backlog';
   const approx = 'page backlog only; transcript corpus not counted';
@@ -909,20 +915,19 @@ export async function computeAtomProvenanceDriftCheck(
     if (drifted === 0) return { name, status: 'ok', message: `${total} atom(s), all provenance-resolved${su}`, details };
 
     if (drifted >= MIN_DRIFTED && ratio > WARN_RATIO) {
-      const fix =
-        "preview the atoms that are safe to retire with gbrain repair stale-atoms (source gone, or source edited and " +
-        "already re-extracted), then apply with the --expect hash it prints. Atoms of an edited page that was not " +
-        "re-extracted yet are the extract_atoms backlog, not stale";
-      return {
-        name, status: 'warn',
-        message:
-          `${drifted}/${total} atom(s) (${details.drift_pct}%) reference a source_hash no live page carries ` +
-          `— ${sourceChanged} whose source page still exists (edited), ${sourceGone} whose source page is gone` +
-          (oldestDays != null ? `; oldest ${oldestDays}d` : '') + su +
-          `. Past metadata- and fence-only edits whose extracted edition a recent version still holds, this compares source_hash only; it does not re-check whether ` +
-          `the atom's source_quote still appears in the page, so edited-source atoms may still be accurate. Fix: ${fix}`,
-        details,
-      };
+      // #8848: warn only on what gbrain repair stale-atoms can retire; an edited page not extracted again is the extract_atoms backlog.
+      const retirable = await countRetirableStaleAtoms(engine, (await engine.listAllSources({ includeArchived: true })).map(source => source.id));
+      const retirableTotal = retirable.origin_gone + retirable.origin_changed, awaiting = Math.max(0, drifted - retirableTotal);
+      const counted = { ...details, retirable: retirableTotal, retirable_gone: retirable.origin_gone, retirable_changed: retirable.origin_changed, awaiting_reextraction: awaiting };
+      const backlog = awaiting > 0 ? `; ${awaiting} belong to edited pages not extracted again yet (the extract_atoms backlog, drained by extract_atoms, not by this repair)` : '';
+      const drift = `${drifted}/${total} atom(s) (${details.drift_pct}%) reference a source_hash no live page carries — ${sourceChanged} whose source page still exists (edited), ` +
+        `${sourceGone} whose source page is gone${oldestDays != null ? `; oldest ${oldestDays}d` : ''}${su}`;
+      if (retirableTotal < MIN_DRIFTED || retirableTotal / total <= WARN_RATIO) {
+        return { name, status: 'ok', message: `${drift}. ${retirableTotal} of them can be retired now (below warn threshold)${backlog}`, details: counted };
+      }
+      return { name, status: 'warn', details: counted, message: `${drift}. ${retirableTotal} of them (${retirable.origin_gone} source gone, ${retirable.origin_changed} source edited and already re-extracted) ` +
+        `are stale and can be retired${backlog}. This compares source_hash only; it does not re-check whether ` +
+        `the atom's source_quote still appears in the page. Fix: preview them with gbrain repair stale-atoms, then apply with the --expect hash it prints` };
     }
 
     return {
@@ -994,9 +999,9 @@ export async function computeExtractHealthCheck(
          ${withExpected ? 'SUM(expected_limit_count)' : '0'} AS expected_limit_count,
          SUM(rollup_write_failures) AS rollup_write_failures,
          MAX(updated_at) AS last_updated_at,
-         CURRENT_DATE - MAX(day) FILTER (WHERE halt_count > 0) AS last_halt_age_days
+         (now() AT TIME ZONE 'UTC')::date - MAX(day) FILTER (WHERE halt_count > 0) AS last_halt_age_days
        FROM extract_rollup_7d
-       WHERE day >= CURRENT_DATE - 7
+       WHERE day >= (now() AT TIME ZONE 'UTC')::date - 7
        GROUP BY kind
        ORDER BY kind`;
     let rows: RollupRow[];
@@ -1329,9 +1334,9 @@ export async function checkSyncFreshness(
       const stopped = stoppedConnectors.get(source.id);
       if (stopped) { issues.push(stopped.issue); stale_count++; hasFailures ||= stopped.fail; hasWarnings ||= !stopped.fail; continue; }
       if (!source.last_sync_at) {
-        const never = contentDirectory ? receiptContentDirectory(contentDirectory, display) : await noSuccessfulSync(engine, source.id, display, managed);
+        const never = contentDirectory ? receiptContentDirectory(contentDirectory, display) : await noSuccessfulSync(engine, source.id, display, managed, now - failMs, stalenessCeilingSeconds * 1000);
         issues.push(never.issue); outcomes.push(never.entry);
-        hasFailures = true;
+        if (never.entry.code === 'sync_first_run_in_progress' || never.entry.code === 'sync_usage_limited') hasWarnings = true; else hasFailures = true;
         stale_count++;
         continue;
       }

@@ -19,6 +19,8 @@ import { countFingerprintMismatches, differingCodePoints, probeRecord, PROBE_COR
 import { FollowChild, type FollowStore } from '../src/shadow/follow-child.ts';
 import { appendPass, buildFollowStatus, lagBucket, lagP99, NOT_RUN_PROBE, readFollowerFile, type FollowStatus } from '../src/shadow/follow-status.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
+import { ShadowFollower } from '../src/shadow/follower.ts';
+import type { Invalidation } from '../src/shadow/invalidations.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
@@ -29,7 +31,7 @@ const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'gbrain-follow-units-')); dirs.push(d); return d; };
 
-const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {} } as unknown as SeedRecord;
+const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as unknown as SeedRecord;
 const STATE = { version: SHADOW_STATE_VERSION, enabled: true, started_at: 'x', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as ShadowState;
 const RESULT = { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
 
@@ -72,9 +74,46 @@ describe('follow child', () => {
     child.handle(apply(9_000));
     await child.close();
     const file = readFollowerFile(dir)!;
-    expect(file).toMatchObject({ epoch_id: 'seed-1', applied_rows: 1, last_seq: 1, watermark: { valid: true, through: new Date(9_000).toISOString() } });
+    expect(file).toMatchObject({ epoch_id: 'seed-1', seed_id: 'seed-1', applied_rows: 1, last_seq: 1, watermark: { valid: true, through: new Date(9_000).toISOString() } });
     expect(file.lag.epoch[lagBucket(1000)]).toBe(1);
     expect(lines[1]).toMatchObject({ t: 'resp', id: 2, ok: true });
+  });
+
+  test('an evidence epoch that differs from the seed id still follows, digests and replaces intervals under the real seed id', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    writeFileSync(join(dir, 'follower.json'), JSON.stringify({
+      version: 1, epoch_id: 'manifest-epoch', seed_id: 'seed-1', epoch_started_at: 't', updated_at: new Date().toISOString(), applied_rows: 3, queue_depth: 0, lag_ms: 0,
+      last_seq: 1, watermark: { valid: true, through: null, invalidated_reason: null }, lag: { epoch: [], hours: {} }, fingerprints: { checked_rows: 0, mismatches: 0 },
+      probe: { state: 'not_run', checked_at: null, server_version: null, collation: null, mismatches: 0 }, allocators: { verified: false, checked_at: null },
+    }));
+    const seen: string[] = [];
+    const named = (name: string) => async (id: string) => { seen.push(`${name}:${id}`); return name === 'relationDigest' ? { rows: 0, digest: '' } : RESULT; };
+    const { child, lines } = childOn(dir, {
+      replaceRelationRows: named('replace') as never, relationDigest: named('relationDigest') as never, replaceInterval: named('interval') as never,
+    });
+    child.handle(apply(1));
+    child.handle(rpc(1, 'relationDigest', { relation: 'pages' }));
+    child.handle(rpc(2, 'replaceInterval', { relation: 'pages', generation: 1, rows: [], digests: [] }));
+    await child.close();
+    expect(seen).toEqual(['replace:seed-1', 'relationDigest:seed-1', 'interval:seed-1']);
+    expect(lines.map((l) => l.ok)).toEqual([true, true]);
+    expect(readFollowerFile(dir)).toMatchObject({ applied_rows: 5, seed_id: 'seed-1' }); // the 3 rows it kept, plus the apply and the interval
+    expect(buildFollowStatus(dir, STATE).follower).toMatchObject({ applied_rows: 5 });
+    expect(buildFollowStatus(dir, STATE).follower.state).not.toBe('stopped'); // a new owner session is `invalid` until a pass settles it; `stopped` would mean the file was ignored
+  });
+
+  test('a follower.json from before the seed id was written still counts as the same seed', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    writeFileSync(join(dir, 'follower.json'), JSON.stringify({
+      version: 1, epoch_id: 'seed-1', epoch_started_at: 't', updated_at: new Date().toISOString(), applied_rows: 7, queue_depth: 0, lag_ms: 0, last_seq: 1,
+      watermark: { valid: true, through: null, invalidated_reason: null }, lag: { epoch: [], hours: {} }, fingerprints: { checked_rows: 0, mismatches: 0 },
+      probe: { state: 'not_run', checked_at: null, server_version: null, collation: null, mismatches: 0 }, allocators: { verified: false, checked_at: null },
+    }));
+    const { child } = childOn(dir);
+    await child.close();
+    expect(readFollowerFile(dir)).toMatchObject({ applied_rows: 7, seed_id: 'seed-1' });
   });
 
   test('a fingerprint the store computes differently is counted, per row, in the epoch totals', async () => {
@@ -220,27 +259,93 @@ describe('follow child', () => {
 });
 
 describe('reconciler schedule', () => {
-  test('a process that stays up checks the watermark a minute after start and runs a full pass only if it is invalid', async () => {
+  // A full pass starts with 'state' again (its barrier) and stops at seedPlan here.
+  async function firstCheck(o: { valid: boolean; lastFullAgoMs?: number; lastFullAt?: string; progress?: boolean; ready?: () => Promise<void> }) {
+    const dir = tmp();
+    if (o.lastFullAgoMs !== undefined || o.lastFullAt !== undefined) {
+      const at = o.lastFullAt ?? new Date(Date.now() - o.lastFullAgoMs!).toISOString();
+      appendPass(dir, { id: 'p', kind: 'full', started_at: at, finished_at: at, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0 });
+    }
+    if (o.progress) { mkdirSync(join(dir, 'reconcile'), { recursive: true }); writeFileSync(join(dir, 'reconcile', 'progress.json'), JSON.stringify({ version: 1 })); }
+    const calls: string[] = [];
+    const rpc = (async (method: string) => {
+      calls.push(method);
+      if (method === 'state') return { valid: o.valid, through: null, invalidated_reason: null };
+      throw Object.assign(new Error('stop here'), { code: 'stopped' });
+    }) as never;
+    const reconciler = new Reconciler({ dir, rpc, ready: o.ready, reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => undefined } });
+    reconciler.startNightly();
+    return { calls, reconciler };
+  }
+  const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+
+  test('a process that stays up checks the watermark five seconds after start (a short serve session lasts 10-20 s) and runs a full pass if it is invalid', async () => {
     jest.useFakeTimers();
     try {
       for (const valid of [false, true]) {
-        const calls: string[] = [];
-        const rpc = (async (method: string) => {
-          calls.push(method);
-          if (method === 'state') return { valid, through: null, invalidated_reason: null };
-          throw Object.assign(new Error('stop here'), { code: 'stopped' });
-        }) as never;
-        const reconciler = new Reconciler({ dir: tmp(), rpc, reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => undefined } });
-        reconciler.startNightly();
-        jest.advanceTimersByTime(59_000);
-        await Promise.resolve();
+        const { calls, reconciler } = await firstCheck({ valid, lastFullAgoMs: 60_000 });
+        jest.advanceTimersByTime(4_000);
+        await flush();
         expect(calls).toEqual([]);
         jest.advanceTimersByTime(2_000);
-        for (let i = 0; i < 20; i++) await Promise.resolve();
-        // 'state' answers the check; a full pass then starts with 'state' again (its barrier) and stops at seedPlan.
+        await flush();
         expect(calls.includes('seedPlan')).toBe(!valid);
         reconciler.stop();
       }
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('a valid watermark still gets a full pass at the first check when none ran, the last is 24 h old, or one was left half done', async () => {
+    jest.useFakeTimers();
+    try {
+      for (const o of [{ valid: true }, { valid: true, lastFullAgoMs: 25 * 3_600_000 }, { valid: true, lastFullAgoMs: 60_000, progress: true }]) {
+        const { calls, reconciler } = await firstCheck(o);
+        jest.advanceTimersByTime(6_000);
+        await flush();
+        expect(calls.includes('seedPlan')).toBe(true);
+        reconciler.stop();
+      }
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('a last full pass that finished in the future (a clock set back) or at an unreadable time makes a full pass due, at the first check and at the 15-minute tick', async () => {
+    jest.useFakeTimers();
+    try {
+      const times = [new Date(Date.now() + 3_600_000).toISOString(), new Date(Date.now() + 30 * 86_400_000).toISOString(), 'not-a-time'];
+      for (const lastFullAt of times) {
+        const first = await firstCheck({ valid: true, lastFullAt });
+        jest.advanceTimersByTime(6_000);
+        await flush();
+        expect({ lastFullAt, at: 'first check', ran: first.calls.includes('seedPlan') }).toEqual({ lastFullAt, at: 'first check', ran: true });
+        first.reconciler.stop();
+        // The tick on its own: the first check never gets past its wait.
+        const tick = await firstCheck({ valid: true, lastFullAt, ready: () => new Promise<void>(() => undefined) });
+        jest.advanceTimersByTime(15 * 60_000 + 1_000);
+        await flush();
+        expect({ lastFullAt, at: 'tick', ran: tick.calls.includes('seedPlan') }).toEqual({ lastFullAt, at: 'tick', ran: true });
+        tick.reconciler.stop();
+      }
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('the first check waits for the seal confirmation, and a process stopped before it runs nothing', async () => {
+    jest.useFakeTimers();
+    try {
+      let release!: () => void;
+      const ready = new Promise<void>((resolve) => { release = resolve; });
+      const { calls, reconciler } = await firstCheck({ valid: false, ready: () => ready });
+      jest.advanceTimersByTime(6_000);
+      await flush();
+      expect(calls).toEqual([]);
+      release();
+      await flush();
+      expect(calls.includes('seedPlan')).toBe(true);
+      reconciler.stop();
+      const second = await firstCheck({ valid: false, ready: () => ready });
+      second.reconciler.stop();
+      jest.advanceTimersByTime(6_000);
+      await flush();
+      expect(second.calls).toEqual([]);
     } finally { jest.useRealTimers(); }
   });
 });
@@ -279,6 +384,14 @@ describe('fingerprint probe v2: per-code-point answers', () => {
     expect(record({ ...meta, facts_with_differing_code_points: 1 })).toMatchObject({ state: 'fail', facts_with_differing_code_points: 1 });
     expect(record({ ...meta, facts_with_differing_code_points: 0 })).toMatchObject({ state: 'pass', differing_code_points: ['U+1680'], differing_code_points_total: 1 });
     expect(record({})).toMatchObject({ state: 'pass', differing_code_points: [], differing_code_points_total: 0 });
+  });
+
+  test('purge tombstones fail the probe while code points differ: they keep only a hash, so a purged claim could be saved again', () => {
+    const meta = { differing_code_points: ['U+1680'], differing_code_points_total: 1, facts_with_differing_code_points: 0 };
+    expect(record({ ...meta, fact_purges_unverifiable: 3 })).toMatchObject({ state: 'fail', fact_purges_unverifiable: 3 });
+    expect(record({ ...meta, fact_purges_unverifiable: 0 })).toMatchObject({ state: 'pass' });
+    // No differing code point: every claim hashes alike, so tombstones are checkable and do not matter.
+    expect(record({ fact_purges_unverifiable: 3 })).toMatchObject({ state: 'pass' });
   });
 
   test('a corpus row that differs with no differing code point to explain it still fails', () => {
@@ -328,14 +441,26 @@ describe('follow status', () => {
     expect(buildFollowStatus(dir, STATE, NOW).follower.state).toBe('behind');
     withFile(dir, { watermark: { valid: false, through: null, invalidated_reason: 'seq_gap' }, queue_depth: 2 });
     expect(buildFollowStatus(dir, STATE, NOW).follower.state).toBe('invalid');
-    withFile(dir, { epoch_id: 'another-seed' });
+    withFile(dir, { epoch_id: 'another-seed', seed_id: 'another-seed' });
     expect(buildFollowStatus(dir, STATE, NOW).follower.applied_rows).toBe(0);
   });
 
-  test('reconcile fields: state, trailing clean full passes, next full pass due', () => {
+  test('a pass is recorded once: a second record with the same pass id is not appended, so it cannot count as another clean pass', () => {
     const dir = tmp();
     withFile(dir, {});
-    expect(buildFollowStatus(dir, STATE, NOW).reconcile).toEqual({ state: 'never_run', last_pass: null, consecutive_clean_full_passes: 0, next_full_pass_due: null });
+    const at = '2026-01-01T01:00:00.000Z';
+    const rec = { id: 'pass-once', kind: 'full' as const, started_at: at, finished_at: at, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0 };
+    appendPass(dir, rec);
+    appendPass(dir, { ...rec, finished_at: '2026-01-01T02:00:00.000Z' });
+    appendPass(dir, rec);
+    expect(readFileSync(join(dir, 'reconcile', 'passes.jsonl'), 'utf8').trim().split('\n')).toHaveLength(1);
+    expect(buildFollowStatus(dir, STATE, NOW).reconcile).toMatchObject({ consecutive_clean_full_passes: 1, last_clean_full_pass_at: at });
+  });
+
+  test('reconcile fields: state, trailing clean full passes, the newest clean full pass, next full pass due', () => {
+    const dir = tmp();
+    withFile(dir, {});
+    expect(buildFollowStatus(dir, STATE, NOW).reconcile).toEqual({ state: 'never_run', last_pass: null, consecutive_clean_full_passes: 0, last_clean_full_pass_at: null, next_full_pass_due: null });
     const pass = (kind: 'full' | 'dirty', repaired: number, at: string, error?: string) => appendPass(dir, {
       id: `p-${at}`, kind, started_at: at, finished_at: at, repaired_rows: repaired, repaired_by_relation: repaired ? { pages: repaired } : {}, follower_misses: repaired, ...(error ? { error } : {}),
     });
@@ -345,9 +470,16 @@ describe('follow status', () => {
     pass('full', 0, '2026-01-01T04:00:00.000Z');
     const s = buildFollowStatus(dir, STATE, NOW).reconcile;
     expect(s).toMatchObject({ state: 'ok', consecutive_clean_full_passes: 2, next_full_pass_due: '2026-01-02T04:00:00.000Z' });
+    // The finish time of the newest full pass, because it is clean; the dirty pass after a full one does not change it.
+    expect(s.last_clean_full_pass_at).toBe('2026-01-01T04:00:00.000Z');
+    pass('dirty', 0, '2026-01-01T04:30:00.000Z');
+    expect(buildFollowStatus(dir, STATE, NOW).reconcile.last_clean_full_pass_at).toBe('2026-01-01T04:00:00.000Z');
     expect(s.last_pass).toMatchObject({ kind: 'full', repaired_rows: 0 });
     pass('full', 0, '2026-01-01T05:00:00.000Z', 'allocator_check:x');
-    expect(buildFollowStatus(dir, STATE, NOW).reconcile).toMatchObject({ state: 'error', consecutive_clean_full_passes: 0 });
+    // A newest full pass that errored (or repaired rows) is not clean: no clean time, even though an older one was clean.
+    expect(buildFollowStatus(dir, STATE, NOW).reconcile).toMatchObject({ state: 'error', consecutive_clean_full_passes: 0, last_clean_full_pass_at: null });
+    pass('full', 2, '2026-01-01T06:00:00.000Z');
+    expect(buildFollowStatus(dir, STATE, NOW).reconcile).toMatchObject({ state: 'repaired', consecutive_clean_full_passes: 0, last_clean_full_pass_at: null });
   });
 });
 
@@ -368,18 +500,20 @@ describe('status --json', () => {
       'schema_version', 'brain', 'enabled', 'state', 'directory', 'totals', 'by_op', 'serving', 'child_shed', 'children', 'recent_faults',
       'epoch_id', 'epoch_started_at', 'follower', 'reconcile', 'write_comparisons', 'fingerprints', 'seed', 'allocators', 'primary_refreshes',
     ]));
-    expect(json.epoch_id).toBe('seed-1');
+    expect(json.epoch_id).toBeNull(); // the epoch is the evidence epoch a child opens, not the seed
+    expect(json.epoch_started_at).toBeNull();
+    expect(json.seed).toMatchObject({ seed_id: 'seed-1' });
     expect(json.follower).toEqual({
-      state: 'stopped', lag_ms: null, lag_ms_p99_24h: null, lag_ms_p99_epoch: null, queue_depth: 0, applied_rows: 0,
+      state: 'stopped', action: null, lag_ms: null, lag_ms_p99_24h: null, lag_ms_p99_epoch: null, queue_depth: 0, applied_rows: 0,
       coverage_watermark: { valid: false, through: null, invalidated_reason: 'not_started' },
     });
     expect(json.reconcile.state).toBe('never_run');
-    expect(json.write_comparisons).toEqual({ state: 'capability_missing', sample_rate: 0.1, comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
+    expect(json.write_comparisons).toEqual({ state: 'capability_missing', sample_rate: 0.05, comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
     expect(json.fingerprints).toEqual({ checked_rows: 0, mismatches: 0, probe: {
       state: 'not_run', checked_at: null, server_version: null, collation: null, mismatches: 0, ctype: null, locale_provider: null, locale: null,
       differing_code_points: [], differing_code_points_total: 0, corpus_mismatches: 0, corpus_mismatch_rows: [], facts_with_differing_code_points: 0,
     } });
-    expect(json.seed).toEqual({ seed_id: 'seed-1', finished_at: SEED.finished_at, unseeded_gap_rows_total: 0 });
+    expect((json as { seed: unknown }).seed).toEqual({ seed_id: 'seed-1', finished_at: SEED.finished_at, unseeded_gap_rows_total: 0, storage: null });
     expect(json.allocators).toEqual({ verified: false, checked_at: null });
     expect(json.primary_refreshes).toEqual({ nonterminal_rows: null, checked_at: null });
   });
@@ -405,8 +539,8 @@ function shadowReadiness(s: Partial<FollowStatus>): 'ready' | 'not_ready' | 'fol
 describe('shadowReadiness (the S5a reading rules)', () => {
   const good = (): FollowStatus => ({
     epoch_id: 'e', epoch_started_at: 't',
-    follower: { state: 'following', lag_ms: 0, lag_ms_p99_24h: 4, lag_ms_p99_epoch: 4, queue_depth: 0, applied_rows: 1, coverage_watermark: { valid: true, through: 't', invalidated_reason: null } },
-    reconcile: { state: 'ok', last_pass: null, consecutive_clean_full_passes: 1, next_full_pass_due: null },
+    follower: { state: 'following', action: null, lag_ms: 0, lag_ms_p99_24h: 4, lag_ms_p99_epoch: 4, queue_depth: 0, applied_rows: 1, coverage_watermark: { valid: true, through: 't', invalidated_reason: null } },
+    reconcile: { state: 'ok', last_pass: null, consecutive_clean_full_passes: 1, last_clean_full_pass_at: 't', next_full_pass_due: null },
     write_comparisons: { state: 'capability_missing', sample_rate: 1, comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 },
     fingerprints: { checked_rows: 1, mismatches: 0, probe: { ...NOT_RUN_PROBE, state: 'pass', checked_at: 't', server_version: '17', collation: 'C' } },
     seed: { seed_id: 'e', finished_at: 't', unseeded_gap_rows_total: 0 }, allocators: { verified: true, checked_at: 't' },
@@ -485,5 +619,52 @@ describe('shadow read source', () => {
       await expect(reads.read(async () => 1)).rejects.toThrow(/closed/);
       expect(connect).toHaveBeenCalledTimes(2);
     } finally { connect.mockRestore(); disconnect.mockRestore(); }
+  });
+});
+
+describe('the follower\'s two write counts', () => {
+  const follower = () => new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => { throw new Error('no child'); } });
+  const batch = (seq: number, items: Invalidation[]) => ({ seq, committed_at: 0, items });
+  const rows = (relation: string): Invalidation => ({ kind: 'rows', relation, selector: { id: '1' }, before_keys: null });
+
+  test('`published` counts every batch (the stable rerun and the mirror read it); `pageLinkWrites` counts only a batch that can change a row a write comparison reads, so the process\'s own bookkeeping never moves it', async () => {
+    const f = follower();
+    f.publish(batch(1, [rows('persistence_effects'), { kind: 'relation', relation: 'persistence_requests', reason: 'raw_sql' }])); // journal rows
+    f.publish(batch(2, [rows('link_transitions'), rows('config'), { kind: 'relation', relation: 'memory_proposals', reason: 'raw_sql' }]));
+    expect([f.published, f.pageLinkWrites]).toEqual([2, 0]);
+    f.publish(batch(3, [rows('pages')]));
+    f.publish(batch(4, [rows('persistence_effects'), rows('links')]));
+    f.publish(batch(5, [{ kind: 'relation', relation: 'pages', reason: 'raw_sql' }]));
+    f.publish(batch(6, [{ kind: 'relation', relation: 'links', reason: 'raw_sql' }]));
+    f.publish(batch(7, [{ kind: 'invalid', reason: 'unmapped_write:somethingNew' }])); // a write nothing can describe may have changed them: it counts
+    expect([f.published, f.pageLinkWrites]).toEqual([7, 5]);
+    await f.settle();
+  });
+
+  test('a batch whose only unmapped writes are journal members that write nothing a comparison reads (the protocol declaration, the counter lock, an effect\'s locks and completion) does not move `pageLinkWrites`; any other unmapped write, or a page or link row beside them, still does', async () => {
+    const f = follower();
+    const unmapped = (member: string): Invalidation => ({ kind: 'invalid', reason: `unmapped_write:${member}` });
+    f.publish(batch(1, [unmapped('declarePersistence')])); // the effect worker looking for its next effect and finding none
+    f.publish(batch(2, [unmapped('declarePersistence'), unmapped('lockPersistenceCounters'), { kind: 'relation', relation: 'persistence_requests', reason: 'raw_sql' }, { kind: 'relation', relation: 'persistence_counters', reason: 'raw_sql' }])); // a receipt true-up
+    f.publish(batch(3, [unmapped('setEffectTransactionLimits'), unmapped('lockEffectGuard'), unmapped('lockEffectClaimRow'), unmapped('completeEffectRow'), rows('persistence_effects')])); // an effect that skipped
+    expect([f.published, f.pageLinkWrites]).toEqual([3, 0]); // master: 3, so a link write sampled across any of them was marked moved
+    f.publish(batch(4, [unmapped('declarePersistence'), unmapped('lockEffectGuard'), rows('links'), unmapped('completeEffectRow')])); // the links effect's own transaction
+    f.publish(batch(5, [unmapped('declarePersistence'), unmapped('upsertWriteGateReceipt')])); // an unmapped write the sampler does not judge bookkeeping rides along
+    f.publish(batch(6, [unmapped('takePageEmbeddingLease')]));
+    f.publish(batch(7, [unmapped('declarePersistence'), { kind: 'invalid', reason: 'unparsable:error' }]));
+    expect([f.published, f.pageLinkWrites]).toEqual([7, 4]);
+    await f.settle();
+  });
+
+  test('after `close()` both publish rules hold: a bookkeeping-only batch does not move `pageLinkWrites` but is still booked lost (no seed plan read, so every write counts), and a page row moves both', async () => {
+    const lost: string[] = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => { throw new Error('no child'); }, onLost: (reason: string) => lost.push(reason) } as never);
+    f.close();
+    f.publish(batch(1, [{ kind: 'invalid', reason: 'unmapped_write:declarePersistence' }]));
+    expect([f.published, f.pageLinkWrites]).toEqual([1, 0]);
+    expect(lost).toEqual(['published_after_close']); // no plan read yet, so the closed follower cannot tell it is not followed
+    f.publish(batch(2, [rows('pages')]));
+    expect([f.published, f.pageLinkWrites]).toEqual([2, 1]);
+    expect(lost).toEqual(['published_after_close', 'published_after_close']);
   });
 });

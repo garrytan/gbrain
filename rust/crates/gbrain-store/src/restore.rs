@@ -6,19 +6,24 @@
 //! requests, claims, effects, recovery records, jobs), what authority the archive holds, every
 //! source and the config rows a restore changes, which purges the caller expects are in the
 //! ledgers, and any record of a kind this build has not classified. `blockers` names each reason
-//! to refuse: `pending_requests`, `recovery_required`, `purge_replay` and `unclassified_state`.
-//! Nothing on this engine cancels a request with a receipt, so those are refusals, never repairs.
+//! to refuse: `pending_requests`, `recovery_required`, `purge_replay`, `archived_authority`,
+//! `shared_skill_state` and `unclassified_state`. Nothing on this engine cancels a request with a receipt, and nothing
+//! revokes archived authority yet, so those are refusals, never repairs.
 //!
 //! `restore_quarantine` is one write transaction that repeats the safety census and refuses
 //! (`restore_refused`) while a blocker stands, then detaches sources, rebases managed paths and
-//! page origins, turns off automation settings, cancels unfinished jobs and revokes the archived
-//! authority this store holds (local writers and OAuth clients). The store keeps no access-token
-//! or OAuth token or code table, and no shared-skill table; a record of a later kind lands in
-//! `unclassified`, which refuses. Page text, facts, links and source incarnations are not touched.
+//! page origins, turns off automation settings and cancels unfinished jobs. It revokes nothing: a
+//! store that holds a live OAuth client or a live local writer registration is refused as
+//! `archived_authority`, and one with shared-skill publication activated, any shared-skill member,
+//! delivery batch or policy, or `mcp.publish_skills` on is refused as `shared_skill_state`, before any
+//! record changes, and an access-token, OAuth token or OAuth code
+//! record lands in `unclassified`, which refuses by name. The store keeps no shared-skill table.
+//! Page text, facts, links and source incarnations are not touched.
 
 use crate::config::ConfigValueRow;
 use crate::error::{
-    INVALID_ARGUMENT, INVALID_STATE, RESTORE_REFUSED, Result, STORE_CORRUPT, StoreError,
+    INVALID_ARGUMENT, INVALID_STATE, ORIGIN_CLAIMED, READ_ONLY_TRANSACTION, RESTORE_REFUSED,
+    Result, STORE_CORRUPT, StoreError,
 };
 use crate::kv::{KvRead, KvWrite, prefix_end, scan_prefix};
 use crate::pages::{PageRecord, claimed_origin};
@@ -30,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Every key tag of `keys.rs`. A tag outside this list is state this restore has not classified.
 /// `test/restore.rs` compares it with the constants of `keys.rs`.
-const KNOWN_TAGS: &[u8] = b"MCSPIKTVJjWLlUOEDGopekbFNAQYZHgsnrquRcXBwvdmtafi";
+const KNOWN_TAGS: &[u8] = b"MCSPIKTVJjWLlUOEDGopekbFNAQYZHgsnrquRcXBwvdmtafixzyh1";
 /// The `jobs` sub-tags (`jobs.rs` lists them); a later one may hold authority (a token table).
 const JOBS_SUBTAGS: &[u8] = &[
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x10, 0x11, 0x13, 0x14, 0x15, 0x16,
@@ -61,6 +66,51 @@ pub struct StoreIdentity {
 pub struct Authority {
     pub local_writers: Vec<String>,
     pub oauth_clients: Vec<String>,
+}
+
+/// Shared-skill state a restore does not quarantine: the activated publication flag, any member
+/// (`x 0x05`), delivery batch (`x 0x06`) or policy (`x 0x07`), and `mcp.publish_skills` on. The
+/// catalog token secret (`x 0x04`) alone is the inert default of every brain and does not count.
+fn shared_skill_state(read: &dyn KvRead) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    if crate::shared_skill_publication::publication_activated(read)? {
+        found.push("publication activated".to_string());
+    }
+    for (sub, what) in [
+        (0x05, "members"),
+        (0x06, "delivery batches"),
+        (0x07, "policies"),
+    ] {
+        let mut count = 0u64;
+        scan_prefix(read, &[keys::ACCESS_MEMBERS, sub], false, &mut |_, _| {
+            count += 1;
+            true
+        })?;
+        if count > 0 {
+            found.push(format!("{count} shared-skill {what}"));
+        }
+    }
+    if read
+        .get(&keys::text(keys::CONFIG, &["mcp.publish_skills"]))?
+        .is_some_and(|v| v.eq_ignore_ascii_case(b"true"))
+    {
+        found.push("mcp.publish_skills on".to_string());
+    }
+    Ok(found)
+}
+
+impl Authority {
+    /// The names a refusal shows: the ids, never a credential.
+    fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.local_writers.is_empty() {
+            parts.push(format!("local writers {}", self.local_writers.join(", ")));
+        }
+        if !self.oauth_clients.is_empty() {
+            parts.push(format!("OAuth clients {}", self.oauth_clients.join(", ")));
+        }
+        parts.join("; ")
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -134,7 +184,6 @@ pub struct QuarantineReport {
     pub rebased_origins: u64,
     pub changed_settings: Vec<String>,
     pub jobs_cancelled: u64,
-    pub revoked: Authority,
     /// The brain id before the restore and the fresh one the restored store now has.
     pub previous_brain_id: String,
     pub brain_id: String,
@@ -158,6 +207,9 @@ struct Liveness {
     #[serde(default)]
     publication_started: bool,
 }
+
+/// Held for the whole of `restore_quarantine`, id rotation and `FORMAT` update included.
+static RESTORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Deserialize)]
 struct PurgeId {
@@ -217,6 +269,18 @@ fn plain_relative(rel: &str) -> bool {
         })
 }
 
+/// An absolute path of the machine the archive came from: POSIX, a Windows drive or a UNC path.
+/// Only the first kind is rebased; the others are kept unchanged and named in the report.
+fn is_absolute_origin(origin: &str) -> bool {
+    let b = origin.as_bytes();
+    origin.starts_with('/')
+        || origin.starts_with("\\\\")
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/'))
+}
+
 /// `origin` moved from under `from` to under `to`; `None` when it is not under `from` or what
 /// follows is not a plain relative path (the caller keeps it unchanged).
 fn rebase_origin(origin: &str, from: &str, to: &str) -> Option<String> {
@@ -251,6 +315,8 @@ fn next_bytes(read: &dyn KvRead, prefix: &[u8], first: u8) -> Result<Vec<u8>> {
 fn describe_unclassified(label: &str, byte: u8) -> String {
     match (label, byte) {
         ("jobs", 0x2B) => "access tokens (jobs 0x2b)".into(),
+        ("jobs", 0x2C) => "OAuth tokens (jobs 0x2c)".into(),
+        ("jobs", 0x2D) => "OAuth codes (jobs 0x2d)".into(),
         _ => format!("{label} 0x{byte:02x}"),
     }
 }
@@ -301,8 +367,8 @@ fn purge_ids_present(read: &dyn KvRead, wanted: &BTreeSet<String>) -> Result<BTr
     if wanted.is_empty() {
         return Ok(present);
     }
-    // The fact purge ledger (`F 0x0F`) and the page purge ledger (`F 0x0C`); the store keeps no take purges.
-    for sub in [0x0F, 0x0C] {
+    // The fact purge ledger (`F 0x0F`), the page purge ledger (`F 0x0C`) and the take purge ledger (`F 0x10`).
+    for sub in [0x0F, 0x0C, 0x10] {
         each_record(read, &[keys::FACT, sub], &mut |p: PurgeId| {
             if let Some(id) = p.request_id.map(|id| id.to_lowercase())
                 && wanted.contains(&id)
@@ -312,6 +378,23 @@ fn purge_ids_present(read: &dyn KvRead, wanted: &BTreeSet<String>) -> Result<BTr
         })?;
     }
     Ok(present)
+}
+
+/// Every config row a restore may change (`setting_kind`), as the store holds it now.
+fn safety_settings(read: &dyn KvRead) -> Result<Vec<ConfigValueRow>> {
+    let mut settings = Vec::new();
+    scan_prefix(read, &[keys::CONFIG], false, &mut |k, v| {
+        if let (Ok(key), Ok(value)) = (std::str::from_utf8(&k[1..]), std::str::from_utf8(v))
+            && setting_kind(key).is_some()
+        {
+            settings.push(ConfigValueRow {
+                key: key.into(),
+                value: value.into(),
+            });
+        }
+        true
+    })?;
+    Ok(settings)
 }
 
 fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> Result<Census> {
@@ -345,18 +428,7 @@ fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> R
     let wanted: BTreeSet<String> = purge_ids.iter().map(|id| id.to_lowercase()).collect();
     let present = purge_ids_present(read, &wanted)?;
     let missing: Vec<String> = wanted.difference(&present).cloned().collect();
-    let mut settings = Vec::new();
-    scan_prefix(read, &[keys::CONFIG], false, &mut |k, v| {
-        if let (Ok(key), Ok(value)) = (std::str::from_utf8(&k[1..]), std::str::from_utf8(v))
-            && setting_kind(key).is_some()
-        {
-            settings.push(ConfigValueRow {
-                key: key.into(),
-                value: value.into(),
-            });
-        }
-        true
-    })?;
+    let settings = safety_settings(read)?;
     let text =
         |s: &SourceRecord, key: &str| s.config.get(key).and_then(Value::as_str).map(str::to_owned);
     let sources = all_sources(read)?
@@ -378,10 +450,20 @@ fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> R
         requests.get("recovering").copied().unwrap_or(0),
     );
     let unclassified = unclassified_state(read)?;
+    let authority = Authority {
+        local_writers: crate::journal::active_writer_ids(read)?,
+        oauth_clients: crate::jobs::live_client_ids(read)?,
+    };
+    let shared_skills = shared_skill_state(read)?;
     let blockers = [
         ("pending_requests", unfinished + effects_live),
         ("recovery_required", recovering + recovery_records),
         ("purge_replay", missing.len() as u64),
+        (
+            "archived_authority",
+            (authority.local_writers.len() + authority.oauth_clients.len()) as u64,
+        ),
+        ("shared_skill_state", shared_skills.len() as u64),
         ("unclassified_state", unclassified.len() as u64),
     ]
     .into_iter()
@@ -389,7 +471,12 @@ fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> R
     .map(|(reason, count)| Blocker {
         reason,
         count,
-        detail: (reason == "unclassified_state").then(|| unclassified.join(", ")),
+        detail: match reason {
+            "unclassified_state" => Some(unclassified.join(", ")),
+            "archived_authority" => Some(authority.describe()),
+            "shared_skill_state" => Some(shared_skills.join(", ")),
+            _ => None,
+        },
     })
     .collect();
     Ok(Census {
@@ -399,10 +486,7 @@ fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> R
         effects_live,
         recovery_records,
         jobs_live: crate::jobs::live_job_count(read)?,
-        authority: Authority {
-            local_writers: crate::journal::active_writer_ids(read)?,
-            oauth_clients: crate::jobs::live_client_ids(read)?,
-        },
+        authority,
         sources,
         settings,
         purges_present: present.into_iter().collect(),
@@ -457,6 +541,10 @@ fn quarantine_source(
     if let (false, Some(from), Some(to)) = (external, &original, &planned.rebased_path) {
         let mut moved = Vec::new();
         let mut preserved = 0;
+        // The live origin each page will hold, moved or kept: two pages on one origin refuse the
+        // restore before anything is written (`pages_live_origin_key`).
+        let mut finals = BTreeMap::<String, u64>::new();
+        let mut claimed = false;
         each_record(
             &*tx,
             &keys::text(keys::PAGE, &[&id, ""]),
@@ -464,12 +552,26 @@ fn quarantine_source(
                 let Some(origin) = page.source_path.clone() else {
                     return;
                 };
-                match rebase_origin(&origin, from, to) {
+                let next = rebase_origin(&origin, from, to);
+                let mut after = page.clone();
+                after.source_path = Some(next.clone().unwrap_or(origin.clone()));
+                if let Some(live) = claimed_origin(&after) {
+                    claimed |= finals.insert(live, page.id).is_some_and(|p| p != page.id);
+                }
+                match next {
                     Some(next) => moved.push((page, next)),
-                    None => preserved += u64::from(origin.starts_with('/')),
+                    None => preserved += u64::from(is_absolute_origin(&origin)),
                 }
             },
         )?;
+        if claimed {
+            return Err(StoreError::new(
+                ORIGIN_CLAIMED,
+                format!(
+                    "source {id}: the rebased page origins would give two live pages one origin"
+                ),
+            ));
+        }
         report.rebased_origins += moved.len() as u64;
         for (before, next) in moved {
             let mut after = before.clone();
@@ -496,7 +598,7 @@ impl Store {
         Ok(StoreIdentity {
             engine_format_version: info.format_version,
             schema_version: info.schema_version,
-            brain_id: info.brain_id.clone(),
+            brain_id: info.brain_id,
             generation: self.commit_version()?,
         })
     }
@@ -510,11 +612,40 @@ impl Store {
     /// The restore changes, in one write transaction (see the module text). A second call with
     /// the same `restore_id` is `invalid_state`; a blocker is `restore_refused`.
     pub fn restore_quarantine(&self, plan: &QuarantinePlan) -> Result<QuarantineReport> {
+        // The new id and `FORMAT` are published at once; inside an outer transaction a rollback
+        // would leave them naming a brain the records never had. This refusal comes before the lock: a
+        // call from inside an open transaction must return, not wait for another restore.
+        if self.bound.is_some() {
+            return Err(StoreError::new(
+                INVALID_STATE,
+                "a restore changes the brain's identity and cannot run inside a transaction",
+            ));
+        }
+        // A handle that cannot write refuses here, before `FORMAT` is repaired or anything else is touched.
+        if self.kv.is_read_only() {
+            return Err(StoreError::new(
+                READ_ONLY_TRANSACTION,
+                "this brain was opened read-only; nothing was written",
+            ));
+        }
+        // One restore at a time: a second one rotating the id while the first has not yet written `FORMAT`
+        // could leave `FORMAT` behind the record by more than one rotation, which an open refuses.
+        let _one_at_a_time = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if plan.restore_id.is_empty() || plan.restore_id.contains('\0') {
             return Err(StoreError::new(
                 INVALID_ARGUMENT,
                 "a restore id is a non-empty name",
             ));
+        }
+        // An earlier restore may have committed its rotation and failed to write `FORMAT`. The record keeps only
+        // the one id it rotated from, which `FORMAT` still names, so another rotation must not commit first:
+        // bring `FORMAT` up to the committed id here, or refuse with nothing changed when that write fails.
+        if let Some(dir) = &self.dir
+            && let Some(mut on_disk) = format::read(dir)?
+            && on_disk.brain_id != self.brain_id()
+        {
+            on_disk.brain_id = self.brain_id();
+            format::write(dir, &on_disk)?;
         }
         let identity = self.restore_identity()?;
         let inventory_key = format!("restore.{}.detached_execution", plan.restore_id);
@@ -535,7 +666,6 @@ impl Store {
                 rebased_origins: 0,
                 changed_settings: vec![],
                 jobs_cancelled: 0,
-                revoked: Authority::default(),
                 previous_brain_id: identity.brain_id.clone(),
                 brain_id: String::new(),
                 reconnect: vec![],
@@ -553,6 +683,16 @@ impl Store {
             for record in records {
                 let planned = declared[record.id.as_str()];
                 quarantine_source(tx, record, planned, &plan.restore_id, &mut report, &mut sources)?;
+            }
+            // Every setting the store holds is accounted for, once: a plan that leaves one out would
+            // leave archived automation or an old machine's path switched on.
+            let held: BTreeSet<String> = safety_settings(&*tx)?.into_iter().map(|r| r.key).collect();
+            let planned_keys: BTreeSet<&String> = plan.settings.iter().map(|c| &c.key).collect();
+            if planned_keys.len() != plan.settings.len()
+                || planned_keys.len() != held.len()
+                || !held.iter().all(|k| planned_keys.contains(k))
+            {
+                return Err(StoreError::new(INVALID_ARGUMENT, "the settings plan does not match the archived store"));
             }
             let mut settings = Vec::new();
             for change in &plan.settings {
@@ -584,16 +724,6 @@ impl Store {
                 settings.push(json!({ "key": change.key, "value": before }));
             }
             report.jobs_cancelled = crate::jobs::quarantine_jobs(tx, &plan.restore_id, now)?;
-            report.revoked = Authority {
-                local_writers: crate::journal::revoke_all_writers(tx, now)?,
-                oauth_clients: crate::jobs::revoke_clients(tx, now)?,
-            };
-            if !report.revoked.local_writers.is_empty() {
-                report.reconnect.push(format!("Revoked {} local writer registration(s) the archive held ({}); each local writer registers a new one before it writes again.", report.revoked.local_writers.len(), report.revoked.local_writers.join(", ")));
-            }
-            if !report.revoked.oauth_clients.is_empty() {
-                report.reconnect.push(format!("Revoked {} OAuth client(s) the archive held ({}); register each again with gbrain auth register-client <name>, create new access tokens with gbrain auth create <name>, and have MCP users sign in again.", report.revoked.oauth_clients.len(), report.revoked.oauth_clients.join(", ")));
-            }
             // A fresh brain id, in the format record (committed with everything above). `FORMAT` follows
             // after the commit; a crash between leaves a record that names the id it rotated from, and
             // the next open rebuilds `FORMAT` from it.
@@ -606,11 +736,12 @@ impl Store {
             format.rotated_from = Some(std::mem::replace(&mut format.brain_id, report.brain_id.clone()));
             put_json(tx, &keys::meta("format"), &format)?;
             report.reconnect.push(format!("The restored brain has a new identity ({}; it was {}): anything that names the old brain id, such as local writer credential files and owner sockets, does not apply to it.", report.brain_id, report.previous_brain_id));
-            let inventory = json!({ "sources": sources, "settings": settings, "reconnect": report.reconnect, "revoked": report.revoked });
+            let inventory = json!({ "sources": sources, "settings": settings, "reconnect": report.reconnect });
             tx.put(&config_key, inventory.to_string().as_bytes())?;
             Ok(report)
         })?;
-        // `FORMAT` follows the committed record by atomic rename; the next open repairs it if this is cut short.
+        // The open handle reports the committed id from here on, then `FORMAT` follows the committed record by atomic rename; the next open repairs it if this is cut short.
+        self.set_brain_id(&report.brain_id);
         if let Some(dir) = &self.dir
             && let Some(mut on_disk) = format::read(dir)?
         {

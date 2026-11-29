@@ -13,12 +13,15 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { JOURNAL_BOOKKEEPING_MEMBERS, journalItems, journalWriteItems } from '../src/shadow/follow.ts';
+import { bookkeepingMember, JOURNAL_MEMBER_STATEMENTS } from '../src/shadow/write-capture.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { failedPreReadKeepsTransaction, followHarness, PAGE, restoreFollowProbes } from './helpers/follow-producer.ts';
+import { busyPreReadIsRelationLevel, driverWriteSurvivesFailedPreRead, nestedThatWaitsForALaterCallMatchesShadowOff, pgliteTemplateWriteIsSeen, writesKeepOrderBesideNestedTransaction, nestedFollowedWritesStayInTheirSavepoint, finishedNestedIsNotBusy, heldCallKeepsItsContext, heldCallRollsBackWithItsTransaction, outerWriteSurvivesNestedRollback, sampledSiblingDoesNotWaitForItself, unawaitedFollowedWriteCommits, syncThrowRollsBackHeldWrite, failedPreReadKeepsSiblingWrites, failedPreReadKeepsTransaction, followHarness, PAGE, restoreFollowProbes } from './helpers/follow-producer.ts';
 import { mergeItems, type Invalidation } from '../src/shadow/invalidations.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from '../src/shadow/reads.ts';
 import { sqlWrites } from '../src/shadow/sql-writes.ts';
-import { IGNORED_MEMBERS, READ_ONLY_MEMBERS, memberKind, RAW_MEMBERS, SCHEMA_MEMBERS, WRITE_MAP } from '../src/shadow/write-map.ts';
+import { IGNORED_MEMBERS, READ_ONLY_MEMBERS, UNMAPPED_WRITE_MEMBERS, memberKind, RAW_MEMBERS, SCHEMA_MEMBERS, WRITE_MAP } from '../src/shadow/write-map.ts';
 
 let engine: PGLiteEngine;
 
@@ -204,6 +207,72 @@ describe('raw SQL and unmapped writes', () => {
   });
 });
 
+describe('persistence-journal bookkeeping', () => {
+  // The exemption is an explicit list. Changing it is a decision: this literal is the only other place it is written.
+  const LISTED = ['declarePersistence', 'lockPersistenceCounters', 'completeWriteRow', 'insertPublicationEffects', 'completeEffectRow', 'setEffectTransactionLimits', 'lockEffectGuard', 'lockEffectClaimRow'];
+  const call = async (name: string) => {
+    const fake = { kind: 'pglite', [name]: async () => 'done', registerBeforeDisconnect() {} };
+    const h = followHarness(fake as never);
+    expect(await (h.engine as unknown as Record<string, () => Promise<string>>)[name]!()).toBe('done');
+    return h.batches.flatMap((b) => b.items);
+  };
+
+  test('the exempt members are exactly the named list; every other member the map does not cover still publishes invalid', async () => {
+    expect([...JOURNAL_BOOKKEEPING_MEMBERS].sort()).toEqual([...LISTED].sort());
+    const candidates = new Set<string>([...UNMAPPED_WRITE_MEMBERS, ...JOURNAL_MEMBER_STATEMENTS.keys(), 'upsertWriteGateReceipt', 'mysteryMutate']);
+    for (let p: object | null = PostgresEngine.prototype; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const key of Object.getOwnPropertyNames(p)) candidates.add(key);
+    for (let p: object | null = PGLiteEngine.prototype; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const key of Object.getOwnPropertyNames(p)) candidates.add(key);
+    expect([...candidates].filter((name) => journalItems(name) !== null).sort()).toEqual([...LISTED].sort());
+    // The write sampler's bookkeeping rule (write-capture.ts `bookkeepingMember`, follower.ts `movesComparedRows`) names the same members as the follower's exemption.
+    expect([...candidates].filter((name) => bookkeepingMember(name)).sort()).toEqual([...LISTED].sort());
+    for (const name of UNMAPPED_WRITE_MEMBERS) {
+      const items = await call(name);
+      if (LISTED.includes(name)) expect(items.filter((i) => i.kind === 'invalid')).toEqual([]);
+      else expect(items).toEqual([{ kind: 'invalid', reason: `unmapped_write:${name}` }]);
+    }
+  });
+
+  test('onCheckout, which every Postgres serve start calls to add a pool listener, publishes nothing', async () => {
+    expect(memberKind('onCheckout')).toBe('ignored');
+    expect(await call('onCheckout')).toEqual([]);
+  });
+
+  test('each listed member publishes the tables its statements write as relation items, and the lock-only ones nothing', async () => {
+    const relations = (items: Invalidation[]) => items.map((i) => (i.kind === 'relation' ? i.relation : `${i.kind}`)).sort();
+    expect(await call('declarePersistence')).toEqual([]);
+    for (const name of ['setEffectTransactionLimits', 'lockEffectGuard', 'lockEffectClaimRow']) expect(await call(name)).toEqual([]);
+    expect(relations(await call('lockPersistenceCounters'))).toEqual(['persistence_counters']);
+    expect(relations(await call('completeWriteRow'))).toEqual(['config', 'persistence_counters', 'persistence_requests']);
+    expect(relations(await call('insertPublicationEffects'))).toEqual(['persistence_effects']);
+    expect(relations(await call('completeEffectRow'))).toEqual(['persistence_effects']);
+  });
+
+  test('a listed member whose statements write a page, link, chunk, alias or tag table makes that relation dirty; one the parser cannot read is invalid', () => {
+    for (const relation of ['pages', 'links', 'content_chunks', 'page_aliases', 'tags']) {
+      expect(journalWriteItems([`UPDATE ${relation} SET id = id WHERE false`])).toEqual([{ kind: 'relation', relation, reason: 'journal_bookkeeping' }]);
+    }
+    expect(journalWriteItems(['this is not sql'])).toBeNull();
+    expect(journalWriteItems([])).toBeNull();
+    expect(journalWriteItems(undefined)).toBeNull();
+    expect(journalItems('upsertWriteGateReceipt')).toBeNull();
+  });
+
+  test('a real page, link, chunk, alias and tag write still publishes its rows', async () => {
+    const h = followHarness(engine);
+    await h.engine.putPage('people/alice-example', PAGE('Alice Example'));
+    await h.engine.putPage('companies/delta', PAGE('Delta'));
+    await h.engine.addLink('people/alice-example', 'companies/delta', 'ctx', 'works_at');
+    await h.engine.upsertChunks('people/alice-example', [{ chunk_index: 0, chunk_text: 'Alice Example text', chunk_source: 'compiled_truth' }]);
+    await h.engine.setPageAliases('people/alice-example', 'default', ['alice e']);
+    await h.engine.addTag('people/alice-example', 'team');
+    const items = h.batches.flatMap((b) => b.items);
+    for (const relation of ['pages', 'links', 'content_chunks', 'page_aliases', 'tags']) {
+      expect(items.some((i) => (i.kind === 'rows' || i.kind === 'relation') && i.relation === relation)).toBe(true);
+    }
+    expect(items.filter((i) => i.kind === 'invalid')).toEqual([]);
+  });
+});
+
 describe('the shadow never changes what the caller sees', () => {
   test('shadow off runs no pre-read and publishes nothing', async () => {
     await engine.putPage('people/kate', PAGE('Kate'));
@@ -255,6 +324,20 @@ describe('invalidation items and lines', () => {
 
 describe('a failed pre-read', () => {
   test('does not abort the transaction around it', async () => { await failedPreReadKeepsTransaction(engine); });
+  test('does not undo sibling writes of the transaction that were in flight around it', async () => { await failedPreReadKeepsSiblingWrites(engine); });
+  test('a pre-read waits for a running nested transaction, whose own followed write never waits for it: both commit with no stall', async () => { await busyPreReadIsRelationLevel(engine); });
+  test('a callback that throws at once rolls back the write its pre-read held', async () => { await syncThrowRollsBackHeldWrite(engine); });
+  test('with write sampling on too, a call the sampler held does not wait for itself when it is let go', async () => { await sampledSiblingDoesNotWaitForItself(engine); }, 30_000);
+  test('a followed write the callback did not await is sent before the COMMIT and commits', async () => { await unawaitedFollowedWriteCommits(engine); });
+  test('followed writes inside a nested transaction stay in its savepoint and never wait on it', async () => { await nestedFollowedWritesStayInTheirSavepoint(engine); });
+  test('writes keep their submission order beside a running nested transaction', async () => { await writesKeepOrderBesideNestedTransaction(engine); });
+  test('a driver-handle write survives a failed shadow pre-read and reaches the follower', async () => { await driverWriteSurvivesFailedPreRead(engine); });
+  test('a write sent with the transaction handle\'s tagged template reaches the follower', async () => { await pgliteTemplateWriteIsSeen(engine); });
+  test('a nested transaction that waits for a later outer call commits what it commits with shadow off (a nested rollback, a later outer write)', async () => { await nestedThatWaitsForALaterCallMatchesShadowOff(engine); }, 30_000);
+  test('a call held behind a slow pre-read is rolled back with its transaction when the callback fails', async () => { await heldCallRollsBackWithItsTransaction(engine); });
+  test('a write sent while a nested transaction runs is not undone by that nested rollback', async () => { await outerWriteSurvivesNestedRollback(engine); });
+  test("a call held behind a pre-read keeps its own caller's context (a stored legacy slug spelling)", async () => { await heldCallKeepsItsContext(engine); });
+  test('a nested transaction already awaited does not make the next followed write busy', async () => { await finishedNestedIsNotBusy(engine); });
 });
 
 describe('raw SQL write targets', () => {
@@ -364,6 +447,17 @@ describe('members that write more than their arguments name', () => {
     expect(await engine.getPage('people/rena-new')).not.toBeNull();
   });
 
+  test('the writers N3 added report the rows they touch: open loops, a page timeline, a source path', async () => {
+    await engine.putPage('people/tess', PAGE('Tess'));
+    const h = followHarness(engine);
+    await h.engine.upsertOpenLoop({ sourceId: 'default', dedupKey: 'follow-key', loopType: 'unanswered_inbound', summary: 'Reply to Tess', evidence: [], detector: 'manual' });
+    await h.engine.closeOpenLoop('default', 987654, 'done', 'test');
+    await h.engine.deleteTimelineRows(Number(await pageId('people/tess')), []);
+    await h.engine.attachSourcePath('default', '/tmp/follow-source');
+    const items = h.batches.flatMap((b) => b.items) as Array<{ relation?: string }>;
+    expect(relations(items)).toEqual(expect.arrayContaining(['open_loops', 'timeline_entries', 'sources', 'owner_only_marks']));
+  });
+
   test('the decide store members report the relation each one writes', async () => {
     const h = followHarness(engine);
     await h.engine.upsertDecideState('follow_key', 'v');
@@ -384,9 +478,9 @@ describe('members that write more than their arguments name', () => {
 });
 
 describe('write map coverage', () => {
-  const protoMembers = (): string[] => {
+  const protoMembers = (proto: object = PGLiteEngine.prototype): string[] => {
     const names = new Set<string>();
-    for (let p: object | null = PGLiteEngine.prototype; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+    for (let p: object | null = proto; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
       for (const key of Object.getOwnPropertyNames(p)) {
         if (key === 'constructor') continue;
         const d = Object.getOwnPropertyDescriptor(p, key)!;
@@ -399,12 +493,21 @@ describe('write map coverage', () => {
   test('every PGLite engine member is a mirrored read, a transaction, raw, ignored, read-named or mapped', () => {
     const tx = new Set<string>(SHADOW_TRANSACTION_MEMBERS);
     const unclassified = protoMembers().filter((name) => !isShadowReadMember(name) && !tx.has(name) && memberKind(name) === 'unmapped');
-    expect(unclassified).toEqual([]);
+    // Typed writes the map does not cover are listed by name (UNMAPPED_WRITE_MEMBERS): the list is exact.
+    expect(unclassified).toEqual([...UNMAPPED_WRITE_MEMBERS].sort());
   });
 
-  test('every mapped, ignored, raw, schema and read-named-write entry names a real engine member', () => {
-    const real = new Set(protoMembers());
-    const listed = [...Object.keys(WRITE_MAP), ...IGNORED_MEMBERS, ...RAW_MEMBERS, ...SCHEMA_MEMBERS, ...READ_ONLY_MEMBERS, 'withReservedConnection'];
+  test('the 12 members the N3 step added are classified: six writers mapped or ignored, six reads read-only', () => {
+    for (const name of ['attachSourcePath', 'closeOpenLoop', 'upsertOpenLoop', 'deleteTimelineRows']) expect(memberKind(name)).toBe('mapped');
+    for (const name of ['expireMemoryProposals', 'purgeMemoryProposals']) expect(memberKind(name)).toBe('ignored');
+    for (const name of ['normalizeFenceLines', 'hasNotifierCoverage', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sharedSkillPackTablePresent', 'storedTimelineRowsByPageIds']) {
+      expect(memberKind(name)).toBe('read_name');
+    }
+  });
+
+  test('every mapped, ignored, raw, schema and read-named-write entry names a real engine member (of PGLite or Postgres)', () => {
+    const real = new Set([...protoMembers(), ...protoMembers(PostgresEngine.prototype)]);
+    const listed = [...Object.keys(WRITE_MAP), ...IGNORED_MEMBERS, ...RAW_MEMBERS, ...SCHEMA_MEMBERS, ...READ_ONLY_MEMBERS, ...UNMAPPED_WRITE_MEMBERS, 'withReservedConnection'];
     expect(listed.filter((name) => !real.has(name))).toEqual([]);
   });
 

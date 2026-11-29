@@ -6,8 +6,9 @@
  * a read-only transaction and leaves the primary unchanged; seed.json counts the unfinished jobs and not-copied rows.
  * Regression it catches: a seed that reads outside its snapshot (a torn copy), writes to the brain, or decodes a
  * Postgres text value (timestamps, booleans, arrays) the PGLite run never produces.
- * Needs DATABASE_URL and the addon `bun run rust:build` writes; skips without either
- * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error).
+ * Needs DATABASE_URL; the tests that seed also need the addon `bun run rust:build` writes and skip without it
+ * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error). The test that a seed without the addon fails
+ * with the addon's named error and writes nothing needs no addon, so this file always runs against the database.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -20,8 +21,16 @@ import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../../src/core/rust-engine/store.ts';
 import { openRustEngine } from '../../src/core/rust-engine.ts';
-import { runSeed } from '../../src/shadow/seed.ts';
+import { runEngineShadow } from '../../src/commands/engine-shadow.ts';
+import { loadRustEngineAddon } from '../../src/core/rust-engine/addon-loader.ts';
+import { readSeedRecord, runSeed } from '../../src/shadow/seed.ts';
+import { shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
+import { withEnv } from '../helpers/with-env.ts';
 import { expectSeedReadParity, fillSeedFixture, insertSeedFixtureJobs, primaryDigests, seedInto } from '../helpers/shadow-seed-fixture.ts';
+import {
+  expectBudgetStopNamesTheWayOut, expectDefaultBudgetStop, expectFinishedSeed, expectRestartKeepsAStoreWithASeedRecord, expectRestartRefusesAHeldStore, expectRestartRefusesALinkedStore, inSeedHome, runRestartWatchingTheLockedStore, runSeedCommand,
+  steppingClock, type SeedBudgetCase,
+} from '../helpers/shadow-seed-budget.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -29,7 +38,8 @@ const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
   throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
 }
-const d = hasDatabase() && HAVE_ADDON ? describe : describe.skip;
+const d = hasDatabase() ? describe : describe.skip;
+const withAddon = test.skipIf(!HAVE_ADDON);
 
 let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
 let engine: PostgresEngine;
@@ -46,7 +56,7 @@ function tempDir(): string {
 d('shadow seed from Postgres', () => {
   beforeAll(async () => {
     template = await persistencePostgresTemplate(process.env.DATABASE_URL!);
-    addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    if (HAVE_ADDON) addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
   }, 120_000);
   afterAll(async () => { await template.dispose(); });
   beforeEach(async () => { ({ engine, close } = await template.clone()); }, 60_000);
@@ -55,7 +65,33 @@ d('shadow seed from Postgres', () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  test('the seeded store answers the same reads as the primary', async () => {
+  test('without the Rust addon the seed fails with the addon error and writes nothing: no shadow directory, no seed.json, primary unchanged', async () => {
+    // Runs with or without the addon built: the seed asks for a build that does not exist.
+    await fillSeedFixture(engine);
+    const before = await primaryDigests(engine);
+    const home = tempDir();
+    const config = { engine: 'postgres' as const, database_url: 'postgresql://example.invalid/brain' };
+    const out: string[] = [];
+    const err: string[] = [];
+    const kept = Object.create(engine, { disconnect: { value: async () => undefined } }) as PostgresEngine;
+    let dir = '';
+    const code = await withEnv({ GBRAIN_HOME: home }, async () => {
+      dir = shadowDirFor(shadowBrainKey(config)!);
+      return runEngineShadow(['seed'], {
+        config: () => config, out: l => out.push(l), err: l => err.push(l), now: () => new Date('2026-03-04T05:06:07.000Z'),
+        loadAddon: () => loadRustEngineAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: join(home, 'no-such-addon.node') } }),
+        openPrimary: async () => kept,
+      });
+    });
+    expect(code, [...out, ...err].join('\n')).toBe(1);
+    expect(err[0]).toMatch(/^engine shadow: rust_engine_addon_(missing|mismatch) \(/);
+    expect(out).toEqual([]);
+    expect(existsSync(dir)).toBe(false);
+    expect(readSeedRecord(dir)).toBeNull();
+    expect(await primaryDigests(engine)).toEqual(before);
+  }, 60_000);
+
+  withAddon('the seeded store answers the same reads as the primary', async () => {
     await fillSeedFixture(engine);
     const { record, storePath } = await seedInto(engine, addon, tempDir(), 'postgres');
     expect(record.primary_engine).toBe('postgres');
@@ -63,7 +99,7 @@ d('shadow seed from Postgres', () => {
     await expectSeedReadParity(engine, addon, storePath);
   }, 60_000);
 
-  test('the seed reads one snapshot: a page written mid-seed is neither copied nor counted', async () => {
+  withAddon('the seed reads one snapshot: a page written mid-seed is neither copied nor counted', async () => {
     await fillSeedFixture(engine);
     const storePath = join(tempDir(), 'store');
     const store = await openRustStore(addon, storePath);
@@ -97,7 +133,7 @@ d('shadow seed from Postgres', () => {
     }
   }, 60_000);
 
-  test('the seed never writes to the primary and counts the unfinished jobs', async () => {
+  withAddon('the seed never writes to the primary and counts the unfinished jobs', async () => {
     await fillSeedFixture(engine);
     await insertSeedFixtureJobs(engine);
     const before = await primaryDigests(engine);
@@ -108,7 +144,7 @@ d('shadow seed from Postgres', () => {
     expect(record.segmented_pages).toBe(0);
   }, 60_000);
 
-  test('the seed reads in a read-only REPEATABLE READ transaction', async () => {
+  withAddon('the seed reads in a read-only REPEATABLE READ transaction', async () => {
     await fillSeedFixture(engine);
     // Wrap the primary so the seed's own transaction reports its mode after the seed's reads finish.
     let mode: Array<{ ro: string; iso: string }> = [];
@@ -125,4 +161,37 @@ d('shadow seed from Postgres', () => {
     expect(record.relations.pages?.imported).toBe(2);
     expect(mode).toEqual([{ ro: 'on', iso: 'repeatable read' }]);
   }, 60_000);
+
+  // The Postgres twin of the PGLite budget tests (test/shadow-seed.test.ts): a stop past the default budget leaves a
+  // partial store a plain rerun refuses; a raised budget finishes the same seed; --restart clears the partial store.
+  const budgetCase = (): SeedBudgetCase =>
+    ({ primary: engine, addon, home: tempDir(), config: { engine: 'postgres', database_url: 'postgresql://example.invalid/brain' } });
+
+  withAddon('a seed past the default budget stops; --restart with a raised budget clears the partial store and finishes', async () => {
+    await fillSeedFixture(engine);
+    const c = budgetCase();
+    await inSeedHome(c, {}, async dir => {
+      const stopped = await expectDefaultBudgetStop(c, dir);
+      expectBudgetStopNamesTheWayOut(stopped);
+      await expectRestartRefusesAHeldStore(c, dir);
+      await expectRestartKeepsAStoreWithASeedRecord(c, dir);
+      await expectRestartRefusesALinkedStore(c, dir);
+      await expectFinishedSeed(c, dir, await runRestartWatchingTheLockedStore(c, dir));
+    });
+  });
+
+  withAddon('--budget-minutes, GBRAIN_SHADOW_SEED_BUDGET_MINUTES and --batch-rows let the same seed finish', async () => {
+    await fillSeedFixture(engine);
+    for (const [args, env] of [
+      [['seed', '--budget-minutes', 'none', '--batch-rows', '1'], {}],
+      [['seed'], { GBRAIN_SHADOW_SEED_BUDGET_MINUTES: '100000' }],
+    ] as Array<[string[], Record<string, string>]>) {
+      const c = budgetCase();
+      await inSeedHome(c, env, async dir => {
+        const run = await runSeedCommand(c, args, { now: steppingClock() });
+        await expectFinishedSeed(c, dir, run);
+        if (args.includes('--batch-rows')) expect(run.err).toContain('  seeding pages: 2 rows');
+      });
+    }
+  });
 });

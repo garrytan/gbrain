@@ -14,7 +14,7 @@ start here.
 >
 > **Creating a new personal agent, explicitly requested by the user:** follow [BOOTSTRAP_FOR_AGENTS.md](BOOTSTRAP_FOR_AGENTS.md), then return here for the operating protocol.
 
-## Install (5 min)
+## Install (a few minutes)
 
 <!-- npm-trap + #218 recovery: canonical copy lives in README.md ("Install" warning) — sync edits. -->
 1. Install gbrain via Bun (the canonical path):
@@ -84,6 +84,8 @@ and read a degraded notice before concluding the brain has nothing.
 <!-- END GENERATED lookup-table -->
 
 Recall relevant saved context before answering. Resolve a person (an email sender, an attendee) only by an exact match (`gbrain whois <email or name>`), never a search's top hit ([identity rule](skills/conventions/brain-first.md#identity-exact-match)). Save explicit requests to remember with provenance; confirm corrections against the stored record. Automatic capture requires opt-in; the [conversation archive](docs/guides/conversation-archive.md) (one redacted page per conversation per day) is on by default on a personal brain and off with `gbrain transcripts archive off`. Withdrawal (`forget`) removes a fact from active memory; history, source material, and private backups may remain. Never promise physical erasure. Verify changes with actual GBrain calls and distinguish a local test from a new-conversation test in the harness.
+
+Usage telemetry is off until the person answers. Relay the question `gbrain init` or `gbrain setup` prints, run `gbrain telemetry anonymous|community|off` only with the answer they gave, and never choose one yourself, including on `--yes` or unattended installs ([telemetry](docs/guides/telemetry.md)).
 
 Durable preferences and facts belong in shared memory when the user wants them
 recalled later. Transient task state, credentials, local configuration, and harness

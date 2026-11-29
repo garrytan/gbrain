@@ -182,6 +182,9 @@ fn every_kind_of_unfinished_work_refuses_by_name_and_the_refusal_changes_nothing
     );
 
     let fresh = crate::test_support::store();
+    // A fresh store holds the config rows a brain starts with; a refusal adds none.
+    let config_rows = |s: &Store| dump(s).keys().filter(|k| k[0] == keys::CONFIG).count();
+    let config_before = config_rows(&fresh);
     let topology: TopologyChangeInsert = serde_json::from_value(
         json!({ "principalId": "99999999-0000-4000-8000-000000000001", "requestId": "dddddddd-0000-4000-8000-000000000001",
         "digest": "d", "operation": "archive", "sourceId": "default", "state": "recovering",
@@ -195,8 +198,8 @@ fn every_kind_of_unfinished_work_refuses_by_name_and_the_refusal_changes_nothing
         "restore_refused"
     );
     assert_eq!(
-        dump(&fresh).keys().filter(|k| k[0] == keys::CONFIG).count(),
-        1,
+        config_rows(&fresh),
+        config_before,
         "no inventory row after a refusal"
     );
 }
@@ -267,7 +270,7 @@ fn the_known_lists_match_the_key_files() {
     assert_eq!(
         found,
         KNOWN_TAGS.iter().copied().collect(),
-        "classify a new key tag in restore.rs (authority needs a revoke step)"
+        "classify a new key tag in restore.rs (a tag that holds authority must refuse, since nothing revokes it)"
     );
     let mut jobs = BTreeSet::new();
     for text in [
@@ -305,7 +308,7 @@ fn regex_lite(head: &str) -> impl Fn(&str) -> Option<u8> + '_ {
 }
 
 #[test]
-fn quarantine_detaches_rebases_disables_cancels_and_revokes_and_nothing_else_moves() {
+fn quarantine_detaches_rebases_disables_cancels_and_nothing_else_moves() {
     let store = store();
     // An archived source with a connector, a managed source with pages, a bare checkout, and a plain one.
     source(
@@ -354,37 +357,10 @@ fn quarantine_detaches_rebases_disables_cancels_and_revokes_and_nothing_else_mov
     .iter()
     .map(|s| job(&store, s))
     .collect();
-    for n in ["a", "b"] {
-        store
-            .register_local_writer(&WriterRegistration {
-                id: format!(
-                    "eeeeeeee-0000-4000-8000-00000000000{}",
-                    if n == "a" { 1 } else { 2 }
-                ),
-                lane: "cli".into(),
-                credential_hash: n.repeat(4),
-                grant_ceiling: None,
-            })
-            .unwrap();
-    }
-    store
-        .revoke_local_writer("eeeeeeee-0000-4000-8000-000000000002")
-        .unwrap();
-    store
-        .insert_oauth_client(
-            &serde_json::from_value(
-                json!({ "client_id": "c1", "client_name": "one", "scope": "read" }),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    store.insert_oauth_client(&serde_json::from_value(json!({ "client_id": "c2", "client_name": "two", "deleted_at": "2026-01-01T00:00:00.000000Z" })).unwrap()).unwrap();
-
     let census = store.restore_census(&[]).unwrap();
     assert!(census.blockers.is_empty(), "{:?}", census.blockers);
     assert_eq!(census.jobs_live, 5);
-    assert_eq!(census.authority.local_writers.len(), 1);
-    assert_eq!(census.authority.oauth_clients, ["c1"]);
+    assert!(census.authority.local_writers.is_empty() && census.authority.oauth_clients.is_empty());
     let conn = census.sources.iter().find(|s| s.id == "conn").unwrap();
     assert_eq!(
         (
@@ -434,13 +410,6 @@ fn quarantine_detaches_rebases_disables_cancels_and_revokes_and_nothing_else_mov
     assert_eq!(report.rebased_origins, 1);
     assert_eq!(report.changed_settings.len(), 4);
     assert_eq!(report.jobs_cancelled, 5);
-    assert_eq!(
-        (
-            report.revoked.local_writers.len(),
-            report.revoked.oauth_clients.clone()
-        ),
-        (1, vec!["c1".to_string()])
-    );
     assert!(
         report
             .reconnect
@@ -448,10 +417,8 @@ fn quarantine_detaches_rebases_disables_cancels_and_revokes_and_nothing_else_mov
             .any(|l| l.contains("2 legacy absolute page origins"))
     );
     assert!(
-        report
-            .reconnect
-            .iter()
-            .any(|l| l.contains("gbrain auth register-client"))
+        report.reconnect.iter().all(|l| !l.contains("Revoked")),
+        "this restore revokes nothing"
     );
 
     let conn = store.get_source_by_id("conn").unwrap().unwrap();
@@ -567,13 +534,6 @@ fn quarantine_detaches_rebases_disables_cancels_and_revokes_and_nothing_else_mov
         );
         assert_eq!(row["data"]["keep"], 1);
     }
-    let writers = |id: &str| store.read_local_writer(id).unwrap().unwrap();
-    let first = writers("eeeeeeee-0000-4000-8000-000000000001");
-    assert!(!first["revoked_at"].is_null());
-    assert_eq!(
-        writers("eeeeeeee-0000-4000-8000-000000000002")["revoked_at"],
-        census_revoked_at(&before, &store)
-    );
     assert_eq!(
         changed_tags(&before, &after),
         BTreeSet::from([
@@ -582,7 +542,6 @@ fn quarantine_detaches_rebases_disables_cancels_and_revokes_and_nothing_else_mov
             keys::PAGE,
             keys::PAGE_ORIGIN,
             keys::JOBS,
-            keys::WRITER,
             keys::META
         ])
     );
@@ -595,14 +554,6 @@ fn quarantine_detaches_rebases_disables_cancels_and_revokes_and_nothing_else_mov
         [&keys::meta("format")],
         "only the format record changes under meta (the brain id)"
     );
-    let (c1, c2) = (
-        store.restore_census(&[]).unwrap(),
-        serde_json::to_value(store.restore_census(&[]).unwrap().authority).unwrap(),
-    );
-    assert!(
-        c1.authority.local_writers.is_empty() && c2["oauth_clients"] == json!([]),
-        "nothing active is left"
-    );
     assert_eq!(
         store.restore_quarantine(&p).unwrap_err().code,
         "invalid_state",
@@ -611,13 +562,177 @@ fn quarantine_detaches_rebases_disables_cancels_and_revokes_and_nothing_else_mov
     assert_eq!(dump(&store), after);
 }
 
-/// The earlier revocation time of a writer, which a restore keeps.
-fn census_revoked_at(_before: &BTreeMap<Vec<u8>, Vec<u8>>, store: &Store) -> Value {
+/// This restore revokes nothing: an archive that holds a live OAuth client or a live local writer is
+/// refused by name, before any record changes, and one whose authority is already revoked is not.
+#[test]
+fn archived_oauth_clients_and_local_writers_refuse_by_name_and_the_refusal_changes_nothing() {
+    let writer = |store: &Store, id: &str| {
+        store
+            .register_local_writer(&WriterRegistration {
+                id: id.into(),
+                lane: "cli".into(),
+                credential_hash: "ab".repeat(4),
+                grant_ceiling: None,
+            })
+            .unwrap();
+    };
+    let client = |store: &Store, id: &str, extra: Value| {
+        let mut row = json!({ "client_id": id, "client_name": id, "scope": "read" });
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        store
+            .insert_oauth_client(&serde_json::from_value(row).unwrap())
+            .unwrap();
+    };
+    let refused = |store: &Store, count: u64, named: &str| {
+        let census = store.restore_census(&[]).unwrap();
+        let blocker = census
+            .blockers
+            .iter()
+            .find(|b| b.reason == "archived_authority")
+            .expect("archived_authority is named");
+        assert_eq!(blocker.count, count);
+        assert!(blocker.detail.as_deref().unwrap().contains(named));
+        let (before, generation) = (dump(store), store.commit_version().unwrap());
+        let err = store.restore_quarantine(&default_only()).unwrap_err();
+        assert_eq!(err.code, "restore_refused");
+        assert!(
+            err.message.starts_with("archived_authority: "),
+            "{}",
+            err.message
+        );
+        assert_eq!(
+            (dump(store), store.commit_version().unwrap()),
+            (before, generation),
+            "a refusal commits nothing, so nothing is revoked and the brain id is kept"
+        );
+    };
+
+    let with_client = store();
+    client(&with_client, "c1", json!({}));
+    refused(&with_client, 1, "c1");
+
+    let with_writer = store();
+    writer(&with_writer, "eeeeeeee-0000-4000-8000-000000000001");
+    refused(&with_writer, 1, "eeeeeeee-0000-4000-8000-000000000001");
+
+    let with_both = store();
+    client(&with_both, "c1", json!({}));
+    writer(&with_both, "eeeeeeee-0000-4000-8000-000000000001");
+    refused(&with_both, 2, "c1");
+
+    // Authority the archive already revoked is not authority: a deleted client and a revoked writer do not refuse.
+    let spent = store();
+    client(
+        &spent,
+        "c2",
+        json!({ "deleted_at": "2026-01-01T00:00:00.000000Z" }),
+    );
+    writer(&spent, "eeeeeeee-0000-4000-8000-000000000002");
+    spent
+        .revoke_local_writer("eeeeeeee-0000-4000-8000-000000000002")
+        .unwrap();
+    assert!(!blocked(&spent, "archived_authority"));
+    spent.restore_quarantine(&default_only()).unwrap();
+}
+
+/// Rewrites fields of a stored write request (a request in a state only a crash or a long run leaves).
+fn patch_request(store: &Store, id: &str, patch: Value) {
     store
-        .read_local_writer("eeeeeeee-0000-4000-8000-000000000002")
+        .write(|tx| {
+            let key = keys::request(id);
+            let mut row: Value = crate::get_json(&*tx, &key)?.expect("the request exists");
+            for (field, value) in patch.as_object().unwrap() {
+                row[field] = value.clone();
+            }
+            crate::put_json(tx, &key, &row)
+        })
+        .unwrap();
+}
+
+/// A stored request's state and fields, and the blockers (reason, count) a census must name for it.
+type Case<'a> = (&'a str, Value, &'a [(&'a str, u64)]);
+
+#[test]
+fn work_that_can_resume_blocks_a_restore_whatever_else_is_or_is_not_pending() {
+    let cases: [Case; 5] = [
+        (
+            "deferred",
+            json!({ "state": "deferred" }),
+            &[("pending_requests", 1)],
+        ),
+        (
+            "recovering",
+            json!({ "state": "recovering" }),
+            &[("recovery_required", 2)],
+        ),
+        (
+            "finished with recovery data",
+            json!({ "state": "committed", "recovery": { "step": 1 } }),
+            &[("recovery_required", 1)],
+        ),
+        (
+            "finished with recovery bytes",
+            json!({ "state": "committed", "recovery_bytes": 10 }),
+            &[("recovery_required", 1)],
+        ),
+        (
+            "running, publication started, no recovery data",
+            json!({ "state": "running", "publication_started": true }),
+            &[("pending_requests", 1), ("recovery_required", 1)],
+        ),
+    ];
+    for (label, patch, expected) in cases {
+        let store = store();
+        let id = admit_request(&store, "bbbbbbbb-0000-4000-8000-000000000003");
+        patch_request(&store, &id, patch);
+        let census = store.restore_census(&[]).unwrap();
+        let blockers: Vec<_> = census
+            .blockers
+            .iter()
+            .map(|b| (b.reason, b.count))
+            .collect();
+        assert_eq!(blockers, expected, "{label}");
+        let (before, generation) = (dump(&store), store.commit_version().unwrap());
+        assert_eq!(
+            store.restore_quarantine(&default_only()).unwrap_err().code,
+            "restore_refused",
+            "{label}"
+        );
+        assert_eq!(
+            (dump(&store), store.commit_version().unwrap()),
+            (before, generation),
+            "{label}"
+        );
+    }
+    // A live effect blocks on its own, once its request has finished and nothing else is pending.
+    let store = store();
+    let id = admit_request(&store, "bbbbbbbb-0000-4000-8000-000000000004");
+    let incarnation = store.read_source_membership("default").unwrap().unwrap()["incarnation"]
+        .as_str()
         .unwrap()
-        .unwrap()["revoked_at"]
-        .clone()
+        .to_string();
+    let effects: PublicationEffectsSpec = serde_json::from_value(
+        json!({ "requestId": id, "revision": "cccccccc-0000-4000-8000-000000000002",
+        "sourceId": "default", "sourceIncarnation": incarnation, "worktreeId": null,
+        "effects": [{ "kind": "embedding", "data": { "slug": "notes/a", "page_id": 1 } }] }),
+    )
+    .unwrap();
+    store.insert_publication_effects(&effects).unwrap();
+    patch_request(&store, &id, json!({ "state": "committed" }));
+    let census = store.restore_census(&[]).unwrap();
+    assert_eq!(
+        census.requests.values().sum::<u64>(),
+        0,
+        "no request is pending"
+    );
+    assert_eq!(census.effects_live, 1);
+    assert!(blocked(&store, "pending_requests"));
+    assert_eq!(
+        store.restore_quarantine(&default_only()).unwrap_err().code,
+        "restore_refused"
+    );
 }
 
 #[test]
@@ -726,6 +841,302 @@ fn archived_access_tokens_are_refused_by_name_and_never_counted_as_nothing() {
     );
 }
 
+/// OAuth tokens and codes (`jobs 0x2C`, `0x2D`) are authority this restore does not revoke: each refuses by name.
+#[test]
+fn archived_oauth_tokens_and_codes_are_refused_by_name() {
+    let store = store();
+    for (sub, id) in [
+        (0x2C, "11111111-0000-4000-8000-0000000000c1"),
+        (0x2D, "11111111-0000-4000-8000-0000000000d1"),
+    ] {
+        let key = [&[keys::JOBS, sub][..], id.as_bytes()].concat();
+        store.write(|tx| tx.put(&key, br#"{"x":1}"#)).unwrap();
+    }
+    let before = dump(&store);
+    let err = store.restore_quarantine(&default_only()).unwrap_err();
+    assert_eq!(err.code, "restore_refused");
+    assert_eq!(
+        err.message,
+        "unclassified_state: 2 (OAuth tokens (jobs 0x2c), OAuth codes (jobs 0x2d))"
+    );
+    assert_eq!(dump(&store), before);
+}
+
+/// A restore revokes no shared-skill state and disables no publication, so it refuses by name, before any
+/// record changes, a store with publication activated, a member, a delivery batch or policy, or `mcp.publish_skills` on.
+/// The catalog token secret every brain holds does not refuse by itself.
+#[test]
+fn archived_shared_skill_state_refuses_by_name_and_the_refusal_changes_nothing() {
+    let refused = |store: &Store, named: &str| {
+        let census = store.restore_census(&[]).unwrap();
+        let blocker = census
+            .blockers
+            .iter()
+            .find(|b| b.reason == "shared_skill_state")
+            .expect("shared_skill_state is named");
+        assert!(
+            blocker.detail.as_deref().unwrap().contains(named),
+            "{blocker:?}"
+        );
+        let (before, generation) = (dump(store), store.commit_version().unwrap());
+        let err = store.restore_quarantine(&default_only()).unwrap_err();
+        assert_eq!(err.code, "restore_refused");
+        assert!(
+            err.message.starts_with("shared_skill_state: "),
+            "{}",
+            err.message
+        );
+        assert_eq!(
+            (dump(store), store.commit_version().unwrap()),
+            (before, generation),
+            "a refusal commits nothing"
+        );
+    };
+
+    let inert = store();
+    inert.shared_skill_token_secret().unwrap();
+    assert!(
+        !blocked(&inert, "shared_skill_state"),
+        "the default secret alone is not state"
+    );
+
+    let activated = store();
+    source(&activated, "default", Some("/old/repo"), json!({}));
+    activated.set_config("mcp.publish_skills", "true").unwrap();
+    assert_eq!(
+        activated.activate_shared_skill_publication(false).unwrap()["activated"],
+        true
+    );
+    let plan = plan(
+        json!([{ "id": "default", "local_path": "/old/repo", "rebased_path": null }]),
+        json!([]),
+    );
+    let (before, generation) = (dump(&activated), activated.commit_version().unwrap());
+    assert_eq!(
+        activated.restore_quarantine(&plan).unwrap_err().code,
+        "restore_refused"
+    );
+    assert_eq!(
+        (dump(&activated), activated.commit_version().unwrap()),
+        (before, generation)
+    );
+    refused(&activated, "publication activated");
+
+    let flag_only = store();
+    flag_only.set_config("mcp.publish_skills", "true").unwrap();
+    refused(&flag_only, "mcp.publish_skills on");
+
+    let member = store();
+    member
+        .enroll_shared_skill_member(
+            &serde_json::from_value(
+                json!({ "installationId": "bbbbbbbb-0000-4000-8000-000000000001",
+                "principalKind": "local_cli", "principalId": "bbbbbbbb-0000-4000-8000-000000000002", "adapter": "claude",
+                "brainId": "bbbbbbbb-0000-4000-8000-000000000003", "followPolicy": {} }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    refused(&member, "1 shared-skill members");
+
+    let policy = store();
+    policy
+        .write_shared_skill_policy(
+            &serde_json::from_value(json!({ "sourceId": "default", "incarnation": "cccccccc-0000-4000-8000-000000000001", "epoch": "cccccccc-0000-4000-8000-000000000002",
+                "policy": {}, "principalKind": "local_cli", "principalId": "p", "previousEpoch": "" }))
+            .unwrap(),
+        )
+        .unwrap();
+    refused(&policy, "1 shared-skill policies");
+}
+
+/// A take purge the archive holds only in the take purge ledger (`F 0x10`) counts as present; one no ledger holds
+/// is still missing.
+#[test]
+fn a_purge_only_the_take_ledger_holds_is_present_and_a_truly_missing_one_is_not() {
+    let store = store();
+    store
+        .insert_take_purge(
+            &serde_json::from_value(
+                json!({ "sourceId": "default", "subject": "*", "claimHash": "h", "requestId": PURGE }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let absent = "aaaaaaaa-0000-4000-8000-000000000002";
+    let census = store
+        .restore_census(&[PURGE.into(), absent.into()])
+        .unwrap();
+    assert_eq!(
+        (census.purges_present, census.purges_missing),
+        (vec![PURGE.to_string()], vec![absent.to_string()])
+    );
+    let only_present = store.restore_census(&[PURGE.into()]).unwrap();
+    assert!(
+        only_present.blockers.is_empty(),
+        "{:?}",
+        only_present.blockers
+    );
+}
+
+/// A job whose payload is not an object is cancelled with its payload kept whole, not replaced by `{}`.
+#[test]
+fn a_cancelled_job_keeps_a_payload_that_is_not_an_object() {
+    let store = store();
+    let mut ids = Vec::new();
+    for data in [json!([1, 2, 3]), json!("text"), json!(7)] {
+        let spec = json!({ "insert": { "name": "work", "queue": "default", "status": "waiting", "priority": 0,
+            "data": data, "max_attempts": 3, "backoff_type": "fixed", "backoff_delay": 1000,
+            "backoff_jitter": 0.0, "on_child_fail": "fail_parent", "remove_on_complete": false,
+            "remove_on_fail": false, "submission_authority": { "version": 1, "kind": "application" } },
+            "maxSpawnDepth": 5 });
+        ids.push((
+            store
+                .admit_job(&serde_json::from_value(spec).unwrap())
+                .unwrap()
+                .row["id"]
+                .as_i64()
+                .unwrap(),
+            data,
+        ));
+    }
+    store.restore_quarantine(&default_only()).unwrap();
+    for (id, data) in ids {
+        let row = store.get_job(id).unwrap().unwrap();
+        assert_eq!(row["status"], "cancelled");
+        assert_eq!(row["data"]["__restore_original_data"], data);
+        assert_eq!(row["data"]["__restore_previous_status"], "waiting");
+        assert_eq!(row["data"]["__restore_id"], RESTORE);
+    }
+}
+
+/// Restores that overlap (different ids) run one at a time: each rotation and its `FORMAT` update finish before the
+/// next starts, so the directory always opens and `FORMAT` names the id the record holds.
+#[test]
+fn overlapping_restores_leave_a_store_that_opens_with_format_matching_the_record() {
+    let (store, dir) = on_disk("overlap");
+    let ids: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..6)
+            .map(|n| {
+                let store = &store;
+                scope.spawn(move || {
+                    let mut p = default_only();
+                    p.restore_id = format!("overlap-{n}");
+                    store.restore_quarantine(&p).unwrap().brain_id
+                })
+            })
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    assert_eq!(
+        ids.iter().collect::<BTreeSet<_>>().len(),
+        6,
+        "every restore rotated to its own id"
+    );
+    let on_disk_id = format::read(&dir).unwrap().unwrap().brain_id;
+    assert_eq!(on_disk_id, store.brain_id());
+    drop(store);
+    let reopened = Store::open_dir(&dir, Default::default()).unwrap();
+    assert_eq!(reopened.brain_id(), on_disk_id);
+}
+
+/// A restore called from inside an open transaction is refused at once, whoever holds the restore lock.
+#[test]
+fn a_restore_inside_a_transaction_is_refused_without_waiting_for_the_restore_lock() {
+    let (store, _dir) = on_disk("bound-lock");
+    let tx = store.begin_transaction(false).unwrap();
+    let guard = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (send, recv) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let code = tx.restore_quarantine(&default_only()).unwrap_err().code;
+        tx.rollback_transaction().unwrap();
+        send.send(code).unwrap();
+    });
+    let result = recv.recv_timeout(std::time::Duration::from_secs(5));
+    drop(guard);
+    worker.join().unwrap();
+    assert_eq!(
+        result.expect("the refusal does not wait for the lock"),
+        "invalid_state"
+    );
+}
+
+/// A restore whose `FORMAT` write failed leaves the record one rotation ahead. A second restore must not commit
+/// another rotation over the id `FORMAT` still names: it repairs `FORMAT` first, or refuses with nothing changed.
+#[test]
+fn repeated_format_write_failures_never_discard_the_id_format_still_names() {
+    let (store, dir) = on_disk("format-errors");
+    let blocker = dir.join("FORMAT.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let first = format::read(&dir).unwrap().unwrap().brain_id;
+    assert!(
+        store.restore_quarantine(&default_only()).is_err(),
+        "FORMAT cannot be written"
+    );
+    let committed = store.brain_id();
+    assert_ne!(committed, first, "the record committed the first rotation");
+    let (before, generation) = (dump(&store), store.commit_version().unwrap());
+    let mut retry = default_only();
+    retry.restore_id = "retry".into();
+    assert!(
+        store.restore_quarantine(&retry).is_err(),
+        "FORMAT still cannot be written: refused before any commit"
+    );
+    assert_eq!(
+        (dump(&store), store.commit_version().unwrap()),
+        (before, generation),
+        "the refused retry committed nothing"
+    );
+    std::fs::remove_dir(&blocker).unwrap();
+    // The directory opens now: FORMAT names the id the record rotated from.
+    drop(store);
+    let reopened = Store::open_dir(&dir, Default::default()).unwrap();
+    assert_eq!(reopened.brain_id(), committed);
+    // And with the file system fixed, another restore repairs FORMAT, rotates again, and the store still opens.
+    let mut again = default_only();
+    again.restore_id = "again".into();
+    let report = reopened.restore_quarantine(&again).unwrap();
+    assert_eq!(
+        format::read(&dir).unwrap().unwrap().brain_id,
+        report.brain_id
+    );
+    drop(reopened);
+    assert_eq!(
+        Store::open_dir(&dir, Default::default())
+            .unwrap()
+            .brain_id(),
+        report.brain_id
+    );
+}
+
+/// A restore on a read-only handle is refused before anything is repaired: FORMAT stays byte for byte as it was,
+/// even when an interrupted restore left it one rotation behind the record.
+#[test]
+fn a_refused_read_only_restore_leaves_format_byte_for_byte_the_same() {
+    let (store, dir) = on_disk("read-only-format");
+    let blocker = dir.join("FORMAT.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(
+        store.restore_quarantine(&default_only()).is_err(),
+        "FORMAT cannot be written"
+    );
+    std::fs::remove_dir(&blocker).unwrap();
+    drop(store);
+    let stale = std::fs::read(dir.join("FORMAT")).unwrap();
+    let read_only = Store::open_dir_read_only(&dir).unwrap();
+    let mut retry = default_only();
+    retry.restore_id = "read-only".into();
+    assert_eq!(
+        read_only.restore_quarantine(&retry).unwrap_err().code,
+        "read_only_transaction"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("FORMAT")).unwrap(),
+        stale,
+        "a refused restore rewrote FORMAT"
+    );
+}
+
 /// A brain on a real directory (`FORMAT` and `records.redb`), reopened by path.
 fn on_disk(name: &str) -> (Store, std::path::PathBuf) {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -763,6 +1174,17 @@ fn a_restore_gives_the_store_a_fresh_brain_id_that_open_accepts() {
         report.brain_id,
         "FORMAT follows the commit"
     );
+    // The still-open handle reports the fresh id too, not the one the restore replaced.
+    assert_eq!(store.brain_id(), report.brain_id);
+    assert_eq!(store.info().brain_id, report.brain_id);
+    assert_eq!(
+        store.get_brain_identity().unwrap()["brain_id"],
+        report.brain_id
+    );
+    assert_eq!(
+        store.restore_census(&[]).unwrap().store.brain_id,
+        report.brain_id
+    );
     store.close();
     let reopened = Store::open_dir(&dir, Default::default()).unwrap();
     assert_eq!(reopened.brain_id(), report.brain_id);
@@ -779,6 +1201,10 @@ fn a_crash_between_the_record_and_format_leaves_a_pair_open_repairs() {
     let (store, dir) = on_disk("crash");
     let old_format = format_file(&dir);
     let report = store.restore_quarantine(&default_only()).unwrap();
+    assert_ne!(
+        report.brain_id, old_format.brain_id,
+        "the pair is a real rotation"
+    );
     store.close();
     // The record committed with the new id; the process died before FORMAT was renamed.
     format::write(&dir, &old_format).unwrap();
@@ -846,5 +1272,170 @@ fn a_refused_or_failed_restore_keeps_the_brain_id() {
             .unwrap()
             .brain_id(),
         old
+    );
+}
+
+#[test]
+fn a_restore_inside_an_open_transaction_is_refused_and_leaves_the_brain_id_pair_intact() {
+    let (store, dir) = on_disk("bound");
+    let (old, format_before) = (store.brain_id(), format_file(&dir));
+    let tx = store.begin_transaction(false).unwrap();
+    assert_eq!(
+        tx.restore_quarantine(&default_only()).unwrap_err().code,
+        "invalid_state"
+    );
+    assert_eq!(
+        (tx.brain_id(), store.brain_id()),
+        (old.clone(), old.clone())
+    );
+    tx.rollback_transaction().unwrap();
+    drop(tx);
+    store.close();
+    assert_eq!(format_file(&dir), format_before);
+    let reopened = Store::open_dir(&dir, Default::default()).unwrap();
+    assert_eq!(
+        reopened.brain_id(),
+        old,
+        "the brain still opens, with its own id"
+    );
+}
+
+#[test]
+fn rebased_origins_that_would_collide_refuse_the_restore_and_change_nothing() {
+    let managed = |origin_b: &str| {
+        let store = store();
+        source(&store, "managed", Some("/old/m"), json!({}));
+        page(&store, "managed", "notes/a", "/old/m/a.md");
+        page(&store, "managed", "notes/b", origin_b);
+        store
+    };
+    let moved = || {
+        plan(
+            json!([{ "id": "default", "local_path": null, "rebased_path": null },
+                   { "id": "managed", "local_path": "/old/m", "rebased_path": "/new/m" }]),
+            json!([]),
+        )
+    };
+    // B already sits where A would land: two live pages on /new/m/a.md.
+    let store = managed("/new/m/a.md");
+    let (before, generation, id) = (
+        dump(&store),
+        store.commit_version().unwrap(),
+        store.brain_id(),
+    );
+    assert_eq!(
+        store.restore_quarantine(&moved()).unwrap_err().code,
+        "origin_claimed"
+    );
+    assert_eq!(
+        (
+            dump(&store),
+            store.commit_version().unwrap(),
+            store.brain_id()
+        ),
+        (before, generation, id)
+    );
+    // The same restore with no collision goes through.
+    let report = managed("/new/m/b.md").restore_quarantine(&moved()).unwrap();
+    assert_eq!(report.rebased_origins, 1);
+}
+
+#[test]
+fn a_settings_plan_that_does_not_cover_the_store_refuses_and_changes_nothing() {
+    let held = [
+        ("autopilot.x.enabled", "true"),
+        ("connectors.slack.auto_sync", "true"),
+        ("sync.repo_path", "/old/repo"),
+    ];
+    let change = |key: &str| {
+        let value = if key == "sync.repo_path" {
+            json!("/new/repo")
+        } else {
+            json!("false")
+        };
+        json!({ "key": key, "value": value })
+    };
+    let with = |keys: &[&str]| {
+        plan(
+            json!([{ "id": "default", "local_path": null, "rebased_path": null }]),
+            Value::Array(keys.iter().map(|k| change(k)).collect()),
+        )
+    };
+    let all: Vec<&str> = held.iter().map(|(k, _)| *k).collect();
+    let fresh = || {
+        let store = store();
+        for (k, v) in held {
+            store.set_config(k, v).unwrap();
+        }
+        store
+    };
+    let late = fresh();
+    late.set_config("autopilot.late.enabled", "true").unwrap();
+    // The plan was made for `held` only; a key that appeared since is not covered.
+    let cases = [
+        ("one setting missing", fresh(), with(&all[..2])),
+        ("every setting missing", fresh(), with(&[])),
+        (
+            "a setting listed twice",
+            fresh(),
+            with(&[all[0], all[0], all[1], all[2]]),
+        ),
+        ("a key added after the census", late, with(&all)),
+    ];
+    for (label, store, plan) in cases {
+        let (before, generation, id) = (
+            dump(&store),
+            store.commit_version().unwrap(),
+            store.brain_id(),
+        );
+        assert_eq!(
+            store.restore_quarantine(&plan).unwrap_err().code,
+            "invalid_argument",
+            "{label}"
+        );
+        assert_eq!(
+            (
+                dump(&store),
+                store.commit_version().unwrap(),
+                store.brain_id()
+            ),
+            (before, generation, id),
+            "{label}"
+        );
+        assert_eq!(
+            store.get_config("autopilot.x.enabled").unwrap().as_deref(),
+            Some("true"),
+            "{label}"
+        );
+    }
+    let store = fresh();
+    store.restore_quarantine(&with(&all)).unwrap();
+    assert_eq!(
+        store.get_config("autopilot.x.enabled").unwrap().as_deref(),
+        Some("false")
+    );
+}
+
+#[test]
+fn a_windows_origin_the_restore_cannot_rebase_is_named_in_the_report() {
+    let store = store();
+    source(&store, "managed", Some("C:\\old\\files"), json!({}));
+    page(&store, "managed", "notes/a", "C:\\old\\files\\a.md");
+    page(&store, "managed", "notes/u", "\\\\host\\share\\u.md");
+    let report = store
+        .restore_quarantine(&plan(
+            json!([{ "id": "default", "local_path": null, "rebased_path": null },
+                   { "id": "managed", "local_path": "C:\\old\\files", "rebased_path": "/new/files" }]),
+            json!([]),
+        ))
+        .unwrap();
+    assert_eq!(report.rebased_origins, 0);
+    assert!(
+        report
+            .reconnect
+            .iter()
+            .any(|l| l.contains("2 legacy absolute page origins were preserved")),
+        "{:?}",
+        report.reconnect
     );
 }

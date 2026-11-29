@@ -149,12 +149,15 @@ school or job). The user's filing rules from
 `_brain-filing-rules.json` are read at runtime; the agent decides per-page
 where content lands within those sanctioned directories.
 
-Brain page format:
+Brain page format for `originals/` on `gbrain-base-v2`. For `ideas/` on v2,
+use `type: concept` with `subtype: idea`. For other routes or packs, use the
+active source's declared type and the applicable subtype.
 
 ```markdown
 ---
 title: "[Title or first line]"
-type: original
+type: concept
+subtype: original
 source_type: "[local|dropbox|backblaze|gmail-takeout|mbox|pst]"
 source_path: "[path within the allow-listed scan_paths]"
 date: "YYYY-MM-DD"  # date from the file metadata or content
@@ -319,10 +322,10 @@ This skill guarantees:
 - Routing matches the canonical triggers in the frontmatter.
 - Output written under the directories listed in `writes_to:` (when applicable).
 - Conventions referenced (`quality.md`, `brain-first.md`, `_brain-filing-rules.md`) are followed.
-- Privacy contract preserved: no real names, no fork-specific filesystem path literals, no upstream-fork references.
+- Examples use placeholder names and paths.
 
-The full behavior contract is documented in the body sections above; this section exists for the conformance test.
+The full behavior contract is documented in the body sections above.
 
 ## Output Format
 
-The skill's output shape is documented inline in the body sections above (see "Output", "Brain page format", or equivalent). The literal section header here exists for the conformance test (`test/skills-conformance.test.ts`).
+The skill's output shape is documented inline in the body sections above (see "Output", "Brain page format", or equivalent).

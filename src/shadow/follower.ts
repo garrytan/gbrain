@@ -16,10 +16,21 @@ import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { Invalidation, InvalidationBatch, InvalidationSink } from './invalidations.ts';
 import type { ReadSource } from './read-pool.ts';
 import { relationRead } from './seed.ts';
+import { bookkeepingMember } from './write-capture.ts';
 
 export const FOLLOW_QUEUE_BOUND = 1024;
 export const FOLLOW_CHUNK_KEYS = 500;
 const FOLLOW_CHUNK_BYTES = 2 * 1024 * 1024;
+/** The relations a write comparison reads back (write-compare.ts `readBack`): pages and the links among them. */
+const COMPARED_RELATIONS: ReadonlySet<string> = new Set(['pages', 'links']);
+const UNMAPPED = 'unmapped_write:';
+/**
+ * Whether an item can change a row a write comparison reads: a `pages` or `links` item, or an `invalid` one (a write nothing describes), except an unmapped write by
+ * a journal member whose statements write only bookkeeping tables (write-capture.ts `bookkeepingMember`: the protocol declaration, the counter lock, the request completion,
+ * the publication's effects insert, an effect's completion, transaction settings and locks). Those are the process's own persistence bookkeeping, as its journal rows are.
+ */
+const movesComparedRows = (item: Invalidation): boolean =>
+  item.kind === 'invalid' ? !(item.reason.startsWith(UNMAPPED) && bookkeepingMember(item.reason.slice(UNMAPPED.length))) : COMPARED_RELATIONS.has(item.relation);
 const TYPED = new Set(['smallint', 'integer', 'bigint', 'uuid', 'text', 'character varying']);
 
 let lastGeneration = 0;
@@ -41,6 +52,11 @@ export interface FollowerOptions {
   onDirty?: (relation: string) => void;
   /** The first batch of this process: time to run the fingerprint probe. */
   onFirstBatch?: () => void;
+  /**
+   * A write was lost on its way to the child (a line not accepted), or published after `close()`. Called at once, in the
+   * publishing call for the latter, so the record exists before the process can exit (attach.ts leaves a line for the owner).
+   */
+  onLost?: (reason: string) => void;
 }
 
 type RowsItem = Extract<Invalidation, { kind: 'rows' }>;
@@ -49,6 +65,14 @@ interface ReadRow { key: string[]; values: Record<string, string | null>; fp?: F
 export class ShadowFollower implements InvalidationSink {
   /** When this process last invalidated (or failed to deliver) coverage; reconcile compares it to a pass's start. */
   lastInvalidatedAt = 0;
+  /** Batches accepted by `publish` in this process: the stable rerun compares it before and after its primary read (checks.ts). */
+  published = 0;
+  /**
+   * Batches accepted by `publish` that can change a row a write comparison reads: one naming `pages` or `links` (rows or a whole relation), or an `invalid` item (a write nothing can describe, so it may have),
+   * other than an unmapped write by a bookkeeping journal member (`movesComparedRows`).
+   * The write sampler's `generation` (attach.ts `writeGeneration`): this process's own bookkeeping (journal, effect and lease rows, a link's transition rows, the journal members' declarations and locks) does not move it.
+   */
+  pageLinkWrites = 0;
   private readonly queue: InvalidationBatch[] = [];
   private draining: Promise<void> | null = null;
   private lastSeq: number | null = null;
@@ -58,16 +82,39 @@ export class ShadowFollower implements InvalidationSink {
   private planCache: Promise<Map<string, SeedRelationPlan>> | null = null;
   private readonly reads = new Map<string, Promise<DigestPlan>>();
   private hasFingerprints: boolean | null = null;
+  private closed = false;
+  /** The seed plan once read: after `close()`, which writes the store would have followed. */
+  private planNow: Map<string, SeedRelationPlan> | null = null;
 
   constructor(private readonly o: FollowerOptions) {}
 
+  /** The serving process is closing: a write published after this is never read or sent, only recorded as lost. */
+  close(): void { this.closed = true; }
+
+  private lost(reason: string): void {
+    try { this.o.onLost?.(reason); } catch { /* best effort */ }
+  }
+
   publish(batch: InvalidationBatch): void {
     try {
+      this.published++;
+      if (batch.items.some(movesComparedRows)) this.pageLinkWrites++;
+      if (this.closed) {
+        // Only a write the store follows is lost: a relation outside the seed plan (a lease, a queue) never reaches it.
+        if (!this.planNow || batch.items.some((item) => item.kind === 'invalid' || this.planNow!.has(item.relation))) { this.lastInvalidatedAt = Date.now(); this.lost('published_after_close'); }
+        return;
+      }
       if (this.queue.length >= FOLLOW_QUEUE_BOUND) { this.invalidate('queue_overflow'); return; }
       this.queue.push(batch);
       this.draining ??= new Promise<void>((resolve) => setImmediate(() => { void this.drain().finally(resolve); }));
     } catch { /* the follower never fails a write */ }
   }
+
+  /** Nothing published is still queued or being read and sent, and no lost send waits to be reported as an invalidation. */
+  idle(): boolean { return this.queue.length === 0 && this.draining === null && this.pendingInvalid === null; }
+
+  /** Why `idle()` cannot become true by waiting: a lost send is waiting to be reported with the next batch, and none is queued. */
+  blocked(): string | null { return this.queue.length === 0 && this.draining === null ? this.pendingInvalid : null; }
 
   /** Resolves when everything published so far has been read and sent (or shed). */
   async settle(): Promise<void> {
@@ -83,7 +130,7 @@ export class ShadowFollower implements InvalidationSink {
     const sent = this.send({ t: 'watermark', valid: false, reason, ...(relation ? { relation } : {}) });
     if (sent && relation) return;
     this.lastInvalidatedAt = Date.now();
-    if (!sent) this.pendingInvalid ??= relation ? 'relation_dirty_shed' : reason;
+    if (!sent) { this.pendingInvalid ??= relation ? 'relation_dirty_shed' : reason; this.lost(relation ? 'relation_dirty_shed' : reason); }
   }
 
   private send(message: Record<string, unknown>): boolean {
@@ -101,7 +148,7 @@ export class ShadowFollower implements InvalidationSink {
   }
 
   private plan(): Promise<Map<string, SeedRelationPlan>> {
-    this.planCache ??= this.o.rpc<SeedPlan>('seedPlan', {}, 30_000).then((p) => new Map(p.relations.map((r) => [r.relation, r])), (error) => { this.planCache = null; throw error; });
+    this.planCache ??= this.o.rpc<SeedPlan>('seedPlan', {}, 30_000).then((p) => (this.planNow = new Map(p.relations.map((r) => [r.relation, r]))), (error) => { this.planCache = null; throw error; });
     return this.planCache;
   }
 
@@ -180,6 +227,7 @@ export class ShadowFollower implements InvalidationSink {
       if (this.send(message)) { this.sentQueued = this.queue.length; return true; }
       this.lastInvalidatedAt = Date.now();
       this.pendingInvalid ??= 'apply_shed';
+      this.lost('apply_shed');
       return false;
     };
     for (const entry of entries) {

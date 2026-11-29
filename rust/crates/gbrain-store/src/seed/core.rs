@@ -31,6 +31,9 @@ pub(super) const RELATIONS: &[(&str, &Relation)] = &[
     ("timeline_entries", &TIMELINE),
     ("slug_aliases", &SLUG_ALIASES),
     ("page_aliases", &PAGE_ALIASES),
+    // The purge tombstones come before the facts they guard: a reconcile that finds a claim saved again after its purge was
+    // cleared must remove the stale tombstone first, or the fact is refused (`purged_content`) and the pass never ends.
+    ("fact_purges", &super::state::FACT_PURGES),
     ("facts", &FACTS),
     ("takes", &TAKES),
 ];
@@ -66,6 +69,14 @@ fn import_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outc
         archived: row.bool("archived")?.unwrap_or(false),
         created_at_us: row.req_ts("created_at")?,
         chunker_version: row.text("chunker_version"),
+        archived_at_us: None,
+        archive_expires_at_us: None,
+        upstream_checked_at_us: None,
+        upstream_commit: None,
+        upstream_behind: None,
+        last_commit: None,
+        newest_content_at_us: None,
+        purge_epoch: 0,
     };
     let stored = read_source(&*tx, &record.id)?;
     if stored.is_some_and(|s| serde_json::to_value(&s).ok() == serde_json::to_value(&record).ok()) {
@@ -154,6 +165,7 @@ static PAGES: Relation = Relation {
         ("truth_lead", Kept),
         ("timeline_lead", Kept),
         ("version_history_gap_at", Kept),
+        ("database_only_reason", Kept),
         // `page_projection_jobs` joined on the page's source incarnation and slug.
         ("projection_job_revision", Kept),
         ("projection_job_reason", Kept),
@@ -216,6 +228,7 @@ fn import_page(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Result<O
             "revision_principal_id",
         ),
         version_history_gap_at_us: row.ts("version_history_gap_at")?,
+        database_only_reason: row.text("database_only_reason"),
     };
     // Before the page: its vector check reads the timeline lead.
     seed_body(tx, row, id, losses)?;
@@ -365,7 +378,8 @@ fn import_chunk(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Result<
     let id = row.req_id("id")?;
     let page_id = row.req_id("page_id")?;
     require_page(&*tx, page_id)?;
-    // A chunk the store does not hold still used its id on the primary: the counter passes it.
+    // A dropped chunk still existed on the primary, and a code edge may name it: the id counter is how an edge's chunk is
+    // checked (`history::require_chunk`), so it moves past a dropped chunk too.
     if row.value("retired_generation").is_some() {
         raise_counter(tx, crate::chunks::NEXT_CHUNK_ID, id)?;
         return Ok(Outcome::Dropped("retired_chunk"));
@@ -680,13 +694,22 @@ static FACTS: Relation = Relation {
     import: import_fact,
 };
 
-fn import_fact(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
+fn import_fact(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Result<Outcome> {
     let id = row.req_id("id")?;
     if read_fact(&*tx, id)?.is_some() {
         return Ok(Outcome::Skipped);
     }
     let source_id = row.text_or("source_id", "default");
     require_source(&*tx, &source_id)?;
+    let created_at_us = row.req_ts("created_at")?;
+    // The store cannot hold an unknown event date yet (#10288), so an undated fact keeps its save time here.
+    let valid_from_us = match row.ts("valid_from")? {
+        Some(at) => at,
+        None => {
+            losses.add("fact_unknown_event_date");
+            created_at_us
+        }
+    };
     let record = FactRecord {
         id,
         source_id,
@@ -696,7 +719,7 @@ fn import_fact(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcom
         visibility: row.text_or("visibility", "private"),
         notability: row.text_or("notability", "medium"),
         context: row.text("context"),
-        valid_from_us: row.req_ts("valid_from")?,
+        valid_from_us,
         valid_until_us: row.ts("valid_until")?,
         expired_at_us: row.ts("expired_at")?,
         superseded_by: row.id("superseded_by")?,
@@ -709,7 +732,7 @@ fn import_fact(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcom
         embedding_model: row.text("embedding_model"),
         embedded_text_hash: row.text("embedded_text_hash"),
         embedded_at_us: row.ts("embedded_at")?,
-        created_at_us: row.req_ts("created_at")?,
+        created_at_us,
         row_num: row.i32("row_num")?,
         source_markdown_slug: row.text("source_markdown_slug"),
         claim_metric: row.text("claim_metric"),

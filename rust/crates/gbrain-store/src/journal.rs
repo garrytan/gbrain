@@ -565,6 +565,7 @@ fn finish_in(
             ),
         ));
     }
+    crate::persistence::guard_deferred_transition(&record.state, &finish.state)?;
     let now = env.now_micros();
     record.state = finish.state.clone();
     record.outcome = finish.outcome.clone();
@@ -818,27 +819,6 @@ pub(crate) fn active_writer_ids(read: &dyn KvRead) -> Result<Vec<String>> {
         }
         true
     })?;
-    Ok(ids)
-}
-
-/// `restore_quarantine`: revokes every local writer at `now` (a revoked one keeps its first
-/// time); returns the ids that were active.
-pub(crate) fn revoke_all_writers(tx: &mut dyn KvWrite, now: i64) -> Result<Vec<String>> {
-    let mut active = Vec::new();
-    scan_prefix(&*tx, &[keys::WRITER], false, &mut |_, v| {
-        if let Ok(w) = serde_json::from_slice::<WriterRecord>(v)
-            && w.revoked_at_us.is_none()
-        {
-            active.push(w);
-        }
-        true
-    })?;
-    let mut ids = Vec::new();
-    for mut w in active {
-        w.revoked_at_us = Some(now);
-        put_json(tx, &keys::writer(&w.id), &w)?;
-        ids.push(w.id);
-    }
     Ok(ids)
 }
 
