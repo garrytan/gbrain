@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { resolveSlugForPath } from '../sync.ts';
 import { explicitIdVeto } from '../sync-rename-identity.ts';
 import type { BrainEngine } from '../engine.ts';
-import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { privacyPartSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
 
 /** The kill switch for the sync-time auto-resolve (default on), modelled on `sync.slug_conflicts.auto_remove`. */
 export const ORIGIN_TWINS_AUTO_RESOLVE_KEY = 'sync.origin_twins.auto_resolve';
@@ -37,6 +37,8 @@ export const originTwinsPreviewArgv = (sourceId: string) => ['gbrain', 'repair',
 export interface OriginClaimant { id: number; slug: string; revision: string; body_hash: string | null; fm_id: string | null;
   /** Remote readers cannot see the page (the read-side private rule). */
   private: boolean;
+  /** The privacy rules alone (visibility, aliases, lineage) hide the page; `private` folds them into the reader check, where a restricted page reads false either way. */
+  hidden: boolean;
   /** The page's readers and the folder rules covering it (`page_readers`, `folder_rule_ids`), sorted; a value that is not a list never matches another. */
   readers: string;
   /** Fact withdrawals or purges are keyed to the page's slug: moving its facts could bring a forgotten claim back. */
@@ -49,10 +51,10 @@ export interface OriginClaimant { id: number; slug: string; revision: string; bo
  * body, so unknown never matches), the explicit frontmatter id, privacy and slug-keyed withdrawals or purges.
  */
 export async function readOriginClaimants(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly number[]): Promise<OriginClaimant[]> {
-  const rows = await engine.executeRaw<{ id: number; slug: string; revision: string; body_hash: string | null; fm_id: string | null; readers: string | null; folder_rules: string | null; private: boolean; restricted: boolean; trust_tier: string | null }>(
+  const rows = await engine.executeRaw<{ id: number; slug: string; revision: string; body_hash: string | null; fm_id: string | null; readers: string | null; folder_rules: string | null; private: boolean; hidden: boolean; restricted: boolean; trust_tier: string | null }>(
     `SELECT p.id, p.slug, p.knowledge_revision::text AS revision,
        CASE WHEN p.compiled_truth IS NULL THEN NULL ELSE md5(p.compiled_truth) || md5(COALESCE(p.timeline, '')) END AS body_hash,
-       p.frontmatter->>'id' AS fm_id, to_jsonb(p.page_readers)::text AS readers, to_jsonb(p.folder_rule_ids)::text AS folder_rules, p.trust_tier::text AS trust_tier, (${privatePagesFilterFragment('p')}) AS private,
+       p.frontmatter->>'id' AS fm_id, to_jsonb(p.page_readers)::text AS readers, to_jsonb(p.folder_rule_ids)::text AS folder_rules, p.trust_tier::text AS trust_tier, (${privatePagesFilterFragment('p')}) AS private, NOT (${privacyPartSql('p')}) AS hidden,
        (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id AND w.subject=p.slug)
          OR EXISTS (SELECT 1 FROM fact_purges f WHERE f.source_id=p.source_id AND f.subject=p.slug)) AS restricted
      FROM pages p WHERE p.source_id=$1 AND p.id=ANY($2::bigint[]) AND p.deleted_at IS NULL ORDER BY p.id`, [sourceId, [...ids]]);
@@ -62,7 +64,7 @@ export async function readOriginClaimants(engine: Pick<BrainEngine, 'executeRaw'
     return Array.isArray(list) ? JSON.stringify([...new Set(list.map(String))].sort()) : `unreadable:${id}`;
   };
   return rows.map(row => ({ id: Number(row.id), slug: row.slug, revision: String(row.revision), body_hash: row.body_hash, fm_id: row.fm_id,
-    readers: `${sorted(Number(row.id), row.readers)}|${sorted(Number(row.id), row.folder_rules)}`, private: row.private === true, restricted: row.restricted === true, trust_tier: row.trust_tier ?? null }));
+    readers: `${sorted(Number(row.id), row.readers)}|${sorted(Number(row.id), row.folder_rules)}`, private: row.private === true, hidden: row.hidden !== false, restricted: row.restricted === true, trust_tier: row.trust_tier ?? null }));
 }
 
 export type OriginConflictReason = 'no_canonical_claimant' | 'content_differs' | 'file_unreadable' | 'explicit_id_conflict' | 'visibility_differs'
@@ -118,7 +120,7 @@ export function decideOriginTwins(input: OriginTwinInput): OriginTwinVerdict {
   if (input.fileId === undefined) return hold('file_unreadable');
   const ids = [input.fileId, ...claimants.map(page => page.fm_id)];
   if (ids.some(a => ids.some(b => explicitIdVeto(a, b)))) return hold('explicit_id_conflict');
-  if (twins.some(page => page.private !== survivor.private || page.readers !== survivor.readers)) return hold('visibility_differs');
+  if (twins.some(page => page.private !== survivor.private || page.hidden !== survivor.hidden || page.readers !== survivor.readers)) return hold('visibility_differs');
   if (twins.some(page => page.trust_tier !== survivor.trust_tier)) return hold('trust_tier_differs');
   if (twins.some(page => page.restricted)) return hold('twin_has_withdrawals');
   if (twins.some(page => input.slugPathOccupied?.(page.slug, input.sourcePath))) return hold('twin_slug_path_occupied');
