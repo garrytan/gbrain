@@ -19,9 +19,9 @@ use super::generations::covers_fact;
 use super::purge::withdrawal_covers;
 use super::withdrawal_guard::preserve_withdrawal;
 use super::{
-    FactRecord, PrivacyPolicy, bigint, embedding, fact_fingerprint, foreign_key,
-    hidden_by_private_provenance, like, opt_time, page_hidden, read_fact, source_rows,
-    timestamptz_text, write_fact,
+    FactRecord, OwnerOnlyCache, PrivacyPolicy, bigint, embedding, fact_fingerprint, foreign_key,
+    hidden_by_private_provenance, hidden_by_private_provenance_with, like, opt_time, page_hidden,
+    read_fact, source_rows, timestamptz_text, write_fact,
 };
 use crate::Store;
 use crate::env::iso;
@@ -233,8 +233,8 @@ impl Store {
         Ok(Some(json!({
             "row_num": n.row_num,
             "same_page": n.source_markdown_slug == o.source_markdown_slug,
-            "valid_from": iso(n.valid_from_us),
-            "old_from": iso(o.valid_from_us),
+            "valid_from": n.valid_from().map(iso),
+            "old_from": o.valid_from().map(iso),
             "old_until": o.valid_until_us.map(iso),
         })))
     }
@@ -364,7 +364,7 @@ impl Store {
                 "visibility": f.visibility,
                 "fact": f.fact,
                 "expired_at": f.expired_at_us.map(iso),
-                "valid_from": iso(f.valid_from_us),
+                "valid_from": f.valid_from().map(iso),
                 "valid_until": f.valid_until_us.map(iso),
                 "superseded_by": f.superseded_by,
                 "row_num": f.row_num,
@@ -656,10 +656,11 @@ impl Store {
                 })
                 .collect(),
         };
-        let seen = |f: &FactRecord, policy: &PrivacyPolicy| -> Result<bool> {
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut seen = |f: &FactRecord, policy: &PrivacyPolicy| -> Result<bool> {
             Ok(
                 (args.own_page.is_some() && f.source_markdown_slug == args.own_page)
-                    || !hidden_by_private_provenance(&*read, f, policy)?,
+                    || !hidden_by_private_provenance_with(&*read, f, policy, &mut owner_only)?,
             )
         };
         if let Some(policy) = &args.exclude_private {

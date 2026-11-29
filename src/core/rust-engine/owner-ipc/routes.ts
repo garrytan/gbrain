@@ -169,6 +169,8 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'matchHeadStems',
   // ... and a remote recall naming an entity checks the pool's entity pairs for namesakes before it ranks.
   'listPoolEntityPairs',
+  // ... and a remote recall reads the whole rows of its ranked fact ids under the same pool policy (#10225's second read).
+  'listPooledFactRows',
   // ... and a remote query that matches facts dates their evidence under its read policy (readAdmittedPageDateFields).
   'readAdmittedPageDateFields',
   // ... and stamps the claims its matched facts supersede by reading the typed claim facts held on its result pages.

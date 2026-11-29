@@ -85,6 +85,7 @@ mod freshness;
 mod git_durability;
 mod git_effects;
 mod git_holds;
+mod graduation_blockers;
 mod group_publish_store;
 mod head_blocker;
 mod housekeeping;
@@ -202,6 +203,7 @@ pub use refresh_store::{RefreshRead, RefreshWrite};
 pub use retention_purge::{
     ExpiringOrigin, ManagedPurgeCandidate, PurgeFailureRow, ReleasedPurgeOrigin,
 };
+pub(crate) use retention_purge::{identity_downgrade_open, origin_parked};
 pub use sync_pass_pages::{SyncImportPageQuery, SyncImportPageWindow};
 pub use sync_run_reads::SyncAdmissionEffectsQuery;
 pub use topology::TopologyChangeInsert;

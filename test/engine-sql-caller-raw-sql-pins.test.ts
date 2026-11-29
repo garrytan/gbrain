@@ -31,6 +31,7 @@ import { CLIENT_GRANT_SQL } from '../src/core/engine-sql/client-grants.ts';
 import { PENDING_WRITE_HEALTH_SQL } from '../src/core/engine-sql/telemetry.ts';
 import { ABANDONED_TAKES_SQL, TOP_RESOLVED_TAKES_SQL, TAKE_PREIMAGE_SQL } from '../src/core/engine-sql/takes-reads.ts';
 import { createHash } from 'node:crypto';
+import { GUEST_SOURCES_HIDDEN_SQL } from '../src/core/guests/note.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 
 /** get_page's chunk generation probe as its caller built it (get-page-body.ts, a role that reads page_body_manifest). */
@@ -179,6 +180,44 @@ const PINS: Pin[] = [
     texts: [`SELECT m.page_id, m.sender_label, m.group_slug, m.audience_member, m.saved_at, m.writer_kind, m.writer_id,
         EXISTS (SELECT 1 FROM guest_promotions g WHERE g.guest_page_id = m.page_id) AS promoted
       FROM guest_marks m WHERE m.page_id = ANY($1::int[])`],
+  },
+  {
+    from: 'src/core/guests/promote.ts:85 promoteGuestNote, the guest-source check of the target (at fd4967dfec)',
+    case: { method: 'hasGuestSourceRow', variant: 'promote target', run: e => e.hasGuestSourceRow('default') },
+    texts: ['SELECT 1 FROM guest_sources WHERE source_id = $1'],
+  },
+  {
+    from: 'src/core/guests/promote.ts:91 promoteGuestNote, the kept read (at fd4967dfec)',
+    case: { method: 'readGuestPromotionKept', variant: 'default', run: e => e.readGuestPromotionKept(1, 'default', 'notes/a') },
+    texts: [`SELECT 1 FROM guest_promotions g WHERE g.guest_page_id = $1 AND g.target_source_id = $2 AND g.target_slug = $3
+    AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = g.target_source_id AND t.slug = g.target_slug)`],
+  },
+  {
+    from: 'src/core/guests/promote.ts:72 linkGuestPromotion (at fd4967dfec)',
+    case: { method: 'linkGuestPromotion', variant: 'default', run: e => e.linkGuestPromotion({ guestPageId: 1, targetSource: 'default', targetSlug: 'notes/a',
+      by: { kind: 'cli', id: 'local' }, requestId: null }) },
+    texts: [`WITH relinked AS (UPDATE guest_promotions SET promoted_by_kind = $4, promoted_by_id = $5, promoted_at = now(), request_id = $6
+      WHERE guest_page_id = $1 AND target_source_id = $2 AND target_slug = $3 RETURNING id)
+    INSERT INTO guest_promotions (guest_page_id, target_source_id, target_slug, promoted_by_kind, promoted_by_id, request_id)
+    SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS (SELECT 1 FROM relinked) ON CONFLICT DO NOTHING`],
+  },
+  {
+    from: 'src/core/guests/admission.ts:128 refuseRemoteGuestDelete (at fd4967dfec)',
+    case: { method: 'readGuestDeleteCheck', variant: 'default', run: e => e.readGuestDeleteCheck('guests', 'notes/a') },
+    texts: [`SELECT ${GUEST_SOURCES_HIDDEN_SQL} AS hidden, EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = p.source_id) AS guest, EXISTS (SELECT 1 FROM guest_promotions g WHERE g.guest_page_id = p.id) AS kept,
+       (SELECT m.writer_kind || ':' || m.writer_id FROM guest_marks m WHERE m.page_id = p.id) AS writer FROM pages p WHERE p.source_id = $1 AND p.slug = $2 LIMIT 1`],
+  },
+  {
+    from: 'src/core/guests/stamp-readable.ts:33 readableGuestRefs, no page policy (at fd4967dfec)',
+    case: { method: 'readGuestRefPages', variant: 'default', run: e => e.readGuestRefPages([1], [{ source_id: 'guests', slug: 'notes/a' }], false) },
+    texts: [`SELECT p.id, p.source_id, p.slug, p.type, p.frontmatter FROM pages p
+      WHERE (p.id = ANY($1::int[]) OR (p.source_id, p.slug) IN (SELECT u.s, u.g FROM unnest($2::text[], $3::text[]) AS u(s, g)))`],
+  },
+  {
+    from: 'src/core/guests/stamp-readable.ts:33 readableGuestRefs, under the page policy (at fd4967dfec)',
+    case: { method: 'readGuestRefPages', variant: 'excludePrivate', run: e => e.readGuestRefPages([1], [{ source_id: 'guests', slug: 'notes/a' }], true) },
+    texts: () => [`SELECT p.id, p.source_id, p.slug, p.type, p.frontmatter FROM pages p
+      WHERE (p.id = ANY($1::int[]) OR (p.source_id, p.slug) IN (SELECT u.s, u.g FROM unnest($2::text[], $3::text[]) AS u(s, g))) AND ${privatePagesFilterForCaller('p')}`],
   },
   // The refusal-swallow sites (lane 8's triage) whose statements moved verbatim into typed members, at b7b18e5ab3.
   {
@@ -1894,11 +1933,23 @@ const PINS: Pin[] = [
     texts: ['SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL'],
   },
   {
+    from: 'src/core/mentions/coverage.ts readMentionCoverage, excludePrivate (a remote caller)',
+    case: { method: 'countLivePagesInSource', variant: 'excludePrivate', run: e => e.countLivePagesInSource('default', { excludePrivate: true }) },
+    texts: () => [`SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${privatePagesFilterForCaller('pages')}`],
+  },
+  {
     from: 'src/core/mentions/coverage.ts:71 readMentionCoverage',
     case: { method: 'countMentionDueSince', variant: 'default', run: e => e.countMentionDueSince('default', '-infinity', 1) },
     texts: [`SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
         WHERE p.source_id = $1 AND p.updated_at >= $2::text::timestamptz AND p.deleted_at IS NULL
           AND (s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $3)`],
+  },
+  {
+    from: 'src/core/mentions/coverage.ts readMentionCoverage, excludePrivate (a remote caller)',
+    case: { method: 'countMentionDueSince', variant: 'excludePrivate', run: e => e.countMentionDueSince('default', '-infinity', 1, { excludePrivate: true }) },
+    texts: () => [`SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
+        WHERE p.source_id = $1 AND p.updated_at >= $2::text::timestamptz AND p.deleted_at IS NULL
+          AND (s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $3) AND ${privatePagesFilterForCaller('p')}`],
   },
   {
     from: 'src/core/mentions/coverage.ts:63 readMentionCoverage (the recount write)',
@@ -4337,6 +4388,60 @@ const PINS: Pin[] = [
     texts: [`SELECT f.id, f.source_markdown_slug, f.source_id, f.entity_slug, f.claim_metric, f.claim_period, f.valid_from FROM facts f
      WHERE f.source_markdown_slug = ANY($1::text[]) AND f.entity_slug = ANY($2::text[]) AND f.claim_metric IS NOT NULL`],
   },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:47 graduationBlockers (PENDING_REQUESTS_SQL; at 85ad984039)',
+    case: { method: 'listGraduationPendingRequests', variant: 'default', run: e => e.listGraduationPendingRequests() },
+    texts: [`SELECT r.request_id::text AS request_id, r.source_id, r.operation, r.state,
+    r.recovery IS NOT NULL AS recovering, r.blocked_reason, w.owner_host_id::text AS owner_host_id
+  FROM persistence_requests r LEFT JOIN persistence_worktrees w ON w.id = r.worktree_id
+  WHERE r.state IN ('queued', 'deferred', 'running', 'recovering') OR r.recovery IS NOT NULL
+  ORDER BY r.sequence`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:61 graduationBlockers (the recovering topology changes; at 85ad984039)',
+    case: { method: 'listGraduationTopologyRecoveries', variant: 'default', run: e => e.listGraduationTopologyRecoveries() },
+    texts: ["SELECT id::text AS id, operation, source_id, request_id::text AS request_id, (state = 'recovering' AND recovery IS NULL) AS admission, COALESCE(outcome->>'expired_only', 'false') = 'true' AS automatic FROM persistence_topology_changes WHERE state = 'recovering' OR recovery IS NOT NULL ORDER BY created_at"],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:71 graduationBlockers (the recovering effects; at 85ad984039)',
+    case: { method: 'listGraduationEffectRecoveries', variant: 'default', run: e => e.listGraduationEffectRecoveries() },
+    texts: [`SELECT e.id::text AS id, e.kind, e.state, e.error_code, COALESCE(e.source_id, r.source_id) AS source_id, r.request_id::text AS request_id
+     FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id WHERE e.recovery IS NOT NULL ORDER BY e.id`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:81 graduationBlockers (the host bindings of other hosts; at 85ad984039)',
+    case: { method: 'listForeignHostBindings', variant: 'default', run: e => e.listForeignHostBindings('00000000-0000-4000-8000-000000000001') },
+    texts: [`SELECT b.worktree_id::text AS worktree_id, b.host_id::text AS host_id,
+       (SELECT s.source_id FROM persistence_source_bindings s WHERE s.worktree_id = b.worktree_id ORDER BY s.source_id COLLATE "C" LIMIT 1) AS source_id
+     FROM persistence_host_bindings b WHERE b.host_id <> $1::uuid ORDER BY b.worktree_id, b.host_id`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:89 graduationBlockers (the bound_source_id column check; at 85ad984039)',
+    case: { method: 'hasOAuthBoundSourceColumn', variant: 'default', run: e => e.hasOAuthBoundSourceColumn() },
+    texts: [`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'oauth_clients' AND column_name = 'bound_source_id') AS present`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:92 graduationBlockers (the dangling OAuth clients; at 85ad984039)',
+    case: { method: 'listDanglingOAuthClients', variant: 'default', run: e => e.listDanglingOAuthClients() },
+    texts: [`SELECT c.client_id, c.client_name, c.bound_source_id
+      FROM oauth_clients c WHERE c.bound_source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = c.bound_source_id) ORDER BY c.client_id COLLATE "C"`],
+  },
+  {
+    from: 'src/core/persistence/mirror-read-only.ts:50 isMirrorOnlyPage (the page\'s database-only reason; at 85ad984039)',
+    case: { method: 'readPageDatabaseOnlyReason', variant: 'default', run: e => e.readPageDatabaseOnlyReason('default', 'notes/a') },
+    texts: ['SELECT database_only_reason FROM pages WHERE source_id=$1 AND slug=$2'],
+  },
+  {
+    from: 'src/core/persistence/unbound-source.ts:181 isUnboundSourcePage (the same statement; at 85ad984039)',
+    case: { method: 'readPageDatabaseOnlyReason', variant: 'unbound', run: e => e.readPageDatabaseOnlyReason('default', 'notes/b') },
+    texts: ['SELECT database_only_reason FROM pages WHERE source_id=$1 AND slug=$2'],
+  },
+  {
+    from: 'src/core/persistence/recovery-resolve.ts:583 readResolutions (the finished resolutions of one preview hash; at 85ad984039)',
+    case: { method: 'listPreviewHashCheckpoints', variant: 'default', run: e => e.listPreviewHashCheckpoints('recovery-resolution', 'H') },
+    texts: ["SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND completed_keys->0->>'preview_hash'=$2 ORDER BY fingerprint COLLATE \"C\""],
+  },
   // The observed-date read of the facts arm and recall's date header (search/evidence-date.ts factObservationDates).
   {
     from: 'src/core/search/evidence-date.ts:110 loadPageDateHeaders, at 4ca2fa285e',
@@ -4450,6 +4555,29 @@ const PINS: Pin[] = [
     // originSql('p') at 85ad984039 (origin-carry.ts:43), spelled in; the caller sent it bounded (jit off, 120 s timeout).
     texts: () => ["SELECT current_setting('jit') AS jit", 'BEGIN READ WRITE; SET LOCAL jit = off; SET LOCAL statement_timeout = 120000', `SELECT p.id, p.source_id, p.slug FROM pages p
       WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND (p.type = 'atom' OR NOT ${privacyPartSql('p')}) ORDER BY p.id`, 'COMMIT'],
+  },
+  {
+    from: 'src/core/persistence/purge-deleted.ts:34 readRederiveHeldConcepts, at 85ad984039',
+    case: { method: 'listRederiveHeldConceptIds', variant: 'default', run: e => e.listRederiveHeldConceptIds() },
+    texts: [`SELECT p.id FROM pages p WHERE p.deleted_at IS NOT NULL AND p.type = 'concept'
+    AND EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text AND n.marked_at = p.deleted_at)`],
+  },
+  {
+    from: 'src/core/persistence/purge-deleted.ts:450 purgeOwedPages, at 85ad984039',
+    case: { method: 'listOwedExpiredPages', variant: 'default', run: e => e.listOwedExpiredPages([1, 2], '72') },
+    texts: () => [`SELECT p.id, p.source_id, p.slug FROM pages p WHERE p.id = ANY($1::int[])
+    AND p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')}
+    AND ${derivedRetirementPurgeHold('p')} AND ${derivedOriginPurgeHold('p')} ORDER BY p.deleted_at, p.id`],
+  },
+  {
+    from: 'src/core/persistence/purge-deleted.ts:494 purgeExpired (the only filter), at 85ad984039',
+    case: { method: 'listExpiredPages', variant: 'default', run: e => e.listExpiredPages('72') },
+    texts: [`SELECT id, source_id, slug FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`],
+  },
+  {
+    from: 'src/core/persistence/purge-deleted.ts:499 purgeExpired (the recheck), at 85ad984039',
+    case: { method: 'listExpiredPageIds', variant: 'default', run: e => e.listExpiredPageIds('72') },
+    texts: [`SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`],
   },
 ];
 
@@ -4582,7 +4710,8 @@ function briefPins(): Pin[] {
 
 /**
  * search/entity-facts.ts newestFacts's statement at efeb078093 (`worldOnly` stands for `worldOnlyFacts(opts.remote)`), with
- * main's ordering: a fact whose `valid_from` lies in the future sorts by `created_at`.
+ * master's ordering at ddbcac0b4e (e821edba7f, #10495): a fact whose `valid_from` is unknown or lies in the future sorts by
+ * `created_at`.
  */
 function pinnedNewestFacts(remote: boolean, worldOnly: boolean, minTrust?: TrustTier): string {
   const visibility = remote ? `${worldOnly ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''} AND ${privateFactFilterForReader('f')}` : '';
@@ -4593,7 +4722,7 @@ function pinnedNewestFacts(remote: boolean, worldOnly: boolean, minTrust?: Trust
         AND f.source != ALL($3::text[])
         ${visibility}
         AND ${projectionEligibleSql('facts', 'f', { floor: minTrust })}
-      ORDER BY (CASE WHEN f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC
+      ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC
       LIMIT 50`;
 }
 
@@ -4619,13 +4748,16 @@ function pinnedTypeProbe(expanded: string[][], scope: { sourceId?: string; sourc
        FROM (SELECT ${probes.map(p => p.sql).join(', ')} OFFSET 0) probe`;
 }
 
-/** search/evidence-delivery.ts selectLongPages size preflight at efeb078093, verbatim; `timeline` is detail other than low. */
+/**
+ * search/evidence-delivery.ts selectLongPages size preflight at efeb078093, verbatim, with master's byte count at ddbcac0b4e
+ * (6d2e6bd3bf, #10516): detail low counts the whole timeline's bytes too. `timeline` is detail other than low.
+ */
 function pinnedLongPageSizes(scope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; excludePrivate?: boolean }, timeline: boolean): string {
   const params: unknown[] = [[3]];
   const filter = pageReadFilter('p', scope, params, true);
   const tl = !timeline ? null : `CASE WHEN COALESCE(p.timeline, '') !~ '\\S' THEN 0 ELSE ${TIMELINE_SEPARATOR.length} + `;
   return `SELECT p.id, char_length(COALESCE(p.compiled_truth, ''))${tl ? ` + ${tl}char_length(p.timeline) END` : ''} AS chars,
-              octet_length(COALESCE(p.compiled_truth, ''))${tl ? ` + ${tl}octet_length(p.timeline) END` : ''} AS bytes FROM pages p
+              octet_length(COALESCE(p.compiled_truth, '')) + ${tl ? `${tl}octet_length(p.timeline) END` : `octet_length(COALESCE(p.timeline, ''))`} AS bytes FROM pages p
         WHERE p.id = ANY($1::int[]) AND ${filter} AND ${servedTextProjectionFilter('p')}${requiresSafeChunks(scope) ? ` AND ${safeChunksFilter('p')}` : ''}`;
 }
 
@@ -4881,7 +5013,9 @@ describe('the expired-credential sweep sends the same statements through an engi
   test('two expired tokens and one expired code', async () => {
     const template = await swept(e => new GBrainOAuthProvider({ sql: sqlQueryForEngine(e) }).sweepExpiredTokens());
     const member = await swept(e => new GBrainOAuthProvider({ sql: sqlQueryForEngine(e), engine: e }).sweepExpiredTokens());
-    expect(template.sent.length).toBe(2);
+    // Master ceaaca6fae (#10485): the sweep also runs sweepExpiredRotations, whose first statement is the
+    // `SELECT to_regclass('oauth_refresh_rotations') IS NOT NULL AS ready` probe (no table answers here), so three statements.
+    expect(template.sent.length).toBe(3);
     expect(template.count).toBe(3);
     expect({ ...member, sent: member.sent.map(s => ({ ...s, params: s.params.map(() => 'now') })) })
       .toEqual({ ...template, sent: template.sent.map(s => ({ ...s, params: s.params.map(() => 'now') })) });
@@ -4955,9 +5089,11 @@ describe('the OAuth code flow and the token grant send the same statements throu
   test('begin, decide, the code lookup, exchangeCode, refresh and clientCredentials', async () => {
     const template = await sentBy('flow-template', flow(false));
     const member = await sentBy('flow-member', flow(true));
+    // exchangeCode (after the code delete) and refresh (after the client lock) ask whether the brain has refresh families
+    // (master's to_regclass probe, ceaaca6fae #10485); the fake never answers ready, so nothing caches it.
     expect(template.map(s => s.text.trim().split(/\s+/).slice(0, 3).join(' '))).toEqual([
       'SELECT * FROM', 'SELECT * FROM', 'INSERT INTO oauth_codes', 'SELECT * FROM', 'SELECT * FROM',
-      'DELETE FROM oauth_codes', 'INSERT INTO oauth_tokens', 'INSERT INTO oauth_tokens', 'SELECT * FROM', 'SELECT * FROM', 'DELETE FROM oauth_tokens',
+      'DELETE FROM oauth_codes', "SELECT to_regclass('oauth_refresh_rotations') IS", 'INSERT INTO oauth_tokens', 'INSERT INTO oauth_tokens', 'SELECT * FROM', "SELECT to_regclass('oauth_refresh_rotations') IS", 'SELECT * FROM', 'DELETE FROM oauth_tokens',
       'INSERT INTO oauth_tokens', 'INSERT INTO oauth_tokens', 'SELECT * FROM', 'INSERT INTO oauth_tokens', 'SELECT code_challenge FROM']);
     expect(member).toEqual(template);
   });

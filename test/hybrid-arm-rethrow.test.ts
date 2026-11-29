@@ -211,20 +211,13 @@ describe('no PGLite or Postgres path raises engine_capability_missing', () => {
     // mcp/engine-access-refusal.ts refuses a remote caller only on an engine without `access_control`; PGLite and Postgres report it,
     // so they never reach that call (pinned by the next test). core/access/handover.ts raises it the same way: a handover's apply and undo
     // refuse on a brain without raw SQL before they write (refuseHandoverWrites).
-    expect(callers.sort()).toEqual(['core/access/handover.ts', 'core/persistence/skill-activation.ts', 'core/persistence/topology-stop.ts',
-      'core/shared-skills/publication.ts', 'core/sql-engine-kind.ts', 'mcp/engine-access-refusal.ts']);
-    // Each shared-skill call sits behind isRustBrain, so a PGLite or Postgres brain never reaches it.
+    expect(callers.sort()).toEqual(['core/access/handover.ts', 'core/persistence/topology-stop.ts', 'core/sql-engine-kind.ts',
+      'mcp/engine-access-refusal.ts']);
+    // Shared-skill publish and activation no longer raise it: since the Rust skill-adoption follow-up (PR 10527) a swapped
+    // Rust brain runs both through core/shared-skills/rust-publication.ts behind isRustBrain.
     // test-reads-source-ok[structural]: the guard proves where the only raiser is called from, which no runtime probe can show.
-    const read = (rel: string) => readFileSync(join(root, rel), 'utf8');
-    const publication = read('core/shared-skills/publication.ts');
-    expect(publication.match(/\bcapabilityMissing\s*\(/g)).toHaveLength(1);
-    expect(publication).toContain("if (isRustBrain(ctx.engine)) throw capabilityMissing('persistence_journal', 'adoptSharedSkillpack');");
-    const activation = read('core/persistence/skill-activation.ts');
-    expect(activation.match(/\bcapabilityMissing\s*\(/g)).toHaveLength(1);
-    const onRust = activation.slice(activation.indexOf('async function activateOnRust('));
-    expect(onRust.slice(0, onRust.indexOf('\n}\n'))).toContain("throw capabilityMissing('persistence_journal', 'activateSharedSkillPersistence')");
-    expect(activation.match(/\bactivateOnRust\(/g)).toHaveLength(2);
-    expect(activation).toContain('if (isRustBrain(engine)) return activateOnRust(engine, options, quiescence);');
+    const publication = readFileSync(join(root, 'core/shared-skills/publication.ts'), 'utf8');
+    expect(publication).toContain('if (isRustBrain(ctx.engine)) return writeResponse(await publishOnRust(ctx, admission));');
   });
 
   test('the MCP remote-caller refusal never fires on PGLite or Postgres', () => {

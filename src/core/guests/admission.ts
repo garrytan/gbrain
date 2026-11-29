@@ -124,10 +124,10 @@ export function guestNoteNotYours(slug: string): OperationError {
  * A remote delete of a page in a guest source: refused when the owner promoted it (guest_promotions) and when its guest
  * mark names another writer than `principal` (a writer deletes only what it saved). Checked at submission and in publication.
  */
-export async function refuseRemoteGuestDelete(exec: Pick<BrainEngine, 'executeRaw' | 'readGuestDeleteRow' | 'ownsSchemaTables'>, sourceId: string, slug: string, principal: Principal): Promise<void> {
-  const page = await exec.readGuestDeleteRow(sourceId, slug).catch(e => schemaBehindGuests(exec, e));
-  if (page.hidden) throw guestSourcesUnreadable(sourceId);
-  if (!page.guest && !page.kept) return;
+export async function refuseRemoteGuestDelete(exec: Pick<BrainEngine, 'executeRaw' | 'ownsSchemaTables' | 'readGuestDeleteCheck'>, sourceId: string, slug: string, principal: Principal): Promise<void> {
+  const page = await exec.readGuestDeleteCheck(sourceId, slug).catch(e => schemaBehindGuests(exec, e));
+  if (page?.hidden) throw guestSourcesUnreadable(sourceId);
+  if (!page?.guest && !page?.kept) return;
   if (page.kept) throw guestPagePromoted(slug);
   if (page.writer !== principalKey(principal)) throw guestNoteNotYours(slug);
 }
