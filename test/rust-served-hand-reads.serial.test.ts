@@ -10,12 +10,16 @@
  *    - getPage of a private page and of a page readable only by another member, with the flag missing and false, answers
  *      null for the caller; a page whose readers name the caller, and an open page, still answer their text (the caller
  *      is a plain member under the access record her bound credential gets, as in process);
+ *    - getPage reads only the sources of the call's member claim (SOURCE_CASES): a scalar grant narrows like an
+ *      allowlist, a scope outside the grant reads nothing, and a call with no claim reads nothing; a remote operation's
+ *      engine calls carry the caller's claim, so its reads keep their own source;
  *    - getAllConfig (the whole config table, across every caller) is refused for a remote caller;
  *    - the hand reads that read across every caller with no scope a server can narrow, and that no remote operation
  *      reaches, are refused for a remote caller (UNSCOPED_UNREACHED);
  *    - a remote request's config snapshot on the served client never asks for the whole table (the client would refuse
  *      it), so the request reads config per key with no refusal on its way; a local caller's snapshot still takes it.
- * 2. Fails on: a server that runs getPage with the privacy flag the client sent, or that serves getAllConfig or an
+ * 2. Fails on: a server that runs getPage with the privacy flag or sources the client sent, that reads every source for
+ *    a scalar grant or for a call with no claim, a client whose remote operation sends no claim, or a server that serves getAllConfig or an
  *    UNSCOPED_UNREACHED member to a remote caller; a config snapshot that sends getAllConfig for a remote caller.
  * 3. Seam: none below the engine: a real owner, a real v3 listener, a real served client, raw frames through the client.
  */
@@ -36,7 +40,10 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { loadConfigSnapshot } from '../src/core/config-snapshot.ts';
-import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
+import { finalizeOperation } from '../src/core/operation-load.ts';
+import type { Operation } from '../src/core/ops/contract.ts';
+import { createRustSource, loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
@@ -57,18 +64,43 @@ type Conn = {
 };
 type Outcome = { code: string; value: unknown };
 const settle = (p: Promise<unknown>): Promise<Outcome> => p.then(value => ({ code: 'ok', value }), (e: { code?: string; message?: string }) => ({ code: e.code ?? String(e.message), value: null }));
-/** A remote caller: the plain member alice-example, under the access record her bound credential gets. */
-const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess(aliceAccess as never, fn));
+/** alice-example's own claim: her credential's scalar grant, the source `default`. */
+const ALICE_CLAIM: MemberClaim = { clientId: 'alice-client', sourceId: 'default', allowedSources: null };
+/** A remote caller: the plain member alice-example, under the access record her bound credential gets, with `claim`. */
+const asAlice = <T>(fn: () => Promise<T>, claim: MemberClaim | null = ALICE_CLAIM) =>
+  withRemoteCaller(true, () => withCallerAccess(aliceAccess as never, () => withMemberClaim(claim, fn)));
 
-/** The member sent as alice-example on an ordinary frame and inside a transaction she holds. */
-async function sendMember(member: string, args: unknown[]): Promise<{ plain: Outcome; held: Outcome }> {
+/** The member sent as alice-example (with `claim`) on an ordinary frame and inside a transaction she holds. */
+async function sendMember(member: string, args: unknown[], claim: MemberClaim | null = ALICE_CLAIM): Promise<{ plain: Outcome; held: Outcome }> {
   const conn = servedConnectionOf(client) as unknown as Conn;
-  const plain = await asAlice(() => settle(conn.request('call', member, args)));
-  const ref = await asAlice(() => conn.txn('begin', {})) as string;
+  const plain = await asAlice(() => settle(conn.request('call', member, args)), claim);
+  const ref = await asAlice(() => conn.txn('begin', {}), claim) as string;
   try {
-    return { plain, held: await asAlice(() => settle(conn.request('call', member, args, { txn: ref }))) };
-  } finally { await asAlice(() => conn.txn('rollback', { txn: ref })).catch(() => undefined); }
+    return { plain, held: await asAlice(() => settle(conn.request('call', member, args, { txn: ref })), claim) };
+  } finally { await asAlice(() => conn.txn('rollback', { txn: ref }), claim).catch(() => undefined); }
 }
+
+/** The text a getPage outcome shows: its body, `null`, or the refusal code. */
+const pageText = (out: Outcome): string => out.code !== 'ok' ? out.code : out.value === null ? 'null' : String((out.value as { compiled_truth?: unknown }).compiled_truth);
+
+/**
+ * getPage source cases: [label, slug, options the client sent, the claim the call carries, the text the caller must
+ * get]. `notes/open` lives in `default`, `notes/team` in `team`. The server narrows the sources to the claim's grant as
+ * in process (ops/context.ts sourceScopeOpts): a non-empty allowlist, else the claim's scalar source; a call with no
+ * claim names no grant, so it reads nothing.
+ */
+const SOURCE_CASES: ReadonlyArray<[string, string, Record<string, unknown>, MemberClaim | null, string]> = [
+  ['scalar grant, no scope, own source', 'notes/open', {}, ALICE_CLAIM, 'Open text.'],
+  ['scalar grant, no scope, other source', 'notes/team', {}, ALICE_CLAIM, 'null'],
+  ['scalar grant, sourceId outside it', 'notes/team', { sourceId: 'team' }, ALICE_CLAIM, 'null'],
+  ['scalar grant, sourceIds outside it', 'notes/team', { sourceIds: ['team'] }, ALICE_CLAIM, 'null'],
+  ['scalar grant on team, no scope', 'notes/team', {}, { ...ALICE_CLAIM, sourceId: 'team' }, 'Team text.'],
+  ['no claim, no scope', 'notes/open', {}, null, 'null'],
+  ['no claim, sourceId', 'notes/open', { sourceId: 'default' }, null, 'null'],
+  ['allowlist, empty intersection', 'notes/team', { sourceIds: ['team'] }, { ...ALICE_CLAIM, allowedSources: ['default'] }, 'null'],
+  ['allowlist wins over a conflicting scalar', 'notes/team', {}, { ...ALICE_CLAIM, sourceId: 'default', allowedSources: ['team'] }, 'Team text.'],
+  ['allowlist, sourceId outside it', 'notes/open', { sourceId: 'default' }, { ...ALICE_CLAIM, allowedSources: ['team'] }, 'null'],
+];
 
 /**
  * Hand reads with no scope a server can narrow, which read across every caller, and which no remote operation reaches
@@ -103,6 +135,8 @@ describeAddon('served hand reads with hostile scope arguments', () => {
     await owner.putPage('notes/bob', NOTE('Bob', 'Bob text.', { readable_by: ['bob-example'] }));
     await owner.setConfig('h0.snapshot_key', 'snapshot-value');
     await owner.putPage('notes/alice', NOTE('Alice', 'Alice text.', { readable_by: ['alice-example'] }));
+    await createRustSource(owner, 'team', {});
+    await owner.putPage('notes/team', NOTE('Team', 'Team text.'), { sourceId: 'team' });
     await addMember(owner, 'dana-member');
     await setOwner(owner, 'dana-member');
     await addMember(owner, 'alice-example');
@@ -130,7 +164,7 @@ describeAddon('served hand reads with hostile scope arguments', () => {
       for (const [flag, opts] of [['missing', {}], ['false', { excludePrivate: false }]] as const) {
         const { plain, held } = await sendMember('getPage', [slug, opts]);
         for (const [route, out] of [['frame', plain], ['txn', held]] as const) {
-          got[`${slug} ${flag} ${route}`] = out.code !== 'ok' ? out.code : out.value === null ? 'null' : String((out.value as { compiled_truth?: unknown }).compiled_truth);
+          got[`${slug} ${flag} ${route}`] = pageText(out);
         }
       }
     }
@@ -139,6 +173,28 @@ describeAddon('served hand reads with hostile scope arguments', () => {
       for (const flag of ['missing', 'false']) for (const route of ['frame', 'txn']) want[`${slug} ${flag} ${route}`] = text;
     }
     expect(got).toEqual(want);
+  });
+
+  test('getPage reads only the sources of the call\'s claim, on both routes', async () => {
+    const got: Record<string, string> = {};
+    const want: Record<string, string> = {};
+    for (const [label, slug, opts, claim, text] of SOURCE_CASES) {
+      const { plain, held } = await sendMember('getPage', [slug, opts], claim);
+      got[label] = `${pageText(plain)} | ${pageText(held)}`;
+      want[label] = `${text} | ${text}`;
+    }
+    expect(got).toEqual(want);
+  });
+
+  test('a remote operation\'s engine calls carry the caller\'s claim, so its getPage reads its own source', async () => {
+    const op = {
+      name: 'h0_claim_probe', description: 'test op', params: {}, scope: 'read',
+      handler: async (ctx: { engine: RustEngine }, p: { slug: string }) => pageText(await settle(ctx.engine.getPage(p.slug, {}))),
+    } as unknown as Operation;
+    finalizeOperation(op);
+    const run = (sourceId: string, slug: string) => asAlice(() => op.handler({ engine: client, remote: true, sourceId,
+      auth: { token: 't', clientId: 'alice-client', scopes: ['read'] } } as never, { slug } as never) as Promise<string>, null);
+    expect({ own: await run('team', 'notes/team'), other: await run('default', 'notes/team') }).toEqual({ own: 'Team text.', other: 'null' });
   });
 
   test('getAllConfig is refused for a remote caller on both routes', async () => {
