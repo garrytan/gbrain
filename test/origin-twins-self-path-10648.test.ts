@@ -116,8 +116,10 @@ for (const backend of testBackends()) {
       expect(await row(engine, RAW)).toMatchObject({ source_path: FILE, deleted_at: null });
     }), 180_000);
 
-    test('twins under different folder rules hold the group (visibility_differs), though both are restricted', () => brain(async ({ engine }) => {
+    test('twins under different folder rules hold the group (visibility_differs), though both are restricted', () => brain(async ({ engine, root }) => {
       expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+      git(root, 'config', 'user.name', 'Example');
+      git(root, 'config', 'user.email', 'example@example.invalid');
       const page = { type: 'concept' as const, title: 'Example', compiled_truth: 'A synthetic note.', timeline: '', frontmatter: {} };
       await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
         for (const slug of ['open/example', 'kept/example']) await tx.putPage(slug, { ...page, content_hash: crypto.randomUUID() }, { sourceId: 'default' });
