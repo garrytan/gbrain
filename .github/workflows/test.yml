@@ -1418,9 +1418,15 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-browsers-${{ runner.os }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
-      - name: Install the pinned Chromium browser and OS dependencies (bounded, retried once)
+      # No --with-deps: the runner image already has every library the headless
+      # shell loads, so that flag only apt-installed nine optional CJK, Thai and
+      # X11 font packages the suite never renders, and an Ubuntu mirror outage
+      # held it for the whole budget (2026-11-29). A library missing from a
+      # future image fails the first launch with Playwright's own list of what
+      # to install.
+      - name: Install the pinned Chromium browser (bounded, retried once)
         timeout-minutes: 10
-        run: bun scripts/ci-bounded-run.ts --idle-s 120 --total-s 560 --retry-s 10 --hint "an apt mirror or browser CDN stall; this normally takes 15-50s" -- bunx playwright install --with-deps --only-shell chromium
+        run: bun scripts/ci-bounded-run.ts --idle-s 120 --total-s 560 --retry-s 10 --hint "a browser CDN stall; this normally takes 15-50s" -- bunx playwright install --only-shell chromium
       - name: Save the pinned Chromium browser
         if: steps.playwright-browsers.outputs.cache-hit != 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3

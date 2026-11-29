@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { FollowChild } from '../../src/shadow/follow-child.ts';
+import * as fingerprints from '../../src/shadow/fingerprints.ts';
 import * as followStatus from '../../src/shadow/follow-status.ts';
 import { buildFollowStatus, readFollowerFile, readPasses } from '../../src/shadow/follow-status.ts';
 import { rowDigest, sortKey } from '../../src/shadow/follow-digest.ts';
@@ -38,7 +39,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5)); // a pass r
 const status = (rig: FollowRig) => { rig.child.tick(); return buildFollowStatus(rig.dir, STATE); };
 
 export function defineFollowScenarios(ctx: FollowScenarioContext): void {
-  async function rig(opts: { dirty?: (relation: string) => void } = {}): Promise<FollowRig> {
+  async function rig(opts: { dirty?: (relation: string) => void; retryMs?: { first: number; max: number } } = {}): Promise<FollowRig> {
     const primary = ctx.primary();
     await fillSeedFixture(primary);
     const r = await openFollowRig(primary, ctx.addon(), ctx.tempDir(), ctx.kind, opts);
@@ -212,6 +213,225 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const full = await r.reconciler.run('full');
         expect(full.repaired_by_relation).toEqual({});
       } finally { await r.close(); }
+    }, 90_000);
+
+    test('a fact a transaction wrote is fingerprint-checked by the pass that repairs it', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        const before = status(r).fingerprints;
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Bob likes C++ and .NET, v3.5.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBeUndefined();
+        expect(pass.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        const s = status(r).fingerprints;
+        expect(s.relation_level_fact_writes ?? 0).toBeGreaterThan(before.relation_level_fact_writes ?? 0);
+        expect(s.checked_rows).toBeGreaterThan(before.checked_rows);
+        expect(s.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a fact row reconcile repairs counts a fingerprint mismatch when the store fingerprints it differently', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => texts.map(() => ({ fingerprint: 'differs', fingerprint_v1: 'differs' })) as never);
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Carol ships widgets weekly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBeUndefined();
+        expect(status(r).fingerprints.mismatches).toBeGreaterThanOrEqual(1);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a failed fingerprint check of a repaired fact names the error, restores no coverage, and the next full pass repairs and checks it again', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        let refuse = true;
+        const asked: string[][] = [];
+        // Refuses only the repaired fact, so the probe the dirty pass runs still passes and cannot be what keeps coverage invalid.
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Dana reviews budgets monthly.')) {
+            asked.push(texts);
+            if (refuse) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          }
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Dana reviews budgets monthly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBe('fact_fingerprint:store_refused');
+        expect(status(r).fingerprints.checked_rows).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // A transient failure: the next full pass finds the interval still different, repairs it and checks the fact again.
+        refuse = false;
+        await tick();
+        const full = await r.reconciler.run('full');
+        expect(full.error).toBeUndefined();
+        expect(asked.length).toBe(2);
+        expect(full.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a full pass stopped after a failed fact check leaves the fact for the resumed pass, which repairs and checks it before coverage returns', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        let refuse = true;
+        const asked: string[][] = [];
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Erin audits invoices quarterly.')) {
+            asked.push(texts);
+            if (refuse) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          }
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Erin audits invoices quarterly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        // The scheduled pass repairs everything but the refused fact, so the full pass below has nothing else to repair
+        // (a stopped pass with a repair goes on record and is not resumed).
+        expect((await scheduledPass(r, dirtied)).error).toBe('fact_fingerprint:store_refused');
+        await tick();
+        // A full pass whose fact check fails again, then the process closes at its next read of the store.
+        let failed = false;
+        let small: Reconciler;
+        const stopping = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+          if (failed && (method === 'relationDigest' || method === 'allocatorCheck')) small.stop();
+          try { return await r.rpc<T>(method, args); } finally { if (method === 'factCheck') failed = true; }
+        };
+        small = new Reconciler({ dir: r.dir, reads: base, rpc: stopping, follower: r.follower, intervalRows: 2 });
+        const stopped = await small.run('full', undefined, { resume: true });
+        expect(stopped.error).toBe('stopped');
+        expect(asked.length).toBe(2);
+        expect(existsSync(join(r.dir, 'reconcile', 'progress.json'))).toBe(true);
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // The next process continues the same pass: it reads the fact's interval again, repairs and checks it.
+        refuse = false;
+        const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(resumed.id).toBe(stopped.id);
+        expect(resumed.error).toBeUndefined();
+        expect(asked.length).toBe(3);
+        expect(resumed.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    /** Waits, at most `ms`, for `find` to return something; fails the test when it never does. */
+    async function waitFor<T>(find: () => T | null | undefined, ms: number): Promise<T> {
+      const until = Date.now() + ms;
+      for (;;) {
+        const found = find();
+        if (found) return found;
+        if (Date.now() > until) throw new Error(`nothing found within ${ms} ms`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+
+    test('a dirty pass whose fact check fails queues its relations again, and the retry repairs and checks the fact and restores coverage', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation), retryMs: { first: 50, max: 200 } });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        let refuse = true;
+        const asked: string[][] = [];
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Hana sorts receipts weekly.')) {
+            asked.push(texts);
+            if (refuse) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          }
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Hana sorts receipts weekly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBe('fact_fingerprint:store_refused');
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // A transient failure. No new write and no full pass follow: the reconciler's own retry repairs and checks the fact.
+        refuse = false;
+        const retried = await waitFor(() => readPasses(r.dir).find((p) => p.kind === 'dirty' && p.id !== pass.id && p.started_at >= pass.finished_at), 10_000);
+        expect(retried.error).toBeUndefined();
+        expect(retried.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(asked.length).toBe(2);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a store that keeps refusing the fact check is retried after a doubling delay that stops growing at its cap, never in a hot loop', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation), retryMs: { first: 40, max: 120 } });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Ivan files reports nightly.')) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Ivan files reports nightly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        expect((await scheduledPass(r, dirtied)).error).toBe('fact_fingerprint:store_refused');
+        const failed = await waitFor(() => {
+          const refused = readPasses(r.dir).filter((p) => p.kind === 'dirty' && p.error === 'fact_fingerprint:store_refused');
+          return refused.length >= 6 ? refused : null;
+        }, 20_000);
+        r.reconciler.stop();
+        await r.reconciler.idle(10_000);
+        // Each retry starts at least its delay after the failed pass before it ended: 40, 80, then the 120 cap.
+        const gaps = failed.slice(1, 6).map((p, i) => Date.parse(p.started_at) - Date.parse(failed[i]!.finished_at));
+        expect(gaps[0]!).toBeGreaterThanOrEqual(39);
+        expect(gaps[1]!).toBeGreaterThanOrEqual(79);
+        for (const gap of gaps.slice(2)) expect(gap).toBeGreaterThanOrEqual(119);
+        // Capped: an uncapped doubling would wait 640 ms before the fifth retry.
+        expect(gaps[4]!).toBeLessThan(480);
+        // A stopped reconciler schedules no more retries.
+        const count = readPasses(r.dir).length;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(readPasses(r.dir).length).toBe(count);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a primary that gains the fingerprint functions while the reconciler runs has the next facts it repairs checked', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      const original = fingerprints.hasFingerprintFunctions;
+      let absent = true; // an older schema first, then an online upgrade adds the functions
+      const lookup = spyOn(fingerprints, 'hasFingerprintFunctions').mockImplementation(async (tx) => (absent ? false : original(tx)));
+      try {
+        const write = (fact: string) => r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact, entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        await write('Frank tracks shipments daily.');
+        expect((await scheduledPass(r, dirtied)).error).toBeUndefined();
+        const before = status(r).fingerprints.checked_rows;
+        absent = false;
+        await write('Grace plans releases monthly.');
+        expect((await scheduledPass(r, dirtied)).error).toBeUndefined();
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThan(before);
+      } finally { lookup.mockRestore(); await r.close(); }
     }, 90_000);
 
     // Not tested here, by design (residual F4): a pass that repairs a table a transaction wrote counts as an unknown writer

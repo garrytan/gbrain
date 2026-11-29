@@ -1,10 +1,12 @@
 # Brain markdown format: contract for the Rust port
 
 Source: gbrain at commit 8bbfd0b5e8 (VERSION 0.60.733.0), with facts refreshed to
-master `116d737413` (VERSION 0.60.769.0, 2026-11-24). Paths are relative to
+master `116d737413` (VERSION 0.60.769.0, 2026-11-24) and then to master `d97ddd139c`
+(2026-11-29, VERSION `0.60.786.0`; full sha `d97ddd139cf327a8ea86631be36ef6cd7706d85b`). Paths are relative to
 the gbrain repo root (gbrain (`github.com/garrytan/gbrain`)) unless absolute. Line numbers on
-facts that did not change come from the working tree at `8bbfd0b5e8`. New or changed
-facts cite `116d737413`.
+facts that did not change come from the working tree at `8bbfd0b5e8` or `116d737413`,
+as each citation says. New or changed facts cite `d97ddd139c`, unless the
+citation names another pin.
 
 Where this doc says "probe", the claim was checked by running the repo's own
 modules under bun (local probe scripts, not committed, read-only; nothing in
@@ -160,8 +162,12 @@ and `node_modules` and keeps `.md` only (`src/core/disk-walk.ts:38-60`).
   `reports/drift-` (`storage-config.ts:469-484`).
 - Effect of `db_only` on git: sync appends a managed block headed
   `# Auto-managed by gbrain (db_only directories)` to the root `.gitignore`
-  (`src/commands/sync/gitignore.ts:178`). It is skipped when
-  `GBRAIN_NO_GITIGNORE=1` (`gitignore.ts:64`) or when the repo is a submodule.
+  (`src/commands/sync/gitignore.ts:180`, `d97ddd139c`). A `db_only` directory with
+  no inner slash is written anchored to the repo root (`/decisions/`), and a nested
+  one is written as is (`gitignore.ts:169`).
+  An existing plain or anchored line for the same directory is not added again. It
+  is skipped when `GBRAIN_NO_GITIGNORE=1` (`gitignore.ts:64`) or when the repo is a
+  submodule.
 
 ### 1.5 Sidecars, attachments, redirects
 
@@ -364,7 +370,7 @@ stored frontmatter.
 | `event_date` | date | Top of the effective-date chain (`effective-date.ts`). | Meeting and event pages. |
 | `published` | date | Effective-date chain, after `date`. | Writing pages. |
 | `visibility` | string | Page privacy reads only the stored key `visibility` whose value is exactly lowercase `private` (`src/core/persistence/visibility-request.ts`, `keptPrivate`). A spelling like `Private` or a list is held `visibility_noncanonical` on sync and import (`:73-77`; `import-file.ts:351`). | PROTECTED key. |
-| `readable_by` | list of identities | Guest pages: `GUEST_FRONTMATTER_KEYS` and the `readable_by` rule (`src/core/guests/admission.ts:28`, `:179`). Page access reads only this exact lowercase key. A page whose frontmatter spells it another way (`Readable_By`, `readable-by`, `readableBy`, `readable by`) is held `readers_noncanonical` on sync and import, even when the exact key is also present (`noncanonicalReadersHold`, `src/core/persistence/readers-request.ts:135`; `src/core/import-file.ts:1060`; `src/core/import-screen.ts:446`; `src/commands/sync/holds.ts:175`, all at `116d737413`). | PROTECTED key. |
+| `readable_by` | list of identities | Guest pages: `GUEST_FRONTMATTER_KEYS` and the `readable_by` rule (`src/core/guests/admission.ts:28`, `:179`). Page access reads only this exact lowercase key. A page whose frontmatter spells it another way (`Readable_By`, `readable-by`, `readableBy`, `readable by`) is held `readers_noncanonical` on sync and import, even when the exact key is also present (`noncanonicalReadersHold`, `src/core/persistence/readers-request.ts:135`; `src/core/import-file.ts:1075`; `src/core/import-screen.ts:447`; `src/commands/sync/holds.ts:175`, all at `d97ddd139c`). | PROTECTED key. |
 | `trust_tier` | string | Marker stamped by below-owner writes. Excluded from the content hash (`src/core/utils.ts:94-96`). | PROTECTED key. |
 | `id` | string | Identity key for identity dedup and rename identity (`src/core/sync-rename-identity.ts:1-30`). | IDENTITY key; a duplicate is never resolved. |
 | `source_id`, `source_slug`, `source_path` | string | Provenance and identity. `source_id` is an IDENTITY key. | Observed in 2-3 readers each. |
@@ -376,8 +382,111 @@ stored frontmatter.
 | `pinned_question` | string | Question-page marker (`src/core/questions/pages.ts`). PROTECTED. | |
 | `synthesized_by`, `derived_from`, `concepts`, `captured_via`, `event`, `access`, `confidentiality` | mixed | PROTECTED keys (`src/core/frontmatter-recovery.ts:28`). Never rewritten or guessed by recovery. | |
 | `company`, `companies`, `founded`, `key_people`, `partner`, `investors`, `lead`, `attendees`, `sources`, `source`, `related`, `see_also` | string or list | Link fields, mapped to typed links (`FRONTMATTER_LINK_MAP`, `src/core/link-extraction.ts:1645-1670`). Values may be wrapped in `[[...]]` (`unwrapWikilink`, `:1983`). | Section 4. |
+| `scope`, `status`, `rule`, `corrects`, `attribution`, `receipt`, `checks` | string, list | Standing-rule pages (`type: rule`, slug `rules/<scope>/<name>`). The fields and their rules are in the next subsection. | Only `rules/` slugs are rules. |
+| `kind`, `about`, `due`, `cadence`, `recurs`, `on`, `amount`, `currency`, `household_audience`, `household_role` | mixed | Household pages (`type: household`) and subject pages (`household_role`). Next subsection. | Frontmatter only; a household page has no extra file section. |
 | `supersedes`, `status`, `retired_by`, `promoted_from`, `guest_group`, `guest_sender`, `saved_at` | mixed | Observed in readers (`import-file.ts:28` for guest keys). | Semantics not covered here. |
 | `raw_transcript`, `transcript_import`, `transcript_archive` | mixed | Transcript import provenance. | Not covered here. |
+
+#### Standing-rule and household pages
+
+Both are ordinary markdown pages with a `type:` value and frontmatter keys. The
+parser and the content hash treat them like any other page; the extra rules sit
+in write admission (`importFromContent` calls both gates, `src/core/import-file.ts:492`).
+
+Standing rule (`src/core/rules/record.ts`, `d97ddd139c`):
+
+- Slug `rules/<scope>/<name>` with scope `me` or `team` (`RULE_SCOPES`, `:13`).
+  `ruleSlugOf` accepts `^(me|team)/([a-z0-9][a-z0-9-]{0,79})$` (`:51-55`).
+  `ruleName` is the text lowercased, runs of other characters turned to `-`, cut
+  to 48 characters, plus `-` and the first 6 hex digits of a sha256 of the text
+  (with a per-member salt when one is given) (`:58-61`).
+- Frontmatter written by `renderRulePage` (`:111-118`) in this order: `scope`,
+  `status`, `rule`, `corrects` (only when set), `attribution`, `receipt`, `checks`
+  (only when not empty), `visibility` (`private`, only when set), `readable_by`
+  (only when set). Type is `rule` and the title is the rule text cut to 80
+  characters. The body is `# <rule text>` plus one fixed sentence per status.
+- `status` is `proposed`, `active` or `retired`. The moves allowed are
+  `proposed` to `active` or `retired`, and `active` to `retired`; `retired` is
+  final (`RULE_TRANSITIONS`, `:18`). `RULE_TEXT_MAX` is 300 characters and
+  `RULE_CHECKS_MAX` is 5 (`:19-20`).
+- `readRule` (`:75-92`) returns nothing unless the type is `rule`, the slug starts
+  with `rules/`, `scope` and `status` are valid, the slug starts with
+  `rules/<scope>/`, and `rule` is a non-empty string. A page that fails this is an
+  ordinary page.
+- `ruleDigest` is a sha256 of `JSON.stringify([slug, scope, text, corrects, checks])`
+  (`:95-97`). Status and attribution are not in it. A confirmation also has to match the
+  rule's current revision (`src/core/rules/section.ts:39`).
+- Admission (`src/core/rules/admission.ts`). For a slug under `rules/`, a write
+  from any path (put_page, sync, import) that makes a disallowed status change is
+  refused `rule_transition` (`ruleWriteAdmission`, `:65-71`). This check runs only
+  when the stored page is live, both page types are `rule`, and both statuses are
+  recognized. A missing or unrecognized status, removal of the rule type, or a
+  deleted stored page does not trigger it. Other admission gates still apply.
+  A remote write that names a `rules/` slug is refused `rule_owner_only` unless it
+  runs inside the rule-writer scope that the `correct` verb and `gbrain rules` use
+  (`assertRuleSlugWrite`, `:41-45`). A remote page outside `rules/` is refused if
+  its incoming or stored type is `rule`, and this frontmatter check has no
+  rule-writer exception (`admitRuleFrontmatter`, `:49-52`).
+- No dedicated fact writer, local or remote, targets a rule page: `refuseRuleFactTarget`
+  (`:30-33`) is called from `src/core/facts/fence-write.ts:342`,
+  `src/core/facts/fence-fact-append.ts:156` and `:178`, `src/core/facts/write-single.ts:129`
+  and `src/core/persistence/memory-prepare.ts:82`. An automatic fact writer whose
+  entity resolves to a rule page leaves the fact unlinked (`offRulePage`, `:36`).
+- A team rule page never takes its writer's readers (`isTeamRuleSlug`,
+  `record.ts:43`).
+- Session start. Only active rules whose current revision and `ruleDigest` the
+  owner confirmed render, with at most 30 rules and 1500 characters
+  (`RULES_SECTION_MAX_RULES`, `RULES_SECTION_MAX_CHARS`, `src/core/rules/section.ts:16-17`),
+  and only when config `rules.session_start` is `on` (`:19`). Whether a rule
+  of scope `me` reaches a reader other than its owner and the members named in
+  `readable_by` is in `section.ts` (not re-verified here).
+
+Household page (`src/core/household/record.ts`, `d97ddd139c`):
+
+- `type: household`, with `kind` one of `supply`, `birthday`, `bill`, `deadline`,
+  `appointment`, `return`, `credit` (`HOUSEHOLD_KINDS`, `:11`). `status` is `active`
+  (the default when absent), `paused`, `done` or `archived`; the moves are
+  `active` to `paused`, `done` or `archived`, `paused` to `active` or `archived`,
+  `done` to `archived`, and `archived` is final (`:13-18`).
+- Other keys read by `readHouseholdRecord` (`:164-224`): `title`, `about` (a list
+  of subject page slugs), `handled_by`, `cadence` (a number of days, or `<n>d`,
+  `w`, `m`, `y`, at most 3660 days), `last_done`, `due`, `done_through`
+  (calendar dates `YYYY-MM-DD`, checked for a real day), `recurs` (`none`,
+  `weekly`, `monthly`, `quarterly`, `yearly`), `on` (`MM-DD`), `gift`, `gift_for`
+  (a year), `lead_days` (0 to 365), `amount` with a three-letter `currency`, and
+  `proposed_action`. A `bill`, `deadline`, `return` or `credit` needs `due`; a
+  `birthday` needs `on`; a `supply` or `appointment` needs `cadence` or `due`. An invalid record is returned with the field and the fix and
+  is never held or refused on read.
+- A subject page (a person, pet or home) is classified by its own frontmatter key
+  `household_role`, one of `adult`, `child`, `helper`, `pet`, `home`, `other`
+  (`HOUSEHOLD_ROLES`, `:26`). A page with any other value, or none, is
+  unclassified, and a household record about an unclassified subject is adults only.
+- Write admission (`householdWriteAdmission`, `src/core/household/placement.ts:276-294`)
+  runs when the incoming or the stored page has type `household`, or either carries
+  `household_role` (`import-file.ts:492`). It refuses a status move the table does
+  not allow (`household_transition`), and refuses a record holding something shaped
+  like a full account or card number (`account_number_key`: a frontmatter key named
+  like one, or a 13 to 19 digit run that passes the Luhn check, or a run of 10 or
+  more digits; `record.ts:111-132`, `placement.ts:165-175`).
+- It then rewrites `household_audience` (`adults` or `shared`) and `readable_by` from
+  the placement table (`placeHouseholdFrontmatter`, `:197-221`). The table maps
+  `bill` and `credit` to `household/money/<kind>/` and `return` to
+  `household/returns/`, all adults only; `supply`, `appointment`, `birthday` and
+  `deadline` are shared (a deadline tagged `school` goes to `household/school/`);
+  and a record about a subject with role `child` goes to `household/kids/<kind>/`
+  and is adults only (`PLACEMENT`, `:33-41`, `placeRecord`, `:53-62`). The folder is a
+  default and a record is never moved. On a brain that serves one person, the table
+  supplies no `readable_by` list. An authored list is kept as written, and
+  otherwise the key is removed. On a brain that serves several people, an authored
+  list is kept only within the table's readers and is never widened
+  (`src/core/household/placement.ts:208-218`, `:222-225`).
+- A remote caller cannot widen a record or retype it to another type, and on a
+  brain that serves several people only the owner can change a subject's
+  `household_role` (`placement.ts:276-294`, `subjectAdmission` `:296-316`). The
+  owner uses `gbrain household replace --about <slug>`.
+- A page with type `household`, type `rule` or a `household_role` key is never
+  appended to by the segmented fact-fence splice
+  (`src/core/facts/fence-fact-append.ts:242`, section 2.6).
 
 Synthesized frontmatter at import (not in the file): when a file has no leading
 `---`, `importFromFile` runs `applyInference` in memory (`import-file.ts:1110-1113`;
@@ -490,6 +599,37 @@ essentials follow.
   `private, world` (default `private`); `notability` in `high, medium, low`
   (default `medium`); `confidence` a number 0 to 1 (default `1.0`); `attributed_to`
   in `user, assistant, other`.
+- Empty `valid_from` cell (`src/core/facts/extract-from-fence.ts`, `d97ddd139c`).
+  The indexed `valid_from` of a row is the first of three. The cell, when it
+  parses as a date. Otherwise the page's fact date (`pageFactDate`, `:60-65`),
+  which counts only when the page's effective date comes from `event_date`,
+  `date`, `published` or a leading filename date (`FACT_DATE_SOURCES`, `:57`; a
+  creation or update time never counts). Otherwise NULL, meaning the event date is
+  unknown (`:261-263`). The save time is not used. A writer that appends a row
+  with no date writes an empty cell (`fenceRowOf`, `src/core/facts/unfenced-facts.ts:186-188`;
+  `fenceCellFor`, `src/core/facts/fence-fact-append.ts:141-143`), and the row is
+  indexed at the page's fact date, computed with the `brain.timezone` config
+  (`bodyFactDate`, `src/core/facts/fence-write.ts:276-277`;
+  `src/core/facts/fence-fact-append.ts:191`).
+  Consolidation places a row with no `valid_from` in the `valid_until` chain at
+  its save time. Such a row never ends a dated row (`writeValidUntilChain`,
+  `src/core/cycle/phases/consolidate.ts:137-150`). The Rust-engine store still
+  stamps the save time on an undated fact until its record format can hold an
+  empty date (CHANGELOG entry for #10288 at `d97ddd139c`; the Rust store code was
+  not read for this, unverified).
+- Profile facets. A `claim_metric` of `profile.<facet>` with a facet from
+  `size.<item>`, `brand`, `diet`, `allergy`, `style`, `constraint`, `schedule`,
+  `household` or `other` (`PROFILE_FACETS`, `src/core/profile/facets.ts:11`) is kept
+  as written (`normalizeMetricLabel`, `extract-from-fence.ts:212-219`). It counts
+  only on the profile's own page, or on the holding page `remember` would use for
+  the owner or a member entity; on any other page the indexed `claim_metric` is
+  NULL (`:296-322`). Model extraction drops a profile metric
+  (`normalizeExtractedMetricLabel`, `:235-236`). `remember --facet` can create a
+  profile row, and fence extraction also keeps one when the row sits on an
+  eligible profile home (`:294-322`).
+- The dedicated fact writers refuse a standing-rule page (section 2.4).
+  `renderRulePage` emits no facts fence
+  (`src/core/rules/record.ts:111-118`, `d97ddd139c`).
 - Strikethrough `~~claim~~` marks an inactive row (`stripStrikethrough`,
   `src/core/fence-shared.ts`). `context` holds `superseded by #N` or
   `forgotten: ...` on a struck row.
@@ -508,8 +648,22 @@ essentials follow.
   rows held from that writer are restored as stored too. A caller row with the
   same claim at their number keeps only its own visibility. The
   merge runs per page column in `mergeHiddenFactRows`
-  (`src/core/import-hidden-rows.ts:61-68`, called from `src/core/import-file.ts:443`,
-  both at `116d737413`).
+  (`src/core/import-hidden-rows.ts:61-68`, called from `src/core/import-file.ts:453`,
+  both at `d97ddd139c`).
+
+- Appending a row to a page whose body is stored in segments (`prepareFenceFactAppend`,
+  `src/core/facts/fence-fact-append.ts`, `d97ddd139c`). A page with segmented body
+  storage takes a facts-fence append as a splice of the fence region
+  (`regionReplacements` `:78`, `prepareSegmentedSpliceMutation` `:248`) instead of
+  republishing the whole body, so a very large fence does not stall the write.
+  The splice is skipped, and the whole-body path runs, when the page has type
+  `household` or `rule` or a `household_role` key (`:242`), when the body is over
+  `PAGE_MAX_BYTES` (`:244`), when the body storage policy would not keep it
+  segmented (`:246`), or when the oversized-embedding verdict the new body would
+  get differs from the one stored (`:247`). The spliced text keeps withdrawn rows
+  struck and drops purged rows, as the import does (`:236-238`). It re-checks withdrawn fact rows before it
+  publishes (`assertPreparedFactWithdrawals`, `:259`). The test hook
+  `fenceAppendProbe.wholeBody` (`:71`) forces the whole-body path.
 
 **Takes fence** (`src/core/takes-fence.ts:124-125`, example in
 `test/fixtures/skill-evals/company-brainify/shared-now/people/charlie-example.md`):
@@ -687,7 +841,7 @@ detects a slug with hyphen runs, which put_page and capture refuse (#7305).
    exception. It keeps a page's exact stored spelling for a write that addresses an existing page stored before
    slugs were lowercased and composed, so that write changes the row and never
    creates a twin.
-2. `validatePageSlug` (`src/core/ops/context.ts:198-212`): the operation boundary
+2. `validatePageSlug` (`src/core/ops/context.ts:221-226`, `d97ddd139c`): the operation boundary
    (put_page and similar). Non-empty, at most 255 characters, and must match
    `OP_PAGE_SLUG_RE` (`src/core/page-slug-grammar.ts:23-25`):
    `^PART(:PART)*(\/PART(:PART)*)*$` with flags `iu`, where
@@ -705,27 +859,72 @@ A comment at `page-slug-grammar.ts:6-22` explains why `.` and `_` are allowed
 at the operation boundary: sync can produce slugs like `notes/v1.0.0` and
 `people/my_file_name`, and the boundary must accept every slug sync can produce.
 
-Legacy rows: `isLegacyStoredPageSlug` (`src/core/ops/context.ts:219-226`, #6212)
-admits a stored slug that today's grammar refuses (for example `people/jane doe`),
-but only to delete or restore that exact row, and only when it still passes
-`validateSlug`.
+Legacy rows: `isLegacyStoredPageSlug` (`src/core/ops/context.ts:248-251`, `d97ddd139c`)
+admits a stored slug that today's grammar refuses (for example `people/jane doe`,
+or a slug over 255 characters that an older sync stored), but only to delete or
+restore that exact row, and only when it still passes `validateSlug`.
+
+Slug over 255 characters. A page slug is the path without `.md`, or the file's
+`slug:` line. When the import screen admits a new page, a slug over 255 characters
+is held with code `slug_too_long` and key `slug` (`classifyImportHold` with
+`createsPage`, `src/core/markdown.ts:568-569` and `:595-596`, `d97ddd139c`). The
+message is "The page slug is N characters; a slug can be at most 255, so the page
+was not written. Shorten the file's path (or its slug: line), then write the
+page again." `createsPage` is set by each caller.
+
+- Sync, unmanaged path: `screenLegacyFile` passes `createsPage: true`
+  (`src/commands/sync/holds.ts:174`).
+- Managed sync: `createsPage: !snapshot`, so only a path with no stored page
+  creates one (`src/core/persistence/sync-prepare.ts:340`).
+- `gbrain import` of a file (`importFromFile`): `createsPage` is true when the
+  slug is 255 characters or fewer, or when no page (deleted ones included) exists
+  at that slug (`src/core/import-file.ts:1070-1071`). A page an older sync
+  stored under a longer slug is therefore not held, and keeps syncing.
+
+The code is in `HOLD_CODES` (section 5.4), in the `ContentRefusal` codes
+(`src/core/import-screen.ts:534`) and in the sync fault classes as a page fault that
+needs a person (`src/core/persistence/sync-fault-class.ts:117`). Only a move or a
+rename of the file clears the hold.
 
 A page may be stored under an older capitalised or decomposed spelling of its
 name. Two guards keep a write from creating a second page that prints the same
-name. Both are at `116d737413`.
+name. Both are at `d97ddd139c`.
 
-- File import (`legacyImportHold`, `src/core/persistence/legacy-slug-put.ts:47-55`,
-  called at `src/core/import-file.ts:328`). The import is held, with an error
+- File import (`legacyImportHold`, `src/core/persistence/legacy-slug-put.ts:60-70`,
+  called at `src/core/import-file.ts:338`). The import is held, with an error
   result and nothing written, only when two things are true. No page (deleted
   ones included) exists at the normalized slug, and a page exists in the same
   source under the supplied spelling or its lowercase form. If the supplied
   spelling is already the normalized slug, or a page already exists at the
   normalized slug, there is no hold.
-- `put_page` (`refuseLegacySpelling`, `legacy-slug-put.ts:35-39`). It refuses when
+- `put_page` (`refuseLegacySpelling`, `legacy-slug-put.ts:48-53`). It refuses when
   the supplied slug is a string and a page (deleted ones included) exists in the
   source under that exact spelling or its lowercase form, and that spelling is
   not the normalized slug. Unlike the import hold, it refuses even when a page
   already exists at the normalized slug.
+
+Both messages name the repair that moves the page, `gbrain repair slug-spelling
+--source <id>` (`legacy-slug-put.ts:23-45`, `:60-70`). On a managed brain
+they say a person has to decide how to rename the page instead, and the page stays
+readable and editable by its stored spelling.
+
+`gbrain repair slug-spelling` (`src/core/repair/slug-spelling.ts`, header
+comment, `d97ddd139c`) moves a page stored under an older spelling to its normal
+slug (`normalizeSlug`: lowercase, then Unicode NFC). It is explicit only,
+preview-bound and refused for a remote caller; `--all`, the maintenance cycle
+and the doctor never run it. The preview classifies each page of one source as
+`move`, `needs_human` (`slug_spelling_collision`: a page, live or deleted, already
+holds the normal slug, or two stored spellings share it, so nothing moves) or
+`rename_file_first` (the page's file in the source checkout is not at the normal
+path, so moving only the row would split the page from its file; the owner
+renames the file in Git, then syncs). The apply takes `--apply --expect <hash>
+--yes`. Each page moves in its own transaction with both page keys locked, and
+`updateSlug` moves the page with its version preimage, a redirect alias, slug-keyed
+facts, withdrawals and search aliases. Its attachments follow it
+(`files.page_slug`) and its purge tombstones are copied to the normal slug
+(`slug-spelling-guards.ts`). Page ids, versions, tags, timeline, links and
+attachment ids do not change. On a managed brain the repair is unavailable
+(`managed_remedy_unavailable`, `slug-spelling.ts:58`).
 
 ### 3.3 Unicode and case: where the two grammars disagree
 
@@ -1040,13 +1239,55 @@ capped by `sync.max_deletes` (default 500) and `sync.max_delete_ratio` (default
 0.01), read per source and then globally (`sync-reconcile.ts:29-80`). What happens
 when the cap is exceeded is in `sync-reconcile.ts`, not re-verified here.
 
+A renamed page keeps its attachments. When a page is renamed (a renamed file
+synced from Git, or `gbrain repair rename-identity`), `moveSlugBindings` updates
+`files.page_slug` for the rows bound to that page by `page_id`
+(`src/core/page-state/rename-alias.ts:122-124`, `d97ddd139c`). A `files` row with
+no `page_id` stays under the old name. When two pages are folded, the surviving
+page takes the retired page's attachments and their slug (`:170`). The
+`file_upload` operation resolves the page id before it uploads and reads the
+page's current slug by that id at insertion, so an upload that overlaps a rename
+is stored under the new name (`src/core/ops/files.ts:133,173-174`). The CLI
+`gbrain files upload --page` captures the slug, uploads, then looks the page up
+by that original slug (`src/commands/files.ts:175,205,214-215`). A rename during
+the upload can leave that attachment under the old slug with no `page_id`.
+
+Held deletions and moved files. A managed pass holds a live page whose file a
+commit deleted when nothing proves the page still holds what the file held. With
+`sync.apply_held_deletions` on (default off; the per-source key is
+`sync.apply_held_deletions.source.<id>`), the pass deletes such a page itself
+only when every proof in the header of `src/core/persistence/sync-held-deletions.ts:1-28`
+holds (`d97ddd139c`). Among them, the file did not move to another live page
+(`ghostMoveVeto`; a page whose file moved stays held as `file_moved`, or
+`move_unread` when Git could not read whether it moved), and an earlier pass
+already held the page (its hold names another `run_id`). A page held by the
+pass that first sees the deletion is deleted by a later pass, so a move
+committed as two commits is read whole. The delete is an ordinary soft delete
+with the usual restore window. The same move rules back `gbrain repair
+ghost-pages` and `gbrain repair moved-pages` (`src/core/repair/ghost-pages.ts`,
+`src/core/persistence/moved-pages.ts`; the code of both was not read beyond the
+changelog entries for #10242, #10253, unverified).
+
+Sync while another writer commits (managed sync). When HEAD has moved past the
+newest round that finished its imports, the last round reads that round's commit
+again. For a configured local pass in committed mode, outside conversion and
+classify-only admission, the drained round and its reread must both be in
+committed mode. If every path there is settled and no write of the source is
+open, the last round checkpoints that older commit and records `stamped_behind` with the commit and the
+HEAD the pass saw (`src/core/persistence/sync-prepare.ts:596`; `sync-pass-run.ts:833-839,1023-1024`). `gbrain sync status`
+then reads `pass_unfinished` (`src/core/persistence/sync-pass-status.ts:162`,
+`:204`), the next pass is a full read and never idle even when paused
+(`src/core/persistence/sync-pass-run.ts:521-522`), and the next plain sync
+imports the newer commits.
+
 Full sync walks the tree. For a git repo it uses `git ls-files` with
 `--exclude-standard` (`.gitignore` respected), then `isCollectibleForWalker`. For a
 non-git directory it uses `walkBrainRepo`.
 
 Skipped unchanged files: `importFromContent` compares the computed hash with the
 stored `content_hash` and returns a no-op. The legacy-formula comparison is at
-`src/core/import-file.ts:564`, and the main comparison at `:572`. `forceRechunk` and
+`src/core/import-file.ts:537-538` (`legacyHashMatch`), and the main comparison at
+`:546-548` (`unchangedAs`), both at `d97ddd139c`. `forceRechunk` and
 `reindex --markdown` bypass the comparison (section 6).
 
 ### 5.4 Sync failure codes
@@ -1070,13 +1311,18 @@ the classifier checks them:
 - Embedding: `EMBEDDING_NO_CREDS`, `EMBEDDING_NO_TOUCHPOINT`, and timeouts.
 
 Hold codes, a separate deterministic refusal set (`HOLD_CODES`,
-`src/core/markdown.ts:510`): `invalid_frontmatter`, `frontmatter_slug_conflict`,
-`file_too_large`, `rename_held`, `parser_regression`, `tag_too_long`. Frontmatter
-hold reasons (`INVALID_FRONTMATTER_REASONS`, `:512`): `yaml_parse`,
+`src/core/markdown.ts:509`, `d97ddd139c`): `invalid_frontmatter`,
+`frontmatter_slug_conflict`, `file_too_large`, `rename_held`, `parser_regression`,
+`tag_too_long`, `slug_too_long` (a new page whose slug is over 255 characters,
+section 3.2). Frontmatter
+hold reasons (`INVALID_FRONTMATTER_REASONS`, `:511`): `yaml_parse`,
 `needs_interpretation`, `ambiguous_identity_key`, `ambiguous_protected_key`. Plus
 `visibility_noncanonical` (`visibility-request.ts:73-77`) and
-`readers_noncanonical` (`ContentRefusal` codes, `src/core/import-screen.ts:356`
-at `116d737413`). A symlink is not a hold.
+`readers_noncanonical` (`ContentRefusal` codes, `src/core/import-screen.ts:356`;
+a refusal reported by a write is typed by `CONTENT_REFUSAL_CODES`, `:534`:
+`invalid_frontmatter`, `frontmatter_slug_conflict`, `file_too_large`,
+`content_rejected`, `purged_content`, `write_gate_rejected`,
+`visibility_noncanonical`, `readers_noncanonical`, `tag_too_long`, `slug_too_long`). A symlink is not a hold.
 It is skipped with the error `Skipping symlink` (section 1.5).
 
 A hold refuses that one file (it is not imported), and the sync run continues
@@ -1089,7 +1335,7 @@ Other refusals are listed in `docs/guides/write-refusals.md`.
 
 Two formulas exist.
 
-Markdown pages (`importFromContent`, `src/core/import-file.ts:254`, hash at `:521`):
+Markdown pages (`importFromContent`, `src/core/import-file.ts:215`, hash at `:495`):
 
 ```
 hash = sha256_hex( JSON.stringify({
@@ -1147,7 +1393,7 @@ with milliseconds and `Z` (`"2024-06-01T00:00:00.000Z"`). Section 9 covers this.
 
 The `contentHashLegacy` formula (`utils.ts:158-166`, without the strip and tags)
 is still compared once, so an old row can be stamped without a re-chunk
-(`import-file.ts:564`).
+(`import-file.ts:537-538`, at `d97ddd139c`).
 
 ### 5.6 Export and the round-trip rule
 
@@ -1216,7 +1462,7 @@ rebuildable index for it. The places that write to brain files are:
 5. `gbrain frontmatter generate --fix` and `repair frontmatter`: write synthesized
    frontmatter (`frontmatter-inference.ts` header). Plain import does not write.
 6. Sync writes the managed `.gitignore` block for `db_only` directories
-   (`src/commands/sync/gitignore.ts:178`).
+   (`src/commands/sync/gitignore.ts:180`).
 7. Sync may create the first commit of an unborn repo, `gbrain: initial commit
    (auto-init by sync)`, with hooks disabled (`src/core/sync-git.ts:464-620`). It
    refuses to run on a repo with commits. The staged files exclude the `db_only`
@@ -1261,6 +1507,58 @@ Parser: `parseLineGrammar` (`line-grammar.ts:286`).
   `YYYY-MM`, or `YYYY-MM-DD`, UTC (`parseEffectiveQualifier`, `:218`).
 - Lines under machine-written headings (Timeline, See also, Related, Sources,
   Links, Backlinks) are never read as relation lines.
+
+### 5.9 Import and backup on a Rust brain
+
+All cites in this subsection are at `d97ddd139c`. The member list of the Rust
+store belongs to `brain-engine.md`; this section lists only what the page format
+depends on.
+
+`gbrain import <dir>` reads the managed mode with `readManagedModeTyped`
+(`src/commands/import.ts:525`). It calls `engine.getStats({ sourceId })` only
+after at least one page was imported and the request was not cancelled
+(`:981-985`). It reads the source row with `engine.readSourceRow` only when a
+source id is present, no file failed, no file was skipped or excluded as malformed, and neither a managed bookmark nor a managed
+import applies (`:1141-1144`). It stamps the source with `engine.markSourceSynced`
+only when the import covers the registered local root and that source has no
+remote URL, Git checkout or connector kind (`:1153-1184`). A refusal that an engine raises for a member it does not serve
+(`isEngineCapabilityRefusal`) during per-file processing is rethrown; it adds no
+failed-file entry and no ledger row (`:804-806`).
+
+`importFromContent` takes `keepIngestColumns` and
+`content_author` (`src/core/import-file.ts:290-292`, `:754-756`);
+`importFromFile` passes `content_author` on through `...opts` (`:1181-1182`). `content_author` is row
+metadata and is not a content hash input (the hash is `contentHash` in
+`src/core/utils.ts`, unchanged between the pins; see §5.5).
+
+The fence-aware chunker needs `readFenceOverlayRows`
+(`src/core/markdown-chunks.ts:197`). The Rust store holds that member, with
+`listHeldFenceCells` and `readLiveStoredBody`, as "held: no Rust store member yet"
+(`src/core/rust-engine/members/facts.ts:6-8`), and refuses the belief-ledger
+members (`members/ledgers.ts:21-27`). Which refusal a `--no-embed` import meets
+first is not verified (the changelog entry for #10409 says it now reaches the
+belief-ledger source read).
+
+`gbrain backup` on a Rust brain defines an on-disk container of its own. The
+archive starts with `GBRAIN-BACKUP-1` and a newline, then a four-byte manifest
+length, the JSON manifest and the entry payloads. Each entry has a path, size and
+sha256. The manifest is capped at 8 MiB and the combined entry payloads at 8 GiB
+(`BACKUP_ARCHIVE_MAX_BYTES`), and the header and manifest bytes come on top
+(`src/core/backup/archive.ts:8-14`, `:71-80`, `:103-113`). A Rust brain adds `store/records.redb`,
+`store/FORMAT` and `store/SNAPSHOT.json` (`src/core/backup/rust-snapshot.ts:39`),
+taken from `<root>/.gbrain/brain.rust`. By default backup takes at most 3 snapshots in
+total. If a snapshot's census shows pending requests or recovery work, it waits
+20 s before the next attempt, but only when that wait fits the 60 s retry
+deadline. The deadline does not stop a snapshot or census that is already running.
+If unfinished work remains, backup fails with `writers_active`
+(`rust-snapshot.ts:37-38`, `:96-97`, `:149-167`). Preflight refuses a flat or symlinked layout
+(`unmanaged_database_path`) and an estimate above the cap (`backup_too_large`)
+(`src/core/backup/preflight.ts:164-180`). A restore gives the store a fresh
+brain id and writes `autopilot-paused` (`rust-snapshot.ts:372-373`, `:380`).
+`gbrain backup verify-store <dir>` is a read-only check of a copied store
+(`src/commands/backup.ts:165-170`). None of this changes page files: the selected
+files under the installation receipt's `managed_paths` are copied as `files/*`
+entries and are not rewritten (`src/core/backup/rust-snapshot.ts:139-146,179-182`).
 
 ## 6. Chunking contract (only where it touches stored format)
 
@@ -1600,7 +1898,7 @@ Each risk says what gbrain does, where, and what a port must do. Items marked
 16. Dropped keys: `HASH_EPHEMERAL_FRONTMATTER_KEYS` (`utils.ts:80-96`). A change to
     that list changes every hash. Treat the list as frozen.
 17. The legacy formula (`contentHashLegacy`) must still be recognized for old rows
-    (`import-file.ts:564`).
+    (`import-file.ts:537-538`, at `d97ddd139c`).
 18. Code hash includes `chunker_version: 8` and grammar revisions. A port that
     chunks differently with the same version gets different hashes, so the chunker
     version must mean the same thing.
@@ -1696,7 +1994,7 @@ Each risk says what gbrain does, where, and what a port must do. Items marked
     replicate this must not create the repo itself, or it must refuse when commits
     exist.
 45. The managed `.gitignore` block is rewritten on success. Its header text
-    (`# Auto-managed by gbrain (db_only directories)`, `gitignore.ts:178`) is what
+    (`# Auto-managed by gbrain (db_only directories)`, `gitignore.ts:180`) is what
     gbrain writes, so a port should write the same text to keep existing repos stable.
 46. Symlinks: refused by the importer, and a typechange to symlink leaves the old
     content indexed (section 1.5). Do not "fix" this in the port without a decision.
@@ -1726,6 +2024,24 @@ Each risk says what gbrain does, where, and what a port must do. Items marked
     stripping. Other pages strip `.md` and `.mdx` only.
 54. `slugifyPath` strips `.md` only once at the end, so `notes/x.md.md` gives
     `notes/x.md`. Probe not run; derived from the regex at `sync.ts:776`.
+55. Standing-rule pages carry no fact row. The dedicated fact writers refuse
+    a `rules/` target, and `renderRulePage` emits no facts fence. A port reads
+    rules with the rule key set and does not need to skip an actual facts fence
+    on one (section 2.4; `src/core/rules/admission.ts:30-33`,
+    `src/core/rules/record.ts:11-20,111-118`, `d97ddd139c`).
+56. A facts-table row with an empty `valid_from` cell takes the page's date, and
+    otherwise stays empty. The cell is read before the page date
+    (`src/core/facts/extract-from-fence.ts:57-65,261-263`, `d97ddd139c`; section 2.6).
+57. A new page whose slug is over 255 characters is held as `slug_too_long`. The
+    hold applies only when the caller sets `createsPage`. `gbrain import` does not
+    set it for a page that already exists under such a slug, which an older sync
+    may have stored. `isLegacyStoredPageSlug` still admits that stored slug
+    (`src/core/markdown.ts:595-596`, `src/core/import-file.ts:1071`,
+    `src/core/ops/context.ts:248-251`; section 3.2).
+58. A `db_only` directory with no inner slash is written to `.gitignore` anchored
+    to the repo root (`src/commands/sync/gitignore.ts:169`).
+59. A managed sync pass can finish behind HEAD when another writer committed; the
+    next pass must then be a full read (`sync-pass-run.ts:521-522`, section 5.3).
 
 ## 10. Open questions for the port owner
 
@@ -1762,6 +2078,14 @@ Each risk says what gbrain does, where, and what a port must do. Items marked
     must match.
 12. Symlink typechange (9.8-46). Keep the current skip-and-keep-old-content behavior,
     or route to delete (the code comment calls this a follow-up).
+13. Empty-date facts on a Rust store. The TypeScript fence reader leaves an empty
+    `valid_from` cell empty or fills it from the page date (section 2.6). Whether
+    the Rust store stamps the save time instead is unverified; the owner should
+    decide which one the port follows.
+14. Held fence members. The Rust store has no `readFenceOverlayRows`,
+    `listHeldFenceCells` or `readLiveStoredBody` member yet (section 5.9), so the
+    fence-aware chunker cannot run on it. Decide whether the port serves them
+    before or after the import path.
 
 ## 11. Verification trail
 
@@ -1778,7 +2102,22 @@ Each risk says what gbrain does, where, and what a port must do. Items marked
   covered the cited source files, `src/schema.sql` (no `pages` column changed) and
   migrations v319 to v334 (none changes how a file maps to a `pages` column). The
   probes were not re-run. Re-check line numbers if the tree moves.
-
-
-
-
+- Refresh to `d97ddd139c` (2026-11-29, `VERSION 0.60.786.0`). Read at that pin:
+  `src/core/rules/{record,admission,section}.ts`, `src/core/household/{record,placement}.ts`,
+  `src/core/facts/{extract-from-fence,unfenced-facts,fence-fact-append,fence-write}.ts`,
+  `src/core/profile/facets.ts`,
+  `src/core/cycle/phases/consolidate.ts:137-150`, `src/core/markdown.ts:509-596`,
+  `src/core/ops/context.ts:221-251`, `src/core/persistence/legacy-slug-put.ts`, `src/core/import-file.ts`
+  (hash, hold and legacy-compare ranges), `src/core/import-screen.ts:447-534`,
+  `src/core/persistence/{sync-held-deletions,sync-prepare,sync-pass-status,sync-pass-run}.ts`
+  (cited ranges and the held-deletions header), `src/core/page-state/rename-alias.ts`,
+  `src/commands/import.ts` (cited lines), `src/commands/sync/gitignore.ts`,
+  `src/core/backup/{archive,preflight,rust-snapshot}.ts` (cited lines) and
+  `src/core/rust-engine/members/{facts,ledgers}.ts`. The probe scripts were not re-run.
+- Not read at `d97ddd139c`: `src/core/persistence/*` in full, `src/core/page-window/segmented.ts`
+  (very large fact tables in get), the Rust store code for the empty-date stamp,
+  `src/core/ops/files.ts` (upload during a rename), `src/core/persistence/moved-pages.ts`
+  and `src/core/repair/ghost-pages.ts` (their behavior comes from the changelog),
+  and the `files/*` layout of a backup. Items that depend on them are marked unverified.
+  Older cites not listed above (for example `sync.ts:382-387` and `sync-git.ts:464-620`)
+  were not re-checked at this pin.
