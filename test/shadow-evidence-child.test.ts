@@ -351,12 +351,14 @@ describe('evidence epoch in the child', () => {
     const dir = seeded();
     // pregate-literal: SHADOW_ADAPTER_VERSION=11 the number 11 on the next line is test data (a date, index or count), not the adapter version
     const old = ensureEpoch(dir, { ...inputs, comparator_version: 2 } as never, Date.parse('2026-11-24T00:00:00Z'));
+    // pregate-literal: SHADOW_ADAPTER_VERSION=30 the 30 on the next line is test data (a count, size or delay), not the adapter version
     for (let i = 0; i < 30; i++) appendRecall(dir, { ts: new Date().toISOString(), epoch_id: old.epoch_id, vector: 1, primary: 1, overlap: 1, ref_size: 10 }); // thirty perfect scores of the old rule // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
     await runChild(dir, [], { openEngine: engine }); // the shadow restarts on the new build
     const now = manifest(dir);
     expect(now.epoch_id).not.toBe(old.epoch_id);
     expect(now.inputs.comparator_version).toBe(SHADOW_COMPARATOR_VERSION);
     expect(readEpochRecall(dir, now.epoch_id)).toEqual([]); // none of them counts in the new epoch
+    // pregate-literal: SHADOW_ADAPTER_VERSION=30 the 30 on the next line is test data (a count, size or delay), not the adapter version
     expect(readEpochRecall(dir, old.epoch_id)).toHaveLength(30); // and they are still on disk, as the first epoch's
     expect(buildEvidenceStatus({ dir }).evidence?.recall_samples ?? 0).toBe(0);
   });

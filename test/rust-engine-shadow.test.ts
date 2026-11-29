@@ -1193,6 +1193,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
         expect(existsSync(join(h.dir, `write-owed.${s0}.json`))).toBe(false); // no record yet
         expect(statSync(join(h.dir, `write-pending.${s0}.json`)).ino).toBe(statSync(join(h.dir, 'child.log')).ino); // linked to child.log
         expect(h.status()).toMatchObject({ state: 'capability_missing', unresolved_replays: 1, pending_markers: [join(h.dir, `write-pending.${s0}.json`)] });
+        // pregate-literal: SHADOW_ADAPTER_VERSION=30 the 30 on the next line is test data (a count, size or delay), not the adapter version
         await wait(30); expect(existsSync(join(h.dir, `write-pending.${s0}.json`))).toBe(true); // nothing cleared it
         // no child.log: the chain falls to state.json
         rmSync(join(h.dir, `write-pending.${s0}.json`)); rmSync(join(h.dir, 'child.log')); writeFileSync(join(h.dir, 'state.json'), '{}');

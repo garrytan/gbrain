@@ -567,6 +567,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('a write that names more pages than a copy can hold is refused before anything is read, and still goes through', async () => {
       await ctx.reset();
+      // pregate-literal: SHADOW_ADAPTER_VERSION=30 the 30 on the next line is test data (a count, size or delay), not the adapter version
       const links = Array.from({ length: 30 }, (_, i) => ({ from_slug: `people/m${i}-example`, to_slug: `people/n${i}-example`, link_type: 'knows' }));
       const watch = watchPreimage(primary());
       const getPage = spyOn(primary(), 'getPage');
@@ -1860,6 +1861,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
       expect(await proc.exited, err).toBe(0);
       const said = JSON.parse(out.trim().split('\n').at(-1)!) as { sent: number; refused: number };
+      // pregate-literal: SHADOW_ADAPTER_VERSION=30 the 30 on the next line is test data (a count, size or delay), not the adapter version
       await until(() => existsSync(done), (readerSleep + 30) * 1000); // the child outlives its parent: it reads what the pipe holds, then counts what it was never sent
       const t = readWriteTally(home, readEpoch(home)!.epoch_id)!;
       // `cut`: the pipe holds a prefix of the stream, so at most its LAST line can be cut short (seen on macOS, whose pipe takes part of a write); the child reads that line, cannot parse it and settles it

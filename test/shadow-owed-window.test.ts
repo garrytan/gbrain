@@ -364,6 +364,7 @@ describe('OWC: what closes a window at once (nothing waits for the timer)', () =
   });
 
   test('a close write that fails keeps the lines and the window; the retry closes it, and the lines are sent only after the record that owes them', async () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=30 the 30 on the next line is test data (a count, size or delay), not the adapter version
     const r = rig({ owedWindowMs: 30 });
     try {
       r.sup.send(sample(0)); r.sup.send(sample(1));
@@ -1275,6 +1276,7 @@ describe('An unreadable session record during the client-journal fold does not p
   const SES = 'p1s';
   test('while the session record cannot be read the fold commits nothing and writes no blocker; once it can, the blocker names the serving process and the count is the same as with no error', async () => {
     const dir = tmp(); const { epoch } = tallyOn(dir); passing(dir, epoch);
+    // pregate-literal: SHADOW_ADAPTER_VERSION=30 the 30 on the next line is test data (a count, size or delay), not the adapter version
     const serving = spawnChild('sleep', ['30'], { stdio: 'ignore' }); // the session's serving process, still running
     try {
       writeOwed(dir, { v: 1, session: SES, serving_pid: serving.pid!, child_pid: deadPid(), owed: 3, closed: false, child_exited: false } as OwedRecord);
