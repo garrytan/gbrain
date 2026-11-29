@@ -295,8 +295,8 @@ It works the same on a repo-less brain (the default keyless one: rules live in t
 database) and on a repo-backed one (rules are committed to `.gbrain/access.yml`).
 With `--yes` it adds the owner (`--owner`, default your login name) and each
 member, marks each member labelled-only, adds group `team` (everyone) and one
-`team-<name>` group per `--groups` entry, writes these folder rules, ties your own
-Claude Code or Codex entry to the owner, and issues one key per member last:
+`team-<name>` group per `--groups` entry, writes these folder rules, wires your own
+Claude Code or Codex as the owner (below), and issues one key per member last:
 
 | Folder | Who reads it |
 |---|---|
@@ -305,10 +305,21 @@ Claude Code or Codex entry to the owner, and issues one key per member last:
 | `groups/<name>/` | the owner and that group |
 | anything else | the owner, plus the members a page names in `readable_by` |
 
-A page a member writes is labelled for that member, so it stays theirs until they
-name more readers. The brain host's own CLI still reads every page. The run ends with
-who reads what and the next steps: serve the brain over HTTP, hand each key over
-(below), and check a key with `gbrain access check --token member-<id>`.
+A page a member writes into a folder whose rule lists them (`team/`, their group's
+folder, their own) is read by everyone that rule names. Anywhere else the page is
+labelled for its writer, so it stays theirs until they name more readers. The brain
+host's own CLI still reads every page. The run ends with who reads what and the next
+steps: hand each key over (below), and check a key with
+`gbrain access check --token member-<id>`.
+
+A team brain is one always-on server. On the keyless PGLite brain, only one process
+can hold the brain, so setup also issues the owner a key
+(`member-keys/<owner>.key`) and wires your Claude Code or Codex over HTTP with it
+(`gbrain bootstrap harness --token-file`). Start `gbrain serve --http` (or
+`gbrain mcp expose`) on this computer and keep it running: your agent and every
+member connect to it. When a second computer will run gbrain on this brain, move it
+to Postgres first (`gbrain migrate --to postgres`). On a Postgres brain setup ties
+your harness entry to the owner over stdio instead.
 
 It only sets up brand-new brains. Before it writes anything it checks that the brain
 holds no pages (soft-deleted ones count), no facts or page history, that no source
@@ -317,7 +328,9 @@ or credential bound to no member exists beyond its own. Any of these refuses wit
 `team_template_not_fresh`, lists every problem and writes nothing, not even the
 harness entry. To share a brain that already holds notes, label it with `--members`
 as above. `--guests`, `--transcripts`, `--shape` and `--history` are refused
-with `--template team`. `gbrain access team` runs the brain part alone.
+with `--template team`, and so is a `--source` other than `default` on a brand-new
+brain. `gbrain access team` runs the brain part alone (`--owner-key` adds the
+owner's key).
 
 ### A member's key into their harness
 

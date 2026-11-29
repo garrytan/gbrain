@@ -26,7 +26,7 @@
  * brain gets the same result.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { isSyncable, readMetafilePagesMode, SYNC_STRATEGIES, type MetafilePagesMode } from '../core/sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from '../core/sync-metafile-pages.ts';
@@ -39,6 +39,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { addGroup, addMember, assertAccessId, listGroups, listMembers, type MemberRecord } from '../core/access/members.ts';
 import { ownerReadsRestrictedOn, ownerView, setOwner } from '../core/access/owner.ts';
 import { STDIO_MAY_ACT_FOR_KEY } from '../core/access/audience.ts';
+import { STDIO_MEMBER_KEY } from '../core/access/caller.ts';
 import { setMemberLabelledOnly } from '../core/access/labelled-only.ts';
 import { SERVES_KEY } from '../core/access/serves.ts';
 import { normalizeRule, type FolderRule } from '../core/access/folder-rules.ts';
@@ -122,7 +123,8 @@ export interface TeamResult {
   error?: { code: string; message: string };
 }
 
-export interface TeamOpts { source?: string; owner?: string; members?: string; groups?: string; apply: boolean; keyDir?: string }
+/** `ownerKey`: also issue the owner a key (setup's one-server lane on PGLite, where the owner's agent connects over HTTP like every member). */
+export interface TeamOpts { source?: string; owner?: string; members?: string; groups?: string; apply: boolean; keyDir?: string; ownerKey?: boolean }
 
 const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].sort().every((v, i) => v === [...b].sort()[i]);
 const readerArg = (readers: string[]) => readers.map(r => r.replace(/^member:/, '')).join(',');
@@ -209,6 +211,8 @@ async function accessProblems(engine: BrainEngine, roster: TeamRoster, source: s
       if (!mine) out.push({ what: `rule ${s.id}:${rule.id}`, detail: `source ${s.id} already has folder rule "${rule.id}" on ${rule.prefix} (readable by ${readerArg(rule.readable_by)})`, remedy: 'The team template writes its own rules on a brand-new brain only; use a new brain' });
     }
   }
+  const stdioMember = (await engine.getConfig(STDIO_MEMBER_KEY))?.trim();
+  if (stdioMember) out.push({ what: 'stdio member', detail: `config ${STDIO_MEMBER_KEY} binds every local stdio session of this brain to ${stdioMember}, so the owner's own agent would read as ${stdioMember}`, remedy: `Unset it (gbrain config unset ${STDIO_MEMBER_KEY}), or use a new brain` });
   if (await ownerReadsRestrictedOn(engine)) out.push({ what: 'owner reads', detail: 'config access.owner_reads_restricted is on, which lets the owner read pages kept to other members', remedy: 'Turn it off (gbrain config set access.owner_reads_restricted 0), or use a new brain' });
   out.push(...await delegationProblems(engine));
   const tokens = await engine.executeRaw<{ name: string; member_id: string | null }>('SELECT DISTINCT name, member_id FROM access_tokens WHERE revoked_at IS NULL ORDER BY name');
@@ -274,7 +278,7 @@ async function plan(engine: BrainEngine, opts: TeamOpts): Promise<TeamResult> {
     { id: 'config', actions: [{ what: SERVES_KEY, action: (await engine.getConfig(SERVES_KEY))?.trim() === 'several' ? 'keep' : 'set', command: `gbrain config set ${SERVES_KEY} several` }] },
   ];
   const keys: TeamKey[] = [];
-  for (const m of roster.members) {
+  for (const m of opts.ownerKey ? [...roster.members, owner] : roster.members) {
     const name = memberKeyName(m);
     const path = join(keyDir, `${m}.key`);
     const k = (action: TeamKey['action'], detail?: string): TeamKey => ({ member: m, token_name: name, path, action, ...(detail ? { detail } : {}) });
@@ -310,8 +314,8 @@ export const teamBlocked = (r: TeamResult): boolean => !r.fresh.ok || r.keys.som
  * O1 v1: on a brain that already exists, setup runs the team template's preview before it writes anything, so a brain
  * that is not fresh (pages, history, access state of its own) refuses there with nothing written.
  */
-export function teamPreflight(launcher: string, t: { members: string; groups?: string; owner?: string | null; source?: string | null }) {
-  const argv = [launcher, 'access', 'team', '--members', t.members, ...(t.groups ? ['--groups', t.groups] : []), ...(t.owner ? ['--owner', t.owner] : []), ...(t.source ? ['--source', t.source] : []), '--json'];
+export function teamPreflight(launcher: string, t: { members: string; groups?: string; owner?: string | null; source?: string | null; ownerKey?: boolean }) {
+  const argv = [launcher, 'access', 'team', '--members', t.members, ...(t.groups ? ['--groups', t.groups] : []), ...(t.owner ? ['--owner', t.owner] : []), ...(t.source ? ['--source', t.source] : []), ...(t.ownerKey ? ['--owner-key'] : []), '--json'];
   const child = bunSpawnSync(argv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: process.env });
   const said = `${child.stdout?.toString() ?? ''}\n${child.stderr?.toString() ?? ''}`;
   let r: TeamResult | null = null;
@@ -357,18 +361,32 @@ export async function teamTemplate(engine: BrainEngine, opts: TeamOpts): Promise
     const applied = await appliedRules(engine, source);
     const missing = teamRules(roster).filter(r => !applied.some(x => x.prefix === r.prefix && sameSet(x.readable_by, r.readable_by)));
     if (missing.length) throw opError('team_template_rules_pending', `The team rules for ${missing.map(r => r.prefix).join(', ')} are not in force yet, so no member key was issued.`, `Finish with gbrain access resume --source ${source}, then run this again.`);
-    const late = [...await contentProblems(engine), ...await delegationProblems(engine)];
-    if (late.length) throw opError('team_template_not_fresh', `Pages or delegated credentials arrived while the team template ran (${late.map(p => p.detail).join('; ')}), so no member key was issued.`, 'Check who wrote the new pages (gbrain access who-can-read on each) before you run this again.');
-    for (const k of result.keys.filter(x => x.action === 'mint')) {
-      const minted = await mintToken(engine, k.token_name, { scopes: KEY_SCOPES, binding: { member: k.member }, sources: { kind: 'scalar', writeSource: source } });
-      try { writeKeyFile(k.path, minted.token); } catch (e) {
-        await engine.executeRaw('UPDATE access_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL', [minted.id]);
-        throw e;
-      }
-      k.action = 'keep';
+    // Fix 2 (GST-3989): one transaction that blocks page writes and every other template run re-checks the brain and issues the keys, so two runs, or a run and an import, never both pass.
+    const minting = result.keys.filter(x => x.action === 'mint');
+    const written: string[] = [];
+    try {
+      await engine.transaction(async tx => {
+        await tx.executeRaw('LOCK TABLE pages IN SHARE ROW EXCLUSIVE MODE');
+        const late = [...await contentProblems(tx), ...await delegationProblems(tx)];
+        if (late.length) throw opError('team_template_not_fresh', `Pages or delegated credentials arrived while the team template ran (${late.map(p => p.detail).join('; ')}), so no member key was issued.`, 'Check who wrote the new pages (gbrain access who-can-read on each) before you run this again.');
+        for (const k of minting) {
+          const [live] = await tx.executeRaw<{ id: string }>('SELECT id FROM access_tokens WHERE name = $1 AND revoked_at IS NULL', [k.token_name]);
+          if (live) throw opError('team_template_not_fresh', `Another run issued the key ${k.token_name} while this one ran, so this run issued no key.`, 'Run gbrain access team again to see the brain as it is now.');
+          const minted = await mintToken(tx, k.token_name, { scopes: KEY_SCOPES, binding: { member: k.member }, sources: { kind: 'scalar', writeSource: source } });
+          writeKeyFile(k.path, minted.token);
+          written.push(k.path);
+        }
+      });
+    } catch (e) {
+      for (const p of written) rmSync(p, { force: true });
+      throw e;
     }
+    for (const k of minting) k.action = 'keep';
   } catch (e) { // capability-refusal-ok: the failure is reported in the result; every step is idempotent and keys come last
-    result.error = { code: (e as { code?: string }).code ?? 'internal_error', message: e instanceof Error ? e.message : String(e) };
+    const code = (e as { code?: string }).code;
+    result.error = code === '23505'
+      ? { code: 'team_template_not_fresh', message: `Another run changed the brain while this one ran (${e instanceof Error ? e.message : String(e)}), so this run issued no key. Run gbrain access team again to see the brain as it is now.` }
+      : { code: code ?? 'internal_error', message: e instanceof Error ? e.message : String(e) };
   }
   return result;
 }
@@ -399,7 +417,7 @@ export async function runTeamTemplate(engine: BrainEngine, args: string[], json:
     if (args.includes(flag)) throw usageError(`${flag} is not part of the team template.`, 'The team template sets up a brand-new brain for a team: --members, --groups, --owner and --source only.');
   }
   const owner = value(args, '--owner');
-  const r = await teamTemplate(engine, { apply: args.includes('--yes'), source: value(args, '--source'), members: value(args, '--members'), groups: value(args, '--groups'),
+  const r = await teamTemplate(engine, { apply: args.includes('--yes'), source: value(args, '--source'), members: value(args, '--members'), groups: value(args, '--groups'), ownerKey: args.includes('--owner-key'),
     ...(owner !== undefined ? { owner: assertAccessId(owner) } : {}) });
   console.log(json ? JSON.stringify(r, null, 2) : teamLines(r).join('\n'));
   if (r.error || teamBlocked(r)) setCliExitVerdict(1);

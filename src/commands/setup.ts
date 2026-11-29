@@ -64,6 +64,7 @@ import { readHarnessReceiptState } from '../core/bootstrap/format.ts';
 import { smokeStdioRegistration } from './doctor/checks/harness-wiring.ts';
 import { finishFreshSetupMigrations } from './setup-migrations.ts';
 import { parseTeamRoster, teamBlocked, teamPreflight, teamRules } from './access-team.ts';
+import { runTeamServerSetup } from './setup-team-server.ts';
 import { loginOwnerId, readServesStatus, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import {
@@ -197,7 +198,7 @@ interface SetupFlags {
   /** H2, --shape household: --household-members, and --status [--receipt] or --resume <id> (household-template.ts). */
   householdRun?: { members?: string; status: boolean; resume?: string; receipt?: string };
   /** O1 v1, --template team: a brand-new brain for a team (access-team.ts): --members and --groups. */
-  teamRun?: { members: string; groups?: string };
+  teamRun?: { members: string; groups?: string; ownerKey?: boolean };
   /** Onboarding PR 1: --history, --history-dir, --history-decision and --no-extract (setup-history.ts). */
   historyImport: HistoryFlags;
   /** Onboarding PR 2: --no-suggestion turns the first-session suggestion off for this install (setup-suggestion.ts). */
@@ -524,9 +525,25 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     return 1;
   }
   const brainHome = configDir();
+  const teamSource = flags.source ?? (process.env.GBRAIN_SOURCE && isValidSourceId(process.env.GBRAIN_SOURCE) ? process.env.GBRAIN_SOURCE : null);
+  if (flags.teamRun && !cfg && teamSource && teamSource !== 'default') {
+    return refuse(opError('invalid_params', `A brand-new brain has only the source default, so the team template cannot use source ${teamSource}. Nothing was written.`,
+      `Drop --source ${teamSource} (and unset GBRAIN_SOURCE), or create the brain and add that source first (gbrain sources add ${teamSource} ...).`), out);
+  }
   if (flags.teamRun && cfg) {
-    const refusal = teamPreflight(launcher, { ...flags.teamRun, owner: flags.owner ?? loginOwnerId(), source: flags.source ?? (process.env.GBRAIN_SOURCE && isValidSourceId(process.env.GBRAIN_SOURCE) ? process.env.GBRAIN_SOURCE : null) });
+    const refusal = teamPreflight(launcher, { ...flags.teamRun, owner: flags.owner ?? loginOwnerId(), source: teamSource, ownerKey: teamOnOneServer(flags, cfg) });
     if (refusal) return refuse(refusal, out);
+  }
+  if (teamOnOneServer(flags, cfg)) {
+    const harness = flags.harness as SetupHarnessId;
+    const plugin = harness === 'codex' ? codexPluginProvidesName(codexSetupPaths(flags.name).configPath, flags.name) : flags.name === 'gbrain' ? claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') : null;
+    const withKey: SetupFlags = { ...flags, teamRun: { ...flags.teamRun!, ownerKey: true } };
+    return runTeamServerSetup({ harness, label: HARNESS_LABEL[harness], name: flags.name, scope: flags.scope ?? 'user', launcher, source: teamSource, fresh: !cfg, dryRun: flags.dryRun, plugin }, {
+      layout: () => layoutFor(harness, withKey, launcher, null, !cfg, teamSource),
+      init: () => runBrainInit([launcher, 'init', '--pglite', '--no-embedding', '--json'], out, harness),
+      finish: (doc) => finish(out, { ...doc, harness, launcher }),
+      refuse: (e) => refuse(e, out),
+    });
   }
   if (flags.harness === 'codex') {
     if (flags.scope === 'project') {
@@ -748,6 +765,9 @@ async function runHouseholdReceipt(flags: SetupFlags, launcher: string, out: Out
   if (out.json) await writeJsonDocument(stdout, (t) => process.stdout.write(t)); else process.stdout.write(stdout);
   return child.exitCode ?? 1;
 }
+
+/** Design 2 (GST-3989): a team brain on local PGLite runs as one server on this computer (setup-team-server.ts). */
+const teamOnOneServer = (flags: SetupFlags, cfg: GBrainConfig | null): boolean => !!flags.teamRun && (!cfg || (!!liveOwnerOf(cfg, false).dataDir && !cfg.remote_mcp));
 
 /** Run the `gbrain init --json` child that creates a new keyless brain; returns setup's form of its first-run bundle. */
 function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId): Notice[] {

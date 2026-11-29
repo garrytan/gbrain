@@ -58,7 +58,7 @@ export interface LayoutFlags {
   /** H2, --shape household: --household-members and the owner the template names when none is set. */
   household?: { members?: string; owner?: string };
   /** O1 v1, --template team: the team template's roster (access-team.ts) and the owner it names when none is set. */
-  teamTemplate?: { members: string; groups?: string; owner?: string };
+  teamTemplate?: { members: string; groups?: string; owner?: string; ownerKey?: boolean };
   dryRun: boolean;
 }
 
@@ -615,7 +615,7 @@ function runHouseholdTemplate(exec: Run, launcher: string, harness: string, sour
 /** O1 v1: the team template as a child of the launcher, like the household one: a preview on a dry run, applied with --yes. */
 function runTeamTemplate(exec: Run, launcher: string, source: string | null, flags: LayoutFlags): NonNullable<LayoutOutcome['team']> {
   const t = flags.teamTemplate!;
-  const args = ['access', 'team', '--members', t.members, ...(t.groups ? ['--groups', t.groups] : []), ...(t.owner ? ['--owner', t.owner] : []), ...(source ? ['--source', source] : []), ...(flags.dryRun ? [] : ['--yes'])];
+  const args = ['access', 'team', '--members', t.members, ...(t.groups ? ['--groups', t.groups] : []), ...(t.owner ? ['--owner', t.owner] : []), ...(source ? ['--source', source] : []), ...(t.ownerKey ? ['--owner-key'] : []), ...(flags.dryRun ? [] : ['--yes'])];
   const argv = ['gbrain', ...args];
   const child = exec([launcher, ...args, '--json']);
   try {

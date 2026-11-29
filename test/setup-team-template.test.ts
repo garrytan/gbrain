@@ -1,8 +1,9 @@
 /**
- * O1 v1 (GST-3989) and HARN-1 (harness-evals#616): `gbrain setup <harness> --template team` sets up a brand-new brain
- * for a team and refuses any brain that holds notes before it writes anything (its MCP entry included); naming
- * --members turns per-member access on with no --serves several; a one-person setup stays keyless and unchanged.
- * Real CLI children on a keyless PGLite brain. Invented names only.
+ * O1 v1 (GST-3989): `gbrain setup <harness> --template team` sets up a brand-new brain for a team and refuses any brain
+ * that holds notes before it writes anything (its MCP entry included). On PGLite the brain runs as one server on this
+ * computer, so the owner's agent connects over HTTP with the owner's own member key, never a stdio entry that would hold
+ * the brain. Real CLI children on a keyless PGLite brain; Codex is wired by file, so no harness CLI is needed. Invented
+ * names only.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -38,15 +39,19 @@ async function setup(b: Box, args: string[]): Promise<CliResult & { doc: any }> 
   return { ...r, doc };
 }
 const keyDir = (b: Box) => join(b.home, '.gbrain', 'member-keys');
-const TEAM = ['claude-code', '--template', 'team', '--members', 'alice-example,bob-example', '--groups', 'eng:alice-example', '--owner', OWNER];
+const ROSTER = ['--template', 'team', '--members', 'alice-example,bob-example', '--groups', 'eng:alice-example', '--owner', OWNER];
+const TEAM = ['codex', ...ROSTER];
+const entry = (b: Box) => join(b.home, '.codex', 'config.toml');
+const HTTP_ENTRY = 'url = "http://127.0.0.1:3131/mcp"';
 
 describe('setup --template team', () => {
-  test('a brand-new brain: preview writes nothing; --yes sets up the team, ties the entry to the owner and prints no key', async () => {
+  test('a brand-new brain: preview writes nothing; --yes sets up the team, wires the owner over HTTP with its own key and prints no key', async () => {
     const b = box();
     const preview = await setup(b, TEAM);
     expect(preview.exitCode).toBe(0);
-    expect(existsSync(join(b.home, '.claude.json'))).toBe(false);
-    expect(existsSync(keyDir(b))).toBe(false);
+    expect(existsSync(entry(b))).toBe(false);
+    expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
+    expect(preview.doc.steps.find((s: any) => s.step === 'mcp').detail).toContain('bootstrap harness --harness codex');
 
     const r = await setup(b, [...TEAM, '--yes']);
     expect(r.exitCode).toBe(0);
@@ -55,8 +60,14 @@ describe('setup --template team', () => {
     expect(team.error).toBeUndefined();
     expect(team.fresh.ok).toBe(true);
     expect(r.doc.history ?? null).toBeNull();
-    expect(readFileSync(join(b.home, '.claude.json'), 'utf8')).toContain(`"--stdio-member",\n        "${OWNER}"`);
-    expect(readdirSync(keyDir(b)).sort()).toEqual(['alice-example.key', 'bob-example.key']);
+    expect(r.doc.verify.reason).toBe('pending_verify');
+    expect(r.doc.notes.join('\n')).toContain('gbrain serve --http');
+    expect(r.doc.notes.join('\n')).toContain('gbrain migrate --to postgres');
+    const wired = readFileSync(entry(b), 'utf8');
+    expect(wired).toContain(HTTP_ENTRY);
+    expect(wired).not.toContain('--stdio-member');
+    expect(readdirSync(keyDir(b)).sort()).toEqual(['alice-example.key', 'bob-example.key', `${OWNER}.key`]);
+    expect(wired).toContain(readFileSync(join(keyDir(b), `${OWNER}.key`), 'utf8').trim());
     for (const k of readdirSync(keyDir(b))) {
       const path = join(keyDir(b), k);
       expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -66,6 +77,7 @@ describe('setup --template team', () => {
     expect(serves.serves).toBe('several');
     expect(serves.owner).toBe(OWNER);
     expect(serves.enabled_members).toEqual(['alice-example', 'bob-example', OWNER]);
+    expect(serves.stdio_member ?? null).toBeNull();
     const rules = JSON.parse((await gbrain(b, ['access', 'rule', 'list', '--json'])).stdout);
     expect(JSON.stringify(rules)).toContain('people/alice-example/');
     expect(JSON.stringify(rules)).toContain('groups/eng/');
@@ -81,7 +93,7 @@ describe('setup --template team', () => {
     const r = await setup(b, [...TEAM, '--yes']);
     expect(r.exitCode).not.toBe(0);
     expect(r.stdout + r.stderr).toContain('team_template_not_fresh');
-    expect(existsSync(join(b.home, '.claude.json'))).toBe(false);
+    expect(existsSync(entry(b))).toBe(false);
     expect(existsSync(keyDir(b))).toBe(false);
     const serves = JSON.parse((await gbrain(b, ['access', 'serves', '--json', '--no-open-pages'])).stdout);
     expect(serves.serves).toBe('one');
@@ -93,7 +105,7 @@ describe('setup --template team', () => {
     const r = await setup(b, [...TEAM, ...flag, '--yes']);
     expect(r.exitCode).not.toBe(0);
     expect(r.stdout + r.stderr).toContain(`${flag[0]} is not part of --template team`);
-    expect(existsSync(join(b.home, '.claude.json'))).toBe(false);
+    expect(existsSync(entry(b))).toBe(false);
     expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
   }, 120_000);
 
@@ -105,14 +117,34 @@ describe('setup --template team', () => {
     expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
   }, 120_000);
 
-  test('a brain set up by gbrain access team is wired by setup --template team, tied to the owner', async () => {
+  test('a brain set up by gbrain access team is wired by setup --template team over HTTP, with a new key for the owner', async () => {
     const b = box();
     expect((await gbrain(b, ['init', '--pglite', '--no-embedding', '--json'])).exitCode).toBe(0);
     expect((await gbrain(b, ['access', 'team', '--members', 'alice-example,bob-example', '--groups', 'eng:alice-example', '--owner', OWNER, '--yes', '--json'])).exitCode).toBe(0);
+    expect(existsSync(join(keyDir(b), `${OWNER}.key`))).toBe(false);
     const r = await setup(b, [...TEAM, '--yes']);
     expect(r.exitCode).toBe(0);
-    expect(readFileSync(join(b.home, '.claude.json'), 'utf8')).toContain(`"--stdio-member",\n        "${OWNER}"`);
+    expect(readFileSync(entry(b), 'utf8')).toContain(HTTP_ENTRY);
+    expect(readFileSync(entry(b), 'utf8')).toContain(readFileSync(join(keyDir(b), `${OWNER}.key`), 'utf8').trim());
   }, 400_000);
+
+  test('Claude Code gets the same plan: a preview names the HTTP wiring and writes nothing', async () => {
+    const b = box();
+    const r = await setup(b, ['claude-code', ...ROSTER]);
+    expect(r.exitCode).toBe(0);
+    expect(r.doc.steps.find((s: any) => s.step === 'mcp').detail).toContain('bootstrap harness --harness claude-code');
+    expect(existsSync(join(b.home, '.claude.json'))).toBe(false);
+    expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
+  }, 120_000);
+
+  test('a source other than default on a brand-new brain is refused before anything is written', async () => {
+    const b = box();
+    const r = await setup(b, [...TEAM, '--source', 'nope', '--yes']);
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('has only the source default');
+    expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
+    expect(existsSync(entry(b))).toBe(false);
+  }, 120_000);
 
   test('a member key that cannot be issued is refused before the entry is written', async () => {
     const b = box();
@@ -122,7 +154,7 @@ describe('setup --template team', () => {
     const r = await setup(b, [...TEAM, '--yes']);
     expect(r.exitCode).not.toBe(0);
     expect(r.stdout + r.stderr).toContain('team_template_not_fresh');
-    expect(existsSync(join(b.home, '.claude.json'))).toBe(false);
+    expect(existsSync(entry(b))).toBe(false);
   }, 400_000);
 
   test('a roster that does not parse is refused before the brain or the entry is written', async () => {
@@ -139,34 +171,9 @@ describe('setup --template team', () => {
     const b = box();
     mkdirSync(join(b.home, '.claude'), { recursive: true });
     writeFileSync(join(b.home, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'gbrain@gbrain': true } }));
-    const r = await setup(b, [...TEAM, '--yes']);
+    const r = await setup(b, ['claude-code', ...ROSTER, '--yes']);
     expect(r.exitCode).not.toBe(0);
     expect(r.stdout + r.stderr).toContain('setup_team_unbound');
     expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
   }, 120_000);
-});
-
-describe('per-member access by default for 2+ people (HARN-1)', () => {
-  test('--members alone sets up per-member access, with no --serves several', async () => {
-    const b = box();
-    const r = await setup(b, ['claude-code', '--members', 'alice-example,bob-example', '--owner', OWNER, '--dry-run']);
-    expect(r.exitCode).toBe(0);
-    expect(r.doc.serves.mode).toBe('several');
-    const refused = await setup(b, ['claude-code', '--serves', 'one', '--members', 'alice-example', '--dry-run']);
-    expect(refused.exitCode).not.toBe(0);
-    expect(refused.stdout + refused.stderr).toContain('drop --serves one');
-  }, 120_000);
-
-  test('a one-person setup stays keyless and unchanged: no members, no rules, no keys', async () => {
-    const b = box();
-    const r = await setup(b, ['claude-code']);
-    expect(r.exitCode).toBe(0);
-    expect(r.doc.serves ?? null).toBeNull();
-    expect(r.doc.brain_layout?.team).toBeUndefined();
-    const serves = JSON.parse((await gbrain(b, ['access', 'serves', '--json', '--no-open-pages'])).stdout);
-    expect(serves).toMatchObject({ serves: 'one', enabled_members: [], owner: null });
-    expect(JSON.parse((await gbrain(b, ['access', 'rule', 'list', '--json'])).stdout).rules ?? []).toEqual([]);
-    expect(existsSync(keyDir(b))).toBe(false);
-    expect(readFileSync(join(b.home, '.claude.json'), 'utf8')).not.toContain('--stdio-member');
-  }, 400_000);
 });

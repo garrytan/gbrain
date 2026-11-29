@@ -4,6 +4,8 @@ import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
+import { appliedRules } from '../access/policy.ts';
+import { folderRulesAllow, ruleCovers } from '../access/folder-rules.ts';
 import type { AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
@@ -369,9 +371,23 @@ export async function ownerRewriteOf(engine: BrainEngine, authority: WriteAuthor
 export interface OwnerRewrite { privacyPrivate: boolean; wholePage: boolean }
 
 /**
+ * GST-3989 design 1 (approved 2026-11-29): whether a new page a default-source member writer creates at `slug` falls under
+ * folder rules on its source that all list the writer (its member id or one of its groups), so those rules decide who
+ * reads it and defaultSourceWriterReaders leaves it unstamped. Outside every rule, or under a rule that leaves the writer
+ * out, it is false and the page stays the writer's alone.
+ */
+export async function defaultSourceWriterFolderShared(engine: BrainEngine, authority: WriteAuthority, sourceId: string, slug: string, writer: string | null): Promise<boolean> {
+  if (!writer) return false;
+  const rules = await appliedRules(engine, sourceId);
+  if (!rules.some(r => ruleCovers(slug, r.prefix))) return false;
+  return folderRulesAllow(slug, rules, await memberIdentityFor(engine, authority));
+}
+
+/**
  * GST-2051: the readers a page written by a default-source member writer (defaultSourceMemberWriter) keeps when its content
  * names none: the stored page's readers when it has them, else the writer alone for a page this write creates, unless
- * the writer is the brain owner (GST-2059), whose new pages stay shared. An existing page with no readers stays as it
+ * the writer is the brain owner (GST-2059), whose new pages stay shared, or the page lands under folder rules that list
+ * the writer (defaultSourceWriterFolderShared), which then decide its readers. An existing page with no readers stays as it
  * is. Only ever narrows: a page naming readers is left to the caller. `ownerRewrite` (GST-2091, ownerRewriteOf): first keep the
  * stored labels the owner's own whole-page rewrite leaves out (ownerWriteKeepsLabels).
  */

@@ -114,13 +114,14 @@ Serves several people (GST-363):
                                              pages labelled for it (never the owner); --owner names the brain owner
                                              when none is set (an existing owner is kept) and lists the keys bound to
                                              no member with the command that binds each; it rebinds none
-  gbrain access team --members a,b [--groups name:a+b,...] [--owner <id>] [--source <id>] [--yes]
+  gbrain access team --members a,b [--groups name:a+b,...] [--owner <id>] [--source <id>] [--owner-key] [--yes]
                                              A brand-new brain for a team (gbrain setup <harness> --template team).
                                              Refuses a brain with pages, history or access state of its own
                                              (team_template_not_fresh). --yes adds the owner and members (members
                                              labelled-only), groups team and team-<name>, rules people/<id>/ read
                                              only by that person, team/ read by everyone and groups/<name>/ read
                                              by the owner and that group, then one 0600 key file per member
+                                             (--owner-key: the owner too, for an agent that connects over HTTP)
 
 Folder rules (one rulebook per source; the database store on a repo-less source, .gbrain/access.yml on a git one):
   gbrain access rule add --prefix <folder/> | --slug <page> --readers a,group:b [--raw-only] [--allow-without-owner] [--id <rule>] [--source <id>] [--yes]

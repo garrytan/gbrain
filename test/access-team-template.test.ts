@@ -24,6 +24,7 @@ import { performSync } from '../src/commands/sync.ts';
 import { parseTeamRoster, runTeamTemplate, teamLines, teamRules, teamTemplate, type TeamResult } from '../src/commands/access-team.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { hashToken } from '../src/core/utils.ts';
 
 const OWNER = 'olivia-example';
 const ALICE = 'alice-example';
@@ -125,6 +126,37 @@ describe('team template on a repo-less brain', () => {
     expect(await reads(tokens[BOB]!, 'ideas/alice-draft')).toBe(false);
   });
 
+  test("a member's new page in a shared folder is read by that folder's members, not only by its writer", async () => {
+    const tokens = await seedAfterApply(await run());
+    expect((await remote(tokens[ALICE]!, 'put_page', { slug: 'team/standup-notes', content: page('standup') })).isError).toBe(false);
+    expect((await remote(tokens[ALICE]!, 'put_page', { slug: 'groups/eng/runbook', content: page('runbook') })).isError).toBe(false);
+    expect(await reads(tokens[BOB]!, 'team/standup-notes')).toBe(true);
+    expect(await reads(tokens[OWNER]!, 'team/standup-notes')).toBe(true);
+    expect(await reads(tokens[OWNER]!, 'groups/eng/runbook')).toBe(true);
+    expect(await reads(tokens[BOB]!, 'groups/eng/runbook')).toBe(false);
+    const [row] = await engine.executeRaw<{ frontmatter: Record<string, unknown> }>("SELECT frontmatter FROM pages WHERE slug = 'team/standup-notes'");
+    expect(row!.frontmatter.readable_by).toBeUndefined();
+  });
+
+  test('a member writing under a folder rule that leaves it out keeps the page to itself', async () => {
+    const tokens = await seedAfterApply(await run());
+    const put = await remote(tokens[BOB]!, 'put_page', { slug: 'groups/eng/bob-aside', content: page('aside') });
+    expect(put.isError).toBe(false);
+    const [row] = await engine.executeRaw<{ frontmatter: Record<string, unknown> }>("SELECT frontmatter FROM pages WHERE slug = 'groups/eng/bob-aside'");
+    expect(row!.frontmatter.readable_by).toEqual([`member:${BOB}`]);
+    expect(await reads(tokens[ALICE]!, 'groups/eng/bob-aside')).toBe(false);
+  });
+
+  test('--owner-key also issues the owner a key of its own, which reads as the owner', async () => {
+    const r = await run({ ownerKey: true });
+    expect(r.error).toBeUndefined();
+    expect(r.keys.map(k => k.member)).toEqual([ALICE, BOB, OWNER]);
+    expect(await liveTokens()).toEqual(['member-alice-example', 'member-bob-example', 'member-olivia-example']);
+    const tokens = Object.fromEntries(r.keys.map(k => [k.member, readFileSync(k.path, 'utf8').trim()]));
+    for (const [k, slug] of Object.entries(SLUGS)) await local('put_page', { slug, content: page(k) });
+    await expectIsolation(tokens);
+  });
+
   test('a re-run converges: every step kept and no second key', async () => {
     expect((await run()).error).toBeUndefined();
     const tokens = await liveTokens();
@@ -176,6 +208,22 @@ describe('team template refuses a brain that is not fresh, before any write', ()
     expect(r.fresh.problems.map(p => p.what).sort()).toEqual(['owner reads', 'stdio may_act_for', 'token shared-agent']);
     expect(await liveTokens()).toEqual(['shared-agent']);
     expect(readdirSync(keyDir)).toEqual([]);
+  });
+
+  test('a brain whose local stdio sessions are already bound to a member', async () => {
+    await engine.setConfig('mcp.stdio_member', ALICE);
+    const r = await run();
+    expect(r.fresh.problems.map(p => p.what)).toEqual(['stdio member']);
+    await expectNothingWritten();
+  });
+
+  test('two runs at once issue each key once, and the second run is refused', async () => {
+    const both = await Promise.all([run(), run()]);
+    expect(both.map(r => r.error?.code ?? 'ok').sort()).toEqual(['ok', 'team_template_not_fresh']);
+    const live = await engine.executeRaw<{ name: string; token_hash: string }>('SELECT name, token_hash FROM access_tokens WHERE revoked_at IS NULL ORDER BY name');
+    expect(live.map(t => t.name)).toEqual(['member-alice-example', 'member-bob-example']);
+    expect(readdirSync(keyDir).sort()).toEqual(['alice-example.key', 'bob-example.key']);
+    for (const t of live) expect(hashToken(readFileSync(join(keyDir, `${t.name.slice('member-'.length)}.key`), 'utf8').trim())).toBe(t.token_hash);
   });
 
   test('pages that arrive while it runs stop it before any member key is issued', async () => {
