@@ -15,7 +15,7 @@ import { readPageSnapshotsBatch } from './page-snapshot-batch.ts';
 import { createPageVersion, type VersionHistory } from './page-state/versions.ts';
 import { moveSlugBindings, recordRenameAlias } from './page-state/rename-alias.ts';
 import { dropPhantomMigrationDuplicates } from './facts/ontology-rekey.ts';
-import { composablePgliteTransaction, transactionMemo } from './page-state/transactions.ts';
+import { composablePgliteTransaction, endTransaction, transactionMemo } from './page-state/transactions.ts';
 import { configurePgliteCodecs, PgliteStatementCache } from './pglite-statements.ts';
 import { snapshotSchemaInputs } from './snapshot-schema-inputs.ts';
 import type { PageReadScope } from './types.ts';
@@ -1311,7 +1311,7 @@ export class PGLiteEngine implements BrainEngine {
       Object.defineProperty(txEngine, '_pageTransaction', { value: true });
       Object.defineProperty(txEngine, '_heldPageKeys', { value: held });
       Object.defineProperty(txEngine, 'db', { get: () => tx });
-      return fn(txEngine);
+      try { return await fn(txEngine); } finally { endTransaction(tx); }
     }));
     if (this._pageTransaction || !this._dbWork) return run();
     const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();

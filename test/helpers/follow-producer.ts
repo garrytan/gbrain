@@ -411,6 +411,22 @@ export async function nestedBesideHeldOuterCallsMatchesShadowOff(primary: BrainE
     });
     return (await primary.getConfig('test.follow.trapped')) ?? 'none';
   };
+  // The same delete sent on the transaction's driver handle (shadow mode wraps that handle's queries itself).
+  const driverDelete = async (eng: BrainEngine) => {
+    await primary.setConfig('test.follow.driver', 'present');
+    let opened!: () => void; const nestedOpen = new Promise<void>((r) => { opened = r; });
+    await eng.transaction(async (tx) => {
+      const nested = tx.transaction(async (inner) => { await inner.executeRaw('SELECT 1'); opened(); await new Promise((r) => setTimeout(r, 50)); throw new Error('nested rollback'); })
+        .catch((e: Error) => { if (e.message !== 'nested rollback') throw e; });
+      await nestedOpen;
+      const handle = tx as unknown as { sql?: { unsafe(text: string, params: unknown[]): Promise<unknown> }; db?: { query(text: string, params: unknown[]): Promise<unknown> } };
+      const text = "DELETE FROM config WHERE key = $1";
+      const write = handle.sql ? handle.sql.unsafe(text, ['test.follow.driver']) : handle.db!.query(text, ['test.follow.driver']);
+      await write;
+      await nested;
+    });
+    return (await primary.getConfig('test.follow.driver')) ?? 'none';
+  };
   const overtaken = async (eng: BrainEngine) => {
     await primary.setConfig('test.follow.order', 'original');
     let opened!: () => void; const nestedOpen = new Promise<void>((r) => { opened = r; });
@@ -424,7 +440,7 @@ export async function nestedBesideHeldOuterCallsMatchesShadowOff(primary: BrainE
     return (await primary.getConfig('test.follow.order')) ?? 'none';
   };
   const wrong: string[] = [];
-  for (const [name, run, expected] of [['a nested rollback beside an outer delete', rolledBack, 'none'], ['a later outer write', overtaken, 'replacement']] as const) {
+  for (const [name, run, expected] of [['a nested rollback beside an outer delete', rolledBack, 'none'], ['a nested rollback beside a driver-handle delete', driverDelete, 'none'], ['a later outer write', overtaken, 'replacement']] as const) {
     const off = await run(primary);
     const on = await run(followHarness(primary).engine);
     if (on !== off) wrong.push(`${name}: '${on}' with shadow on, '${off}' with shadow off`);

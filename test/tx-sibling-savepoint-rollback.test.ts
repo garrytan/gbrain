@@ -8,7 +8,7 @@ import type { Transaction } from '@electric-sql/pglite';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { composablePgliteTransaction, setHeldStatementWarningForTest } from '../src/core/page-state/transactions.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { deleteAfterSiblingFinishedIsKept, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback } from './helpers/tx-sibling-savepoint.ts';
+import { deleteAfterSiblingFinishedIsKept, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback } from './helpers/tx-sibling-savepoint.ts';
 
 let engine: PGLiteEngine;
 describe('a delete beside a nested transaction that rolls back (PGLite)', () => {
@@ -19,6 +19,10 @@ describe('a delete beside a nested transaction that rolls back (PGLite)', () => 
   test('an acknowledged page delete stays deleted', async () => { await outerPageDeleteSurvivesSiblingRollback(engine); }, 30_000);
   test('control: a delete after the nested transaction finished is kept', async () => { await deleteAfterSiblingFinishedIsKept(engine); }, 30_000);
   test('a statement through the outer handle inside the nested transaction runs in it, with no wait', async () => { await outerHandleInsideNestedRunsInIt(engine); }, 30_000);
+  test('a delete held by one nested transaction stays deleted when the next queued one rolls back', async () => { await heldDeleteSurvivesQueuedSecondSibling(engine); }, 30_000);
+  test('a write held for a nested transaction is dropped when its own transaction fails first', async () => { await heldWriteDoesNotOutliveItsTransaction(engine); }, 30_000);
+  test('held statements are sent in the order they were made', async () => { await heldStatementsKeepTheirOrder(engine); }, 30_000);
+  test('the outer handle used inside a nested transaction waits for its open child', async () => { await outerHandleInsideChildWaitsForGrandchild(engine); }, 30_000);
   test('one level down: a nested delete beside a rolling-back grandchild stays deleted', async () => { await nestedDeleteSurvivesGrandchildRollback(engine); }, 30_000);
 });
 
@@ -26,7 +30,7 @@ describe('a delete beside a nested transaction that rolls back (PGLite)', () => 
 function recordingHandle() {
   const sent: string[] = [];
   const record = (sql: string) => { sent.push(sql); return Promise.resolve({ rows: [] }); };
-  return { sent, handle: { query: record, exec: record } as unknown as Transaction };
+  return { sent, handle: { query: record, exec: record, listen: record } as unknown as Transaction };
 }
 
 describe('the nested-transaction gate on a PGLite handle', () => {
@@ -50,6 +54,37 @@ describe('the nested-transaction gate on a PGLite handle', () => {
     finish();
     await nested; await outer;
     expect(sent).toEqual(['SAVEPOINT gbrain_nested_1', 'INSIDE', 'RELEASE SAVEPOINT gbrain_nested_1', 'OUTER']);
+  });
+
+  test('a held statement is never sent inside the next queued nested transaction', async () => {
+    const { sent, handle } = recordingHandle();
+    const tx = composablePgliteTransaction(handle);
+    let finish!: () => void;
+    const first = tx.transaction(async () => { await new Promise<void>((r) => { finish = r; }); });
+    const second = tx.transaction(async () => undefined);
+    await new Promise((r) => setTimeout(r, 0));
+    const outer = tx.query('OUTER');
+    finish();
+    await first; await second; await outer;
+    // Sent after the first nested transaction ends; whether before or after the queued second one opens, never inside a savepoint.
+    let depth = 0;
+    const depthAtOuter = sent.map((s) => { if (s.startsWith('SAVEPOINT')) depth++; if (s.startsWith('RELEASE')) depth--; return s === 'OUTER' ? depth : -1; }).filter((d) => d >= 0);
+    expect(depthAtOuter).toEqual([0]);
+    expect(sent.length).toBe(5);
+  });
+
+  test('a listen from another async context waits for the open nested transaction like a statement', async () => {
+    const { sent, handle } = recordingHandle();
+    const tx = composablePgliteTransaction(handle);
+    let finish!: () => void;
+    const nested = tx.transaction(async () => { await new Promise<void>((r) => { finish = r; }); });
+    await new Promise((r) => setTimeout(r, 0));
+    const listening = (tx as unknown as { listen(channel: string): Promise<unknown> }).listen('LISTEN');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sent).toEqual(['SAVEPOINT gbrain_nested_1']);
+    finish();
+    await nested; await listening;
+    expect(sent).toEqual(['SAVEPOINT gbrain_nested_1', 'RELEASE SAVEPOINT gbrain_nested_1', 'LISTEN']);
   });
 
   test('the captured outer handle used inside the nested callback is not held (no deadlock)', async () => {

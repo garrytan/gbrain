@@ -13,7 +13,7 @@ function serial<T>() {
 }
 
 /** One open nested transaction; `parent` is the nested transaction whose callback opened it, if any. */
-interface Nested { readonly parent: Nested | undefined }
+interface Nested { readonly parent: Nested | undefined; readonly open: Set<OpenNested> }
 const nestedScope = new AsyncLocalStorage<Nested>();
 const within = (chain: Nested | undefined, target: Nested) => {
   for (let n = chain; n; n = n.parent) if (n === target) return true;
@@ -31,34 +31,67 @@ function warnHeldStatement(): void {
 /** Tests only: shorten the warning delay and re-arm the once-per-process warning. */
 export function setHeldStatementWarningForTest(ms: number): void { heldWarnMs = ms; heldWarned = false; }
 
+/** A nested transaction that is open on the connection. */
+interface OpenNested { readonly node: Nested; readonly done: Promise<unknown> }
+
 /**
  * A transaction handle shares one connection with its nested transactions, so a statement it sends while one of them is
  * open runs inside that savepoint, and a rollback of the savepoint silently undoes it. The gate holds such a statement
- * until the nested transaction has released or rolled back. Statements from inside the nested transaction's own callback
- * (even through the outer handle) pass, and with no nested transaction open nothing waits.
+ * until every nested transaction it was not sent from has released or rolled back, and drops it if its own transaction
+ * ends first (it would run after the ROLLBACK, outside any transaction). Statements from inside a nested transaction's own
+ * callback (even through the outer handle) pass, and with no nested transaction open nothing waits. Held statements of
+ * one handle are sent in the order they were made.
  */
 function nestingGate() {
-  let open: { node: Nested; done: Promise<unknown> } | null = null;
+  // The nested transactions open anywhere under one top-level transaction share its connection, so every handle's gate sees all of them:
+  // a gate made inside a nested transaction's callback (a child handle, the engine's own wrapper of it) joins that transaction's set.
+  const shared = nestedScope.getStore()?.open ?? new Set<OpenNested>();
+  let ended = false;
+  let end!: () => void;
+  const endedSignal = new Promise<void>(resolve => { end = resolve; });
+  let tail: Promise<void> | null = null;
+  let queued = 0;
+  const blocker = (chain: Nested | undefined) => { for (const o of shared) if (!within(chain, o.node)) return o; return null; };
+  const mustWait = (chain: Nested | undefined) => blocker(chain) !== null || (queued > 0 && shared.size === 0);
   return {
-    /** Runs `fn` as the open nested transaction of this handle. */
+    /** Runs `fn` as an open nested transaction of this connection. */
     nest<T>(fn: () => Promise<T>): Promise<T> {
-      const node: Nested = { parent: nestedScope.getStore() };
+      const node: Nested = { parent: nestedScope.getStore(), open: shared };
       const done = nestedScope.run(node, fn);
-      open = { node, done };
-      const clear = () => { if (open?.node === node) open = null; };
+      const entry: OpenNested = { node, done };
+      shared.add(entry);
+      const clear = () => { shared.delete(entry); };
       done.then(clear, clear);
       return done;
     },
-    /** null when a statement may go now; otherwise a promise that settles when it may. */
-    wait(): Promise<void> | null {
-      if (!open) return null;
+    /** The transaction this gate belongs to is over: a statement still held is rejected, never sent. */
+    close(): void { ended = true; end(); },
+    /** True when a statement sent now would be held. */
+    blocked: () => mustWait(nestedScope.getStore()),
+    /**
+     * Runs `send` now when nothing holds this statement; otherwise as soon as nothing does. The last check and `send` run
+     * in one tick, so a nested transaction queued behind the one that just ended cannot open in between and take the
+     * statement into its savepoint.
+     */
+    dispatch<T>(send: () => T): T | Promise<T> {
       const chain = nestedScope.getStore();
-      if (within(chain, open.node)) return null;
+      if (!mustWait(chain)) return send();
+      queued++;
+      const before = tail;
+      let release!: () => void;
+      tail = new Promise<void>(resolve => { release = resolve; });
       const slow = setTimeout(warnHeldStatement, heldWarnMs);
       slow.unref?.();
       return (async () => {
-        while (open && !within(chain, open.node)) await open.done.catch(() => undefined);
-      })().finally(() => clearTimeout(slow));
+        let sent: T;
+        try {
+          if (before) await before;
+          for (let b = blocker(chain); b && !ended; b = blocker(chain)) await Promise.race([b.done.catch(() => undefined), endedSignal]);
+          if (ended) throw new Error('The transaction ended before this statement was sent.');
+          sent = send();
+        } finally { queued--; release(); clearTimeout(slow); }
+        return sent;
+      })();
     },
   };
 }
@@ -67,52 +100,76 @@ type PendingQuery = Promise<unknown> & { executed: boolean; handle: () => Promis
 const isPendingQuery = (v: unknown): v is PendingQuery =>
   v instanceof Promise && typeof (v as PendingQuery).handle === 'function' && typeof (v as PendingQuery).handler === 'function';
 
-/** Delays a postgres.js query's send (it sends on first then/execute) past the gate; the query object is unchanged. */
+/**
+ * Delays a postgres.js query's send past the gate; the query object is unchanged. The hold sits on `handler`, which every
+ * way of sending reaches (also the shadow wrapper's, which replaces `handle`), and the gate's last check and the send run
+ * in one tick. A query that `handle` finds unblocked is admitted at once and keeps its place on the connection.
+ */
 function gated<T>(gate: ReturnType<typeof nestingGate>, result: T): T {
   if (!isPendingQuery(result)) return result;
-  const send = result.handle;
+  const handle = result.handle;
+  const send = result.handler;
+  let admitted = false;
+  result.handler = function (this: PendingQuery, query: unknown) {
+    if (admitted) return send.call(this, query);
+    return Promise.resolve(gate.dispatch(() => send.call(this, query))).catch(error => this.reject(error));
+  };
   result.handle = function (this: PendingQuery) {
     if (this.executed) return Promise.resolve();
-    const wait = gate.wait();
-    if (!wait) return send.call(this);
+    if (!gate.blocked()) { admitted = true; return handle.call(this); }
     this.executed = true;
-    return wait.then(() => { this.handler(this); }).catch(error => this.reject(error));
+    this.catch(() => undefined); // as the driver does once it sends: a held query cancelled before then is not an unhandled rejection
+    return Promise.resolve(this.handler(this)).then(() => undefined);
   };
   return result;
 }
+
+const GATE = Symbol('nestingGate');
+/** Call when a transaction handle's own work is over (settled, before its COMMIT or ROLLBACK): a statement still held for a nested transaction is rejected, not sent after it. */
+export function endTransaction(handle: object): void { (handle as { [GATE]?: ReturnType<typeof nestingGate> })[GATE]?.close(); }
 
 /** Restore the root handle's transaction API on a scoped postgres.js handle. */
 export function composablePostgresTransaction(handle: unknown): ReturnType<typeof postgres> {
   const tx = handle as ReturnType<typeof postgres> & { savepoint: (fn: (child: unknown) => Promise<unknown>) => Promise<unknown> };
   const run = serial<unknown>();
   const gate = nestingGate();
-  return new Proxy(tx, {
+  const proxy = new Proxy(tx, {
     apply(target, self, args) {
       return gated(gate, Reflect.apply(target as unknown as (...a: unknown[]) => unknown, self, args));
     },
     get(target, key, receiver) {
-      if (key === 'begin') return (fn: (child: ReturnType<typeof postgres>) => Promise<unknown>) =>
-        run(() => gate.nest(() => tx.savepoint(child => fn(composablePostgresTransaction(child)))));
+      if (key === GATE) return gate;
+      if (key === 'begin' || key === 'savepoint') return (...args: unknown[]) => {
+        const fn = args[args.length - 1] as (child: ReturnType<typeof postgres>) => Promise<unknown>; // `savepoint(name, fn)` or `begin(fn)`
+        return run(() => gate.nest(() => tx.savepoint(async child => {
+          const scoped = composablePostgresTransaction(child);
+          try { return await fn(scoped); } finally { endTransaction(scoped); }
+        })));
+      };
       const value = Reflect.get(target, key, receiver);
       if ((key === 'unsafe' || key === 'file') && typeof value === 'function') return (...args: unknown[]) => gated(gate, value.apply(target, args));
       return value;
     },
   });
+  return proxy;
 }
 
-const PGLITE_STATEMENTS = new Set<PropertyKey>(['query', 'exec', 'sql']);
+const PGLITE_STATEMENTS = new Set<PropertyKey>(['query', 'exec', 'sql', 'listen']);
 
 /** PGLite's Transaction omits transaction(); emulate it with real savepoints. */
 export function composablePgliteTransaction(handle: Transaction, state = { next: 0 }): PGlite {
   const run = serial<unknown>();
   const gate = nestingGate();
-  return new Proxy(handle, {
+  const proxy = new Proxy(handle, {
     get(target, key) {
+      if (key === GATE) return gate;
       if (key === 'transaction') return (fn: (child: PGlite) => Promise<unknown>) => run(() => gate.nest(async () => {
         const name = `gbrain_nested_${++state.next}`;
         await target.exec(`SAVEPOINT ${name}`);
         try {
-          const result = await fn(composablePgliteTransaction(target, state));
+          const scoped = composablePgliteTransaction(target, state);
+          let result: unknown;
+          try { result = await fn(scoped); } finally { endTransaction(scoped); }
           await target.exec(`RELEASE SAVEPOINT ${name}`);
           return result;
         } catch (error) {
@@ -124,12 +181,10 @@ export function composablePgliteTransaction(handle: Transaction, state = { next:
       const value = Reflect.get(target, key, target);
       if (typeof value !== 'function') return value;
       if (!PGLITE_STATEMENTS.has(key)) return value.bind(target);
-      return (...args: unknown[]) => {
-        const wait = gate.wait();
-        return wait ? wait.then(() => value.apply(target, args)) : value.apply(target, args);
-      };
+      return (...args: unknown[]) => gate.dispatch(() => value.apply(target, args));
     },
   }) as unknown as PGlite;
+  return proxy;
 }
 
 const memos = new WeakMap<object, Map<string, Promise<unknown>>>();
