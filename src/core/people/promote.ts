@@ -31,7 +31,8 @@ import { OperationError, opError, type OperationContext } from '../ops/contract.
 import { serializeMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
-import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
+import { maintenancePreflight, publishMaintenancePage, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
+import { importAtRevision } from '../repair/label-write.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { isTerminal } from '../persistence/model.ts';
@@ -119,6 +120,40 @@ async function putPage(ctx: OperationContext, params: Record<string, unknown>, d
   await submitPageMutation(ctx, { operation: 'put_page', params, ...(databaseOnly ? { databaseOnly: 'private_derived' as const } : {}) });
 }
 
+/**
+ * GBEV-143: the alias write of --into and of its undo, at the snapshot's revision. Adding or removing an approved alias
+ * authors nothing on the owner's page, so it never goes through put_page (an agent edit, which lowers the page, files a
+ * `lower_page` proposal, re-adds tags as `added` and renders the structured timeline into the body). It takes the
+ * owner's tier-keeping door instead (repair/label-write.ts): a managed brain publishes through the maintenance door with
+ * keep_trust (database-only for a private page, F1); any other brain, repo-less included, imports under the page lock
+ * with the tier kept, and a page that is not private and has a file in its source's checkout gets that file rewritten in
+ * the same transaction, as put_page would. The page keeps its tier, body, structured timeline and tag sources.
+ */
+async function writeAliases(ctx: OperationContext, r: PromotionReceipt, plan: StoredPlan, revision: string, content: string, requestId: string, command: string): Promise<void> {
+  const { engine } = ctx;
+  const door = await maintenancePreflight(engine, r.source_id);
+  if (door) {
+    await publishMaintenancePage(engine, door, plan.target, content, { expectedRevision: revision, requestId, keepTrust: true, file: !plan.target_private });
+    return;
+  }
+  const changed = () => opError('preview_changed', `${plan.target} changed while ${command} was writing its aliases, so they were not written.`,
+    `Run ${command} again; it reads the page as it is now.`, { docs: `${PEOPLE_DOCS}#promote` });
+  const { ownerRepairFile } = await import('../trust/page-handlers.ts');
+  const file = plan.target_private ? null : await ownerRepairFile(engine, r.source_id, plan.target);
+  if (file && !file.ok) {
+    if (file.reason === 'file_database_drift') throw changed();
+    throw opError('unavailable', `The page file of ${plan.target} cannot be written (${file.reason}); nothing was changed.`, `Fix the checkout (gbrain sources status), then run ${command} again.`);
+  }
+  const target = file?.ok ? file.target : null;
+  const written = await importAtRevision(engine, { source_id: r.source_id, slug: plan.target }, revision, content, false, command, target ? async tx => {
+    const { writePageThrough } = await import('../write-through.ts');
+    const result = await writePageThrough(tx, plan.target, { sourceId: r.source_id, expectedFileBytes: target.expectedFileBytes });
+    if (result.skipped === 'file_changed') throw changed();
+    if (!result.written) throw opError('unavailable', `The page file of ${plan.target} could not be written (${result.skipped ?? result.error}); nothing was changed.`, `Fix the checkout (gbrain sources status), then run ${command} again.`);
+  } : undefined);
+  if (written === null) throw changed();
+}
+
 /** Step 1. Returns what happened to the page; a resumed run recognises the page or aliases it already wrote. */
 async function publishPage(ctx: OperationContext, r: PromotionReceipt, plan: StoredPlan): Promise<PromoteReport['page']> {
   const { engine } = ctx;
@@ -156,7 +191,7 @@ async function publishPage(ctx: OperationContext, r: PromotionReceipt, plan: Sto
   const page = snapshot.page;
   const content = serializeMarkdown({ ...page.frontmatter, aliases: [...existing, ...plan.aliases.filter(a => !existing.includes(a))] },
     page.compiled_truth ?? '', page.timeline ?? '', { type: page.type, title: page.title, tags: snapshot.tags });
-  await putPage(ctx, { slug: plan.target, content, source_id: r.source_id, expected_revision: snapshot.revision, request_id: requestId }, plan.target_private);
+  await writeAliases(ctx, r, plan, snapshot.revision, content, requestId, `gbrain people promote --expect ${r.digest}`);
   return 'aliases_added';
 }
 
@@ -347,7 +382,7 @@ async function undoLeased(ctx: OperationContext, r: PromotionReceipt): Promise<U
       const aliases = existing.filter(a => !plan.aliases.includes(a));
       const { aliases: _old, ...rest } = p.frontmatter ?? {};
       const content = serializeMarkdown({ ...rest, ...(aliases.length ? { aliases } : {}) }, p.compiled_truth ?? '', p.timeline ?? '', { type: p.type, title: p.title, tags: snapshot.tags });
-      await putPage(ctx, { slug: plan.target, content, source_id: r.source_id, expected_revision: snapshot.revision, request_id: requestId }, plan.target_private);
+      await writeAliases(ctx, r, plan, snapshot.revision, content, requestId, `gbrain people undo ${r.id}`);
       page = 'aliases_removed';
     }
   }

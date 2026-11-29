@@ -197,6 +197,60 @@ describe('swap readiness', () => {
     expect(row(odd, 1).detail).toBe('the follower is behind: lag 0 ms, queue 0, coverage watermark invalid');
   });
 
+  // GBEV-143: a killed follower's last file still reads as caught up (lag 0, queue 0, a valid watermark); only its state says it stopped.
+  test.each(['stopped', 'needs_reseed', 'not_seeded'])('a follower in state %s fails criterion 1 with follower_behind, whatever its last lag and queue', (state) => {
+    const v = evaluateReadiness(edit(d => { d.follower!.state = state; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(v.reason as string | null).toBe('follower_behind');
+    expect(row(v, 1)).toMatchObject({ state: 'fail', detail: `the follower is not following (state ${state}): lag 0 ms, queue 0, coverage watermark valid` });
+    expect(v.criteria.filter(c => c.n !== 1 && c.gating).every(c => c.state === 'pass')).toBe(true);
+  });
+
+  test('a follower without a state is missing evidence, never caught up', () => {
+    const v = evaluateReadiness(edit(d => { delete d.follower!.state; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 1).state).toBe('missing');
+    expect(v.missing_fields).toContain('follower.state');
+  });
+
+  // GBEV-143: counts must be non-negative integers, lags non-negative and recalls within [0, 1]; anything else is malformed.
+  test.each([
+    ['privacy_diverged', -1, 6], ['child.panics', -2, 9], ['child.faults', 1.5, 9], ['fingerprints.mismatches', -3, 7],
+    ['write_comparisons.unexplained_difference', -4, 5], ['write_comparisons.comparable', 1500.5, 5],
+    ['reads.rust_error_unresolved_7d', -1, 3], ['reads.diverged_unexplained_7d', 0.5, 3], ['reads.capability_missing_7d', -1, 2],
+    ['search.trigram_exact_disagreements', -1, 4], ['search.keyword_title.exact_disagreements', -1, 4],
+    ['search.vector_recall_at_10', 1.5, 4], ['search.vector_recall_at_10', -0.1, 4], ['search.primary_recall_at_10', 1.2, 4],
+    ['follower.lag_ms', -500, 1], ['follower.lag_ms_p99_epoch', -1, 1], ['follower.queue_depth', -1, 1], ['follower.queue_depth', 0.5, 1],
+    ['reconcile.consecutive_clean_full_passes', 3.5, 1], ['seed.unseeded_gap_rows_total', -5, 1], ['eligibility.unknown_writer_paths', -1, 11],
+  ] as Array<[string, number, number]>)('a malformed %s (%d) is missing evidence for criterion %i, never a pass', (path, value, n) => {
+    const v = evaluateReadiness(edit(d => {
+      const keys = path.split('.');
+      let o = d as Record<string, unknown>;
+      for (const k of keys.slice(0, -1)) o = o[k] as Record<string, unknown>;
+      o[keys.at(-1)!] = value;
+    }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, n).state).toBe('missing');
+    expect(v.missing_fields).toContain(path);
+    expect(v.criteria.filter(c => c.n !== n && c.gating).every(c => c.state === 'pass')).toBe(true);
+  });
+
+  test.each([
+    ['a negative successful count', { op: 'search', successful: -1, minimum: 1000 }],
+    ['a fractional successful count', { op: 'search', successful: 8000.5, minimum: 1000 }],
+    ['a zero minimum', { op: 'search', successful: 12000, minimum: 0 }],
+    ['a negative minimum', { op: 'search', successful: 12000, minimum: -1 }],
+  ] as Array<[string, { op: string; successful: number; minimum: number }]>)('a reads.ops row with %s is malformed: criterion 2 missing', (_name, op) => {
+    const v = evaluateReadiness(edit(d => { d.reads!.ops = [op, { op: 'get_page', successful: 4000, minimum: 1000 }]; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 2)).toMatchObject({ state: 'missing', detail: 'no evidence: reads.ops has 1 malformed row(s)' });
+  });
+
+  test('the edges stay valid: zero counts, recall of exactly 0 and 1, and a fractional lag pass', () => {
+    expect(evaluateReadiness(edit(d => { d.search!.vector_recall_at_10 = 1; d.search!.primary_recall_at_10 = 1; d.follower!.lag_ms_p99_epoch = 1200.5; }), NOW).verdict).toBe('READY');
+    expect(row(evaluateReadiness(edit(d => { d.search!.primary_recall_at_10 = 0; }), NOW), 4).state).toBe('pass');
+  });
+
   test('a topology reason outranks every other failure', () => {
     const v = evaluateReadiness(edit(d => { d.eligibility!.writer_hosts_7d = 3; d.fingerprints!.probe!.state = 'fail'; d.follower!.lag_ms = 50; }), NOW);
     expect(v.reason).toBe('multiple_writer_hosts');
