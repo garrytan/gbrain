@@ -2,6 +2,7 @@
 
 ### Fixed
 - Before this fix, a write could save argument values changed after the call while a shadow sample held the gate (releases up to v0.60.785.0, shadow on only). Only brains that run shadow mode are affected. A sampled write, and any call that waits behind it in the same transaction, now runs the arguments as they were when it was called.
+- In shadow follow mode, a write in a transaction that first reads the rows it will delete now runs the arguments as they were when it was called. Before, a caller that changed its argument list while that read ran could change what the write kept, for example a tag prune that removed a tag the call named.
 - A transaction that takes a store on its own connection (for example the writer admin store) is never sampled from then on, so the shadow cannot undo a write made through that store.
 - The samples of one transaction now hold at most 4 MiB until the commit, counting their arguments and the rows they read. A sample past that is counted as not compared (`preimage_too_large`), so a large import in one transaction cannot grow shadow memory without limit.
 - At most 256 sample read-backs run at once. A sample past that is counted as not compared (`readback_busy`), so a burst of writes cannot pile up read-backs in memory.

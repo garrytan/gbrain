@@ -56,11 +56,11 @@ beforeEach(async () => { await resetPgliteState(primary); await fillSeedFixture(
  * Chunk writes are deferred in production (`chunk_family_deferred`); the rig turns the `chunkFamily` seam on so the kept chunk comparison stays tested,
  * and `chunkFamily: false` is the production sampler. Tag and alias writes are deferred too (`tag_alias_family_deferred`): `tagAliasFamily` works the same way.
  */
-function rig(opts: { familyGeneration?: () => number; chunkFamily?: boolean; tagAliasFamily?: boolean } = {}) {
+function rig(opts: { familyGeneration?: () => number; chunkFamily?: boolean; tagAliasFamily?: boolean; follow?: boolean } = {}) {
   const inbox: WriteEvent[] = [];
   const sampler = createWriteSampler({ rate: 1, chunkFamily: opts.chunkFamily ?? true, tagAliasFamily: opts.tagAliasFamily ?? true, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, ...(opts.familyGeneration ? { familyGeneration: opts.familyGeneration, generation: opts.familyGeneration } : {}) } as never);
   const sink = { counters: newMirrorCounters(), offer: () => {}, active: () => true };
-  const wrapped = wrapShadowEngine(primary, sink, { sampleRate: 0, writes: sampler }) as BrainEngine;
+  const wrapped = wrapShadowEngine(primary, sink, { sampleRate: 0, writes: sampler, ...(opts.follow ? { follow: { sink: { publish: () => {} } } } : {}) } as never) as BrainEngine;
   return { inbox, wrapped, settle: () => sampler.settle(10_000) };
 }
 type Counts = ReturnType<ReturnType<typeof tallyOn>['counts']> & { family_comparable?: Record<string, number>; family_unexplained_difference?: Record<string, number> };
@@ -861,6 +861,31 @@ describe('a sampled write runs the arguments as they were at the call (B19)', ()
     });
     await settle();
     expect((await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('qp'))).toEqual(['qp-original']);
+  });
+  // A followed write inside a transaction first reads the rows it will delete (follow.ts plan), then runs: later than the call, sampled or not (outside voice p7 #1).
+  const pruneWithChangedKeep = async (engine: BrainEngine) => {
+    await primary.addPageTagsById(await pageId(ALICE), ['fk-retain', 'fk-drop'], { tagSource: 'frontmatter' });
+    await engine.transaction(async (tx) => {
+      const keep = ['fk-retain'];
+      const pruned = tx.pruneFrontmatterTags(ALICE, keep);
+      keep[0] = 'fk-mutated';
+      await pruned;
+    });
+    return (await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('fk'));
+  };
+  test('a deferred tag write that waits for its own follow pre-read runs the arguments as they were at the call', async () => {
+    const { inbox, wrapped, settle } = rig({ tagAliasFamily: false, follow: true });
+    expect(await pruneWithChangedKeep(wrapped)).toEqual(['fk-retain']);
+    await settle();
+    expect(evidence(inbox)).toEqual([['pruneFrontmatterTags', 'uncomparable', 'tag_alias_family_deferred']]);
+  });
+  test('a followed write with no sampler that waits for its own pre-read runs the arguments as they were at the call', async () => {
+    const sink = { counters: newMirrorCounters(), offer: () => {}, active: () => true };
+    const wrapped = wrapShadowEngine(primary, sink, { sampleRate: 0, follow: { sink: { publish: () => {} } } } as never) as BrainEngine;
+    expect(await pruneWithChangedKeep(wrapped)).toEqual(['fk-retain']);
+  });
+  test('control: the unwrapped engine, same prune, keeps the tag the call named', async () => {
+    expect(await pruneWithChangedKeep(primary)).toEqual(['fk-retain']);
   });
   test('control: the unwrapped engine, same queued calls, commits the original tag', async () => {
     const id = await pageId(ALICE);

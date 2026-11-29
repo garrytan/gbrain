@@ -18,6 +18,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Invalidation, InvalidationSink } from './invalidations.ts';
 import { mergeItems, publishItems } from './invalidations.ts';
 import { sqlWrites } from './sql-writes.ts';
+import { copyArgs } from './write-capture.ts';
 import { memberKind, PageRef, WRITE_MAP, type Target, type WriteSpec } from './write-map.ts';
 
 export interface FollowOptions {
@@ -291,6 +292,9 @@ export function followWrite(ctx: FollowContext, name: string, fn: Function): Fun
     const rejectItems = relationItems(spec.tables, 'write_rejected');
     const hold: { open?: () => void } = {};
     const early = plan(ctx, spec, args, hold);
+    // A write that waits for its own pre-read runs later than it was called: it runs with its arguments as they were at the call (copyArgs), so a caller
+    // that changes its objects meanwhile changes nothing it writes. Arguments that cannot be copied wait as given.
+    if (isThenable(early)) try { const copied = copyArgs(args); if (copied.complete) args = copied.args; } catch { /* the shadow never fails a call */ }
     // The lane opens once the write itself is sent, so the calls held behind it keep their order after it.
     const run = (items: Invalidation[]) => { try { return track(ctx, call, items, (result) => lateItems(spec, args, result), rejectItems); } finally { hold.open?.(); } };
     return isThenable(early) ? early.then(run, (error) => { hold.open?.(); throw error; }) : run(early);
