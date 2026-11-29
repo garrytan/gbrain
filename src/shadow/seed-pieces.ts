@@ -158,6 +158,8 @@ export interface PieceSeedOptions {
   importCallBytes?: number;
   /** The wall-clock budget of this invocation; null means no limit. */
   budgetMs?: number | null;
+  /** Milliseconds of that budget already spent before the runner started (the command's sizing); counted against it. */
+  budgetSpentMs?: number;
   now?: () => Date;
   /** Monotonic milliseconds. */
   clock?: () => number;
@@ -320,7 +322,7 @@ class PieceRunner {
   }
 
   private remainingMs(): number {
-    return this.budgetMs === null ? Infinity : this.budgetMs - (this.clock() - this.startedMs);
+    return this.budgetMs === null ? Infinity : this.budgetMs - (this.opts.budgetSpentMs ?? 0) - (this.clock() - this.startedMs);
   }
 
   private stopIfDue(phase: string, relation: string | null): void {

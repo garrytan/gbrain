@@ -132,7 +132,20 @@ class SeedRun {
   serverVersion: string | null = null;
   addonBuild: string | null = null;
 
+  /** Real milliseconds since the command began: the budget covers its sizing and disk check, not only the copy. */
+  private readonly entered = performance.now();
+
   constructor(private readonly brain: Brain, private readonly a: SeedArgs, private readonly deps: SeedCommandDeps) {}
+
+  private spentMs(): number { return performance.now() - this.entered; }
+
+  /** Stops with `seed_budget` when the budget is already used up (a count of the brain can take 30 s per relation). */
+  private budgetDue(relation: string): void {
+    if (this.a.budgetMs === null || this.spentMs() < this.a.budgetMs) return;
+    throw new SeedStop('seed_budget', `the seed reached its ${Number((this.a.budgetMs / 60_000).toFixed(2))}-minute budget while sizing ${relation}; every run sizes the brain first, so no run with this budget can copy a row`,
+      'The budget ended before the brain was sized. Raise the budget (--budget-minutes <n>), then run gbrain engine shadow seed again.',
+      { phase: 'sizing', relation, budget_ms: this.a.budgetMs }, 'no_progress');
+  }
 
   private get storePath(): string { return join(this.brain.dir, 'store'); }
   private free(path: string): FreeBytesResult { return (this.deps.freeBytes ?? freeBytesFor)(path); }
@@ -339,7 +352,7 @@ class SeedRun {
     try {
       const { record, path, resumed } = await runPieceSeed(primary, store, {
         dir: this.brain.dir, storePath: this.storePath, brain: this.brain.key, primaryEngine: this.brain.engine, storage,
-        addonBuild: this.addonBuild ?? 'unknown', ...(this.a.batchRows === null ? {} : { batchRows: this.a.batchRows }), budgetMs: this.a.budgetMs, now: this.deps.now, signal: abort.signal,
+        addonBuild: this.addonBuild ?? 'unknown', ...(this.a.batchRows === null ? {} : { batchRows: this.a.batchRows }), budgetMs: this.a.budgetMs, budgetSpentMs: this.spentMs(), now: this.deps.now, signal: abort.signal,
         diskFloor: () => this.floor(),
         scratchStore: () => this.scratch(addon),
         ...this.deps.pieceOptions,
@@ -427,6 +440,7 @@ class SeedRun {
     for (const relation of tables) {
       if (countFailure) break;
       if (!present.has(relation)) continue;
+      this.budgetDue(relation);
       const done = copied?.get(relation);
       const reltuples = present.get(relation)!;
       if (pg && reltuples >= 0) {
@@ -435,11 +449,12 @@ class SeedRun {
         continue;
       }
       try {
-        const n = await countRows(primary, relation);
+        const n = await countRows(primary, relation, this.a.budgetMs === null ? 30_000 : Math.max(1_000, Math.min(30_000, Math.ceil(this.a.budgetMs - this.spentMs()))));
         const left = rowsLeft(n, done);
         relations.push({ relation, cappedCount: n, ...(left !== undefined ? { remainingRows: left } : {}) });
       } catch (e) {
         rethrowCapabilityRefusal(e);
+        this.budgetDue(relation); // a count cut short by the budget is the budget's stop, not an unknown size
         const state = sqlstateOf(e);
         countFailure = state === '57014' ? { cause: 'count_timeout', relation } : { cause: 'count_sqlstate', relation, detail: state ?? undefined };
       }
@@ -560,9 +575,9 @@ function rowsLeft(total: number, copied: number | undefined): number | undefined
 }
 
 /** A row count for the disk estimate: on Postgres under a 30-second statement timeout, read-only. */
-async function countRows(primary: BrainEngine, relation: string): Promise<number> {
+async function countRows(primary: BrainEngine, relation: string, timeoutMs: number): Promise<number> {
   return primary.transaction(async tx => {
-    if (hasCapability(primary, 'postgres_admin')) await tx.executeRaw(`SELECT set_config('statement_timeout', '30000', true)`);
+    if (hasCapability(primary, 'postgres_admin')) await tx.executeRaw(`SELECT set_config('statement_timeout', '${Math.floor(timeoutMs)}', true)`);
     const [row] = await tx.executeRaw<{ n: number | string }>(`SELECT count(*)::bigint AS n FROM ${quoteIdent(relation)}`);
     return Number(row?.n ?? 0);
   }, { readOnly: true });

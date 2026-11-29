@@ -317,6 +317,27 @@ describe('stops', () => {
   });
 });
 
+describe('the budget covers sizing', () => {
+  withAddon('a budget used up while the brain is being sized stops before the next count, and says no run can copy a row', async () => {
+    let counted = 0;
+    await inHome(async (dir, run) => {
+      const r = await run(['seed', '--json', '--budget-minutes', '0.001']);
+      expect(r.code).toBe(1);
+      const doc = JSON.parse(r.out);
+      expect(doc.error).toMatchObject({ code: 'seed_budget', reason: 'no_progress' });
+      expect(doc.error.suggestion).toStartWith('The budget ended before the brain was sized. Raise the budget');
+      expect(counted).toBe(1);
+      expect(existsSync(join(dir, 'store'))).toBe(false);
+    }, () => view(primary, sql => {
+      if (!/SELECT count\(\*\)::bigint AS n FROM/.test(sql)) return undefined;
+      counted++;
+      const until = performance.now() + 120; // the first count outlasts the 60 ms budget
+      while (performance.now() < until) { /* a slow count */ }
+      return undefined;
+    }));
+  });
+});
+
 describe('redaction', () => {
   withAddon('a store error keeps its raw text in the 0600 trace file only', async () => {
     await inHome(async (dir, run) => {
