@@ -7901,6 +7901,13 @@
       },
       {
         "kind": "function",
+        "name": "guardrailProviderIds",
+        "signature": [
+          "() => string[]"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "hasGuardrails",
         "signature": [
           "() => boolean"
@@ -7911,6 +7918,13 @@
         "name": "loadGuardrailProvidersFromEnv",
         "signature": [
           "(env?: Record<string, string | undefined>, opts?: { cwd?: string; skipCwdCheck?: boolean; }) => Promise<GuardrailEnvLoadResult>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "loadedGuardrailModule",
+        "signature": [
+          "() => { path: string; sha256: string | null; } | null"
         ]
       },
       {

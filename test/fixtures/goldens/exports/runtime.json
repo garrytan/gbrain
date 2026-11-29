@@ -5442,8 +5442,10 @@
       "./core/guardrails": [
         "GuardrailLoadError",
         "__resetGuardrailProvidersForTests",
+        "guardrailProviderIds",
         "hasGuardrails",
         "loadGuardrailProvidersFromEnv",
+        "loadedGuardrailModule",
         "registerGuardrailProvider",
         "runGuardrails",
         "unregisterGuardrailProvider"

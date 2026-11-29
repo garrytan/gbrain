@@ -5890,8 +5890,28 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
   member is not classified. What each capability still lacks is under "What a Rust brain serves now".
 - **One owner process per brain.** `connect()` takes the kernel lock `<database_path>.gbrain-owner.lock`; its
   holder opens the store and serves it on `<database_path>/.gbrain-owner.sock` (`ownerRole` `'owner'`). Any other
-  process is a `'client'` that forwards each call; transactions refuse there. Limits and errors:
-  `docs/designs/RUST_ENGINE.md` ("Process model").
+  process is a `'client'` that forwards each call; transactions refuse there, so three journaled writes of the CLI
+  (`put_page`, `add_tag` and `remove_tag`: `gbrain put`, `tag` and `untag`) go whole to the owner instead, whether
+  the owner is `gbrain jobs work` or `gbrain serve`. The owner checks the caller's own CLI writer grant before it runs
+  the write, then runs it as that writer, so the journal names the caller; an owner from an older build is refused
+  `engine_capability_missing` reason `owner_operations`. The owner runs it with its own settings, so a write sent
+  over the owner socket runs only when the settings that write reads equal the caller's (under a ready `gbrain serve`
+  a CLI write goes over the serve's persistence socket instead, which carries no setting hashes): the target source's
+  schema pack, the content checks, the effective chunk cap, the fence cap and parse limits and the content classifier
+  (the module loaded, by real path and content). Any difference refuses `engine_capability_missing` reason
+  `owner_settings`, naming each setting, and nothing is written; give both processes the same config, or stop the
+  owner. A setting the write does not read (another provider key, a DB-only setting) never refuses it. A forwarded
+  write whose answer is lost names its request id and the receipt read (`gbrain write-request -- <id>`); a rerun with
+  that id never writes twice. remember from a second process refuses while a jobs worker owns a Rust brain; run it in
+  the owner or with serve (reason `transactions`, nothing saved). The other journaled writes (`forget`, `put_pages`,
+  `append_page`, `edit_page`, `capture`, `delete_page` and purges, `restore_page`, `revert_version`, timeline and
+  takes writes, skill writes, `extract_facts`) from a second process refuse while a jobs worker owns a Rust brain
+  (reason `transactions`, nothing written); run them in the owner or with serve. Link writes from a second process
+  refuse while a jobs worker owns a Rust brain (reason `owner_link_writes`, nothing sent); run them in the owner or
+  with serve. Known gaps: `docs/designs/RUST_ENGINE.md`. A dry run is not sent to the owner socket: under a ready
+  `gbrain serve` it goes over the serve's persistence socket as any CLI operation does, and otherwise it runs in the
+  client. Limits and
+  errors: `docs/designs/RUST_ENGINE.md` ("Process model").
 - **SQL-only paths.** Code that only works through SQL (migrations, engine migration and graduation,
   embed backfill, page-body staging) takes the kind as `EngineKind`, narrows it with `sqlEngineKind` or
   `isRustEngineKind` (`src/core/sql-engine-kind.ts`), and refuses a Rust brain with `engine_capability_missing` reason `raw_sql` instead of treating it as Postgres. Cycle locks

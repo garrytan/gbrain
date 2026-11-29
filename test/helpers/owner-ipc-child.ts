@@ -78,6 +78,7 @@ async function main(): Promise<void> {
     const { PGLiteEngine } = await import('../../src/core/pglite-engine.ts');
     const { electOwner } = await import('../../src/core/rust-engine/owner-ipc/election.ts');
     const { ownerWholeOperations } = await import('../../src/core/rust-engine/owner-ipc/owner-ops.ts');
+    const { OWNER_FORWARDED_OPERATIONS } = await import('../../src/core/rust-engine/owner-ipc/whole-op.ts');
     const { requestSignal } = await import('../../src/core/request-signal.ts');
     const engine = new PGLiteEngine();
     await engine.connect({});
@@ -85,7 +86,7 @@ async function main(): Promise<void> {
     (engine as unknown as Record<string, unknown>).getHealth = () => new Promise((_resolve, reject) => {
       requestSignal()?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
     });
-    const role = await electOwner(engine, databasePath, { wholeOperations: ownerWholeOperations() });
+    const role = await electOwner(engine, databasePath, { wholeOperations: ownerWholeOperations(), forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
     process.stdout.write(`${JSON.stringify({ role: role.role, pid: process.pid })}\n`);
     await new Promise(() => {});
     return;
