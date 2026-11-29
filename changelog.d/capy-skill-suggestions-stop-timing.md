@@ -1,0 +1,7 @@
+**Skill suggestions no longer time out on hosts with more than 500 skills, and `gbrain doctor` shows how long skill lookups take.**
+
+### Fixed
+- On a host whose skill catalog holds more than 500 skills, a warm skill lookup can take longer than 50 ms, so the 50 ms deadline dropped many suggestions. The OpenClaw plugin, the Pi extension and the prompt hook now allow 100 ms for a warm lookup when the built catalog's receipt counts more than 500 skills, and keep 50 ms otherwise; cold-start deadlines are unchanged. The count is read from the catalog receipt in the background and refreshed after each rebuild, so a catalog that grows past 500 gets the longer deadline on its next turn. Until the count is known, and when the receipt can't be read, the 50 ms deadline stays. Rerun the `gbrain setup openclaw` or `gbrain setup pi --skill-loading resolve` command you installed with to pick it up, then restart the OpenClaw gateway once; `gbrain doctor` reports an older OpenClaw plugin as outdated.
+
+### Changed
+- `gbrain doctor`'s OpenClaw skill-resolver check now reports p50, p95 and p99 lookup times over the last day, and its missed-deadline warning names the deadline each miss was logged against (50 ms or 100 ms). Every timeout log line now records `deadline_ms`. The miss rate also counts timeouts the resolver worker reports itself (`skill_resolve_timeout`), not only the hook's own timer, so a host close to the 5% warning line may start seeing the warning after upgrading.

@@ -10,13 +10,17 @@
  * with skill paths, puts the pins in a system prompt section on every run,
  * suggests nothing on custom runs, never suggests a pinned skill or one Pi
  * hides from the model, dedupes within a session until session_compact;
- * off removes it; a brainless home stays brainless.
+ * a warm run over a catalog of more than 500 skills waits 100 ms (50 ms
+ * otherwise, 150 ms while the worker starts); off removes it; a brainless
+ * home stays brainless.
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { runCli } from './helpers/cli-spawn.ts';
+import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../src/core/skills/resolver/limits.ts';
 
 setDefaultTimeout(120_000);
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
@@ -67,7 +71,7 @@ const extDir = (b: Box) => join(b.agent, 'extensions', 'gbrain-skill-resolver');
 const readState = (b: Box) => JSON.parse(readFileSync(statePath(b), 'utf8'));
 
 /** Load the generated extension under Node with a fake Pi api and run the steps. */
-function drive(b: Box, steps: unknown[]): any {
+function drive(b: Box, steps: unknown[], env: Record<string, string> = {}): any {
   const script = join(b.root, 'drive.mjs');
   writeFileSync(script, String.raw`
 import { pathToFileURL } from 'node:url';
@@ -91,12 +95,28 @@ for (const [kind, a] of JSON.parse(stepsJson)) {
 console.log(JSON.stringify(out));
 process.exit(0);
 `);
-  const r = Bun.spawnSync([NODE!, script, extDir(b), JSON.stringify(steps)], { env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_PI_SKILL_DEADLINE_MS: '3000' }, stdout: 'pipe', stderr: 'pipe', timeout: 60_000 });
+  const r = Bun.spawnSync([NODE!, script, extDir(b), JSON.stringify(steps)], { env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_PI_SKILL_DEADLINE_MS: '3000', ...env }, stdout: 'pipe', stderr: 'pipe', timeout: 60_000 });
   const text = r.stdout.toString().trim().split('\n').at(-1) ?? '';
   try { return JSON.parse(text); } catch { throw new Error('drive failed: ' + r.stderr.toString() + text); }
 }
 
 describe.skipIf(!NODE)('gbrain setup pi --skill-loading', () => {
+  test('a warm run over a catalog of more than 500 skills waits 100 ms; a smaller catalog keeps 50 ms and the cold first run 150 ms', async () => {
+    const b = box();
+    expect((await setup(b, ['--skill-loading', 'resolve'])).exitCode).toBe(0);
+    const lib = 'export const GBRAIN_VERSION = "test";\nexport async function resolveSkills(input, opts) { const name = "deadline-" + opts.deadlineMs; return { output: { block: "<skills>" + name + "</skills>", suggestions: [{ name, path: null, match_strength: "name" }], deduped: [], meta: {} } }; }\nexport async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const sha = createHash('sha256').update(lib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), lib, { mode: 0o644 });
+    writeFileSync(statePath(b), JSON.stringify({ ...readState(b), library_sha256: sha }));
+    const blocks = () => drive(b, [['run', { prompt: 'deploy the service' }], ['run', { prompt: 'deploy the service again' }]], { GBRAIN_TEST_PI_SKILL_DEADLINE_MS: '' }).slice(1).map((r: any) => r.result?.message?.content ?? null);
+    expect(blocks()).toEqual(['<skills>deadline-145</skills>', '<skills>deadline-' + (WARM_DEADLINE_MS - 5) + '</skills>']);
+    const receipt = join(gbrainHome(b), 'skill-index', readState(b).catalog, 'receipt.json');
+    const r = JSON.parse(readFileSync(receipt, 'utf8'));
+    r.catalog.skill_count = LARGE_CATALOG_SKILLS + 1;
+    writeFileSync(receipt, JSON.stringify(r));
+    expect(blocks()).toEqual(['<skills>deadline-145</skills>', '<skills>deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5) + '</skills>']);
+  });
+
   test('resolve: catalog, library, state and extension, a self-test under Node and pi --help proving Pi loads it; a brainless home stays brainless', async () => {
     const b = box();
     const r = await setup(b, ['--skill-loading', 'resolve']);

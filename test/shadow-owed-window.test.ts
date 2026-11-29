@@ -1180,6 +1180,23 @@ describe('D3 round 3: a failed blocker lookup, a retired window, the anchor\'s o
     expect(stat(dir)).toMatchObject({ state: 'capability_missing', write_windows_lost: 1 });
   });
 
+  // A raw write to a table named write_window_lost is counted under that family. Only an uncomparable lost window is the
+  // window's own credit: this sample's credit must be settled like any other family's when its epoch is retired.
+  test('a capability_missing sample whose family is a table named write_window_lost settles its credit like any other family through an epoch rotation', () => {
+    const run = (family: string) => {
+      const dir = tmp(); const { epoch: e1 } = tallyOn(dir); passing(dir, e1); marker(dir, 'wfam', { owed: 1, closed: true, child_exited: true });
+      const worker = new WriteTally(dir, () => e1, () => true, process.pid, 'wfam');
+      const tmpPath = `${writeTallyPath(dir)}.${process.pid}.tmp`; fsm.mkdirSync(tmpPath); // the save fails: the batch is still pending when the epoch rotates
+      worker.note('capability_missing', family, 1, true, 1); expect(worker.save()).toBe(false);
+      const e2 = rotate(dir); first(dir, e2); fsm.rmSync(tmpPath, { recursive: true });
+      expect(worker.save()).toBe(true); // retired: the unsaved batch's credit becomes retired credit
+      return { booked: ownerPass(dir, e2), settled: settledTotal(dir, e2, 'wfam') };
+    };
+    const takes = run('takes');
+    expect(takes.settled).toBe(1);
+    expect(run('write_window_lost')).toEqual(takes); // was booked { write_window_lost: 1 }: the family was read as the window's own credit, never retired, and the owner booked a lost window
+  });
+
   test('E3 (copy behind): the credit banked in the tally stands when the blocker\'s copy is behind (the owner died between the two writes), through a later save and an epoch rotation: a late record books only its new samples', () => {
     const dir = tmp(); const { epoch: e1 } = tallyOn(dir); passing(dir, e1); marker(dir, 'e3b', { owed: 3 });
     ownerPass(dir, e1); const b = blockerOf(dir, 'e3b') as OwedRecord; expect(b).toMatchObject({ booked_through: 3 });
