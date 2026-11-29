@@ -46,6 +46,8 @@ export const RECONCILE_INTERVAL_ROWS = 500;
 const ENTRY_PAGE = 5000;
 const INVALID_RETRY_MS = 3_600_000;
 const DEBOUNCE_MS = 2_000;
+/** The retry of a dirty pass whose fact check failed: first after the debounce, then doubling, at most every 15 minutes. */
+const FACT_RETRY_MS = { first: DEBOUNCE_MS, max: 15 * 60_000 };
 const TICK_MS = 15 * 60_000;
 
 /**
@@ -90,6 +92,8 @@ export interface ReconcilerOptions {
   basis?: () => Promise<string | null>;
   /** Hands over a full pass's basis once its watermark restore was acknowledged: the session's verified point. */
   onBasis?: (token: string) => void;
+  /** The retry delay after a dirty pass's failed fact check (`FACT_RETRY_MS`); tests make it small. */
+  retryMs?: { first: number; max: number };
 }
 
 /** What the child's `state` call answers: the watermark, and the continuity a half-done pass may resume under. */
@@ -150,6 +154,9 @@ export class Reconciler {
   /** Fingerprint checks of repaired fact rows that failed (the store or the primary refused); a pass with one restores no coverage. */
   private factCheckFailures = 0;
   private debounce: ReturnType<typeof setTimeout> | null = null;
+  /** The pending retry of relations whose dirty pass failed its fact check, and how many retries in a row failed it. */
+  private retry: ReturnType<typeof setTimeout> | null = null;
+  private factRetries = 0;
   private nightly: ReturnType<typeof setInterval> | null = null;
   private firstCheck: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -181,13 +188,31 @@ export class Reconciler {
   markDirty(relation: string): void {
     this.dirty.add(relation);
     if (this.debounce) return;
-    this.debounce = setTimeout(() => {
-      this.debounce = null;
-      const relations = [...this.dirty];
-      this.dirty.clear();
-      void this.run('dirty', relations);
-    }, DEBOUNCE_MS);
+    this.debounce = setTimeout(() => { this.debounce = null; this.runDirty(); }, DEBOUNCE_MS);
     unref(this.debounce);
+  }
+
+  /** Runs one dirty pass for every relation marked so far; nothing when another timer already took them. */
+  private runDirty(): void {
+    if (this.dirty.size === 0) return;
+    const relations = [...this.dirty];
+    this.dirty.clear();
+    void this.run('dirty', relations);
+  }
+
+  /**
+   * Queues the relations of a dirty pass whose fact check failed for another pass, so a transient failure restores
+   * coverage without waiting for the next write or full pass. The delay doubles with each failure in a row, up to its
+   * cap, so a store that keeps refusing is retried a few times an hour, never in a loop.
+   */
+  private retryAfterFactFailure(relations: string[]): void {
+    for (const relation of relations) this.dirty.add(relation);
+    if (this.stopped || this.retry) return;
+    const { first, max } = this.o.retryMs ?? FACT_RETRY_MS;
+    const delay = Math.min(first * 2 ** Math.min(this.factRetries, 30), max);
+    this.factRetries++;
+    this.retry = setTimeout(() => { this.retry = null; this.runDirty(); }, delay);
+    unref(this.retry);
   }
 
   /**
@@ -238,8 +263,9 @@ export class Reconciler {
     this.stopped = true; // a pass in flight ends at its next read, so it cannot reopen what the caller is closing
     if (this.nightly) clearInterval(this.nightly);
     if (this.debounce) clearTimeout(this.debounce);
+    if (this.retry) clearTimeout(this.retry);
     if (this.firstCheck) clearTimeout(this.firstCheck);
-    this.nightly = this.debounce = this.firstCheck = null;
+    this.nightly = this.debounce = this.retry = this.firstCheck = null;
   }
 
   private readonly read: ReadSource['read'] = (fn) => (this.stopped ? Promise.reject(new Error('reconciler stopped')) : this.o.reads.read(fn));
@@ -416,6 +442,10 @@ export class Reconciler {
     if (!repairFailed && !probeFailed && !factCheckFailed && await this.restore(kind, passStart, verified, settled) && kind === 'full' && basis !== null) this.o.onBasis?.(basis);
     if (resumable) this.progressBasis = null; // finished (or failed): no pass in progress
     rec.finished_at = new Date().toISOString();
+    // A dirty pass whose fact check failed runs again by itself (capped backoff); a pass that checked facts cleanly
+    // starts the backoff over. A full pass that failed one leaves the watermark invalid, so the hourly retry covers it.
+    if (factCheckFailed && kind === 'dirty') this.retryAfterFactFailure(only ?? []);
+    else if (!factCheckFailed && !repairFailed && (kind === 'full' || only?.includes('facts'))) this.factRetries = 0;
     // The record first, then the resume point: removed only once the record landed. A record that could not be
     // appended and holds a repair or miss (its own, or one it continued) leaves the counts in the resume point instead,
     // counted from there until a later pass records them (`unrecordedStoppedPass`).
