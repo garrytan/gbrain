@@ -7,6 +7,7 @@
  * same profile as the same caller, or refuses.
  */
 import { batches, batchParams, batchRequestId, type ImportItem, type ImportPlan, type ImportTarget } from './import.ts';
+import type { ProfilePreset } from './export.ts';
 
 /** One tool call on the brain the import writes: in process for a local brain, over MCP on a thin client. */
 export type ImportCall = (tool: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -22,7 +23,12 @@ export interface ImportBatchReceipt {
 export interface ImportReceipt {
   schema: 1;
   preview: string;
+  /** The file read; for piped input, the private copy the preview kept (see input). */
   file: string;
+  /** Set when the text came on stdin: file is then the preview's private copy of it. */
+  input?: 'stdin';
+  /** The product --from named; part of the preview hash. */
+  preset?: ProfilePreset;
   format: ImportPlan['format'];
   content_sha256: string;
   target: ImportTarget;
@@ -30,8 +36,8 @@ export interface ImportReceipt {
   batches: ImportBatchReceipt[];
 }
 
-export function newReceipt(plan: ImportPlan, hash: string, file: string, target: ImportTarget, provenance: string): ImportReceipt {
-  return { schema: 1, preview: hash, file, format: plan.format, content_sha256: plan.content_sha256, target, provenance,
+export function newReceipt(plan: ImportPlan, hash: string, file: string, target: ImportTarget, provenance: string, from: { preset?: ProfilePreset; input?: 'stdin' } = {}): ImportReceipt {
+  return { schema: 1, preview: hash, file, ...(from.input ? { input: from.input } : {}), ...(from.preset ? { preset: from.preset } : {}), format: plan.format, content_sha256: plan.content_sha256, target, provenance,
     batches: batches(plan).map((_, index) => ({ index, request_id: batchRequestId(hash, index), state: 'not_started', items: [] })) };
 }
 

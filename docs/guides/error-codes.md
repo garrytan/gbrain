@@ -24,7 +24,9 @@ Under contract v1 an `error` value never changes. Where a surface sends a legacy
 | `page_identity_changed` | `page_not_found` | No page with that slug exists in the selected source. |
 | `invalid_params` | `page_too_large_for_inline` | The whole page does not fit one result on this connection, so get_page did not return its body. |
 | `invalid_params` | `profile_entity_not_self` | remember with facet named an entity other than the caller's own profile, or came from a credential that has no profile; nothing was saved. |
-| `invalid_params` | `profile_facet_unknown` | remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, other); nothing was saved. |
+| `invalid_params` | `profile_facet_unknown` | remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, instruction, other); nothing was saved. |
+| `invalid_params` | `profile_flag_conflict` | profile import --from or profile export --for named a product whose format differs from the --format passed with it; nothing was read, sent or written. |
+| `invalid_params` | `profile_format_unknown` | profile import or export was given a --format, --from or --for value it does not know; nothing was read, sent or written. |
 | `invalid_params` | `profile_metric_reserved` | remember's claim_metric used the reserved profile. prefix, or was passed together with facet; nothing was saved. |
 | `invalid_params` | `result_too_large` | The tool's result is larger than this connection can carry in one response, so it was replaced by this error; nothing was cut. |
 | `invalid_params` | `revision_changed` | The page changed since the cursor or chunk id was issued, so that position no longer names the same text. |
@@ -5127,9 +5129,29 @@ More: [docs/guides/profile.md#who-a-profile-belongs-to](../../docs/guides/profil
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, other); nothing was saved. | Profile facts are typed by a fixed facet list so every connected agent reads the same profile shape; an unlisted facet would be a facet no reader knows. | Pass one of the listed facets (size takes an item, e.g. size.shoe), or "other", or omit facet to save an ordinary fact. | agent | `repeat the read that failed` | 2 | no |
+| remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, instruction, other); nothing was saved. | Profile facts are typed by a fixed facet list so every connected agent reads the same profile shape; an unlisted facet would be a facet no reader knows. | Pass one of the listed facets (size takes an item, e.g. size.shoe), or "other", or omit facet to save an ordinary fact. | agent | `repeat the read that failed` | 2 | no |
 
 More: [docs/guides/profile.md#facets](../../docs/guides/profile.md#facets)
+
+### profile_flag_conflict
+
+<a id="profile_flag_conflict"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| profile import --from or profile export --for named a product whose format differs from the --format passed with it; nothing was read, sent or written. | A preset sets the format the product actually gives or takes (ChatGPT memories, custom instructions, a Claude export, a Muse Memory.md), so a second, different format would make the preview hash and the provenance name the wrong one. | Drop --format to use the format the product gives or takes, or drop --from/--for and keep --format. | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/profile.md#presets](../../docs/guides/profile.md#presets)
+
+### profile_format_unknown
+
+<a id="profile_format_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| profile import or export was given a --format, --from or --for value it does not know; nothing was read, sent or written. | Each format is a parser or renderer with fixed rules (headings, dates, box limits), so an unknown name would guess at the input or the destination. | Pass one of the values the refusal lists (gbrain profile import --help and gbrain profile export --help list them too). | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/profile.md#presets](../../docs/guides/profile.md#presets)
 
 ### profile_incompatible
 

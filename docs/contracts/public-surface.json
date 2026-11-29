@@ -3163,6 +3163,8 @@
     "private_senders_unreadable": 1,
     "profile_entity_not_self": 2,
     "profile_facet_unknown": 2,
+    "profile_flag_conflict": 2,
+    "profile_format_unknown": 2,
     "profile_incompatible": 1,
     "profile_metric_reserved": 2,
     "projection_owner_resident": 1,

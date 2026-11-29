@@ -531,6 +531,8 @@
     "private_senders_unreadable",
     "profile_entity_not_self",
     "profile_facet_unknown",
+    "profile_flag_conflict",
+    "profile_format_unknown",
     "profile_incompatible",
     "profile_metric_reserved",
     "projection_owner_resident",

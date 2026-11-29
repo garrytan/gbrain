@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 336173,
-    "stdoutSha256": "16b97302f64d2b48eaba0eb5b2909720a5549e3acd315dd7ae560f39be62939d",
+    "stdoutBytes": 336186,
+    "stdoutSha256": "992da7b92aa51ab102d806ee16f9ebdf9b35709e9a13b8931bb5241b86d31b01",
     "toolNames": [
       "remember",
       "entity",
@@ -297,7 +297,7 @@
               "type": "string"
             },
             "facet": {
-              "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, other); no entity: your own profile.",
+              "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.",
               "type": "string"
             },
             "fact": {
