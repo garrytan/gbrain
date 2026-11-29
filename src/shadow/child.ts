@@ -17,7 +17,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import { withCallerAccess, type CallerAccess } from '../core/search/private-visibility.ts';
+import { withCallerAccess, withSchemaVersion, type CallerAccess } from '../core/search/private-visibility.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.ts';
 import { policyHash, READINESS_POLICY } from '../core/engine-swap/policy.ts';
 import { RUST_ENGINE_ABI } from '../core/rust-engine/addon-manifest.ts';
@@ -117,7 +117,12 @@ interface ReadEvent {
   result: unknown;
   /** The caller-access record the primary read ran under (mirror.ts); Rust runs under it. Absent on a line from an older serving process. */
   access?: CallerAccess;
+  /** With no `access`: the schema version the primary read rendered by (mirror.ts); Rust renders by it too. */
+  schema_version?: number;
 }
+
+/** Who a Rust read runs as: the primary read's caller record, else the schema version it rendered by. */
+type ReplayAs = Pick<ReadEvent, 'access' | 'schema_version'>;
 
 /** A mismatch no one could explain, waiting for its stable rerun (plan decision 7); its ledger row is written when that ends. */
 interface RerunTask { event: ReadEvent; args: unknown[]; c: Classification; rustMs: number; rows: number | null }
@@ -164,7 +169,7 @@ function settleRerun(closed: (why: string) => void, row: (c: Classification, why
 interface RecallEnv {
   ask: (payload: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
   exclusive: (stamp: number, fn: () => Promise<unknown>) => Promise<{ value?: unknown; timedOut?: boolean } | null>;
-  callRust: (op: string, args: unknown[], access: ReadEvent['access'], ms: number) => Promise<{ value?: unknown; timedOut?: boolean }>;
+  callRust: (op: string, args: unknown[], as: ReplayAs, ms: number) => Promise<{ value?: unknown; timedOut?: boolean }>;
   curEpoch: () => string | null;
   now: () => number;
   timeoutMs: number;
@@ -199,7 +204,7 @@ export async function scoreWithReruns(env: RecallEnv, event: ReadEvent, args: un
         if (env.now() > deadline) return;
         const answer = await env.ask({ kind: 'rerun', sid: event.sid, epoch_id: env.curEpoch() }, RERUN_DEADLINE_MS) as { stamp: number; epoch_id: string; keys?: Array<RankedKey | null>; attempt?: string };
         if (env.curEpoch() === null || answer.epoch_id !== env.curEpoch() || !answer.keys || !answer.attempt) return;
-        const out = await env.exclusive(answer.stamp, () => env.callRust(event.op, args, event.access, env.timeoutMs));
+        const out = await env.exclusive(answer.stamp, () => env.callRust(event.op, args, event, env.timeoutMs));
         if (out === null || out.timedOut) return;
         primary = answer.keys.map((k) => (k ? { chunk_id: k.k, score: k.s } : null)); // holes kept: a malformed position still takes its place
         attemptId = answer.attempt;
@@ -422,10 +427,12 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const sids = new WeakMap<ReadEvent, string>();
   const sidOf = (event: ReadEvent): string => event.sid ?? sids.get(event) ?? (sids.set(event, `${childId}.${event.id ?? ++localSid}`), sids.get(event)!);
 
-  /** The Rust read of `op`, under the caller access the primary read ran under. */
-  const callRust = (op: string, args: unknown[], access: CallerAccess | undefined, ms: number, onCall?: (call: Promise<unknown>) => void) => {
+  /** The Rust read of `op`, under the caller access of the primary read and the schema version it rendered by, if sent. */
+  const callRust = (op: string, args: unknown[], as: ReplayAs, ms: number, onCall?: (call: Promise<unknown>) => void) => {
     const run = (): unknown => (engine![op] as (...a: unknown[]) => unknown).apply(engine, args);
-    const call = Promise.resolve(access ? withCallerAccess(access, run) : run());
+    const version = as.schema_version;
+    const scoped = typeof version === 'number' && Number.isInteger(version) ? () => withSchemaVersion(version, run) : run;
+    const call = Promise.resolve(as.access ? withCallerAccess(as.access, scoped) : scoped());
     call.catch((error) => recordRustError('read', error)); // seen even when it rejects after the timeout; one failure is recorded once
     onCall?.(call);
     return withTimeout(call, ms);
@@ -484,7 +491,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
         if (curEpoch() === null || answer.epoch_id !== curEpoch()) return skip('epoch_changed'); // an answer for another epoch is dropped, never restamped
         let call!: Promise<unknown>;
         // The wait for the follow lock has the same deadline as the call: an apply that never ends holds the lock, and the rerun then ends as a timeout and records a stall (the chain it waits on), so the queue moves on to the next rerun.
-        const out = await follow.exclusive(answer.stamp, () => callRust(event.op, args, event.access, Math.max(1, Math.min(timeoutMs, deadline - now())), (p) => { call = p; }), { ms: Math.max(1, Math.min(timeoutMs, deadline - now())), onTimeout: LOCK_WAIT_TIMEOUT });
+        const out = await follow.exclusive(answer.stamp, () => callRust(event.op, args, event, Math.max(1, Math.min(timeoutMs, deadline - now())), (p) => { call = p; }), { ms: Math.max(1, Math.min(timeoutMs, deadline - now())), onTimeout: LOCK_WAIT_TIMEOUT });
         if (out === LOCK_WAIT_TIMEOUT) wedged.mark(); else if (out?.timedOut) trackStall(call);
         if (out === null || out.timedOut) return skip(out === null ? 'watermark_moved' : 'timeout');
         const c2 = await judge(event.op, event.args, { digest: answer.digest, members: answer.members, attempt: answer.attempt, list: Array.isArray(event.result) }, encodeValue(out.value), event.sid, 'rerun', now(), null);
@@ -503,7 +510,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   // Vector recall (recall.ts): at most one reference run a minute, asked of the serving process off the request path.
   const recallGate = new IntervalGate(RECALL_INTERVAL_MS, now);
   let recalling: Promise<void> | null = null;
-  const recallEnv: RecallEnv = { ask, now, timeoutMs, curEpoch, pause: waiter.pause, random: deps.random, exclusive: async (stamp, fn) => { const out = await follow.exclusive(stamp, fn, { ms: timeoutMs, onTimeout: LOCK_WAIT_TIMEOUT }); if (out === LOCK_WAIT_TIMEOUT) wedged.mark(); return out as never; }, callRust: (op, a, access, ms) => callRust(op, a, access, ms) as never,
+  const recallEnv: RecallEnv = { ask, now, timeoutMs, curEpoch, pause: waiter.pause, random: deps.random, exclusive: async (stamp, fn) => { const out = await follow.exclusive(stamp, fn, { ms: timeoutMs, onTimeout: LOCK_WAIT_TIMEOUT }); if (out === LOCK_WAIT_TIMEOUT) wedged.mark(); return out as never; }, callRust: (op, a, as, ms) => callRust(op, a, as, ms) as never,
     write: (score, epoch) => appendRecall(shadowDir, { ts: new Date(now()).toISOString(), epoch_id: epoch, ...score }, { currentEpochOnly: true }) };
   const scoreRecallLater = (event: ReadEvent, args: unknown[], rust: unknown): void => {
     if (event.op !== 'searchVector' || !curEpoch() || recalling || !recallEligible(args) || !recallGate.take()) return;
@@ -525,7 +532,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     try {
       const args = decodeValue(event.args) as unknown[]; // inside the try: one malformed event is recorded, never a wedged loop
       let call!: Promise<unknown>;
-      const out = await callRust(event.op, args, event.access, timeoutMs, (p) => { call = p; });
+      const out = await callRust(event.op, args, event, timeoutMs, (p) => { call = p; });
       const rustMs = performance.now() - started;
       if (out.timedOut) {
         trackStall(call);

@@ -1,4 +1,17 @@
-<!-- Title format (IRON RULE): vMAJOR.MINOR.PATCH.MICRO <type>(<scope>): <summary> (#issue) -->
+<!-- Title: what changed for someone using gbrain, in plain words, with an issue number at the end if there is one, e.g. "Import stops skipping files with spaces in their names (#123)". No version number: releases add it. -->
+
+## Outside contributor? Start here
+
+<!--
+Delete this section if you're a maintainer. Which areas are open, and what
+happens after you open this: https://github.com/garrytan/gbrain/blob/master/CONTRIBUTING.md#welcome-prs
+-->
+
+- [ ] It's in an open area: documentation, CLI output and error messages, a bug fix with a failing test, an importer, exporter, collector or enrichment adapter, a Docker or deployment recipe, or a localization or Unicode fix.
+- [ ] It changes about 40 lines or fewer, not counting tests. (That's what the 48-hour small-fix target covers. Larger is fine; it takes longer.)
+- [ ] It stays out of the maintainer-only areas: `rust/` and storage engines, auth, access and privacy, schema migrations, `.github/` and release or install scripts, dependencies. If it doesn't, link the issue where we agreed on it: #
+- [ ] It adds no dependency and changes no default, setting or database schema.
+- [ ] Version you saw the problem on (`gbrain version`):
 
 ## What
 

@@ -58,6 +58,64 @@ fn owner_only_marks_keep_page_marks_and_drop_the_other_tables() {
 }
 
 #[test]
+fn a_dropped_mark_still_holds_the_guard_and_global_marks_close_lineage() {
+    // Only non-page marks: the store keeps none of them, but the brain held owner-only data, so the guard must
+    // stay on, and a global mark must reach the state the reads check (they refuse rather than read open).
+    let s = crate::test_support::store();
+    let state = s.owner_only_mark_state().unwrap();
+    assert_eq!(
+        (state.held, state.closed, state.row_security),
+        (false, false, false)
+    );
+    let r = import(
+        &s,
+        "owner_only_marks",
+        vec![row(&[("row_table", "timeline_entries"), ("row_id", "4")])],
+    );
+    assert_eq!((r.imported, r.dropped), (0, 1));
+    let state = s.owner_only_mark_state().unwrap();
+    assert_eq!(
+        (state.held, state.closed, state.row_security),
+        (true, false, false)
+    );
+    import(
+        &s,
+        "owner_only_marks",
+        vec![row(&[("row_table", "*"), ("row_id", "unguarded")])],
+    );
+    let state = s.owner_only_mark_state().unwrap();
+    assert_eq!(
+        (state.held, state.closed, state.row_security),
+        (true, true, false)
+    );
+    import(
+        &s,
+        "owner_only_marks",
+        vec![row(&[("row_table", "*"), ("row_id", "row_security")])],
+    );
+    let state = s.owner_only_mark_state().unwrap();
+    assert_eq!(
+        (state.held, state.closed, state.row_security),
+        (true, true, true)
+    );
+}
+
+#[test]
+fn a_global_mark_alone_holds_the_guard() {
+    let s = crate::test_support::store();
+    import(
+        &s,
+        "owner_only_marks",
+        vec![row(&[("row_table", "*"), ("row_id", "row_security")])],
+    );
+    let state = s.owner_only_mark_state().unwrap();
+    assert_eq!(
+        (state.held, state.closed, state.row_security),
+        (true, false, true)
+    );
+}
+
+#[test]
 fn a_mark_whose_page_is_gone_reserves_its_page_id() {
     // A mark outlives a hard-deleted page, so it can name an id above every surviving page; the next page written must not take it
     // (it would inherit the deleted page's owner-only mark and be hidden from non-owner reads).

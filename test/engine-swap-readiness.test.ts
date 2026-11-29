@@ -100,6 +100,11 @@ describe('swap readiness', () => {
     expect(v.criteria.filter(c => c.n !== n && c.gating).every(c => c.state === 'pass')).toBe(true);
   });
 
+  test('criterion 2 names the capability_missing reasons, a named refusal apart from its capability', () => {
+    const v = evaluateReadiness(edit(d => { d.reads!.capability_missing_7d = 3; d.reads!.uncomparable_by_reason = { 'pages:withdrawal_overlay': 1, 'timeline:owner_only_lineage': 2 }; }), NOW);
+    expect(row(v, 2)).toMatchObject({ state: 'fail', detail: expect.stringContaining('3 capability_missing in the last 7 days (by reason: pages:withdrawal_overlay 1, timeline:owner_only_lineage 2)') });
+  });
+
   const missing: Array<[string, number, (d: ShadowStatus) => void]> = [
     ['epoch_started_at', 1, d => { delete d.epoch_started_at; }],
     ['seed.unseeded_gap_rows_total', 1, d => { delete d.seed; }],

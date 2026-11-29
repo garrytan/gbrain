@@ -58,6 +58,8 @@ export interface ShadowStatus {
   reads?: {
     ops?: Array<{ op: string; successful: number; minimum: number }>;
     capability_missing_7d?: number;
+    /** capability_missing_7d by reason (shadow/evidence.ts): the capability, or `<capability>:<refusal>` for a named refusal. */
+    uncomparable_by_reason?: Record<string, number>;
     rust_error_unresolved_7d?: number;
     diverged_unexplained_7d?: number;
   };
@@ -276,7 +278,11 @@ function readCoverage(r: Reader): Check {
     const fails: string[] = [];
     if (total < MIN_TOTAL_READS) fails.push(`${total} of ${MIN_TOTAL_READS} successful reads`);
     if (short.length) fails.push(`under the minimum: ${short.join(', ')}`);
-    if (capMissing > 0) fails.push(`${capMissing} capability_missing in the last 7 days`);
+    if (capMissing > 0) {
+      const byReason = r.peek<Record<string, unknown>>('reads.uncomparable_by_reason') ?? {};
+      const named = Object.entries(byReason).filter(([, n]) => num(n) && (n as number) > 0).map(([k, n]) => `${k} ${n}`);
+      fails.push(`${capMissing} capability_missing in the last 7 days${named.length ? ` (by reason: ${named.join(', ')})` : ''}`);
+    }
     return fails.length ? { state: 'fail', detail: fails.join('; ') } : { state: 'pass', detail: `${total} successful reads over ${ops.length} operation classes` };
   });
 }
