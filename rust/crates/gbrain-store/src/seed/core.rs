@@ -12,6 +12,7 @@ use crate::extraction::ExtractionRecord;
 use crate::facts::{FactRecord, md5_hex, read_fact};
 use crate::kv::KvWrite;
 use crate::links::{LinkRecord, check_link};
+use crate::owner_only::owner_only_config;
 use crate::pages::{PageRecord, PageText, read_page_by_id, write_page};
 use crate::sources::{SourceRecord, read_source, source_key};
 use crate::takes::TakeRecord;
@@ -79,6 +80,14 @@ fn import_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outc
         purge_epoch: 0,
     };
     let stored = read_source(&*tx, &record.id)?;
+    // SQL holds when a source's new config is owner-only; a source that turns open in a follow batch was owner-only before.
+    if owner_only_config(&record.config)
+        || stored
+            .as_ref()
+            .is_some_and(|s| owner_only_config(&s.config))
+    {
+        crate::owner_only_marks::hold(tx)?;
+    }
     if stored.is_some_and(|s| serde_json::to_value(&s).ok() == serde_json::to_value(&record).ok()) {
         return Ok(Outcome::Skipped);
     }

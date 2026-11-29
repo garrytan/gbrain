@@ -4,6 +4,7 @@
 use crate::env::{Env, iso, parse_iso};
 use crate::error::{Result, SOURCE_NOT_FOUND, StoreError};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
+use crate::owner_only::owner_only_config;
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -305,7 +306,12 @@ impl Store {
             None => None,
         };
         self.write(|tx| {
-            let mut record = match read_source(&*tx, &input.id)? {
+            let existing = read_source(&*tx, &input.id)?;
+            // The sources trigger holds when the new config is owner-only; a source that turns open was owner-only before.
+            let was_owner_only = existing
+                .as_ref()
+                .is_some_and(|e| owner_only_config(&e.config));
+            let mut record = match existing {
                 Some(existing) => existing,
                 None => SourceRecord {
                     id: input.id.clone(),
@@ -339,6 +345,9 @@ impl Store {
             if let Some(config) = &input.config {
                 record.config = config.clone();
             }
+            if was_owner_only || owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(&record.id), &record)?;
             Ok(SourceRow::from(record))
         })
@@ -352,8 +361,12 @@ impl Store {
             let Some(mut record) = read_source(&*tx, id)? else {
                 return Ok(false);
             };
+            let was_owner_only = owner_only_config(&record.config);
             for (key, value) in patch {
                 record.config.insert(key.clone(), value.clone());
+            }
+            if was_owner_only || owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
             }
             put_json(tx, &source_key(id), &record)?;
             Ok(true)

@@ -200,7 +200,11 @@ fn a_new_seed_writes_the_mirror_stamp_and_an_old_seed_reads_closed_and_held() {
     let s = crate::test_support::store();
     import(&s, "owner_only_marks", vec![]);
     let stamp = crate::keys::meta("owner_only_mirror");
-    assert!(crate::kv::KvRead::get(&*s.read().unwrap(), &stamp).unwrap().is_some());
+    assert!(
+        crate::kv::KvRead::get(&*s.read().unwrap(), &stamp)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(flags(&s), (false, false, false));
     // A store seeded before the stamp existed: its dropped marks are unknown.
     s.write(|tx| tx.delete(&stamp)).unwrap();

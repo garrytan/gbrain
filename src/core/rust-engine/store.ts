@@ -33,6 +33,12 @@ export interface RustStore {
    */
   importRelation(seedId: string, relation: string, rows: SeedRow[], digests?: SeedDigest[]): Promise<SeedImportResult>;
   /**
+   * Records that the primary's owner-only held flag (a catalog comment no row shows) was set when the seed read it, so
+   * this store holds too (rust/docs/store/seed.md). Resolves true when the record was written. Rejects `invalid_state`
+   * for another seed's store. Not a BrainEngine member.
+   */
+  holdOwnerOnly(seedId: string): Promise<boolean>;
+  /**
    * Applies one batch of the primary's changes to a relation: the rows `keys` name are stored (with the digests in
    * `digests`, by sort key) or, when `rows` has none for a key, deleted. One write transaction; an entry written at a
    * later `generation` than this call's is left as it is (`skipped_older`). Rejects `invalid_state` for another
@@ -271,6 +277,7 @@ export async function openRustStore(addon: object, databasePath: string): Promis
   return {
     brain,
     importRelation: (seedId, relation, rows, digests) => call('importRelation', () => brain.importRelation(seedId, relation, rows, digests ?? null)),
+    holdOwnerOnly: seedId => call('seedOwnerOnlyHeld', () => brain.seedOwnerOnlyHeld(seedId)),
     replaceRelationRows: (seedId, relation, generation, keys, rows, digests) =>
       call('replaceRelationRows', () => brain.replaceRelationRows(seedId, relation, generation, keys, rows, digests)),
     replaceInterval: (seedId, relation, generation, lo, hi, rows, digests) =>

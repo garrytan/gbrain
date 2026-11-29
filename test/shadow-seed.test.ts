@@ -156,6 +156,7 @@ function fakeTarget(plan: SeedPlan): SeedTarget & { sent: Record<string, SeedRow
   return {
     sent,
     async seedPlan() { return plan; },
+    async holdOwnerOnly() { return true; },
     async importRelation(_seedId, relation, rows) {
       (sent[relation] ??= []).push(...rows);
       return { imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} };

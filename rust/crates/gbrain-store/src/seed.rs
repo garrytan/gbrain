@@ -235,6 +235,18 @@ impl Store {
         self.import_rows(seed_id, relation, rows, None)
     }
 
+    /// `seedOwnerOnlyHeld(seedId)`: the primary's owner-only held flag (a catalog comment no row shows) was set when the
+    /// seed read it, so this store holds too. `true` when the record was written. Refused (`invalid_state`) when another
+    /// seed owns the store, like an import.
+    pub fn seed_owner_only_held(&self, seed_id: &str) -> Result<bool> {
+        check_seed_id(seed_id)?;
+        self.write_as(seed_trust(), |tx| {
+            let manifest = claim(tx, seed_id)?;
+            put_json(tx, &keys::meta(MANIFEST), &manifest)?;
+            crate::owner_only_marks::hold(tx)
+        })
+    }
+
     /// [`Store::import_relation`], storing a digest entry per row when `digests` align with `rows`.
     fn import_rows(
         &self,
@@ -244,12 +256,7 @@ impl Store {
         digests: Option<&[follow::RowDigest]>,
     ) -> Result<ImportResult> {
         let spec = relation_spec(relation)?;
-        if seed_id.is_empty() || seed_id.contains('\0') {
-            return Err(StoreError::new(
-                INVALID_ARGUMENT,
-                "shadow_seed: the seed id must be non-empty text",
-            ));
-        }
+        check_seed_id(seed_id)?;
         self.write_as(seed_trust(), |tx| {
             let mut manifest = claim(tx, seed_id)?;
             let mut result = ImportResult::default();
@@ -285,11 +292,14 @@ impl Store {
     }
 }
 
-impl Store {
-    /// Placeholder until the seed carry is built.
-    pub fn seed_owner_only_held(&self, _seed_id: &str) -> Result<bool> {
-        Ok(false)
+fn check_seed_id(seed_id: &str) -> Result<()> {
+    if seed_id.is_empty() || seed_id.contains('\0') {
+        return Err(StoreError::new(
+            INVALID_ARGUMENT,
+            "shadow_seed: the seed id must be non-empty text",
+        ));
     }
+    Ok(())
 }
 
 /// The manifest of `seed_id`: the stored one, or a new one when the store is fresh.
@@ -349,6 +359,8 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
             ),
         ));
     }
+    // This build keeps global marks and the held record: say so, or the mark state reads closed (owner_only_marks.rs).
+    tx.put(&keys::meta(crate::owner_only_marks::MIRROR_STAMP), b"1")?;
     Ok(SeedManifest {
         seed_id: seed_id.to_owned(),
         started_at_us: crate::env::transaction_clock::transaction_now().unwrap_or_default(),

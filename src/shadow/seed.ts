@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { OWNER_ONLY_HELD } from '../core/access/owner-only.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
 import {
@@ -55,6 +56,8 @@ function budgetText(budgetMs: number): string {
 export interface SeedTarget {
   seedPlan(): Promise<SeedPlan>;
   importRelation(seedId: string, relation: string, rows: SeedRow[], digests?: SeedDigest[]): Promise<SeedImportResult>;
+  /** The primary's owner-only held flag was set at the seed's snapshot: the store holds too. Resolves true when it wrote the record. */
+  holdOwnerOnly(seedId: string): Promise<boolean>;
 }
 
 export interface SeedRelationRecord {
@@ -128,6 +131,8 @@ const PROJECTION_JOB_COLUMNS = [
   ['projection_job_updated_at', 'j.updated_at'],
 ] as const;
 
+/** The owner-only held flag (migration v322): a comment on `owner_only_marks`. False on a primary with no such table. */
+const OWNER_ONLY_HELD_SQL = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_description d WHERE d.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objsubid = 0 AND d.description = $1)::text AS held";
 const TERMINAL_JOB_STATUSES = ['completed', 'failed', 'dead', 'cancelled'];
 
 /**
@@ -214,6 +219,9 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
       }
       rec.unmapped_columns = [...unmapped].sort();
     }
+
+    // The held flag is a catalog comment no row shows: a mark or owner-only source that set it may be gone.
+    if ((await query(OWNER_ONLY_HELD_SQL, [OWNER_ONLY_HELD]))[0]?.held === 'true') await target.holdOwnerOnly(seedId);
 
     const gaps = await countSeedGaps(plan, query);
     const notCopied: SeedRecord['losses']['not_copied'] = [];

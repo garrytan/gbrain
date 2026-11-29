@@ -90,9 +90,11 @@ engine serves no source delete yet, so a page is deleted by `deletePage`, `delet
 state the SQL member reads from the triggers, the marks and the catalog. No trigger is ever missing: the store marks in
 code on every delete path, so `ensure` has nothing to create. It never writes the SQL `*` marks itself (`unguarded`, a delete
 trigger was missing; `row_security`, a delete by a login whose reads row-level security limits), so `closed` and
-`rowSecurity` are false unless the shadow seed carried one from the primary (`seed.md`, `owner_only_marks`). The seed
-also records any mark it drops (a fact, take or timeline row), so `held` turns on with it. `held` is true while the brain holds an owner-only source or a mark; SQL's held flag also
-stays set after the last owner-only source is turned off with nothing deleted, which no doctor message prints. The
+`rowSecurity` are false unless the shadow seed copied a global mark from the primary (`seed.md`, `owner_only_marks`: they
+are kept as `M owner_only_mark/global/<name>`; `closed` is any global mark but `row_security`). The seed
+also holds the brain for any mark it drops (a fact, take or timeline row). `held` is true while the brain holds an owner-only source or a mark, and
+stays true once it has: like SQL's flag, a sticky `M owner_only_mark/held` record is written wherever SQL sets it (a source import or
+upsert with an owner-only config, a mark) and nothing removes it, and the seed copies the primary's flag when it is set. A store seeded by older code reports `closed` and `held` as true until it is reseeded. The
 store has no database logins and no row-level security, so no login reads lineage closed (`closedLogins`) or cannot
 add marks (`deniedLogins`), and its marks need no held flag a data copy could drop (`unflagged` is false). `role` is
 `postgres`, the role PGLite reports, which only the fix line of a missing trigger prints.
