@@ -15,7 +15,7 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
-import { RETENTION_WARNING, RETENTION_WARNING_VERSION, cancelBatch, pickupBatches, type PickupReport } from '../core/ai/batch/lane.ts';
+import { RETENTION_WARNING, RETENTION_WARNING_VERSION, cancelBatch, pickupBatches, type BatchLaneDeps, type PickupReport } from '../core/ai/batch/lane.ts';
 import * as ledger from '../core/ai/batch/ledger.ts';
 
 export const BATCH_POLL_MS = 30_000;
@@ -76,27 +76,27 @@ export async function batchCancel(engine: BrainEngine, args: string[]): Promise<
 }
 
 /** One pickup pass: collect, then apply stored answers for every source that has them. */
-export async function pickupPass(engine: BrainEngine, sourceId: string | undefined): Promise<{ collected: PickupReport; applied: Record<string, number>; open: number }> {
-  const collected = await pickupBatches(engine, { phase: 'extract_atoms', sourceId });
+export async function pickupPass(engine: BrainEngine, sourceId: string | undefined, deps?: BatchLaneDeps): Promise<{ collected: PickupReport; applied: Record<string, number>; open: number }> {
+  const collected = await pickupBatches(engine, { phase: 'extract_atoms', sourceId, deps });
   const sources = sourceId ? [sourceId] : await ledger.sourcesWithAnswers(engine, 'extract_atoms');
   const applied: Record<string, number> = {};
   const { runPhaseExtractAtoms } = await import('../core/cycle/extract-atoms.ts');
   for (const source of sources) {
-    const result = await runPhaseExtractAtoms(engine, { sourceId: source, batchReplayOnly: true });
+    const result = await runPhaseExtractAtoms(engine, { sourceId: source, batchReplayOnly: true, _batchDeps: deps });
     applied[source] = Number(((result.details as Record<string, unknown> | undefined)?.model_batch as { applied?: number } | undefined)?.applied ?? 0);
   }
   const open = (await ledger.openBatches(engine, 'extract_atoms', sourceId ?? null)).filter(b => b.state === 'in_progress' || b.state === 'unknown_submission').length;
   return { collected, applied, open };
 }
 
-export async function batchPickup(connect: () => Promise<BrainEngine>, release: (engine: BrainEngine) => Promise<void>, args: string[], sleep: (ms: number) => Promise<void> = ms => new Promise(r => setTimeout(r, ms))): Promise<void> {
+export async function batchPickup(connect: () => Promise<BrainEngine>, release: (engine: BrainEngine) => Promise<void>, args: string[], sleep: (ms: number) => Promise<void> = ms => new Promise(r => setTimeout(r, ms)), deps?: BatchLaneDeps): Promise<void> {
   const sourceId = flag(args, '--source');
   const waitSeconds = Number(flag(args, '--wait') ?? 0);
   const deadline = Date.now() + (Number.isFinite(waitSeconds) && waitSeconds > 0 ? waitSeconds * 1000 : 0);
   let last: Awaited<ReturnType<typeof pickupPass>> | null = null;
   for (;;) {
     const engine = await connect();
-    try { last = await pickupPass(engine, sourceId); } finally { await release(engine); }
+    try { last = await pickupPass(engine, sourceId, deps); } finally { await release(engine); }
     if (last.open === 0 || Date.now() + BATCH_POLL_MS > deadline) break;
     await sleep(BATCH_POLL_MS);
   }

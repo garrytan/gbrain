@@ -1,0 +1,123 @@
+/**
+ * #9820: extract_atoms on the opt-in batch route, end to end on a repo-less
+ * PGLite brain. Run 1 captures the page's request, sends one batch and leaves
+ * the page unstamped; once the batch ends, run 2 collects it before discovery
+ * and applies the stored answer through the phase's own code, producing the
+ * same atoms as the normal route. A page still in a batch is not asked again.
+ * `batchReplayOnly` (gbrain batch pickup) applies answers and captures nothing.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { runPhaseExtractAtoms } from '../../src/core/cycle/extract-atoms.ts';
+import { configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../../src/core/ai/gateway.ts';
+import { EXTRACT_ATOMS_ROUTE_KEY } from '../../src/core/cycle/extract-atoms-batch-route.ts';
+import * as ledger from '../../src/core/ai/batch/ledger.ts';
+import { runExtractAtomsDrain } from '../../src/core/cycle/extract-atoms-drain.ts';
+import { resetPgliteState } from '../helpers/reset-pglite.ts';
+import { FakeBatches, anthropicMessage } from '../helpers/fake-anthropic-batches.ts';
+
+const MODEL = 'anthropic:claude-haiku-5-5';
+const ATOMS = JSON.stringify({ atoms: [{ title: 'A durable insight', atom_type: 'insight', body: 'The insight body prose.', concepts: ['durable-insight'] }] });
+const BODY = 'A long enough note body about a durable insight. '.repeat(20);
+
+let engine: PGLiteEngine;
+let fake: FakeBatches;
+beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }, 60_000);
+afterAll(async () => { await engine.disconnect(); resetGateway(); });
+beforeEach(async () => {
+  await resetPgliteState(engine);
+  resetGateway();
+  configureGateway({ chat_model: MODEL, env: { ANTHROPIC_API_KEY: 'sk-test' } } as never);
+  await engine.setConfig('models.dream.extract_atoms', MODEL);
+  fake = new FakeBatches();
+});
+
+const noModel = async (): Promise<ChatResult> => { throw new Error('the normal route must not be called'); };
+const syncReply = async (o: ChatOpts): Promise<ChatResult> => ({ text: ATOMS, blocks: [{ type: 'text', text: ATOMS }], stopReason: 'end',
+  usage: { input_tokens: 50, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: o.model ?? MODEL, providerId: 'anthropic' } as ChatResult);
+const run = (extra: Record<string, unknown> = {}) => runPhaseExtractAtoms(engine, { sourceId: 'default', _transcripts: [], _chat: noModel, _batchDeps: { transport: () => fake }, ...extra });
+const seed = (slug: string) => engine.putPage(slug, { type: 'note', title: slug, compiled_truth: BODY, timeline: '' } as never, { sourceId: 'default' });
+const atoms = () => engine.executeRaw<{ title: string; compiled_truth: string }>(`SELECT title, compiled_truth FROM pages WHERE type='atom' AND deleted_at IS NULL ORDER BY slug`);
+const stamped = async (slug: string) => (await engine.executeRaw(`SELECT 1 FROM extract_atoms_page_state s JOIN pages p ON p.id=s.page_id WHERE p.slug=$1`, [slug])).length > 0;
+
+const answerAll = (id: string) => fake.end(id, () => ({ type: 'succeeded', message: anthropicMessage(ATOMS) }));
+
+describe('extract_atoms batch route (#9820)', () => {
+  test('run 1 queues the page unstamped; run 2 collects the batch and applies the answer like the normal route', async () => {
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+    await seed('notes/one');
+    const first = await run();
+    expect(first.details.model_batch_pending).toBe(1);
+    expect(first.summary).toContain('(1 waiting on a batch)');
+    expect(fake.created.length).toBe(1);
+    expect(await stamped('notes/one')).toBe(false);
+    expect(await atoms()).toEqual([]);
+
+    // Before the batch ends, a run neither asks for the page again nor sends a second batch.
+    const waiting = await run();
+    expect(waiting.details.model_batch_pending).toBe(1);
+    expect(fake.created.length).toBe(1);
+
+    answerAll('msgbatch_0');
+    const second = await run();
+    expect(second.details.model_batch).toMatchObject({ applied: 1, pending: 0, pickup: { collected: 1, answers_stored: 1, deleted: 1 } });
+    expect(second.details.pages_processed).toBe(1);
+    expect(await stamped('notes/one')).toBe(true);
+    const viaBatch = await atoms();
+    expect(viaBatch.length).toBe(1);
+    const [item] = await ledger.itemsInState(engine, 'extract_atoms', 'default', ['applied']);
+    expect(item?.result_body).toBeNull();
+
+    // The same page on the normal route yields the same atoms.
+    await resetPgliteState(engine);
+    await engine.setConfig('models.dream.extract_atoms', MODEL);
+    await seed('notes/one');
+    const sync = await run({ _chat: syncReply });
+    expect(sync.details.pages_processed).toBe(1);
+    expect(await atoms()).toEqual(viaBatch);
+  });
+
+  test('a replay-only run (gbrain batch pickup) applies stored answers and captures nothing, with the route off', async () => {
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+    await seed('notes/one');
+    await run();
+    answerAll('msgbatch_0');
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'sync');
+    await seed('notes/two');
+    const replay = await run({ batchReplayOnly: true });
+    expect(replay.details.model_batch).toMatchObject({ replay_only: true, applied: 1 });
+    expect(fake.created.length).toBe(1);
+    expect(await stamped('notes/one')).toBe(true);
+    expect(await stamped('notes/two')).toBe(false);
+  });
+
+  test('the route off spends nothing on batches and reports no batch block', async () => {
+    await seed('notes/one');
+    const res = await run({ _chat: syncReply });
+    expect(res.details.model_batch).toBeUndefined();
+    expect(fake.calls).toEqual([]);
+    expect(res.details.pages_processed).toBe(1);
+  });
+
+  test('a proxy base URL keeps the normal route and says why', async () => {
+    configureGateway({ chat_model: MODEL, env: { ANTHROPIC_API_KEY: 'sk-test', ANTHROPIC_BASE_URL: 'http://proxy.example' } } as never);
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+    await seed('notes/one');
+    const res = await run({ _chat: syncReply });
+    expect(res.details.model_batch).toMatchObject({ route: 'batch', unavailable: expect.stringContaining('base URL') });
+    expect(res.details.pages_processed).toBe(1);
+    expect(fake.calls).toEqual([]);
+  });
+
+  test('a drain whose remaining pages wait on a batch stops batch_pending instead of reading it as a stall', async () => {
+    let batches = 0;
+    const result = await runExtractAtomsDrain({
+      withLock: work => work(new AbortController().signal),
+      countRemaining: async () => 3,
+      runBatch: async () => { batches++; return { extracted: 0, skipped: 0, batchPending: 3 }; },
+      now: Date.now,
+    }, { windowMs: 1_000_000, maxBatches: 10 });
+    expect(result).toMatchObject({ stopped: 'batch_pending' });
+    expect(batches).toBe(1);
+  });
+});

@@ -883,7 +883,7 @@ export async function runPhaseExtractAtoms(
       phase: 'extract_atoms',
       status: 'skipped',
       duration_ms: 0,
-      summary: 'extract_atoms: no transcripts or pages to process',
+      summary: 'extract_atoms: no transcripts or pages to process' + atomBatchSummary(batchRun),
       details: {
         reason: 'no_work',
         source_id: sourceId,
@@ -897,7 +897,7 @@ export async function runPhaseExtractAtoms(
         failures: [],
         estimated_spend_usd: 0,
         budget_usd: DEFAULT_BUDGET_USD,
-        dry_run: opts.dryRun ?? false,
+        dry_run: opts.dryRun ?? false, ...atomBatchDetails(batchRun),
       },
     }, atomFiles, 'atom'), sourceRouting, sourceId, 'extract_atoms');
   }

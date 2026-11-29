@@ -21,48 +21,14 @@ import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { chat, configureGateway, resetGateway, type ChatOpts } from '../../src/core/ai/gateway.ts';
 import { BudgetTracker } from '../../src/core/budget/budget-tracker.ts';
 import { ANTHROPIC_BATCH_MULT, canonicalLookup, pricingForRoute } from '../../src/core/model-pricing.ts';
-import { AnthropicBatches, BatchProviderError, type BatchRequest, type ProviderBatch, type ProviderResult, type ProviderResultLine } from '../../src/core/ai/batch/anthropic-batches.ts';
+import { FakeBatches, anthropicMessage } from '../helpers/fake-anthropic-batches.ts';
 import { openBatchLane, pickupBatches, worstCaseBatchUsd, settledBatchUsd, type BatchLane } from '../../src/core/ai/batch/lane.ts';
 import * as ledger from '../../src/core/ai/batch/ledger.ts';
 
 const MODEL = 'anthropic:claude-haiku-5-5';
 let engine: PGLiteEngine;
 
-class FakeBatches extends AnthropicBatches {
-  calls: string[] = [];
-  created: BatchRequest[][] = [];
-  status = new Map<string, ProviderBatch>();
-  resultsFor = new Map<string, ProviderResultLine[]>();
-  createError: Error | null = null;
-  countError = false;
-  deleted: string[] = [];
-  constructor() { super('sk-test'); }
-  override async create(requests: readonly BatchRequest[]): Promise<ProviderBatch> {
-    this.calls.push('create');
-    const id = `msgbatch_${this.created.length}`;
-    this.created.push([...requests]);
-    const batch: ProviderBatch = { id, processing_status: 'in_progress', created_at: new Date().toISOString(),
-      request_counts: { processing: requests.length, succeeded: 0, errored: 0, canceled: 0, expired: 0 } };
-    this.status.set(id, batch);
-    if (this.createError) throw this.createError;
-    return batch;
-  }
-  override async retrieve(id: string): Promise<ProviderBatch> { this.calls.push('retrieve'); return this.status.get(id)!; }
-  override async list(): Promise<ProviderBatch[]> { this.calls.push('list'); return [...this.status.values()].reverse(); }
-  override async results(id: string): Promise<ProviderResultLine[]> { this.calls.push('results'); return this.resultsFor.get(id) ?? []; }
-  override async cancel(id: string): Promise<ProviderBatch> { this.calls.push('cancel'); return this.status.get(id)!; }
-  override async delete(id: string): Promise<void> { this.calls.push('delete'); this.deleted.push(id); }
-  override async countTokens(): Promise<number> { this.calls.push('count'); if (this.countError) throw new BatchProviderError(500, 'api_error'); return 50; }
-  end(id: string, answer: (r: BatchRequest) => ProviderResult): void {
-    const reqs = this.created[Number(id.split('_')[1])]!;
-    this.status.set(id, { ...this.status.get(id)!, processing_status: 'ended', ended_at: new Date().toISOString(),
-      request_counts: { processing: 0, succeeded: reqs.length, errored: 0, canceled: 0, expired: 0 } });
-    this.resultsFor.set(id, reqs.map(r => ({ custom_id: r.custom_id, result: answer(r) })).reverse());
-  }
-}
-
-const message = (text: string) => ({ id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text }],
-  stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 50, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
+const message = anthropicMessage;
 const opts = (text: string): ChatOpts => ({ model: MODEL, system: 'Extract atoms.', messages: [{ role: 'user', content: text }], maxTokens: 200 });
 const page = (key: string) => ({ kind: 'page' as const, key });
 const tracker = (cap = 1) => new BudgetTracker({ maxCostUsd: cap, label: 'test.batch', auditPath: join(mkdtempSync(join(tmpdir(), 'batch-')), 'a.jsonl') });
