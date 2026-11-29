@@ -19,6 +19,11 @@ export interface InvalidationBatch { seq: number; committed_at: number; items: I
 export interface InvalidationSink {
   /** Never throws, never awaited. */
   publish(batch: InvalidationBatch): void;
+  /**
+   * A write whose items are published only after a read that follows its call (follow.ts, page refs) takes this before the call is sent and calls the
+   * returned function once its items are published: until then the sink is not idle, so nothing judges the store as caught up with a write it has not seen.
+   */
+  pend?(): () => void;
 }
 
 let seqCounter = 0;

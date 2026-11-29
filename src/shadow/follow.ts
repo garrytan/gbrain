@@ -75,6 +75,8 @@ export interface FollowOptions {
 export interface Frame {
   readonly items: Invalidation[];
   readonly parent: Frame | null;
+  /** On the outermost frame: renames sent inside its transaction (`beginRename`); they count as running until it ends. */
+  renames?: number;
 }
 
 export interface FollowContext {
@@ -197,6 +199,52 @@ async function selectWhere(engine: any, relation: string, cols: string[], tuples
 
 const pageKey = (ref: PageRef): string => `${ref.source_id}\u0000${ref.slug}`;
 
+/**
+ * Writes this process sends that can give a page's slug to another page while the first page lives on (a rename; raw SQL or an undescribed write on
+ * `pages`), per sink. A page ref read after its write names the page the write changed only if no such write ran beside it: `seq` moves when one
+ * starts and when it ends, `running` counts those not ended (one inside a transaction runs until the transaction ends).
+ */
+interface RenameState { seq: number; running: number }
+const renameStates = new WeakMap<InvalidationSink, RenameState>();
+function renameState(ctx: FollowContext): RenameState {
+  let state = renameStates.get(ctx.follow.sink);
+  if (!state) renameStates.set(ctx.follow.sink, (state = { seq: 0, running: 0 }));
+  return state;
+}
+const RENAMES = new Set(['updateSlug']);
+const outermost = (frame: Frame): Frame => { let f = frame; while (f.parent) f = f.parent; return f; };
+
+/** Marks a rename as running from now; the returned function (once) ends it. Inside a transaction it runs until the outermost frame ends (`followScope`). */
+function beginRename(ctx: FollowContext): () => void {
+  const state = renameState(ctx);
+  if (ctx.frame) {
+    const root = outermost(ctx.frame);
+    if (!root.renames) { state.running++; state.seq++; }
+    root.renames = (root.renames ?? 0) + 1;
+    return () => {};
+  }
+  state.running++;
+  state.seq++;
+  let ended = false;
+  return () => { if (ended) return; ended = true; state.running--; state.seq++; };
+}
+
+/** Runs `call`, a rename, so it counts as running until it settles. Its result is returned as is. */
+function renaming(ctx: FollowContext, call: () => unknown): () => unknown {
+  return () => {
+    const end = beginRename(ctx);
+    let out: unknown;
+    try { out = call(); } catch (error) { end(); throw error; }
+    if (isThenable(out)) out.then(end, end);
+    else end();
+    return out;
+  };
+}
+
+/** The rename position a page ref read after a call is checked against: null when a rename is running now (no read after the call can be trusted). */
+const renameMark = (ctx: FollowContext): number | null => { const state = renameState(ctx); return state.running > 0 ? null : state.seq; };
+const renamedSince = (ctx: FollowContext, mark: number | null): boolean => mark === null || renameState(ctx).seq !== mark;
+
 /** Resolves page refs in targets (none deletes rows) to row items; reads page ids on `engine` after the call. Throws on a query failure. */
 async function resolveTargets(engine: any, targets: Target[]): Promise<Invalidation[]> {
   const refs = new Map<string, PageRef>();
@@ -268,16 +316,21 @@ function lateItems(spec: WriteSpec, args: unknown[], result: unknown): Invalidat
  * `onReject`. `after` never rejects; the call's result is returned once its items are collected, so a write has published when its caller sees it.
  */
 function track(ctx: FollowContext, call: () => unknown, early: Invalidation[], late: (result: unknown) => Invalidation[], onReject: Invalidation[], after?: () => Promise<Invalidation[]>): unknown {
-  const rejected = (): void => { if (!ctx.inTransaction) collect(ctx, onReject); };
+  // A write that publishes after its read keeps the sink from idling from before it is sent until it has published, so no check sees the primary changed
+  // while the follower looks caught up.
+  let release = (): void => {};
+  if (after) { try { release = ctx.follow.sink.pend?.() ?? release; } catch { /* fail open */ } }
+  const publish = (items: Invalidation[]): void => { collect(ctx, items); release(); };
+  const rejected = (): void => { if (!ctx.inTransaction) collect(ctx, onReject); release(); };
   let out: unknown;
   try { out = call(); } catch (error) { rejected(); throw error; }
   if (!isThenable(out)) {
     if (!after) collect(ctx, [...early, ...late(out)]);
-    else { const items = [...early, ...late(out)]; void after().then((read) => collect(ctx, [...items, ...read])); }
+    else { const items = [...early, ...late(out)]; void after().then((read) => publish([...items, ...read])); }
     return out;
   }
   return out.then(
-    (result) => (after ? after().then((read) => { collect(ctx, [...early, ...late(result), ...read]); return result; }) : (collect(ctx, [...early, ...late(result)]), result)),
+    (result) => (after ? after().then((read) => { publish([...early, ...late(result), ...read]); return result; }) : (collect(ctx, [...early, ...late(result)]), result)),
     (error) => { rejected(); throw error; },
   );
 }
@@ -285,22 +338,26 @@ function track(ctx: FollowContext, call: () => unknown, early: Invalidation[], l
 /** The wrapper for a member the write map covers or must report as unmapped. */
 export function followWrite(ctx: FollowContext, name: string, fn: Function): Function {
   return function followedWrite(this: unknown, ...args: unknown[]) {
-    const call = () => fn.apply(ctx.engine, args);
-    if (!collecting(ctx)) return call();
+    const raw = () => fn.apply(ctx.engine, args);
+    if (!collecting(ctx)) return raw();
     const kind = memberKind(name);
     const journal = kind === 'unmapped' ? journalItems(name) : null;
-    if (journal) return track(ctx, call, journal, () => [], journal);
+    if (journal) return track(ctx, raw, journal, () => [], journal);
     if (kind !== 'mapped') {
       const item: Invalidation = { kind: 'invalid', reason: `${kind === 'schema' ? 'schema_change' : 'unmapped_write'}:${name}` };
-      return track(ctx, call, [item], () => [], [item]);
+      return track(ctx, renaming(ctx, raw), [item], () => [], [item]);
     }
     const spec = WRITE_MAP[name]!;
     const rejectItems = relationItems(spec.tables, 'write_rejected');
     const planned = plan(ctx, spec, args);
     const late = (result: unknown) => lateItems(spec, args, result);
+    const mark = renameMark(ctx); // taken before this call, which may itself be a rename
+    const call = RENAMES.has(name) ? renaming(ctx, raw) : raw;
     if (!planned.after.length) return track(ctx, call, planned.items, late, rejectItems);
-    // Page refs are read after the call, never before it: the call is sent in this tick, so no later call can reach the database first.
-    const after = () => resolveTargets(ctx.engine, planned.after).catch(() => planned.after.map((t): Invalidation => ({ kind: 'relation', relation: t.relation, reason: 'post_read_failed' })));
+    // Page refs are read after the call, never before it: the call is sent in this tick, so no later call can reach the database first. A rename
+    // running beside the call can hand the slug to another page before the read, so the read then names the wrong page: the target is relation-level.
+    const level = (reason: string): Invalidation[] => planned.after.map((t): Invalidation => ({ kind: 'relation', relation: t.relation, reason }));
+    const after = () => resolveTargets(ctx.engine, planned.after).then((read) => (renamedSince(ctx, mark) ? level('page_renamed') : read), () => level('post_read_failed'));
     return track(ctx, call, planned.items, late, rejectItems, after);
   };
 }
@@ -323,7 +380,8 @@ export function followRaw(ctx: FollowContext, fn: Function): Function {
     if (!collecting(ctx)) return call();
     let items: Invalidation[];
     try { items = rawItems(args[0]); } catch { items = [{ kind: 'invalid', reason: 'unparsable:error' }]; }
-    return track(ctx, call, items, () => [], items);
+    const renames = items.some((item) => item.kind === 'invalid' || item.relation === 'pages'); // raw SQL on pages may move a slug
+    return track(ctx, renames ? renaming(ctx, call) : call, items, () => [], items);
   };
 }
 
@@ -351,8 +409,16 @@ export function followScope(ctx: FollowContext, keepOnReject: boolean, run: (fra
       else publishItems(ctx.follow.sink, wholeIfBusy(frame.items));
     } catch { /* fail open */ }
   };
+  // The renames sent inside an outermost transaction end with it, after its items are published (or dropped with a rollback).
+  const end = (): void => {
+    if (frame.parent || !frame.renames) return;
+    frame.renames = 0;
+    const state = renameState(ctx);
+    state.running--;
+    state.seq++;
+  };
   let out: unknown;
-  try { out = run(frame); } catch (error) { if (keepOnReject) flush(); throw error; }
-  if (!isThenable(out)) { flush(); return out; }
-  return out.then((value) => { flush(); return value; }, (error) => { if (keepOnReject) flush(); throw error; });
+  try { out = run(frame); } catch (error) { if (keepOnReject) flush(); end(); throw error; }
+  if (!isThenable(out)) { flush(); end(); return out; }
+  return out.then((value) => { flush(); end(); return value; }, (error) => { if (keepOnReject) flush(); end(); throw error; });
 }

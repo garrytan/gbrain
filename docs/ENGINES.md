@@ -2161,7 +2161,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   fingerprints stay identical. A rolled-back transaction changes nothing. Shadow follow never delays a write: the write is sent in the
   same tick as its call, so a later write can never reach the brain ahead of it. Outside a transaction, the page ids a write names are
   read after it answers, before it returns, and a write that can delete rows is described relation-level (`delete_relation_level`): its
-  tables get a table-level recheck, because naming the rows it removed would need a read before the write. Inside a transaction nothing is read: such a write is described relation-level
+  tables get a table-level recheck, because naming the rows it removed would need a read before the write. If a rename ran beside the
+  write, that read could name a page that took the slug afterwards, so the target is relation-level (`page_renamed`) instead. Until
+  such a write has published, the follower does not report itself idle or settled. Inside a transaction nothing is read: such a write is described relation-level
   (`pre_read_busy`), so each table it writes gets a table-level recheck, and when any write of a transaction is
   described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
   awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in

@@ -73,6 +73,8 @@ export class ShadowFollower implements InvalidationSink {
    * The write sampler's `generation` (attach.ts `writeGeneration`): this process's own bookkeeping (journal, effect and lease rows, a link's transition rows, the journal members' declarations and locks) does not move it.
    */
   pageLinkWrites = 0;
+  /** Writes sent whose items wait for the read that follows the call (`pend`), each settled once it has published. */
+  private readonly pending = new Set<Promise<void>>();
   private readonly queue: InvalidationBatch[] = [];
   private draining: Promise<void> | null = null;
   private lastSeq: number | null = null;
@@ -110,14 +112,23 @@ export class ShadowFollower implements InvalidationSink {
     } catch { /* the follower never fails a write */ }
   }
 
-  /** Nothing published is still queued or being read and sent, and no lost send waits to be reported as an invalidation. */
-  idle(): boolean { return this.queue.length === 0 && this.draining === null && this.pendingInvalid === null; }
+  /** A write was sent whose items are published after a read (follow.ts); the returned function (once) ends that wait. */
+  pend(): () => void {
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => { release = resolve; });
+    this.pending.add(done);
+    return () => { if (this.pending.delete(done)) release(); };
+  }
 
-  /** Why `idle()` cannot become true by waiting: a lost send is waiting to be reported with the next batch, and none is queued. */
-  blocked(): string | null { return this.queue.length === 0 && this.draining === null ? this.pendingInvalid : null; }
+  /** Nothing published is still queued or being read and sent, no sent write waits to publish, and no lost send waits to be reported as an invalidation. */
+  idle(): boolean { return this.queue.length === 0 && this.draining === null && this.pending.size === 0 && this.pendingInvalid === null; }
 
-  /** Resolves when everything published so far has been read and sent (or shed). */
+  /** Why `idle()` cannot become true by waiting: a lost send is waiting to be reported with the next batch, and none is queued or pending. */
+  blocked(): string | null { return this.queue.length === 0 && this.draining === null && this.pending.size === 0 ? this.pendingInvalid : null; }
+
+  /** Resolves when every sent write has published and everything published so far has been read and sent (or shed). */
   async settle(): Promise<void> {
+    await Promise.all([...this.pending]); // the writes sent so far, not later ones: a steady stream of writes cannot hold this forever
     while (this.draining) await this.draining;
   }
 
