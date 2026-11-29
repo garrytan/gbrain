@@ -632,7 +632,7 @@ describe('adapter identity', () => {
     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the fingerprint under test; a change must bump the epoch input
     for (const f of files) digest.update(`${f}\0${readFileSync(join(root, f), 'utf8')}\0`);
     // When this fails, the adapter's mapping changed: bump SHADOW_ADAPTER_VERSION (a new evidence epoch) and set both values here.
-    expect([SHADOW_ADAPTER_VERSION, digest.digest('hex')]).toEqual([37, '6c42af4101587e7b801739a0be8040ddbb1eaa414489ce57a4fee04d4cf2c6be']);
+    expect([SHADOW_ADAPTER_VERSION, digest.digest('hex')]).toEqual([40, '6c42af4101587e7b801739a0be8040ddbb1eaa414489ce57a4fee04d4cf2c6be']);
   });
 });
 
@@ -716,6 +716,16 @@ describe('follower readiness inputs are reported only for the current epoch', ()
     expect(s.last_pass).toMatchObject({ id: 'legacy' });
     ensureEpoch(dir, { ...INPUTS, comparator_version: 9 }, STARTED + DAY);
     expect(buildFollowStatus(dir, STATE as never, AT).reconcile).toMatchObject({ state: 'never_run', consecutive_clean_full_passes: 0, last_pass: null, next_full_pass_due: null });
+  });
+
+  test('with no manifest on disk, follower evidence and reconcile passes another epoch tagged do not count (p19 review, outside-voice finding 6)', () => {
+    const dir = tmp();
+    follower(dir, 'an-older-epoch');
+    pass(dir, { id: 'older', epoch_id: 'an-older-epoch' });
+    const s = buildFollowStatus(dir, STATE as never, AT);
+    expect(s.epoch_id).toBeNull();
+    expect([s.fingerprints, s.allocators]).toEqual([{ checked_rows: 0, mismatches: 0, relation_level_fact_writes: 0, probe: NOT_RUN_PROBE }, { verified: false, checked_at: null }]);
+    expect(s.reconcile.consecutive_clean_full_passes).toBe(0);
   });
 
   test('with no epoch yet nothing is filtered and the status carries no epoch', () => {

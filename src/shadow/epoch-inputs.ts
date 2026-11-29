@@ -76,12 +76,14 @@ let loaded: Loaded | null = null;
 /**
  * The addon this process would load and the digest of its file, loaded once per process (keyed by what picks the file: the override and the
  * gbrain home). The digest is kept only while the file is the one loaded: once it is replaced or removed, the digest is null for the rest of
- * the process, because the code it runs is no longer the file a new process would load.
+ * the process, because the code it runs is no longer the file a new process would load. A release manifest that changed or was removed
+ * since the load is loaded again, so the inputs are those of the file (or the refusal) a new process would get.
  */
 function loadedOnce(overrides: Partial<RustAddonLoaderDeps> = {}): Loaded {
   const key = `${process.env.GBRAIN_RUST_ENGINE_ADDON ?? ''}\0${gbrainPath('engines', 'rust')}`;
   const now = Date.now();
-  if (loaded && loaded.key === key && (loaded.load.ok || now - loaded.at < REFUSAL_REMEMBERED_MS)) {
+  const selection = loaded?.load.ok ? loaded.load.file?.selection : undefined; // a release manifest changed or removed since the load chooses another file (or none): load again
+  if (loaded && loaded.key === key && (loaded.load.ok || now - loaded.at < REFUSAL_REMEMBERED_MS) && (!selection || addonFileIdentity(selection.path) === selection.identity)) {
     if (loaded.load.ok && loaded.sha !== null && addonFileIdentity(loaded.load.file?.path ?? '') !== loaded.load.file?.identity) loaded = { ...loaded, sha: null };
     return loaded;
   }

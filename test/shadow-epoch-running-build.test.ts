@@ -60,6 +60,8 @@ const writeBar = (doc: ShadowStatus): { state: string; detail: string } => evalu
 const shadowDays = (doc: ShadowStatus): { state: string; detail: string } => evaluateReadiness(doc, NOW).criteria.find((c) => c.n === 1)!;
 
 const V27 = adapterIdentity(RUST_ENGINE_ABI, '3', 27); // pregate-literal: SHADOW_ADAPTER_VERSION=27 the older build's adapter version, named on purpose
+/** The pool-gate build (7c7073e9e8): adapter 37, and it still compared sampled Postgres writes. */
+const V37 = adapterIdentity(RUST_ENGINE_ABI, '3', 37); // pregate-literal: SHADOW_ADAPTER_VERSION=37 the previous build's adapter version, named on purpose
 
 describe('an evidence epoch an older build opened is no evidence for this build', () => {
   test('control: a manifest with the running build\'s inputs counts its write samples and passes the write bar', async () => {
@@ -70,8 +72,8 @@ describe('an evidence epoch an older build opened is no evidence for this build'
     expect(writeBar(doc).state).toBe('pass');
   });
 
-  test('a version-27 manifest with 1,000 comparable write samples does not pass criterion 5 at version 37', async () => {
-    expect(SHADOW_ADAPTER_VERSION).toBe(37);
+  test('a version-27 manifest with 1,000 comparable write samples does not pass criterion 5 at version 40', async () => {
+    expect(SHADOW_ADAPTER_VERSION).toBe(40);
     const { dir } = shadowWith({ ...RUNNING, adapter_version: V27 }, MIN_WRITE_COMPARISONS);
     const doc = await statusOf(dir);
     expect(writeBar(doc).state).not.toBe('pass');
@@ -79,7 +81,17 @@ describe('an evidence epoch an older build opened is no evidence for this build'
     expect(doc.write_comparisons?.comparable ?? 0).toBe(0); // the old build's samples are not this build's
   });
 
-  test('a version-27 manifest gives no shadow-day count and no epoch at version 37', async () => {
+  test('the previous build\'s version-37 manifest (it compared Postgres writes) gives no comparable writes, no epoch and no shadow days to the sampling-off build (p19 review)', async () => {
+    expect(SHADOW_ADAPTER_VERSION).not.toBe(37); // pregate-literal: SHADOW_ADAPTER_VERSION=37 the previous build's adapter version, named on purpose
+    const { dir } = shadowWith({ ...RUNNING, adapter_version: V37 }, MIN_WRITE_COMPARISONS);
+    const doc = await statusOf(dir);
+    expect(doc.epoch_id ?? null).toBeNull();
+    expect(doc.write_comparisons?.comparable ?? 0).toBe(0);
+    expect(writeBar(doc).state).toBe('missing');
+    expect(shadowDays(doc).state).toBe('missing');
+  });
+
+  test('a version-27 manifest gives no shadow-day count and no epoch at version 40', async () => {
     const { dir } = shadowWith({ ...RUNNING, adapter_version: V27 }, 0);
     const doc = await statusOf(dir);
     expect(doc.epoch_id ?? null).toBeNull();

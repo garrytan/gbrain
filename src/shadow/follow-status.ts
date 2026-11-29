@@ -248,11 +248,13 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
   const epoch = readEpoch(dir);
   // Readiness inputs count only under the current evidence epoch: the follower's probe, fingerprint totals, allocator result
   // and lag histograms must be tagged with it, and a reconcile pass must have started and finished in it. With no manifest
-  // on disk yet nothing is filtered (the status carries no epoch_id, so readiness reads it as missing). A manifest that is
-  // on disk but not current (another build's, or unreadable) counts nothing: an older build's probe, allocator result and
-  // clean passes never pass criterion 7 or count as clean passes for this build.
-  const filtered = epoch !== null || readEpochStateRaw(dir).kind !== 'absent';
-  const counted = live && (!filtered || (epoch && live.evidence_epoch === epoch.epoch_id)) ? live : null;
+  // on disk only evidence no epoch tagged counts (the status carries no epoch_id, so readiness reads it as missing): evidence
+  // tagged with an epoch is that epoch's, and a removed manifest does not make it current. A manifest that is on disk but
+  // not current (another build's, or unreadable) counts nothing: an older build's probe, allocator result and clean passes
+  // never pass criterion 7 or count as clean passes for this build.
+  const manifestOnDisk = epoch !== null || readEpochStateRaw(dir).kind !== 'absent';
+  const current = (tag: string | null | undefined): boolean => epoch ? tag === epoch.epoch_id : !manifestOnDisk && tag == null;
+  const counted = live && current(live.evidence_epoch) ? live : null;
   // The tally, then the lost lines it has not folded, then the owed files, then the tally's identity again (write-compare.ts readWriteSnapshot): a settled sample can only hide an unsettled one if the owed files are read first.
   const snapshot = readWriteSnapshot(dir, epoch?.epoch_id ?? null);
   const writes = snapshot.writes;
@@ -267,7 +269,7 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
   let owed: PassRecord | null; // a stopped repair only the resume point holds counts as the stopped pass it was
   try { owed = unrecordedStoppedPass(dir, logged); } catch { owed = { id: 'unreadable-resume-point', kind: 'full', started_at: now.toISOString(), finished_at: now.toISOString(), repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'pending_repair_unrecorded', ...(epoch ? { epoch_id: epoch.epoch_id } : {}) }; } // silent-read-ok: an unreadable resume point counts as a stopped full pass
   const everyPass = owed ? [...logged, owed] : logged;
-  const passes = !filtered ? everyPass : epoch ? everyPass.filter((p) => p.epoch_id === epoch.epoch_id && Date.parse(p.started_at) >= Date.parse(epoch.started_at)) : [];
+  const passes = everyPass.filter((p) => current(p.epoch_id) && (!epoch || Date.parse(p.started_at) >= Date.parse(epoch.started_at)));
   const last = passes.at(-1) ?? null;
   const fulls = passes.filter((p) => p.kind === 'full');
   let clean = 0;

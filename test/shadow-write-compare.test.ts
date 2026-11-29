@@ -501,8 +501,14 @@ describe('write comparison rules (review findings)', () => {
     const mine = { producer_adapter_version: SHADOW_ADAPTER_VERSION } as Partial<WriteEvent>;
     const bare = sample(mine); delete (bare as { producer_adapter_version?: number }).producer_adapter_version;
     await settle(comparer, [sample(mine), sample({ producer_adapter_version: 27 } as Partial<WriteEvent>), /* pregate-literal: SHADOW_ADAPTER_VERSION=27 an older producer's adapter version, named on purpose */ sample({ producer_adapter_version: SHADOW_ADAPTER_VERSION + 1 } as Partial<WriteEvent>), bare]);
-    expect(SHADOW_ADAPTER_VERSION).toBe(37);
+    expect(SHADOW_ADAPTER_VERSION).toBe(40);
     expect(comparer.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 3, uncomparable_by_reason: { producer_version: 3 } });
+  });
+
+  test('a sample from the previous build (adapter 37, which still sampled Postgres writes) is uncomparable (producer_version) to the sampling-off build (p19 review)', async () => {
+    const comparer = fakeComparer(tmp());
+    await settle(comparer, [sample({ producer_adapter_version: 37 } as Partial<WriteEvent>)]); // pregate-literal: SHADOW_ADAPTER_VERSION=37 the previous build's adapter version, named on purpose
+    expect(comparer.counts()).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { producer_version: 1 } });
   });
 
   test('a second child never deletes the store a first one is using, and a dead process\'s leftover store is removed', async () => {

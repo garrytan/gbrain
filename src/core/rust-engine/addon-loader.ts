@@ -120,17 +120,29 @@ export function addonFileIdentity(path: string): string | null {
   } catch { return null; } // silent-read-ok: null is the typed marker; a caller that needs the identity treats the file as unreadable
 }
 
-/** The file an addon was loaded from and that file's identity ({@link addonFileIdentity}) while it was loaded. */
-export interface LoadedAddonFile { path: string; identity: string }
+/**
+ * The file an addon was loaded from and that file's identity ({@link addonFileIdentity}) while it was loaded. `selection`: for a cached
+ * release addon, the release manifest that chose the file and its identity when it was read; a reader that keeps the load compares it
+ * with the manifest now, since a changed or removed manifest chooses another file (or none) for a new process.
+ */
+export interface LoadedAddonFile { path: string; identity: string; selection?: { path: string; identity: string } }
 
-function load(path: string, expected: Expected, deps: RustAddonLoaderDeps): { addon: RustAddon; file: LoadedAddonFile | null } {
+/**
+ * Each addon path this process has opened, with the file's identity when it was first opened. Native code stays loaded for the life of
+ * the process, and opening the same path again can return the code already loaded, whatever file is at the path now. So a later load of a
+ * path whose file is no longer the first one names no file: its bytes may not be the code that runs. Process-wide, like the code it records.
+ */
+const firstOpened = new Map<string, string | null>();
+
+function load(path: string, expected: Expected, deps: RustAddonLoaderDeps, before: string | null = addonFileIdentity(path), selection?: { path: string; identity: string }): { addon: RustAddon; file: LoadedAddonFile | null } {
   let addon: RustAddon;
-  const before = addonFileIdentity(path);
   try {
     addon = deps.dlopen(path) as RustAddon;
   } catch (err) {
     throw addonMismatch('load_failed', `The Rust engine addon at ${path} could not be loaded: ${err instanceof Error ? err.message : String(err)}.`);
   }
+  if (!firstOpened.has(path)) firstOpened.set(path, before);
+  const first = firstOpened.get(path);
   if (addon?.engineAbi !== RUST_ENGINE_ABI) {
     throw addonMismatch('engine_abi', `The Rust engine addon at ${path} reports engine_abi ${String(addon?.engineAbi)}; this gbrain loads engine_abi ${RUST_ENGINE_ABI}.`);
   }
@@ -140,8 +152,8 @@ function load(path: string, expected: Expected, deps: RustAddonLoaderDeps): { ad
   if (expected.manifest && addon.engineBuild !== expected.manifest.engine_build) {
     throw addonMismatch('engine_build', `The Rust engine addon at ${path} is engine_build ${String(addon.engineBuild)}; the gbrain v${expected.manifest.gbrain_version} release names ${expected.manifest.engine_build}.`);
   }
-  const after = addonFileIdentity(path); // a file that changed while it was loaded names no identity: its bytes may not be the code loaded
-  return { addon, file: before !== null && before === after ? { path, identity: before } : null };
+  const after = addonFileIdentity(path); // a file that changed while it was loaded (or since it was checked, or since this process first opened the path) names no identity: its bytes may not be the code loaded
+  return { addon, file: before !== null && before === after && first === before ? { path, identity: before, ...(selection ? { selection } : {}) } : null };
 }
 
 /**
@@ -175,12 +187,15 @@ function loadAddonAndFile(overrides: Partial<RustAddonLoaderDeps>): { addon: Rus
     throw addonMissing('unsupported_target', `No Rust engine addon is published for ${target ?? 'this platform'}; releases carry ${RELEASE_ADDON_TARGETS.join(' and ')}.`);
   }
 
+  const manifestPath = cachedManifestPath(deps.rustDir, deps.version);
+  const manifestIdentity = addonFileIdentity(manifestPath); // before the read: a manifest replaced after it is seen as changed later, never the other way round
   const cached = readCachedManifest(deps.rustDir, deps.version);
   const entry = cached?.targets[target];
   const path = cached && entry ? addonPath(deps.rustDir, cached.engine_build, target, entry.sha256) : null;
   if (!cached || !entry || !path || !existsSync(path)) {
     throw addonMissing('not_installed', `No Rust engine addon for gbrain v${deps.version} on ${target} is installed in ${deps.rustDir}. Run gbrain engine install rust to download and check it, or set GBRAIN_RUST_ENGINE_ADDON to a build from bun run rust:build.`);
   }
+  const checked = addonFileIdentity(path); // before the digest: a file replaced between the check and the load is not the file checked
   let digest: string;
   try {
     digest = deps.computeDigest(path);
@@ -190,7 +205,7 @@ function loadAddonAndFile(overrides: Partial<RustAddonLoaderDeps>): { addon: Rus
   if (digest !== entry.sha256) {
     throw addonMismatch('digest', `The Rust engine addon at ${path} has SHA-256 ${digest}; the gbrain v${deps.version} manifest names ${entry.sha256}.`);
   }
-  return load(path, { target, manifest: cached }, deps);
+  return load(path, { target, manifest: cached }, deps, checked, manifestIdentity === null ? undefined : { path: manifestPath, identity: manifestIdentity });
 }
 
 /** The two refusal codes {@link loadRustEngineAddon} reports; nothing else is ever caught. */
