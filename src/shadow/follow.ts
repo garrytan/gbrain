@@ -2,17 +2,21 @@
  * The producer half of shadow follow (plan PR 1): turns the wrapper's view of primary writes into invalidation
  * batches (invalidations.ts), published once the write is durable.
  *
- * A write member is planned from its arguments (write-map.ts) BEFORE the primary call: page refs become page ids and,
- * for a member that can delete or re-key rows, the primary keys of the rows its selector matches are read first, on the
- * same engine object (the transaction engine inside a transaction, in a nested transaction, which is a savepoint, so a failed read cannot abort it). The primary call then runs untouched and its
- * outcome is returned as is. Items go to the innermost open frame: a nested transaction frame merges into its parent
+ * A write member is planned from its arguments (write-map.ts), and the primary call runs in the same tick as the wrapper
+ * call: the follower never delays a primary call, so a later call can never reach the database ahead of it. Outside a
+ * transaction, page refs become page ids by a read AFTER the call resolves, before its items are published (a page the
+ * call removed or renamed is then not found, and that target is relation-level). A target that can delete rows is
+ * relation-level (`delete_relation_level`): naming the rows it removed would need a read before the call. Inside a
+ * transaction a write whose rows need a query is relation-level (`pre_read_busy`). The primary call's outcome is
+ * returned as is. Items go to the innermost open frame: a nested transaction frame merges into its parent
  * when it resolves and is dropped when it rejects, and the outermost frame publishes after the commit. A write outside
  * any transaction publishes right after it resolves; if it rejects it publishes the relation-level answer for the
  * tables it may have touched, because part of its work (a failure receipt) may have committed on its own.
  *
- * Every step here is fail-open: a planning, pre-read or publish failure becomes a relation-level item or nothing, never
- * an error for the caller, and nothing awaits the sink. Outside a transaction the pre-read and the write are not on one
- * connection, so a concurrent writer can slip a delete past the pre-read; reconcile covers that narrow race.
+ * Every step here is fail-open: a planning, page-id read or publish failure becomes a relation-level item or nothing, never
+ * an error for the caller, and nothing awaits the sink. Outside a transaction the page-id read and the write are not on one
+ * connection, so a concurrent writer can delete or recreate the page in between; the item is then relation-level, or names
+ * the new page while the change to the old one is published by that writer's own delete.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Invalidation, InvalidationSink } from './invalidations.ts';
@@ -161,12 +165,6 @@ async function settledWithin(calls: Promise<void>[], ms: number): Promise<boolea
 
 /** Selector-targeted rows beyond this many become one relation item. */
 const MAX_TARGETS = 200;
-/** Primary-key columns by relation (seed plan order); every other copied relation is keyed by `id`. */
-const KEY_COLUMNS: Record<string, string[]> = {
-  config: ['key'], synthesis_evidence: ['synthesis_page_id', 'take_page_id', 'take_row_num'],
-  link_relationships: ['from_page_id', 'to_page_id', 'link_type', 'scope'],
-  fact_purges: ['source_id', 'visibility', 'subject', 'fact_hash'],
-};
 
 const isThenable = (value: unknown): value is Promise<unknown> => !!value && typeof (value as { then?: unknown }).then === 'function';
 const quote = (ident: string): string => `"${ident.replace(/"/g, '""')}"`;
@@ -192,14 +190,14 @@ async function selectWhere(engine: any, relation: string, cols: string[], tuples
   const select = [...cols.map((c, i) => `t.${quote(c)}::text AS s${i}`), ...outCols.map((c, i) => `t.${quote(c)}::text AS o${i}`)].join(', ');
   const arrays = cols.map((_, i) => `$${i + 1}::text[]`).join(', ');
   const join = cols.map((c, i) => `t.${quote(c)}::text = u.c${i}`).join(' AND ');
-  const sql = `/* shadow-follow pre-read */ SELECT ${select} FROM ${quote(relation)} t JOIN unnest(${arrays}) AS u(${cols.map((_, i) => `c${i}`).join(', ')}) ON ${join}`;
+  const sql = `/* shadow-follow page-id read */ SELECT ${select} FROM ${quote(relation)} t JOIN unnest(${arrays}) AS u(${cols.map((_, i) => `c${i}`).join(', ')}) ON ${join}`;
   const rows = (await engine.executeRaw(sql, cols.map((_, c) => tuples.map((tuple) => tuple[c]!)))) as Array<Record<string, unknown>>;
   return rows.map((row) => ({ sel: cols.map((_, i) => String(row[`s${i}`])), out: outCols.map((_, i) => String(row[`o${i}`])) }));
 }
 
 const pageKey = (ref: PageRef): string => `${ref.source_id}\u0000${ref.slug}`;
 
-/** Resolves a plan's targets to row items; reads page ids and before-keys on `engine`. Throws on a query failure. */
+/** Resolves page refs in targets (none deletes rows) to row items; reads page ids on `engine` after the call. Throws on a query failure. */
 async function resolveTargets(engine: any, targets: Target[]): Promise<Invalidation[]> {
   const refs = new Map<string, PageRef>();
   for (const target of targets) for (const value of Object.values(target.sel ?? {})) if (value instanceof PageRef) refs.set(pageKey(value), value);
@@ -208,60 +206,46 @@ async function resolveTargets(engine: any, targets: Target[]): Promise<Invalidat
     const list = [...refs.values()];
     for (const row of await selectWhere(engine, 'pages', ['source_id', 'slug'], list.map((r) => [r.source_id, r.slug]), ['id'])) ids.set(`${row.sel[0]}\u0000${row.sel[1]}`, row.out[0]!);
   }
-  const items: Invalidation[] = [];
-  const keyed = new Map<string, { relation: string; cols: string[]; targets: Array<{ sel: Record<string, string>; at: number }> }>();
-  for (const target of targets) {
-    if (!target.sel) { items.push({ kind: 'relation', relation: target.relation, reason: 'relation_level' }); continue; }
+  return targets.map((target): Invalidation => {
+    if (!target.sel) return { kind: 'relation', relation: target.relation, reason: 'relation_level' };
     const sel: Record<string, string> = {};
-    let resolved = true;
     for (const [column, value] of Object.entries(target.sel)) {
       const text = value instanceof PageRef ? ids.get(pageKey(value)) : value;
-      if (text === undefined || text === null) { resolved = false; break; }
+      if (text === undefined || text === null) return { kind: 'relation', relation: target.relation, reason: 'page_unresolved' };
       sel[column] = String(text);
     }
-    if (!resolved) { items.push({ kind: 'relation', relation: target.relation, reason: 'page_unresolved' }); continue; }
-    items.push({ kind: 'rows', relation: target.relation, selector: sel, before_keys: null });
-    if (target.del) {
-      const cols = Object.keys(sel).sort();
-      const group = keyed.get(`${target.relation}\u0000${cols.join(',')}`) ?? { relation: target.relation, cols, targets: [] };
-      group.targets.push({ sel, at: items.length - 1 });
-      keyed.set(`${target.relation}\u0000${cols.join(',')}`, group);
-    }
-  }
-  for (const group of keyed.values()) {
-    const keyCols = KEY_COLUMNS[group.relation] ?? ['id'];
-    const tuples = group.targets.map((t) => group.cols.map((c) => t.sel[c]!));
-    const found = new Map<string, string[][]>();
-    for (const row of await selectWhere(engine, group.relation, group.cols, tuples, keyCols)) {
-      const key = row.sel.join('\u0000');
-      found.set(key, [...(found.get(key) ?? []), row.out]);
-    }
-    for (const t of group.targets) (items[t.at] as Extract<Invalidation, { kind: 'rows' }>).before_keys = found.get(group.cols.map((c) => t.sel[c]!).join('\u0000')) ?? [];
-  }
-  return items;
+    return { kind: 'rows', relation: target.relation, selector: sel, before_keys: null };
+  });
 }
 
+/** A plan: the items known at the call, and the targets whose page refs are read once the call resolves. */
+interface Planned { items: Invalidation[]; after: Target[] }
+
+const hasPageRef = (t: Target): boolean => Object.values(t.sel ?? {}).some((v) => v instanceof PageRef);
+
 /**
- * Plans a non-late write before its call. Never rejects: any failure is the relation-level answer. A write whose rows need a query is read before its call
- * only outside a transaction; inside one it is relation-level (`pre_read_busy`), so no savepoint read runs and no call of the transaction waits for one.
+ * Plans a non-late write. Never throws and never reads: any failure is the relation-level answer. A target that deletes rows is relation-level
+ * (`delete_relation_level`); a target with page refs is resolved after the call, outside a transaction. Inside one, a write with either kind is
+ * relation-level (`pre_read_busy`), so no savepoint read runs and no call of the transaction waits for one.
  */
-function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[], hold: { open?: () => void } = {}): Invalidation[] | Promise<Invalidation[]> {
-  const fallback = (reason: string): Invalidation[] => relationItems(spec.tables, reason);
+function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[]): Planned {
+  const fallback = (reason: string): Planned => ({ items: relationItems(spec.tables, reason), after: [] });
   try {
-    if (spec.late) return [];
+    if (spec.late) return { items: [], after: [] };
     const targets = spec.plan ? spec.plan(args) : null;
     if (targets === null) return fallback('relation_level');
     if (targets.length > MAX_TARGETS) return fallback('too_many_rows');
-    const needsQuery = targets.some((t) => t.del || Object.values(t.sel ?? {}).some((v) => v instanceof PageRef));
-    if (!needsQuery) {
-      return targets.map((t): Invalidation => t.sel
-        ? { kind: 'rows', relation: t.relation, selector: t.sel as Record<string, string>, before_keys: null }
-        : { kind: 'relation', relation: t.relation, reason: 'relation_level' });
+    // Inside a transaction there is no read: a savepoint read could roll back a statement sent beside it (a store handle's). The written tables get
+    // a table-level recheck instead.
+    if (ctx.inTransaction && targets.some((t) => t.del || hasPageRef(t))) return fallback('pre_read_busy');
+    const planned: Planned = { items: [], after: [] };
+    for (const t of targets) {
+      if (!t.sel) planned.items.push({ kind: 'relation', relation: t.relation, reason: 'relation_level' });
+      else if (t.del) planned.items.push({ kind: 'relation', relation: t.relation, reason: 'delete_relation_level' });
+      else if (hasPageRef(t)) planned.after.push(t);
+      else planned.items.push({ kind: 'rows', relation: t.relation, selector: t.sel as Record<string, string>, before_keys: null });
     }
-    if (!ctx.inTransaction) return resolveTargets(ctx.engine, targets).catch(() => fallback('pre_read_failed'));
-    // Inside a transaction there is no pre-read: a savepoint read could roll back a statement sent beside it (a store handle's), and the calls it held
-    // could change their values before they were sent. The written tables get a table-level recheck instead.
-    return fallback('pre_read_busy');
+    return planned;
   } catch {
     return fallback('plan_failed');
   }
@@ -279,13 +263,23 @@ function lateItems(spec: WriteSpec, args: unknown[], result: unknown): Invalidat
   }
 }
 
-/** Runs `call`, then collects `early` (plus `late(result)`) once it resolves; a standalone rejection publishes `onReject`. */
-function track(ctx: FollowContext, call: () => unknown, early: Invalidation[], late: (result: unknown) => Invalidation[], onReject: Invalidation[]): unknown {
+/**
+ * Runs `call` at once, then collects `early` (plus `late(result)`, plus what `after` reads) once it resolves; a standalone rejection publishes
+ * `onReject`. `after` never rejects; the call's result is returned once its items are collected, so a write has published when its caller sees it.
+ */
+function track(ctx: FollowContext, call: () => unknown, early: Invalidation[], late: (result: unknown) => Invalidation[], onReject: Invalidation[], after?: () => Promise<Invalidation[]>): unknown {
   const rejected = (): void => { if (!ctx.inTransaction) collect(ctx, onReject); };
   let out: unknown;
   try { out = call(); } catch (error) { rejected(); throw error; }
-  if (!isThenable(out)) { collect(ctx, [...early, ...late(out)]); return out; }
-  return out.then((result) => { collect(ctx, [...early, ...late(result)]); return result; }, (error) => { rejected(); throw error; });
+  if (!isThenable(out)) {
+    if (!after) collect(ctx, [...early, ...late(out)]);
+    else { const items = [...early, ...late(out)]; void after().then((read) => collect(ctx, [...items, ...read])); }
+    return out;
+  }
+  return out.then(
+    (result) => (after ? after().then((read) => { collect(ctx, [...early, ...late(result), ...read]); return result; }) : (collect(ctx, [...early, ...late(result)]), result)),
+    (error) => { rejected(); throw error; },
+  );
 }
 
 /** The wrapper for a member the write map covers or must report as unmapped. */
@@ -302,11 +296,12 @@ export function followWrite(ctx: FollowContext, name: string, fn: Function): Fun
     }
     const spec = WRITE_MAP[name]!;
     const rejectItems = relationItems(spec.tables, 'write_rejected');
-    const hold: { open?: () => void } = {};
-    const early = plan(ctx, spec, args, hold);
-    // The lane opens once the write itself is sent, so the calls held behind it keep their order after it.
-    const run = (items: Invalidation[]) => { try { return track(ctx, call, items, (result) => lateItems(spec, args, result), rejectItems); } finally { hold.open?.(); } };
-    return isThenable(early) ? early.then(run, (error) => { hold.open?.(); throw error; }) : run(early);
+    const planned = plan(ctx, spec, args);
+    const late = (result: unknown) => lateItems(spec, args, result);
+    if (!planned.after.length) return track(ctx, call, planned.items, late, rejectItems);
+    // Page refs are read after the call, never before it: the call is sent in this tick, so no later call can reach the database first.
+    const after = () => resolveTargets(ctx.engine, planned.after).catch(() => planned.after.map((t): Invalidation => ({ kind: 'relation', relation: t.relation, reason: 'post_read_failed' })));
+    return track(ctx, call, planned.items, late, rejectItems, after);
   };
 }
 

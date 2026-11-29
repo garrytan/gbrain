@@ -374,7 +374,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   /**
    * Runs a transaction callback and holds its outcome, resolved, rejected or thrown at once, until no sampled write holds the sampler's gate (write-capture.ts
    * `holdGate`), no follow pre-read holds the call lane (follow.ts `holdLane`), and every call the callback started and did not await has been sent: a call
-   * that takes no callback is waited for until it settles (at most DRAIN_MS; a followed write sends its statement only after its own pre-read, a held call
+   * that takes no callback is waited for until it settles (at most DRAIN_MS; a followed write sends its statement in the same tick (follow.ts), a held call
    * only once its gate opens). So a held write, and a write still on its way, reach the connection before the transaction's COMMIT or ROLLBACK (or its
    * savepoint's), as they would without the shadow, never after it.
    */

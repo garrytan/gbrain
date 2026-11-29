@@ -50,7 +50,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
   }
 
   describe('follower', () => {
-    test('committed writes reach the store, and a delete takes the page and its links with it', async () => {
+    test('committed writes reach the store, and a delete takes the page and its links with it after a pass for pages', async () => {
       const r = await rig();
       try {
         await r.wrapped.putPage('people/bob-example', PERSON('Bob Example'));
@@ -59,13 +59,15 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         await r.settle();
         expect((await r.rust.getPage('people/bob-example'))?.title).toBe('Bob Example');
         expect((await r.rust.getLinks('people/bob-example')).map((l) => l.to_slug)).toEqual(['companies/acme-example']);
-        expect(await r.rust.getPage('people/alice-example')).toBeNull();
-        expect(await r.rust.getLinks('people/alice-example')).toEqual([]);
-        // Deleting a page clears stores by slug that no key names: those relations are dirty until a pass for them.
+        // A delete is relation-level (naming the rows it removed would need a read before the write, which would delay it): so are the page,
+        // its tags and the link pair state a link write refreshes. Deleting a page
+        // clears stores by slug that no key names: those relations are dirty until a pass for them.
         expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty' });
         await tick();
-        const dirty = await r.reconciler.run('dirty', ['owner_only_marks', 'slug_aliases', 'page_aliases', 'slug_rename_history', 'open_loops']);
+        const dirty = await r.reconciler.run('dirty', ['pages', 'tags', 'link_relationships', 'owner_only_marks', 'slug_aliases', 'page_aliases', 'slug_rename_history', 'open_loops']);
         expect(dirty.error).toBeUndefined();
+        expect(await r.rust.getPage('people/alice-example')).toBeNull();
+        expect(await r.rust.getLinks('people/alice-example')).toEqual([]);
         const s = status(r);
         expect(s.follower.state).toBe('following');
         expect(s.follower.applied_rows).toBeGreaterThan(0);
@@ -86,8 +88,9 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         await r.settle();
         expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty' });
         await tick();
-        // Every relation a rename names except the withdrawals: still not covered.
-        expect((await r.reconciler.run('dirty', ['slug_aliases', 'slug_rename_history', 'page_aliases', 'owner_only_marks'])).error).toBeUndefined();
+        // Every relation a rename names except the withdrawals (facts and the old slug's page versions are relation-level: no read runs before
+        // the write, and after it the old slug names no page): still not covered.
+        expect((await r.reconciler.run('dirty', ['slug_aliases', 'slug_rename_history', 'page_aliases', 'owner_only_marks', 'facts', 'page_versions'])).error).toBeUndefined();
         expect(status(r).follower.coverage_watermark.valid).toBe(false);
         expect((await r.reconciler.run('dirty', ['fact_withdrawals'])).error).toBeUndefined();
         expect(status(r).follower.state).toBe('following');
@@ -100,7 +103,8 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
     test('link state follows link writes, and entity groups, purge tombstones and tokens follow raw writes after a pass for them', async () => {
       const r = await rig();
       try {
-        // The engine refreshes the relationship state of a link pair itself, so the write map names it: no pass is needed.
+        // The engine refreshes the relationship state of a link pair itself, so the write map names it. That refresh can remove rows, and so can
+        // a link removal: naming the rows a write removes would need a read before the write, so both relations are dirty until a pass for them.
         await r.wrapped.removeLink('people/alice-example', 'companies/acme-example', 'works_at');
         await r.wrapped.addLink('people/alice-example', 'companies/acme-example', 'works at again', 'works_at');
         await r.wrapped.putPage('people/bob-example', PERSON('Bob Example'));
@@ -109,6 +113,8 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const state = await ctx.primary().executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM link_relationships`);
         expect(state[0]!.n).toBe(4);
         await tick();
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty' });
+        expect((await r.reconciler.run('dirty', ['links', 'link_relationships'])).error).toBeUndefined();
         expect(status(r).follower.coverage_watermark.valid).toBe(true);
         // A raw write reaches the follower as a relation-level change, which a pass for that relation repairs.
         await linkEntityIdentity(r.wrapped, { entityId: 'person/bob', slug: 'people/bob-example', sourceId: 'default', canonical: true });
@@ -864,7 +870,12 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const pass = await new Reconciler({ dir: r.dir, reads, rpc: r.rpc, follower: r.follower }).run('full');
         expect(pass.error).toBeUndefined();
         expect(stale).toBe(false);
+        // The delete is relation-level and came after the pass started: the pass cannot cover it, and the next one removes the row.
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty' });
+        await tick();
+        expect((await r.reconciler.run('full')).error).toBeUndefined();
         expect(await r.rust.getPage('people/alice-example')).toBeNull();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
         expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
       } finally { await base.close(); await r.close(); }
     }, 90_000);

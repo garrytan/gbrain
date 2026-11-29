@@ -10,18 +10,18 @@ import { withStoredSlug } from '../../src/core/utils.ts';
 export interface FollowHarness<E extends BrainEngine> {
   engine: E;
   batches: InvalidationBatch[];
-  /** The pre-read queries the producer ran on the primary (internal engine SQL is not counted). */
+  /** The page-id reads the producer ran on the primary (internal engine SQL is not counted). */
   rawCalls: string[];
   setShadowActive(on: boolean): void;
 }
 
-const PRE_READ_MARK = '/* shadow-follow pre-read */';
+const PRE_READ_MARK = '/* shadow-follow page-id read */';
 const restorers: Array<() => void> = [];
 /** Undoes every probe the harness installed; call from beforeEach. */
 export function restoreFollowProbes(): void { for (const undo of restorers.splice(0).reverse()) undo(); }
 
-/** Wraps `primary` with follow on. `failRawWith` makes every pre-read query throw. */
-export function followHarness<E extends BrainEngine>(primary: E, opts: { failRawWith?: Error; publish?: (batch: InvalidationBatch) => void; /** Sent in place of every pre-read query (a statement that fails on the database after a while). */ preReadSql?: string } = {}): FollowHarness<E> {
+/** Wraps `primary` with follow on. `failRawWith` makes every page-id read throw. */
+export function followHarness<E extends BrainEngine>(primary: E, opts: { failRawWith?: Error; publish?: (batch: InvalidationBatch) => void; /** Sent in place of every page-id read (a statement that fails on the database after a while). */ preReadSql?: string } = {}): FollowHarness<E> {
   const batches: InvalidationBatch[] = [];
   const rawCalls: string[] = [];
   let active = true;
@@ -112,7 +112,7 @@ export async function busyPreReadIsRelationLevel(primary: BrainEngine): Promise<
   await h.engine.transaction(async (tx) => {
     await Promise.all([
       tx.transaction(async (nested) => { await new Promise((r) => setTimeout(r, 30)); await nested.addTag('people/busy', 'nested'); }),
-      tx.deletePage('people/busy-gone'), // outside a transaction a delete pre-reads the rows it removes; inside one it does not
+      tx.deletePage('people/busy-gone'), // inside a transaction a delete reads nothing and is relation-level
     ]);
   });
   const ms = Date.now() - t0;
