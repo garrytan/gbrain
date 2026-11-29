@@ -16,6 +16,7 @@
  */
 import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { flushDirectory } from '../core/fs-durable.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
 
 export const SEED_PROGRESS_VERSION = 1;
@@ -130,16 +131,9 @@ export function newRelationProgress(): SeedProgressRelation {
   return { state: 'pending', upper: null, cursor: null, rows_read: 0, imported: 0, skipped: 0, dropped: 0, calls: 0, unmapped_columns: [] };
 }
 
+/** A platform that cannot fsync a directory still renames atomically, so the flush is best effort. */
 function fsyncDir(dir: string): void {
-  let fd: number | null = null;
-  try {
-    fd = openSync(dir, 'r');
-    fsyncSync(fd);
-  } catch {
-    /* a platform that cannot fsync a directory: the rename is still atomic */
-  } finally {
-    if (fd !== null) closeSync(fd);
-  }
+  flushDirectory(dir, { bestEffort: true });
 }
 
 /** Writes `progress` durably: a private temp file, fsync, rename, fsync of the directory. */

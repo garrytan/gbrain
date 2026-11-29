@@ -6251,8 +6251,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   s with a native import call still running, exits at once; the next run settles that call).
   **Budget.** A seed stops after 30 minutes by default and exits 1 with a partial store; run it again to go on.
   `--budget-minutes <n>` (or `GBRAIN_SHADOW_SEED_BUDGET_MINUTES`; the flag wins; `0` or `none` means no limit) sets
-  the limit, and `--batch-rows <n>` (default 500, 1 to 10000) the rows per import call, which is separate from the
-  piece's read size. **Do not use `--budget-minutes none` on a large brain**: run it with a budget and rerun it, so
+  the limit, and `--batch-rows <n>` (1 to 10000) the exact rows per import call, which is separate from the piece's
+  read size; without it a call holds up to 10000 rows or 16 MiB of text, which copies faster. **Do not use `--budget-minutes none` on a large brain**: run it with a budget and rerun it, so
   each run ends at a checkpoint you chose and the store, the lifecycle lock and the disk floor are checked again.
   **Restart and reseed.** `seed --restart` deletes the partial store and its progress and seeds from the start. It
   refuses a finished seed, a store another process holds and a `store` path that is a symbolic link. It deletes the

@@ -20,6 +20,8 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { hasCapability } from '../core/engine-capabilities.ts';
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
 import { DIGEST_SESSION_SETTINGS, digestQuery, primaryKey, quoteIdent, type DigestPlan, type KeysetRow } from '../core/persistence/graduation-digest.ts';
 import type { SeedDigest, SeedEntry, SeedFollowResult, SeedImportResult, SeedIntervalDigest, SeedPlan, SeedRow } from '../core/rust-engine/store.ts';
@@ -365,7 +367,7 @@ class PieceRunner {
       const handle = setTimeout(() => timer.abort(new Error('piece deadline')), deadline);
       const signal = this.opts.signal ? AbortSignal.any([timer.signal, this.opts.signal]) : timer.signal;
       const t0 = this.clock();
-      const pg = this.primary.kind === 'postgres';
+      const pg = hasCapability(this.primary, 'postgres_admin');
       const seen: { backend: { pid: number; xs: string } | null } = { backend: null };
       try {
         const value = await this.primary.transaction(async tx => {
@@ -384,6 +386,7 @@ class PieceRunner {
         this.notePiece(ms);
         return { ok: true, value, ms };
       } catch (e) {
+        rethrowCapabilityRefusal(e);
         const ms = this.clock() - t0;
         if (this.opts.signal?.aborted) throw this.stop('seed_interrupted', `the seed stopped on Ctrl-C while ${phase} ${relation}`, { phase, relation });
         const cancelFailure = (e as { cancelFailure?: unknown } | null)?.cancelFailure;
@@ -419,7 +422,10 @@ class PieceRunner {
         const rows = await this.primary.executeRaw<{ x: number }>(
           'SELECT 1 AS x FROM pg_stat_activity WHERE pid = $1 AND xact_start = $2::timestamptz', [backend.pid, backend.xs]);
         open = rows.length > 0;
-      } catch { open = null; }
+      } catch (e) { // silent-read-ok: an unanswered poll is "not known yet", never "released"; the loop polls again and fails at its deadline
+        rethrowCapabilityRefusal(e);
+        open = null;
+      }
       if (open === false) return;
       if (this.clock() >= until) {
         throw this.stop('seed_piece_timeout', `a piece read of ${relation} passed its deadline and the server still showed its transaction ${Math.round(SEED_CANCEL_CONFIRM_MS / 1000)} seconds later`,
@@ -515,8 +521,10 @@ class PieceRunner {
     }
     // A separate transaction each: pg_control_*() can need a privilege the seed's role lacks, and a failure would abort the preflight.
     const control = async (sql: string): Promise<string | null> => {
-      if (this.primary.kind !== 'postgres') return null;
-      const r = await this.piece('preflight', 'checking', async tx => (await tx.executeRaw<{ s: string }>(sql))[0]?.s ?? null).catch(() => null);
+      if (!hasCapability(this.primary, 'postgres_admin')) return null;
+      const r = await this.piece('preflight', 'checking', async tx => (await tx.executeRaw<{ s: string }>(sql))[0]?.s ?? null)
+        // silent-read-ok: pg_control_*() can need a privilege the role lacks; null is recorded as "restore detection off", not hidden
+        .catch((e: unknown) => { rethrowCapabilityRefusal(e); return null; });
       return r && r.ok ? r.value : null;
     };
     const systemIdentifier = await control('SELECT system_identifier::text AS s FROM pg_control_system()');
@@ -1158,7 +1166,7 @@ class PieceRunner {
       digests: true,
       copy: {
         mode: 'pieces', pieces: p.copy.pieces, longest_piece_ms: p.copy.longest_piece_ms, piece_cap_ms: SEED_PIECE_MAX_MS,
-        cap_mechanism: capMechanism(this.primary.kind, this.pre.serverVersion), runs: p.copy.runs, uncertain: p.uncertain,
+        cap_mechanism: capMechanism(hasCapability(this.primary, 'postgres_admin'), this.pre.serverVersion), runs: p.copy.runs, uncertain: p.uncertain,
       },
       deferred: p.deferred,
       preflight_gap_tables: this.pre.gapTables,
@@ -1179,8 +1187,8 @@ function fencedTx(tx: BrainEngine, signal: AbortSignal): BrainEngine {
 }
 
 /** How the piece cap is enforced on this primary. */
-export function capMechanism(kind: string, serverVersion: number): string {
-  if (kind === 'pglite') return 'pglite: client deadline between statements only (in-process, cannot interrupt a read)';
+export function capMechanism(postgres: boolean, serverVersion: number): string {
+  if (!postgres) return 'pglite: client deadline between statements only (in-process, cannot interrupt a read)';
   if (serverVersion >= 170000) return 'postgres 17+: transaction_timeout and statement_timeout, plus the client deadline (cancel and close the connection)';
   return 'postgres 16: statement_timeout and the client deadline (cancel and close the connection); no server transaction bound';
 }

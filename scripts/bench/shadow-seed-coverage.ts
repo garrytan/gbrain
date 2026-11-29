@@ -201,7 +201,7 @@ function startWriter(first: BrainEngine, targets: Targets, ratePerS: number, see
       const slug = `bench-writer/n${++counter}-${Math.floor(rnd() * 1e6)}`;
       await engine.putPage(slug, page(`Writer page ${counter}`, 400 + Math.floor(rnd() * 2400)));
       await engine.addTag(slug, 'writer-tag');
-      await engine.addLink(slug, live(), 'writer link', 'mentions', 'manual');
+      await engine.addLink(slug, live(), 'writer link', 'mentions', 'manual'); // gbrain-allow-direct-insert: synthetic bench writer on a throwaway bench database
       await engine.upsertChunks(slug, [{ chunk_index: 0, chunk_text: body(rnd, 600), chunk_source: 'compiled_truth' }]);
     }],
     ['update', 25, async () => { const s = live(); await engine.putPage(s, page(`Updated ${s}`, 300 + Math.floor(rnd() * 3000))); }],
@@ -212,14 +212,14 @@ function startWriter(first: BrainEngine, targets: Targets, ratePerS: number, see
       const l = pick(targets.links);
       if (gone.has(l.from) || gone.has(l.to)) return;
       await engine.removeLink(l.from, l.to, l.type, l.source);
-      await engine.addLink(l.from, live(), 'moved', l.type, l.source);
+      await engine.addLink(l.from, live(), 'moved', l.type, l.source); // gbrain-allow-direct-insert: synthetic bench writer on a throwaway bench database
     }],
     ['rechunk', 12, async () => {
       const s = live();
       const n = 1 + Math.floor(rnd() * 3);
       await engine.upsertChunks(s, Array.from({ length: n }, (_, i) => ({ chunk_index: i, chunk_text: body(rnd, 500 + i * 50), chunk_source: 'compiled_truth' as const })));
     }],
-    ['timeline', 8, async () => { await engine.addTimelineEntry(live(), { date: '2026-03-0' + (1 + Math.floor(rnd() * 8)), source: 'writer', summary: body(rnd, 60) }); }],
+    ['timeline', 8, async () => { await engine.addTimelineEntry(live(), { date: '2026-03-0' + (1 + Math.floor(rnd() * 8)), source: 'writer', summary: body(rnd, 60) }); }], // gbrain-allow-direct-insert: synthetic bench writer on a throwaway bench database
   ];
   const total = ops.reduce((n, o) => n + o[1], 0);
   const choose = (): [string, () => Promise<void>] => { let x = rnd() * total; for (const [n, w, f] of ops) { x -= w; if (x < 0) return [n, f]; } return [ops[0]![0], ops[0]![2]]; };

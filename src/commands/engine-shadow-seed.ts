@@ -8,8 +8,11 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { shellQuote } from '../core/agent-output.ts';
 import { configDir } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import { hasCapability } from '../core/engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
@@ -187,7 +190,7 @@ class SeedRun {
     const code = typeof c === 'string' && /^[a-z0-9_]{1,64}$/i.test(c) ? c : 'error';
     return this.fail({
       code: 'seed_checkpoint_failed', reason: null, message: `the seed stopped on an unexpected error (${code})${kept ? `; its text is kept as trace ${trace} in seed-error-traces.jsonl in the shadow directory` : ''}`,
-      fix: 'Run gbrain engine shadow seed again: it resumes from the last checkpoint. If it stops the same way, report it with the trace id.',
+      fix: `Run ${shellQuote(['gbrain', 'engine', 'shadow', 'seed'])} again: it resumes from the last checkpoint. If it stops the same way, report it with the trace id.`,
       detail: { error_code: code, trace: kept ? trace : null }, effects: { confirmed: ['nothing in the brain changed'], unknown: ['whether the last import call committed (the next run settles it)'] },
     });
   }
@@ -268,15 +271,17 @@ class SeedRun {
     }
     this.addonBuild = typeof (load.addon as { engineBuild?: unknown }).engineBuild === 'string' ? (load.addon as { engineBuild: string }).engineBuild : 'unknown';
     mkdirSync(this.brain.dir, { recursive: true, mode: 0o700 });
-    if (primary.kind === 'postgres') {
+    if (hasCapability(primary, 'postgres_admin')) {
       try {
         const [row] = await primary.executeRaw<{ v: string }>(`SELECT current_setting('server_version_num') AS v`);
         this.serverVersion = row?.v ?? null;
-      } catch { /* the preflight reads it again */ }
+      } catch (e) { // silent-read-ok: the version only shapes the start line; the preflight reads it again and stops on a failure
+        rethrowCapabilityRefusal(e);
+      }
     }
     // The disk check runs before anything is opened or deleted.
     const sized = await this.estimate(primary, load.addon);
-    if (sized.rows > PGLITE_WARN_ROWS && primary.kind !== 'postgres') this.warn(PGLITE_NO_CAP_WARNING);
+    if (sized.rows > PGLITE_WARN_ROWS && !hasCapability(primary, 'postgres_admin')) this.warn(PGLITE_NO_CAP_WARNING);
     if (!this.a.json) this.deps.err(`engine shadow: ${estimateLine(sized.estimate)}`);
     const check = checkSeedDisk({ estimate: sized.estimate, free: this.free(this.storePath), skipDiskCheck: this.a.skipDiskCheck });
     if (check.status !== 'ok') return this.diskFailure(check, sized.estimate);
@@ -300,7 +305,8 @@ class SeedRun {
     try {
       return await this.copy(primary, store, load.addon);
     } finally {
-      await store.close().catch(() => undefined);
+      // silent-read-ok: a failed close must not replace the copy's own result; the next open of the store settles it
+      await store.close().catch((e: unknown) => { rethrowCapabilityRefusal(e); });
     }
   }
 
@@ -320,7 +326,7 @@ class SeedRun {
     });
     if (!this.a.json) {
       const budget = this.a.budgetMs === null ? 'no time limit' : `a ${Number((this.a.budgetMs / 60_000).toFixed(2))}-minute budget`;
-      const cap = primary.kind === 'postgres' ? 'each read capped under 60 s' : 'each read sized to about 15 s (PGLite has no hard cap)';
+      const cap = hasCapability(primary, 'postgres_admin') ? 'each read capped under 60 s' : 'each read sized to about 15 s (PGLite has no hard cap)';
       this.deps.err(`engine shadow: seeding in short pieces (${cap}) with ${budget}; a stop resumes from its last checkpoint.`);
     }
     const shown = new Map<string, number>();
@@ -402,7 +408,7 @@ class SeedRun {
     const copied = this.a.restart || this.a.reseed ? null : copiedRows(this.brain.dir);
     const relations: SeedRelationSizing[] = [];
     let countFailure: SeedCountFailure | null = null;
-    const pg = primary.kind === 'postgres';
+    const pg = hasCapability(primary, 'postgres_admin');
     const present = new Map<string, number>();
     try {
       const rows = await primary.executeRaw<{ relname: string; n: number | string }>(pg
@@ -410,6 +416,7 @@ class SeedRun {
         : `SELECT c.relname, -1::float8 AS n FROM pg_class c WHERE c.relkind IN ('r', 'p') AND c.relnamespace = current_schema()::regnamespace AND c.relname = ANY($1::text[])`, [tables]);
       for (const r of rows) present.set(r.relname, Number(r.n));
     } catch (e) {
+      rethrowCapabilityRefusal(e);
       countFailure = { cause: 'count_sqlstate', detail: sqlstateOf(e) ?? undefined };
     }
     for (const relation of tables) {
@@ -427,6 +434,7 @@ class SeedRun {
         const left = rowsLeft(n, done);
         relations.push({ relation, cappedCount: n, ...(left !== undefined ? { remainingRows: left } : {}) });
       } catch (e) {
+        rethrowCapabilityRefusal(e);
         const state = sqlstateOf(e);
         countFailure = state === '57014' ? { cause: 'count_timeout', relation } : { cause: 'count_sqlstate', relation, detail: state ?? undefined };
       }
@@ -436,7 +444,10 @@ class SeedRun {
       const [row] = await primary.executeRaw<{ value: string }>(`SELECT value FROM config WHERE key = 'embedding_dimensions'`);
       const n = row ? Number(String(row.value).replace(/"/g, '')) : Number.NaN;
       dims = Number.isInteger(n) && n >= 0 ? n : null;
-    } catch { dims = null; }
+    } catch (e) { // silent-read-ok: unknown dimensions mark the estimate unresolved (embedding_dimensions), never a smaller size
+      rethrowCapabilityRefusal(e);
+      dims = null;
+    }
     const estimate = estimateSeedBytes({ relations, embeddingDimensions: dims, countFailure });
     return { estimate, rows: estimate.relations.reduce((a, r) => a + r.remaining_rows, 0) };
   }
@@ -519,7 +530,7 @@ function rowsLeft(total: number, copied: number | undefined): number | undefined
 /** A row count for the disk estimate: on Postgres under a 30-second statement timeout, read-only. */
 async function countRows(primary: BrainEngine, relation: string): Promise<number> {
   return primary.transaction(async tx => {
-    if (primary.kind === 'postgres') await tx.executeRaw(`SELECT set_config('statement_timeout', '30000', true)`);
+    if (hasCapability(primary, 'postgres_admin')) await tx.executeRaw(`SELECT set_config('statement_timeout', '30000', true)`);
     const [row] = await tx.executeRaw<{ n: number | string }>(`SELECT count(*)::bigint AS n FROM ${quoteIdent(relation)}`);
     return Number(row?.n ?? 0);
   }, { readOnly: true });

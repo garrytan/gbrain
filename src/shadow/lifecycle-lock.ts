@@ -24,8 +24,19 @@ function readHolder(path: string): LifecycleHolder | null {
   try {
     const h = JSON.parse(readFileSync(path, 'utf8')) as LifecycleHolder;
     return Number.isInteger(h?.pid) && h.pid > 0 && typeof h.phase === 'string' && typeof h.started_at === 'string' ? h : null;
-  } catch {
-    return null;
+  } catch (e) { // silent-read-ok: a lock file gone or half-written names no holder; the caller judges it by the file's age
+    if (e instanceof SyntaxError || (e as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+/** Creates the lock file, or returns null when it already exists. Any other failure throws. */
+function createLockFile(path: string): number | null {
+  try {
+    return openSync(path, 'wx', 0o600);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'EEXIST') return null;
+    throw e;
   }
 }
 
@@ -48,11 +59,8 @@ export function takeLifecycleLock(dir: string, phase: string, now: Date = new Da
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const me: LifecycleHolder = { pid: process.pid, phase, started_at: now.toISOString() };
   for (let attempt = 0; attempt < 2; attempt++) {
-    let fd: number;
-    try {
-      fd = openSync(path, 'wx', 0o600);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') throw e;
+    const fd = createLockFile(path);
+    if (fd === null) {
       const holder = readHolder(path);
       let young = false;
       if (holder === null) {
