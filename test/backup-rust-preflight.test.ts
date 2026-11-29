@@ -129,3 +129,15 @@ describe('the physical-copy runbook on the Rust layout', () => {
     expect(await verifyRustStoreDir(clean, addon)).toMatchObject({ format_file_version: null });
   }, 60_000);
 });
+
+describe('the large-brain proof script', () => {
+  test('scripts/rust/large-store-fixture.ts still imports only modules that exist', () => {
+    const file = join(import.meta.dir, '..', 'scripts', 'rust', 'large-store-fixture.ts');
+    const source = readFileSync(file, 'utf8');
+    const local = [...source.matchAll(/from '(\.\.?\/[^']+)'/g)].map((m) => m[1]!);
+    // It reads the backup, addon-loader and engine modules; a rename that leaves the drill script behind fails here, not on the test VM.
+    expect(local).toEqual(expect.arrayContaining(['../../src/core/backup/rust-snapshot.ts', '../../src/core/rust-engine.ts']));
+    for (const path of local) expect(existsSync(join(file, '..', path))).toBe(true);
+    expect(source).toContain('--smoke');
+  });
+});
