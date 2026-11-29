@@ -6647,6 +6647,16 @@ More: [docs/guides/skill-resolver.md#skill_resolver_library_missing](../../docs/
 
 More: [docs/guides/skill-resolver.md#skill_resolver_library_skew](../../docs/guides/skill-resolver.md#skill_resolver_library_skew)
 
+### skill_resolver_owner_skill_outside_owner
+
+<a id="skill_resolver_owner_skill_outside_owner"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| In the last 24 hours the OpenClaw skill-resolver plugin logged an owner-only skill (audience: owner or --owner-skill) suggested on a turn that was neither the owner's session nor a verified owner sender's group turn. | The request itself was wrong or no longer matches the brain; nothing was changed. | Check that the gateway runs the current plugin code and whether the named skills were marked owner-only after they were suggested (that clears once the lines are a day old); otherwise report it with the matching turn lines. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-resolver.md#skill_resolver_owner_skill_outside_owner](../../docs/guides/skill-resolver.md#skill_resolver_owner_skill_outside_owner)
+
 ### skill_resolver_owner_unverified
 
 <a id="skill_resolver_owner_unverified"></a>
