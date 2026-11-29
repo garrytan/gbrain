@@ -862,11 +862,18 @@ if (import.meta.main) {
   const flag = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const id = flag('--dataset') as DatasetId | undefined;
   const cache = flag('--cache');
-  if (argv[0] !== 'fetch' || !id || !cache || !DATASET_IDS.includes(id)) {
+  if (!['fetch', 'tasks'].includes(argv[0] ?? '') || !id || !cache || !DATASET_IDS.includes(id) || (argv[0] === 'tasks' && !flag('--out'))) {
     console.error(`usage: bun eval/runner/ontology-sql/datasets.ts fetch --dataset <${DATASET_IDS.join('|')}> --cache <dir> [--pin] [--fdabench-db-root <dir>]`);
+    console.error(`       bun eval/runner/ontology-sql/datasets.ts tasks --dataset <id> --cache <dir> --out <tasks.jsonl> [--dsn <url>] [--fdabench-db-root <dir>]   (the ids stats.ts manifest reads)`);
     process.exit(2);
   }
   try {
+    if (argv[0] === 'tasks') {
+      const loaded = await loadDataset(id, { workDir: cache, cacheDir: cache, dsn: flag('--dsn'), fdabenchDbRoot: flag('--fdabench-db-root') });
+      writeFileSync(flag('--out')!, loaded.tasks.map(t => JSON.stringify({ id: t.id, dataset: t.dataset })).join('\n') + '\n');
+      console.log(`[ontology-sql] wrote ${loaded.tasks.length} ${id} task ids to ${flag('--out')}`);
+      process.exit(0);
+    }
     const result = await fetchDataset(id, { cacheDir: cache, pin: argv.includes('--pin'), fdabenchDbRoot: flag('--fdabench-db-root') });
     for (const [name, sha] of Object.entries(result.hashes)) console.log(`${sha}  ${name}`);
     console.log(`[ontology-sql] fetched ${id} into ${result.dir}${result.pinned.length ? `; pinned ${result.pinned.length} new hash(es) in datasets.lock.json` : ''}`);
