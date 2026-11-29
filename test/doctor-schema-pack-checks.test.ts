@@ -72,6 +72,10 @@ const throwingEngine = {
   countPagesByTypeAndOwner: async () => {
     throw new Error('boom-executeRaw');
   },
+  // The per-source overrides are a typed engine member (71fa77e635), so the source-drift check's read fails here.
+  listSchemaPackSourceOverrides: async () => {
+    throw new Error('boom-executeRaw');
+  },
   executeRaw: async () => {
     throw new Error('boom-executeRaw');
   },
