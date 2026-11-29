@@ -6,6 +6,7 @@
  *    true)`, under the caller access record the served session set), whatever the client sent or left out;
  *  - every other member's page privacy flag (`excludePrivate`) is true, which applies the caller's own page policy
  *    (fail-closed: on a brain whose operator relaxed privacy for remote reads, these members answer less than get_page);
+ *    an inbound-link read counts only links whose origin page is in the target's source (`originSameSource`);
  *    a fact read's `worldOnly` is what an in-process remote caller sends (`worldOnlyFacts(true)`), and its `remote` is
  *    true; a purge-withdrawal read is world-only unless the caller may read private facts; a brief read sent with no page policy (`none`) is served the caller's (`caller`);
  *  - the sources are narrowed to the source grant of the call's member claim (member-claim.ts), read as in process
@@ -91,7 +92,7 @@ const briefOpts = (given: unknown): Raw => {
 /** The page ids among `given` that name a page the caller may read in a granted source, in their order. */
 async function readableIds(engine: BrainEngine, grant: Grant, given: unknown): Promise<Set<number>> {
   const ids = (Array.isArray(given) ? given : []).filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id));
-  if (ids.length === 0) return new Set();
+  if (ids.length === 0 || grant.size === 0) return new Set();
   const refs = (await engine.listPageRefsByIds([...new Set(ids)])).filter(r => grant.has(r.source_id));
   if (refs.length === 0) return new Set();
   const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
@@ -103,9 +104,13 @@ async function readableIds(engine: BrainEngine, grant: Grant, given: unknown): P
 const grantedRefs = (given: unknown, grant: Grant): Raw[] =>
   (Array.isArray(given) ? given : []).filter((r): r is Raw => typeof r === 'object' && r !== null && typeof (r as Raw).source_id === 'string' && grant.has((r as Raw).source_id as string));
 
-/** An inbound-link read `(slug, sourceId, opts)`: the source must be granted; the caller's page policy applies. */
+/**
+ * An inbound-link read `(slug, sourceId, opts)`: the source must be granted; the caller's page policy applies, and a
+ * link's origin page must be in the same source (`originSameSource`), as a remote entity card sends in process
+ * (verbs/entity-card.ts).
+ */
 const inbound = (answer: unknown): ArgScope => (_e, grant, [slug, sourceId, opts, ...rest]) =>
-  typeof sourceId === 'string' && grant.has(sourceId) ? run(slug, sourceId, privateOff(opts), ...rest) : empty(answer);
+  typeof sourceId === 'string' && grant.has(sourceId) ? run(slug, sourceId, { ...privateOff(opts), originSameSource: true }, ...rest) : empty(answer);
 
 /** A page-policy read keyed by one slug `(slug, policy, ...)`. */
 const slugPolicy = (answer: unknown): ArgScope => (_e, grant, [slug, policy, ...rest]) => {
@@ -192,6 +197,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const referrerSources = narrowList(s.referrerSources, grant);
     return kept.length > 0 && referrerSources.length > 0 ? run(kept, { ...s, referrerSources, excludePrivate: true }, ...rest) : empty({ status: [], links: [] });
   },
+  // The store read does not filter a target by source, so this member keeps its a1-arg-guards.tsv row.
   listRelationshipNoteRows: (_e, grant, [subjects, opts, ...rest]) => {
     const kept = grantedRefs(subjects, grant);
     return kept.length > 0 ? run(kept, privateOff(opts), ...rest) : empty([]);

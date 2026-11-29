@@ -103,6 +103,7 @@ listPinnedQuestions	sourceIds and states come from the client; no sourceIds retu
 listPoolEntityPairs	the entity pairs come from the client pool scope; the source grant is not checked and privacy applies only when the client scope carries excludePrivate
 listPoolUnbackedKeys	the keys and fact pool scope come from the client; privacy applies only when the pool scope carries excludePrivate and the source grant is not checked
 listPrefixSampledPages	prefix sample exposes private slugs
+listRelationshipNoteRows	the server keeps only granted subjects and sets excludePrivate, but the store read does not filter a relationship's target by source, so a granted subject's relationship names a page in a source outside the claim's grant
 listRestrictedIdentityMembers	restricted identity data; no remote need
 listSourceLocalPaths	returns host local paths
 listStaleChunks	stale chunk rows; no remote caller
