@@ -236,6 +236,12 @@ export interface SyncOpts {
   /** Multi-repo: sync strategy override (markdown, code, auto). */
   strategy?: 'markdown' | 'code' | 'auto';
   /**
+   * #10649: set by preflight when an explicit `strategy` differs from the source's stored one. The run imports by
+   * `strategy`; pages are kept or retired by this one, so a one-off override never soft-deletes a page the source
+   * still selects.
+   */
+  persistedStrategy?: 'markdown' | 'code' | 'auto';
+  /**
    * #753/#774 — sync only files under this subdirectory of the git repo.
    * Git operations (pull, diff, rev-parse) still run against the repo root
    * (discovered via `git rev-parse --show-toplevel`); file walking, imports,

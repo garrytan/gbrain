@@ -11,7 +11,7 @@
  * twin has a file of its own at its slug path. Anything else is a decision for a
  * person, and sync holds only that file (`origin_conflict`). Missing evidence never counts as agreement.
  */
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveSlugForPath } from '../sync.ts';
 import { explicitIdVeto } from '../sync-rename-identity.ts';
@@ -74,17 +74,27 @@ export interface OriginTwinInput {
   claimants: readonly OriginClaimant[];
   /** The file's explicit frontmatter id (null: it has none); undefined when the file is missing or cannot be read. */
   fileId: string | null | undefined;
-  /** Whether a file exists at a claimant's own slug path (it would be another document's page); omitted means none. */
-  slugPathOccupied?: (slug: string) => boolean;
+  /** Whether a file other than the origin itself exists at a claimant's own slug path (another document's page); omitted means none. */
+  slugPathOccupied?: (slug: string, origin: string) => boolean;
 }
 
 /** What discovery records on an entry several live pages claim; the freeze holds it `origin_conflict`. No `reason`: the group resolves on its own. */
 export interface OriginConflict { canonical: string; claimants: OriginClaimant[]; reason?: OriginConflictReason }
 
-/** Whether a Markdown file exists at a page's own slug path in the source's checkout (origin form: under the slug root). */
-export function slugPathOccupied(context: { root: string; gitRoot: string; slugMode: 'git-root' | 'source-root' }): (slug: string) => boolean {
+/**
+ * Whether a Markdown file exists at a page's own slug path in the source's checkout (origin form: under the slug root)
+ * that is not the origin file itself. #10648: a raw-stem slug (`notes/example-`) names the very file its group records.
+ */
+export function slugPathOccupied(context: { root: string; gitRoot: string; slugMode: 'git-root' | 'source-root' }): (slug: string, origin: string) => boolean {
   const base = context.slugMode === 'source-root' ? context.root : context.gitRoot;
-  return slug => ['.md', '.mdx'].some(ext => existsSync(join(base, `${slug}${ext}`)));
+  const stat = (path: string) => { try { return statSync(path, { throwIfNoEntry: false }); } catch { return undefined; } };
+  return (slug, origin) => {
+    const file = stat(join(base, origin));
+    return ['.md', '.mdx'].some(ext => {
+      const found = stat(join(base, `${slug}${ext}`));
+      return !!found && !(file && found.dev === file.dev && found.ino === file.ino);
+    });
+  };
 }
 
 /** The verdict for one group of live pages recording one origin. Pure: callers read the rows and the file. */
@@ -103,6 +113,6 @@ export function decideOriginTwins(input: OriginTwinInput): OriginTwinVerdict {
   if (twins.some(page => page.private !== survivor.private)) return hold('visibility_differs');
   if (twins.some(page => page.trust_tier !== survivor.trust_tier)) return hold('trust_tier_differs');
   if (twins.some(page => page.restricted)) return hold('twin_has_withdrawals');
-  if (twins.some(page => input.slugPathOccupied?.(page.slug))) return hold('twin_slug_path_occupied');
+  if (twins.some(page => input.slugPathOccupied?.(page.slug, input.sourcePath))) return hold('twin_slug_path_occupied');
   return { verdict: 'resolve', canonical, survivor, twins };
 }

@@ -620,7 +620,10 @@ gbrain sync --source api --full   # re-classify files unchanged since the last s
 ```
 
 `gbrain sources list --json` shows `strategy` per source (`null` when unset).
-An explicit `gbrain sync --strategy` still wins for that run. A source with an
+An explicit `gbrain sync --strategy` still wins for what that run imports, but
+the stored strategy still decides which pages the source keeps: a narrower
+one-off override never soft-deletes a page the stored strategy selects, and a
+file removed from Git is still retired. A source with an
 unfinished managed sync run refuses the change (`sync_run_unfinished`) until
 the run finishes (`gbrain sync --source <id> --no-pull` resumes it) or is
 retired ([managed sync orphans](repair.md#managed-sync-orphans)): that run's
