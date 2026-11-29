@@ -135,7 +135,6 @@ export interface FollowChildOptions {
   epochId?: () => string | null;
 }
 
-/** A short code for a failure: the error's `code`, else its class name, and only when it is a plain token (never text that could hold content). */
 /** Fingerprint counters as follower.json must hold them: whole, non-negative numbers (`relation_level_fact_writes` may be absent). */
 function validFingerprints(v: unknown): boolean {
   if (typeof v !== 'object' || v === null) return false;
@@ -144,6 +143,15 @@ function validFingerprints(v: unknown): boolean {
   return count(f.checked_rows) && count(f.mismatches) && (f.relation_level_fact_writes === undefined || count(f.relation_level_fact_writes));
 }
 
+/**
+ * Whether follower.json holds evidence that keeps criterion 7 from passing: a fingerprint mismatch, a failed probe or a
+ * failed allocator check. Every write of such a file is flushed, so no later write leaves it to a power loss.
+ */
+function holdsVeto(file: FollowerFile): boolean {
+  return file.fingerprints.mismatches > 0 || file.probe?.state === 'fail' || (file.allocators?.verified === false && file.allocators.checked_at !== null);
+}
+
+/** A short code for a failure: the error's `code`, else its class name, and only when it is a plain token (never text that could hold content). */
 const errorCode = (error: unknown): string => {
   const raw = (error as { code?: unknown } | null)?.code ?? (error instanceof Error ? error.name : 'rpc_failed');
   return typeof raw === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(raw) ? raw : 'rpc_failed';
@@ -255,7 +263,7 @@ export class FollowChild {
       : { ...file.watermark, valid: false, through: null };
     const out: FollowerFile = { ...file, updated_at: at, watermark, seal_outcome: { outcome: 'taken', reason: null, at } };
     delete out.seal;
-    try { writeFollowerFile(this.o.dir, out); } catch { return 'seal_consume_failed'; }
+    try { writeFollowerFile(this.o.dir, out, { durable: holdsVeto(out) }); } catch { return 'seal_consume_failed'; }
     Object.assign(file, out);
     this.foreignOffset = size;
     this.continuity = seal.continuity;
@@ -304,7 +312,8 @@ export class FollowChild {
    * fingerprint evidence (mismatch counts, probe, allocator check), from a file of the same seed and of its own or the
    * current evidence epoch. A missing or unreadable file, or one of another seed or epoch, may have held mismatches:
    * the probe and allocator check start over and coverage is invalid, so criterion 7 cannot pass until a full pass
-   * earns them again. Nothing else in the file is reread here.
+   * earns them again. Either way the promoted session holds a full obligation, as a new owner session does. Nothing
+   * else in the file is reread here.
    */
   private promoted(): void {
     const file = this.file;
@@ -328,6 +337,9 @@ export class FollowChild {
     this.deferred.clear(); // the file is the record of what is still waiting: a sample this child wrote before may since have been taken
     file.pending_lag = disk.pending_lag;
     this.takePendingLag();
+    // Like a new owner session, a promoted one proves nothing about the writes before it (the last owner's relation
+    // obligations are not in the file): only a full pass that starts after this settles it.
+    this.invalidate('owner_promoted');
   }
 
   /**
@@ -636,6 +648,8 @@ export class FollowChild {
       case 'allocatorCheck': {
         const checks = await store.allocatorCheck(id, a.primaryMax as Record<string, string | null>);
         file.allocators = { verified: checks.every((c) => c.ok), checked_at: new Date(this.now()).toISOString() };
+        // A failed check is on disk, durably, before it is acknowledged, as a failed probe is.
+        if (!file.allocators.verified) this.recorded();
         return checks;
       }
       case 'probe': {
@@ -753,13 +767,14 @@ export class FollowChild {
 
   /**
    * False only when the write was attempted and failed. `durable`: flushed to disk before it returns (`writeFollowerFile`).
-   * Every write is durable while the file holds a fingerprint mismatch or a failed probe, so no later write (a heartbeat,
-   * the close) replaces the flushed evidence with a file a power loss could leave empty.
+   * Every write is durable while the file holds a fingerprint mismatch, a failed probe or a failed allocator check
+   * (`holdsVeto`), so no later write (a heartbeat, the close) replaces the flushed evidence with a file a power loss could
+   * leave empty.
    */
   private write(force: boolean, durable = false): boolean {
     const file = this.file;
     if (!file || !this.owner()) return true;
-    durable ||= file.fingerprints.mismatches > 0 || file.probe?.state === 'fail';
+    durable ||= holdsVeto(file);
     const at = this.now();
     if (!force && at - this.lastWrite < WRITE_EVERY_MS) return true;
     this.lastWrite = at;
