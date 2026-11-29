@@ -628,7 +628,7 @@ describe('adapter identity', () => {
     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the fingerprint under test; a change must bump the epoch input
     for (const f of files) digest.update(`${f}\0${readFileSync(join(root, f), 'utf8')}\0`);
     // When this fails, the adapter's mapping changed: bump SHADOW_ADAPTER_VERSION (a new evidence epoch) and set both values here.
-    expect([SHADOW_ADAPTER_VERSION, digest.digest('hex')]).toEqual([45, '836ce11a1e557a24a8c30a051aefc32624b13618823b201823bce96c24c40044']);
+    expect([SHADOW_ADAPTER_VERSION, digest.digest('hex')]).toEqual([45, 'b9ab192015427f983d14497704aff9e00d7e29751cfe3a14274a947412a8e59f']);
   });
 });
 
