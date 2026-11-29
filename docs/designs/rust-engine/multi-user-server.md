@@ -438,7 +438,8 @@ weights of the pages they may read and store their retrieval event for the claim
     and the detail names no page. A snapshot keeps its own privacy: `readBriefPageVersions` answers only the newest
     snapshots before the first one the caller's own versions read (`getVersions` with `excludePrivate`) does not list, so
     a private draft of a page made public later does not cross.
-  - `ARG_NARROWINGS`: `readReflexPages` and `readReflexLiveKeys` serve a remote `privacy: none` as `caller`.
+  - `ARG_SCOPES` (served/remote-arg-scope.ts): the members whose page policy, sources or row locks come from arguments
+    the client chose run with the server's page policy and the claim's source grant (slices g0 and g1, below).
   - Output guards: `nextLivePageAfter` steps past pages the caller may not read (at most 1,000 steps and the read
     deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts); `readAccessMembers` answers by member id only and
     refuses the list and email forms (`member_directory_out_of_scope`).
@@ -486,6 +487,21 @@ reads, these members answer less than `get_page` does (they keep the caller's ow
 prefix scan). `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`) and
 answers hidden for a source outside the grant; within the grant it still tells its caller whether a page it may not read
 exists, as it does in process.
+
+Slice g1 took the 9 group-B rows out the same way (`test/rust-served-arg-scope-b.serial.test.ts` on both served
+routes). A source list left out (or null) reads the grant, not every source. `listOpenLoops`, `readVolunteerUsage` and
+the reflex reads narrow their sources; a reflex read's page policy is `caller` unless the client sent `floor`.
+`readNotifierStatusRows` hides the owner's pid and trace path and shows the fixed host id `remote-host` (as
+`readNotifierBlock` shows a remote caller), so a remote freshness check still sees a live owner.
+`readScopeSourceConfigs` answers only a source's scope mark (`{ qm_scope: true }` or `{}`) and refuses its locked forms
+`permission_denied` (`scope_source_lock_refused`): a remote caller takes no row lock on the brain. `listPinnedQuestions`
+is refused (`question_owner_only`) while the brain hides private pages from remote callers, as in process.
+`readBeliefCoverageEvents` is refused (`local_only_member`): no remote path reads it, and its drift intervals name private
+slugs. `readFactCacheWatermark` answers the empty watermark for a source outside the grant. Residuals, each fail-closed or
+counts only: the server cannot see a slug fence or a delegation, which also refuse pinned questions in process; a granted
+source's watermark digest still covers the access rules of every source; the volunteer counts include pages the caller
+may not read in a granted source (no slug crosses); and a scope source outside the read grant reads as unmarked, so a
+remote `memory_write` to it is refused `source_not_attested`.
 
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:

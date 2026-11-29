@@ -19,13 +19,9 @@
  * past pages the caller may not read, and `readAccessMembers` answers one member by id and refuses the list and email forms, which
  * would hand a remote caller the member directory.
  *
- * The reflex reads take their page privacy from the client's scope (ARG_NARROWINGS): a remote caller that sends `none`
- * (no page policy) is served `caller` (the caller's own page policy, which itself relaxes only when an operator relaxed
- * privacy for remote reads); `caller` and `floor` pass as sent. Their `sourceIds` stay as the client chose them.
- *
- * The members whose page privacy, fact visibility and sources come from arguments the client chose
- * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the group-A members of the A1 pin file) run with the server's
- * page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
+ * The members whose page privacy, fact visibility, sources or row locks come from arguments the client chose
+ * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the group-A and group-B members of the A1 pin file) run with the
+ * server's page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
  * A local caller's call, and every member off the table, runs unchanged.
  */
@@ -64,27 +60,10 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
   readOldestVersionAttribution: read('The first-writer attribution read', one),
 };
 
-/** A remote caller's arguments for a member, narrowed before it runs; a shape it does not recognise passes as sent (the member refuses it). */
-type Narrowing = (args: readonly unknown[]) => unknown[];
-
-const callerPrivacy: Narrowing = args => {
-  const scope = args[0];
-  if (typeof scope !== 'object' || scope === null || (scope as { privacy?: unknown }).privacy !== 'none') return [...args];
-  return [{ ...scope, privacy: 'caller' }, ...args.slice(1)];
-};
-
-/** The closed narrowing table: members a remote caller reaches whose scope carries a privacy the client chose. */
-const ARG_NARROWINGS: Readonly<Record<string, Narrowing>> = {
-  readReflexPages: callerPrivacy,
-  readReflexLiveKeys: callerPrivacy,
-};
-
 /** The owner's call target for `member` on `engine` (the engine or a transaction handle): the remote caller's check first, else the member itself. */
 export function remoteMemberPolicy(engine: object, member: string, method: Member): Member {
   const plain: Member = (...args) => method.apply(engine, args);
   if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
-  const narrow = Object.hasOwn(ARG_NARROWINGS, member) ? ARG_NARROWINGS[member]! : undefined;
-  if (narrow) return (...args) => (isRemoteCaller() ? plain(...narrow(args)) : plain(...args));
   const scoped = remoteArgScope(engine, member, plain, isRemoteCaller);
   if (scoped) return scoped;
   // Output-aware guards (served/remote-scan-guard.ts): the answer, not the arguments, is checked.

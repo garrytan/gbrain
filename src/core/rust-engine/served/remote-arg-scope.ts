@@ -1,6 +1,6 @@
 /**
- * The brain server's scope for a remote caller's member call whose privacy and sources come from arguments the client
- * chose (lane L3, slices h0 and g0; coordinator rulings EMBER-L3-a1-hand and EMBER-L3-a1-guards). The server does not
+ * The brain server's scope for a remote caller's member call whose privacy, sources or row locks come from arguments the
+ * client chose (lane L3, slices h0, g0 and g1; coordinator rulings EMBER-L3-a1-hand and EMBER-L3-a1-guards). The server does not
  * trust those arguments. Before the member runs, it sets them from the call's frame:
  *  - `getPage` reads under the remote read policy of this brain for this caller (`resolveExcludePrivatePages(engine,
  *    true)`, under the caller access record the served session set), whatever the client sent or left out;
@@ -21,6 +21,11 @@
  *    store gives for a scope that reads no page) and nothing is read: a member never runs with an empty source list,
  *    which some members read as every source. The one exception is the link-target list of a record read
  *    (`referrerSources`), which both stores read as "no source": its readable pages still answer their status.
+ * Group B (slice g1) adds: a source list left out (or null) is the grant; a reflex read's page policy is `caller` unless
+ * the client sent `floor`; the notifier rows hide the owner's pid and trace path and show a fixed host id; a scope source
+ * config answers only its scope mark, and its locked forms are refused; the pinned questions are refused while the brain
+ * hides private pages from remote callers (as in process); the belief coverage events, which no remote path reads, are
+ * refused; the fact cache watermark of a source outside the grant is the empty watermark.
  * The page check and the member's own read are two reads: a page whose readers change between them is answered as the
  * check saw it.
  * `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`; anything else is `read`): both
@@ -33,6 +38,8 @@
 import { currentMemberClaim } from '../../member-claim.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from '../../search/private-visibility.ts';
 import { phrasePattern } from '../../search/exact-scan.ts';
+import { isScopeSourceConfig } from '../../sources-load.ts';
+import { opError } from '../../ops/contract.ts';
 import type { BrainEngine } from '../../engine.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
@@ -162,6 +169,39 @@ const referrers = (indexed: boolean): ArgScope => (_e, grant, [target, scope, ..
   return run(next, { ...s, referrerSources, excludePrivate: true }, ...rest);
 };
 
+/** A source-list read `(sourceIds, ...)`: the list narrowed to the grant; a missing (or null) list is the grant. */
+const sourceList = (map?: (row: Raw) => Raw): ArgScope => (_e, grant, [ids, ...rest]) => {
+  const kept = narrowList(ids ?? undefined, grant);
+  return kept.length > 0 ? { args: [kept, ...rest], ...(map ? { mapRow: map } : {}) } : empty([]);
+};
+
+/** A filter whose `sourceIds` is the source list: narrowed to the grant; a missing or empty list is the grant. */
+const filterSources: ArgScope = (_e, grant, [filter, ...rest]) => {
+  const f = obj(filter);
+  const sourceIds = narrowList(Array.isArray(f.sourceIds) && f.sourceIds.length > 0 ? f.sourceIds : undefined, grant);
+  return sourceIds.length > 0 ? run({ ...f, sourceIds }, ...rest) : empty([]);
+};
+
+/** A reflex read `(scope, ...)`: its sources narrowed, and any page policy but `caller` or `floor` served as `caller`. */
+const reflex: ArgScope = (_e, grant, [scope, ...rest]) => {
+  const s = obj(scope);
+  const sourceIds = narrowList(s.sourceIds, grant);
+  const privacy = s.privacy === 'floor' ? 'floor' : 'caller';
+  return sourceIds.length > 0 ? run({ ...s, sourceIds, privacy }, ...rest) : empty([]);
+};
+
+/** The host id a remote caller sees for a notifier owner: fixed, so a freshness check still sees a live owner. */
+const REMOTE_HOST = 'remote-host';
+/** A notifier status row without the owner's host fields (as notifier/status.ts readNotifierBlock shows a remote caller). */
+const hostFieldsHidden = (row: Raw): Raw => ({ ...row, owner_pid: null, trace_path: null, owner_host_id: row.owner_host_id ? REMOTE_HOST : row.owner_host_id ?? null });
+
+/** A refusal of a member, or of one form of it, that no remote caller makes; nothing is read. */
+function refusedForm(member: string, what: string, reason: string, why: string): Error {
+  return opError('permission_denied', `${what} was refused: ${why}, so nothing was read.`,
+    'The brain owner runs it on the brain host; this is a client bug if it repeats.',
+    { reason, retryable: false, detail: `member=${member} via=served read=nothing` });
+}
+
 /** The closed table: members whose privacy or sources come from arguments a remote client chose. */
 const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   getPage: async (engine, grant, [slug, opts, ...rest]) => {
@@ -257,6 +297,37 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, slugs, privateOff(opts), ...rest) : empty([]),
   // The probe asks whether the caller's readable sources hold nothing while others do: they are its grant, whatever it sent.
   readSourcesNotReadable: (_e, grant, [, opts, ...rest]) => (grant.size > 0 ? run([...grant], privateOff(opts), ...rest) : empty(false)),
+  listOpenLoops: filterSources,
+  // In process a remote caller that may not read private pages never reads a pin (questions/service.ts
+  // requireOwnerCapable); this server cannot see a slug fence or a delegation, which also refuse in process.
+  listPinnedQuestions: async (engine, grant, args) => {
+    if (await resolveExcludePrivatePages(engine, true)) {
+      throw refusedForm('listPinnedQuestions', 'The pinned questions read', 'question_owner_only', 'pinned questions are owner-private and this caller cannot read private pages');
+    }
+    return filterSources(engine, grant, args);
+  },
+  // No remote path reads it (forecast journal, cycle and backfill run on the brain host), and its drift intervals name
+  // the slugs of private pages.
+  readBeliefCoverageEvents: () => {
+    throw refusedForm('readBeliefCoverageEvents', 'The belief coverage read', 'local_only_member', 'only the brain host reads belief coverage events');
+  },
+  // The access-rules digest covers every source: a granted source still answers it whole.
+  readFactCacheWatermark: (_e, grant, [sourceId, ...rest]) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, ...rest) : empty({ withdrawals: 0, latest_withdrawn_at: null, access_rules: '' }),
+  readNotifierStatusRows: sourceList(hostFieldsHidden),
+  readReflexLiveKeys: reflex,
+  readReflexPages: reflex,
+  // A remote caller asks only whether a source is a scope source (access/attest-sources.ts markedScopeSources); the
+  // row locks are for grant writes on the brain host.
+  readScopeSourceConfigs: (_e, grant, [ids, lock]) => {
+    if (lock !== undefined && lock !== null) {
+      throw refusedForm('readScopeSourceConfigs', 'The locked scope source read', 'scope_source_lock_refused', 'a remote caller takes no row lock on the brain');
+    }
+    const kept = strings(ids).filter(id => grant.has(id));
+    return kept.length > 0 ? { args: [kept], mapRow: row => ({ id: row.id, config: isScopeSourceConfig(row.config) ? { qm_scope: true } : {} }) } : empty([]);
+  },
+  // The counts include volunteered pages the caller may not read in a granted source; no slug crosses.
+  readVolunteerUsage: sourceList(),
   scanExactBatch: (_e, grant, [opts, ...rest]) => {
     const o = obj(opts);
     const s = narrowSources(o, grant);
