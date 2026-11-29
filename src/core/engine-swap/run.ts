@@ -151,6 +151,16 @@ function scrubbed(error: unknown, token: string | undefined): string {
   return token ? message.split(token).join('[token]') : message;
 }
 
+/** A copy of `value` with the probe token value cut out of every string in it (keys and values alike). */
+function scrubbedDeep<T>(value: T, token: string): T {
+  if (typeof value === 'string') return value.split(token).join('[token]') as T;
+  if (Array.isArray(value)) return value.map(v => scrubbedDeep(v, token)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [scrubbedDeep(k, token), scrubbedDeep(v, token)])) as T;
+  }
+  return value;
+}
+
 /** Runs (or resumes) `record` to `succeeded`. Throws a typed error at the first state that cannot finish. */
 export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Promise<SwapRecord> {
   const fs = deps.fs ?? REAL_FS;
@@ -308,9 +318,12 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
         }
         const presented = credential?.token;
         let result: Awaited<ReturnType<RouteProber>>;
-        try { result = await deps.prober(credential); } finally { await dropProbeToken(); }
-        // The served detail comes from the server's answer; cut the token out in case a server echoes it back.
-        if (presented && result.served?.detail) result = { ...result, served: { ...result.served, detail: scrubbed(new Error(result.served.detail), presented) } };
+        try { result = await deps.prober(credential); } catch (error) {
+          throw presented ? Object.assign(new Error(scrubbed(error, presented)), { code: (error as { code?: unknown })?.code }) : error;
+        } finally { await dropProbeToken(); }
+        // The probe's answer carries what the server and the fresh process said (detail, url, ids): cut the token out of
+        // every part of it, in case either echoes it back, before it reaches the record, a message or a progress line.
+        if (presented) result = scrubbedDeep(result, presented);
         record.probe = { ...result, at: (deps.now?.() ?? new Date()).toISOString() };
         if (!probePassed(result, deps.rustStore) && record.unfenced_switch) {
           // Writes may have reached the Rust store before this run fenced it: restoring the old engine would strand
