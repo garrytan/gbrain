@@ -18,9 +18,10 @@
 //! transaction holds the store's exclusive writer, so an install queued behind it commits only after
 //! it ends, and every statement after the install is refused.
 //!
-//! Raw write handles that do not go through `Store::write` (brain create, the format upgrade, the
-//! open-time access-flag scan, the keyword postings repair and the derivation sweep index repair) write
-//! no user page data and are not fenced. See `rust/docs/store/swap-fence.md`.
+//! Raw write handles that do not go through `Store::write` (brain create, the first commit time, the
+//! log activation, the format upgrade, the open-time access-flag scan, the keyword postings repair, the
+//! derivation purge sweep and the id counter raise) write no user page data and are not fenced. See
+//! `rust/docs/store/swap-fence.md`.
 
 use crate::error::{ENGINE_SWAP_WRITE_FENCED, INVALID_ARGUMENT, INVALID_STATE, Result, StoreError};
 use crate::kv::KvRead;
