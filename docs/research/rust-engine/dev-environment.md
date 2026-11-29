@@ -5,7 +5,7 @@
 One script sets up an Ubuntu machine for Rust engine parity work: the right
 Bun, a local Postgres with pgvector, the Rust toolchain and the napi-rs CLI.
 It serves the Rust engine plan (`docs/designs/RUST_ENGINE.md`, proposed in
-https://github.com/garrytan/gbrain/pull/9593 and not yet merged).
+https://github.com/garrytan/gbrain/pull/9593, merged on 2026-11-17).
 
 ## Run it
 
