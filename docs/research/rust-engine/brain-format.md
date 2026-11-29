@@ -414,8 +414,8 @@ Standing rule (`src/core/rules/record.ts`, `d97ddd139c`):
   `rules/<scope>/`, and `rule` is a non-empty string. A page that fails this is an
   ordinary page.
 - `ruleDigest` is a sha256 of `JSON.stringify([slug, scope, text, corrects, checks])`
-  (`:95-97`). Status and attribution are not in it, so the owner's confirmation
-  of a rule survives its status change.
+  (`:95-97`). Status and attribution are not in it. A confirmation also has to match the
+  rule's current revision (`src/core/rules/section.ts:39`).
 - Admission (`src/core/rules/admission.ts`). For a slug under `rules/`, a write
   from any path (put_page, sync, import) that makes a disallowed status change is
   refused `rule_transition` (`ruleWriteAdmission`, `:65-71`). This check runs only
@@ -427,7 +427,7 @@ Standing rule (`src/core/rules/record.ts`, `d97ddd139c`):
   (`assertRuleSlugWrite`, `:41-45`). A remote page outside `rules/` is refused if
   its incoming or stored type is `rule`, and this frontmatter check has no
   rule-writer exception (`admitRuleFrontmatter`, `:49-52`).
-- No fact writer, local or remote, lands a fact on a rule page: `refuseRuleFactTarget`
+- No dedicated fact writer, local or remote, targets a rule page: `refuseRuleFactTarget`
   (`:30-33`) is called from `src/core/facts/fence-write.ts:342`,
   `src/core/facts/fence-fact-append.ts:156` and `:178`, `src/core/facts/write-single.ts:129`
   and `src/core/persistence/memory-prepare.ts:82`. An automatic fact writer whose
@@ -455,8 +455,7 @@ Household page (`src/core/household/record.ts`, `d97ddd139c`):
   `weekly`, `monthly`, `quarterly`, `yearly`), `on` (`MM-DD`), `gift`, `gift_for`
   (a year), `lead_days` (0 to 365), `amount` with a three-letter `currency`, and
   `proposed_action`. A `bill`, `deadline`, `return` or `credit` needs `due`; a
-  `birthday` needs `on`; a `supply` or `appointment` needs `cadence`, or for an
-  appointment `due`. An invalid record is returned with the field and the fix and
+  `birthday` needs `on`; a `supply` or `appointment` needs `cadence` or `due`. An invalid record is returned with the field and the fix and
   is never held or refused on read.
 - A subject page (a person, pet or home) is classified by its own frontmatter key
   `household_role`, one of `adult`, `child`, `helper`, `pet`, `home`, `other`
@@ -628,7 +627,9 @@ essentials follow.
   (`normalizeExtractedMetricLabel`, `:235-236`). `remember --facet` can create a
   profile row, and fence extraction also keeps one when the row sits on an
   eligible profile home (`:294-322`).
-- No fact row is written on a standing-rule page (section 2.4).
+- The dedicated fact writers refuse a standing-rule page (section 2.4).
+  `renderRulePage` emits no facts fence
+  (`src/core/rules/record.ts:111-118`, `d97ddd139c`).
 - Strikethrough `~~claim~~` marks an inactive row (`stripStrikethrough`,
   `src/core/fence-shared.ts`). `context` holds `superseded by #N` or
   `forgotten: ...` on a struck row.
@@ -648,7 +649,7 @@ essentials follow.
   same claim at their number keeps only its own visibility. The
   merge runs per page column in `mergeHiddenFactRows`
   (`src/core/import-hidden-rows.ts:61-68`, called from `src/core/import-file.ts:453`,
-  both at `116d737413`).
+  both at `d97ddd139c`).
 
 - Appending a row to a page whose body is stored in segments (`prepareFenceFactAppend`,
   `src/core/facts/fence-fact-append.ts`, `d97ddd139c`). A page with segmented body
@@ -1243,11 +1244,13 @@ synced from Git, or `gbrain repair rename-identity`), `moveSlugBindings` updates
 `files.page_slug` for the rows bound to that page by `page_id`
 (`src/core/page-state/rename-alias.ts:122-124`, `d97ddd139c`). A `files` row with
 no `page_id` stays under the old name. When two pages are folded, the surviving
-page takes the retired page's attachments and their slug (`:170`). An
-attachment uploaded with `gbrain files upload --page` records its page, and an
-upload that overlaps a rename is stored under the page's new name (read by page
-id; `src/core/ops/files.ts`, `uploadFile` in `src/commands/files.ts:173-221`; the overlap wait
-was not read, unverified).
+page takes the retired page's attachments and their slug (`:170`). The
+`file_upload` operation resolves the page id before it uploads and reads the
+page's current slug by that id at insertion, so an upload that overlaps a rename
+is stored under the new name (`src/core/ops/files.ts:133,173-174`). The CLI
+`gbrain files upload --page` captures the slug, uploads, then looks the page up
+by that original slug (`src/commands/files.ts:175,205,214-215`). A rename during
+the upload can leave that attachment under the old slug with no `page_id`.
 
 Held deletions and moved files. A managed pass holds a live page whose file a
 commit deleted when nothing proves the page still holds what the file held. With
@@ -1267,9 +1270,11 @@ changelog entries for #10242, #10253, unverified).
 
 Sync while another writer commits (managed sync). When HEAD has moved past the
 newest round that finished its imports, the last round reads that round's commit
-again. If every path there is settled and no write of the source is open, it
-checkpoints that older commit and records `stamped_behind` with the commit and the
-HEAD the pass saw (`src/core/persistence/sync-prepare.ts:596`). `gbrain sync status`
+again. For a configured local pass in committed mode, outside conversion and
+classify-only admission, the drained round and its reread must both be in
+committed mode. If every path there is settled and no write of the source is
+open, the last round checkpoints that older commit and records `stamped_behind` with the commit and the
+HEAD the pass saw (`src/core/persistence/sync-prepare.ts:596`; `sync-pass-run.ts:833-839,1023-1024`). `gbrain sync status`
 then reads `pass_unfinished` (`src/core/persistence/sync-pass-status.ts:162`,
 `:204`), the next pass is a full read and never idle even when paused
 (`src/core/persistence/sync-pass-run.ts:521-522`), and the next plain sync
@@ -1513,16 +1518,16 @@ depends on.
 (`src/commands/import.ts:525`). It calls `engine.getStats({ sourceId })` only
 after at least one page was imported and the request was not cancelled
 (`:981-985`). It reads the source row with `engine.readSourceRow` only when a
-source id is present, no file failed, and neither a managed bookmark nor a managed
+source id is present, no file failed, no file was skipped or excluded as malformed, and neither a managed bookmark nor a managed
 import applies (`:1141-1144`). It stamps the source with `engine.markSourceSynced`
 only when the import covers the registered local root and that source has no
 remote URL, Git checkout or connector kind (`:1153-1184`). A refusal that an engine raises for a member it does not serve
-(`isEngineCapabilityRefusal`) ends the run at once; it adds no failed-file entry
-and no ledger row (`:806`).
+(`isEngineCapabilityRefusal`) during per-file processing is rethrown; it adds no
+failed-file entry and no ledger row (`:804-806`).
 
-Each page goes through `importFromContent`, which takes `keepIngestColumns` and
+`importFromContent` takes `keepIngestColumns` and
 `content_author` (`src/core/import-file.ts:290-292`, `:754-756`);
-`importFromFile` passes `content_author` on (`:1019`). `content_author` is row
+`importFromFile` passes `content_author` on through `...opts` (`:1181-1182`). `content_author` is row
 metadata and is not a content hash input (the hash is `contentHash` in
 `src/core/utils.ts`, unchanged between the pins; see §5.5).
 
@@ -1551,9 +1556,9 @@ If unfinished work remains, backup fails with `writers_active`
 (`src/core/backup/preflight.ts:164-180`). A restore gives the store a fresh
 brain id and writes `autopilot-paused` (`rust-snapshot.ts:372-373`, `:380`).
 `gbrain backup verify-store <dir>` is a read-only check of a copied store
-(`src/commands/backup.ts:165-170`). None of this changes page files: the markdown
-repo is copied as `files/*` entries and is not rewritten (the `files/*` entry
-layout was not read, unverified).
+(`src/commands/backup.ts:165-170`). None of this changes page files: the selected
+files under the installation receipt's `managed_paths` are copied as `files/*`
+entries and are not rewritten (`src/core/backup/rust-snapshot.ts:139-146,179-182`).
 
 ## 6. Chunking contract (only where it touches stored format)
 
@@ -2019,15 +2024,20 @@ Each risk says what gbrain does, where, and what a port must do. Items marked
     stripping. Other pages strip `.md` and `.mdx` only.
 54. `slugifyPath` strips `.md` only once at the end, so `notes/x.md.md` gives
     `notes/x.md`. Probe not run; derived from the regex at `sync.ts:776`.
-55. Standing-rule pages carry no fact row. A port that indexes every `## Facts`
-    table must skip the rule page's own table and read rules with the rule key set
-    (section 2.4; `src/core/rules/record.ts:11-20`, `d97ddd139c`).
+55. Standing-rule pages carry no fact row. The dedicated fact writers refuse
+    a `rules/` target, and `renderRulePage` emits no facts fence. A port reads
+    rules with the rule key set and does not need to skip an actual facts fence
+    on one (section 2.4; `src/core/rules/admission.ts:30-33`,
+    `src/core/rules/record.ts:11-20,111-118`, `d97ddd139c`).
 56. A facts-table row with an empty `valid_from` cell takes the page's date, and
     otherwise stays empty. The cell is read before the page date
-    (`src/core/facts/extract-from-fence.ts:57-65`, `d97ddd139c`; section 2.6).
-57. A page slug over 255 characters is held as `slug_too_long`, though an older
-    sync may have stored such a slug, and the legacy check still accepts it
-    (`src/core/markdown.ts:568-569`, `src/core/context.ts:248-251`; section 3.2).
+    (`src/core/facts/extract-from-fence.ts:57-65,261-263`, `d97ddd139c`; section 2.6).
+57. A new page whose slug is over 255 characters is held as `slug_too_long`. The
+    hold applies only when the caller sets `createsPage`. `gbrain import` does not
+    set it for a page that already exists under such a slug, which an older sync
+    may have stored. `isLegacyStoredPageSlug` still admits that stored slug
+    (`src/core/markdown.ts:595-596`, `src/core/import-file.ts:1071`,
+    `src/core/ops/context.ts:248-251`; section 3.2).
 58. A `db_only` directory with no inner slash is written to `.gitignore` anchored
     to the repo root (`src/commands/sync/gitignore.ts:169`).
 59. A managed sync pass can finish behind HEAD when another writer committed; the
@@ -2094,9 +2104,10 @@ Each risk says what gbrain does, where, and what a port must do. Items marked
   probes were not re-run. Re-check line numbers if the tree moves.
 - Refresh to `d97ddd139c` (2026-11-29, `VERSION 0.60.786.0`). Read at that pin:
   `src/core/rules/{record,admission,section}.ts`, `src/core/household/{record,placement}.ts`,
-  `src/core/facts/{extract-from-fence,unfenced-facts,fence-fact-append,fence-write,facets}.ts`,
+  `src/core/facts/{extract-from-fence,unfenced-facts,fence-fact-append,fence-write}.ts`,
+  `src/core/profile/facets.ts`,
   `src/core/cycle/phases/consolidate.ts:137-150`, `src/core/markdown.ts:509-596`,
-  `src/core/context.ts:221-251`, `src/core/legacy-slug-put.ts`, `src/core/import-file.ts`
+  `src/core/ops/context.ts:221-251`, `src/core/persistence/legacy-slug-put.ts`, `src/core/import-file.ts`
   (hash, hold and legacy-compare ranges), `src/core/import-screen.ts:447-534`,
   `src/core/persistence/{sync-held-deletions,sync-prepare,sync-pass-status,sync-pass-run}.ts`
   (cited ranges and the held-deletions header), `src/core/page-state/rename-alias.ts`,
