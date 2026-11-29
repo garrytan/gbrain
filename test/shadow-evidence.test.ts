@@ -203,6 +203,13 @@ describe('collation order', () => {
     expect(qualifyMismatch('getTags', { outcome: 'match' }, false, sample)).toEqual({ outcome: 'match' });
   });
 
+  test('(p13-13) a mismatch while a relation is dirty is stale (relation_dirty) even when its rows sort into C order: never collation_order, never a successful read', () => {
+    const sample = { args: [], primary: ['alpha', 'Beta'], rust: ['Beta', 'alpha'] };
+    expect(qualifyMismatch('getTags', { outcome: 'diff' }, 'relation_dirty', sample)).toEqual({ outcome: 'stale', reason: 'relation_dirty', mismatch: 'diff' });
+    expect(qualifyMismatch('listPages', { outcome: 'order_diff' }, 'relation_dirty', { args: [{ sort: 'slug' }], primary: [{ slug: 'a-c', source_id: 's1' }, { slug: 'ab', source_id: 's1' }], rust: [{ slug: 'ab', source_id: 's1' }, { slug: 'a-c', source_id: 's1' }] }))
+      .toEqual({ outcome: 'stale', reason: 'relation_dirty', mismatch: 'order_diff' });
+  });
+
   test('collation_order is explained and successful: counted per operation class and printed, never unexplained', () => {
     const { dir, epoch } = epochDir();
     put(dir, [...rowsOf(epoch, 'getTags', { match: 2, collation_order: 3, inconclusive: 1 }), ...rowsOf(epoch, 'listPages', { collation_order: 2 })]);
@@ -356,6 +363,16 @@ describe('search arms', () => {
     expect(JSON.stringify(status(dir))).not.toMatch(/vector_recall|primary_recall/); // no scored recall samples yet (test/shadow-recall.test.ts)
   });
 
+  test('(p13-12) a stale row (behind) adds nothing to a search arm: an arm whose only samples are stale publishes no disagreement count', () => {
+    const { dir, epoch } = epochDir();
+    put(dir, rowsOf(epoch, 'findByTitleFuzzy', { stale: 4 }));
+    expect(status(dir).search).toBeUndefined();
+    put(dir, rowsOf(epoch, 'searchTitles', { stale: 2 }));
+    expect(status(dir).search).toBeUndefined();
+    put(dir, rowsOf(epoch, 'findByTitleFuzzy', { match: 1 }));
+    expect(status(dir).search).toEqual({ trigram_exact_disagreements: 0 });
+  });
+
   test('a mismatch while a relation was dirty (stale, reason relation_dirty) is not compared: not a match, not unexplained, no arm or privacy field', () => {
     const { dir, epoch } = epochDir();
     const dirty = (op: string): ShadowLedgerRow[] => rowsOf(epoch, op, { stale: 2 }).map((r) => ({ ...r, reason: 'relation_dirty', mismatch: 'diff' }));
@@ -364,8 +381,8 @@ describe('search arms', () => {
     expect(s.search).toBeUndefined(); // only known-stale rows: still no measured zero for either arm
     expect(s.privacy_diverged).toBeUndefined(); // and no evidence that reads were compared
     expect(s.reads).toMatchObject({ diverged_unexplained_7d: 0, ops: [{ op: 'findByTitleFuzzy', successful: 0 }, { op: 'getPage', successful: 0 }, { op: 'searchTitles', successful: 0 }] });
-    put(dir, rowsOf(epoch, 'findByTitleFuzzy', { stale: 1 })); // a lagged stale row (no reason) is still a comparison
-    expect(status(dir).search).toEqual({ trigram_exact_disagreements: 0 });
+    put(dir, rowsOf(epoch, 'findByTitleFuzzy', { stale: 1 })); // a lagged stale row (no reason) adds nothing to an arm either (p13-12; it used to make a measured zero)
+    expect(status(dir).search).toBeUndefined();
   });
 
   test('an arm whose rows are all errors has no comparisons', () => {

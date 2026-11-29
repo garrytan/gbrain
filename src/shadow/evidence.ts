@@ -160,7 +160,8 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     if (recent && r.outcome === 'capability_missing') fold.capability_missing_7d++;
     if (recent && RUST_ERRORS.has(r.outcome)) fold.rust_error_unresolved_7d++;
     if (recent && (unexplained || leak)) fold.diverged_unexplained_7d++;
-    if ((arm === 'trigram' || arm === 'keyword_title') && compared) {
+    // A stale row (behind or dirty) says the store differed when it was read: it is no evidence for or against a search arm.
+    if ((arm === 'trigram' || arm === 'keyword_title') && compared && r.outcome !== 'stale') {
       fold.arms[arm].compared++;
       if (unexplained) fold.arms[arm].bad++;
     }
