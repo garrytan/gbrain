@@ -121,16 +121,17 @@ d('shadow follow producer on Postgres', () => {
     expect(rows(h.batches[0]!.items, 'pages').map((i) => i.selector.slug)).toEqual(['people/cara']);
   }, 60_000);
 
-  test('deletePage and removeTag carry the keys of the rows they removed', async () => {
+  test('deletePage and removeTag mark their relations instead of reading the rows they remove first', async () => {
     await engine.putPage('people/erin', PAGE('Erin'));
     await engine.addTag('people/erin', 'vip');
-    const erin = String((await engine.getPage('people/erin'))!.id);
-    const [tag] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM tags WHERE page_id = $1::bigint', [erin]);
     const h = followHarness(engine);
     await h.engine.removeTag('people/erin', 'vip');
     await h.engine.deletePage('people/erin');
-    expect(rows(h.batches[0]!.items, 'tags')[0]!.before_keys).toEqual([[tag!.id]]);
-    expect(rows(h.batches[1]!.items, 'pages')[0]!.before_keys).toEqual([[erin]]);
+    expect(await engine.getPage('people/erin')).toBeNull();
+    expect(h.batches[0]!.items).toContainEqual({ kind: 'relation', relation: 'tags', reason: 'delete_relation_level' });
+    expect(rows(h.batches[0]!.items, 'tags')).toEqual([]);
+    expect(h.batches[1]!.items).toContainEqual({ kind: 'relation', relation: 'pages', reason: 'delete_relation_level' });
+    expect(rows(h.batches[1]!.items, 'pages')).toEqual([]);
   }, 60_000);
 
   test('raw SQL write targets reach the batch and a failed write publishes relation-level', async () => {
