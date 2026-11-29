@@ -759,16 +759,15 @@ fn seal_chunks_on_a_page_in_an_archived_source_is_page_not_found_and_writes_noth
     assert!(got.iter().all(|c| c["chunk_text"] != "replacement"));
 }
 
-/// Multi-user lane L4, existence signal 2: this legacy search reads no caller policy. A page the caller
-/// may not see is still returned, and its chunks still move the scores of the pages it may see (the
-/// collection statistics count them). No TypeScript member calls it (the keyword arm serves
-/// `searchKeyword`), so a caller that asks for privacy here is refused rather than answered.
+/// Multi-user lane L4, existence signal 2. The store's older keyword search read no caller policy, so it refused a
+/// privacy request (cb809c82b6). Since rust-engine/main bbe08900e3 `searchKeyword` is the keyword arm, which applies the
+/// page policy before ranking: a privacy request is honored, a page the caller may not see is not returned, and with
+/// no policy asked both pages are answered as before.
 #[test]
-fn a_privacy_request_is_refused_not_ignored() {
+fn a_privacy_request_is_honored_not_ignored() {
     let dir = TempDir::new("search-exclude-private");
     let store = open(&dir);
     put(&store, "open", "shared needle text");
-    let alone = find(&store, "needle")[0]["score"].as_f64().unwrap();
     store
         .put_page(
             "hidden",
@@ -780,29 +779,21 @@ fn a_privacy_request_is_refused_not_ignored() {
             &PutPageOptions::default(),
         )
         .unwrap();
-    let rows = find(&store, "needle");
-    let open = rows.iter().find(|r| r["slug"] == "open").unwrap()["score"]
-        .as_f64()
-        .unwrap();
-    assert_ne!(
-        alone, open,
-        "a hidden page's chunks move a visible page's score when no policy is read"
-    );
+    let mut every = slugs(&find(&store, "needle"));
+    every.sort();
+    assert_eq!(every, vec!["hidden".to_string(), "open".to_string()]);
     for ask in [
-        json!({"excludePrivate": true}),
-        json!({"excludePrivate": {"honorAliases": true, "entityPrivacy": true}}),
+        json!({"excludePrivate": {"honorAliases": false, "entityPrivacy": true, "ownerOnly": "fn"}}),
+        json!({"excludePrivate": {"honorAliases": true, "entityPrivacy": true, "ownerOnly": "fn"}}),
     ] {
-        let err = store
-            .search_keyword("needle", &search_opts(ask))
-            .unwrap_err();
-        assert_eq!(err.code, INVALID_ARGUMENT);
-        assert!(err.to_string().contains("excludePrivate"), "{err}");
+        let rows = store.search_keyword("needle", &search_opts(ask)).unwrap();
+        assert_eq!(slugs(&rows), vec!["open".to_string()]);
     }
     // No privacy asked: answered as before.
     assert_eq!(
         slugs(
             &store
-                .search_keyword("needle", &search_opts(json!({"excludePrivate": false})))
+                .search_keyword("needle", &search_opts(json!({"excludePrivate": null})))
                 .unwrap()
         )
         .len(),

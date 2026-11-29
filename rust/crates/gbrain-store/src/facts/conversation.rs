@@ -771,15 +771,21 @@ mod tests {
     }
 
     #[test]
-    fn a_row_a_people_promote_linked_is_relinked_like_a_free_relink() {
+    fn a_people_promote_row_is_relinked_like_a_free_relink() {
         let row = |entity: Option<&str>, context: &str| FactRecord {
             entity_slug: entity.map(str::to_owned),
             context: Some(context.to_owned()),
             ..FactRecord::default()
         };
         assert!(relinked(&row(Some("people/a"), "entity relinked from bob")));
-        assert!(relinked(&row(Some("people/a"), "x; entity promoted from candidate 0a1b")));
+        assert!(relinked(&row(
+            Some("people/a"),
+            "x; entity promoted from candidate 0a1b"
+        )));
         assert!(!relinked(&row(None, "entity promoted from candidate 0a1b")));
-        assert!(!relinked(&row(Some("people/a"), "entity promoted from candidates")));
+        assert!(!relinked(&row(
+            Some("people/a"),
+            "entity promoted from candidates"
+        )));
     }
 }
