@@ -400,9 +400,9 @@ engine, so a replay means no second write of its own, not zero commits.
 A replayed run_doctor moves the fence census times (watermark, fresh_at, checked_at) forward, as any second doctor run
 does; the census content is the same.
 `test/rust-served-remote-doctor.serial.test.ts` proves the one frame, the equal report, the scope refusal and the replay.
-On the Rust arm a doctor run catches the raw-SQL refusal of four check files (timeline-dedup-repair, report-remote,
-schema-pack-checks, calibration), pinned in `test/rust-stop-pins/l3-served-doctor.tsv`. The sites are on the main trunk
-too, so the pins belong to lane 2b (main trunk) and stay until main removes the sites.
+On the Rust arm a doctor run catches no raw-SQL refusal. The four check files once pinned in
+`test/rust-stop-pins/l3-served-doctor.tsv` (timeline-dedup-repair, report-remote, schema-pack-checks, calibration) now
+use typed members or a catalog skip from the main trunk, so the file keeps only its header.
 
 **A remote think runs on the client.** `think` is not on `REMOTE_WHOLE_OPERATIONS`. 20 engine reads that no other remote
 read reaches are reached from think only through its save and take paths (`persistSynthesis`, `persistTakeFromSynthesis`),

@@ -13,8 +13,8 @@
  *  - Why existing coverage misses it: test/rust-served-remote-doctor.serial.test.ts ran one served brain; no parity file
  *    ran a remote run_doctor on both multi-user routes (test/rust-served-remote-whole-ops.test.ts requires one).
  *  - Seam: none. Pages are seeded with putPage; each form runs through dispatchToolCall.
- *  - On the Rust arm, doctor catches the raw-SQL refusals of four doctor files on its way, in process or on the brain
- *    server (the served arm counts what its server catches); those are pinned in test/rust-stop-pins/l3-served-doctor.tsv.
+ *  - On the Rust arm, doctor catches no raw-SQL refusal on its way, in process or on the brain server: the four doctor
+ *    files once pinned in test/rust-stop-pins/l3-served-doctor.tsv now take typed members or a catalog skip (main trunk).
  */
 import { expect } from 'bun:test';
 import { parityArms } from './harness.ts';

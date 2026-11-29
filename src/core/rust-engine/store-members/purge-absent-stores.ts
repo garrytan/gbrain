@@ -14,6 +14,9 @@ export const STORE_ABSENT_PROBE_TABLES: ReadonlySet<string> = new Set([
   'retrieval_weights',
   // The store keeps no learning ledger (master's v334 learning_items; the nightly learning pass is TypeScript-only).
   'learning_items',
+  // The store keeps no model batch ledger (master's v346 model_batch_items; the batch route needs raw SQL, and
+  // discardPurgedPageBatchItems answers 0 on the store for the same reason).
+  'model_batch_items',
 ]);
 
 /**
