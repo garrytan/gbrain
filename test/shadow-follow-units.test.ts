@@ -348,6 +348,54 @@ describe('reconciler schedule', () => {
       expect(second.calls).toEqual([]);
     } finally { jest.useRealTimers(); }
   });
+  describe('a failed full pass', () => {
+    // A pass that fails (the primary or the store refused a call) leaves the watermark invalid. The hourly check
+    // (`INVALID_RETRY_MS`) is too slow for a failure that is usually a one-off, so the next full pass comes sooner.
+    async function failing() {
+      const dir = tmp();
+      const seedPlans: number[] = [];
+      const rpc = (async (method: string) => {
+        if (method === 'state') return { valid: false, through: null, invalidated_reason: 'not_reconciled' };
+        seedPlans.push(Date.now());
+        throw Object.assign(new Error('the store refused'), { code: 'test_refused' });
+      }) as never;
+      const reconciler = new Reconciler({ dir, rpc, reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => undefined } });
+      reconciler.startNightly();
+      return { seedPlans, reconciler, dir };
+    }
+    const settle = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
+    const advance = async (ms: number) => { jest.advanceTimersByTime(ms); await settle(); };
+
+    test('is tried again after a minute, then after two, four and eight, and never less often than every 15 minutes', async () => {
+      jest.useFakeTimers();
+      try {
+        const { seedPlans, reconciler } = await failing();
+        // The first check at five seconds runs a full pass (the watermark is invalid) and it fails: that is attempt 1.
+        await advance(6_000);
+        expect(seedPlans.length).toBe(1);
+        for (const [attempt, delayMs] of [[2, 60_000], [3, 120_000], [4, 240_000], [5, 480_000], [6, 900_000], [7, 900_000]] as const) {
+          await advance(delayMs - 1_000);
+          expect({ attempt, tooSoon: seedPlans.length }).toEqual({ attempt, tooSoon: attempt - 1 });
+          await advance(2_000);
+          expect({ attempt, tried: seedPlans.length }).toEqual({ attempt, tried: attempt });
+        }
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+
+    test('is not tried again once the reconciler is stopped', async () => {
+      jest.useFakeTimers();
+      try {
+        const { seedPlans, reconciler } = await failing();
+        await advance(6_000);
+        expect(seedPlans.length).toBe(1);
+        reconciler.stop();
+        await advance(30 * 60_000);
+        expect(seedPlans.length).toBe(1);
+      } finally { jest.useRealTimers(); }
+    });
+  });
+
 });
 
 describe('probe record', () => {
