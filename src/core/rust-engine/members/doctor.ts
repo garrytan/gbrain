@@ -53,6 +53,11 @@ export const DOCTOR_MEMBERS = {
   listFactsPageBodies: 'health',
   listBracketPathPages: 'health',
   listSlugPathCandidates: 'health',
+  probeSlugSources: 'health',
+  listSchemaPackSourceOverrides: 'health',
+  countContextualCoverage: 'health',
+  countAbandonedTakes: 'health',
+  countAppliedTakeGrades: 'health',
   countAtomExtractionBacklog: 'health',
   listExtractablePages: 'health',
   listAtomSourceHashes: 'health',
@@ -168,6 +173,7 @@ export const DOCTOR_MEMBERS = {
   listCheckoutRoots: 'sources',
   listPendingRoster: 'sources',
   countDefaultSourceFiles: 'sources',
+  listAdoptedSkillPackSourceIds: 'sources',
 
   // doctor facts, fence and trust reads (engine-sql/doctor-facts-trust.ts)
   countConversationPipelinePages: 'pages',

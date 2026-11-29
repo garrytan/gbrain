@@ -198,31 +198,46 @@ fn dump(kv: &Arc<dyn Kv>) -> Vec<(Vec<u8>, Vec<u8>)> {
     out
 }
 
-/// A format-8 brain opens at this format with nothing rewritten but the format stamp.
-#[test]
-fn a_format_8_brain_opens_at_this_format_and_writes_no_ledger_row() {
+/// A brain at `from` opens at this format with no ledger row written: every step up to this format runs in the one write
+/// transaction, and the extract_atoms step itself writes nothing.
+fn opens_at_this_format_with_no_ledger_row(from: u32) {
     let kv = mem_kv();
     let store = Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
     put(&store, "meetings/m", "Body one.");
     store
         .write(|w| {
             let mut stored: StoredFormat = get_json(&*w, &keys::meta("format"))?.unwrap();
-            stored.format_version = 8;
+            stored.format_version = from;
             put_json(w, &keys::meta("format"), &stored)
         })
         .unwrap();
     drop(store);
     let store = Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
     assert_eq!(store.info().format_version, FORMAT_VERSION);
-    let mut prefix = keys::ATOM_EXTRACTION_STATE.to_vec();
-    prefix.push(PAGE_ROW);
     assert!(all_page_rows(&*store.read().unwrap()).unwrap().is_empty());
 }
 
-/// A build that stops at format 16 (the formats before this one, ending at 16) refuses a brain this build wrote, before
-/// it changes anything.
+/// A format-8 brain opens at this format with no ledger row (the keyed lookups and the legacy postings steps run first).
 #[test]
-fn a_format_16_build_refuses_a_format_17_store() {
+fn a_format_8_brain_opens_at_this_format_and_writes_no_ledger_row() {
+    opens_at_this_format_with_no_ledger_row(8);
+}
+
+/// A format-14 brain, the format this one follows, opens at this format with nothing rewritten but the format stamp.
+#[test]
+fn a_format_14_brain_opens_at_this_format_and_writes_no_ledger_row() {
+    let before_this: u32 = FORMAT_VERSIONS[FORMAT_VERSIONS.len() - 2];
+    assert_eq!(
+        before_this, 14,
+        "this format's upgrade step starts from format 14"
+    );
+    opens_at_this_format_with_no_ledger_row(before_this);
+}
+
+/// A build that stops at format 14 (the formats before this one; 15 and 16 are void) refuses a brain this build wrote,
+/// before it changes anything.
+#[test]
+fn a_format_14_build_refuses_a_format_17_store() {
     assert_eq!(
         FORMAT_VERSION, 17,
         "this case pins store format 17 (the trunk's allotment)"
@@ -236,11 +251,8 @@ fn a_format_16_build_refuses_a_format_17_store() {
         .unwrap();
     drop(store);
     let before = dump(&kv);
-    let older: Vec<u32> = FORMAT_VERSIONS[..FORMAT_VERSIONS.len() - 1]
-        .iter()
-        .copied()
-        .chain([16])
-        .collect();
+    let older: Vec<u32> = FORMAT_VERSIONS[..FORMAT_VERSIONS.len() - 1].to_vec();
+    assert_eq!(older.last(), Some(&14));
     let err = Store::open_kv_in(
         kv.clone(),
         Arc::new(SystemEnv),

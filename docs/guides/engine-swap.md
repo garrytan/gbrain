@@ -25,8 +25,14 @@ resolves which brain was selected (`--brain`, `GBRAIN_BRAIN_ID` and a `.gbrain-m
 brain is refused with `engine_swap_refused` (reason `team_brain`); only your own brain can be previewed. It then needs
 a store that already exists: a PGLite store with no `PG_VERSION` file is refused with `no_brain` before any connection,
 because connecting would otherwise initialize a new, empty brain. With a store in place, it opens the brain without
-migrating it and reads whether the brain uses managed storage. A managed brain is refused with `engine_swap_refused`
-(reason `managed_storage`), because the Rust engine never holds managed storage. Otherwise it reads the worktree
+migrating it and reads whether the brain uses managed storage. The Rust engine holds managed storage on one host; a
+managed brain is refused with `engine_swap_refused` (reason `managed_storage`) only when the build's Rust engine does
+not serve managed mode. Managed mode on a multi-user Rust store waits for the multi-user branch. A managed brain gets
+its plan with a `managed_known_losses` list (one "known loss" line per entry in the text plan). It names two losses
+today ([RUST_ENGINE.md](../designs/RUST_ENGINE.md) conflict rows 61a and 64): removing a page in managed mode can stop
+before it commits (a raw read in `findLiveFileClaimants`), and a managed write on a rooted source no writer has claimed
+can stop after it claims the source, which then stays claimed with no write (a raw read in `isMirrorOnlyPage`). PGLite
+and Postgres finish both writes. An unmanaged brain's plan does not carry the field. Otherwise it reads the worktree
 refresh journal and the shadow status, and lists. The shadow status is the same document `gbrain engine shadow
 status --json` prints for this brain; with no shadow for it, the verdict is `NOT READY` with reason `no_shadow`:
 
@@ -186,10 +192,23 @@ previews made before the swap must be run again: a preview's list order, and so 
 ### Remote callers after a swap
 
 A brain with remote callers (access tokens, OAuth clients or remote MCP) does not swap yet (`remote_access_unserved`).
-Once it can, one named loss stays: a remote read by the brain owner on a Rust brain refuses by name
-(`engine_capability_missing`, "the owner lineage read") until the Rust store models the owner's lineage read. Other
-remote callers, and the local CLI, read what they read on the old engine. The swap plan lists it under "Named loss for
-remote callers".
+Once it can, a remote caller on a Rust brain, the brain owner included, reads through the store's own privacy policy
+and sees what it sees on the old engine; the brain owner's lineage read is served (RUST_ENGINE.md row RA-1, closed). One
+named loss stays: the remote fact floors of a labelled-only member, and of any caller whose record holds a pending folder
+prefix, refuse by name (`engine_capability_missing`, RUST_ENGINE.md row 32e-b-5). The local CLI reads what it reads on
+the old engine. The swap plan lists it under "Named loss for remote callers".
+
+<a id="doctor-after-swap"></a>
+### Doctor after a swap
+
+The doctor report (`run_doctor`, and the brain-wide report behind it) gives the same rows on a swapped brain as on the
+old engine for `sync_freshness`, `multi_source_drift`, `schema_pack_source_drift`, `contextual_retrieval_coverage`,
+`abandoned_threads` and `grade_confidence_drift`: each reads through a store member, not raw SQL. One named loss stays:
+`timeline_dedup_index` is a skip that names its reason ("the Rust store dedupes timeline entries by a store key, so
+there is no idx_timeline_dedup to check"), because the Rust store keeps no SQL index. Other doctor rows that still read
+raw SQL are open gaps of the Rust engine, listed with their owners in `docs/designs/RUST_ENGINE.md`.
+
+**Say to your agent:** *"Run doctor on my brain and tell me which rows the Rust engine skips."*
 
 <a id="policy"></a>
 ## The readiness policy
@@ -236,7 +255,9 @@ never a pass. With no shadow running, every criterion is `missing`.
    When the compared writes fall short of the bar, the plan says why: `write_bar_not_reached` with the share of the
    epoch's qualifying writes that were compared, the writes that cannot be (in a transaction, `uncomparable`,
    `capability_missing`), and after how many days of shadow the bar is reached at that share; or
-   `write_bar_unreachable` when none was compared. The bar is never lowered and an uncompared write never counts.
+   `write_bar_unreachable` when none was compared. When the brain's call history counts fewer qualifying writes than
+   were compared (no write-usage file yet, or one that began late), `write_bar_not_reached` says the call history is
+   missing writes and gives no day estimate. The bar is never lowered and an uncompared write never counts.
    **A criterion 5 pass covers the pilot page and link writes only.** For a sampled
    `putPage`, `deletePage`, `addLink`, `addLinksBatch` or `removeLink`, shadow mode copies the rows the write touches from
    your brain, applies the same write to a throwaway Rust store built from that copy (never the live shadow store, never
@@ -353,10 +374,10 @@ Every refusal leaves the current engine in charge and writes nothing. The `reaso
 <a id="managed_storage"></a>
 ### `managed_storage`
 
-The brain uses managed storage (`persistence_brain.enabled` is true). The Rust engine never holds managed storage, so
-the cutover could not carry it and would fail after writes are fenced. This is checked before the refresh journal and
-before any readiness criterion. Needs the user's decision: keep the brain on its current engine, or turn managed
-storage off for it first. There is no override. A persistence state that is missing or malformed refuses with
+The brain uses managed storage (`persistence_brain.enabled` is true) and the build's Rust engine does not serve managed
+mode (a single-host Rust engine does; managed mode on a multi-user Rust store waits for the multi-user branch). The
+cutover could not carry it and would fail after writes are fenced. This is checked before the refresh journal and before
+any readiness criterion. Needs the user's decision: keep the brain on its current engine, or turn managed storage off for it first. There is no override. A persistence state that is missing or malformed refuses with
 `storage_error` instead; it never reads as unmanaged.
 
 <a id="refresh_unsettled"></a>
@@ -450,9 +471,11 @@ access-control member served, rule edits included); `gbrain engine swap --to rus
 <a id="remote_access_unserved"></a>
 ### `remote_access_unserved`
 
-Remote callers use the brain: an active access token, an OAuth client or remote MCP. The Rust engine does not check a
-bearer token yet, so every remote caller would be refused after the swap. Not retried until a release serves it. The
-refusal gives counts only, never a token name or hash.
+Remote callers use the brain: an active access token, an OAuth client or remote MCP. The swap does not move such a
+brain yet. The Rust engine checks bearer tokens, but some remote fact reads refuse by name (RUST_ENGINE.md row 32e-b-5).
+Not retried until a release lifts this gate. The refusal gives counts only, never a token name or hash.
+For a brain with an OAuth client, the refusal also stays until the Rust engine keeps refresh-token families: on Rust,
+OAuth apps must sign in again each time their access token expires, until refresh-token family revoke ships on Rust.
 
 <a id="brain_in_use"></a>
 ### `brain_in_use`

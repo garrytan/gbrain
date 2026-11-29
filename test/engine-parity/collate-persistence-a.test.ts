@@ -8,8 +8,9 @@
  *    stalled-effect readers, the held-read stale stamp, the landing-gap and drift-conflict audits (pages, producers and the
  *    keyset cursor), the legacy-lock, derived-origin, managed-sync orphan and connector orphan listings, and the atom
  *    retirement ledger's newest-per-origin pick return the same rows in the same order on every engine arm (PGLite always;
- *    Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1, where each raw-SQL case stops on the typed
- *    raw_sql refusal, and the atom retirement case, seeded and read through typed members, runs to the end): byte order,
+ *    Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1, where each case seeded and read
+ *    through typed members runs to the end, and each case that still seeds or reads through raw SQL stops on the typed
+ *    raw_sql refusal): byte order,
  *    as PGLite sorts and as Postgres sorts with `COLLATE "C"`.
  *  - Regression: on an en_US Postgres these reads sorted by the locale, which skips punctuation (`ab` before `a-z`), so a
  *    status list, a blocker list, a refusal naming "the first" source, a stale stamp taken from "the first" hold, and the
@@ -17,8 +18,9 @@
  *  - Why existing coverage misses it: the cases used ids that sort the same in every locale, and CI's Postgres runs in
  *    C.UTF-8. Every case here mixes `a-z`, `ab`, `a.b` and `a_b` (or the slug-safe `a-z`, `a/z`, `ab`); run it against an
  *    en_US Postgres to see it fail.
- *  - Seam: none. Rows are seeded through raw SQL for persistence tables that only the managed lifecycle writes; the readers
- *    run unchanged.
+ *  - Seam: none. Rows are seeded through the typed journal and claim-store members where the case runs on Rust, and
+ *    through raw SQL where it still stops there (persistence tables only the managed lifecycle writes); the readers run
+ *    unchanged.
  */
 import { describe, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -31,6 +33,7 @@ import { seedHostBinding, seedSource, seedSourceBinding, seedWorktree } from './
 import { testBackends } from '../helpers/test-backends.ts';
 import { BYTE_IDS, BYTE_SLUGS, MIXED_IDS, MIXED_SLUGS, byteOrder } from '../helpers/byte-order.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../../src/core/engine-sql/persistence-journal.ts';
 import { activatePersistence } from '../../src/core/persistence/activation.ts';
@@ -84,11 +87,6 @@ async function bind(engine: BrainEngine, sourceId: string, incarnation: string, 
     [sourceId, incarnation, worktreeId, relativePath]);
 }
 
-async function hostBind(engine: BrainEngine, worktreeId: string, hostId: string, localPath: string): Promise<void> {
-  await engine.executeRaw('INSERT INTO persistence_host_bindings(worktree_id,host_id,local_path,coordination_path) VALUES($1::uuid,$2::uuid,$3,$4)',
-    [worktreeId, hostId, localPath, `${localPath}.lock`]);
-}
-
 interface SeedRequest {
   source: string; incarnation: string; slug?: string; state?: string; operation?: string; errorCode?: string | null; intent?: Record<string, unknown> | null;
   completed?: boolean; worktree?: string | null; completedAt?: string;
@@ -123,13 +121,39 @@ async function seedEffect(engine: BrainEngine, e: SeedEffect): Promise<void> {
   });
 }
 
-async function lockRows(engine: BrainEngine, ids: readonly string[]): Promise<void> {
-  for (const id of ids) {
-    await engine.executeRaw(`INSERT INTO gbrain_cycle_locks(id,holder_pid,holder_host,ttl_expires_at) VALUES ($1,$2,'collate-host',now()+interval '1 hour')`, [id, 2_000_000_000]);
-  }
+/**
+ * One committed request of `source` on `worktree` with one Git effect that the effect worker failed with `code`, written
+ * through the journal members the managed writer uses (`insertWriteRequest`, `completeWriteRow`, `insertPublicationEffects`,
+ * then a claim by the worktree's `owner` and `failEffectRow`), so every engine arm holds the same rows.
+ */
+async function seedFailedWorktreeEffect(engine: BrainEngine, e: { source: string; incarnation: string; worktree: string; owner: string; code: string }): Promise<void> {
+  const row = await engine.transaction(async tx => {
+    await declarePersistenceProtocol(tx);
+    return tx.insertWriteRequest({
+      principalKind: 'local_cli', principalId: 'collate', requestId: randomUUID(), operation: 'put_page', sourceId: e.source,
+      sourceIncarnation: e.incarnation, pageId: null, slug: 'notes/x', worktreeId: e.worktree, topologyGeneration: null, digest: 'x', intent: {},
+      authority: {}, intentBytes: 0, terminalReservation: 0, targetKind: 'page', protocolVersion: 1, admitterVersion: 'v-collate',
+      admitterHostId: null, counterKeys: [], clientRequestId: null, state: 'queued', deferredRefreshId: null,
+    });
+  });
+  await engine.transaction(async tx => {
+    await declarePersistenceProtocol(tx);
+    await tx.completeWriteRow({ id: row.id, state: 'committed', outcome: null, errorCode: null, errorMessage: null, consumerVersion: 'v-collate',
+      consumerHostId: null, errorDetail: null, resultBytes: 0, counterKeys: [], intentBytes: 0, retainedBytes: 0, terminalReservation: 0, probePurges: false });
+    await tx.insertPublicationEffects({ requestId: row.id, revision: null, sourceId: e.source, sourceIncarnation: e.incarnation, worktreeId: e.worktree,
+      effects: [{ kind: 'git', data: {} }] });
+  });
+  const effect = await engine.selectClaimableEffect<{ id: string | number }>(e.owner, []);
+  if (!effect) throw new Error(`seedFailedWorktreeEffect: no claimable effect on worktree ${e.worktree}`);
+  const token = randomUUID();
+  await engine.transaction(async tx => {
+    await declarePersistenceProtocol(tx);
+    await tx.stampEffectClaim({ id: effect.id, token, ownerJson: JSON.stringify({ token, owner: { pid: 1, nonce: 'collate', start: 'collate' } }) });
+    await tx.failEffectRow({ id: effect.id, token, reason: e.code });
+  });
 }
 
-/** The same leases as `lockRows`, taken through the typed `acquireCycleLock` (a held lease an hour long). */
+/** Held cycle-lock leases an hour long, taken through the typed `acquireCycleLock`. */
 async function typedLockRows(engine: BrainEngine, ids: readonly string[]): Promise<void> {
   for (const id of ids) {
     const taken = await engine.acquireCycleLock(id, { holderPid: 2_000_000_000, holderHost: 'collate-host', acquisitionToken: randomUUID(), ttlMinutes: 60, stealGraceSeconds: 0 });
@@ -399,17 +423,19 @@ describe('git durability and push-hold readers sort by byte', () => {
   });
 
   parityTest('readGitPushHolds lists holds by byte source id and names the byte-first local path as the root', {
-    methods: ['executeRaw', 'transaction'], requires: 'raw_sql',
-  }, async (engine) => {
+    methods: ['worktreeClaimStore', 'insertWriteRequest', 'completeWriteRow', 'insertPublicationEffects', 'selectClaimableEffect',
+      'stampEffectClaim', 'failEffectRow', 'listGitPushHoldRows'],
+  }, async (engine, backend) => {
     for (const id of MIXED_SRC) {
-      const incarnation = await addSource(engine, id);
-      const worktree = await addWorktree(engine);
-      await bind(engine, id, incarnation, worktree);
+      const incarnation = await seedSource(engine, backend, id);
+      // The worktree has an owner, so the effect worker's claim (`selectClaimableEffect` by owner host) can fail its effects.
+      const owner = randomUUID();
+      const worktree = await seedWorktree(engine, owner);
+      await seedSourceBinding(engine, id, incarnation, worktree);
       // One checkout path per host of the worktree: the reader names the byte-first one.
-      for (const path of MIXED_IDS) await hostBind(engine, worktree, randomUUID(), `/collate/${path}`);
+      for (const path of MIXED_IDS) await seedHostBinding(engine, worktree, randomUUID(), `/collate/${path}`);
       for (const code of ['push_unconfirmed', 'git_push_unavailable']) {
-        const request = await seedRequest(engine, { source: id, incarnation, state: 'committed', worktree });
-        await seedEffect(engine, { request: request.id, source: id, incarnation, worktree, state: 'failed', errorCode: code });
+        await seedFailedWorktreeEffect(engine, { source: id, incarnation, worktree, owner, code });
       }
     }
     const holds = await readGitPushHolds(engine);
@@ -439,10 +465,10 @@ describe('git durability and push-hold readers sort by byte', () => {
 
 describe('topology status and blocker lists sort source ids by byte', () => {
   parityTest('writerAdminState folds bindings and legacy locks in byte order, and writer status lists bindings by byte source id', {
-    methods: ['executeRaw'], requires: 'raw_sql',
-  }, async (engine) => inHome(async () => withEnv({ GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined }, async () => {
-    for (const id of MIXED_SRC) await bind(engine, id, await addSource(engine, id), await addWorktree(engine));
-    await lockRows(engine, MIXED_IDS);
+    methods: ['worktreeClaimStore', 'acquireCycleLock', 'readWriterAdminState'],
+  }, async (engine, backend) => inHome(async () => withEnv({ GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined }, async () => {
+    for (const id of MIXED_SRC) await seedSourceBinding(engine, id, await seedSource(engine, backend, id), await seedWorktree(engine));
+    await typedLockRows(engine, MIXED_IDS);
     // The admin state is a hash, so read the document it hashes: the typed member returns the one statement's JSON text.
     await writerAdminState(engine);
     const document = await engine.readWriterAdminState();
@@ -458,12 +484,12 @@ describe('topology status and blocker lists sort source ids by byte', () => {
   })));
 
   parityTest('hostIdentityMismatches lists the sources of a foreign worktree by byte id', {
-    methods: ['executeRaw'], requires: 'raw_sql',
-  }, async (engine) => {
+    methods: ['worktreeClaimStore', 'listOwnerBindings'],
+  }, async (engine, backend) => {
     const owner = randomUUID();
-    const worktree = await addWorktree(engine, owner);
-    await hostBind(engine, worktree, owner, '/collate/foreign');
-    for (const id of MIXED_SRC) await bind(engine, id, await addSource(engine, id), worktree, id);
+    const worktree = await seedWorktree(engine, owner);
+    await seedHostBinding(engine, worktree, owner, '/collate/foreign');
+    for (const id of MIXED_SRC) await seedSourceBinding(engine, id, await seedSource(engine, backend, id), worktree, id);
     const me = { id: randomUUID(), path: '/collate/host.json', persistence_home: '/collate/home', minted_under: { machine_id: 'collate-machine', home: 'a', gbrain_home: 'b', hostname: 'collate' } };
     const found = await hostIdentityMismatches(engine, me as never, { exists: () => true, marked: () => true, hostJsonMintedAt: Date.now() + 1_000_000 });
     expect(found.length).toBe(1);
@@ -522,23 +548,67 @@ describe('topology status and blocker lists sort source ids by byte', () => {
     return listed;
   }));
 
-  parityTest('graduationBlockers names the byte-first source of a foreign worktree and lists dangling OAuth clients by byte client id', {
+  parityTest('graduationBlockers names the byte-first source of a foreign worktree', {
+    methods: ['worktreeClaimStore', 'listGraduationPendingRequests', 'listGraduationTopologyRecoveries', 'listGraduationEffectRecoveries',
+      'listForeignHostBindings', 'hasOAuthBoundSourceColumn', 'listDanglingOAuthClients'],
+  }, async (engine, backend) => {
+    const worktree = await seedWorktree(engine, randomUUID());
+    for (const id of MIXED_SRC) await seedSourceBinding(engine, id, await seedSource(engine, backend, id), worktree, id);
+    await seedHostBinding(engine, worktree, randomUUID(), '/collate/foreign');
+    const blockers = await graduationBlockers(engine, randomUUID());
+    const foreign = blockers.find(blocker => blocker.kind === 'foreign_host_binding' && blocker.id.includes(':'))!;
+    expect(foreign.argv![5]).toBe(BYTE_SRC[0]);
+    expect(blockers.filter(blocker => blocker.kind === 'dangling_reference')).toEqual([]);
+    return { source: foreign.argv![5], kinds: blockers.map(blocker => blocker.kind) };
+  });
+
+  // A known engine difference, named here and in RUST_ENGINE.md row 69: PGLite has no foreign key on
+  // oauth_clients.bound_source_id (v085's sqlFor.pglite skips it), so a deleted source leaves its clients bound to a gone
+  // id, which graduation then reports. Postgres (fk_oauth_clients_bound_source, ON DELETE SET NULL) and the Rust store
+  // (jobs/oauth_clients.rs remove_source_rows) clear the binding. The case asserts that per engine family, and on every
+  // arm that the dangling-client read and the graduation blockers name exactly the clients whose bound source is gone.
+  parityTest('removing a source through deleteSourceRecord clears its OAuth clients\' binding on Postgres and Rust and keeps it on PGLite, and the dangling reads name exactly the clients left bound to a gone source', {
+    methods: ['insertOauthClient', 'deleteSourceRecord', 'readOauthClient', 'hasOAuthBoundSourceColumn', 'listDanglingOAuthClients'],
+  }, async (engine, backend) => {
+    for (const id of MIXED_SRC) {
+      await createSource(engine, backend, id);
+      await engine.insertOauthClient({ client_id: `c-${id}`, client_name: `c-${id}`, scope: 'agents', bound_tools: null, source_id: null,
+        bound_source_id: id, federated_read: [], delegated_namespace: 'prefixes', delegated_slug_prefixes: null, bound_max_concurrent: 1 } as never);
+    }
+    const removed = await engine.deleteSourceRecord('a-z');
+    const live = new Set<string>(MIXED_SRC.filter(id => id !== 'a-z'));
+    const bound = new Map<string, string | null>();
+    for (const id of MIXED_SRC) {
+      const row = await engine.readOauthClient(`c-${id}`) as { bound_source_id?: string | null } | null;
+      bound.set(`c-${id}`, row?.bound_source_id ?? null);
+    }
+    const keptOnPglite = engine.kind === 'pglite';
+    expect({ engine: engine.kind, binding: bound.get('c-a-z') }, keptOnPglite
+      ? 'PGLite keeps a deleted source\'s bound_source_id (no foreign key on PGLite, RUST_ENGINE.md row 69)'
+      : 'Postgres and Rust clear a deleted source\'s bound_source_id (ON DELETE SET NULL)')
+      .toEqual({ engine: engine.kind, binding: keptOnPglite ? 'a-z' : null });
+    const gone = [...bound].filter(([, source]) => source !== null && !live.has(source)).map(([client]) => client).sort();
+    const dangling = (await engine.listDanglingOAuthClients()).map(c => c.client_id);
+    const blockers = (await graduationBlockers(engine, randomUUID())).filter(blocker => blocker.kind === 'dangling_reference').map(blocker => blocker.id);
+    expect({ dangling, blockers }).toEqual({ dangling: gone, blockers: gone.map(client => `oauth_clients.${client}`) });
+    return { removed, others: ['c-ab', 'c-a-y'].map(client => bound.get(client)), danglingIsGone: true, blockersAreGone: true };
+  });
+
+  // The Rust arm's stop, by design (RUST_ENGINE.md row 67): an OAuth client bound to a source that does not exist is a
+  // state only an unchecked SQL write makes (the rows go in with session_replication_role = replica). The Rust store
+  // checks the reference and clears it when its source is removed, so it never holds one; the fixture is raw SQL.
+  parityTest('graduationBlockers lists dangling OAuth clients by byte client id', {
     methods: ['executeRaw', 'transaction'], requires: 'raw_sql',
   }, async (engine) => {
-    const worktree = await addWorktree(engine, randomUUID());
-    for (const id of MIXED_SRC) await bind(engine, id, await addSource(engine, id), worktree, id);
-    await hostBind(engine, worktree, randomUUID(), '/collate/foreign');
     // An OAuth client bound to a source that does not exist (an FK only Postgres enforces, so the rows are written with it off).
     await engine.transaction(async tx => {
       await tx.executeRaw('SET LOCAL session_replication_role = replica');
       for (const id of MIXED_IDS) await tx.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,bound_source_id) VALUES($1,$1,'gone-source')`, [id]);
     });
     const blockers = await graduationBlockers(engine, randomUUID());
-    const foreign = blockers.find(blocker => blocker.kind === 'foreign_host_binding' && blocker.id.includes(':'))!;
     const clients = blockers.filter(blocker => blocker.kind === 'dangling_reference').map(blocker => blocker.id);
-    expect(foreign.argv![5]).toBe(BYTE_SRC[0]);
     expect(clients).toEqual(BYTE_IDS.map(id => `oauth_clients.${id}`));
-    return { source: foreign.argv![5], clients };
+    return clients;
   });
 });
 

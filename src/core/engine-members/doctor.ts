@@ -50,6 +50,14 @@ export interface DoctorMembers {
   /** Writes one remediation step's `migration_impact_log` row. */
   insertImpactLogRow(row: RemediationRecordsSql.ImpactLogRow): Promise<void>;
   // Doctor reads (engine-sql/doctor-reads.ts): the statements doctor checks ran through executeRaw.
+  /** The `schema_pack.source.<id>` config rows: of `sourceIds` when named (`[]` names none), else every source's; unordered. */
+  listSchemaPackSourceOverrides(sourceIds: readonly string[] | null): Promise<DoctorReadsSql.SchemaPackSourceOverrideRow[]>;
+  /** Live pages (of `sourceIds` when named): markdown chunked below `chunkerVersion`, below the safe-chunk fence (and the code ones), markdown with no contextual mode. */
+  countContextualCoverage(chunkerVersion: number, sourceIds: readonly string[] | null): Promise<DoctorReadsSql.ContextualCoverageCounts>;
+  /** Active, unresolved, unsuperseded takes of weight 0.7 or more dated over 12 months ago, on `sourceIds` pages when named. */
+  countAbandonedTakes(sourceIds: readonly string[] | null): Promise<number>;
+  /** Cached take verdicts with applied = true, on takes of `sourceIds` pages when named. */
+  countAppliedTakeGrades(sourceIds: readonly string[] | null): Promise<number>;
 
   // Doctor reads, second set (engine-sql/doctor-derived.ts): the statements more doctor checks and their repairs ran through executeRaw.
   /** The ignored-privacy-label values of live pages by key (at most 50 keys, 100001 pages scanned); `sourceIds` narrows it. */
@@ -224,6 +232,8 @@ export interface DoctorMembers {
   listBracketPathPages(): Promise<DoctorPagesSql.BracketPathPage[]>;
   /** Live pages of an unarchived source whose slug matches the slug-change pattern (in `sourceIds` when given), in id order. */
   listSlugPathCandidates(sourceIds: string[] | null): Promise<DoctorPagesSql.SlugPathCandidate[]>;
+  /** Per candidate slug, each of `default` and `sourceId` with a live page at it (a null `source_id` row: neither), by slug then source (the multi_source_drift probe). */
+  probeSlugSources(slugs: readonly string[], sourceId: string): Promise<DoctorPagesSql.SlugSourceRow[]>;
   /** Pages awaiting atom extraction (no atom of their current content yet, no held or tombstoned disposition) in the query's source scope; `opts.signal` cancels the count on the SQL engines. */
   countAtomExtractionBacklog(query: AtomBacklogSql.AtomBacklogQuery, opts?: { signal?: AbortSignal }): Promise<number>;
   // The extract_atoms phase's reads, its partial-disposition release and its state-store gate (engine-sql/extract-atoms-reads.ts).
@@ -434,6 +444,8 @@ export interface DoctorMembers {
   listPendingRoster(sourceIds: readonly string[] | null, hostId: string | null): Promise<DoctorSourcesSql.PendingRosterRow[]>;
   /** Live pages of the `default` source and how many of them record a source path. */
   countDefaultSourceFiles(): Promise<DoctorSourcesSql.DefaultSourceFiles>;
+  /** Non-default sources whose current incarnation holds a skill pack with a live head; throws the missing-schema error without the shared-skills tables. */
+  listAdoptedSkillPackSourceIds(): Promise<string[]>;
   // Doctor facts, fence and trust reads (engine-sql/doctor-facts-trust.ts).
   /** Live pages of the conversation-pipeline `types` whose slug matches none of the LIKE `slugPatterns`. */
   countConversationPipelinePages(types: readonly string[], slugPatterns: readonly string[]): Promise<number>;
