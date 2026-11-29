@@ -254,8 +254,9 @@ export function readMirrorForRestore(path: string): MirrorRead {
     if (isAbsentFile(path)) return isAbsentFile(join(dirname(path), 'config.json')) ? { state: 'unavailable' } : { state: 'ok', lines: [] };
     const lines = readFileSync(path, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as PurgeMirrorLine);
     const intents = new Set(lines.filter(l => l && l.kind === 'intent').map(l => (l as PurgeMirrorIntent).request));
-    const whole = lines.every(l => l && typeof l === 'object' && typeof l.request === 'string'
-      && ((l.kind === 'committed' && intents.has(l.request)) || (l.kind === 'intent' && typeof (l as PurgeMirrorIntent).source_id === 'string' && typeof (l as PurgeMirrorIntent).source_incarnation === 'string')));
+    const named = (v: unknown): boolean => typeof v === 'string' && v.length > 0;
+    const whole = lines.every(l => l && typeof l === 'object' && named(l.request)
+      && ((l.kind === 'committed' && intents.has(l.request)) || (l.kind === 'intent' && named((l as PurgeMirrorIntent).source_id) && named((l as PurgeMirrorIntent).source_incarnation))));
     return whole ? { state: 'ok', lines } : { state: 'corrupt' };
   } catch { return { state: 'corrupt' }; }
 }

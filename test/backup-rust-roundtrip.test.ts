@@ -316,6 +316,17 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
         const orphan = await withMirror(() => [{ kind: 'committed', request: PURGE, recorded_at: new Date().toISOString() }]);
         expect((await refusal(orphan.archive)).error.reason).toBe('purge_mirror_unreadable');
       });
+      test('an empty mirror incarnation, source id or request is a damaged mirror: the committed purge is not skipped and nothing is published', async () => {
+        for (const field of ['source_incarnation', 'source_id', 'request'] as const) {
+          const { archive } = await withMirror(s => {
+            const line = { ...intent(PURGE, s), [field]: '' };
+            return [line, { kind: 'committed', request: line.request }];
+          });
+          const { into, error } = await refusal(archive);
+          expect(error).toMatchObject({ code: 'restore_step_unsupported', reason: 'purge_mirror_unreadable' });
+          expect(existsSync(join(into, '.gbrain'))).toBe(false);
+        }
+      });
       test('an archive whose source inventory is not the verified store\'s (a source omitted, swapped or repeated) is refused invalid_backup, whatever the mirror says', async () => {
         const variants: Array<[string, (sources: Array<Record<string, any>>) => Array<Record<string, any>>]> = [
           ['omitted', () => []],
