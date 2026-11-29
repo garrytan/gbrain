@@ -102,7 +102,7 @@ export function validateCommandFlags(command: string, subArgs: string[]): string
  */
 const SHADOW_SUBCOMMANDS = new Set(['start', 'status', 'stop', 'report', 'seed', 'drill', 'reconcile', 'bench', 'capture', 'replay']);
 function redactedShadowFlag(subArgs: string[], unknown: string): string {
-  const at = subArgs.findIndex(a => a === unknown || a.startsWith(`${unknown}=`));
+  const at = subArgs.findIndex(a => a === unknown || a.split('=', 1)[0] === unknown); // the token's position only; no value is read
   const sub = SHADOW_SUBCOMMANDS.has(subArgs[1]) && at > 1 ? subArgs[1] : null;
   return sub ? `(argument ${at - 1} of engine shadow ${sub}; it is not shown)` : '(an option of engine shadow; it is not shown)';
 }
