@@ -15,6 +15,7 @@ import { agentFix, checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { answersFromCatalog, catalogTableExists } from '../../../core/rust-engine/store-members/catalog.ts';
 import { managesWorktrees, servesRawSql } from '../../../core/rust-engine/errors.ts';
+import { isOwnerClient } from '../../../core/rust-engine/owner-ipc/whole-op.ts';
 
 const DOCS = 'docs/guides/troubleshooting.md#owner-host-stale';
 
@@ -30,6 +31,11 @@ export async function ownerHostStaleCheck(engine: BrainEngine): Promise<Check> {
     if (!servesRawSql(engine) && !managesWorktrees(engine)) return { name: 'owner_host_stale', status: 'ok',
       message: 'Skipped: the owner-host read is not served by this engine yet (it needs the raw_sql capability). `gbrain sources writer status --json` shows each owner.',
       details: { outcome: 'skipped', reason: 'raw_sql', count: 'unknown', stale_after_ms: OWNER_STALE_MS, docs: DOCS } };
+    // A client of a running Rust owner cannot open the topology store (the owner socket refuses it by name: its reads are
+    // functions on the owner's store), so the check skips by name there instead of reporting that refusal as a warning.
+    if (isOwnerClient(engine)) return { name: 'owner_host_stale', status: 'ok',
+      message: 'Skipped: another process owns this brain, and the owner-host read runs only in that process. `gbrain sources writer status --json` shows each owner.',
+      details: { outcome: 'skipped', reason: 'owner_ipc', count: 'unknown', stale_after_ms: OWNER_STALE_MS, docs: DOCS } };
     const open = await (await engine.topologyStore()).openWrites();
     const owners = await ownerActivity(engine, open.map(row => row.worktree_id));
     const stale = open.flatMap(row => {
