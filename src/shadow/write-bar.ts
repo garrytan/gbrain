@@ -102,3 +102,37 @@ export function describeWriteBar(b: WriteBar): string {
   return `bar ${b.bar} = min(${WRITE_BAR_CAP}, max(${WRITE_BAR_FLOOR}, ${b.window_days}-day window x ${b.per_day.toFixed(1)} qualifying writes a day))`
     + `; W = ${b.writes_in_window} calls of ${[...QUALIFYING_WRITE_OPS].join(', ')} over ${b.covered_days} day(s) of the brain's own call counts, sampled-out calls included`;
 }
+
+/** The writes not compared, as the status counts them (epoch-scoped) and as the call history counts them. */
+export interface NotCompared { uncomparable: number; capability_missing: number }
+
+/**
+ * Why `compared` is short of the bar, for the plan: the qualifying writes of the epoch (from the call history, in the
+ * days it covers), the share of them that were compared, the counts of those that cannot be, and, at that share, after
+ * how many days of shadow the bar is reached. `write_bar_unreachable` when no write was compared; the bar is never lowered.
+ */
+export function describeShortfall(history: QualifyingWrites, bar: WriteBar, compared: number, epochStartedAt: string | undefined,
+  counts: NotCompared, now: Date): string {
+  const start = epochStartedAt && Number.isFinite(Date.parse(epochStartedAt)) ? Date.parse(epochStartedAt) : now.getTime() - bar.window_days * DAY_MS;
+  const days = Math.max(1, Math.ceil((now.getTime() - start) / DAY_MS));
+  let writes = 0;
+  for (let i = 0; i < Math.min(days, WRITE_HISTORY_DAYS); i++) {
+    const d = new Date(now.getTime() - i * DAY_MS).toISOString().slice(0, 10);
+    writes += history.by_day[d] ?? 0;
+  }
+  const notCompared = `not compared: uncomparable ${counts.uncomparable}, capability_missing ${counts.capability_missing}`;
+  // More writes compared than the call history counts: the history is missing calls (no write-usage file, or one that
+  // began late), so neither "none was compared" nor a share or a day estimate read from it would be true.
+  if (compared > 0 && writes < compared) {
+    return `write_bar_not_reached: ${compared} ${compared === 1 ? 'write was' : 'writes were'} compared, but the call history counts only ${writes} qualifying writes of the epoch, `
+      + `so the call history is missing writes (${notCompared}); the days until the bar is reached cannot be estimated from it`;
+  }
+  const share = writes > 0 ? Math.min(1, compared / writes) : 0;
+  const perDayCompared = share * bar.per_day;
+  if (compared <= 0 || perDayCompared <= 0) {
+    return `write_bar_unreachable: none of the ${writes} qualifying writes of the epoch was compared (${notCompared}); the bar is not reached at any length of shadow`;
+  }
+  const needed = bar.bar / perDayCompared;
+  return `write_bar_not_reached: ${compared} of the ${writes} qualifying writes of the epoch were compared (${(share * 100).toFixed(0)}%; ${notCompared}); `
+    + `at that share the bar is reached after about ${needed.toFixed(1)} days of shadow`;
+}

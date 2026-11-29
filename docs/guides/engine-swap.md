@@ -77,6 +77,12 @@ never a pass. With no shadow running, every criterion is `missing`.
    managed storage) shadows with every write compared (rate 1.0), so the bar is reachable in 5 days; each save is
    about 2x slower while that shadow runs. A brain with fewer than 20 qualifying writes a day cannot reach the floor
    in a 5-day shadow.
+   When the compared writes fall short of the bar, the plan says why: `write_bar_not_reached` with the share of the
+   epoch's qualifying writes that were compared, the sampled writes that were not (`uncomparable`,
+   `capability_missing`), and after how many days of shadow the bar is reached at that share; or
+   `write_bar_unreachable` when none was compared. When the brain's call history counts fewer qualifying writes than
+   were compared (no write-usage file yet, or one that began late), `write_bar_not_reached` says the call history is
+   missing writes and gives no day estimate. The bar is never lowered and an uncompared write never counts.
 
    **A criterion 5 pass covers the pilot page and link writes only.** For a sampled
    `putPage`, `deletePage`, `addLink`, `addLinksBatch` or `removeLink`, shadow mode copies the rows the write touches from
