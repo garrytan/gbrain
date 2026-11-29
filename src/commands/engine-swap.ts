@@ -555,15 +555,17 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     const resumeRecord = parsed.resume ? (resumed?.record ?? readSwapRecord(recordPath)) : null;
     // A resumed run probes the target its record carries; a new run, the one its plan bound.
     const probeTarget = resumeRecord ? resumedProbeTarget(resumeRecord, evidence, line => err(line)) : plannedProbeTarget(evidence);
+    // One store path for the run, the probe token and the fence: a resumed run's is the one its record carries.
+    const rustStore = resumed ? resumed.record.rust_store : join(shadowDir, 'store');
     const runDeps: SwapRunDeps = {
-      primary: engine, config, brainKey, shadowDir, rustStore: resumed ? resumed.record.rust_store : join(shadowDir, 'store'), hostId: localHostId(),
+      primary: engine, config, brainKey, shadowDir, rustStore, hostId: localHostId(),
       ...(postgresSource && config?.database_url ? { postgres: { url: config.database_url, tools: deps.run?.pgTools } } : {}),
       openRust: deps.run?.openRust ?? defaultOpenRust(engine, shadowDir),
       prober: runProberFor(deps.run?.prober ?? subprocessProber(), probeTarget, env, deps.run?.servedProbe ?? probeServedUntil, line => err(line)),
       probeTarget,
       // Only a plan with a served destination checks the brain server, so only it mints a probe token.
-      ...(probeTarget ? { probeCredential: deps.run?.probeCredential ?? storeProbeCredential(() => openRustStoreEngine(join(shadowDir, 'store')), defaultProbeTokenCall) } : {}),
-      storeFence: deps.run?.storeFence ?? defaultStoreFence(resumed ? resumed.record.rust_store : join(shadowDir, 'store')),
+      ...(probeTarget ? { probeCredential: deps.run?.probeCredential ?? storeProbeCredential(() => openRustStoreEngine(rustStore), defaultProbeTokenCall) } : {}),
+      storeFence: deps.run?.storeFence ?? defaultStoreFence(rustStore),
       routeCheck: () => routeOverrideRefusal(envNames, services),
       recordPath, fs: deps.run?.fs, now: deps.now ? () => deps.now! : undefined,
       progress: line => err(line), beforeState: deps.run?.beforeState, onStep: deps.run?.onStep, intervalRows: deps.run?.intervalRows,
