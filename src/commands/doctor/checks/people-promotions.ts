@@ -2,6 +2,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError } from '../check-fix.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
+import { lacksRawSql } from '../../../core/engine-capabilities.ts';
 
 /**
  * #9906: `gbrain people promote` runs that stopped before their receipt settled (a crash, a pending managed write, a
@@ -9,6 +10,9 @@ import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusa
  * receipt ids, candidate ids and digests only (no names).
  */
 export async function peoplePromotionsPendingCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
+  // A Rust brain keeps no people stores, and `gbrain people promote` refuses there (engine_capability_missing raw_sql):
+  // no promote can have stopped on it, so there is nothing to read.
+  if (lacksRawSql(engine)) return { name: 'people_promotions_pending', status: 'ok', details: { pending: 0 }, message: 'No people promote receipts.' };
   try {
     const [present] = await engine.executeRaw<{ t: boolean }>("SELECT to_regclass('people_promotion_receipts') IS NOT NULL AS t");
     if (!present?.t) return { name: 'people_promotions_pending', status: 'ok', details: { pending: 0 }, message: 'No people promote receipts.' };

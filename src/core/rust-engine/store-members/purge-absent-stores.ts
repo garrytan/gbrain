@@ -17,6 +17,10 @@ export const STORE_ABSENT_PROBE_TABLES: ReadonlySet<string> = new Set([
   // The store keeps no model batch ledger (master's v346 model_batch_items; the batch route needs raw SQL, and
   // discardPurgedPageBatchItems answers 0 on the store for the same reason).
   'model_batch_items',
+  // The store keeps no people stores (master's v347 people_candidate_labels / people_promotion_receipts; the
+  // purge path sweeps them only when lacksRawSql is false, so on Rust there is nothing to find).
+  'people_candidate_labels',
+  'people_promotion_receipts',
 ]);
 
 /**
