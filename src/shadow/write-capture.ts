@@ -367,7 +367,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   const peer: Peer = {
     idle: () => Promise.all([...[...reading].map((r) => r.done), ...[...forks].map((f) => f.idle())]),
     busy: () => reading.size > 0 || [...forks].some((f) => f.busy()),
-    abandon: () => { for (const r of reading) r.abandoned = true; const n = reading.size; reading.clear(); if (n && !o.lost?.('readback_abandoned', n)) for (let i = 0; i < n; i++) unsaid.push('readback_abandoned'); // one append and flush for all of them: the serving process's event loop is not held per sample
+    abandon: () => { for (const r of reading) r.abandoned = true; let left = reading.size; reading.clear(); while (left > 0) { const k = Math.min(left, MAX_DROPPED); if (!o.lost?.('readback_abandoned', k)) { for (let i = 0; i < left; i++) unsaid.push('readback_abandoned'); break; } left -= k; } // one append and flush per MAX_DROPPED samples (recordLost's cap), not per sample: the event loop is not held; a refused batch and the rest after it are carried
       for (const f of forks) f.abandon(); }, // not sent later
   };
   parent?.add(peer);

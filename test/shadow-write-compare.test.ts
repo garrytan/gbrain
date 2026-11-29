@@ -1075,6 +1075,17 @@ describe('worker engines opened beside a shadowed primary (sync and import worke
     expect(lines).toHaveLength(0);
   });
 
+  test('a batch the recorder refuses is carried whole and recorded once: the samples of the batches before it are not counted again', async () => {
+    const calls: number[] = []; let down = true;
+    const sampler = createWriteSampler({ rate: 1, random: () => 0, active: () => true, preimageTimeoutMs: 60_000, send: () => true,
+      lost: (_reason, n = 1) => { calls.push(n); if (n === 10_000) return true; if (down) { down = false; return false; } return true; } }); // the first batch is recorded, the second fails once
+    const engine = { transaction: () => new Promise<never>(() => {}) };
+    const put = sampler.wrap('putPage', async () => ({}), { engine, inTransaction: false, mayWrite: () => true }) as (slug: string, page: unknown) => Promise<unknown>;
+    for (let i = 0; i < 10_001; i++) void put(`people/batch-carry-${i}`, { type: 'person', title: `Batch Carry ${i}`, compiled_truth: 'x' });
+    await sampler.settle(50);
+    expect(calls).toEqual([10_000, 1, 1]); // the batch of 10,000, the refused batch of 1, and the one carried sample recorded by the final handoff: 10,001 samples, each once
+  });
+
   test('a loss a worker\'s sampler could not record is carried by the next line its primary sends, after the worker is gone', async () => {
     const lines: string[] = []; let accept = false;
     const sampler = createWriteSampler({ rate: 1, send: (line) => { if (!accept) return false; lines.push(line); return true; }, active: () => true, lost: () => false });
