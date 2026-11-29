@@ -19,8 +19,9 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
-import { envForFile } from './helpers/with-env.ts';
-import { gate, SEED, startRig, until, type Rig } from './helpers/shadow-stable-harness.ts';
+import { Reconciler } from '../src/shadow/reconcile.ts';
+import { envForFile, withEnv } from './helpers/with-env.ts';
+import { gate, SEED, sleep, startRig, until, type Rig } from './helpers/shadow-stable-harness.ts';
 
 const STATE = { version: SHADOW_STATE_VERSION, enabled: true, started_at: 'state-start-1', sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as ShadowState;
 const sealChecks = { mark: async () => ({ token: 'mark-1' }), confirm: async () => ({ doubt: null }) };
@@ -34,7 +35,7 @@ envForFile({ GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: '60000' });
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
 // One engine per session, made up front and disconnected after the file (disconnecting a closed one does nothing).
-const ENGINES_NEEDED = 6;
+const ENGINES_NEEDED = 12;
 const engines: PGLiteEngine[] = [];
 let nextEngine = 0;
 beforeAll(() => { for (let i = 0; i < ENGINES_NEEDED; i++) engines.push(new PGLiteEngine()); });
@@ -53,7 +54,8 @@ function recordingStore(digest: () => Promise<void> = async () => undefined) {
 
 interface Session { rig: Rig; primary: PGLiteEngine; dir: string; held: (relation: string, text: string) => boolean; dirtied: string[]; page: { id: number; source_id: string } }
 
-async function open(digest?: () => Promise<void>): Promise<Session> {
+/** `spawn`: a session with no child, whose supervisor reports every spawn it is asked for (the child never starts). */
+async function open(digest?: () => Promise<void>, spawn?: () => never): Promise<Session> {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-'));
   const dataDir = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-db-'));
   cleanups.push(() => { rmSync(dir, { recursive: true, force: true }); rmSync(dataDir, { recursive: true, force: true }); });
@@ -64,12 +66,13 @@ async function open(digest?: () => Promise<void>): Promise<Session> {
   await primary.connect({ engine: 'pglite', database_path: dataDir } as never);
   await primary.initSchema();
   const { store, held } = recordingStore(digest);
-  const rig = await startRig({ primary, dir, state: STATE as never, store: store as never, attach: { sealChecks } });
+  const rig = await startRig({ primary, dir, state: STATE as never, store: store as never, attach: { sealChecks }, ...(spawn ? { supervisor: { spawn } } : {}) });
   cleanups.push(() => { rig.attached.supervisor.stop(); rig.attached.reconciler?.stop(); });
   const reconciler = rig.attached.reconciler!;
   const dirtied: string[] = [];
   const markDirty = reconciler.markDirty.bind(reconciler);
   reconciler.markDirty = (relation: string) => { dirtied.push(relation); markDirty(relation); };
+  if (spawn) return { rig, primary, dir, held, dirtied, page: null as never };
   await rig.settled();
   await rig.engine.putPage('open/a', { type: 'note', title: 'A', compiled_truth: 'a', timeline: '' });
   await until(() => rig.attached.follower!.idle());
@@ -105,8 +108,9 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     expect(dirtyPassesFor(s.dir, 'wanted_links')).toHaveLength(1);
   }, 60_000);
 
-  // The close does not wait for the child's dirty line to come back: the raw write is followed by an immediate disconnect.
-  // The drain has to take the line the child wrote before it answers the close's own request (lines are read in order).
+  // The close does not wait for anything to come back: the raw write is followed by an immediate disconnect. The raw item
+  // reaches the reconciler's markDirty synchronously through the follower (follower.ts `onDirty`), which the close's
+  // follower settle already waits for, so the drain needs no request to the child to see it.
   test('both relations: a raw write followed at once by the close, before the child\'s dirty line was seen, is repaired by the close', async () => {
     const s = await open();
     await rawTimeline(s);
@@ -122,6 +126,56 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     expect(readPasses(s.dir).filter((p) => p.kind === 'dirty')).toEqual([]);
     expect(s.held('timeline_entries', '')).toBe(false);
     expect(readFollowerFile(s.dir)!.seal).toMatchObject({ db_at: 'mark-1' });
+  }, 60_000);
+
+  // The reconciler may have a dirty pass queued or running while its set is empty: the debounce timer takes the set and
+  // clears it before it queues the pass (reconcile.ts `markDirty`). A drain that looks only at the set would skip the wait
+  // and stop() would cut a healthy pass off. Here the pass is held at the store for longer than the close's existing 1 s
+  // wait for a pass in flight and shorter than the drain's bound.
+  test('a dirty pass already running when the close starts (its set empty) is waited for, and its row lands', async () => {
+    const hold = gate();
+    let entered = false;
+    const s = await open(async () => { entered = true; await hold.wait; });
+    cleanups.push(() => hold.open());
+    await rawTimeline(s);
+    await until(() => entered, 15_000); // the 2 s debounce fired: the set is empty and the pass sits at the store
+    expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(false);
+    const closing = s.primary.disconnect();
+    await sleep(1_500);
+    hold.open();
+    await closing;
+    expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(true);
+    expect(dirtyPassesFor(s.dir, 'timeline_entries')).toHaveLength(1);
+  }, 60_000);
+
+  // A full pass in flight that ends inside the bound: the drain waits for it, then repairs what is still pending in one
+  // coalesced dirty pass (the row was written after the full pass read its relation, so only the dirty pass can carry it).
+  test('a relation still pending behind a full pass that ends inside the bound is repaired by one final dirty pass', async () => {
+    const hold = gate();
+    let entered = false;
+    const s = await open(async () => { entered = true; await hold.wait; });
+    cleanups.push(() => hold.open());
+    const full = s.rig.attached.reconciler!.run('full');
+    await until(() => entered);
+    await rawTimeline(s);
+    await rawWanted(s);
+    await until(() => s.dirtied.includes('timeline_entries') && s.dirtied.includes('wanted_links'));
+    const closing = s.primary.disconnect();
+    await sleep(300);
+    hold.open();
+    await closing;
+    expect((await full).error).toBeUndefined();
+    expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(true);
+    expect(s.held('wanted_links', 'people/raw-wanted-write')).toBe(true);
+    expect(readPasses(s.dir).filter((p) => p.kind === 'dirty')).toHaveLength(1); // coalesced: one pass for both relations
+  }, 60_000);
+
+  // A close with no child and nothing dirty starts no child just to shut it down.
+  test('control: a close with no child and nothing dirty spawns no child', async () => {
+    const spawned: number[] = [];
+    const s = await open(undefined, (() => { spawned.push(1); throw new Error('the close must not start a child'); }) as () => never);
+    await s.primary.disconnect();
+    expect(spawned).toEqual([]);
   }, 60_000);
 
   // Pins the bound (passes on a build with no drain, and must keep passing with one): a store that never answers cannot hang the close.
@@ -153,4 +207,64 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     hold.open();
     expect((await full).error).toBe('stopped');
   }, 60_000);
+
+  // The close's whole budget on PGLite is 5 s by default (the file lifts it for the bound tests above): the added wait must
+  // fit next to the close's existing waits, with the worst case being a store that never answers.
+  test('a store that never answers still lets the PGLite close finish inside its default 5 s budget', async () => {
+    const never = gate();
+    const s = await open(() => never.wait);
+    cleanups.push(() => never.open());
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    const started = Date.now();
+    await withEnv({ GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: undefined }, () => s.primary.disconnect()); // rejects PgliteClosingError past the budget
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 60_000);
+
+  // A relation the drain could not repair in time stays owed: the child still holds its obligation (the sealed file lists the
+  // relation as dirty), and the watermark stays invalid over it, so the next session repairs it with a full pass.
+  test('a relation the drain timed out on stays owed: the obligation is kept and the watermark is not left valid', async () => {
+    const never = gate();
+    const s = await open(() => never.wait);
+    cleanups.push(() => never.open());
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    await s.primary.disconnect();
+    expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(false);
+    const file = readFollowerFile(s.dir)!;
+    expect(Object.keys(file.seal?.dirty ?? {})).toEqual(['timeline_entries']); // the obligation the next session takes over
+    expect(file.watermark).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty' });
+  }, 60_000);
+});
+
+
+// The reconciler's own bound, without a database: a held pass cannot hold `drainThenStop` past the bound it was given.
+describe('Reconciler.drainThenStop (no database)', () => {
+  const reads = { read: async () => { throw new Error('no database here'); }, pauseMs: 0 } as never;
+  const quiet = () => new Reconciler({ dir: mkdtempSync(join(tmpdir(), 'gbrain-close-drain-rec-')), reads, rpc: (async () => ({})) as never });
+
+  test('returns when its bound ends, with the pass still held, and stops the reconciler', async () => {
+    const rec = quiet();
+    const hold = gate();
+    (rec as unknown as { run: Reconciler['run'] }).run = ((kind: string) => { void kind; return hold.wait.then(() => ({ error: undefined })); }) as never;
+    rec.markDirty('timeline_entries');
+    const started = Date.now();
+    await rec.drainThenStop(150);
+    const took = Date.now() - started;
+    expect(took).toBeGreaterThanOrEqual(140);
+    expect(took).toBeLessThan(2_000);
+    expect((rec as unknown as { stopped: boolean }).stopped).toBe(true);
+    hold.open();
+  });
+
+  test('with nothing dirty or scheduled it returns at once and runs no pass', async () => {
+    const rec = quiet();
+    let runs = 0;
+    (rec as unknown as { run: Reconciler['run'] }).run = (() => { runs++; return Promise.resolve({}); }) as never;
+    const started = Date.now();
+    await rec.drainThenStop(5_000);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(runs).toBe(0);
+    expect((rec as unknown as { stopped: boolean }).stopped).toBe(true);
+  });
 });

@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
 import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { createServer, connect as netConnect, type AddressInfo, type Socket } from 'node:net';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { startConsumerHeartbeat } from '../../src/core/persistence/consumer-heartbeat.ts';
@@ -29,6 +30,7 @@ import { installWriterHooks } from '../../src/shadow/writer-hooks.ts';
 import { confirmSeal, quietSince, sealMark } from '../../src/shadow/seal.ts';
 import * as sealModule from '../../src/shadow/seal.ts';
 import { readSeedRecord, SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../../src/shadow/seed.ts';
+import { intervalDigest, rowDigest, sortKey } from '../../src/shadow/follow-digest.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
 const preparedUrl = process.env.GBRAIN_TEST_PREPARED_DATABASE_URL ?? '';
@@ -44,7 +46,30 @@ const sockets: Array<ReturnType<typeof postgres>> = [];
 const sources: ReadSource[] = [];
 
 const url = (): string => (engine as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl;
-const deps = (r: ReadSource = reads) => ({ dir, reads: r, postgres: true as const, primary: engine });
+const deps = (r: ReadSource = reads) => ({ dir, reads: r, postgres: true as const, primary: engine, rpc: copyRpc as never });
+
+/**
+ * The follow child's answer about the copy's `config` relation (seal.ts `config_differs`): the row count and the interval
+ * digest of the rows it was told. The digest is computed here from a plain SELECT with the shared byte contract
+ * (follow-digest.ts), not through the seal's own paging. `copy` null: the copy mirrors Postgres (every session whose
+ * config the follower has applied); a value: the copy as it was when `copyNow()` took it, so a later write is one the copy
+ * has not seen. `copyFails`: the child does not answer.
+ */
+let copy: { rows: number; digest: string } | null = null;
+let copyFails = false;
+const configRows = async (): Promise<Array<{ key: string; value: string | null }>> =>
+  engine.executeRaw<{ key: string; value: string | null }>('SELECT key::text AS key, value::text AS value FROM config ORDER BY key COLLATE "C"');
+async function configDigestNow(): Promise<{ rows: number; digest: string }> {
+  const key = [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }];
+  const rows = (await configRows()).map((r) => ({ sort: sortKey(key, [r.key]), digest: rowDigest({ key: r.key, value: r.value }) }));
+  return { rows: rows.length, digest: intervalDigest(rows).toString('hex') };
+}
+const copyNow = async (): Promise<void> => { copy = await configDigestNow(); };
+async function copyRpc(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  if (copyFails) throw new Error('the child did not answer');
+  if (method === 'relationDigest' && args.relation === 'config') return copy ?? configDigestNow();
+  throw new Error(`unexpected rpc ${method}`);
+}
 
 /** A plain connection to the clone with its own application_name (psql, another machine's writer). */
 function connection(applicationName: string): ReturnType<typeof postgres> {
@@ -84,6 +109,8 @@ async function holdWrite(app: string, key: string): Promise<{ release: () => Pro
 function fakeRpc(token: string | null, onConfirm?: (args: Record<string, unknown>) => Promise<void>, onCommit?: () => Promise<void>) {
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
   const rpc = (async (method: string, args: Record<string, unknown> = {}) => {
+    // The seal's config comparison asks the copy (copyRpc); it is not one of the calls these tests pin.
+    if (method === 'relationDigest') return copyRpc(method, args);
     calls.push({ method, args });
     if (method === 'state') return { pending_seal: { db_at: token } };
     if (method === 'confirmSeal') await onConfirm?.(args);
@@ -135,6 +162,8 @@ async function throwawayRole(grants: string[], bypassRls = false, attributes = '
 async function prepare(): Promise<void> {
   dir = mkdtempSync(join(tmpdir(), 'gbrain-seal-token-'));
   dirs.push(dir);
+  copy = null;
+  copyFails = false;
   await engine.executeRaw('CREATE TABLE seal_probe_rel (id int PRIMARY KEY)');
   await installWriterHooks(engine, dir);
   const present = new Set((await engine.executeRaw<{ name: string }>(`SELECT relname::text AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'r'`)).map((r) => r.name));
@@ -177,7 +206,7 @@ d('the seal change token on Postgres', () => {
     const basis = await readBasis();
     expect(typeof basis).toBe('string');
     const sql = connection('psql-after-basis');
-    await sql`INSERT INTO config (key, value) VALUES ('foreign-after-basis', '1')`;
+    await sql`INSERT INTO seal_probe_rel (id) VALUES (101)`;
     await finish(sql, 'psql-after-basis'); // gone, its counters flushed: nothing but the counters shows the write now
     expect(await sealAt(basis)).toEqual({ refused: 'writes_since_verified' });
   }, 60_000);
@@ -185,7 +214,7 @@ d('the seal change token on Postgres', () => {
   test('a write by this process after the verified point refuses the seal too (the cost of the strict rule)', async () => {
     const basis = await readBasis();
     await engine.withReservedConnection(async (conn) => {
-      await conn.executeRaw(`INSERT INTO config (key, value) VALUES ('own-after-basis', '1')`);
+      await conn.executeRaw(`INSERT INTO seal_probe_rel (id) VALUES (102)`);
       await conn.executeRaw('SELECT pg_stat_force_next_flush()'); // its counters are flushed when it goes idle
       await conn.executeRaw('SELECT 1');
     });
@@ -260,6 +289,80 @@ d('the seal change token on Postgres', () => {
     expect([...(names ?? [])].sort()).toEqual([...BOOKKEEPING].sort());
   });
 
+  // `config` also holds real settings (access.owner_member, ...). Its counter is not counted, so what stands between a
+  // disconnected foreign writer's change and a seal is the comparison of every config row with the copy's (seal.ts
+  // `config_differs`), read in the seal's own snapshot.
+  describe('config_differs', () => {
+    const setting = "INSERT INTO config (key, value) VALUES ('access.owner_member', 'alice') ON CONFLICT (key) DO UPDATE SET value = 'alice'";
+    /** A seeded setting, the basis, and the copy as it stands then; then `write` runs from a connection that is gone before the seal is read. */
+    async function foreignConfigWrite(app: string, write: string): Promise<string> {
+      await engine.executeRaw(setting);
+      const basis = (await readBasis())!;
+      expect(typeof basis).toBe('string');
+      await copyNow();
+      const sql = connection(app);
+      await sql.unsafe(write);
+      await finish(sql, app);
+      // The test cannot pass for the wrong reason: Postgres's config no longer matches the copy.
+      expect(await configDigestNow()).not.toEqual(copy!);
+      return basis;
+    }
+
+    test('a changed value is refused at close and at the next start (config_differs)', async () => {
+      const basis = await foreignConfigWrite('psql-config-changed', "UPDATE config SET value = 'mallory' WHERE key = 'access.owner_member'");
+      expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
+      expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
+    }, 60_000);
+
+    test('an added key is refused at close and at the next start (config_differs)', async () => {
+      const basis = await foreignConfigWrite('psql-config-added', "INSERT INTO config (key, value) VALUES ('access.owner_reads_restricted', 'true')");
+      expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
+      expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
+    }, 60_000);
+
+    test('a deleted key is refused at close and at the next start (config_differs)', async () => {
+      const basis = await foreignConfigWrite('psql-config-deleted', "DELETE FROM config WHERE key = 'access.owner_member'");
+      expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
+      expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
+    }, 60_000);
+
+    test('a bookkeeping-only session whose config matches the copy still seals, and the next start accepts it', async () => {
+      seedNaming(BOOKKEEPING);
+      await engine.executeRaw(setting);
+      const basis = (await readBasis())!;
+      await bookkeepingSession('psql-config-matching');
+      await copyNow(); // the follower applied the session's own config write
+      expect(await sealAt(basis)).toEqual({ token: basis });
+      expect(await quietSince(deps(), basis)).toEqual({ ok: true });
+    }, 60_000);
+
+    test('the same session refuses while the copy has not yet applied its config write: it fails closed and costs a full pass', async () => {
+      seedNaming(BOOKKEEPING);
+      await engine.executeRaw(setting);
+      const basis = (await readBasis())!;
+      await copyNow();
+      await bookkeepingSession('psql-config-unapplied');
+      expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
+    }, 60_000);
+
+    test('a child that does not answer fails closed (read_failed)', async () => {
+      const basis = (await readBasis())!;
+      copyFails = true;
+      expect(await sealAt(basis)).toEqual({ refused: 'read_failed' });
+      expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'read_failed' });
+    }, 60_000);
+
+    test('a counted write is still named by its own reason: the config comparison runs last', async () => {
+      const basis = (await readBasis())!;
+      await copyNow();
+      const sql = connection('psql-config-order');
+      await sql`INSERT INTO seal_probe_rel (id) VALUES (105)`;
+      await sql`INSERT INTO config (key, value) VALUES ('order-check', '1')`;
+      await finish(sql, 'psql-config-order');
+      expect(await sealAt(basis)).toEqual({ refused: 'writes_since_verified' });
+    }, 60_000);
+  });
+
   test('control: nothing changed, the seal is confirmed and no revoke follows', async () => {
     const token = await sealed();
     expect(await quietSince(deps(), token)).toEqual({ ok: true });
@@ -298,11 +401,11 @@ d('the seal change token on Postgres', () => {
 
   test('a write by a role that appeared after the seal and is gone again is caught by the counters', async () => {
     const token = await sealed();
-    const r = await throwawayRole(['GRANT INSERT ON config TO $ROLE'], true);
+    const r = await throwawayRole(['GRANT INSERT ON seal_probe_rel TO $ROLE'], true);
     const app = 'psql-role-writer';
     try {
       const sql = r.connect(app);
-      await sql`INSERT INTO config (key, value) VALUES ('role-write', '1')`;
+      await sql`INSERT INTO seal_probe_rel (id) VALUES (103)`;
       await finish(sql, app);
     } finally { await r.drop(); }
     expect(await quietSince(deps(), token)).toEqual({ ok: false, reason: 'writes_since_seal' });
@@ -321,7 +424,7 @@ d('the seal change token on Postgres', () => {
     await Promise.all(ready);
     const [granted] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE l.mode = 'AccessExclusiveLock' AND l.granted AND c.relname = ANY($1)`, [tables]);
     expect(granted!.n).toBe(2);
-    await writer`INSERT INTO config (key, value) VALUES ('unrecorded', '1') ON CONFLICT (key) DO NOTHING`;
+    await writer`INSERT INTO seal_probe_rel (id) VALUES (104) ON CONFLICT (id) DO NOTHING`;
     releaseAll();
     for (const l of lockers) await finish(l.sql, l.app);
     return writer;
