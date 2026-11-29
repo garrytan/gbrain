@@ -177,6 +177,22 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(configEngine(w)).toBe('rust');
   }, 120_000);
 
+  test('C3: a write to the Rust store while the probe waits is refused, so a failed probe and restore lose nothing', async () => {
+    let write: unknown = 'not attempted';
+    const w = await open({
+      prober: async () => {
+        // Another writer reaches the store after the switch, before the probe answers.
+        write = await world!.rig.rust.putPage('notes/during-probe', { type: 'note', title: 'During', compiled_truth: 'x', timeline: '' }).then(() => null, (e: unknown) => e);
+        return { effective_engine: 'pglite', database_path: world!.dbPath, ok: true };
+      },
+    });
+    await inHome(w, async () => expectRefused(runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps), 'verification_incomplete'));
+    expect(configEngine(w)).toBe('pglite');
+    expect((write as { code?: string } | null)?.code).toBe('engine_swap_write_fenced');
+    expect(await w.rig.rust.getPage('notes/during-probe')).toBeNull();
+    expect(await w.primary.getPage('notes/during-probe')).toBeNull();
+  }, 120_000);
+
   test('a checkpoint changed after it was written is never trusted', async () => {
     let armed = true;
     const w = await open({ beforeState: (s) => { if (armed && s === 'checkpointed') { armed = false; throw new Error('killed'); } } });
