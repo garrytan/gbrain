@@ -77,6 +77,15 @@ const VAULT = 'vault-example';
     });
   }
 
+  test('inserting an owner-only source holds the brain, and the hold outlives opening the source', async () => {
+    await engine.executeRaw('DELETE FROM sources WHERE id = $1', [VAULT]);
+    await engine.executeRaw('COMMENT ON TABLE owner_only_marks IS NULL');
+    expect(await held()).toBe(false);
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"owner_only": true}'::jsonb)`, [VAULT]);
+    await openVault();
+    expect(await held()).toBe(true);
+  });
+
   test('a writer that changes no row holds nothing', async () => {
     const incarnation = await unflaggedVault(true);
     expect(await softDeleteSource(engine, VAULT)).toBeNull();

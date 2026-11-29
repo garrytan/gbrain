@@ -492,6 +492,10 @@ impl Store {
                 upstream_behind: None,
                 purge_epoch: 0,
             };
+            // The sources trigger (`BEFORE INSERT`) holds when the new source is owner-only.
+            if crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &keys::text(keys::SOURCE, &[id]), &record)?;
             Ok(SourceRow::from(record))
         })

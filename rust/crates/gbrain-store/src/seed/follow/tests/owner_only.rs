@@ -261,6 +261,32 @@ fn archive_restore_checkpoint_and_attach_hold_an_owner_only_source_as_sql_does()
     );
 }
 
+/// `insertSource` holds as the sources trigger's `BEFORE INSERT` does: inserting an owner-only source holds the brain, and
+/// the hold outlives opening the source. Inserting an ordinary source, or refusing a duplicate, holds nothing.
+#[test]
+fn inserting_an_owner_only_source_holds_as_sql_does() {
+    let open: serde_json::Map<String, Value> =
+        serde_json::from_str(r#"{"owner_only": false}"#).unwrap();
+    let closed: serde_json::Map<String, Value> =
+        serde_json::from_str(r#"{"owner_only": true}"#).unwrap();
+    let s = store();
+    s.insert_source("plain", "plain", None, &open).unwrap();
+    assert_eq!(flags(&s), (false, false, false), "an ordinary insert held");
+    s.insert_source("vault", "vault", None, &closed).unwrap();
+    assert!(s.update_source_config("vault", &open).unwrap());
+    assert_eq!(
+        flags(&s),
+        (true, false, false),
+        "inserted an owner-only source without holding, as the sources trigger does"
+    );
+
+    let s = store();
+    s.insert_source("vault", "vault", None, &open).unwrap();
+    assert!(s.insert_source("vault", "other", None, &closed).is_err());
+    assert!(s.insert_source("other", "vault", None, &closed).is_err());
+    assert_eq!(flags(&s), (false, false, false), "a refused insert held");
+}
+
 /// A refused checkpoint, an archive of an archived source and a restore of an active one change no row, so the sources
 /// trigger does not run and nothing holds.
 #[test]
