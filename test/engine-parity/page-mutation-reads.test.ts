@@ -162,19 +162,8 @@ describe('the reads a page write makes before admission', () => {
         try {
           const current = await engine.readPageSnapshot(slug, { sourceId: 'vault' });
           const reverted = await run(engine, 'revert_version', { slug, version_id: Number(version.id), expected_revision: current?.revision }, 'vault');
-          if (backend === 'rust') {
-            // Managed mode (a single-host Rust store serves managed_persistence, store-capabilities.ts): the revert claims the unclaimed
-            // rooted source at admission, then its preparation stops on the raw read of the read-only mirror check
-            // (persistence/mirror-read-only.ts isMirrorOnlyPage, executeRaw: raw_sql). The claim is DURABLE: the refusal ends
-            // the write request but does not release the source's writer binding, so the source stays claimed with no
-            // write. Named known loss, RUST_ENGINE.md row 64 (owner: lane LM). Assert the stop and the kept claim, then
-            // rethrow, so the Rust arm counts the case as stopped.
-            const refusal = thrown.get(reverted as object) as { detail?: unknown } | undefined;
-            expect({ reverted, rawSql: String(refusal?.detail ?? '').includes('member=executeRaw capability=raw_sql'),
-              claimedAfterRefusal: (await getWorktreeBinding(engine, 'vault')) !== null })
-              .toEqual({ reverted: expect.objectContaining({ ok: false, code: 'engine_capability_missing' }), rawSql: true, claimedAfterRefusal: true });
-            throw refusal;
-          }
+          // On the Rust arm too (a single-host Rust store serves managed_persistence): the mirror-only check is the typed
+          // readPageDatabaseOnlyReason read, so the revert claims the source and commits as on PGLite (RUST_ENGINE.md row 64).
           // File-backed by its version, the revert claims the unclaimed rooted source and writes the file; a revert judged
           // database-only would leave the source unclaimed. Postgres is a multi-process engine: an unclaimed rooted
           // source refuses until a writer claims it (#6608), and its revert is judged the same way first.
