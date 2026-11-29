@@ -452,7 +452,8 @@ type KeptText = (&'static str, &'static str);
 /// the scale of a number, a JSON `null` and a quoted JSON string as `column::text` prints them, and
 /// does not scan the kept text field itself (it is not a SQL column). A record without the kept
 /// text (written before it) reads the value. The generation record (generations.rs `RECORD`) also
-/// keeps `fence_text`, a copy of part of `completeness`.
+/// keeps `fence_text`, a copy of part of `completeness`, which a record without
+/// `completeness_text` reads in place of the value's `fence` entry (`fence_kept_completeness`).
 const KEPT_TEXT: &[(&[u8], &[KeptText])] = &[(
     &[keys::DERIVED_GENERATION, 0x01],
     &[
@@ -469,6 +470,27 @@ fn kept_text_fields(key: &[u8]) -> &'static [KeptText] {
         .iter()
         .find(|(prefix, _)| key.starts_with(prefix))
         .map_or(&[], |(_, fields)| fields)
+}
+
+/// `completeness::text` of a generation record written before `completeness_text` but with
+/// `fence_text`: the value's text with its `fence` entry read from `fence_text`, so the scan still
+/// sees the fence digits it found when it scanned `fence_text` itself. None for any other field
+/// or record.
+fn fence_kept_completeness(
+    kept: &[KeptText],
+    field: &str,
+    value: &Value,
+    record: &Map<String, Value>,
+) -> Option<String> {
+    if field != "completeness" || !kept.iter().any(|(_, text)| *text == "fence_text") {
+        return None;
+    }
+    let fence = pg_jsonb::parse(record.get("fence_text")?.as_str()?)?;
+    let Jsonb::Object(mut entries) = pg_jsonb::parse(&value.to_string())? else {
+        return None;
+    };
+    entries.iter_mut().find(|(key, _)| key == "fence")?.1 = fence;
+    Some(Jsonb::Object(entries).text())
 }
 
 /// Whether `field` of the record stored at `key` is a jsonb field (`JSONB_FIELDS`).
@@ -573,6 +595,10 @@ fn text_columns(
                     .and_then(Value::as_str);
                 if let Some(text) = kept_text {
                     out.push((field.clone(), text.to_string(), "jsonb"));
+                    continue;
+                }
+                if let Some(text) = fence_kept_completeness(kept, field, v, &map) {
+                    out.push((field.clone(), text, "jsonb"));
                     continue;
                 }
                 match v {
@@ -986,6 +1012,20 @@ mod tests {
                 ),
                 ("held_context".to_string(), "null".to_string(), "jsonb"),
             ]
+        );
+        // A record written before `completeness_text` reads its fence digits from `fence_text`.
+        let (cols, _) = text_columns(
+            "h/h",
+            &generation,
+            br#"{"completeness":{"scale":2,"fence":{"n":8675309.0}},"fence_text":"{\"n\": 8675309.00}"}"#,
+        );
+        assert_eq!(
+            cols,
+            vec![(
+                "completeness".to_string(),
+                r#"{"fence": {"n": 8675309.00}, "scale": 2}"#.to_string(),
+                "jsonb"
+            )]
         );
         // The dates of a link transition and a link relationship are not text columns.
         let mut transition = vec![keys::LINK_QUERIES];
