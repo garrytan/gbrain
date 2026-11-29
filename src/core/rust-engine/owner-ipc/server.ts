@@ -505,8 +505,7 @@ export async function serveOwnerEngine(
   const running = new Set<Promise<unknown>>();
   // Calls whose engine work has started and not settled, so a later call can see an orphan among them.
   const started = new Set<PendingCall>();
-  // Admission counter for `seq`, so a held read waits only for writes admitted before it.
-  let admitted = 0;
+  let admitted = 0; // the last PendingCall.seq given out
 
   const releaseBytes = (call: PendingCall) => {
     if (call.released) return;
@@ -722,9 +721,7 @@ export async function serveOwnerEngine(
         controller.abort(timeoutReason());
       }, ms, { unref: true });
     }
-    call.seq = ++admitted;
-    call.queued = true;
-    call.released = false;
+    Object.assign(call, { seq: ++admitted, queued: true, released: false });
     inflightBytes += bytes;
     const lane = lanes.get(calls);
     if (lane) lane.push(call); else lanes.set(calls, [call]);
