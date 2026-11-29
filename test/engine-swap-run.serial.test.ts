@@ -29,6 +29,7 @@ import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { PROBE_TOKEN_TTL_MS, probeTokenName, storeProbeCredential } from '../src/core/engine-swap/probe-token.ts';
+import { defaultProbeTokenCall } from '../src/commands/engine-swap.ts';
 import { authenticateToken, OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
 
 const TARGET = detectAddonTarget();
@@ -250,7 +251,7 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
   /** The probe credential on the rig's store engine; the rig owns that engine, so the credential never disconnects it. */
   const rigCredential = (w: World) => storeProbeCredential(async () => new Proxy(w.rig.rust, {
     get: (target, key) => (key === 'disconnect' ? async () => undefined : Reflect.get(target, key, target)),
-  }));
+  }), defaultProbeTokenCall);
   const probeRows = async (w: World, runId: string) =>
     (await w.rig.rust.listAccessTokens()).filter(r => r.name === probeTokenName(runId));
 

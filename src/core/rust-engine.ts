@@ -29,6 +29,7 @@ import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { withManagedPersistencePaused as withManagedPersistencePausedOver, type ManagedPauseOutcome } from './engine-sql/eval-harness-reads.ts';
 import { mapStoreError } from './rust-engine/store-errors.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
+import { brainForSwapRun } from './rust-engine/swap-run.ts';
 import { brainWithCallDeadline, endOptimisticTransactions, runOptimisticTransaction, type OptimisticTransactions } from './rust-engine/optimistic-transaction.ts';
 import { servedCapabilities, storeCapabilities } from './rust-engine/store-capabilities.ts';
 import { rustMultiuserFromEnv, rustMultiuserOfOwner, rustMultiuserSubSwitch } from './rust-engine/multiuser-switch.ts';
@@ -690,7 +691,8 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
       const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
       refuseUnfencedLeaseCall(this, member, args); // decision A: a registered process must send its host fence
       await this._admit(member);
-      const brain = this.multiuser && !this._txScope ? brainWithCallDeadline(store.brain) : store.brain;
+      // A call the engine swap run makes as itself (swap-run.ts) passes that run's store fence and no other.
+      const brain = brainForSwapRun(this.multiuser && !this._txScope ? brainWithCallDeadline(store.brain) : store.brain);
       // Multi-user lane L4: a store in multi-user mode runs the member with its answer in context (access-self-check.ts).
       return withAccessStore(store, this.addon, () =>
         (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, brain, ...args));

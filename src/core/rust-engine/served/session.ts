@@ -116,6 +116,8 @@ export interface ServedHooks {
   /** The engine call settled: keep the outcome, add the position, answer when the caller still waits. */
   settle(call: ServedCall, ok: boolean, value: unknown): Promise<void>;
   wrapRun<T>(fn: () => T): T;
+  /** True on a network connection (served/listener.ts); false on the owner's local socket. */
+  network?: boolean;
   /** The refusal for a call whose connection's credential stopped working, or null. */
   staleCredential?(): Error | null;
   rebuildFunction?(wire: { [key: string]: Wire }, call: ServedCall): unknown;
@@ -414,6 +416,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
           if (outcome.ok && call.write) replica.answerCommitted(call, req, outcome, position);
           else if (!call.done) call.reply({ t: 'result', id: call.id, ...outcome });
         },
+        network,
         wrapRun: fn => {
           const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
           return remote ? withRemoteCaller(true, inScope) : inScope();

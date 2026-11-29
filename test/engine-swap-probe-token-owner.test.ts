@@ -1,0 +1,117 @@
+/**
+ * The engine swap run's probe token under its store fence (src/core/rust-engine/swap-probe-token-op.ts,
+ * src/core/rust-engine/swap-run.ts, src/commands/engine-swap.ts `defaultProbeTokenCall`).
+ *
+ * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error).
+ * Fails on: a probe token the fence refuses (the run could never check its brain server), a mint for a run that does
+ * not hold the fence, a run mark that lets another write through, a remote caller that mints or removes the token
+ * (in process or over the owner socket).
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { forwardWholeOperation } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
+import { engineSwapProbeToken } from '../src/core/rust-engine/swap-probe-token-op.ts';
+import { withSwapRun } from '../src/core/rust-engine/swap-run.ts';
+import { defaultProbeTokenCall, defaultStoreFence } from '../src/commands/engine-swap.ts';
+import { probeTokenName } from '../src/core/engine-swap/probe-token.ts';
+import { authenticateToken, OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
+import { withRemoteCaller } from '../src/core/remote-caller.ts';
+import type { OperationError } from '../src/core/ops/contract.ts';
+
+const TARGET = detectAddonTarget();
+const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
+  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+
+const ADDON_ENV = { GBRAIN_RUST_ENGINE_ADDON: BUILT };
+const codeOf = async (promise: Promise<unknown>): Promise<string | undefined> =>
+  promise.then(() => undefined, (error: OperationError) => error.code ?? (error as Error).message);
+const page = (n: string) => ({ type: 'note' as const, title: n, compiled_truth: `Body of ${n}.`, timeline: '' });
+const soon = () => Date.now() + 60_000;
+
+let addon: RustAddon;
+let root: string;
+
+async function ownerAndClient(name: string): Promise<{ dir: string; owner: RustEngine; client: RustEngine; close(): Promise<void> }> {
+  const dir = join(root, name);
+  const owner: RustEngine = openRustEngine({ addon, databasePath: dir });
+  await owner.connect({ engine: 'pglite', database_path: dir } as never);
+  const client: RustEngine = openRustEngine({ addon, databasePath: dir });
+  await client.connect({ engine: 'pglite', database_path: dir } as never);
+  return { dir, owner, client, close: async () => { await client.disconnect(); await owner.disconnect(); } };
+}
+
+const probeRows = async (engine: RustEngine, runId: string) =>
+  (await engine.listAccessTokens()).filter(r => r.name === probeTokenName(runId));
+
+(HAVE_ADDON ? describe : describe.skip)('the swap run probe token under its store fence', () => {
+  beforeAll(async () => {
+    addon = await loadRustAddon({ env: ADDON_ENV });
+    root = mkdtempSync(join(tmpdir(), 'gbrain-swaptoken-'));
+  });
+  afterAll(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test('a client of the owner mints the token as the run while the store is fenced, and only the run writes', async () => {
+    const w = await ownerAndClient('fenced');
+    try {
+      await defaultStoreFence(w.dir, { env: ADDON_ENV })('install', 'run-a');
+      const minted = await defaultProbeTokenCall(w.client, 'mint', 'run-a', soon());
+      expect(minted?.token).toMatch(/^gbrain_/);
+      expect(await authenticateToken(w.owner, minted!.token)).toMatchObject({ kind: 'owner_token' });
+      // The run's mark stayed with its own calls: the owner's other writes, and the client's, are still refused.
+      expect(await codeOf(w.owner.putPage('notes/during', page('during')))).toBe('engine_swap_write_fenced');
+      expect(await codeOf(w.client.setConfig('k', 'v'))).toBe('engine_swap_write_fenced');
+      await defaultProbeTokenCall(w.client, 'remove', 'run-a');
+      const rows = await probeRows(w.owner, 'run-a');
+      expect(rows.length).toBe(1);
+      expect(rows[0]!.revoked_at).not.toBeNull();
+      expect(await w.owner.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
+      expect(await w.owner.getConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY)).toBeNull();
+    } finally {
+      await w.close();
+    }
+  }, 60_000);
+
+  test('a run that does not hold the fence mints nothing, and its mark passes no write', async () => {
+    const w = await ownerAndClient('other-run');
+    try {
+      const refused = await codeOf(defaultProbeTokenCall(w.client, 'mint', 'run-b', soon()));
+      expect(refused).toContain('not fenced for the swap run run-b');
+      await defaultStoreFence(w.dir, { env: ADDON_ENV })('install', 'run-a');
+      expect(await codeOf(defaultProbeTokenCall(w.client, 'mint', 'run-b', soon()))).toContain('not fenced for the swap run run-b');
+      expect(await codeOf(defaultProbeTokenCall(w.owner, 'mint', 'run-b', soon()))).toContain('not fenced for the swap run run-b');
+      // The Rust store checks the run itself: another run's mark is refused like an unmarked write.
+      expect(await codeOf(withSwapRun('run-b', () => w.owner.setConfig('k', 'v')))).toBe('engine_swap_write_fenced');
+      expect(await probeRows(w.owner, 'run-b')).toEqual([]);
+      // After the run accepts, a mint is refused again: the fence is no longer this run's live fence.
+      await defaultStoreFence(w.dir, { env: ADDON_ENV })('accept', 'run-a');
+      expect(await codeOf(defaultProbeTokenCall(w.client, 'mint', 'run-a', soon()))).toContain('not fenced for the swap run run-a');
+    } finally {
+      await w.close();
+    }
+  }, 60_000);
+
+  test('a remote caller is refused in process and over the owner socket, and no token is made', async () => {
+    const w = await ownerAndClient('remote');
+    try {
+      await defaultStoreFence(w.dir, { env: ADDON_ENV })('install', 'run-r');
+      expect(await withRemoteCaller(true, () => codeOf(engineSwapProbeToken(w.owner, 'mint', 'run-r', soon())))).toBe('engine_capability_missing');
+      expect(await withRemoteCaller(true, () => codeOf(engineSwapProbeToken(w.owner, 'remove', 'run-r')))).toBe('engine_capability_missing');
+      const sent = withRemoteCaller(true, () => forwardWholeOperation(w.client, 'engineSwapProbeToken', ['mint', 'run-r', soon()]));
+      expect(sent).toBeDefined();
+      expect(await codeOf(sent!)).toBe('engine_capability_missing');
+      expect(await probeRows(w.owner, 'run-r')).toEqual([]);
+    } finally {
+      await w.close();
+    }
+  }, 60_000);
+});

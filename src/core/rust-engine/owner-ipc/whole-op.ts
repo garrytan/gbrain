@@ -6,7 +6,8 @@
  * in-process call would give it.
  * `snapshotStore` and `snapshotStatus` are the whole operations that are not imports: one copy of the whole brain at one
  * committed generation, and what became of it (store-snapshot.ts). Their caller is the shadow drill and `gbrain backup`.
- * `engineSwapFence` is the engine swap's store fence (swap-fence-op.ts); its caller is `gbrain engine swap`.
+ * `engineSwapFence` is the engine swap's store fence (swap-fence-op.ts) and `engineSwapProbeToken` its run's brain
+ * server probe token (swap-probe-token-op.ts); their caller is `gbrain engine swap`.
  *
  * Only data crosses: an option that is a function (a coordinator `prepare` seam) refuses with
  * `engine_capability_missing`, and so does a caller that is not the trusted local CLI (a remote MCP caller of a second
@@ -14,7 +15,7 @@
  * working directory.
  *
  * Whole operations write through the brain's persistence journal, so they are sent only to an owner whose hello
- * reports `persistence_journal` (except `engineSwapFence`, which writes one meta record and no journal entry). A client of an owner without it refuses at once with `engine_capability_missing`
+ * reports `persistence_journal` (except the two engine swap operations, which write no journal entry). A client of an owner without it refuses at once with `engine_capability_missing`
  * (reason `persistence_journal`) and sends nothing.
  *
  * Page-write operations of the operation registry (OWNER_FORWARDED_OPERATIONS, put_page today) go the same way through
@@ -43,7 +44,7 @@ import { IMPORT_CLIENT_FILE, readClientFile, type ClientFilePayload } from '../s
 
 export type WholeOperationName =
   | 'importFromContent' | 'importFromFile' | 'importImageFile' | 'importManagedFiles' | 'snapshotStore' | 'snapshotStatus'
-  | 'engineSwapFence';
+  | 'engineSwapFence' | 'engineSwapProbeToken';
 
 /** The owner's entry for a registry operation sent whole (owner-ops.ts runs it). */
 export { OWNER_RUN_OPERATION } from './forwarded-names.ts';
@@ -106,11 +107,12 @@ const PATH_ARGS: Readonly<Record<WholeOperationName, readonly number[]>> = {
   snapshotStore: [0],
   snapshotStatus: [],
   engineSwapFence: [],
+  engineSwapProbeToken: [],
 };
 
-/** Whole operations that write nothing through the persistence journal (swap-fence-op.ts writes one meta record), so an
- * owner without `persistence_journal` serves them too. */
-const NO_JOURNAL: ReadonlySet<WholeOperationName> = new Set<WholeOperationName>(['engineSwapFence']);
+/** Whole operations that write nothing through the persistence journal (swap-fence-op.ts writes one meta record,
+ * swap-probe-token-op.ts one token row and two config keys), so an owner without `persistence_journal` serves them too. */
+const NO_JOURNAL: ReadonlySet<WholeOperationName> = new Set<WholeOperationName>(['engineSwapFence', 'engineSwapProbeToken']);
 
 /**
  * Sends a whole operation to the owner, or returns undefined when `engine` is not an owner client (the caller then

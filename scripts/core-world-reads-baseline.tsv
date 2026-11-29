@@ -651,6 +651,7 @@ src/core/rust-engine/served/read-position.ts	als_store	1	Rust served read-your-w
 src/core/rust-engine/served/retrieval-event-policy.ts	module_collection	1	Rust brain server (multi-user L3 S4, F5): the in-process lock keyed by answer id that orders two callers' writes of one answer; emptied when the write ends; W6: per-engine state
 src/core/rust-engine/served/serve-listen.ts	process_env	2	Rust brain server start (multi-user L3): GBRAIN_RUST_SERVER_LISTEN as the default listen address of gbrain serve, and the environment half of the switch for a store that gives no answer; stays until serve settings carry them (W2)
 src/core/rust-engine/served/session.ts	module_collection	1	Rust brain server (multi-user L3): a WeakMap from one owner's served options object to its request-id table, parser budget and pre-auth count, so every connection of that owner shares them and two owners never do; keyed by the options object, so no state crosses brains
+src/core/rust-engine/swap-run.ts	als_store	1	Rust engine swap store fence (lane L5, ruling 2226 condition A): marks the swap run's own store calls (its probe token) so the fence passes them and no other caller; W2: engine scope (decision E) carries it
 src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
 src/core/output/post-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/oversized-backfill.ts	load_config	2	W6: settings plane out of the core

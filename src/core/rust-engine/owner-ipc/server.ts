@@ -74,6 +74,8 @@ import { remoteMemberPolicy } from '../served/remote-member-policy.ts';
 
 /** Whole operations only a protocol v3 session sends. */
 const V3_ONLY_OPERATIONS: ReadonlySet<string> = new Set([IMPORT_CLIENT_FILE, SERVED_STORE_CALL, SERVED_STORE_KEYS, SERVED_BRAIN_CALL]);
+/** Whole operations only a process on this machine may send (the owner's local socket): never a network connection. */
+const LOCAL_SOCKET_ONLY_OPERATIONS: ReadonlySet<string> = new Set(['engineSwapFence', 'engineSwapProbeToken']);
 
 /** A whole operation the owner runs for a client in one request (whole-op.ts); it may open its own transaction. */
 export type OwnerWholeOperation = (engine: BrainEngine, ...args: unknown[]) => Promise<unknown>;
@@ -674,8 +676,8 @@ export async function serveOwnerEngine(
     if (remoteRefusal) { refuse(remoteRefusal); return; }
     let target: (...args: unknown[]) => Promise<unknown>;
     if (frame.t === 'fn') {
-      // An operation of protocol v3 only is, on v2, one the owner does not run (the same refusal as an unknown name).
-      const operation = Object.hasOwn(wholeOperations, member) && (served || !V3_ONLY_OPERATIONS.has(member)) ? wholeOperations[member] : undefined;
+      // A v3-only operation on v2, or a local-socket-only one from a network client, is one the owner does not run (as an unknown name).
+      const operation = Object.hasOwn(wholeOperations, member) && (served || !V3_ONLY_OPERATIONS.has(member)) && !(served?.network && LOCAL_SOCKET_ONLY_OPERATIONS.has(member)) ? wholeOperations[member] : undefined;
       if (!operation) { refuse(ownerIpcRefusal(member, 'the owner does not run this operation for other processes')); return; }
       target = (...args) => operation(engine, ...args);
     } else {
