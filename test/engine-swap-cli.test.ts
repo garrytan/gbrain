@@ -232,6 +232,59 @@ describe('engine swap --plan opens only the host brain, and only if it exists', 
   });
 });
 
+describe('a resume from the Rust route reads its run record again once the old primary is locked', () => {
+  /** A real PGLite old primary, a Rust config and a `switched` record; `race` rewrites the record between the first read and the lock. */
+  async function resumeWith(race: (record: Record<string, unknown>) => Record<string, unknown>) {
+    const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-race-'));
+    const old = join(gh, 'old-brain.pglite');
+    const seed = new PGLiteEngine();
+    await seed.connect({ engine: 'pglite', database_path: old });
+    await seed.initSchema();
+    await seed.disconnect();
+    const store = join(gh, 'shadow', 'store');
+    const runId = '00000000-0000-4000-8000-0000000000bb';
+    const recordPath = join(gh, '.gbrain', 'engine-swap', 'pglite-race', 'run.json');
+    mkdirSync(join(gh, '.gbrain', 'engine-swap', 'pglite-race'), { recursive: true });
+    writeFileSync(join(gh, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust', database_path: store }));
+    const at = new Date().toISOString();
+    const record = {
+      version: 1, run_id: runId, plan_hash: 'p', policy_hash: 'q', brain: { key: 'pglite-race', engine: 'pglite', database_path: old },
+      rust_store: store, shadow_dir: join(gh, 'shadow'), state: 'switched', started_at: at, updated_at: at, error: null,
+      switch: { previous: { engine: 'pglite', database_path: old }, at },
+    };
+    writeFileSync(recordPath, JSON.stringify(record));
+    let stdout = '';
+    let error = '';
+    try {
+      const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, () => runEngineSwap(['--to', 'rust', '--resume', '--json'], {
+        resolveBrain: () => 'host', env: {}, home: '', out: t => { stdout += t; },
+        run: { brainInUse: () => { writeFileSync(recordPath, JSON.stringify(race({ ...record }))); return false; } },
+        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+      }));
+      return { code, stdout, error, onDisk: JSON.parse(readFileSync(recordPath, 'utf8')), custody: isGraduationRunInProcess(runId) };
+    } finally { rmSync(gh, { recursive: true, force: true }); }
+  }
+
+  test('a run another process finished in between is reported finished, and its record is not rewritten', async () => {
+    const r = await resumeWith(rec => ({ ...rec, state: 'succeeded', updated_at: 'finished-elsewhere' }));
+    expect(r.error).toBe('');
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout).run.state).toBe('succeeded');
+    expect(r.onDisk.state).toBe('succeeded');
+    expect(r.onDisk.updated_at).toBe('finished-elsewhere');
+    expect(r.custody).toBe(false);
+  }, 120_000);
+
+  test('a record another run replaced in between is refused brain_in_use and left as the other run wrote it', async () => {
+    const r = await resumeWith(rec => ({ ...rec, run_id: '00000000-0000-4000-8000-0000000000cc', state: 'planned' }));
+    expect(r.code).not.toBe(0);
+    expect(JSON.parse(r.error).reason).toBe('brain_in_use');
+    expect(r.onDisk.run_id).toBe('00000000-0000-4000-8000-0000000000cc');
+    expect(r.onDisk.state).toBe('planned');
+    expect(r.custody).toBe(false);
+  }, 120_000);
+});
+
 describe('engine_swap_refused recovery table', () => {
   const guide = readFileSync(join(import.meta.dir, '..', 'docs', 'guides', 'engine-swap.md'), 'utf8');
   test('the registry entry lists exactly the recovery table reasons', () => {
