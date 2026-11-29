@@ -1879,8 +1879,11 @@ way PGLite does, refuses `engine_capability_missing` and writes nothing. These a
   reproduce, including a privacy policy wider than the store's (each `rust/docs/store/*.md` page lists them);
 - a keyword or title search with a CJK query, a text search configuration other than `english`, a truthy
   `requireSafeChunks`, `minTrust` or `suppressFlagged`, a date bound that is not an ISO date, a malformed `where`, or a
-  truthy `excludePrivate` on `searchKeywordChunks`, `countKeywordPages` or `searchKeywordPages` (`searchKeyword` and
-  `searchTitles` serve it; `rust/docs/store/keyword.md`, "Refusals").
+  truthy `excludePrivate` on `searchKeywordChunks` or `searchKeywordPages` (`searchKeyword`, `searchTitles` and
+  `countKeywordPages` serve it; `rust/docs/store/keyword.md`, "Refusals");
+- a `page` or `temporal` policy on `getLinks` or `getBacklinks`, and a top-level `minTrust` or `suppressFlagged` on
+  `getTimeline`. These reads, `getPage` and `listPages` serve `excludePrivate`, and `getTimeline` serves an
+  `eligibility` policy (`rust/docs/store/links-graph-timeline.md`, `rust/docs/store/pages.md`).
 
 `addLinksBatch` accepts nullable `link_kind` and `resolution_type` fields. A `link_kind` must be `plain` or
 `typed_ner`, and a `resolution_type` must be `qualified` or `unqualified`; any other value is rejected.

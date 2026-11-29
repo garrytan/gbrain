@@ -4086,6 +4086,7 @@
   "test/rust-engine-no-raw-proof.test.ts": 1405,
   "test/rust-engine-owner-context.test.ts": 18,
   "test/rust-engine-privacy-pin.test.ts": 3,
+  "test/rust-engine-private-reads.test.ts": 1,
   "test/rust-engine-restore-safety.test.ts": 509,
   "test/rust-engine-shadow-privacy.test.ts": 7,
   "test/rust-engine-shadow.test.ts": 595,

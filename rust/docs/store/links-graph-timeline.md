@@ -30,7 +30,7 @@ the origin.
 | `brain.addLink(from, to, { context?, linkType?, linkSource?, originSlug?, originField?, fromSourceId?, toSourceId?, originSourceId? }?)` | `null`. The positional arguments of `addLink` in one object. Repeating a link updates its context. `page_not_found` for a missing endpoint; `constraint_violation` for a `linkSource` outside PGLite's CHECK; a missing origin is dropped (`origin_slug` `null`, `origin_field` kept) | `addLink` |
 | `brain.addLinksBatch(links)` | inserted count; rows with a missing endpoint are skipped | `addLinksBatch` |
 | `brain.removeLink(from, to, { linkType?, linkSource?, fromSourceId?, toSourceId? }?)` | removed count. An absent filter matches every value; `null` matches nothing, as `= NULL` does | `removeLink` |
-| `brain.getLinks(slug, { sourceId?, sourceIds? }?)` / `brain.getBacklinks(...)` | `{ from_slug, from_source_id, to_slug, to_source_id, link_type, context, link_source, origin_slug, origin_source_id, origin_field }[]`; slugs match exactly | `getLinks` / `getBacklinks` |
+| `brain.getLinks(slug, { sourceId?, sourceIds?, excludePrivate? }?)` / `brain.getBacklinks(...)` | `{ from_slug, from_source_id, to_slug, to_source_id, link_type, context, link_source, origin_slug, origin_source_id, origin_field }[]`; slugs match exactly | `getLinks` / `getBacklinks` |
 | `brain.traverseGraph(slug, depth?, { sourceId?, sourceIds?, frontierCap? }?)` | `{ slug, source_id, title, type, depth, links: [{ to_slug, link_type }] }[]`, outgoing walk, default depth 5, each page once at its shallowest depth, at most 20,000 pages | `traverseGraph` |
 | `brain.traversePaths(slug, { depth?, direction?, linkType?, sourceId?, sourceIds? }?)` | `{ from_slug, from_source_id, to_slug, to_source_id, link_type, context, depth }[]`; `direction` `out` (default), `in` or `both`; each edge once | `traversePaths` |
 | `brain.traversePathsDetailed(slug, opts?)` | `{ paths, truncated }`; at most 5,000 edges, `truncated` when more exist | `traversePathsDetailed` |
@@ -61,9 +61,13 @@ Where this engine differs from PGLite:
   and lowers them to the write's only when `summary`, `detail` or `date` changed. The tier is a
   `serde(default)` field of the `E` record, omitted while it is `unknown` with no origin, so a record
   stored before it reads `"unknown"` and `null`. `getTimeline` returns both columns.
-- On the link and graph reads, `excludePrivate: true`, `temporal` and `page` (keyset paging of
-  paths) reject `invalid_argument` instead of being ignored, and so does a raw `eligibility` value
-  on `getTimeline`. The TypeScript shell must not send them here.
+- `getLinks` and `getBacklinks` serve `excludePrivate`: the TypeScript member reads the page policy
+  through `storePagePolicy`, as `getTimeline` does below, and refuses a caller whose policy differs.
+  The TypeScript members still refuse `temporal` and `page` (keyset paging of paths), so the
+  `get_links` and `get_backlinks` operations, which pass both, are not served yet. A raw
+  `eligibility` value on `getTimeline` rejects `invalid_argument`; the TypeScript member maps it
+  (below). The members accept `requireSafeChunks` and `takesHoldersAllowList` and send neither,
+  as the SQL reads neither on these members.
 - `getTimeline` serves `excludePrivate`. The TypeScript member reads the page policy from the
   rendered SQL (`storePagePolicy`) and passes it as `excludePrivate`. A caller whose record holds
   only a reader identity and a private-readable grant is served with both (the `callerReaders`
@@ -73,8 +77,8 @@ Where this engine differs from PGLite:
   facts/privacy.rs). That filter is an `EXISTS` on the event page id alone, so an event page in
   another source or soft-deleted is still judged, and an entry whose event page is gone drops.
   The filter runs before `limit`.
-- `getTimeline` serves an `eligibility` policy without `floor` or `suppressFlagged`. The
-  TypeScript member sends `eligibleOnly: true` for any policy object, and the store applies the
+- `getTimeline` serves an `eligibility` policy. The TypeScript member sends `eligibleOnly: true`
+  for any policy object, with its `floor` as `minTrust` and its `suppressFlagged`, and the store applies the
   base clauses of `projectionEligibleSql('timeline_entries', 'te', ..)`: every row hangs on its
   depth page (`te.page_id`), so a soft-deleted page, or a page whose frontmatter has a
   `quarantine` key (any value), reads no rows. The `needs_rederive` clause has no rows here. The

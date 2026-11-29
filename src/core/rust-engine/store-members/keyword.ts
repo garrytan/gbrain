@@ -5,8 +5,8 @@
  *
  * The keyword members resolve every engine default here (the hard-exclude list, the source-boost map, the slug
  * handles, the dash-run collapse, the date bounds) and send the store only predicates; rust/docs/store/keyword.md
- * lists what each member reads, ignores and refuses. `searchKeyword` and `searchTitles` also serve `excludePrivate` (the
- * page policy of private-provenance.ts); the other members refuse it.
+ * lists what each member reads, ignores and refuses. `searchKeyword`, `searchTitles` and `countKeywordPages` also serve
+ * `excludePrivate` (the page policy of private-provenance.ts); the other members refuse it.
  *
  * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served. Row decoders and other helpers stay
@@ -67,7 +67,7 @@ const PAGE_FILTERS = ['type', 'types', 'where', 'exclude_slugs'] as const;
 /** Visibility options the store cannot apply (safe chunks on their own, the trust floor, flag suppression). */
 const VISIBILITY = ['requireSafeChunks', 'minTrust', 'suppressFlagged'] as const;
 /** The members that serve `excludePrivate` (as the page policy of private-provenance.ts, with the safe-chunks rule it turns on). */
-const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles'];
+const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles', 'countKeywordPages'];
 
 type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 'searchKeywordPages' | 'searchTitles';
 
