@@ -173,6 +173,7 @@ import * as linkTemporal from './link-temporal.ts';
 import * as aliasFanoutReads from './alias-fanout-reads.ts';
 import * as entityIdentities from './entity-identities.ts';
 import * as writeGuards from './write-guards.ts';
+import * as fileClaims from './file-claims.ts';
 import * as ownerOnlyMarks from './owner-only-marks.ts';
 import * as pageVisibility from './page-visibility.ts';
 import * as conceptRebuild from './concept-rebuild.ts';
@@ -370,6 +371,8 @@ export const STORE_MEMBERS = {
   ...trustScan,
   // The page write guards a page write runs around the page row (rust/docs/store/write-guards.md).
   ...writeGuards, ...trustFence, ...trustProposals,
+  // The recorded-origin census a removal and a reconcile read (rust/docs/store/file-claims.md).
+  ...fileClaims,
   // The page visibility guards a remote page write runs (rust/docs/store/page-visibility.md).
   ...pageVisibility,
   // The held-concept rebuild's reads and link carry (rust/docs/store/concept_rebuild.md).

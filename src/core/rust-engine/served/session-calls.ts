@@ -17,6 +17,7 @@ import { decodeError, decodeValue, encodeValue, type Wire } from '../owner-ipc/c
 import { OWNER_IPC_ROUTES, ownerCallTimeout, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
 import { heldRowHook } from '../owner-ipc/held-row.ts';
+import { runAsOwnerClientCall } from '../fence-dispatch.ts';
 import { SERVED_TXN_CONFLICT_REASON, servedCallbackTimeout, servedProtocol, servedTransactionConflict, servedTransactionDeadline } from './errors.ts';
 import { newTransactionRerun, noteLostConflict, OPTIMISTIC_TRANSACTION_RETRIES, withTransactionRerun, type TransactionRerun } from '../optimistic-transaction.ts';
 import { restoreTail } from './framing.ts';
@@ -182,7 +183,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
       decoded = decodeValue(args, { onFunction: wire => rebuildFunction(wire, fake), onTxRef: wire => txns.get(String(wire.id))?.engine });
     } catch (error) { replyDirect(id, member, error); return; }
     if (!Array.isArray(decoded)) { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=args')); return; }
-    const invoke = () => (method as (...a: unknown[]) => Promise<unknown>).apply(self, decoded as unknown[]);
+    const invoke = () => runAsOwnerClientCall(() => (method as (...a: unknown[]) => Promise<unknown>).apply(self, decoded as unknown[]));
     const call = () => withMemberClaim(frameOpts.claim ?? null, () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
     const run = inScope ? () => inScope(call) : call;
     try {

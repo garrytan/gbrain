@@ -6,7 +6,8 @@
  *
  * Not refused: a call with the fence; a call from a process with no registration (a one-shot command); a call on a
  * claim or handle taken before the registration (its options carry the TAKEN_UNFENCED mark); a client's call the owner
- * runs for it over the owner socket (exempt per call); and everything with the switch off.
+ * runs for it over the owner socket (exempt per call), including a served client's call inside a transaction; and
+ * everything with the switch off.
  *
  * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes that an error).
  */
@@ -25,6 +26,9 @@ import { bindClaimFence, claimFenceOpts, setHostRegistration } from '../src/core
 import { tryAcquireDbLock } from '../src/core/db-lock.ts';
 import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { connectOwner, installOwnerClient } from '../src/core/rust-engine/owner-ipc/client.ts';
+import { listenServed } from '../src/core/rust-engine/served/listener.ts';
+import { connectServedEngine } from '../src/core/rust-engine/served/engine.ts';
+import { OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
 import { registerHostLease } from './helpers/rust-host-fence.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -163,5 +167,29 @@ describe('a client call the owner runs for it is exempt', () => {
     cleanups.push(undo);
     expect(await codeOf(() => client.renewPrivateQueueLease('dream-private:dispatch', 'tok', 60_000))).toBeNull();
     expect(await codeOf(() => engine.renewPrivateQueueLease('dream-private:dispatch', 'tok', 60_000))).toBe('host_fence_required');
+  });
+
+  // A served client's call inside a transaction runs on the owner's transaction handle (served/session-calls.ts), not
+  // through the owner socket's dispatch: it is the client's call all the same, so the owner's registration never refuses
+  // it. Without the exemption every effect a served client completes in a transaction (completeEffectRow) was refused
+  // host_fence_required once the owner registered, and backed off (labelled-only-policy.test.ts, served arm).
+  withAddon('a served client renews a private queue lease inside a transaction with no fence; outside one too', async () => {
+    const { engine, e } = await registered();
+    await engine.setConfig(OWNER_TOKEN_IDS_CONFIG_KEY, JSON.stringify(['tok-1']));
+    const token = 'gbrain_fence_dispatch_owner_token';
+    const owner = { principal: { kind: 'legacy_token', id: 'tok-1' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false,
+      member: null, mayActFor: null, attest: null };
+    const server = (await serveOwnerEngine(e, join(dirs[dirs.length - 1]!, 'owner.sock'), { served: {
+      verify: { verify: async (_engine, t) => { if (t === token) return { ...owner }; throw new Error('Invalid token'); } },
+      transactions: () => true, log: () => {},
+    } }))!;
+    cleanups.push(() => server.close());
+    const listener = await listenServed(server, { host: '127.0.0.1', port: 0 });
+    cleanups.push(() => listener.close());
+    const client = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
+    cleanups.push(await connectServedEngine(client, { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token }));
+    expect(await codeOf(() => client.transaction(tx => tx.renewPrivateQueueLease('dream-private:dispatch', 'tok', 60_000)))).toBeNull();
+    expect(await codeOf(() => client.renewPrivateQueueLease('dream-private:dispatch', 'tok', 60_000))).toBeNull();
+    expect(await codeOf(() => engine.transaction(tx => tx.renewPrivateQueueLease('dream-private:dispatch', 'tok', 60_000)))).toBe('host_fence_required');
   });
 });

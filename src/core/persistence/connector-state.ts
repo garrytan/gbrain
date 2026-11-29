@@ -17,6 +17,7 @@ import type { BrainEngine } from '../engine.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { assertNever } from '../types.ts';
 
+import { connectorRows, type ConnectorExec } from '../engine-sql/managed-connector-statements.ts';
 import { CONNECTOR_STATE_OP, connectorStateKey, recordConnectorSyncAttempt as recordAttemptRow } from '../engine-sql/connector-attempts.ts';
 export { CONNECTOR_STATE_OP, connectorStateKey };
 
@@ -114,9 +115,8 @@ export interface ConnectorAccountMismatch {
 export const emptyConnectorState = (): ConnectorState => ({ version: 1, account: null, pinned_at: null, continuity_unverified: false,
   pending: [], upgrade_recovery: 'none', resumed_from: null, last_run: null, first_attempt_at: null, account_mismatch: null, purged_items: [], last_failure: null });
 
-export async function readManagedConnectorState(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, incarnation: string): Promise<ConnectorState> {
-  const [row] = await engine.executeRaw<{ completed_keys: ConnectorState[] }>(
-    'SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [CONNECTOR_STATE_OP, connectorStateKey(sourceId, incarnation)]);
+export async function readManagedConnectorState(engine: ConnectorExec, sourceId: string, incarnation: string): Promise<ConnectorState> {
+  const [row] = await connectorRows<{ completed_keys: ConnectorState[] }>(engine, 'connector_state_row', [CONNECTOR_STATE_OP, connectorStateKey(sourceId, incarnation)]);
   const stored = row?.completed_keys?.[0];
   return stored?.version === 1 ? { ...emptyConnectorState(), ...stored } : emptyConnectorState();
 }
@@ -126,14 +126,10 @@ export async function readManagedConnectorState(engine: Pick<BrainEngine, 'execu
  * connector sync lease is still held (checked in the same statement) and
  * returns false otherwise; the upgrade migration seeds rows without a lease.
  */
-export async function writeManagedConnectorState(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, incarnation: string, state: ConnectorState,
+export async function writeManagedConnectorState(engine: ConnectorExec, sourceId: string, incarnation: string, state: ConnectorState,
   lease?: { id: string; token: string; acquiredAt: string }): Promise<boolean> {
   // FOR SHARE holds the lease row for this statement: a concurrent takeover waits, and one already made fails the match.
-  const rows = await engine.executeRaw<{ op: string }>(`WITH lease AS (SELECT id FROM gbrain_cycle_locks
-      WHERE id=$4 AND acquisition_token=$5::uuid AND extract(epoch from acquired_at)::text=$6 AND ttl_expires_at>now() FOR SHARE)
-    INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
-    SELECT $1,$2,$3::text::jsonb WHERE $4::text IS NULL OR EXISTS (SELECT 1 FROM lease)
-    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now() RETURNING op`,
+  const rows = await connectorRows<{ op: string }>(engine, 'connector_state_put',
   [CONNECTOR_STATE_OP, connectorStateKey(sourceId, incarnation), JSON.stringify([state]), lease?.id ?? null, lease?.token ?? null, lease?.acquiredAt ?? null]);
   return rows.length > 0;
 }

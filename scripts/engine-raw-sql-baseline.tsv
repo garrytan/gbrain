@@ -180,7 +180,6 @@ src/core/company-brain/verification.ts	execute_raw	3
 src/core/config-values.ts	execute_raw	1	the keyed config read for a narrow executeRaw-only handle (a test fake or wrapper without getConfigValues); real engines take the typed getConfigValues read, and 23 config sites moved here from their own executeRaw
 src/core/connection-manager.ts	sql_template	3
 src/core/connectors/api-source.ts	execute_raw	1
-src/core/connectors/item-holds-store.ts	execute_raw	9
 src/core/context/compile-view.ts	execute_raw	1
 src/core/context/corpus-source.ts	execute_raw	1
 src/core/contextual-retrieval-service.ts	execute_raw	3
@@ -240,7 +239,6 @@ src/core/function-search-path.ts	execute_raw	3
 src/core/ghost-pages.ts	execute_raw	1
 src/core/git/redact-finish.ts	execute_raw	5	GST-2988 PR 2 publish redaction finish: reads sources.local_path and persistence_host_bindings to find the checkout that owns a pushed root, reads and compare-and-sets sources.last_commit to the rebuilt sha, and lists persistence_effects worktree ids to remap parked effects; branched before the #9641 ratchet; no typed engine method for these source and effect reads exists yet
 src/core/git/untrack-admission.ts	execute_raw	3	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
-src/core/github-source.ts	execute_raw	2
 src/core/google/attachment-backfill.ts	execute_raw	2
 src/core/google/file-modes.ts	execute_raw	1
 src/core/google/google-source.ts	execute_raw	4	+1 GST-3452: re-tier pages whose participants joined the private-senders list (one read of connector email pages, until the Google connector moves behind engine methods)
@@ -351,8 +349,8 @@ src/core/persistence/connector-fact-retirement.ts	execute_raw	3	GST-3256, modele
 src/core/persistence/connector-google-receipts.ts	execute_raw	1
 src/core/persistence/connector-path.ts	execute_raw	3
 src/core/persistence/connector-reset.ts	execute_raw	1
-src/core/persistence/connector-state.ts	execute_raw	5
-src/core/persistence/connector-sync.ts	execute_raw	25	#9990: callReads forwards a connector call's reads through one memoized call site; it adds no SQL
+src/core/persistence/connector-state.ts	execute_raw	3
+src/core/persistence/connector-sync.ts	execute_raw	1	#9990: callReads forwards a connector call's reads through one memoized call site; it adds no SQL
 src/core/persistence/consumer-lane.ts	execute_raw	2
 src/core/persistence/consumer.ts	execute_raw	3
 src/core/persistence/context.ts	execute_raw	1
@@ -371,12 +369,10 @@ src/core/persistence/embedding-settlement.ts	execute_raw	6
 src/core/persistence/engine-graduation.ts	execute_raw	18
 src/core/persistence/facts-maintenance.ts	execute_raw	4
 src/core/persistence/facts-prepare.ts	execute_raw	5
-src/core/persistence/file-claims.ts	execute_raw	2
 src/core/persistence/filesystem-guard.ts	execute_raw	1
 src/core/persistence/forget-prepare.ts	execute_raw	1	GBRA-574 F #9674 (opened before this ratchet): +1 forget reads whether the claim sits on an unbacked name tag
 src/core/persistence/git-conversion.ts	execute_raw	16
 src/core/persistence/git-declared.ts	execute_raw	7
-src/core/persistence/git-door.ts	execute_raw	1
 src/core/persistence/git-gap.ts	execute_raw	5
 src/core/persistence/graduation-copy.ts	execute_raw	36
 src/core/persistence/graduation-digest.ts	execute_raw	5	sync 13b: master (R2) splits the digest read into readKeysetRows, which the shadow seed shares; the trunk side counted 4
@@ -399,7 +395,7 @@ src/core/persistence/managed-mode.ts	execute_raw	4	the shared-skills columns wri
 src/core/persistence/managed-sources.ts	execute_raw	1
 src/core/persistence/memory-prepare.ts	execute_raw	1
 src/core/persistence/memory-proposals.ts	execute_raw	9
-src/core/persistence/mirror-read-only.ts	execute_raw	2
+src/core/persistence/mirror-read-only.ts	execute_raw	1
 src/core/persistence/noop-kernel.ts	execute_raw	1
 src/core/persistence/origin-index.ts	execute_raw	2
 src/core/persistence/page-advisories.ts	execute_raw	1
@@ -433,7 +429,7 @@ src/core/persistence/skill-activation.ts	execute_raw	11
 src/core/persistence/sync-drain.ts	execute_raw	1
 src/core/persistence/sync-pass-confirm.ts	execute_raw	8
 src/core/persistence/sync-run.ts	execute_raw	7
-src/core/persistence/unbound-source.ts	execute_raw	4
+src/core/persistence/unbound-source.ts	execute_raw	3
 src/core/persistence/unimported-file.ts	execute_raw	1
 src/core/persistence/unindexed-files.ts	execute_raw	8
 src/core/persistence/upload-streamed.ts	execute_raw	1

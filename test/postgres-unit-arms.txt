@@ -231,6 +231,9 @@ test/engine-parity/concept-rebuild.test.ts
 test/engine-parity/config-ingest.test.ts
 test/engine-parity/connect-gate.test.ts
 test/engine-parity/connector-attempts.test.ts
+test/engine-parity/connector-kind-refusals.test.ts
+test/engine-parity/connector-retry-rerun.test.ts
+test/engine-parity/connector-statements-on-rust.test.ts
 test/engine-parity/connector-sync-stamp.test.ts
 test/engine-parity/core-page-member-reads.test.ts
 test/engine-parity/credential-grant-writes.test.ts
@@ -238,6 +241,7 @@ test/engine-parity/cycle-locks.test.ts
 test/engine-parity/cycle-reads.test.ts
 test/engine-parity/cycle-source-window.test.ts
 test/engine-parity/cycle-txn-rerun.test.ts
+test/engine-parity/database-only-page-checks.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/delegated-grant.test.ts
@@ -327,6 +331,7 @@ test/engine-parity/fence-overlay.test.ts
 test/engine-parity/fence-row-trust.test.ts
 test/engine-parity/fenced-import-purge.test.ts
 test/engine-parity/field-usage.test.ts
+test/engine-parity/file-claims.test.ts
 test/engine-parity/files-ops-sites.test.ts
 test/engine-parity/first-due.test.ts
 test/engine-parity/floor-folder-rule.test.ts
@@ -345,6 +350,7 @@ test/engine-parity/generation-page-rows-order.test.ts
 test/engine-parity/generation-write-parity.test.ts
 test/engine-parity/git-durability-credential.test.ts
 test/engine-parity/git-holds.test.ts
+test/engine-parity/github-connector-sync-end-to-end.test.ts
 test/engine-parity/graduation-catalog.test.ts
 test/engine-parity/guest-note-save.test.ts
 test/engine-parity/guest-sources.test.ts
