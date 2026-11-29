@@ -6,6 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import postgres from '#postgres';
 import { acquirePoolGate, gatePool, POSTGRES_JS_PINNED } from '../src/shadow/statement-hold.ts';
 
@@ -69,7 +70,7 @@ describe('the pool gate lifecycle', () => {
       await sql.end({ timeout: 0 });
       console.log(JSON.stringify(steps));
     `;
-    const out = Bun.spawnSync([process.execPath, '-e', script], { cwd: new URL('..', import.meta.url).pathname, stderr: 'pipe' });
+    const out = Bun.spawnSync([process.execPath, '-e', script], { cwd: join(import.meta.dir, '..'), stderr: 'pipe' });
     expect(out.stderr.toString()).toBe('');
     expect(out.exitCode).toBe(0);
     expect(JSON.parse(out.stdout.toString().trim())).toEqual([
