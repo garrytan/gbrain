@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { chat, configureGateway, resetGateway, type ChatOpts } from '../../src/core/ai/gateway.ts';
-import { BudgetTracker } from '../../src/core/budget/budget-tracker.ts';
+import { BudgetTracker, parsePricingOverrides } from '../../src/core/budget/budget-tracker.ts';
 import { ANTHROPIC_BATCH_MULT, canonicalLookup, pricingForRoute } from '../../src/core/model-pricing.ts';
 import { FakeBatches, anthropicMessage } from '../helpers/fake-anthropic-batches.ts';
 import { MAX_BATCH_ATTEMPTS, openBatchLane, pickupBatches, releaseBatch, worstCaseBatchUsd, settledBatchUsd, type BatchLane } from '../../src/core/ai/batch/lane.ts';
@@ -392,7 +392,7 @@ describe('second-model review fixes (round 3)', () => {
     await pickup();
     const [b] = await ledger.listBatches(engine);
     expect(b!.state).toBe('deleted');
-    expect(b!.settled_usd).toBeCloseTo(2 * settledBatchUsd(MODEL, message('[]').usage));
+    expect(b!.settled_usd).toBeCloseTo(2 * settledBatchUsd(MODEL, message('[]').usage), 10);
     expect(fake.deleted).toEqual(['msgbatch_0']);
   });
 
@@ -402,7 +402,7 @@ describe('second-model review fixes (round 3)', () => {
     expect(await pickup()).toMatchObject({ gone_released: 1, held_scope: 0 });
     const [b] = await ledger.listBatches(engine);
     expect(b!.state).toBe('failed');
-    expect(b!.settled_usd).toBeCloseTo(b!.reserved_usd);
+    expect(b!.settled_usd).toBeCloseTo(b!.reserved_usd, 10);
     expect(await ledger.heldUsd(engine, 'default')).toBe(0);
     expect((await ledger.itemsInState(engine, 'extract_atoms', 'default', ['queued'])).length).toBe(2);
   });
@@ -447,7 +447,7 @@ describe('second-model review fixes (round 3)', () => {
     } finally { off(); }
     expect(rows.length).toBe(2);
     expect(rows[0]).toMatchObject({ model: MODEL, phase: 'extract_atoms', input_tokens: 50, output_tokens: 5 });
-    expect(rows[0]!.cost_usd).toBeCloseTo(settledBatchUsd(MODEL, message('[]').usage));
+    expect(rows[0]!.cost_usd).toBeCloseTo(settledBatchUsd(MODEL, message('[]').usage), 10);
   });
 
   test('a spend-meter hold taken for the send is settled at the batch\'s actual cost when it is collected, not at its worst case', async () => {
@@ -462,6 +462,63 @@ describe('second-model review fixes (round 3)', () => {
     await pickup();
     const [h] = await holds();
     expect(h!.status).toBe('settled');
-    expect(Number(h!.actual_cents)).toBeCloseTo(Math.round(2 * settledBatchUsd(MODEL, message('[]').usage) * 1_000_000) / 10_000);
+    expect(Number(h!.actual_cents)).toBeCloseTo(Math.round(2 * settledBatchUsd(MODEL, message('[]').usage) * 1_000_000) / 10_000, 10);
+  });
+});
+
+describe('read-only review fixes (round 4)', () => {
+  const deps = () => ({ transport: () => fake });
+  const pickup = () => pickupBatches(engine, { phase: 'extract_atoms', sourceId: 'default', deps: deps() });
+  const guard: AIInvocationGuard = async call => {
+    const hold = await reserve(engine, { clientId: 'client-a', capCents: null, estimatedCents: 500, estimateKnown: true, model: call.model, provider: 'anthropic' });
+    return { reservationIds: [hold.reservationId], settle: usage => settleSpendHold(engine, hold.reservationId, usage ? 500 : 0, call.operation), async defer() {} };
+  };
+  const holds = () => engine.executeRaw<{ reservation_id: string; status: string }>(`SELECT reservation_id, status FROM mcp_spend_reservations`);
+
+  test('each item is rechecked right before its token count: a grant revoked while counting sends nothing more', async () => {
+    const l = await lane();
+    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('2'), opts('b'), { private: false });
+    const report = await l.submit(async () => !fake.calls.includes('count'));
+    expect(fake.calls.filter(c => c === 'count').length).toBe(1);
+    expect(fake.calls).not.toContain('create');
+    expect(report).toMatchObject({ submitted: 0, dropped_recheck: 2 });
+  });
+
+  test('pickup settles at the brain\'s pricing overrides, as the send held', async () => {
+    await engine.setConfig('pricing.overrides', JSON.stringify({ [MODEL]: 10 }));
+    const l = await lane();
+    await l.chat(page('1'), opts('a'), { private: false });
+    await l.submit(allow);
+    fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
+    await pickup();
+    const overrides = parsePricingOverrides(JSON.stringify({ [MODEL]: 10 }));
+    expect((await ledger.listBatches(engine))[0]!.settled_usd).toBeCloseTo(settledBatchUsd(MODEL, message('[]').usage, overrides), 10);
+  });
+
+  test('the spend-meter holds are on the batch row before the send leaves', async () => {
+    let atSend: string | null = null;
+    const create = fake.create.bind(fake);
+    fake.create = async requests => { atSend = (await engine.executeRaw<{ s: string | null }>(`SELECT spend_reservations AS s FROM model_batches`))[0]?.s ?? null; return create(requests); };
+    const l = await lane();
+    await l.chat(page('1'), opts('a'), { private: false });
+    await withAIInvocationGuard(guard, () => l.submit(allow));
+    const [h] = await holds();
+    expect(JSON.parse(atSend ?? '[]')).toEqual([h!.reservation_id]);
+  });
+
+  test('a hold left open by a stop after the batch closed settles on the next pickup', async () => {
+    const l = await lane();
+    await l.chat(page('1'), opts('a'), { private: false });
+    await withAIInvocationGuard(guard, () => l.submit(allow));
+    fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
+    await pickup();
+    const [h] = await holds();
+    expect(h!.status).toBe('settled');
+    await engine.executeRaw(`UPDATE mcp_spend_reservations SET status = 'pending', actual_cents = NULL`);
+    await engine.executeRaw(`UPDATE model_batches SET spend_reservations = $1`, [JSON.stringify([h!.reservation_id])]);
+    await pickup();
+    expect((await holds())[0]!.status).toBe('settled');
+    expect((await ledger.listBatches(engine))[0]!.spend_reservations).toBe('[]');
   });
 });

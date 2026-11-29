@@ -177,7 +177,7 @@ export function atomBatchRecheck(engine: BrainEngine, sourceId: string, run: Ato
     const slug = run.slugs.get(origin.key);
     if (!slug) return false;
     const page = await engine.getPage(slug, { sourceId });
-    if (!page || (page as { deleted_at?: unknown }).deleted_at) return false;
+    if (!page || (page as { deleted_at?: unknown }).deleted_at || (/^\d+$/.test(origin.key) && String(page.id) !== origin.key)) return false;
     if (String((page.frontmatter as Record<string, unknown> | null | undefined)?.extract_atoms) === 'false') return false;
     const visibility = effectiveVisibility({ kind: 'page', page: { ...page, folder_restricted: await folderRestricted(engine, sourceId, slug) } });
     return (visibility === 'world' && !await sourceIsOwnerOnly(engine, sourceId)) || ledger.hasSourceGrant(engine, sourceId);

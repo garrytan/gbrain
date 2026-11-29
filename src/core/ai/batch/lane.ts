@@ -25,7 +25,7 @@ import { recordChatUsage } from '../chat-usage.ts';
 import { settle as settleSpendHold } from '../../minions/budget-meter.ts';
 import { resolveChatContextTokens } from '../model-resolver.ts';
 import { priceFor, type PricingOverrides } from '../../budget/reservation-cost.ts';
-import { BudgetExhausted, type BudgetTracker } from '../../budget/budget-tracker.ts';
+import { BudgetExhausted, loadPricingOverrides, type BudgetTracker } from '../../budget/budget-tracker.ts';
 import { priceAtPromptSize, pricingForRoute } from '../../model-pricing.ts';
 import { AnthropicBatches, BatchProviderError, BatchScopeRefused, scopeFingerprint, type ProviderResultLine } from './anthropic-batches.ts';
 import { BatchLaneUnsupported, BatchQueued, batchSignalOf } from './errors.ts';
@@ -235,10 +235,10 @@ export class BatchLane {
   }
 
   /**
-   * Send what this run captured. Order (review round 2): recheck every item
+   * Send what this run captured. Order (review round 2): recheck each item
    * (`recheck` returns false for an item that opted out, lost permission or
-   * became private without a grant), then bound the survivors, then recheck
-   * each again as it joins a batch, hold its worst case against the run's cap,
+   * became private without a grant) right before its token count, then recheck
+   * it again as it joins a batch, hold its worst case against the run's cap,
    * then write the ledger and POST once. Nothing leaves the machine for an item
    * a recheck dropped.
    */
@@ -246,12 +246,9 @@ export class BatchLane {
     const report: SubmitReport = { captured: this.captured.size, dropped_recheck: 0, unbounded: 0, budget_stopped: 0, submitted: 0, batches: [], reserved_usd: 0, unknown_submission: 0, refused: null, waiting: 0 };
     if (this.opts.replayOnly || this.opts.captureOff || this.captured.size === 0) return report;
     if (this.submitDisabled) { report.refused = this.submitDisabled; return report; }
-    const kept: Captured[] = [];
-    for (const c of this.captured.values()) {
-      if (await recheck(c.origin)) kept.push(c); else report.dropped_recheck++;
-    }
     const bounded: Array<Captured & { bound: number; worst: number }> = [];
-    for (const c of kept) {
+    for (const c of this.captured.values()) {
+      if (!await recheck(c.origin)) { report.dropped_recheck++; continue; }
       const bound = await this.inputBound(c.params, signal);
       const worst = bound === null ? null : worstCaseBatchUsd(this.opts.model, c.params, bound, this.opts.pricingOverrides);
       if (bound === null || worst === null) { report.unbounded++; continue; }
@@ -305,7 +302,10 @@ export class BatchLane {
       const created = await invokeAI(
         { operation: 'model_batch.submit', kind: 'chat', model: this.opts.model, maxInputTokens: sumBound, maxOutputTokens: sumOut, estimatedInputTokens: sumBound, route: 'batch',
           onAdmitted: ids => { reservations = ids; }, deferSettle: true },
-        () => this.transport().create(requests, signal),
+        async () => { // the holds are on the batch row before the send, so a crash after it still settles them
+          if (reservations.length) await ledger.setBatchState(this.engine, id, null, { spend_reservations: reservations });
+          return this.transport().create(requests, signal);
+        },
         () => ({ inputTokens: sumBound, outputTokens: sumOut }),
         err => (err instanceof BatchProviderError && err.definitive) || err instanceof BatchScopeRefused ? { inputTokens: 0, outputTokens: 0 } : null,
       );
@@ -334,6 +334,7 @@ export class BatchLane {
 export async function pickupBatches(engine: BrainEngine, scope: { phase?: BatchPhase; sourceId?: string; deps?: BatchLaneDeps; pricingOverrides?: PricingOverrides; signal?: AbortSignal }): Promise<PickupReport> {
   const report: PickupReport = { batches_checked: 0, collected: 0, deleted: 0, quarantined: 0, held_scope: 0, unknown_adopted: 0, unknown_released: 0, answers_stored: 0, requeued: 0, config_errors: 0, discarded: 0, settled_usd: 0, expired_answers: 0, gone_released: 0, errors: [] };
   if (!await ledger.ledgerPresent(engine)) return report;
+  scope = { ...scope, pricingOverrides: scope.pricingOverrides ?? await loadPricingOverrides(engine) };
   for (const batch of await ledger.openBatches(engine, scope.phase ?? null, scope.sourceId ?? null)) {
     report.batches_checked++;
     try {
@@ -355,7 +356,8 @@ async function transportFor(batch: BatchRow, deps?: BatchLaneDeps): Promise<Anth
 }
 
 async function pickupOne(engine: BrainEngine, batch: BatchRow, scope: { deps?: BatchLaneDeps; pricingOverrides?: PricingOverrides; signal?: AbortSignal }, report: PickupReport): Promise<void> {
-  if (batch.state === 'preparing' || batch.state === 'quarantined') return;
+  if (batch.state === 'collected' || batch.state === 'deleted' || batch.state === 'failed') await settleSpendHolds(engine, batch, batch.settled_usd); // a stop before its holds settled
+  if (batch.state === 'preparing' || batch.state === 'quarantined' || batch.state === 'deleted' || batch.state === 'failed') return;
   const transport = await transportFor(batch, scope.deps);
   if (typeof transport === 'string') {
     report.held_scope++;
@@ -448,14 +450,21 @@ async function releaseToQueue(engine: BrainEngine, batch: Pick<BatchRow, 'id' | 
   return released;
 }
 
-/** Close the spend-meter holds of a batch's send at what the batch actually cost (the meters held its worst case). */
+/**
+ * Close the spend-meter holds of a batch's send at what the batch actually cost (the meters held its worst case), then
+ * clear them from the row. A hold that fails to settle stays listed, so the next pickup settles it again (settling is
+ * idempotent per hold).
+ */
 async function settleSpendHolds(engine: BrainEngine, batch: Pick<BatchRow, 'id' | 'spend_reservations'>, usd: number): Promise<void> {
   let ids: unknown = [];
   try { ids = JSON.parse(batch.spend_reservations ?? '[]'); } catch { ids = []; } // silent-read-ok: an unreadable list settles nothing; the holds stay at their worst case
-  for (const id of Array.isArray(ids) ? ids : []) {
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  let settled = true;
+  for (const id of ids) {
     await settleSpendHold(engine, String(id), Math.round(usd * 1_000_000) / 10_000, 'model_batch.settle')
-      .catch(err => console.error(`[model_batch] ${batch.id}: spend hold ${String(id)} stays at its worst case: ${(err as Error).message}`));
+      .catch(err => { settled = false; console.error(`[model_batch] ${batch.id}: spend hold ${String(id)} stays at its worst case until the next pickup: ${(err as Error).message}`); });
   }
+  if (settled) await ledger.setBatchState(engine, batch.id, null, { spend_reservations: [] });
 }
 
 async function collectResults(engine: BrainEngine, batch: BatchRow, transport: AnthropicBatches, providerId: string, scope: { pricingOverrides?: PricingOverrides; signal?: AbortSignal }, report: PickupReport): Promise<boolean> {
@@ -483,7 +492,7 @@ async function collectResults(engine: BrainEngine, batch: BatchRow, transport: A
       const attempt = attempts.get(line.custom_id)!;
       const kind = resultClass(line);
       const usage = line.result.type === 'succeeded' ? (line.result.message.usage as Record<string, unknown> | undefined) : undefined;
-      const usd = kind === 'succeeded' ? settledBatchUsd(batch.model, usage, scope.pricingOverrides) : 0;
+      const usd = kind !== 'succeeded' ? 0 : priceFor(batch.model, 'chat', scope.pricingOverrides) ? settledBatchUsd(batch.model, usage, scope.pricingOverrides) : attempt.reserved_usd;
       if (!await ledger.settleAttempt(tx, batch.id, line.custom_id, kind === 'succeeded' ? 'succeeded' : kind === 'config' ? 'errored_config' : kind === 'retry' ? 'errored_retry' : line.result.type, usage ?? null, usd)) continue;
       settled += usd;
       if (usage) usageRecords.push({ usage, usd });

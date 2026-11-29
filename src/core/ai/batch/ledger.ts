@@ -107,7 +107,7 @@ export async function setBatchState(db: Raw, id: string, state: BatchState | nul
         deleted_at = CASE WHEN $2::text='deleted' THEN now() ELSE deleted_at END
       WHERE id=$1 AND ($11::text[] IS NULL OR state = ANY($11::text[])) RETURNING 1`,
     [id, state, patch.provider_batch_id ?? null, 'last_error' in patch, patch.last_error ?? null, patch.expires_at ?? null, patch.ended_at ?? null, patch.settled_usd ?? null,
-      patch.settled_from_attempts === true, patch.spend_reservations?.length ? JSON.stringify(patch.spend_reservations) : null, from ? [...from] : null]);
+      patch.settled_from_attempts === true, patch.spend_reservations ? JSON.stringify(patch.spend_reservations) : null, from ? [...from] : null]);
   return rows.length > 0;
 }
 
@@ -128,10 +128,13 @@ export async function requeueItemsOfBatch(db: Raw, batchId: string): Promise<voi
        FROM model_batch_attempts a WHERE a.batch_id=$1 AND a.item_id=i.id AND i.state IN ('queued','in_batch') AND i.request_hash=a.request_hash`, [batchId]);
 }
 
-/** Open batches of a phase and source, plus those of a source since deleted (nothing else collects them, and Anthropic still holds their text). */
+/**
+ * Open batches of a phase and source, plus those of a source since deleted (nothing else collects them, and Anthropic
+ * still holds their text), and closed batches whose spend-meter holds have not settled yet.
+ */
 export async function openBatches(db: Raw, phase: BatchPhase | null, sourceId: string | null): Promise<BatchRow[]> {
   const rows = await db.executeRaw<Record<string, unknown>>(
-    `SELECT * FROM model_batches b WHERE state = ANY($1::text[]) AND ($2::text IS NULL OR phase=$2)
+    `SELECT * FROM model_batches b WHERE (state = ANY($1::text[]) OR COALESCE(spend_reservations, '[]') <> '[]') AND ($2::text IS NULL OR phase=$2)
         AND ($3::text IS NULL OR source_id=$3 OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = b.source_id)) ORDER BY created_at`,
     [[...OPEN_BATCH_STATES], phase, sourceId]);
   return rows.map(batchRow);

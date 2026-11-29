@@ -212,3 +212,23 @@ describe('second-model review fixes (round 3)', () => {
     } finally { __setEmbedTransportForTests(null); }
   });
 });
+
+describe('read-only review fixes (round 4)', () => {
+  let normalCalls = 0;
+  const countedReply = async (o: ChatOpts) => { normalCalls++; return syncReply(o); };
+  beforeEach(() => { normalCalls = 0; });
+
+  test('an explicit managed retry reruns the model now instead of queueing a batch', async () => {
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+    await seed('notes/one');
+    await run({ _managedRetry: { requestId: 'request-a', retryId: 'retry-a' }, _chat: countedReply });
+    expect(normalCalls).toBe(1);
+    expect(fake.created.length).toBe(0);
+  });
+
+  test('the recheck drops a captured page id whose slug now holds another page', async () => {
+    await seed('notes/one');
+    const recheck = atomBatchRecheck(engine, 'default', { slugs: new Map([['999999', 'notes/one']]) } as AtomBatchRun);
+    expect(await recheck({ kind: 'page', key: '999999' })).toBe(false);
+  });
+});
