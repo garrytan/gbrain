@@ -877,9 +877,11 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const r = await rig();
         const base = openReadSource(ctx.primary(), { pauseMs: 0 });
         const writes: Array<{ relation: string; generation: number; rows: number }> = [];
+        const calls: string[] = [];
         let reads = 0;
         let deleted = false;
         const rpc = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+          calls.push(method);
           if (method === 'relationDigest' && args?.relation === 'tags' && opts.deleteOnce && !deleted) {
             // The tags interval was read just before this call: its page goes now, and the store has applied that before the write.
             deleted = true;
@@ -894,7 +896,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         };
         const counting = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0]): Promise<T> => { reads++; return base.read(fn); } };
         const reconciler = new Reconciler({ dir: r.dir, reads: counting, rpc, follower: r.follower });
-        return { r, base, writes, reads: () => reads, reconciler };
+        return { r, base, writes, calls, reads: () => reads, reconciler };
       }
 
       test('the interval is read again with a newer generation and written again, and the pass does not fail', async () => {
@@ -908,20 +910,22 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
           expect(writes[1]!.rows).toBe(0);
           expect(writes[1]!.generation).toBeGreaterThan(writes[0]!.generation);
           expect(await r.rust.getPage('people/alice-example')).toBeNull();
-          // The watermark is restored by this pass, and a following full pass finds the store equal.
-          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+          // The delete itself invalidated relations while this pass ran, so this pass restores nothing (it started before them);
+          // a full pass that follows finds the store equal and restores the watermark.
           expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
         } finally { await base.close(); await r.close(); }
       }, 90_000);
 
       test('a store that keeps refusing is tried the bounded number of times (one write and three re-reads), and then the pass fails as before', async () => {
-        const { r, base, writes, reconciler } = await raced({ deleteOnce: false, failEvery: true });
+        const { r, base, writes, calls, reconciler } = await raced({ deleteOnce: false, failEvery: true });
         try {
           const pass = await reconciler.run('full');
           expect(writes.length).toBe(4);
           expect(new Set(writes.map((w) => w.generation)).size).toBe(4); // each attempt is a fresh read
           expect(pass.error).toContain('page_not_found');
-          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(false);
+          // A failed pass restores nothing: it never asks the store to mark the watermark valid.
+          expect(calls.includes('watermark')).toBe(false);
         } finally { await base.close(); await r.close(); }
       }, 90_000);
 

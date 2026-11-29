@@ -374,7 +374,7 @@ describe('reconciler schedule', () => {
         await advance(6_000);
         expect(seedPlans.length).toBe(1);
         for (const [attempt, delayMs] of [[2, 60_000], [3, 120_000], [4, 240_000], [5, 480_000], [6, 900_000], [7, 900_000]] as const) {
-          await advance(delayMs - 1_000);
+          await advance(delayMs - 2_000); // the test clock is 1 s past the end of the last attempt, so this stops 1 s before the retry
           expect({ attempt, tooSoon: seedPlans.length }).toEqual({ attempt, tooSoon: attempt - 1 });
           await advance(2_000);
           expect({ attempt, tried: seedPlans.length }).toEqual({ attempt, tried: attempt });
@@ -395,7 +395,6 @@ describe('reconciler schedule', () => {
       } finally { jest.useRealTimers(); }
     });
   });
-
 });
 
 describe('probe record', () => {
