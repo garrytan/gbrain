@@ -32,6 +32,7 @@ import { mapStoreError } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { withSeededStore } from './rust-engine/seeded-store.ts';
+import { brainForSwapRun } from './rust-engine/swap-run.ts';
 import { brainWithCallDeadline, endOptimisticTransactions, runOptimisticTransaction, type OptimisticTransactions, type TransactionScopes } from './rust-engine/optimistic-transaction.ts';
 import { servedCapabilities, storeCapabilities } from './rust-engine/store-capabilities.ts';
 import { ownerStoreMultiuserOf, rustMultiuserFromEnv, rustMultiuserOfOwner, rustMultiuserSubSwitch } from './rust-engine/multiuser-switch.ts';
@@ -1094,7 +1095,8 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
           // transaction scope keeps its own handle: its reads must see its uncommitted writes. Its calls take the caller's
           // deadline too: a counter admission inside a multi-user transaction can wait for a key a retried write holds.
           const base = !this._txScope && ownerMemberOnlyReads(member) ? readView(store) : store.brain;
-          const brain = this.multiuser ? brainWithCallDeadline(base) : base;
+          // A call the engine swap run makes as itself (swap-run.ts) passes that run's store fence and no other.
+          const brain = brainForSwapRun(this.multiuser ? brainWithCallDeadline(base) : base);
           // Multi-user lane L4: a store in multi-user mode runs the member with its answer in context (access-self-check.ts).
           const call = () => withAccessStore(store, this.addon, () =>
             (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, brain, ...args));

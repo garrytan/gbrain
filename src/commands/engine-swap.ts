@@ -33,7 +33,7 @@ import { localHostId } from '../core/persistence/identity.ts';
 import { blockerRefusal } from '../core/engine-swap/gates.ts';
 import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapRecord } from '../core/engine-swap/record.ts';
 import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber, withServedCheck, type RouteProber } from '../core/engine-swap/route.ts';
-import { storeProbeCredential } from '../core/engine-swap/probe-token.ts';
+import { storeProbeCredential, type ProbeTokenCall } from '../core/engine-swap/probe-token.ts';
 import { plannedProbeTarget, probeServedUntil, probeUrl, SERVED_PROBE_WINDOW_MS, type ProbeWindow, type ServedProbeInput, type ServedProbeVerdict } from '../core/engine-swap/served-probe.ts';
 import { RUST_SERVER_TLS_CERT_ENV } from '../core/rust-engine/served/listener.ts';
 import { RUST_SERVER_TOKEN_ENV } from '../core/rust-engine/served/engine.ts';
@@ -354,6 +354,18 @@ async function openRustStoreEngine(store: string): Promise<BrainEngine> {
   return engine;
 }
 
+/**
+ * Production probe token call (rust-engine/swap-probe-token-op.ts): a client of the Rust store's owner sends it whole,
+ * so the owner mints or removes the token as the swap run; with no owner it runs on this process's own engine.
+ */
+export const defaultProbeTokenCall: ProbeTokenCall = async (engine, op, runId, expiresAt) => {
+  const [{ forwardWholeOperation }, { engineSwapProbeToken }] = await Promise.all([
+    import('../core/rust-engine/owner-ipc/whole-op.ts'), import('../core/rust-engine/swap-probe-token-op.ts'),
+  ]);
+  const args = expiresAt === undefined ? [op, runId] : [op, runId, expiresAt];
+  return await (forwardWholeOperation<{ token: string } | null>(engine, 'engineSwapProbeToken', args) ?? engineSwapProbeToken(engine, op, runId, expiresAt));
+};
+
 /** Production Rust side of state 3: the shadow child owns the store, the read source reads the primary. */
 function defaultOpenRust(primary: BrainEngine, dir: string): () => Promise<RustSide> {
   return async () => {
@@ -617,7 +629,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       storeFence: deps.run?.storeFence ?? (defaultStoreFence(resumed ? resumed.record.rust_store : join(shadowDir, 'store'))),
       prober: runProber(deps.run?.prober ?? subprocessProber(), evidence, env, deps.run?.servedProbe ?? probeServedUntil, line => err(line)),
       // Only a plan with a served destination checks the brain server, so only it mints a probe token.
-      ...(plannedProbeTarget(evidence) ? { probeCredential: deps.run?.probeCredential ?? storeProbeCredential(() => openRustStoreEngine(resumed ? resumed.record.rust_store : join(shadowDir, 'store'))) } : {}),
+      ...(plannedProbeTarget(evidence) ? { probeCredential: deps.run?.probeCredential ?? storeProbeCredential(() => openRustStoreEngine(resumed ? resumed.record.rust_store : join(shadowDir, 'store')), defaultProbeTokenCall) } : {}),
       routeCheck: () => routeOverrideRefusal(envNames, services),
       recordPath, fs: deps.run?.fs, now: deps.now ? () => deps.now! : undefined,
       progress: line => err(line), beforeState: deps.run?.beforeState, onStep: deps.run?.onStep, intervalRows: deps.run?.intervalRows,

@@ -34,6 +34,7 @@ import { verifyRemoteClaim } from '../served/remote-claim.ts';
 import { PERSISTENCE_CLOSING_MESSAGE } from '../../persistence/service.ts';
 import { snapshotStatus, snapshotStore, type SnapshotStoreOptions } from '../store-snapshot.ts';
 import { engineSwapFence, type SwapFenceOp } from '../swap-fence-op.ts';
+import { engineSwapProbeToken, type SwapProbeTokenOp } from '../swap-probe-token-op.ts';
 import type { OwnerWholeOperation } from './server.ts';
 import { IMPORT_CLIENT_FILE, importClientFile } from '../served/client-files.ts';
 import { brainWithCallDeadline } from '../optimistic-transaction.ts';
@@ -183,6 +184,8 @@ export function ownerWholeOperations(opts: { config?: GBrainConfig } = {}): Read
     snapshotStore: (engine, target, options) => snapshotStore(engine, String(target), options as SnapshotStoreOptions),
     snapshotStatus: (_engine, opId) => Promise.resolve(snapshotStatus(String(opId))),
     engineSwapFence: (engine, op, runId) => engineSwapFence(engine, op as SwapFenceOp, String(runId)),
+    engineSwapProbeToken: (engine, op, runId, expiresAt) =>
+      engineSwapProbeToken(engine, op as SwapProbeTokenOp, String(runId), expiresAt === undefined ? undefined : Number(expiresAt)),
     // Protocol v3 only: a network client's file import, sent as bytes (served/client-files.ts). The owner dispatcher
     // refuses it on v2 as any operation it does not run (owner-ipc/server.ts V3_ONLY_OPERATIONS).
     [IMPORT_CLIENT_FILE]: (engine: BrainEngine, ...args: unknown[]) => importClientFile(engine, args[0], args[1], args[2], args[3], args[4]),
