@@ -917,7 +917,9 @@ mod segmented_tests {
             page_type: "person".into(),
             title: "stub".into(),
             compiled_truth: "Stub page.".into(),
-            timeline: "- **2026-01-01** | Imported attribution.\n".repeat(30).into(),
+            timeline: "- **2026-01-01** | Imported attribution.\n"
+                .repeat(30)
+                .into(),
             ..PageInput::default()
         };
         store

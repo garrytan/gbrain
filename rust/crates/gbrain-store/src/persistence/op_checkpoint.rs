@@ -796,7 +796,11 @@ mod tests {
             "999",
             json!({ "deleted_at": "2026-01-01T00:00:00Z" }),
         );
-        put("trust_scan", "v1", json!([{ "detector_version": 2, "ids": {} }]));
+        put(
+            "trust_scan",
+            "v1",
+            json!([{ "detector_version": 2, "ids": {} }]),
+        );
 
         // Nothing is seven days old yet.
         assert_eq!(store.purge_stale_checkpoints(7.0).unwrap(), 0);
