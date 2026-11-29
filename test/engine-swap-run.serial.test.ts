@@ -143,6 +143,24 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(done.state).toBe('succeeded');
   }, 120_000);
 
+  test('a failed record write after the authority switch keeps the old authority: the resume restores PGLite when the probe fails', async () => {
+    let fail = true;
+    const fs: SwapFs = { ...REAL_FS, rename: (from, to) => { if (fail && to.endsWith('run.json') && /"state":\s*"switched"/.test(readFileSync(from, 'utf8'))) { fail = false; throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); } REAL_FS.rename(from, to); } };
+    const w = await open({ fs, prober: async () => ({ effective_engine: 'pglite', database_path: w.dbPath, ok: true }) });
+    const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
+    expect((first as { code?: string }).code).toBe('ENOSPC');
+    // The config already names the Rust store; the record still says verified, with the old authority kept.
+    expect(configEngine(w)).toBe('rust');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('verified');
+    expect(stopped.switch?.previous.engine).toBe('pglite');
+    const resumed = await inHome(w, async () => runSwapStates(stopped, w.deps).then(() => null, e => e));
+    expect((resumed as OperationError).reason).toBe('verification_incomplete');
+    // The failed probe undoes the switch to the engine the brain ran on, never to the Rust store.
+    expect(configEngine(w)).toBe('pglite');
+    expect(readSwapRecord(w.deps.recordPath)!.switch?.previous.engine).toBe('pglite');
+  }, 120_000);
+
   test('a failed final digest keeps the old authority and the fence, and is resumable', async () => {
     let lie = true;
     const w = await open();

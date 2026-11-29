@@ -20,7 +20,7 @@ import { runEngineShadow, shadowPlan } from '../src/commands/engine-shadow.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { EngineConfig } from '../src/core/types.ts';
-import { DEFAULT_SHADOW_QUEUE_BOUND, DEFAULT_SHADOW_SAMPLE_RATE, readShadowState, shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
+import { DEFAULT_SHADOW_QUEUE_BOUND, DEFAULT_SHADOW_SAMPLE_RATE, OPT_IN_WRITE_SAMPLE_RATE, readShadowState, shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
 import { snapshotPersistence, snapshotTree } from './helpers/primary-snapshot.ts';
 
 const LINE = 'this brain cannot swap while it uses managed storage';
@@ -59,6 +59,9 @@ const UNMANAGED = 'UPDATE persistence_brain SET enabled=false WHERE singleton=1'
 const shadowDir = (): string => shadowDirFor(shadowBrainKey(config)!);
 const planHash = (): string => shadowPlan(shadowBrainKey(config)!, 'pglite', shadowDir(),
   { sampleRate: DEFAULT_SHADOW_SAMPLE_RATE, queueBound: DEFAULT_SHADOW_QUEUE_BOUND }).hash;
+// An unmanaged brain can opt in to the swap, so its plan compares every write (OPT_IN_WRITE_SAMPLE_RATE) and hashes that rate.
+const unmanagedPlanHash = (): string => shadowPlan(shadowBrainKey(config)!, 'pglite', shadowDir(),
+  { sampleRate: DEFAULT_SHADOW_SAMPLE_RATE, queueBound: DEFAULT_SHADOW_QUEUE_BOUND, writeSampleRate: OPT_IN_WRITE_SAMPLE_RATE }).hash;
 const okAddon = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1' } as never });
 const NOW = new Date('2026-03-04T05:06:07.000Z');
 
@@ -227,7 +230,8 @@ describe('engine shadow start on a managed-storage brain', () => {
     const plan = await run(['start', '--plan']);
     expect(plan.code).toBe(0);
     expect(plan.text).not.toContain('storage:');
-    const go = await run(['start', '--yes', '--expect', planHash()]);
+    expect(plan.out).toContain(`plan_hash: ${unmanagedPlanHash()}`);
+    const go = await run(['start', '--yes', '--expect', unmanagedPlanHash()]);
     expect(go.code).toBe(0);
     expect(go.text).not.toContain('storage:');
     expect(readShadowState(shadowDir())?.storage).toEqual({ managed: false, checked_at: NOW.toISOString() });
@@ -238,7 +242,7 @@ describe('engine shadow start on a managed-storage brain', () => {
 
   test('a state file written before the field existed still reads, and reports storage: null', async () => {
     await onBrain(UNMANAGED);
-    await run(['start', '--yes', '--expect', planHash()]);
+    expect((await run(['start', '--yes', '--expect', unmanagedPlanHash()])).code).toBe(0);
     const file = join(shadowDir(), 'state.json');
     const old = JSON.parse(readFileSync(file, 'utf8'));
     delete old.storage;

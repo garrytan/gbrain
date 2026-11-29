@@ -47,14 +47,20 @@ export function routeOverrideRefusal(envNames: readonly string[], services: read
 /** The previous engine the switch replaced. */
 export interface PreviousAuthority { engine: string; database_path: string }
 
-/** Switches the config file to the Rust store; returns the previous engine and path. A config holding a `database_url` is a Postgres brain, which a run never reaches. */
-export function switchAuthority(store: string): PreviousAuthority {
+/** The engine and path the config file names now: the authority the switch replaces. A config holding a `database_url` is a Postgres brain, which a run never reaches. */
+export function currentAuthority(): PreviousAuthority {
   const file = loadConfigFileOnly();
   if (!file) throw new Error('no config file to switch');
   if (file.database_url) throw new Error('the config file holds a database_url; this build swaps only a PGLite brain');
-  const previous: PreviousAuthority = { engine: String(file.engine ?? 'pglite'), database_path: String(file.database_path ?? '') };
+  return { engine: String(file.engine ?? 'pglite'), database_path: String(file.database_path ?? '') };
+}
+
+/** Points the config file at the Rust store. Idempotent: the run records the old authority (currentAuthority) before it calls this. */
+export function switchAuthority(store: string): void {
+  const file = loadConfigFileOnly();
+  if (!file) throw new Error('no config file to switch');
+  if (file.database_url) throw new Error('the config file holds a database_url; this build swaps only a PGLite brain');
   saveConfig({ ...file, engine: 'rust', database_path: resolve(store) } as unknown as GBrainConfig);
-  return previous;
 }
 
 /** Puts the previous engine back (the probe failed or the run is rolled back before success). */

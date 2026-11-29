@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { runEngineShadow, shadowPlan } from '../../src/commands/engine-shadow.ts';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import type { EngineConfig } from '../../src/core/types.ts';
-import { DEFAULT_SHADOW_QUEUE_BOUND, DEFAULT_SHADOW_SAMPLE_RATE, readShadowState, shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
+import { DEFAULT_SHADOW_QUEUE_BOUND, DEFAULT_SHADOW_SAMPLE_RATE, OPT_IN_WRITE_SAMPLE_RATE, readShadowState, shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { snapshotPersistence, snapshotTree } from '../helpers/primary-snapshot.ts';
 import { hasDatabase } from './helpers.ts';
@@ -69,6 +69,9 @@ d('engine shadow start on a Postgres brain', () => {
 
   const dir = (): string => shadowDirFor(shadowBrainKey(config)!);
   const hash = (): string => shadowPlan(shadowBrainKey(config)!, 'postgres', dir(), { sampleRate: DEFAULT_SHADOW_SAMPLE_RATE, queueBound: DEFAULT_SHADOW_QUEUE_BOUND }).hash;
+  // An unmanaged brain can opt in to the swap, so its plan compares every write (OPT_IN_WRITE_SAMPLE_RATE) and hashes that rate.
+  const unmanagedHash = (): string => shadowPlan(shadowBrainKey(config)!, 'postgres', dir(),
+    { sampleRate: DEFAULT_SHADOW_SAMPLE_RATE, queueBound: DEFAULT_SHADOW_QUEUE_BOUND, writeSampleRate: OPT_IN_WRITE_SAMPLE_RATE }).hash;
 
   test('a managed brain gets the plan, the preview and --yes, prints the line, records managed: true, and the primary is byte-identical', async () => {
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
@@ -100,8 +103,9 @@ d('engine shadow start on a Postgres brain', () => {
     expect(plan.err).toEqual([]);
     expect(plan.code).toBe(0);
     expect(plan.text).not.toContain('storage:');
+    expect(plan.out).toContain(`plan_hash: ${unmanagedHash()}`);
     expect(existsSync(dir())).toBe(false);
-    expect((await run(['start', '--yes', '--expect', hash()])).code).toBe(0);
+    expect((await run(['start', '--yes', '--expect', unmanagedHash()])).code).toBe(0);
     expect(readShadowState(dir())?.storage).toEqual({ managed: false, checked_at: NOW.toISOString() });
   }, 60_000);
 

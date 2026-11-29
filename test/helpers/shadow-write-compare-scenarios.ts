@@ -4,7 +4,7 @@
  * promise that the pilot never changes what a primary write does. Everything here talks to a real primary.
  */
 import { describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { evaluateReadiness, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_NAMED, WRITE_PGLITE_LIMIT, type ShadowStatus } from '../../src/core/engine-swap/readiness.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -32,6 +32,7 @@ import { sealImportedPage } from '../../src/core/engine-sql/write-guards.ts';
 import { renderFragment } from '../../src/core/engine-sql/fragment.ts';
 import { pageSearchVectorSql } from '../../src/core/fts-language.ts';
 import { bookkeepingStatements, createWriteSampler, JOURNAL_MEMBER_STATEMENTS, PUT_PAGE_OPTIONS, readPreimage } from '../../src/shadow/write-capture.ts';
+import { readQualifyingWrites, writeUsageDir } from '../../src/shadow/write-bar.ts';
 import { completeEffectRow, lockEffectGuard } from '../../src/core/engine-sql/persistence-effect-worker.ts';
 import { setEffectTransactionLimits } from '../../src/core/engine-sql/remote-links.ts';
 import { declarePersistence } from '../../src/core/engine-sql/persistence-declaration.ts';
@@ -284,8 +285,13 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
           await until(() => (readFollowerFile(home)?.applied_rows ?? 0) > 0 && attached.supervisor.childPid !== null, 90_000); // its write is published before the next sample starts: another write landing meanwhile would move it
           await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in'); // a direct pilot write, sampled at 1
           pid = attached.supervisor.childPid ?? 0;
-          if (ctx.kind === 'postgres') await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable > 0 && w.capability_missing > 0; }, 90_000); // the sample is read back off the request path, then replayed by the child
-          else await new Promise((r) => setTimeout(r, 500)); // PGLite: a sample would have been sent by now
+          if (ctx.kind === 'postgres') {
+            await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable > 0 && w.capability_missing > 0; }, 90_000); // the sample is read back off the request path, then replayed by the child
+            // The call history is on disk before the sample is sent (60 s before the flush timer, with the process still running): criterion 5's bar never trails the comparisons.
+            const offered = Object.values(readQualifyingWrites(home)?.by_day ?? {}).reduce((a, b) => a + b, 0);
+            expect(offered).toBeGreaterThanOrEqual(buildFollowStatus(home, state as never, NOW).write_comparisons.comparable);
+            expect(offered).toBeGreaterThan(0);
+          } else await new Promise((r) => setTimeout(r, 500)); // PGLite: a sample would have been sent by now
         } finally { attached.supervisor.stop(); attached.reconciler?.stop(); }
       });
       if (pid) await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 60_000); // the child drained what it was sent and exited
@@ -297,13 +303,44 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }
       expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: 1, unexplained_difference: 0, capability_missing: 1, capability_missing_by_family: { tags: 1 } });
       const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] });
-      expect(row.state).toBe('fail'); // 1 of 1,000 comparable: the pass rule is unchanged
-      expect(row.detail).toContain('1 of 1000 comparable');
+      expect(row.state).toBe('fail'); // 1 of the brain's bar (the 100 floor: one qualifying call in its history): the pass rule is unchanged
+      expect(row.detail).toContain('1 of 100 compared writes');
+      expect(row.detail).toContain('W = 1 calls of putPage, deletePage, addLink, addLinksBatch, removeLink');
       expect(row.detail).toContain(WRITE_COVERAGE_LIMIT);
       expect(row.detail).toContain(WRITE_COVERAGE_NAMED); // the owner's wording, verbatim, names every write type left uncompared
       expect(row.detail).toContain('sampled so far: tags 1');
       expect(row.detail).toContain(WRITE_PGLITE_LIMIT);
       expect(renderFollowStatus(status).join('\n')).toContain(`comparable 1, unexplained 0`);
+    }, 180_000);
+
+    test('a sample whose qualifying-write count cannot reach disk is not sent: it never counts comparable, so criterion 5\'s bar cannot trail the comparisons', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const home = ctx.tempDir();
+      await ctx.reset();
+      await fillSeedFixture(primary());
+      const { record } = await seedInto(primary(), addonOf(), home, ctx.kind);
+      writeSeedRecord(home, record);
+      const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
+      let pid = 0;
+      await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
+        const attached = attachShadowParts(primary(), home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true });
+        try {
+          await attached.engine.addTag('people/alice-example', 'team'); // not a qualifying write: starts the child
+          await until(() => (readFollowerFile(home)?.applied_rows ?? 0) > 0 && attached.supervisor.childPid !== null, 90_000);
+          // Every append of the call history now fails (EACCES), while the history stays readable.
+          mkdirSync(writeUsageDir(home), { recursive: true });
+          for (const f of readdirSync(writeUsageDir(home))) chmodSync(join(writeUsageDir(home), f), 0o400);
+          chmodSync(writeUsageDir(home), 0o500);
+          await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in'); // sampled at 1
+          pid = attached.supervisor.childPid ?? 0;
+          await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable > 0; }, 90_000); // the sample is settled one way or the other
+        } finally { attached.supervisor.stop(); attached.reconciler?.stop(); chmodSync(writeUsageDir(home), 0o700); }
+      });
+      if (pid) await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 60_000);
+      const w = buildFollowStatus(home, state as never, NOW).write_comparisons;
+      expect(w.comparable).toBe(0);
+      expect(w.unexplained_difference).toBe(0);
+      expect(w.uncomparable).toBeGreaterThan(0);
     }, 180_000);
 
     test('every write the sampler selects ends in the tally, also the one in flight when mirroring stops (it is never lost uncounted)', async () => {

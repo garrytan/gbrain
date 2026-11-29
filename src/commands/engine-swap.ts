@@ -203,7 +203,7 @@ function renderStatus(r: SwapRecord | null): string {
     r.checkpoint ? `  checkpoint ${r.checkpoint.path} (${r.checkpoint.bytes} bytes, sha256 ${r.checkpoint.sha256.slice(0, 16)})` : '',
     r.fence ? `  write fence on ${r.fence.tables} table(s) since ${r.fence.at}; ${r.fence.drained} request(s) drained` : '',
     r.verify ? `  verified ${r.verify.digests.length} relation digest(s), ${r.verify.allocators.length} allocator(s), probe ${r.verify.probe}` : '',
-    r.switch ? `  authority switched at ${r.switch.at} (was ${r.switch.previous.engine})` : '',
+    r.switch ? (r.state === 'switched' || r.state === 'succeeded' ? `  authority switched at ${r.switch.at} (was ${r.switch.previous.engine})` : `  authority switch prepared at ${r.switch.at} (the old engine, ${r.switch.previous.engine}, is recorded)`) : '',
     r.probe ? `  route probe: ${r.probe.effective_engine ?? 'none'} ${r.probe.ok ? 'answered' : 'failed'}` : '',
     r.error ? `  stopped at ${r.error.state}: ${r.error.code}${r.error.reason ? ` (${r.error.reason})` : ''}, diagnostic ${r.error.diagnostic_id}. Continue with --resume.` : '',
   ];

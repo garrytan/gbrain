@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
-import { runEngineShadow } from '../src/commands/engine-shadow.ts';
+import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
 import { createEngine } from '../src/core/engine-factory.ts';
 import { viewedEngine } from '../src/core/persistence/switches.ts';
 
@@ -42,16 +42,16 @@ function capture() {
 }
 
 /** A stand-in for the brain `start` opens once to read its storage mode, so these tests do not open a real database. */
-const unmanagedBrain = { openPrimary: async () => ({ executeRaw: async () => [{ enabled: false }], disconnect: async () => undefined }) as never };
+const unmanagedBrain: Pick<EngineShadowDeps, 'openPrimary'> = { openPrimary: async () => ({ executeRaw: async () => [{ enabled: false }], disconnect: async () => undefined }) as never };
 
 const okAddon = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1' } as never });
 
-async function startShadow(config: EngineConfig): Promise<string> {
+async function startShadow(config: EngineConfig, brain: Pick<EngineShadowDeps, 'openPrimary'> = unmanagedBrain): Promise<string> {
   const plan = capture();
-  expect(await runEngineShadow(['start', '--plan'], { ...plan.deps, config: () => config, ...unmanagedBrain })).toBe(0);
+  expect(await runEngineShadow(['start', '--plan'], { ...plan.deps, config: () => config, ...brain })).toBe(0);
   const hash = plan.out.find((l) => l.startsWith('plan_hash: '))!.slice('plan_hash: '.length);
   const go = capture();
-  expect(await runEngineShadow(['start', '--yes', '--expect', hash], { ...go.deps, config: () => config, ...unmanagedBrain, loadAddon: okAddon })).toBe(0);
+  expect(await runEngineShadow(['start', '--yes', '--expect', hash], { ...go.deps, config: () => config, ...brain, loadAddon: okAddon })).toBe(0);
   return hash;
 }
 
@@ -401,10 +401,15 @@ process.exit(0);
 });
 
 describe('the write sample rate (shadow.write_sample, D13)', () => {
-  test('start keeps it apart from the read sample rate: 0.05 by default, --write-sample-rate to change it', async () => {
+  test('start keeps it apart from the read sample rate: every write on a brain that can opt in, 0.05 otherwise, --write-sample-rate to change it', async () => {
     await inHome(async (_home, config) => {
       const dir = shadowDirFor(shadowBrainKey(config)!);
+      // A brain without managed storage can opt in to the swap: it compares every write, so criterion 5's bar is reachable in the shadow.
       await startShadow(config);
+      expect(readShadowState(dir)).toMatchObject({ sample_rate: 0.1, write_sample_rate: 1 });
+      await runEngineShadow(['stop', '--delete'], { ...capture().deps, config: () => config });
+      // A brain whose storage mode cannot be read keeps the 0.05 default.
+      await startShadow(config, { openPrimary: async () => { throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }); } });
       expect(readShadowState(dir)).toMatchObject({ sample_rate: 0.1, write_sample_rate: 0.05 });
       await runEngineShadow(['stop', '--delete'], { ...capture().deps, config: () => config });
       const plan = capture();

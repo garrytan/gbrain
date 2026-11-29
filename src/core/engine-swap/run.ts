@@ -32,7 +32,7 @@ import {
 import { SWAP_MIN_ADAPTER_VERSION, SWAP_OPENS_AT } from './policy.ts';
 import { swapRefusal, type SwapRefusalReason } from './refusals.ts';
 import { withStorageModeShareLock } from './storage-lock.ts';
-import { probePassed, restoreAuthority, switchAuthority, type RouteProber } from './route.ts';
+import { currentAuthority, probePassed, restoreAuthority, switchAuthority, type RouteProber } from './route.ts';
 import { SwapVerifyError, verifyEngines, type Rpc } from './verify.ts';
 import type { ReadSource } from '../../shadow/read-pool.ts';
 
@@ -67,6 +67,12 @@ const DIAG = (): string => randomUUID().slice(0, 8);
 function fail(record: SwapRecord, deps: SwapRunDeps, state: SwapState, code: string, reason: SwapRefusalReason | null): void {
   record.error = { state, code, reason, diagnostic_id: DIAG(), at: (deps.now?.() ?? new Date()).toISOString() };
   record.updated_at = record.error.at;
+  writeSwapRecord(deps.recordPath, record, deps.fs ?? REAL_FS);
+}
+
+/** Writes the record without a state change (the switch's old authority, before the config changes). */
+function persist(record: SwapRecord, deps: SwapRunDeps): void {
+  record.updated_at = (deps.now?.() ?? new Date()).toISOString();
   writeSwapRecord(deps.recordPath, record, deps.fs ?? REAL_FS);
 }
 
@@ -199,8 +205,13 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
     if (state === 'verified') {
       const override = deps.routeCheck();
       if (override) { fail(record, deps, state, 'route_override', 'route_override'); throw override; }
-      const previous = switchAuthority(deps.rustStore);
-      record.switch = { previous, at: (deps.now?.() ?? new Date()).toISOString() };
+      // The old authority is durable before the config changes: a failed record write after the switch, or a kill, resumes
+      // here with the recorded authority (never the Rust one the config now names), so a failed probe restores the old engine.
+      if (!record.switch) {
+        record.switch = { previous: currentAuthority(), at: (deps.now?.() ?? new Date()).toISOString() };
+        persist(record, deps);
+      }
+      switchAuthority(deps.rustStore);
       advance(record, deps, 'switched');
       continue;
     }

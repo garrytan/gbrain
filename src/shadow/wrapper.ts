@@ -44,6 +44,8 @@ export interface ShadowSink {
   active(): boolean;
   /** Notes one call of a qualifying write member (write-bar.ts): criterion 5's bar counts every call, compared or not. */
   noteWrite?(op: string): void;
+  /** When the write meter counts (noteWrite); default active(). The warm lane turns read mirroring off but keeps this on. */
+  writesActive?(): boolean;
 }
 
 export interface ShadowWrapperOptions {
@@ -490,7 +492,8 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   const laneConnection = (conn: any): unknown => {
     if (!opts.writes || !conn || typeof conn.transaction !== 'function') return conn;
     const quiet = { ...opts, follow: undefined, onCommittedWrite: undefined };
-    const quietSink: ShadowSink = { ...sink, active: () => false };
+    // Reads pass through on the lane; qualifying writes still reach the write meter while the outer sink is active.
+    const quietSink: ShadowSink = { ...sink, active: () => false, writesActive: () => (sink.writesActive ? sink.writesActive() : sink.active()) };
     return new Proxy(conn, { get: (target, prop) => (prop !== 'transaction' ? Reflect.get(target, prop, target) : function laneTransaction(callback: unknown, ...rest: unknown[]) {
       if (typeof callback !== 'function') return target.transaction(callback, ...rest);
       const scope = opts.writes!.scope(engine, { followed: false }); // the lane's writes are not published to the follower: they do not move the write counter
@@ -510,7 +513,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
 
   /** Counts each call of a qualifying write (outside or inside a transaction) on the write meter; never fails the call. */
   const countWrite = (name: string, fn: Function): Function => function shadowCountedWrite(this: unknown, ...args: unknown[]) {
-    try { if (sink.active()) sink.noteWrite?.(name); } catch { /* the shadow never fails a call */ }
+    try { if (sink.writesActive ? sink.writesActive() : sink.active()) sink.noteWrite?.(name); } catch { /* the shadow never fails a call */ }
     return fn.apply(this, args);
   };
 

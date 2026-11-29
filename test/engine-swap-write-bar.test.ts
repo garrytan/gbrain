@@ -163,4 +163,32 @@ describe('qualifying writes are counted from the brain\'s own call counts, sampl
     await (wrapped as unknown as { putRawData: (...a: unknown[]) => Promise<void> }).putRawData('a', 's', {});
     expect(noted).toEqual(['putPage', 'putPage', 'addLinksBatch']);
   });
+
+  test('qualifying writes in the warm reserved-connection transaction reach the meter, sampled or not, while the sink is active', async () => {
+    // The warm single-write lane turns read mirroring off for its transaction; the write meter must still count its qualifying calls.
+    const tx = { putPage: async () => ({}), addLinksBatch: async () => 1, getPage: async () => null };
+    const conn = { transaction: async (cb: (t: unknown) => unknown) => cb(tx) };
+    const stub = { kind: 'postgres', withReservedConnection: async (cb: (c: unknown) => unknown) => cb(conn), putPage: async () => ({}) } as unknown as BrainEngine;
+    const run = async (sampled: boolean, active: boolean): Promise<{ noted: string[]; compared: string[] }> => {
+      const noted: string[] = [];
+      const compared: string[] = [];
+      const scope = { gate: null, waiters: [], inflight: 0, running: new Set(), note: () => undefined, open: () => 1, drop: () => undefined, beforeCommit: async () => undefined, commit: () => undefined, unsettled: () => undefined };
+      const writes = {
+        scope: () => scope, settle: async () => undefined, fork: () => writes,
+        wrap: (name: string, fn: Function) => (sampled && name !== 'withReservedConnection' ? function sampledWrite(this: unknown, ...a: unknown[]) { compared.push(name); return fn.apply(this, a); } : fn),
+      };
+      const sink: ShadowSink = { counters: {} as never, offer: () => undefined, active: () => active, noteWrite: (op: string) => { noted.push(op); } };
+      const wrapped = wrapShadowEngine(stub, sink, { sampleRate: 0, writes: writes as never });
+      await (wrapped as unknown as { withReservedConnection: (cb: (c: any) => unknown) => Promise<unknown> }).withReservedConnection((c) => c.transaction(async (t: BrainEngine) => {
+        await t.putPage('a', {} as never);
+        await t.addLinksBatch([] as never);
+        await t.getPage('a');
+      }));
+      return { noted, compared };
+    };
+    expect(await run(true, true)).toEqual({ noted: ['putPage', 'addLinksBatch'], compared: ['putPage', 'addLinksBatch'] });
+    expect(await run(false, true)).toEqual({ noted: ['putPage', 'addLinksBatch'], compared: [] });
+    // A stopped shadow counts nothing on the lane either.
+    expect((await run(false, false)).noted).toEqual([]);
+  });
 });
