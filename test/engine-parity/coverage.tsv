@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2563/2599
+# covered: 2564/2601
 # lifecycle: 21/22
 # pages: 152/154
 # search: 8/8
@@ -80,6 +80,7 @@
 # entity_identities: 5/5
 # cli_reads_import: 26/26
 # wanted_links: 2/2
+# content_setup: 1/2
 # write_misc: 137/154
 # repair_bookkeeping: 59/59
 # write_attribution: 5/5
@@ -2084,6 +2085,8 @@ listStoredTimelineRows	cli_reads_import	yes	8	no	yes	yes	serves
 filterPagesAtRevision	cli_reads_import	yes	1	no	yes	yes	serves
 lockRegisteredSourceIds	wanted_links	yes	1	no	yes	yes	serves
 replaceWantedLinkRows	wanted_links	yes	10	no	yes	yes	serves
+readFreshContentDatabase	content_setup	no	0	no	-	-	-
+readContentSetupSource	content_setup	yes	1	no	yes	yes	serves
 listMarkdownPageSlugs	write_misc	yes	1	no	yes	yes	serves
 isSourceClaimed	write_misc	yes	5	no	yes	yes	serves
 readSourceState	write_misc	yes	22	no	yes	yes	serves

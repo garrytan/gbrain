@@ -74,6 +74,7 @@ pub mod chronicle_ledger;
 pub mod chronicle_state;
 pub mod chunk_queries;
 pub mod code_edges;
+pub mod content_setup;
 pub mod contradictions;
 pub mod cycle_window;
 #[cfg(test)]
