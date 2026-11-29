@@ -118,7 +118,7 @@ export const MIN_BENCH_PAIRS = 100;
 /** What a criterion 5 pass covers, said wherever write comparisons are shown (the shadow status line, this report). */
 export const WRITE_COVERAGE_LIMIT = 'a criterion 5 pass covers the pilot page and link writes only';
 /** The lane owner's wording for what criterion 5 leaves uncompared; the swap report appends it to the criterion 5 detail. */
-export const WRITE_COVERAGE_NAMED = 'Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink) only (#10350, #10360, #10382, #10390). Tag and alias writes (addTag, removeTag, pruneFrontmatterTags, addPageTagsById, setPageAliases) are compared apart: a difference fails criterion 5, and a match never counts toward the write bar. Chunk writes (sync and import) are not compared until the chunk-guard follow-up lands. These write types are not compared, or (tags, aliases) not all compared, and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.';
+export const WRITE_COVERAGE_NAMED = 'Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink) only (#10350, #10360, #10382, #10390). Chunk writes (sync and import) and tag and alias writes (addTag, removeTag, pruneFrontmatterTags, addPageTagsById, setPageAliases) are not compared until the family-compare follow-up lands; they never counted toward the write bar. These write types are not compared and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.';
 /**
  * The named write types and the `capability_missing_by_family` keys each one reads, in the order of WRITE_COVERAGE_NAMED. A key is the first table of the
  * sampled member (`writeFamily`, src/shadow/write-compare.ts), so a type's line reads only the writes whose first table it is; a key's line also reads its
@@ -274,7 +274,7 @@ function searchArms(r: Reader): Check {
 }
 
 /** The per-type lines for criterion 5: each named type with its sampled count, or "not sampled"; then every other sampled key; then the named loss. */
-function uncoveredWriteLines(byFamily: Record<string, unknown>, families: Record<string, FamilyResult> = {}, deferredChunks = 0): string[] {
+function uncoveredWriteLines(byFamily: Record<string, unknown>, families: Record<string, FamilyResult> = {}, deferredChunks = 0, deferredTagAlias = 0): string[] {
   const count = (k: string): number => { const n = byFamily[k]; return num(n) && n > 0 ? n : 0; };
   const named = new Set(WRITE_NAMED_TYPES.flatMap(([, keys]) => keys));
   const isNamed = (k: string): boolean => named.has(k) || named.has(k.split(':')[0]!) && !/^(pages|links):/.test(k);
@@ -283,7 +283,10 @@ function uncoveredWriteLines(byFamily: Record<string, unknown>, families: Record
     const seen = all.filter(count).map((k) => `${k} ${count(k)}`);
     const fam = keys.map((k) => families[k]).find((f) => f !== undefined);
     // Chunk writes are deferred (src/shadow/write-families.ts CHUNK_FAMILY_DEFERRED): their uncomparable count leads the chunks line.
-    const deferred = type === 'chunks' && deferredChunks > 0 ? `deferred ${deferredChunks} (chunk_family_deferred, not compared); ` : '';
+    // Tag and alias writes are deferred too (TAG_ALIAS_FAMILY_DEFERRED): one count for both families, since an uncomparable line names no family.
+    const deferred = type === 'chunks' && deferredChunks > 0 ? `deferred ${deferredChunks} (chunk_family_deferred, not compared); `
+      : type === 'tags' && deferredTagAlias > 0 ? `deferred ${deferredTagAlias} with aliases (tag_alias_family_deferred, not compared); `
+      : type === 'aliases' && deferredTagAlias > 0 ? 'deferred (tag_alias_family_deferred, counted on the tags line, not compared); ' : '';
     const compared = `${deferred}${fam ? `compared ${fam.comparable + fam.unexplained_difference} (unexplained ${fam.unexplained_difference}); not compared: ` : ''}`;
     return seen.length ? `${type}: ${compared}sampled ${all.reduce((n, k) => n + count(k), 0)} (${seen.join(', ')})` : `${type}: ${compared}not sampled`;
   });
@@ -322,8 +325,10 @@ function writeComparisons(r: Reader): Check {
   const named = Object.entries(byFamily).filter(([, n]) => num(n) && n > 0).map(([f, n]) => `${f} ${n}`);
   const limit = `${WRITE_COVERAGE_LIMIT}; ${WRITE_PGLITE_LIMIT}; ${WRITE_CLIENT_LIMIT}; every other write family is capability_missing${named.length ? ` (sampled so far: ${named.join(', ')})` : ''}; ${WRITE_SETTLE_LIMIT}; ${WRITE_COVERAGE_NAMED}`;
   const families = familyResults(r);
-  const deferred = r.peek<Record<string, unknown>>('write_comparisons.uncomparable_by_reason')?.chunk_family_deferred;
-  return { ...out, detail: out.detail ? `${out.detail}; ${limit}` : limit, lines: uncoveredWriteLines(typeof byFamily === 'object' && byFamily !== null ? byFamily : {}, families === 'unreadable' ? {} : families, num(deferred) && deferred > 0 ? deferred : 0) };
+  const reasons = r.peek<Record<string, unknown>>('write_comparisons.uncomparable_by_reason');
+  const positive = (n: unknown): number => num(n) && n > 0 ? n : 0;
+  return { ...out, detail: out.detail ? `${out.detail}; ${limit}` : limit, lines: uncoveredWriteLines(typeof byFamily === 'object' && byFamily !== null ? byFamily : {}, families === 'unreadable' ? {} : families,
+    positive(reasons?.chunk_family_deferred), positive(reasons?.tag_alias_family_deferred)) };
 }
 
 type FamilyResult = { comparable: number; unexplained_difference: number };

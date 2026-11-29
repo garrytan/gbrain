@@ -15,7 +15,7 @@ import { relationRead } from './seed.ts';
 import { MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, readBack, readBackText, writeFamily, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind, WRITE_MAP } from './write-map.ts';
-import { CHUNK_FAMILY_DEFERRED, FAMILY_REASONS, FAMILY_SKIPS, FAMILY_WRITES, MAX_FAMILY_SCOPE_BYTES, MAX_FENCE_XIDS, familyArgs, familyJudge, familyKey, familySourceMoved, familyTarget, inSavepoint, primaryFamilyBack, readFamilyPreimage, sealedUpsert, type FamilyLogEntry, type FamilyPre, type FamilyReadOut, type FamilyTable, type FamilyTarget } from './write-families.ts';
+import { CHUNK_FAMILY_DEFERRED, FAMILY_REASONS, FAMILY_SKIPS, FAMILY_WRITES, MAX_FAMILY_SCOPE_BYTES, MAX_FENCE_XIDS, familyArgs, familyJudge, familyKey, familySourceMoved, familyTarget, inSavepoint, primaryFamilyBack, readFamilyPreimage, sealedUpsert, TAG_ALIAS_FAMILY_DEFERRED, type FamilyLogEntry, type FamilyPre, type FamilyReadOut, type FamilyTable, type FamilyTarget } from './write-families.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL } from '../core/engine-sql/persistence-effect-worker.ts';
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
@@ -24,6 +24,11 @@ import { EFFECT_CLAIM_ROW_LOCK_SQL } from '../core/engine-sql/embedding-install.
 
 /** How long the preimage read may hold a sampled write. */
 export const PREIMAGE_TIMEOUT_MS = 2_000;
+/**
+ * Most read-backs one sampler runs at once; a sample past it is `readback_busy` and is not read back. The child holds at most 256 page and link samples (write-compare-child.ts WRITE_QUEUE_BOUND),
+ * so a read-back past that many would mostly be shed there anyway; one transaction's samples also stay inside MAX_FAMILY_SCOPE_BYTES.
+ */
+export const MAX_READBACKS = 256;
 /** Largest line one sample may send. */
 const MAX_SAMPLE_BYTES = 512 * 1024;
 
@@ -48,6 +53,8 @@ export interface WriteSamplerOptions {
   preimageTimeoutMs?: number;
   /** A seam for tests of the deferred chunk comparison: true lets chunk-family writes reach the chunk code. Production never sets it, so each sampled chunk write is uncomparable `chunk_family_deferred`. */
   chunkFamily?: boolean;
+  /** A seam for tests of the deferred tag and alias comparison: true lets tag and alias writes reach the family code. Production never sets it, so each sampled tag or alias write is uncomparable `tag_alias_family_deferred`. */
+  tagAliasFamily?: boolean;
 }
 /** What the sampler keeps of one outermost transaction (wrapper.ts hands it to every engine proxy of it): the writes it makes, in order, and the putPage samples it took. */
 export interface TxScope {
@@ -413,9 +420,12 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   const uncomparable = (op: string, reason: string): void => send({ t: 'write', op, outcome: 'uncomparable', reason });
   /** Read-backs still running; `abandoned` is set when settle() has counted one, so it sends nothing later (a sample is counted once). */
   const reading = new Set<{ abandoned: boolean; done: Promise<void> }>();
+  /** A read-back past MAX_READBACKS running at once is not started: the sample is `readback_busy`, so a burst of sampled writes never holds more than that many samples in memory. */
+  const busy = (name: string): boolean => { if (reading.size < MAX_READBACKS) return false; uncomparable(name, 'readback_busy'); return true; };
   /** Off the request path, and nothing in it may escape: an encode that throws (a segmented page's body getters) is one more uncomparable sample. */
   /** `own`: how much the sampled write itself moves the write counter (one follow batch; none in a transaction the follower does not see), so only a move beyond it is another write. */
   const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, result: unknown, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1): void => {
+    if (busy(name)) return;
     const sample = { abandoned: false, done: Promise.resolve() };
     sample.done = (async () => {
       try {
@@ -440,6 +450,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
    * answer other than the pin is `moved` too: a write by another process after the commit is never compared.
    */
   const familyBackAndSend = (engine: BrainEngine, name: string, encoded: unknown[], pre: FamilyPre, before: number | undefined, then: Array<[string, unknown[]]> = [], own = 1, pin?: string): void => {
+    if (busy(name)) return;
     const sample = { abandoned: false, done: Promise.resolve() };
     sample.done = (async () => {
       try {
@@ -462,6 +473,12 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
    * statements inside the preimage savepoint and be rolled back with it, so the write first waits for them, with every later call held behind the gate; one that does not
    * settle in time, or that runs a callback (a nested transaction), leaves the write unsampled through the savepoint (`in_transaction_busy`).
    */
+  /** Charges what a sample keeps until the commit to the transaction's budget (MAX_FAMILY_SCOPE_BYTES); past it the sample is `preimage_too_large` and keeps nothing. */
+  const charge = (scope: Scope, held: unknown[]): void => {
+    const bytes = heldBytes(held, MAX_FAMILY_SCOPE_BYTES - scope.famBytes);
+    if (scope.famBytes + bytes > MAX_FAMILY_SCOPE_BYTES) throw new Error('preimage_too_large');
+    scope.famBytes += bytes;
+  };
   const inTransaction = (scope: Scope, tx: BrainEngine, name: string, args: unknown[], run: () => unknown, fam?: FamilyTarget): Promise<unknown> => {
     const s: TxSample = { at: scope.log.length, key: fam ? '' : pageKey(name, args), op: name, ...(fam ? { fam: fam.table } : {}) };
     scope.samples.push(s);
@@ -479,6 +496,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         if (fam) { // earlier writes of the transaction are in the preimage, read on its connection; later ones are judged at the commit (familyJudge)
           encoded = encodeArgs(familyArgs(name, args), { left: CAPTURE_BUDGET_BYTES });
           if (!s.bad) {
+            charge(scope, [encoded]); // the encoded arguments the sample holds until its read-back, as well as its preimage rows
             const out: FamilyReadOut = { bytes: 0, budget: MAX_FAMILY_SCOPE_BYTES - scope.famBytes, fence: othersCanWrite(scope.root) };
             s.famPre = await readFamilyPreimage(scope.root, fam, Math.max(0, deadline - Date.now()), undefined, tx, out);
             scope.famBytes += out.bytes; s.lo = out.lo;
@@ -488,7 +506,12 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
           encoded = encodeArgs(args, { left: CAPTURE_BUDGET_BYTES });
           targets = pageRefs(name, args);
           if (targets.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
-          if (!s.bad) pre = await readPreimage(scope.root, name, targets, undefined, tx);
+          if (!s.bad) {
+            charge(scope, [args, encoded]); // the copied and encoded arguments the read-back holds until the commit
+            const read = await readPreimage(scope.root, name, targets, undefined, tx);
+            charge(scope, [read]); // and the preimage it read
+            pre = read;
+          }
         }
       } catch (error) { s.bad ??= whyNot(error); }
       let sent: unknown;
@@ -537,6 +560,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         if (!sampled) return run();
         // Chunk writes are not compared until the chunk-guard follow-up lands (write-families.ts): every member of the family, before any other rule.
         if (!o.chunkFamily && CHUNK_FAMILY_DEFERRED.has(name)) { uncomparable(name, 'chunk_family_deferred'); return run(); }
+        // Tag and alias writes wait for the same follow-up: sent at once, untouched, with no preimage, fence or read-back on the primary and no family line.
+        if (!o.tagAliasFamily && TAG_ALIAS_FAMILY_DEFERRED.has(name)) { uncomparable(name, 'tag_alias_family_deferred'); return run(); }
         const skip = FAMILY_SKIPS.get(name);
         if (skip) { send({ t: 'write', op: name, outcome: skip.outcome, ...(skip.outcome === 'capability_missing' ? { family: skip.key } : { reason: skip.key }) }); return run(); }
         // The seal stamp (every markdown import): the Rust store refuses the option, so the write is a missing capability, never replayed without it.

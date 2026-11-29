@@ -10,7 +10,9 @@
  *
  * Chunk writes are deferred: until the chunk-guard follow-up lands, every sampled write of the chunk family (CHUNK_FAMILY_DEFERRED, nine members)
  * is uncomparable `chunk_family_deferred` (write-capture.ts), never compared and never counted capability_missing. The chunk code below stays, gated
- * off; only a sampler built with the `chunkFamily` test seam reaches it. Tag and alias writes are compared.
+ * off; only a sampler built with the `chunkFamily` test seam reaches it. Tag and alias writes are deferred the same way: every sampled write of
+ * TAG_ALIAS_FAMILY_DEFERRED (five members) is uncomparable `tag_alias_family_deferred` before its family code runs, so it sends no shadow
+ * statement on the primary connection and no family line; only a sampler built with the `tagAliasFamily` test seam reaches the tag and alias code.
  *
  * Fail closed: every other member of these families is named here and counted with its reason (`FAMILY_SKIPS`), never compared.
  * Named gaps (docs/guides/engine-swap.md): the chunker_version seal stamp on the page is not read back; alias `case_sensitive` and `alias_text`
@@ -64,11 +66,17 @@ export const CHUNK_FAMILY_DEFERRED: ReadonlySet<string> = new Set([
   'upsertChunks', 'sealChunks', 'deleteChunks', 'deleteChunksExcept', 'moveChunkIndexes', 'sweepSegments',
   'invalidateStaleSignatureEmbeddings', 'invalidateContentDriftEmbeddings', 'stageSegmentChunks',
 ]);
+/**
+ * The five compared members of the tag and alias families. Each sampled one is uncomparable `tag_alias_family_deferred` (write-capture.ts), so no
+ * tag or alias write is compared until the family-compare follow-up lands. Their FAMILY_SKIPS siblings keep their own reasons.
+ */
+export const TAG_ALIAS_FAMILY_DEFERRED: ReadonlySet<string> = new Set(['addTag', 'removeTag', 'pruneFrontmatterTags', 'addPageTagsById', 'setPageAliases']);
 /** Reasons a family sample is uncomparable before it is sent (the family's own; the pilot's preimage reasons apply too). */
 export const FAMILY_REASONS: ReadonlySet<string> = new Set([
   'target_absent', 'chunk_embedding_column', 'family_target_unreadable', 'family_alias_columns', 'chunk_seal_partial', 'family_source_archived',
   'chunk_same_transaction_embedding', 'chunk_model_changed', 'family_unfenced', 'family_concurrent_write', 'family_fence_failed', 'family_args_unreadable',
   'family_alias_page_quarantined', 'family_alias_later_norm', 'chunk_family_deferred',
+  'tag_alias_family_deferred',
 ]);
 /** Most rows of one family a sample copies; a bigger write is uncomparable (`preimage_too_large`). */
 export const MAX_FAMILY_ROWS = 1_000;

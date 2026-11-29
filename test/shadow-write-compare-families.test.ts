@@ -23,7 +23,7 @@ import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { buildFollowStatus, renderFollowStatus } from '../src/shadow/follow-status.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { MAX_READBACKS, createWriteSampler } from '../src/shadow/write-capture.ts';
 import { createWriteComparer } from '../src/shadow/write-compare-child.ts';
 import type { WriteEvent } from '../src/shadow/write-compare.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -54,11 +54,11 @@ beforeEach(async () => { await resetPgliteState(primary); await fillSeedFixture(
 /**
  * The primary behind the write sampler at rate 1; `inbox` holds what a serving process would send the child. `gen` is the family write counter.
  * Chunk writes are deferred in production (`chunk_family_deferred`); the rig turns the `chunkFamily` seam on so the kept chunk comparison stays tested,
- * and `chunkFamily: false` is the production sampler.
+ * and `chunkFamily: false` is the production sampler. Tag and alias writes are deferred too (`tag_alias_family_deferred`): `tagAliasFamily` works the same way.
  */
-function rig(opts: { familyGeneration?: () => number; chunkFamily?: boolean } = {}) {
+function rig(opts: { familyGeneration?: () => number; chunkFamily?: boolean; tagAliasFamily?: boolean } = {}) {
   const inbox: WriteEvent[] = [];
-  const sampler = createWriteSampler({ rate: 1, chunkFamily: opts.chunkFamily ?? true, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, ...(opts.familyGeneration ? { familyGeneration: opts.familyGeneration, generation: opts.familyGeneration } : {}) } as never);
+  const sampler = createWriteSampler({ rate: 1, chunkFamily: opts.chunkFamily ?? true, tagAliasFamily: opts.tagAliasFamily ?? true, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, ...(opts.familyGeneration ? { familyGeneration: opts.familyGeneration, generation: opts.familyGeneration } : {}) } as never);
   const sink = { counters: newMirrorCounters(), offer: () => {}, active: () => true };
   const wrapped = wrapShadowEngine(primary, sink, { sampleRate: 0, writes: sampler }) as BrainEngine;
   return { inbox, wrapped, settle: () => sampler.settle(10_000) };
@@ -504,7 +504,7 @@ const person = (title: string, extra: Record<string, unknown> = {}) => ({ type: 
   test('only the second write sampled: the unsampled first embedding is in the preimage, and the sample is never a family difference', async () => {
     const seq = [1, 0]; let n = 0; // the first upsertChunks is not sampled, the second is
     const inbox: WriteEvent[] = [];
-    const sampler = createWriteSampler({ rate: 1, chunkFamily: true, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, random: () => (n < seq.length ? seq[n++]! : 1) } as never);
+    const sampler = createWriteSampler({ rate: 1, chunkFamily: true, tagAliasFamily: true, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, random: () => (n < seq.length ? seq[n++]! : 1) } as never);
     const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as BrainEngine;
     await wrapped.transaction(async (tx) => { await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(1))]); await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(2))]); });
     await sampler.settle(10_000);
@@ -717,6 +717,93 @@ describe('chunk writes are deferred: each of the nine members is uncomparable ch
   });
 });
 
+/**
+ * Tag and alias deferral (EMBER-lane14:1545-PST, option B).
+ * 1. Contract: each sampled write of the five tag and alias members is one uncomparable `tag_alias_family_deferred` line, sent before its family
+ *    code runs, inside a transaction or outside one: the primary connection sees exactly the statements the unwrapped engine sends for the same
+ *    calls (no preimage, no savepoint, no pre-commit fence, no read-back transaction), and the child gets no family line, so no probe runs.
+ *    The swap report never reads the deferral as capability_missing or as missing evidence in criterion 5.
+ * 2. Regression it catches: a deferred tag or alias write that still reads its preimage or fence on the caller's transaction (the p6 open
+ *    blockers stay out of production), or a deferral counted against the swap.
+ * 3. Existing tests cover the compared members with the `tagAliasFamily` seam on; none drives the production sampler on a tag or alias write.
+ * 4. Seams: `tagAliasFamily: false` is the production sampler; executeRaw and transaction are observed on the primary instance (PGLite
+ *    transaction engines inherit both from it).
+ */
+describe('tag and alias writes are deferred: each of the five members is uncomparable tag_alias_family_deferred and sends no shadow statement', () => {
+  /** Every executeRaw text and transaction open on the primary (and the transaction engines that inherit from it) while `body` runs. */
+  async function statementsOf(body: () => Promise<unknown>): Promise<string[]> {
+    const seen: string[] = [];
+    const target = primary as unknown as { executeRaw: Function; transaction: Function };
+    const realRaw = target.executeRaw; const realTx = target.transaction;
+    target.executeRaw = function observedRaw(this: unknown, sql: string, ...rest: unknown[]) { seen.push(`raw ${String(sql).replace(/\s+/g, ' ').trim()}`); return realRaw.call(this, sql, ...rest); };
+    target.transaction = function observedTx(this: unknown, ...rest: unknown[]) { seen.push('transaction'); return realTx.apply(this, rest); };
+    try { await body(); } finally { delete (primary as unknown as { executeRaw?: unknown }).executeRaw; delete (primary as unknown as { transaction?: unknown }).transaction; }
+    return seen;
+  }
+  const calls = (id: number): Array<[string, unknown[]]> => [
+    ['addTag', [ALICE, 'deferred-tag']],
+    ['removeTag', [ALICE, 'deferred-tag']],
+    ['pruneFrontmatterTags', [ALICE, ['deferred-keep']]],
+    ['addPageTagsById', [id, ['deferred-by-id']]],
+    ['setPageAliases', [ALICE, 'default', ['deferred-alias']]],
+  ];
+  const call = (e: BrainEngine, op: string, args: unknown[]) => (e as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[op]!(...args);
+  for (const inTx of [false, true]) {
+    test(`${inTx ? 'inside' : 'outside'} a transaction: five uncomparable tag_alias_family_deferred lines, no family line, and the statements of the unwrapped engine`, async () => {
+      const id = await pageId(ALICE);
+      const run = (e: BrainEngine) => inTx
+        ? e.transaction(async (tx) => { for (const [op, args] of calls(id)) await call(tx, op, args); })
+        : (async () => { for (const [op, args] of calls(id)) await call(e, op, args); })();
+      const plain = await statementsOf(() => run(primary));
+      const after = { tags: (await tagRows(ALICE)).map((r) => r.tag) };
+      await resetPgliteState(primary); await fillSeedFixture(primary); await primary.setConfig('search.contextual_retrieval', 'none');
+      const { inbox, wrapped, settle } = rig({ tagAliasFamily: false });
+      const shadowed = await statementsOf(async () => { await run(wrapped); await settle(); });
+      expect(shadowed).toEqual(plain);
+      expect(shadowed.filter((s) => s.includes('shadow'))).toEqual([]);
+      expect({ tags: (await tagRows(ALICE)).map((r) => r.tag) }).toEqual(after);
+      expect(evidence(inbox)).toEqual(calls(id).map(([op]) => [op, 'uncomparable', 'tag_alias_family_deferred']));
+      expect(inbox.filter((e) => (e as { fam?: unknown }).fam !== undefined)).toEqual([]);
+      expect(sampledOf(inbox)).toEqual([]);
+      if (!HAVE_ADDON) return;
+      const { counts } = await replay(inbox);
+      expect(counts).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 5, capability_missing: 0, uncomparable_by_reason: { tag_alias_family_deferred: 5 } });
+      expect(counts.capability_missing_by_family).toEqual({});
+      expect(counts.family_comparable ?? {}).toEqual({});
+      expect(counts.family_unexplained_difference ?? {}).toEqual({});
+    }, 120_000);
+  }
+  test('control: the same production sampler still samples a page write with a deferred tag write after it in one transaction', async () => {
+    const { inbox, wrapped, settle } = rig({ tagAliasFamily: false });
+    const cur = await primary.getPage(ALICE); const id = await pageId(ALICE);
+    await wrapped.transaction(async (tx) => {
+      await tx.putPage(ALICE, { type: cur!.type, title: cur!.title, compiled_truth: `${cur!.compiled_truth}\nDeferred beside.`, timeline: cur!.timeline ?? '' } as never);
+      await tx.addPageTagsById(id, ['deferred-beside']); // a later write the page sample allows (write-capture.ts LATER_WRITES)
+    });
+    await settle();
+    expect(evidence(inbox)).toEqual([['addPageTagsById', 'uncomparable', 'tag_alias_family_deferred'], ['putPage', 'sampled', null]]); // the page sample is sent after the commit
+  });
+  test('the swap report never reads a family deferral as capability_missing or as missing: criterion 5 passes and the tags and aliases lines lead with it', () => {
+    const doc = { write_comparisons: { state: 'measured', sample_rate: 1, comparable: 1_000, unexplained_difference: 0, uncomparable: 12, capability_missing: 0, capability_missing_by_family: {},
+      uncomparable_by_reason: { chunk_family_deferred: 7, tag_alias_family_deferred: 5 }, family_compare: 1, families: {} } } as unknown as ShadowStatus;
+    const row = evaluateReadiness(doc, NOW).criteria.find((c) => c.n === 5)!;
+    expect(row.state).toBe('pass');
+    expect(row.lines).toContain('chunks: deferred 7 (chunk_family_deferred, not compared); not sampled');
+    expect(row.lines).toContain('tags: deferred 5 with aliases (tag_alias_family_deferred, not compared); not sampled');
+    expect(row.lines).toContain('aliases: deferred (tag_alias_family_deferred, counted on the tags line, not compared); not sampled');
+    expect(JSON.stringify(row)).not.toContain('capability_missing_by_family');
+    expect(row.detail).not.toMatch(/sampled so far: .*(tags|page_aliases)/);
+    expect(row.detail).not.toContain('no evidence');
+  });
+  test('control: without a deferral the tags and aliases lines say nothing about it', () => {
+    const doc = { write_comparisons: { state: 'measured', sample_rate: 1, comparable: 1_000, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: {},
+      uncomparable_by_reason: {}, family_compare: 1, families: {} } } as unknown as ShadowStatus;
+    const row = evaluateReadiness(doc, NOW).criteria.find((c) => c.n === 5)!;
+    expect(row.lines).toContain('tags: not sampled');
+    expect(row.lines).toContain('aliases: not sampled');
+  });
+});
+
 describe('a sampled write runs the arguments as they were at the call (B19)', () => {
   test('a caller array changed after the call does not change the committed tags, nor the sample', async () => {
     const id = await pageId(ALICE);
@@ -788,7 +875,7 @@ describe('a sampled write runs the arguments as they were at the call (B19)', ()
   });
 });
 
-describe('a store the transaction handed out never loses a write to a sample (p6 outside voice 1)', () => {
+describe('guards, passing on master too: a store the transaction handed out never loses a write to a sample (p6 outside voice 1)', () => {
   /** Holds the first preimage read of a sampled family write open (its savepoint still open) until `release` runs; `reached` resolves when it is there. */
   function holdPreimage() {
     let reached!: () => void; let release!: () => void; let hooked = false;
@@ -842,6 +929,60 @@ describe('a store the transaction handed out never loses a write to a sample (p6
     });
     expect(await primary.getConfig('ov1.setting')).toBe('after');
   });
+  /** A putPage of Alice with one more line; the page is read before the transaction (PGLite has one connection, so a read on `primary` waits behind it). */
+  const pageEdit = async () => { const cur = await primary.getPage(ALICE); return (tx: BrainEngine, note: string) => tx.putPage(ALICE, { type: cur!.type, title: cur!.title, compiled_truth: `${cur!.compiled_truth}\n${note}`, timeline: cur!.timeline ?? '' } as never); };
+  /** Holds the first statement that carries `marker` until `release` runs. */
+  function holdStatement(marker: string) {
+    let reached!: () => void; let release!: () => void; let hooked = false;
+    const at = new Promise<void>((r) => { reached = r; }); const go = new Promise<void>((r) => { release = r; });
+    const real = primary.executeRaw;
+    (primary as unknown as { executeRaw: unknown }).executeRaw = async function held(this: unknown, sql: string, ...rest: unknown[]) {
+      const out = await (real as Function).call(this, sql, ...rest);
+      if (!hooked && typeof sql === 'string' && sql.includes(marker)) { hooked = true; reached(); await go; }
+      return out;
+    };
+    return { at, release, restore: () => { delete (primary as unknown as { executeRaw?: unknown }).executeRaw; } };
+  }
+  test('a store taken before a sampled page write: the config swap and the page commit, and the page sample opens no savepoint (uncomparable)', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await primary.setConfig('ov1.page', 'before');
+    const edit = await pageEdit();
+    const hold = holdStatement('shadow write preimage');
+    try {
+      await wrapped.transaction(async (tx) => {
+        const store = await tx.writerAdminStore();
+        const page = edit(tx, 'OV1 page edit.');
+        await Promise.race([hold.at, page]);
+        await store.swapConfigValue('ov1.page', 'after', 'before');
+        hold.release();
+        await page;
+      });
+    } finally { hold.restore(); }
+    await settle();
+    expect(await primary.getConfig('ov1.page')).toBe('after');
+    expect((await primary.getPage(ALICE))!.compiled_truth).toContain('OV1 page edit.');
+    expect(evidence(inbox).filter((e) => e[0] === 'putPage')).toEqual([['putPage', 'uncomparable', 'tx_store_escaped']]);
+  });
+  test('a store getter called while a sampled page write holds its preimage savepoint: the config swap commits', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await primary.setConfig('ov1.page.during', 'before');
+    const edit = await pageEdit();
+    const hold = holdStatement('shadow write preimage');
+    try {
+      await wrapped.transaction(async (tx) => {
+        const page = edit(tx, 'OV1 during edit.');
+        await Promise.race([hold.at, page]);
+        const store = tx.writerAdminStore();
+        hold.release();
+        await (await store).swapConfigValue('ov1.page.during', 'after', 'before');
+        await page;
+      });
+    } finally { hold.restore(); }
+    await settle();
+    expect(await primary.getConfig('ov1.page.during')).toBe('after');
+    expect((await primary.getPage(ALICE))!.compiled_truth).toContain('OV1 during edit.');
+    expect(evidence(inbox).filter((e) => e[0] === 'putPage')).toEqual([['putPage', 'uncomparable', 'tx_store_escaped']]);
+  });
 });
 
 describe('a later alias replacement the read-back cannot show is never compared (B23)', () => {
@@ -871,7 +1012,7 @@ describe('the arguments a transaction keeps for a family replay stay inside its 
   /** Only the first write of the transaction is sampled; every later one is noted, and its arguments kept while the sample is live. */
   const firstOnly = () => {
     const inbox: WriteEvent[] = []; let n = 0;
-    const sampler = createWriteSampler({ rate: 1, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, random: () => (n++ === 0 ? 0 : 1) } as never);
+    const sampler = createWriteSampler({ rate: 1, tagAliasFamily: true, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, random: () => (n++ === 0 ? 0 : 1) } as never);
     const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as BrainEngine;
     return { inbox, wrapped, settle: () => sampler.settle(10_000) };
   };
@@ -913,6 +1054,66 @@ describe('the arguments a transaction keeps for a family replay stay inside its 
     await settle();
     expect(evidence(inbox)).toEqual([['addPageTagsById', 'sampled', null]]);
     expect(JSON.stringify(sampledOf(inbox)[0]!.then)).toContain('b24-late');
+  }, 60_000);
+});
+
+describe('a transaction\'s page samples stay inside its budget: arguments and preimage are charged (OV4)', () => {
+  /** A body of `size` characters: twice that in bytes held as the argument or the preimage row (and about as much again encoded); a sample line past 512 KB is not sent, so the sent ones stay under it. */
+  const big = (n: number, size = 200_000): string => `ov4 ${n} ` + 'p'.repeat(size);
+  const statuses = (inbox: WriteEvent[]) => evidence(inbox).filter((e) => e[0] === 'putPage').map((e) => e[2] ?? 'sampled');
+  test('eight large page writes in one transaction: the samples past the budget are preimage_too_large and keep nothing; every page commits', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { for (let i = 0; i < 8; i++) await tx.putPage(`notes/ov4-${i}`, { type: 'note', title: `OV4 ${i}`, compiled_truth: big(i), timeline: '' } as never); });
+    await settle();
+    const got = statuses(inbox);
+    expect(got.length).toBe(8);
+    expect(got.filter((r) => r === 'preimage_too_large').length).toBeGreaterThan(0);
+    expect(got.filter((r) => r === 'sampled').length).toBeGreaterThan(0);
+    for (let i = 0; i < 8; i++) expect((await primary.getPage(`notes/ov4-${i}`))!.compiled_truth).toBe(big(i));
+  }, 60_000);
+  test('small writes to eight large pages: the preimages are charged, and the samples past the budget are preimage_too_large', async () => {
+    for (let i = 0; i < 8; i++) await primary.putPage(`notes/ov4-pre-${i}`, { type: 'note', title: `OV4 ${i}`, compiled_truth: big(i, 300_000), timeline: '' } as never);
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { for (let i = 0; i < 8; i++) await tx.putPage(`notes/ov4-pre-${i}`, { type: 'note', title: `OV4 ${i} edited`, compiled_truth: 'short', timeline: '' } as never); });
+    await settle();
+    const got = statuses(inbox);
+    expect(got.length).toBe(8);
+    expect(got.filter((r) => r === 'preimage_too_large').length).toBeGreaterThan(0);
+    for (let i = 0; i < 8; i++) expect((await primary.getPage(`notes/ov4-pre-${i}`))!.compiled_truth).toBe('short');
+  }, 60_000);
+  test('control: eight small page writes in one transaction are all sampled', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { for (let i = 0; i < 8; i++) await tx.putPage(`notes/ov4-small-${i}`, { type: 'note', title: `OV4 ${i}`, compiled_truth: `small ${i}`, timeline: '' } as never); });
+    await settle();
+    expect(statuses(inbox)).toEqual(new Array(8).fill('sampled'));
+  }, 60_000);
+});
+
+describe('a sampler runs at most MAX_READBACKS read-backs at once; one past it is readback_busy (OV6)', () => {
+  /** Holds every read-back (its getLinks call on the primary) until `release` runs. */
+  function holdReadBacks() {
+    let release!: () => void; const go = new Promise<void>((r) => { release = r; });
+    const real = primary.getLinks;
+    (primary as unknown as { getLinks: unknown }).getLinks = async function held(this: unknown, ...a: unknown[]) { await go; return (real as Function).apply(this, a); };
+    return { release, restore: () => { delete (primary as unknown as { getLinks?: unknown }).getLinks; } };
+  }
+  test('MAX_READBACKS + 3 sampled page writes while every read-back is held: 3 are readback_busy, the rest are sampled, and every page commits', async () => {
+    const { inbox, wrapped, settle } = rig();
+    const n = MAX_READBACKS + 3;
+    const hold = holdReadBacks();
+    try {
+      for (let i = 0; i < n; i++) await wrapped.putPage(`notes/ov6-${i}`, { type: 'note', title: `OV6 ${i}`, compiled_truth: `ov6 ${i}`, timeline: '' } as never);
+    } finally { hold.release(); hold.restore(); }
+    await settle();
+    const got = evidence(inbox).filter((e) => e[0] === 'putPage');
+    expect(got.filter((e) => e[2] === 'readback_busy').length).toBe(3);
+    expect(got.filter((e) => e[1] === 'sampled').length).toBe(MAX_READBACKS);
+    for (let i = 0; i < n; i++) expect((await primary.getPage(`notes/ov6-${i}`))!.title).toBe(`OV6 ${i}`);
+  }, 60_000);
+  test('control: the same writes with nothing held are all sampled', async () => {
+    const { inbox, wrapped, settle } = rig();
+    for (let i = 0; i < MAX_READBACKS + 3; i++) { await wrapped.putPage(`notes/ov6c-${i}`, { type: 'note', title: `OV6 ${i}`, compiled_truth: `ov6 ${i}`, timeline: '' } as never); await settle(); }
+    expect(evidence(inbox).filter((e) => e[0] === 'putPage').every((e) => e[1] === 'sampled')).toBe(true);
   }, 60_000);
 });
 

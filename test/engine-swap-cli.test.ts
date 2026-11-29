@@ -258,7 +258,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
   });
 
   test('the sentence, the guide and the named loss are pinned', () => {
-    expect(WRITE_COVERAGE_NAMED).toBe('Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink) only (#10350, #10360, #10382, #10390). Tag and alias writes (addTag, removeTag, pruneFrontmatterTags, addPageTagsById, setPageAliases) are compared apart: a difference fails criterion 5, and a match never counts toward the write bar. Chunk writes (sync and import) are not compared until the chunk-guard follow-up lands. These write types are not compared, or (tags, aliases) not all compared, and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.');
+    expect(WRITE_COVERAGE_NAMED).toBe('Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink) only (#10350, #10360, #10382, #10390). Chunk writes (sync and import) and tag and alias writes (addTag, removeTag, pruneFrontmatterTags, addPageTagsById, setPageAliases) are not compared until the family-compare follow-up lands; they never counted toward the write bar. These write types are not compared and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.');
     const guide = readFileSync(join(import.meta.dir, '..', 'docs', 'guides', 'engine-swap.md'), 'utf8');
     expect(guide).toContain(WRITE_COVERAGE_NAMED);
     expect(guide).toContain(NAMED_LOSS);
