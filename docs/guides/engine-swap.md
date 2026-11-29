@@ -77,9 +77,10 @@ under `.gbrain/engine-swap/`) before the next starts:
 3. **Verify.** A final reconcile copies anything the shadow missed, the Rust id counters are raised to at least the old
    brain's highest ids (sequence values included), a second reconcile must find nothing left to repair, the fingerprint
    probe must pass, and every copied relation must have the same row count and digest on both engines.
-4. **Switch and probe.** The config file is switched to the Rust store, then a fresh `gbrain` process opens the brain
-   the normal way and must report the Rust engine at that store. Only then does the run report success. If the probe
-   fails, the config is put back at once.
+4. **Switch and probe.** The Rust store gets a write fence ([the write fence](#write-fence)), the config file is
+   switched to the Rust store, then a fresh `gbrain` process opens the brain the normal way and must report the Rust
+   engine at that store. Only then is the store fence lifted and the run reports success. If the probe fails, the
+   config is put back at once and both engines stay fenced, so nothing written during the wait is lost.
 
 A run that stops (a kill, a full disk, a failed digest, a failed probe) keeps its last state and a diagnostic id;
 `--status` shows them and `--resume` continues. Until the switch, the old engine keeps authority.
@@ -110,6 +111,31 @@ When the config file holds the Postgres `database_url`, the switch moves it into
 `--resume` re-checks what the previous steps left (the checkpoint hash, the fence) and continues from the recorded
 state. A checkpoint file the run wrote but never recorded is replaced, never trusted. A second run of the same brain
 is refused while one is recorded and not finished.
+
+A run killed after the config named the Rust store resumes the same way: `--resume` finds the run by its store,
+reopens the old engine from the run record (and the saved private route of a Postgres brain), and finishes. It reads
+the store fence first: no fence (a run recorded before the fence existed) means fence, then probe; a fence still in
+place means probe again; a fence the probe already lifted means the probe passed, so the run only finishes and never
+rolls back. The probe on resume is the same fresh-process probe; a config change before `--resume` does not change it.
+
+<a id="write-fence"></a>
+### The write fence on the Rust store
+
+From just before the switch until the route probe passes, the Rust store refuses every write with
+`engine_swap_write_fenced`, in every process that opens it: a cron sync, a served writer or a second `gbrain`.
+Reads still work, and the probe only reads. The fence is a marker inside the store, bound to the run, so it survives
+a kill and a restart.
+
+- After the probe passes, the run marks the fence `accepted` (writes are admitted again) before it marks the old
+  engine cut over. `accepted` is the proof the probe passed.
+- When the probe fails, the config goes back to the old engine and the store fence stays. The old engine is fenced
+  too, so no write lands anywhere until `--resume` finishes the run.
+- A store that another run still fences refuses the switch; nothing changes.
+
+A refused write wrote nothing (a compound operation may have made earlier writes). The error names the operation and
+the run. Read the run on the brain's host with `gbrain engine swap --status --json`, then finish it there with
+`gbrain engine swap --to rust --resume`; retry the write after the run reports `succeeded`. A remote client cannot
+finish the run: tell the brain's operator.
 
 <a id="fingerprint-rule"></a>
 ### The fingerprint rule
