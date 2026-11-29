@@ -6,7 +6,9 @@
 //! the switch: one marker record, `engine_swap.fence`, that names the run.
 //!
 //! - `fenced`: every write through [`crate::Store::write`] is refused with `engine_swap_write_fenced`,
-//!   except the swap run's own calls here (they carry the run on the thread for the one write).
+//!   except the swap run's own calls (its fence calls here, and the calls it makes under [`with_run`]),
+//!   and renewals of what was taken before the fence ([`renewal`]): a live lease's renewal and release,
+//!   and a consumer row's renewal. A new lease take and a new consumer row are refused.
 //! - `accepted`: the probe passed and the run recorded it; writes go through again. The record stays as
 //!   proof that the probe passed, so a resume after a kill finishes the run and never rolls it back.
 //!
@@ -24,7 +26,7 @@ use crate::error::{ENGINE_SWAP_WRITE_FENCED, INVALID_ARGUMENT, INVALID_STATE, Re
 use crate::kv::KvRead;
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// The meta record name the marker lives under.
 pub const SWAP_FENCE_RECORD: &str = "engine_swap.fence";
@@ -45,49 +47,109 @@ pub struct SwapFence {
 }
 
 thread_local! {
-    /// The swap run whose own fence call is writing on this thread, for that one write.
+    /// The swap run whose own calls are writing on this thread: its fence calls, and a whole call the
+    /// run makes under [`with_run`] (the N-API handle's `withSwapRun`, the run's probe token).
     static RUN: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// True while a renewal of something taken before the fence runs on this thread ([`renewal`]).
+    static RENEWAL: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Clears the thread's run when the fence call ends, even on an early return.
-struct RunScope;
+/// Puts the thread's run back as it was when the scope ends, even on an early return or an unwind,
+/// so scopes nest.
+struct RunScope(Option<String>);
 
 impl RunScope {
-    fn open(run_id: &str) -> Self {
-        RUN.with(|r| *r.borrow_mut() = Some(run_id.to_string()));
-        RunScope
+    fn open(run_id: Option<&str>) -> Self {
+        RunScope(RUN.with(|r| r.replace(run_id.map(str::to_string))))
     }
 }
 
 impl Drop for RunScope {
     fn drop(&mut self) {
-        RUN.with(|r| *r.borrow_mut() = None);
+        let previous = self.0.take();
+        RUN.with(|r| *r.borrow_mut() = previous);
     }
+}
+
+/// Runs `f` as swap run `run_id`'s own call: its writes pass that run's fence (and only that run's).
+/// `None` runs `f` as no run. The run is put back as it was after `f`.
+pub fn with_run<T>(run_id: Option<&str>, f: impl FnOnce() -> T) -> T {
+    let _run = RunScope::open(run_id);
+    f()
+}
+
+/// Puts the renewal flag back as it was when the scope ends.
+struct RenewalScope(bool);
+
+impl Drop for RenewalScope {
+    fn drop(&mut self) {
+        RENEWAL.with(|r| r.set(self.0));
+    }
+}
+
+/// Runs `f`, a renewal of something its caller took before the fence (a live lease, the caller's own
+/// consumer row), past the fence (condition B of the swap fence ruling). `f` must write only when what
+/// it renews is still live and held by its caller: it never takes anything new. A take inside it
+/// checks [`refuse_new`] itself.
+pub(crate) fn renewal<T>(f: impl FnOnce() -> T) -> T {
+    let _scope = RenewalScope(RENEWAL.with(|r| r.replace(true)));
+    f()
 }
 
 fn read(read: &dyn KvRead) -> Result<Option<SwapFence>> {
     get_json(read, &keys::meta(SWAP_FENCE_RECORD))
 }
 
-/// Refuses the write when the store is fenced for a run other than the one this thread carries. Called by
-/// `write_chain` before every `Store::write` run, on the run's own transaction.
-pub(crate) fn check(tx: &dyn KvRead) -> Result<()> {
+/// The fence that refuses a write on this thread: a `fenced` marker for a run other than the one this
+/// thread carries.
+fn refusing(tx: &dyn KvRead) -> Result<Option<SwapFence>> {
     let Some(fence) = read(tx)? else {
-        return Ok(());
+        return Ok(None);
     };
-    if fence.state != SwapFenceState::Fenced {
-        return Ok(());
+    if fence.state != SwapFenceState::Fenced
+        || RUN.with(|r| r.borrow().as_deref() == Some(fence.run_id.as_str()))
+    {
+        return Ok(None);
     }
-    if RUN.with(|r| r.borrow().as_deref() == Some(fence.run_id.as_str())) {
-        return Ok(());
-    }
-    Err(StoreError::new(
+    Ok(Some(fence))
+}
+
+fn refused(fence: &SwapFence) -> StoreError {
+    StoreError::new(
         ENGINE_SWAP_WRITE_FENCED,
         format!(
             "engine swap run {} fences this store until its route probe passes; nothing was written",
             fence.run_id
         ),
-    ))
+    )
+}
+
+/// Refuses the write when the store is fenced for a run other than the one this thread carries, unless
+/// it is a [`renewal`]. Called by `write_chain` before every `Store::write` run, on the run's own
+/// transaction.
+pub(crate) fn check(tx: &dyn KvRead) -> Result<()> {
+    if RENEWAL.with(Cell::get) {
+        return Ok(());
+    }
+    match refusing(tx)? {
+        Some(fence) => Err(refused(&fence)),
+        None => Ok(()),
+    }
+}
+
+/// Inside a [`renewal`]: refuses taking something new (a new consumer row) while the store is fenced,
+/// on the same transaction.
+pub(crate) fn refuse_new(tx: &dyn KvRead) -> Result<()> {
+    match refusing(tx)? {
+        Some(fence) => Err(refused(&fence)),
+        None => Ok(()),
+    }
+}
+
+/// True while the store is fenced for a run other than this thread's: a renewal skips its cleanup
+/// (deleting other processes' lapsed rows) then.
+pub(crate) fn fenced(tx: &dyn KvRead) -> Result<bool> {
+    Ok(refusing(tx)?.is_some())
 }
 
 fn valid_run(run_id: &str) -> Result<()> {
@@ -131,7 +193,7 @@ impl Store {
         valid_run(run_id)?;
         // Another run's fence refuses this write in `check` before the closure runs: name it here first.
         self.refuse_other_fence(run_id)?;
-        let _run = RunScope::open(run_id);
+        let _run = RunScope::open(Some(run_id));
         self.write(|tx| {
             match read(&*tx)? {
                 Some(f) if f.run_id == run_id => return Ok(f),
@@ -157,7 +219,7 @@ impl Store {
     pub fn accept_swap_fence(&self, run_id: &str) -> Result<SwapFence> {
         valid_run(run_id)?;
         self.refuse_other_fence(run_id)?;
-        let _run = RunScope::open(run_id);
+        let _run = RunScope::open(Some(run_id));
         self.write(|tx| match read(&*tx)? {
             Some(f) if f.run_id == run_id => {
                 let fence = SwapFence {

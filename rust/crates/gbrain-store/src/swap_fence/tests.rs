@@ -183,3 +183,23 @@ fn an_explicit_transaction_open_before_the_install_finishes_first_and_every_late
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+#[test]
+fn a_call_made_as_the_run_writes_past_its_fence_only_and_nested_scopes_restore_the_outer_run() {
+    let d = dir("swap-fence-with-run");
+    let store = open(&d, false);
+    store.install_swap_fence("run-w").unwrap();
+    fenced(put(&store, "notes/outside"));
+    with_run(Some("run-w"), || put(&store, "notes/as-the-run")).unwrap();
+    fenced(with_run(Some("run-other"), || put(&store, "notes/other-run")));
+    with_run(Some("run-w"), || {
+        fenced(with_run(None, || put(&store, "notes/inner-no-run")));
+        // The inner scope ended: this thread is the run again.
+        put(&store, "notes/outer-again").unwrap();
+    });
+    fenced(put(&store, "notes/after-the-scope"));
+    // A renewal scope ends with its call too.
+    renewal(|| put(&store, "notes/in-a-renewal")).unwrap();
+    fenced(put(&store, "notes/after-the-renewal"));
+    let _ = std::fs::remove_dir_all(&d);
+}
