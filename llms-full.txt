@@ -6321,8 +6321,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   Rust store layout: [rust/docs/store/seed.md](../rust/docs/store/seed.md).
 - **Managed storage: seeded, not refused.** Shadow mode gathers evidence on managed brains too; only the swap
   refuses them (`engine_swap_refused`, reason `managed_storage`, which `gbrain engine swap` still returns and shadow mode
-  never does). `seed` and `seed --json` run on a managed brain and copy it like any other. Right before its snapshot, in
-  a statement of its own so a failed read cannot abort the snapshot, `seed` reads one row, `persistence_brain.enabled`,
+  never does). `seed` and `seed --json` run on a managed brain and copy it like any other. Before it copies anything,
+  in a statement of its own so a failed read cannot abort the seed, `seed` reads one row, `persistence_brain.enabled`,
   and records `storage: { managed, checked_at, reason? }` in `seed.json`. A managed brain prints `storage: this brain
   cannot swap while it uses managed storage`; `managed` is `false` for an unmanaged brain (no line). A mode that cannot be
   read once the brain is open (the row is missing or malformed) does not stop the seed: it prints
