@@ -456,6 +456,14 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'summarizeSubagentToolExecutions', 'supersedingPageSlugs', 'sweepJournalChunk', 'takeProposalCached',
   'tallyAccessReadsOfPages', 'traverseGraph', 'traversePaths', 'traversePathsDetailed', 'vacuumPurgedTables',
   'wordLexemes', 'writePageViewDigest',
+  // Batch 17 folds after the writer gate: owner-socket typed reads, write-free by test/rust-owner-ipc-read-classes.test.ts.
+  'countAbandonedTakes', 'countAppliedTakeGrades', 'countContextualCoverage', 'hasNewQuestionFacts',
+  'hasOAuthBoundSourceColumn', 'hasSharedSkillPack', 'isSharedSkillPackMember', 'listAdoptedSkillPackSourceIds',
+  'listDanglingOAuthClients', 'listForeignHostBindings', 'listGraduationEffectRecoveries',
+  'listGraduationPendingRequests', 'listGraduationTopologyRecoveries', 'listPreviewHashCheckpoints',
+  'listQuestionEvidenceFacts', 'listSchemaPackSourceOverrides', 'probeSlugSources', 'readGuestDeleteCheck',
+  'readGuestPromotionKept', 'readGuestRefPages', 'readLastSyncJob', 'readPageFileAliases',
+  'readPageTombstoneSourcePath', 'readSharedSkillPackRow', 'selectClaimableLaneHead',
 ]);
 
 
@@ -622,6 +630,9 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writePageExtractionReceipt', 'writePageLabelGuard', 'writeReasonPurgeTombstones', 'writeSharedSkillPolicy',
   'writeSharedSkillRevision', 'writeSourceSyncHeartbeat', 'writeSourceUpstreamObservation', 'writeSyncAdmissionStamp',
   'writeSyncPassRow', 'writeTextProjectionSeal', 'writeTrustScanCursor', 'writerAdminStore', 'writerReleaseStore',
+  // Batch 17 folds after the writer gate: members that write or refresh store state.
+  'chargeTransientInterruption', 'claimEffectRecovery', 'groupPublishStore', 'linkGuestPromotion',
+  'reclaimReleasedWrite', 'refreshStore', 'runSyncStatement', 'stampLaneHeadClaim',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

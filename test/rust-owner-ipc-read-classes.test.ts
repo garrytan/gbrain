@@ -111,6 +111,13 @@ const SQL_WRITE = new RegExp(
   '\\b(INSERT\\s+INTO|UPDATE\\b[^;`]{0,160}?\\bSET|DELETE\\s+FROM|TRUNCATE\\s|nextval\\s*\\(|MERGE\\s+INTO|ON\\s+CONFLICT|'
   + 'CREATE\\s+(?:TABLE|INDEX)|ALTER\\s+(?:TABLE|INDEX)|DROP\\s+(?:TABLE|INDEX|FUNCTION)|REFRESH\\s+MATERIALIZED|VACUUM|REINDEX|'
   + 'CREATE\\s+OR\\s+REPLACE|COPY\\s+\\w+\\s+FROM)', 'i');
+/**
+ * The literal with every whole-line SQL comment (`--` first on its line) blanked to spaces, so offsets and lines stay put:
+ * a comment is not a statement (master's contextual-coverage count says "a reindex DB fallback" in one).
+ */
+function sqlCode(text: string): string {
+  return text.replace(/^([ \t]*)--[^\n]*/gm, (line, indent: string) => indent + ' '.repeat(line.length - indent.length));
+}
 const SQL_LOCK = /\bFOR\s+(?:NO\s+KEY\s+)?(?:UPDATE|SHARE)\b|pg_(?:try_)?advisory\w*lock\w*/i;
 
 interface Literal { file: string; line: number; text: string }
@@ -229,7 +236,7 @@ function scanSql(ix: SqlIndex, member: string): { writes: Hit[]; locks: Hit[]; r
   const scan = (lits: Literal[], chain: string[]) => {
     for (const l of lits) {
       for (const [re, into] of [[SQL_WRITE, writes], [SQL_LOCK, locks]] as const) {
-        const m = re.exec(l.text);
+        const m = re.exec(sqlCode(l.text));
         if (m) into.push({ member, sql: m[0].replace(/\s+/g, ' '), at: `${l.file}:${l.line + lineAt(l.text, m.index) - 1}`, chain });
       }
     }
@@ -547,6 +554,12 @@ describe('every member listed as an owner-socket read runs no write', () => {
     }).sort();
     expect(lockOnly).toEqual([...LOCK_ONLY_READS].sort());
   }, 120_000);
+
+  test('a whole-line SQL comment is not a statement, and a statement line still counts', () => {
+    expect(SQL_WRITE.test(sqlCode('SELECT 1\n  -- a reindex DB fallback can clear it\nFROM t'))).toBe(false);
+    expect(SQL_WRITE.test(sqlCode('SELECT 1; -- note\nREINDEX TABLE t'))).toBe(true);
+    expect(sqlCode('a\n  -- b\nc')).toBe('a\n      \nc');
+  });
 
   test('the allow-list names only listed reads and gives a reason for each', () => {
     for (const [member, reason] of Object.entries(UNRESOLVED_OK)) {
