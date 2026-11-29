@@ -3,17 +3,19 @@
  * status document (`gbrain engine shadow status --json`, S3) to a verdict and one row per criterion.
  *
  * Fail closed: a missing or malformed field is `missing` and the verdict is NOT READY; a criterion is never omitted and
- * never passes on missing evidence. There is no override. Criterion 8 (speed) is measured and reported, never gating:
+ * never passes on missing evidence. The one value a policy sets is criterion 1's minimum shadow duration: the caller
+ * passes the policy in force (policy.ts `policyInForce`), and without one the design's default of 14 days applies.
+ * Criterion 8 (speed) is measured and reported, never gating:
  * D23 (the maintainer's C1 ruling of 2026-11-19) makes the speed bar gate only turning Rust on by default, not the
  * opt-in swap.
  */
-import { DEFAULT_SHADOW_MIN_DAYS } from './policy.ts';
+import { effectiveShadowMin, policyInForce, READINESS_POLICY, shadowMinLine, type PolicyInForce } from './policy.ts';
 import type { SwapRefusalReason } from './refusals.ts';
 
 /** The fields S5a reads; S3 owns the document. Counts are epoch-scoped totals unless the name says otherwise. */
 export interface ShadowStatus {
   epoch_id?: string;
-  /** ISO time the current epoch started; criterion 1 counts 14 days from it. */
+  /** ISO time the current epoch started; criterion 1 counts the minimum in force (14 days by default) from it. */
   epoch_started_at?: string;
   follower?: {
     state?: string;
@@ -101,7 +103,7 @@ export interface CriterionRow {
   detail: string;
   /** Criterion 8 only: measured and reported, never gating (D23). */
   gating: boolean;
-  /** Criterion 5 only: one line per write type it does not compare, then the named loss. The text report prints them under the row; `detail` is unchanged. */
+  /** Criterion 1: the minimum in force and its source. Criterion 5: one line per write type it does not compare, then the named loss. The text report prints them under the row; `detail` is unchanged. */
   lines?: string[];
 }
 
@@ -114,8 +116,6 @@ export interface ReadinessVerdict {
   missing_fields: string[];
 }
 
-/** Criterion 1's minimum shadow duration: the readiness policy's default (policy.ts, frozen for the Dec 1 swap). */
-export const MIN_SHADOW_DAYS = DEFAULT_SHADOW_MIN_DAYS;
 export const MAX_LAG_P99_MS = 60_000;
 export const MIN_CLEAN_RECONCILES = 3;
 /**
@@ -237,7 +237,7 @@ function cleanPassAge(at: unknown, now: Date): number | string {
   return age;
 }
 
-function shadowDuration(r: Reader, now: Date): Check {
+function shadowDuration(r: Reader, now: Date, min: { required: boolean; days: number }): Check {
   return guarded(r, () => {
     const started = r.s('epoch_started_at');
     const p99 = r.n('follower.lag_ms_p99_epoch');
@@ -256,7 +256,7 @@ function shadowDuration(r: Reader, now: Date): Check {
     if (!Number.isFinite(t)) return { state: 'fail', detail: `epoch_started_at is not a time: ${started}` };
     const days = (now.getTime() - t) / DAY_MS;
     const fails: string[] = [];
-    if (days < MIN_SHADOW_DAYS) fails.push(`${days.toFixed(1)} of ${MIN_SHADOW_DAYS} days in the epoch`);
+    if (min.required && days < min.days) fails.push(`${days.toFixed(1)} of ${min.days} days in the epoch`);
     if (p99 >= MAX_LAG_P99_MS) fails.push(`follower lag p99 ${p99} ms (needs under ${MAX_LAG_P99_MS})`);
     if (clean < MIN_CLEAN_RECONCILES) fails.push(`${clean} of ${MIN_CLEAN_RECONCILES} consecutive clean reconcile passes`);
     const fresh = cleanPassAge(lastClean, now);
@@ -476,13 +476,15 @@ export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [
 
 /**
  * Evaluates every criterion against the shadow status. `doc` null means no shadow runs for this brain: every gating
- * criterion is `missing` and the verdict is NOT READY (`no_shadow`).
+ * criterion is `missing` and the verdict is NOT READY (`no_shadow`). `policy` is the readiness policy in force for this
+ * brain (the swap plan resolves it); without one, criterion 1 needs the design's default and no override applies.
  */
-export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date()): ReadinessVerdict {
+export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy?: PolicyInForce): ReadinessVerdict {
+  const inForce = policy ?? policyInForce({ ...READINESS_POLICY, overrides: [] }, null, now, { managed: true });
   const r = new Reader(doc);
   const elig = eligibility(r);
   const checks: Check[] = [
-    shadowDuration(r, now),
+    shadowDuration(r, now, effectiveShadowMin(inForce.policy, now)),
     readCoverage(r),
     zeroCounts(r, [['reads.rust_error_unresolved_7d', 'unresolved rust_error'], ['reads.diverged_unexplained_7d', 'unexplained diverged']]),
     searchArms(r),
@@ -510,6 +512,7 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
     const seal = f.coverage_watermark?.valid === false && code(f.seal?.outcome) ? `; last seal ${code(f.seal!.outcome)}${code(f.seal!.reason) ? ` (${code(f.seal!.reason)})` : ''}` : '';
     checks[0] = { state: 'fail', detail: `the follower is behind: lag ${f.lag_ms ?? 0} ms, queue ${f.queue_depth ?? 0}, coverage watermark ${f.coverage_watermark?.valid === false ? `invalid${why ? ` (${why})` : ''}` : 'valid'}${seal}` };
   }
+  checks[0] = { ...checks[0]!, lines: [shadowMinLine(inForce, now)] };
   const criteria = CRITERIA.map((c, i) => ({ ...c, state: checks[i]!.state, detail: checks[i]!.detail, gating: c.n !== 8, ...(checks[i]!.lines ? { lines: checks[i]!.lines } : {}) }));
   const ready = criteria.every(c => !c.gating || c.state === 'pass');
   let reason: SwapRefusalReason | null = null;
