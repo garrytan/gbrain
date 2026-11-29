@@ -1052,6 +1052,69 @@ CREATE INDEX IF NOT EXISTS extract_atoms_transcript_state_tombstoned_idx
   ON extract_atoms_transcript_state (source_id, content_hash)
   WHERE tombstoned;
 
+-- model_batches, model_batch_items, model_batch_attempts, model_batch_source_grants
+-- (#9820 / migration v346): the ledger of the opt-in Anthropic batch route
+-- (src/core/ai/batch/ledger.ts). RLS: the v35 auto_rls_on_create_table trigger.
+CREATE TABLE IF NOT EXISTS model_batches (
+  id                 TEXT PRIMARY KEY,
+  provider           TEXT NOT NULL DEFAULT 'anthropic',
+  provider_batch_id  TEXT,
+  phase              TEXT NOT NULL,
+  source_id          TEXT NOT NULL,
+  source_incarnation TEXT,
+  model              TEXT NOT NULL,
+  scope_fingerprint  TEXT NOT NULL,
+  state              TEXT NOT NULL,
+  request_count      INTEGER NOT NULL,
+  manifest_hash      TEXT NOT NULL,
+  reserved_usd       DOUBLE PRECISION NOT NULL DEFAULT 0,
+  settled_usd        DOUBLE PRECISION NOT NULL DEFAULT 0,
+  spend_reservations TEXT,
+  last_error         TEXT,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at         TIMESTAMPTZ,
+  ended_at           TIMESTAMPTZ,
+  collected_at       TIMESTAMPTZ,
+  deleted_at         TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS model_batches_open_idx ON model_batches (phase, source_id, state);
+CREATE TABLE IF NOT EXISTS model_batch_items (
+  id               BIGSERIAL PRIMARY KEY,
+  phase            TEXT NOT NULL,
+  source_id        TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  origin_kind      TEXT NOT NULL,
+  origin_key       TEXT NOT NULL,
+  request_hash     TEXT NOT NULL,
+  generation       INTEGER NOT NULL DEFAULT 1,
+  state            TEXT NOT NULL,
+  batch_attempts   INTEGER NOT NULL DEFAULT 0,
+  result_body      TEXT,
+  publication_ref  TEXT,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  applied_at       TIMESTAMPTZ,
+  UNIQUE (phase, source_id, origin_kind, origin_key, request_hash)
+);
+CREATE INDEX IF NOT EXISTS model_batch_items_state_idx ON model_batch_items (phase, source_id, state);
+CREATE TABLE IF NOT EXISTS model_batch_attempts (
+  batch_id      TEXT NOT NULL REFERENCES model_batches(id) ON DELETE CASCADE,
+  custom_id     TEXT NOT NULL,
+  item_id       BIGINT REFERENCES model_batch_items(id) ON DELETE SET NULL,
+  request_hash  TEXT NOT NULL,
+  reserved_usd  DOUBLE PRECISION NOT NULL DEFAULT 0,
+  outcome       TEXT,
+  usage         TEXT,
+  settled_usd   DOUBLE PRECISION,
+  PRIMARY KEY (batch_id, custom_id)
+);
+CREATE INDEX IF NOT EXISTS model_batch_attempts_item_idx ON model_batch_attempts (item_id);
+CREATE TABLE IF NOT EXISTS model_batch_source_grants (
+  source_id          TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+  source_incarnation TEXT NOT NULL,
+  warning_version    INTEGER NOT NULL,
+  granted_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- chat_usage_log (#4218 / migration v140): durable per-call chat usage
 -- ledger. One row per SUCCESSFUL gateway.chat() call, written fire-and-forget
 -- by the chat-usage sink (src/core/ai/chat-usage.ts). cost_usd is a
