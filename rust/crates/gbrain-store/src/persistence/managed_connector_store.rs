@@ -1,7 +1,9 @@
 //! The managed connector sync's statements (`runSyncStatement`, `src/core/engine-sql/managed-connector-statements.ts`;
 //! row 74): the source row and lease reads a connector sync starts with, the page-purge probe, the managed-connector
 //! checkpoint and retry-pointer rows of the run's keys, the pending ledger's request read, the connector state row and its
-//! lease-guarded upsert, and the strict-source probe of git-door.ts.
+//! lease-guarded upsert, and the strict-source probe of git-door.ts. Slice 2 adds the sweep's reads: the retry blocker, the
+//! retained publication, the outstanding receipts by row id, the withdrawal mirror probe and the releasable held receipts
+//! (in-crate tests: managed_connector_store_tests.rs).
 //!
 //! Each name answers what its Postgres text answers, from the records the store keeps. `read` and `write` return `None` for
 //! a name that is not one of these, and the caller falls through to managed_sync_run_store.rs and managed_sync_store.rs. The
@@ -21,9 +23,11 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
+use super::effects::all_effects;
 use super::managed_sync_store::{
     first_text, jsonb_param, op_row, op_rows, opt_text, put_row, rows, text, texts,
 };
+use super::write_claim_terms::worktree_of;
 use super::{RequestRecord, all_requests, json_text, uuid_param};
 use crate::env::Env;
 use crate::error::Result;
@@ -42,6 +46,53 @@ fn lease_held(
     let token = uuid_param(token, "acquisition_token")?;
     Ok(crate::jobs::live_lock_lease(read, id, env.now_micros())?
         .is_some_and(|(held, held_fence)| held.eq_ignore_ascii_case(&token) && held_fence == fence))
+}
+
+/// `$n::uuid` for a parameter that may be null (a null matches no row).
+fn opt_uuid(p: &[Value], i: usize, what: &str) -> Result<Option<String>> {
+    opt_text(p, i)?.map(|t| uuid_param(&t, what)).transpose()
+}
+
+/// `$n::uuid[]`: every element must be a UUID, as the cast requires.
+fn uuids(p: &[Value], i: usize, what: &str) -> Result<Vec<String>> {
+    texts(p, i)?.iter().map(|t| uuid_param(t, what)).collect()
+}
+
+fn has_uuid(list: &[String], id: &str) -> bool {
+    list.iter().any(|u| u.eq_ignore_ascii_case(id))
+}
+
+/// `recovery IS NOT NULL` of a request row.
+fn request_retained(r: &RequestRecord) -> bool {
+    !r.extra.get("recovery").is_none_or(Value::is_null)
+}
+
+/// `data ? 'targets'`: an object key, or a string element of an array, or the string itself.
+fn jsonb_has_key(data: &Value, key: &str) -> bool {
+    match data {
+        Value::Object(o) => o.contains_key(key),
+        Value::Array(items) => items.iter().any(|v| v.as_str() == Some(key)),
+        Value::String(s) => s == key,
+        _ => false,
+    }
+}
+
+/// `data->'targets' @> jsonb_build_array(jsonb_build_object('slug', slug))`: an array with an object element whose
+/// `slug` is that text.
+fn targets_slug(data: &Value, slug: &str) -> bool {
+    data.get("targets")
+        .and_then(Value::as_array)
+        .is_some_and(|targets| {
+            targets
+                .iter()
+                .any(|t| t.get("slug").and_then(Value::as_str) == Some(slug))
+        })
+}
+
+/// Request rows ordered by `sequence`, as `ORDER BY sequence` returns them.
+fn by_sequence(mut found: Vec<RequestRecord>) -> Vec<RequestRecord> {
+    found.sort_by_key(|r| r.sequence);
+    found
 }
 
 /// One read statement of the managed connector sync, or `None` for a name this module does not answer.
@@ -134,6 +185,111 @@ pub(super) fn read(
                 })]),
                 None => rows(vec![]),
             }
+        }
+        // ---- slice 2: the sweep and its admissions
+        "connector_retry_blocker" => {
+            let source = text(p, 0)?;
+            let worktree = opt_uuid(p, 1, "worktree_id")?;
+            let ours = |s: Option<&str>, w: Option<String>| {
+                s == Some(source.as_str())
+                    || worktree
+                        .as_ref()
+                        .is_some_and(|wt| w.is_some_and(|w| w.eq_ignore_ascii_case(wt)))
+            };
+            let effect_requests: HashSet<String> = all_effects(read)?
+                .into_iter()
+                .filter(|e| {
+                    e.recovery.as_ref().is_some_and(|v| !v.is_null())
+                        && ours(e.source_id.as_deref(), e.worktree_id.clone())
+                })
+                .map(|e| e.request_id.to_lowercase())
+                .collect();
+            let found = by_sequence(
+                all_requests(read)?
+                    .into_iter()
+                    .filter(|r| {
+                        (ours(Some(r.source_id.as_str()), worktree_of(r))
+                            && (super::OUTSTANDING_STATES.contains(&r.state.as_str())
+                                || request_retained(r)))
+                            || effect_requests.contains(&r.id.to_lowercase())
+                    })
+                    .collect(),
+            );
+            rows(
+                found
+                    .first()
+                    .map(RequestRecord::to_row)
+                    .into_iter()
+                    .collect(),
+            )
+        }
+        "retained_publication" => {
+            let worktree = uuid_param(&text(p, 0)?, "worktree_id")?;
+            let own = uuids(p, 1, "id")?;
+            let found = by_sequence(
+                all_requests(read)?
+                    .into_iter()
+                    .filter(|r| {
+                        worktree_of(r).is_some_and(|w| w.eq_ignore_ascii_case(&worktree))
+                            && request_retained(r)
+                            && !(has_uuid(&own, &r.id) && r.state == "running")
+                    })
+                    .collect(),
+            );
+            rows(
+                found
+                    .first()
+                    .map(RequestRecord::to_row)
+                    .into_iter()
+                    .collect(),
+            )
+        }
+        "requests_by_ids" => {
+            let ids = uuids(p, 0, "id")?;
+            rows(
+                by_sequence(
+                    all_requests(read)?
+                        .into_iter()
+                        .filter(|r| has_uuid(&ids, &r.id))
+                        .collect(),
+                )
+                .iter()
+                .map(RequestRecord::to_row)
+                .collect(),
+            )
+        }
+        "withdrawal_mirror_pending" => {
+            let worktree = uuid_param(&text(p, 0)?, "worktree_id")?;
+            let slug = text(p, 1)?;
+            let found = all_effects(read)?.into_iter().any(|e| {
+                e.worktree_id
+                    .as_deref()
+                    .is_some_and(|w| w.eq_ignore_ascii_case(&worktree))
+                    && e.kind == "withdrawal-mirror"
+                    && (e.state == "queued" || e.state == "running")
+                    && (!jsonb_has_key(&e.data, "targets") || targets_slug(&e.data, &slug))
+            });
+            if found {
+                rows(vec![json!({ "?column?": 1 })])
+            } else {
+                rows(vec![])
+            }
+        }
+        "releasable_held_requests" => {
+            let ids = uuids(p, 0, "request_id")?;
+            let source = text(p, 1)?;
+            rows(
+                all_requests(read)?
+                    .into_iter()
+                    .filter(|r| {
+                        has_uuid(&ids, &r.request_id)
+                            && r.source_id == source
+                            && ["failed", "conflict", "cancelled"].contains(&r.state.as_str())
+                            && !request_retained(r)
+                    })
+                    .map(|r| json!({ "request_id": r.request_id.to_lowercase() }))
+                    .collect(),
+            )
         }
         _ => return Ok(None),
     }))

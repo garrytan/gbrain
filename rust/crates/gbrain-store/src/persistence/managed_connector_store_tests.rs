@@ -1,0 +1,287 @@
+//! The managed connector sync's slice 2 statements (`managed_connector_store.rs`): each case writes the request and
+//! effect rows as the store keeps them and checks what the Postgres text of the name answers
+//! (src/core/engine-sql/managed-connector-statements.ts): the retry blocker, the retained publication, the outstanding
+//! receipts by id, the withdrawal mirror probe and the releasable held receipts.
+
+use super::WriteRequestInsert;
+use super::effects::{EffectRecord, all_effects, write_effect};
+use super::worktree_rows::rows::put_worktree;
+use crate::journal::{RequestRecord, write_request};
+use crate::test_support::store;
+use crate::{Store, get_json, keys};
+use serde_json::{Value, json};
+
+const WT: &str = "f0000000-0000-4000-8000-0000000000a1";
+const OTHER_WT: &str = "f0000000-0000-4000-8000-0000000000a2";
+
+fn request_id(n: u8) -> String {
+    format!("b0000000-0000-4000-8000-0000000000{n:02x}")
+}
+
+fn incarnation(s: &Store) -> Value {
+    s.read_source_membership("default").unwrap().unwrap()["incarnation"].clone()
+}
+
+/// Admits a queued request `n` on `default`, bound to `worktree` when one is given; returns its row id.
+fn admit(s: &Store, n: u8, worktree: Option<&str>) -> String {
+    if let Some(w) = worktree {
+        s.write(|tx| put_worktree(tx, w, None, "active")).unwrap();
+    }
+    let input: WriteRequestInsert = serde_json::from_value(json!({
+        "principalKind": "local_cli", "principalId": "p1", "requestId": request_id(n),
+        "operation": "put_page", "sourceId": "default", "sourceIncarnation": incarnation(s), "slug": format!("notes/n{n}"),
+        "digest": "d", "intent": { "kind": "connector_v2_import" }, "authority": {}, "intentBytes": 1, "terminalReservation": 4096,
+        "targetKind": "page", "protocolVersion": 1, "admitterVersion": "v", "counterKeys": [], "state": "queued",
+        "worktreeId": worktree,
+    }))
+    .unwrap();
+    s.insert_write_request(&input).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn edit(s: &Store, id: &str, f: impl Fn(&mut RequestRecord)) {
+    s.write(|tx| {
+        let mut r: RequestRecord = get_json(&*tx, &keys::request(id))?.unwrap();
+        f(&mut r);
+        write_request(tx, &r)
+    })
+    .unwrap();
+}
+
+fn edit_effects(s: &Store, f: impl Fn(&mut EffectRecord)) {
+    s.write(|tx| {
+        for mut e in all_effects(&*tx)? {
+            f(&mut e);
+            write_effect(tx, &e)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Queues one effect of `kind` with `data` for request row `id` on worktree `WT`.
+fn effect(s: &Store, id: &str, kind: &str, data: Value) {
+    let spec: super::PublicationEffectsSpec = serde_json::from_value(json!({
+        "requestId": id, "revision": null, "sourceId": "default", "sourceIncarnation": incarnation(s),
+        "worktreeId": WT, "effects": [{ "kind": kind, "data": data }],
+    }))
+    .unwrap();
+    s.insert_publication_effects(&spec).unwrap();
+}
+
+fn rows(s: &Store, name: &str, params: Value) -> Vec<Value> {
+    s.sync_store_rows(name, params.as_array().unwrap())
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn ids(found: &[Value]) -> Vec<String> {
+    found
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_retry_blocker_is_the_oldest_open_or_retained_request_of_the_source_or_worktree() {
+    let s = store();
+    let blocker = |source: &str, worktree: Value| {
+        ids(&rows(
+            &s,
+            "connector_retry_blocker",
+            json!([source, worktree]),
+        ))
+    };
+    assert!(blocker("default", Value::Null).is_empty());
+    let first = admit(&s, 1, Some(WT));
+    let second = admit(&s, 2, Some(WT));
+    // Open work of the source blocks, oldest first, with or without a worktree.
+    assert_eq!(blocker("default", Value::Null), vec![first.clone()]);
+    assert_eq!(blocker("default", json!(WT)), vec![first.clone()]);
+    // Another source matches through the worktree only (compared as a UUID).
+    assert_eq!(
+        blocker("other", json!(WT.to_uppercase())),
+        vec![first.clone()]
+    );
+    assert!(blocker("other", Value::Null).is_empty());
+    assert!(blocker("other", json!(OTHER_WT)).is_empty());
+    // A finished request no longer blocks; a deferred one does.
+    edit(&s, &first, |r| r.state = "committed".into());
+    assert_eq!(blocker("default", Value::Null), vec![second.clone()]);
+    edit(&s, &second, |r| r.state = "deferred".into());
+    assert_eq!(blocker("default", Value::Null), vec![second.clone()]);
+    edit(&s, &second, |r| r.state = "failed".into());
+    assert!(blocker("default", Value::Null).is_empty());
+    // A finished request that still holds a recovery record blocks.
+    edit(&s, &second, |r| {
+        r.extra
+            .insert("recovery".into(), json!({ "step": "publish" }));
+    });
+    assert_eq!(blocker("default", Value::Null), vec![second.clone()]);
+    edit(&s, &second, |r| {
+        r.extra.insert("recovery".into(), Value::Null);
+    });
+    assert!(blocker("default", Value::Null).is_empty());
+    // An effect of the source or worktree that holds a recovery record blocks its request, from any source.
+    effect(&s, &first, "git", json!({ "relative_path": "notes/n1.md" }));
+    assert!(blocker("default", Value::Null).is_empty());
+    edit_effects(&s, |e| e.recovery = Some(json!({ "step": "git" })));
+    assert_eq!(blocker("default", Value::Null), vec![first.clone()]);
+    assert_eq!(blocker("other", json!(WT)), vec![first.clone()]);
+    assert!(blocker("other", json!(OTHER_WT)).is_empty());
+    // The row is the request row `SELECT r.*` answers.
+    let row = &rows(&s, "connector_retry_blocker", json!(["default", null]))[0];
+    assert_eq!(row["request_id"], json!(request_id(1)));
+    assert_eq!(row["state"], json!("committed"));
+}
+
+#[test]
+fn the_retained_publication_skips_the_runs_own_running_rows_only() {
+    let s = store();
+    let retained =
+        |worktree: &str, own: Value| ids(&rows(&s, "retained_publication", json!([worktree, own])));
+    let first = admit(&s, 1, Some(WT));
+    let second = admit(&s, 2, Some(WT));
+    assert!(retained(WT, json!([])).is_empty());
+    for id in [&first, &second] {
+        edit(&s, id, |r| {
+            r.state = "running".into();
+            r.extra
+                .insert("recovery".into(), json!({ "step": "publish" }));
+        });
+    }
+    assert_eq!(retained(WT, json!([])), vec![first.clone()]);
+    // The run's own running rows are skipped, the ids compared as UUIDs.
+    assert_eq!(
+        retained(WT, json!([first.to_uppercase()])),
+        vec![second.clone()]
+    );
+    assert!(retained(WT, json!([first.clone(), second.clone()])).is_empty());
+    // An own row that is no longer running is retained again.
+    edit(&s, &first, |r| r.state = "committed".into());
+    assert_eq!(
+        retained(WT, json!([first.clone(), second.clone()])),
+        vec![first.clone()]
+    );
+    // Another worktree retains nothing; a worktree id that is not a UUID is refused.
+    assert!(retained(OTHER_WT, json!([])).is_empty());
+    assert!(
+        s.sync_store_rows("retained_publication", &[json!("nope"), json!([])])
+            .is_err()
+    );
+}
+
+#[test]
+fn the_outstanding_receipts_read_by_row_id() {
+    let s = store();
+    let first = admit(&s, 1, None);
+    let second = admit(&s, 2, None);
+    let mut found = ids(&rows(
+        &s,
+        "requests_by_ids",
+        json!([[
+            first.to_uppercase(),
+            second,
+            "00000000-0000-4000-8000-000000000000"
+        ]]),
+    ));
+    found.sort();
+    let mut want = vec![first.clone(), second.clone()];
+    want.sort();
+    assert_eq!(found, want);
+    assert!(rows(&s, "requests_by_ids", json!([[]])).is_empty());
+    assert!(
+        s.sync_store_rows("requests_by_ids", &[json!(["nope"])])
+            .is_err()
+    );
+}
+
+#[test]
+fn the_withdrawal_mirror_probe_answers_an_unsettled_mirror_that_may_cover_the_page() {
+    let s = store();
+    let pending =
+        |worktree: &str, slug: &str| rows(&s, "withdrawal_mirror_pending", json!([worktree, slug]));
+    let id = admit(&s, 1, Some(WT));
+    effect(&s, &id, "git", json!({ "relative_path": "notes/a.md" }));
+    assert!(
+        pending(WT, "notes/a").is_empty(),
+        "only a withdrawal mirror counts"
+    );
+    effect(
+        &s,
+        &id,
+        "withdrawal-mirror",
+        json!({ "targets": [{ "slug": "notes/other", "page_id": 1 }] }),
+    );
+    assert!(
+        pending(WT, "notes/a").is_empty(),
+        "the mirror names other pages"
+    );
+    assert_eq!(pending(WT, "notes/other"), [json!({ "?column?": 1 })]);
+    assert_eq!(pending(&WT.to_uppercase(), "notes/other").len(), 1);
+    assert!(pending(OTHER_WT, "notes/other").is_empty());
+    // A mirror without targets may rewrite any page.
+    edit_effects(&s, |e| {
+        if e.kind == "withdrawal-mirror" {
+            e.data = json!({ "version": 2 });
+        }
+    });
+    assert_eq!(pending(WT, "notes/a").len(), 1);
+    // Running still counts; a settled mirror does not.
+    edit_effects(&s, |e| e.state = "running".into());
+    assert_eq!(pending(WT, "notes/a").len(), 1);
+    edit_effects(&s, |e| e.state = "committed".into());
+    assert!(pending(WT, "notes/a").is_empty());
+}
+
+#[test]
+fn the_releasable_held_receipts_ended_without_committing_and_hold_no_recovery() {
+    let s = store();
+    let release = |request_ids: Value, source: &str| {
+        rows(&s, "releasable_held_requests", json!([request_ids, source]))
+    };
+    let ids_of = |found: Vec<Value>| -> Vec<String> {
+        let mut out: Vec<String> = found
+            .iter()
+            .map(|r| r["request_id"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    let rows_of: Vec<String> = (1..=4).map(|n| admit(&s, n, None)).collect();
+    let all = json!(
+        (1..=4)
+            .map(|n| request_id(n).to_uppercase())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        release(all.clone(), "default").is_empty(),
+        "queued receipts stay held"
+    );
+    edit(&s, &rows_of[0], |r| r.state = "failed".into());
+    edit(&s, &rows_of[1], |r| r.state = "conflict".into());
+    edit(&s, &rows_of[2], |r| r.state = "cancelled".into());
+    edit(&s, &rows_of[3], |r| r.state = "committed".into());
+    // The request ids answer as `request_id::text`: lower case, whatever the caller sent.
+    assert_eq!(
+        ids_of(release(all.clone(), "default")),
+        [request_id(1), request_id(2), request_id(3)]
+    );
+    edit(&s, &rows_of[1], |r| {
+        r.extra
+            .insert("recovery".into(), json!({ "step": "publish" }));
+    });
+    assert_eq!(
+        ids_of(release(all.clone(), "default")),
+        [request_id(1), request_id(3)]
+    );
+    assert!(release(all, "other").is_empty());
+    assert_eq!(
+        ids_of(release(json!([request_id(3)]), "default")),
+        [request_id(3)]
+    );
+}
