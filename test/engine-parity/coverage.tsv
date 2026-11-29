@@ -2476,7 +2476,7 @@ readSharedSkillDeliveryBatch	shared_skill_members	yes	5	no	yes	yes	serves
 acknowledgeSharedSkillDeliveryBatch	shared_skill_members	yes	2	no	yes	yes	serves
 readBriefMeetingPages	brief_reads	yes	1	no	yes	yes	serves
 readBriefEmailAliasPages	brief_reads	yes	1	no	yes	yes	serves
-readBriefWorldFacts	brief_reads	yes	3	no	yes	yes	serves
+readBriefWorldFacts	brief_reads	yes	4	no	yes	yes	serves
 readBriefEditPage	brief_reads	yes	1	no	yes	yes	serves
 readBriefTimelineEntry	brief_reads	yes	1	no	yes	yes	serves
 readBriefPageVersions	brief_reads	yes	1	no	yes	yes	serves
