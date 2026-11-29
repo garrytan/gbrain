@@ -2,7 +2,8 @@
 //! effect rows as the store keeps them and checks what the Postgres text of the name answers
 //! (src/core/engine-sql/managed-connector-statements.ts): the retry blocker, the retained publication, the outstanding
 //! receipts by id, the withdrawal mirror probe and the releasable held receipts. Slice 3: the managed-connector cursor
-//! held for the checkpoint save and the committed page receipts.
+//! held for the checkpoint save and the committed page receipts. Slice 4: the connector item holds' owner host, failed
+//! receipt and hold retry request.
 
 use super::WriteRequestInsert;
 use super::effects::{EffectRecord, all_effects, write_effect};
@@ -362,4 +363,118 @@ fn the_committed_receipts_are_the_committed_requests_of_the_source_incarnation()
         )
         .is_err()
     );
+}
+
+const HOST: &str = "a0000000-0000-4000-8000-0000000000c1";
+
+#[test]
+fn the_source_owner_host_is_the_owner_of_the_bound_worktree() {
+    let s = store();
+    let owner = || rows(&s, "source_owner_host", json!(["default"]));
+    // An unbound source has no row.
+    assert!(owner().is_empty());
+    s.write(|tx| put_worktree(tx, WT, Some(&HOST.to_uppercase()), "active"))
+        .unwrap();
+    let inc = incarnation(&s).as_str().unwrap().to_owned();
+    s.write(|tx| {
+        super::worktrees::insert_source_binding_in(
+            tx,
+            &super::SourceBindingInsert {
+                source_id: "default".into(),
+                incarnation: inc.clone(),
+                worktree_id: WT.into(),
+                relative_path: None,
+                topology_generation: None,
+            },
+        )
+    })
+    .unwrap();
+    assert_eq!(owner(), vec![json!({ "owner": HOST })]);
+    // A worktree with no owner answers a null owner.
+    s.write(|tx| put_worktree(tx, WT, None, "active")).unwrap();
+    assert_eq!(owner(), vec![json!({ "owner": null })]);
+    assert!(rows(&s, "source_owner_host", json!(["other"])).is_empty());
+}
+
+#[test]
+fn the_held_failed_receipt_is_a_failed_or_conflicted_request_with_no_recovery() {
+    let s = store();
+    let id = admit(&s, 1, None);
+    let receipt = || {
+        rows(
+            &s,
+            "held_failed_receipt",
+            json!([request_id(1).to_uppercase(), "default"]),
+        )
+    };
+    // A queued request is no held receipt.
+    assert!(receipt().is_empty());
+    edit(&s, &id, |r| r.state = "failed".into());
+    assert_eq!(
+        receipt(),
+        vec![
+            json!({ "request_id": request_id(1), "source_id": "default", "principal_id": "p1",
+            "principal_kind": "local_cli", "intent": { "kind": "connector_v2_import" } })
+        ]
+    );
+    edit(&s, &id, |r| r.state = "conflict".into());
+    assert_eq!(receipt().len(), 1);
+    assert!(rows(&s, "held_failed_receipt", json!([request_id(1), "other"])).is_empty());
+    // A recovery record keeps the receipt out; a request id that is not a UUID is refused.
+    edit(&s, &id, |r| {
+        r.extra.insert("recovery".into(), json!({ "version": 3 }));
+    });
+    assert!(receipt().is_empty());
+    assert!(
+        s.sync_store_rows("held_failed_receipt", &[json!("nope"), json!("default")])
+            .is_err()
+    );
+}
+
+#[test]
+fn the_hold_retry_request_merges_keys_and_a_cleared_request_is_dropped() {
+    let s = store();
+    let stored = || rows(&s, "checkpoint_keys", json!(["connector-hold-retry", "fp"]));
+    let keys = || stored()[0]["completed_keys"][0]["keys"].clone();
+    let request = |k: Value| {
+        s.sync_store_write(
+            "hold_retry_request",
+            &[
+                json!("connector-hold-retry"),
+                json!("fp"),
+                json!("work"),
+                json!(k.to_string()),
+            ],
+        )
+        .unwrap()
+    };
+    // A new request keeps the keys as sent; a repeated one keeps the sorted distinct union.
+    request(json!(["k2", "k1"]));
+    let head = stored()[0]["completed_keys"][0].clone();
+    assert_eq!(head["version"], json!(1));
+    assert_eq!(head["source_id"], json!("work"));
+    assert_eq!(head["keys"], json!(["k2", "k1"]));
+    assert!(head["requested_at"].as_str().unwrap().ends_with("+00:00"));
+    request(json!(["k3", "k1"]));
+    assert_eq!(keys(), json!(["k1", "k2", "k3"]));
+    // Clearing removes the attempted keys in order; the row stays while a key is left.
+    let clear = |attempted: Value| {
+        s.sync_store_write(
+            "hold_retry_clear",
+            &[json!("connector-hold-retry"), json!("fp"), attempted],
+        )
+        .unwrap();
+        s.sync_store_write(
+            "hold_retry_drop_empty",
+            &[json!("connector-hold-retry"), json!("fp")],
+        )
+        .unwrap();
+    };
+    clear(json!(["k2", "k9"]));
+    assert_eq!(keys(), json!(["k1", "k3"]));
+    clear(json!(["k1", "k3"]));
+    assert!(stored().is_empty());
+    // Clearing a request that does not exist writes nothing.
+    clear(json!(["k1"]));
+    assert!(stored().is_empty());
 }

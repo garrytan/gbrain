@@ -64,6 +64,26 @@ export const CONNECTOR_SYNC_STATEMENTS = {
   connector_checkpoint_locked: { kind: 'read', sql: "SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1 FOR UPDATE" },
   // The page receipts a checkpoint save depends on that committed in the source incarnation.
   committed_receipts: { kind: 'read', sql: "SELECT id FROM persistence_requests WHERE id=ANY($1::uuid[]) AND source_id=$2 AND source_incarnation=$3::uuid AND state='committed'" },
+  // Slice 4: the connector item holds (src/core/connectors/item-holds-store.ts).
+  // The host that owns the source's worktree (evaluateHoldCarry).
+  source_owner_host: { kind: 'read', sql: `SELECT w.owner_host_id::text AS owner FROM persistence_source_bindings b
+    JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1 LIMIT 1` },
+  // Adds keys to the source's hold retry request (requestHoldRetry).
+  hold_retry_request: { kind: 'write', sql: `INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+      VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'source_id',$3::text,'keys',$4::text::jsonb,'requested_at',now())))
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array(jsonb_build_object('version',1,'source_id',$3::text,
+      'keys',(SELECT COALESCE(jsonb_agg(DISTINCT k),'[]'::jsonb) FROM (
+        SELECT jsonb_array_elements_text(COALESCE(op_checkpoints.completed_keys->0->'keys','[]'::jsonb)) AS k
+        UNION SELECT jsonb_array_elements_text($4::text::jsonb)) keys),
+      'requested_at',now())),updated_at=now()` },
+  // Removes the keys a run attempted from the retry request, then drops a request with no keys left (clearHoldRetryKeys).
+  hold_retry_clear: { kind: 'write', sql: `UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,keys}',
+      (SELECT COALESCE(jsonb_agg(k),'[]'::jsonb) FROM jsonb_array_elements_text(completed_keys->0->'keys') k WHERE NOT (k = ANY($3::text[])))),
+      updated_at=now() WHERE op=$1 AND fingerprint=$2` },
+  hold_retry_drop_empty: { kind: 'write', sql: `DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND jsonb_array_length(completed_keys->0->'keys')=0` },
+  // A held item's failed receipt with no recovery record (writeHeldRetryPointer).
+  held_failed_receipt: { kind: 'read', sql: `SELECT request_id::text AS request_id,source_id,principal_id,principal_kind,intent
+      FROM persistence_requests WHERE request_id=$1::uuid AND source_id=$2 AND state IN ('failed','conflict') AND recovery IS NULL` },
   // Whether the source is strict (canonical: git); the shared form holds the row inside a publication (git-door.ts).
   source_canonical_git: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1` },
   source_canonical_git_shared: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1 FOR SHARE` },
