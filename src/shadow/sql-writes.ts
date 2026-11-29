@@ -4,7 +4,7 @@
  *
  * One lexer pass drops comments and turns string literals (quoted, E'..', dollar-quoted) into plain tokens, so a keyword
  * inside text never counts and a `--` inside a string does not hide the statement after it. Every statement is then
- * scanned for the write forms INSERT INTO, UPDATE, DELETE FROM, MERGE INTO and TRUNCATE, at any depth, so a data-modifying CTE is found. `FOR UPDATE`, `DO UPDATE` and `THEN UPDATE/DELETE` are
+ * scanned for the write forms INSERT INTO, UPDATE, DELETE FROM, MERGE INTO and TRUNCATE, at any depth, so a data-modifying CTE is found. `FOR UPDATE`, `DO UPDATE`, a lock's `SHARE UPDATE EXCLUSIVE` and `THEN UPDATE/DELETE` are
  * not writes to a table of their own. Names may be quoted and schema-qualified; unquoted names fold to lower case and
  * `public.` is dropped. DDL, a `SELECT ... INTO`, `TRUNCATE ... CASCADE`, and a statement whose leading keyword is
  * not known to be read-only (EXECUTE, CALL, DO, COPY ...) are `invalid`: the follower cannot know what they changed.
@@ -115,7 +115,7 @@ function scanStatement(toks: Token[], out: SqlWrite[]): void {
     if (word === 'INSERT' && kw(toks[i + 1]) === 'INTO') i = target(i + 2, 'insert') - 1;
     else if (word === 'MERGE' && kw(toks[i + 1]) === 'INTO') i = target(i + 2, 'merge') - 1;
     else if (word === 'DELETE' && kw(toks[i + 1]) === 'FROM' && prev !== 'THEN') i = target(i + 2, 'delete') - 1;
-    else if (word === 'UPDATE' && !['DO', 'THEN', 'FOR', 'KEY', 'NO', 'ON'].includes(prev) && isName(toks[i + 1])) i = target(i + 1, 'update') - 1;
+    else if (word === 'UPDATE' && !['DO', 'THEN', 'FOR', 'KEY', 'NO', 'ON', 'SHARE'].includes(prev) && isName(toks[i + 1])) i = target(i + 1, 'update') - 1;
     else if (word === 'TRUNCATE') {
       let j = i + 1;
       for (;;) {

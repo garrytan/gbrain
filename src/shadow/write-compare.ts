@@ -14,7 +14,9 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSy
 import { join } from 'node:path';
 import { flushDirectory, flushFile } from '../core/fs-durable.ts';
 import { readEpoch, withLock } from './evidence-epoch.ts';
-import { memberKind, WRITE_MAP } from './write-map.ts';
+import { sqlWrites } from './sql-writes.ts';
+import { memberKind, UNMAPPED_WRITE_MEMBERS, WRITE_MAP } from './write-map.ts';
+import { WRITE_NAMED_FAMILIES } from '../core/engine-swap/readiness.ts';
 
 export const PILOT_WRITES: ReadonlySet<string> = new Set(['putPage', 'deletePage', 'addLink', 'addLinksBatch', 'removeLink']);
 /** Most pages and links one sampled write copies; a bigger write is `uncomparable` (preimage_too_large). */
@@ -112,12 +114,37 @@ export function readBackText(encoded: any): string {
   return JSON.stringify({ pages: (encoded.pages as unknown[]).map(page), links: (encoded.links as unknown[]).map(link).sort() });
 }
 
-/** The family a sampled write that the pilot does not cover is counted under (never a pilot member's own family). */
-export function writeFamily(op: string): string {
+/** A single `LOCK TABLE <names> IN <mode> MODE [NOWAIT]` statement: no `;` inside, so no second statement can ride behind it. (The write parser reads `SHARE UPDATE EXCLUSIVE` as an UPDATE, so a lock is never left to it.) Each part has one way to match (a mode word is whole letters between whitespace runs; the optional `;` owns the whitespace before it), so a long whitespace run costs linear time, never a stall of the serving process. */
+export const PURE_LOCK = /^\s*LOCK\s+TABLE\s+(?:ONLY\s+)?[\w."]+(?:\s*,\s*(?:ONLY\s+)?[\w."]+)*\s+IN(?:\s+[A-Za-z]+)+\s+MODE(?:\s+NOWAIT)?(?:\s*;)?\s*$/i;
+/** The first table `statements` write, '' when they write none, or undefined when one cannot be read or writes something other than a table. */
+function firstWrittenTable(statements: readonly string[]): string | undefined {
+  for (const sql of statements) {
+    if (PURE_LOCK.test(sql)) continue; // a table lock writes no row
+    let writes; try { writes = sqlWrites(sql); } catch { return undefined; }
+    const first = writes[0];
+    if (first) return first.kind === 'relation' ? first.relation : undefined;
+  }
+  return '';
+}
+
+/**
+ * The family a sampled write that the pilot does not cover is counted under (never a pilot member's own family): the first table it writes. A mapped member's
+ * comes from the write map. A raw statement's, and a typed member's whose statements are known (`statements`: write-capture.ts `sampledStatements`), come from
+ * parsing them. A typed member whose statements write no row (transaction settings, row or table locks) is `no_row:<member>`; a raw statement that writes no row is never
+ * sampled (the wrapper samples raw SQL only when it parses a write, wrapper.ts `mayWrite`), so no serving process sends `no_row:executeRaw`. A page or link table is `pages:<member>`
+ * or `links:<member>`. A table is counted under its own name without its schema (`tenant.takes` is `takes`), and a quoted table spelled like a report key (with a `:`, or
+ * `raw_sql`) is `other`, so it is never read as a no-row member, an unreadable statement or a page write. A raw statement the parser cannot read stays `raw_sql`, and a typed
+ * member outside the map with no known statements is `unmapped:<member>`.
+ * The family only names the sample: every one of them is `capability_missing`, never compared and never counted toward the write bar.
+ */
+export function writeFamily(op: string, statements?: readonly string[]): string {
   const kind = memberKind(op);
-  if (kind === 'raw') return 'raw_sql';
-  const table = kind === 'mapped' ? WRITE_MAP[op]!.tables[0]! : 'unmapped';
-  return table === 'pages' || table === 'links' ? `${table}:${op}` : table;
+  const table = kind === 'mapped' ? WRITE_MAP[op]!.tables[0]! : statements?.length ? firstWrittenTable(statements) : undefined;
+  if (table === undefined) return kind === 'raw' ? 'raw_sql' : `unmapped:${op}`;
+  if (table === '') return `no_row:${op}`;
+  const name = table.slice(table.lastIndexOf('.') + 1);
+  if (name.includes(':') || name === 'raw_sql') return 'other';
+  return name === 'pages' || name === 'links' ? `${name}:${op}` : name;
 }
 
 export interface WriteTallyFile {
@@ -556,18 +583,44 @@ export function readWriteSnapshot(dir: string, epoch: string | null, between?: (
 }
 
 const MAX_KEYS = 64;
+/** The family map's cap on families the swap report does not name on their own line: every sampled write outside the pilot can name a family (each table, and `no_row:`, `unmapped:`, `pages:` and `links:` per member), more than `MAX_KEYS` in all. Past it, such a family folds into `other` (which counts toward the cap). A family a report line names (`reservedWriteFamily`) never counts toward the cap and never folds, so the map holds at most this many keys plus the named ones, a set bounded by the code (the named tables, `raw_sql`, the lost-line reasons, and four prefixed keys per write member). */
+const MAX_FAMILY_KEYS = 128;
 /** The one reason a full map never folds into `other`: status reads it as a lost window of unknown size (never measured), so it must stay countable (the map may hold one key more than `MAX_KEYS` for it). */
 export const WINDOW_LOST_REASON = 'write_window_lost';
 /** Lost-line reasons that settle page and link writes (`settled_qualifying`); a line of any other reason settles only `settled`, so the qualifying part of a session is never overstated. A lost window's one counts: the open marker's extra sample is counted as a page and link write. */
 const QUALIFYING_LINE_REASONS: ReadonlySet<string> = new Set(['pipe_unflushed', 'receipt_orphaned', WINDOW_LOST_REASON]);
 /** Whether a lost line settles a page or link write: its reason is one of `QUALIFYING_LINE_REASONS`, or it says so (`q: 1`, a client or retired worker's verdict on one). A line of an older writer has no `q`: it settles only `settled`. */
 const settlesQualifying = (x: LostLine): boolean => x.q || QUALIFYING_LINE_REASONS.has(x.reason);
-const bump = (map: Record<string, number>, key: string, n: number): void => { const k = key in map || Object.keys(map).length < MAX_KEYS || key === WINDOW_LOST_REASON ? key : 'other'; map[k] = (map[k] ?? 0) + n; };
+/** Own keys only: a family named for a table such as `constructor` must count from 0, never from an inherited Object property. */
+const bump = (map: Record<string, number>, key: string, n: number, cap = MAX_KEYS, keep?: string): void => { const k = Object.hasOwn(map, key) || Object.keys(map).length < cap || key === keep ? key : 'other'; map[k] = (Object.hasOwn(map, k) ? map[k]! : 0) + n; };
+/** The lost-line reasons a `capability_missing` count is kept under: `LOST_NONQUALIFYING`, and a line the child could not read (write-compare-child.ts). */
+const LOST_FAMILY_KEYS: ReadonlySet<string> = new Set([...LOST_NONQUALIFYING, 'line_unreadable_nonqualifying']);
+const MEMBER_FAMILY = /^(?:no_row|unmapped|pages|links):(.+)$/;
+/**
+ * Whether a report line can name `key`, so the tally keeps it past its cap: the named types' keys, the side and bookkeeping tables (`WRITE_NAMED_FAMILIES`),
+ * `raw_sql`, the lost-line reasons, and `no_row:`, `unmapped:`, `pages:` or `links:` with a member the wrapper samples (mapped, raw, or listed in
+ * `UNMAPPED_WRITE_MEMBERS`). Only a table no line names, or a prefixed key with a name that is no such member, counts toward the cap.
+ */
+export function reservedWriteFamily(key: string): boolean {
+  if (WRITE_NAMED_FAMILIES.has(key) || key === 'raw_sql' || LOST_FAMILY_KEYS.has(key)) return true;
+  const member = MEMBER_FAMILY.exec(key)?.[1];
+  if (member === undefined) return false;
+  const kind = memberKind(member);
+  return kind === 'mapped' || kind === 'raw' || UNMAPPED_WRITE_MEMBERS.has(member);
+}
+/** A family is bumped under its own cap, which counts only the keys no report line names (`reservedWriteFamily`); a family named for a table called `write_window_lost` gets no room past it: only the reason map keeps that key. */
+const bumpFamily = (map: Record<string, number>, key: string, n: number): void => {
+  const named = reservedWriteFamily(key);
+  const unnamed = named ? 0 : Object.keys(map).filter((k) => !reservedWriteFamily(k)).length;
+  const k = named || Object.hasOwn(map, key) || unnamed < MAX_FAMILY_KEYS ? key : 'other';
+  map[k] = (Object.hasOwn(map, k) ? map[k]! : 0) + n;
+};
+const bumpReason = (map: Record<string, number>, key: string, n: number): void => bump(map, key, n, MAX_KEYS, WINDOW_LOST_REASON);
 function applyVerdict(file: WriteTallyFile, outcome: WriteOutcome, key: string | undefined, n: number): void {
   file[outcome] += n;
   const name = typeof key === 'string' && /^[A-Za-z][A-Za-z0-9_:]{0,59}$/.test(key) ? key : 'other'; // a name, never text that could hold content
-  if (outcome === 'capability_missing') bump(file.capability_missing_by_family, name, n);
-  if (outcome === 'uncomparable') bump(file.uncomparable_by_reason, name, n);
+  if (outcome === 'capability_missing') bumpFamily(file.capability_missing_by_family, name, n);
+  if (outcome === 'uncomparable') bumpReason(file.uncomparable_by_reason, name, n);
 }
 export const running = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
 
@@ -667,8 +720,8 @@ export class WriteTally {
         }
         for (const b of todo) {
           for (const o of OUTCOMES) file[o] += b.delta[o];
-          for (const [k, n] of Object.entries(b.delta.capability_missing_by_family)) bump(file.capability_missing_by_family, k, n);
-          for (const [k, n] of Object.entries(b.delta.uncomparable_by_reason)) bump(file.uncomparable_by_reason, k, n);
+          for (const [k, n] of Object.entries(b.delta.capability_missing_by_family)) bumpFamily(file.capability_missing_by_family, k, n);
+          for (const [k, n] of Object.entries(b.delta.uncomparable_by_reason)) bumpReason(file.uncomparable_by_reason, k, n);
           if (b.ending) file.in_flight = file.in_flight.filter((p) => p !== this.pid);
           if (b.credit > 0 && this.key) { this.credit(file, this.key, b.credit, b.creditQualifying); credited.add(this.key); }
           file.applied[this.id] = b.seq;
@@ -842,10 +895,11 @@ export class WriteTally {
   /** Counts one outcome; `ends` is a replay's own verdict, which removes its mark. `credit`: how many of the session's owed samples this outcome settles (saved in the same batch as the outcome, or written as lines tagged with the session). */
   note(outcome: WriteOutcome, key?: string, n = 1, ends = false, credit = 0, creditQualifying = 0): void {
     const epoch = this.epoch();
+    const isWindow = outcome === 'uncomparable' && key === WINDOW_LOST_REASON; // a lost window is booked uncomparable; a capability_missing family named for a table called write_window_lost is not one
     if (!this.alive()) return;
     if (epoch === null || this.retired) { // a client child (another process owns the store), or a child whose epoch was retired: it records nothing in the tally; its verdict is written as lost lines for the owner to add up
       const settles = this.key ? Math.min(n, credit) : 0; const settlesQualifying = Math.min(settles, creditQualifying); // the page and link writes it settles ride the lines (`q`), as a batch's `creditQualifying` would
-      if (this.retired) { if (key !== WINDOW_LOST_REASON) this.addCredit(RETIRED_REASON, settles, settlesQualifying); } // a retired epoch's outcome counts nowhere: only what it settles matters, and never the window (the next epoch's owner books it)
+      if (this.retired) { if (!isWindow) this.addCredit(RETIRED_REASON, settles, settlesQualifying); } // a retired epoch's outcome counts nowhere: only what it settles matters, and never the window (the next epoch's owner books it)
       else { this.addCredit(NO_EPOCH_REASON, settles, settlesQualifying); this.addJournal(NO_EPOCH_REASON, false, n - settles); }
       return;
     }
@@ -853,7 +907,7 @@ export class WriteTally {
     if (!batch || this.pending.length === this.sealed) this.pending.push(batch = { seq: ++this.seq, delta: blank(epoch), credit: 0, creditQualifying: 0, windowCredit: 0, ending: false });
     applyVerdict(batch.delta, outcome, key, n);
     batch.credit += credit; batch.creditQualifying += Math.min(credit, creditQualifying);
-    if (key === WINDOW_LOST_REASON) batch.windowCredit += credit; // the window's own credit is kept apart: a batch that never saved before its epoch was retired must not stand for a booked window
+    if (isWindow) batch.windowCredit += credit; // the window's own credit is kept apart: a batch that never saved before its epoch was retired must not stand for a booked window
     batch.ending ||= ends;
     this.saveSoon();
   }
