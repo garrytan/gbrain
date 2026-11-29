@@ -38,7 +38,9 @@
  * with serve down and with no brain, and it always fails open: every path
  * exits 0, and a path that cannot deliver a block prints nothing.
  *
- * Deadline (LANE_DEADLINE_MS for the turn, from the moment the worker has
+ * Deadline (LANE_DEADLINE_MS for the turn, LARGE_CATALOG_DEADLINE_MS when
+ * the turn's catalogs hold more than LARGE_CATALOG_SKILLS skills in all by
+ * their receipts (limits.ts), from the moment the worker has
  * loaded and the hook's stdin has been read, after at most
  * LANE_WORKER_START_MS from lane entry for both; the load alone can take
  * most of the turn's 50 ms on a cold machine, and Hermes may still be
@@ -106,7 +108,7 @@
  *
  * Lane log: <home>/skill-index/logs/lane-<UTC day>.jsonl (daily-log.ts, kept
  * 14 days), one line per turn that got past the on/off check (outcome, error
- * code, duration, worker_ms, catalogs; never turn text); doctor's skill_resolver check
+ * code, duration, the deadline on a timeout, worker_ms, catalogs; never turn text); doctor's skill_resolver check
  * reads the last day of it.
  */
 import { createHash } from 'node:crypto';
@@ -120,6 +122,7 @@ import { claudeManagedSettingsPaths, claudeUserSettingsPath, codexHooksPath } fr
 import { shellWords } from '../../setup/hook-launcher.ts';
 import { isSkillResolverCommand, isSkillResolverEntry } from '../../setup/skill-resolver-lane.ts';
 import { laneOwnerSenders, laneSessionStart, laneTurnSettings, routerSettings, type LaneTurnSettings } from './config.ts';
+import { WARM_DEADLINE_MS, warmDeadlineMs } from './limits.ts';
 import { routerTimeoutMs } from './router.ts';
 import { VECTOR_WAIT_MS } from './vectors.ts';
 import { appendDailyLog, appendDailyLogSync, LANE_LOG } from './daily-log.ts';
@@ -133,7 +136,7 @@ import { releaseLease } from './lock.ts';
 
 export { WORKER_SRC_PATH } from './lane-worker.ts';
 
-export const LANE_DEADLINE_MS = 50;
+export const LANE_DEADLINE_MS = WARM_DEADLINE_MS;
 /** Added to the picker's wait when the lane may call it: delivery, the commit and the exit after the reply. */
 export const LANE_ROUTER_MARGIN_MS = 100;
 export const LANE_WORKER_START_MS = 250;
@@ -225,7 +228,7 @@ export async function readLaneSettings(home: string, env: NodeJS.ProcessEnv): Pr
   };
 }
 
-export interface LaneLogLine { at: string; harness: string; event: string; outcome: string; code?: string; ms: number; worker_ms?: number; catalogs?: string[]; dropped_chars?: number; router?: LaneRouterLog; vectors?: LaneVectorsLog }
+export interface LaneLogLine { at: string; harness: string; event: string; outcome: string; code?: string; ms: number; deadline_ms?: number; worker_ms?: number; catalogs?: string[]; dropped_chars?: number; router?: LaneRouterLog; vectors?: LaneVectorsLog }
 /** The picker's part of a turn: who answered, why it fell back, its wait in ms. */
 export interface LaneRouterLog { by: 'picker' | 'words'; code?: string; ms: number }
 /** The skill vectors' part of a turn: whether it ranked with them, why not, its wait for the message's vector in ms. */
@@ -340,7 +343,7 @@ export async function runSkillResolverLane(event: string, harness: LaneHarness, 
   ctl.worker = startLaneWorker(env);
   const turnLeft = () => deadlineMs - (ctl.turnStart === undefined ? 0 : elapsed() - ctl.turnStart);
   const tenths = (ms: number) => Math.round(ms * 10) / 10;
-  const line = (t: Turn): LaneLogLine => ({ at: new Date().toISOString(), harness, event, outcome: t.outcome, ...(t.code ? { code: t.code } : {}), ms: tenths(elapsed()), ...(ctl.workerMs !== undefined ? { worker_ms: tenths(ctl.workerMs) } : {}), ...(t.catalogs ? { catalogs: t.catalogs } : {}), ...(t.dropped_chars ? { dropped_chars: t.dropped_chars } : {}), ...(t.router ? { router: t.router } : {}), ...(t.vectors ? { vectors: t.vectors } : {}) });
+  const line = (t: Turn): LaneLogLine => ({ at: new Date().toISOString(), harness, event, outcome: t.outcome, ...(t.code ? { code: t.code } : {}), ms: tenths(elapsed()), ...(t.outcome === 'timeout' ? { deadline_ms: deadlineMs } : {}), ...(ctl.workerMs !== undefined ? { worker_ms: tenths(ctl.workerMs) } : {}), ...(t.catalogs ? { catalogs: t.catalogs } : {}), ...(t.dropped_chars ? { dropped_chars: t.dropped_chars } : {}), ...(t.router ? { router: t.router } : {}), ...(t.vectors ? { vectors: t.vectors } : {}) });
   const log = (t: Turn) => appendLaneLog(home, line(t));
 
   const exit = io.exit ?? ((c: number) => process.exit(c));
@@ -442,6 +445,11 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
   if (project?.built) catalogs.push(project.name);
   else if (project && settings.autoRebuild) await scheduleBuild(home, project.name, ['skills', 'index', 'build', '--catalog', project.name, ...project.dirs.flatMap(d => ['--dir', d]), '--scope', 'project', '--harness', harness], spawnFn);
   if (catalogs.length === 0) return { outcome: 'no_catalog' };
+  const skills = (await Promise.all(catalogs.map(c => readFile(catalogFile(home, c, 'receipt.json'), 'utf8').then(
+    t => { try { return Number(JSON.parse(t).catalog?.skill_count) || 0; } catch { return 0; /* silent-read-ok: a receipt being replaced counts no skills, so the turn keeps the tight deadline */ } },
+    () => 0,
+  )))).reduce((n, k) => n + k, 0);
+  if (warmDeadlineMs(skills) > LANE_DEADLINE_MS) ctl.extend(warmDeadlineMs(skills) - LANE_DEADLINE_MS);
   const router = (harness === 'claude-code' || harness === 'codex') && settings.section.router === true;
   if (router) ctl.extend(routerTimeoutMs(harness, routerSettings(settings.section)) + LANE_ROUTER_MARGIN_MS);
   else if ((harness === 'claude-code' || harness === 'codex') && (await Promise.all(catalogs.map(c => stat(catalogFile(home, c, 'vectors.bin')).then(() => true, () => false)))).some(Boolean)) ctl.extend(VECTOR_WAIT_MS + LANE_ROUTER_MARGIN_MS);

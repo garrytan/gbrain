@@ -8,9 +8,10 @@
  * before it exits). Only paths and the gbrain bin are baked in, never pins
  * or a library path.
  */
+import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { openclawSkillWorkerJs } from './openclaw-skill-plugin-code.ts';
 
-export const PI_SKILL_EXTENSION_CODE_VERSION = 1;
+export const PI_SKILL_EXTENSION_CODE_VERSION = 2;
 
 export interface PiLoaderConstants { home: string; libDir: string; statePath: string; logDir: string; workerPath: string; gbrainBin: string; gbrainHomeEnv: string | null }
 
@@ -18,7 +19,8 @@ const LOADER_JS = String.raw`// Managed by gbrain setup pi; a re-run rewrites th
 // gbrain-skill-resolver for Pi: before each user run, up to a few installed skills that fit the prompt go to the
 // model as one hidden message, and the operator's pinned skills as a system prompt section. Settings come from a
 // data-only state file gbrain writes, re-read when it changes. Every failure lets the run go ahead unchanged, and
-// no handler waits longer than the deadline (longer on a run whose worker is still starting).
+// no handler waits longer than the deadline (longer on a run whose worker is still starting, or over a catalog of more than
+// LARGE_CATALOG_SKILLS skills).
 import { Worker } from 'node:worker_threads';
 import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -36,7 +38,9 @@ const FLAG = 'gbrain-skill-resolver';
 const SECTION = 'gbrain_pinned_skills';
 const MESSAGE_TYPE = 'gbrain-skill-suggestions';
 const TEST_DEADLINE_MS = Number(process.env.GBRAIN_TEST_PI_SKILL_DEADLINE_MS) || 0;
-const DEADLINE_MS = TEST_DEADLINE_MS || 50;
+const WARM_DEADLINE_MS = ${WARM_DEADLINE_MS};
+const LARGE_CATALOG_SKILLS = ${LARGE_CATALOG_SKILLS};
+const LARGE_CATALOG_DEADLINE_MS = ${LARGE_CATALOG_DEADLINE_MS};
 const COLD_DEADLINE_MS = TEST_DEADLINE_MS || 150;
 const STUCK_AFTER = 3;
 
@@ -113,6 +117,25 @@ function ensureWorker(s) {
   workerSha = s.library_sha256;
   w.postMessage({ type: 'warm' });
   return w;
+}
+
+// How many skills the catalog's newest build holds (its receipt), re-read only when the file changes; 0 when unreadable.
+let receipt = { file: '', mtime: -1, skills: 0 };
+function catalogSkills(s) {
+  const file = join(HOME, 'skill-index', s.catalog, 'receipt.json');
+  let mtime;
+  try { mtime = statSync(file).mtimeMs; } catch { return 0; }
+  if (file !== receipt.file || mtime !== receipt.mtime) {
+    let skills = 0;
+    try { const r = JSON.parse(readFileSync(file, 'utf8')); skills = r && r.catalog && Number.isInteger(r.catalog.skill_count) ? r.catalog.skill_count : 0; } catch { /* a torn read keeps the tight deadline */ }
+    receipt = { file, mtime, skills };
+  }
+  return receipt.skills;
+}
+
+function warmDeadline(s) {
+  if (TEST_DEADLINE_MS) return TEST_DEADLINE_MS;
+  return catalogSkills(s) > LARGE_CATALOG_SKILLS ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS;
 }
 
 function ask(w, msg, ms) {
@@ -195,14 +218,15 @@ async function beforeAgentStart(event, ctx) {
   const reset = resetNext.delete(key);
   const hidden = hiddenFrom(event, s);
   const exclude = [...(Array.isArray(s.pinned_ids) ? s.pinned_ids : []), ...(Array.isArray(s.exclude_ids) ? s.exclude_ids : []), ...hidden].slice(0, 1024);
-  const deadline = warm ? DEADLINE_MS : COLD_DEADLINE_MS;
+  const cold = !warm;
+  const deadline = cold ? COLD_DEADLINE_MS : warmDeadline(s);
   const input = { message: text, session_id: key, harness: 'pi', top_k: Number.isInteger(s.top_k) ? s.top_k : 3, exclude, ...(typeof s.top_gate === 'number' ? { top_gate: s.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
   const reply = await ask(w, { type: 'resolve', input, catalog: s.catalog, deadlineMs: deadline - 5, floor: s.min_match || null, dirs: s.skill_dirs || [] }, deadline);
   if (reply.late) {
     if (reset) resetNext.add(key);
     timeouts += 1;
     if (timeouts >= STUCK_AFTER) { log({ outcome: 'error', code: 'skill_resolver_worker_stuck' }); timeouts = 0; dropWorker(); }
-    return finish({ outcome: 'timeout', code: 'skill_resolve_timeout', cold: deadline === COLD_DEADLINE_MS });
+    return finish({ outcome: 'timeout', code: 'skill_resolve_timeout', cold, deadline_ms: deadline });
   }
   timeouts = 0;
   if (reply.code && !reply.block) return finish({ outcome: 'error', code: reply.code });

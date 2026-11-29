@@ -8,7 +8,9 @@
  * changes the plugin code itself.
  */
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 8;
+import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
+
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 9;
 
 export interface LoaderConstants { home: string; libDir: string; statePath: string; logDir: string; gbrainBin: string; gbrainHomeEnv: string | null }
 
@@ -89,7 +91,7 @@ const LOADER_JS = String.raw`// Managed by gbrain setup openclaw; a re-run rewri
 // gbrain-skill-resolver: after each user message, up to a few installed skills that fit it (appendContext),
 // plus the operator's rule line and pinned skills (appendSystemContext) and its session-start brief (appendContext). Mode, pins and agents come from a data-only
 // state file gbrain writes, re-read when it changes, so a mode or pin change never reloads this plugin.
-// Every failure path lets the turn proceed unchanged; no handler waits more than DEADLINE_MS. Each log line
+// Every failure path lets the turn proceed unchanged; no handler waits more than its turn's deadline (deadlineOf). Each log line
 // names the turn's session class (from OpenClaw's memoryAudience and trigger, else the session key's shape),
 // whether the host sent an audience (or the plugin verified the owner by sender id), and each skill's OpenClaw source; never the turn's text. The owner's
 // sessions get the operator rule line and the owner pins every turn, and the session-start brief (the --brief
@@ -114,7 +116,10 @@ const GBRAIN_BIN = __BIN__;
 const GBRAIN_HOME_ENV = __GBRAIN_HOME_ENV__;
 const PLUGIN_VERSION = __PLUGIN_VERSION__;
 const ID = 'gbrain-skill-resolver';
-const DEADLINE_MS = Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS) || 50;
+const TEST_DEADLINE_MS = Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS) || 0;
+const WARM_DEADLINE_MS = ${WARM_DEADLINE_MS};
+const LARGE_CATALOG_SKILLS = ${LARGE_CATALOG_SKILLS};
+const LARGE_CATALOG_DEADLINE_MS = ${LARGE_CATALOG_DEADLINE_MS};
 // The setup self-test checks that the plugin resolves a turn at all, so it waits this long, not a live turn's deadline.
 const SELF_TEST_MS = 10_000;
 const STUCK_AFTER = 3;
@@ -412,7 +417,7 @@ function armFor(a, sessionKey) {
   return bucket(sessionKey) < f ? 'live' : 'control';
 }
 
-function ask(w, msg, ms = DEADLINE_MS) {
+function ask(w, msg, ms) {
   const id = ++seq;
   return new Promise((resolve) => {
     const t = setTimeout(() => { waiters.delete(id); resolve({ id, late: true }); }, ms);
@@ -424,19 +429,38 @@ function ask(w, msg, ms = DEADLINE_MS) {
 // The conversation pins were rendered from one build of the catalog (pins_built_at). After any rebuild (an edit that makes a
 // pinned skill audience: owner, gbrain skills index build) they may name a skill conversations must not see, so they are
 // withheld until a refresh renders them from the new build; each such turn asks for that refresh, so a failed one is retried.
-const receiptSeen = new Map();
 function pinsCurrent(a) {
+  const seen = receiptOf(a);
+  return !!seen && typeof a.pins_built_at === 'string' && seen.at === a.pins_built_at;
+}
+
+// The agent's catalog receipt (when it was built, how many skills it holds), re-read only when the file changes.
+const receiptSeen = new Map();
+function receiptOf(a) {
   const file = join(HOME, 'skill-index', String(a.catalog), 'receipt.json');
   let mtime;
-  try { mtime = statSync(file).mtimeMs; } catch { return false; }
+  try { mtime = statSync(file).mtimeMs; } catch { return null; }
   let seen = receiptSeen.get(file);
   if (!seen || seen.mtime !== mtime) {
     let at = null;
-    try { const r = JSON.parse(readFileSync(file, 'utf8')); at = r && r.build && typeof r.build.built_at === 'string' ? r.build.built_at : null; } catch { /* a torn read: treated as changed */ }
-    seen = { mtime, at };
+    let skills = 0;
+    try {
+      const r = JSON.parse(readFileSync(file, 'utf8'));
+      at = r && r.build && typeof r.build.built_at === 'string' ? r.build.built_at : null;
+      skills = r && r.catalog && Number.isInteger(r.catalog.skill_count) ? r.catalog.skill_count : 0;
+    } catch { /* a torn read: treated as changed */ }
+    seen = { mtime, at, skills };
     receiptSeen.set(file, seen);
   }
-  return typeof a.pins_built_at === 'string' && seen.at === a.pins_built_at;
+  return seen;
+}
+
+// A turn's deadline: the longer one while the catalog's newest build holds more than LARGE_CATALOG_SKILLS skills, so it
+// follows skills added or removed (the worker's rebuilds) without a setup run; an unreadable receipt keeps the tight one.
+function deadlineOf(a) {
+  if (TEST_DEADLINE_MS) return TEST_DEADLINE_MS;
+  const seen = receiptOf(a);
+  return seen && seen.skills > LARGE_CATALOG_SKILLS ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS;
 }
 
 // After the worker rebuilds a catalog (a skill changed), have gbrain re-read what OpenClaw hides from each agent and
@@ -555,13 +579,14 @@ async function resolveTurn(event, ctx, opts) {
   if (!w) return finish({ outcome: 'error', code: 'skill_resolver_worker_unavailable' });
   const reset = resetNext.delete(sessionKey);
   const input = { message: text, session_id: sessionKey, harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, exclude: [...new Set([...pinIds, ...briefIds])].slice(0, 64), shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
-  const reply = await ask(w, { type: 'resolve', input, catalog: a.catalog, deadlineMs: DEADLINE_MS - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
-    audience: tier === 'owner' ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] });
+  const deadline = deadlineOf(a);
+  const reply = await ask(w, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
+    audience: tier === 'owner' ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] }, deadline);
   if (reply.late) {
     if (reset) resetNext.add(sessionKey);
     timeouts += 1;
     if (timeouts >= STUCK_AFTER) { log({ outcome: 'error', code: 'skill_resolver_worker_stuck' }); timeouts = 0; dropWorker(); backoff(); }
-    return finish({ outcome: 'timeout', code: 'skill_resolve_timeout' });
+    return finish({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: deadline });
   }
   timeouts = 0;
   backoffMs = 1000;
