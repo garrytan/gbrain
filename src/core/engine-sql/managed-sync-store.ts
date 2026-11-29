@@ -420,7 +420,7 @@ export const SYNC_STATEMENTS = {
          AND (e.state IN ('queued','running','recovering') OR e.recovery IS NOT NULL) ORDER BY e.sequence LIMIT 1) h ON r.worktree_id IS NOT NULL
        WHERE r.id = $1::uuid` },
   refused_checkpoint: { kind: 'read', sql: REFUSED_CHECKPOINT_SQL },
-  // The managed connector sync's statements (managed-connector-statements.ts, row 70).
+  // The managed connector sync's statements (managed-connector-statements.ts, row 74).
   ...CONNECTOR_SYNC_STATEMENTS,
 } as const satisfies Record<string, SyncStatement>;
 

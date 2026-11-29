@@ -205,7 +205,7 @@ describe.skipIf(!rustArmRequested())('an engine without the managed_persistence 
       expect(await engine.getPage('notes/alice-example', { sourceId: 'work' })).toBeNull();
     }), 120_000);
 
-  test('the managed connector statements (row 70) and their callers refuse as the executeRaw they replaced did; no state row appears', () =>
+  test('the managed connector statements (row 74) and their callers refuse as the executeRaw they replaced did; no state row appears', () =>
     withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
       expect(engine.capabilities.has('managed_persistence')).toBe(false);
       const out: Record<string, unknown> = {};

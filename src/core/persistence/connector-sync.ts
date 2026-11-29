@@ -404,7 +404,7 @@ export async function withConnectorSync<T>(engine: BrainEngine, sourceId: string
     if (!opts.dryRun) await recordConnectorSyncAttempt(engine, sourceId);
     return work(null, opts);
   }
-  refuseUnservedManagedConnector(engine, connector); // row 70a: before the lock, the provider and any write
+  refuseUnservedManagedConnector(engine, connector); // row 74a: before the lock, the provider and any write
   opts.signal?.throwIfAborted();
   return withRefreshingLock(engine, syncLockId(sourceId), async (signal, handle) => {
     const held = opts.signal ? AbortSignal.any([opts.signal, signal]) : signal;

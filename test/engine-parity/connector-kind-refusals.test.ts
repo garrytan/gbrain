@@ -1,5 +1,5 @@
 /**
- * Engine parity: a managed sync of a connector kind the Rust engine does not serve yet (row 70a), on every engine arm
+ * Engine parity: a managed sync of a connector kind the Rust engine does not serve yet (row 74a), on every engine arm
  * (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1, managed with
  * GBRAIN_TEST_RUST_MANAGED=1, multi-user with GBRAIN_TEST_RUST_MU_ARM=env|config).
  *
@@ -9,7 +9,7 @@
  *    anything and before it writes anything: the source row, the connector state and the source's pages are unchanged.
  *    On PGLite and Postgres the same sync reaches the provider. One case per kind is the kind's stop pin; it fails when
  *    the kind starts to sync on Rust (remove the case's Rust branch then) or when the due date passes.
- *  - Regression: after row 70 named the GitHub connector statements, a managed Google, meetings or Slack sync on a Rust
+ *  - Regression: after row 74 named the GitHub connector statements, a managed Google, meetings or Slack sync on a Rust
  *    brain passed the sync start, asked its provider for data and only then refused at a raw-SQL site
  *    (persistence/connector-kind-stop.ts has the stop that runs first now).
  *  - Why existing coverage misses it: the connector suites run these kinds on PGLite and Postgres only, and the Rust
