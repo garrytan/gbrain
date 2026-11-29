@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { runEngineShadow } from '../src/commands/engine-shadow.ts';
 import { appendPass, passesPath, readPasses } from '../src/shadow/follow-status.ts';
 import { classifyPassError, isSafePassError, passTracesPath, safePass, safePassError } from '../src/shadow/pass-error.ts';
-import { Reconciler } from '../src/shadow/reconcile.ts';
+import { fullPassDue, Reconciler } from '../src/shadow/reconcile.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -78,6 +78,17 @@ describe('safePassError', () => {
     const raw = readFileSync(passesPath(dir), 'utf8');
     expect(raw).not.toContain('SENTINEL');
     expect(readPasses(dir)[0]!.error).toMatch(/^repair:pending_repair_unrecorded trace=[0-9a-f]{12}$/);
+  });
+
+  test('a stopped full pass keeps its bare `stopped` marker on the log, so the next full pass is due at once', () => {
+    const dir = tmp();
+    const finished = new Date().toISOString();
+    appendPass(dir, { id: 'p-stop', kind: 'full', started_at: finished, finished_at: finished, repaired_rows: 3, repaired_by_relation: { pages: 3 }, follower_misses: 0, error: 'stopped' });
+    const logged = readPasses(dir)[0]!;
+    expect(logged.error).toBe('stopped');
+    expect(fullPassDue(logged)).toBe(true);
+    expect(safePassError(dir, 'stopped')).toBe('stopped');
+    expect(safePassError(dir, 'stopped ' + SENTINEL)).not.toContain('SENTINEL');
   });
 
   test('safePass copies; it never mutates the pass it prints', () => {
