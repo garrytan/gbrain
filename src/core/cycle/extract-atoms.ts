@@ -96,6 +96,8 @@ import { effectiveVisibility, folderRestricted } from '../search/private-visibil
 import { OperationError } from '../ops/contract.ts';
 import { isOpPageSlug } from '../ops/context.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
+import { atomBatchApplied, atomBatchChat, atomBatchDetails, atomBatchOrigin, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch.ts';
+import type { BatchLaneDeps } from '../ai/batch/lane.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
@@ -256,6 +258,10 @@ export interface ExtractAtomsOpts {
   stopSignal?: AbortSignal;
   /** #5856/#5854: one drain attempt's state shared by its batches: the first batch's BudgetTracker (one cap per attempt) and one publish wait. */
   attempt?: { budgetTracker?: BudgetTracker; writeWait?: MaintenanceWriteWait };
+  /** #9820 (`gbrain batch pickup`): apply stored batch answers only; capture nothing, call no model. */
+  batchReplayOnly?: boolean;
+  /** Test seam: the batch lane's provider transport. */
+  _batchDeps?: BatchLaneDeps;
 }
 
 /**
@@ -703,6 +709,7 @@ export async function runPhaseExtractAtoms(
   if (policySkip) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: ${policySkip.summary}`, details: policySkip.details };
   if (await (await import('../storage-manifest/door.ts')).isStorageManifestSource(engine, sourceId)) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: source ${sourceId} is the storage shelf, which holds archive records, not pages to extract atoms from`, details: { reason: 'storage_manifest_source' } };
   const chat = opts._chat ?? gatewayChat;
+  const batchRun = await startAtomBatchRun(engine, sourceId, { dryRun: opts.dryRun, replayOnly: opts.batchReplayOnly, deps: opts._batchDeps, signal: opts.signal }); // #9820
   const managed = await managedAtomSession(engine, sourceId, opts._managedRetry, opts.attempt?.writeWait, opts.signal);
   // v0.41.2.1: loadConfigWithEngine() so the dream.* DB-plane merge from Phase 1 reaches this phase.
   let transcriptDirs: { session_corpus_dir?: string; meeting_transcripts_dir?: string } | undefined;
@@ -767,13 +774,13 @@ export async function runPhaseExtractAtoms(
       ...page, identity: await readAtomPageIdentity(engine, sourceId, page),
     })));
   } else {
-    pages = await discoverExtractablePages(
-      engine,
-      sourceId,
-      opts.affectedSlugs,
-      await resolvePageDiscoveryLimit(engine),
-      { signal: opts.signal, stopSignal: opts.stopSignal },
-    );
+    // #9820: pages with a stored batch answer come first; pages still in a batch do not use the discovery window.
+    const ready = batchRun.readySlugs.length ? await discoverExtractablePages(engine, sourceId, batchRun.readySlugs, batchRun.readySlugs.length, { signal: opts.signal, stopSignal: opts.stopSignal }) : [];
+    const rest = batchRun.replayOnly ? [] : await discoverExtractablePages(engine, sourceId, opts.affectedSlugs,
+      await resolvePageDiscoveryLimit(engine) + batchRun.inFlightPageIds.size, { signal: opts.signal, stopSignal: opts.stopSignal });
+    const inFlight = rest.filter(page => page.identity && batchRun.inFlightPageIds.has(page.identity.pageId));
+    batchRun.pending += inFlight.length;
+    pages = [...ready, ...rest.filter(page => !inFlight.includes(page) && !ready.some(r => r.slug === page.slug))];
   }
 
   // 2. Apply transcript-side source-hash idempotency in ONE batch query
@@ -963,6 +970,7 @@ export async function runPhaseExtractAtoms(
     pricingOverrides,
   });
   if (opts.attempt) opts.attempt.budgetTracker = budgetTracker;
+  await openAtomBatchLane(engine, batchRun, { sourceId, model: extractModel, tracker: budgetTracker, pricingOverrides, deps: opts._batchDeps });
 
   // v0.41.19.0 (T3): throttled yield helper. Fires `opts.yieldDuringPhase`
   // every 30s. Cycle.ts threads `buildYieldDuringPhase(lock, outer)` so
@@ -1103,6 +1111,7 @@ export async function runPhaseExtractAtoms(
     // #6503: a cut item is extracted once from its head and gets a partial
     // disposition instead of a completion stamp (extract-atoms-input.ts).
     let origin: AtomOrigin | null = null;
+    let batchItemId: number | null = null; // #9820: the ledger item whose stored answer this item replays
     try {
       const input = item.kind === 'page'
         ? extractAtomsInput(item, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored,
@@ -1117,7 +1126,7 @@ export async function runPhaseExtractAtoms(
         : { kind: 'page', page: sourcePage && { ...sourcePage, folder_restricted: await folderRestricted(engine, sourceId, item.slug) } });
       throwIfAborted(opts.signal, 'extract_atoms');
       const resumed = !opts.dryRun && managed && origin ? await resumeManagedAtoms(engine, managed, origin) : 'run';
-      if (resumed === 'done') { duplicatesSkipped++; continue; }
+      if (resumed === 'done') { duplicatesSkipped++; await batchRun.lane?.settleOrigin(atomBatchOrigin(item)); continue; }
       if (resumed === 'held') { heldFailed++; continue; } // #6325: settled after repeated failures; doctor lists it
       // GBRA-161: a complete read whose result for this same input and policy is already held is not computed again.
       if (!opts.dryRun && !truncated && await heldForInput(engine, atomGenerationOrigin(sourceId, item).key, origin ? atomOriginPin(origin) : atomInputPin(item))) { duplicatesSkipped++; continue; }
@@ -1133,12 +1142,15 @@ export async function runPhaseExtractAtoms(
       const cutLine = truncated ? inputTruncatedLine(originLabel, input, maxInputChars) : null; // A7: a complete appended-tail read prints nothing
       if (cutLine) { inputTruncated++; console.error(cutLine); } // counted only for a model call
       if (await sourceAtomPolicySkip(engine, sourceId)) { stoppedEarly = true; break; } // #9888: read at dispatch, so an opt-out sends nothing more
-      const result = await chat({
+      const answered = await atomBatchChat(batchRun, atomBatchOrigin(item), item.kind === 'page' ? item.slug : null, {
         model: extractModel,
         ...atomsPrompt(dateGrounding, originLabel, promptContent),
         maxTokens: maxOutputTokens, responseSchema: ATOMS_RESPONSE_SCHEMA,
         abortSignal: opts.signal,
-      });
+      }, { private: visibility === 'private' }, chat);
+      if (answered.kind !== 'answer') continue; // #9820: queued for a batch (not stamped) or no stored answer in a replay-only run
+      const result = answered.result;
+      batchItemId = answered.itemId;
       // Post-await yield: closes the "long LLM call past TTL" hazard
       // codex flagged. The 30s throttle inside maybeYield bounds the
       // actual refresh rate so this is cheap when calls are fast.
@@ -1146,7 +1158,7 @@ export async function runPhaseExtractAtoms(
       llmHalt.reset();
       // #4540: optional per-item pacing between successful LLM calls.
       // setTimeout (not setImmediate) so the lock-refresh interval fires.
-      if (pacingMs > 0) await abortableSleep(pacingMs, opts.signal);
+      if (pacingMs > 0 && batchItemId === null) await abortableSleep(pacingMs, opts.signal);
       throwIfAborted(opts.signal, 'extract_atoms');
 
       estimatedSpendUsd = budgetTracker.totalSpent;
@@ -1158,6 +1170,7 @@ export async function runPhaseExtractAtoms(
         if (parseOutcome.stopped) stoppedOutputs++; else malformedOutputs++;
         if (!opts.dryRun && managed && origin) writeRequests.push(...await publishManagedAtoms(engine, managed, origin, [], parseOutcome.reason));
         await recordDeterministicFailure(item, originLabel, parseOutcome.stopped ? parseOutcome.reason : `malformed model output: ${parseOutcome.reason}`);
+        await atomBatchApplied(batchRun, batchItemId);
         continue;
       }
       const atoms = parseOutcome.atoms;
@@ -1191,6 +1204,7 @@ export async function runPhaseExtractAtoms(
           else if (!origin && item.kind === 'page') await stampAtomsScanHash(item, input.inputSha256);
           else if (!origin && item.kind === 'transcript') await stampTranscriptTombstone(engine, sourceId, item.filePath, item.contentHash);
           await commitAtomsWatermark(item, input, published);
+          await atomBatchApplied(batchRun, batchItemId, published);
         }
         if (item.kind === 'transcript') transcriptsProcessed++;
         else pagesProcessed++;
@@ -1332,6 +1346,7 @@ export async function runPhaseExtractAtoms(
           if (published.some(receipt => receipt.state !== 'committed')) writesPending++;
           totalAtomsExtracted += managedAtoms.length;
           await commitAtomsWatermark(item, input, published);
+          await atomBatchApplied(batchRun, batchItemId, published);
         } else {
         throwIfAborted(opts.signal, 'extract_atoms');
         const renamed = item.kind === 'page' && !truncated ? await retireRenamedOriginAtoms(engine, sourceId, item, { runId, originLabel, signal: opts.signal }) : [];
@@ -1341,6 +1356,7 @@ export async function runPhaseExtractAtoms(
         if (truncated) await recordPartialDisposition(engine, sourceId, item, maxInputChars);
         else if (item.kind === 'page') await stampAtomsScanHash(item, input.inputSha256);
         await commitAtomsWatermark(item, input, []);
+        await atomBatchApplied(batchRun, batchItemId);
         }
       } else {
         totalAtomsExtracted += atoms.length; // count for dry-run reporting
@@ -1406,6 +1422,7 @@ export async function runPhaseExtractAtoms(
       });
     }
   }
+  if (!opts.signal?.aborted) await submitAtomBatch(engine, sourceId, batchRun, opts.signal);
   });
   estimatedSpendUsd = budgetTracker.totalSpent;
 
@@ -1467,7 +1484,8 @@ export async function runPhaseExtractAtoms(
       (transcriptsSkipped + pagesSkipped > 0
         ? ` (${transcriptsSkipped + pagesSkipped} budget-skipped)`
         : '') +
-      (inputTruncated > 0 ? ` (${inputTruncated} input-truncated: the model did not read the tail)` : ''),
+      (inputTruncated > 0 ? ` (${inputTruncated} input-truncated: the model did not read the tail)` : '') +
+      (batchRun.pending > 0 ? ` (${batchRun.pending} waiting on a batch)` : ''),
     details: {
       atoms_extracted: totalAtomsExtracted,
       transcripts_processed: transcriptsProcessed,
@@ -1492,6 +1510,7 @@ export async function runPhaseExtractAtoms(
       budget_exhausted: budgetExhausted,
       source_id: sourceId,
       dry_run: opts.dryRun ?? false,
+      ...atomBatchDetails(batchRun),
     },
   }, atomFiles, 'atom'), sourceRouting, sourceId, 'extract_atoms');
 }

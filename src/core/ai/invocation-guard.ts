@@ -9,6 +9,8 @@ export interface AIInvocation {
   cacheWriteTtl?: '5m' | '1h';
   /** The input tokens the request is estimated at, for meters when the provider reports no usage. */
   estimatedInputTokens?: number;
+  /** `batch`: the call is an Anthropic batch, billed at the batch rate (model-pricing.ts pricingForRoute). */
+  route?: 'batch';
 }
 export interface AIInvocationUsage {
   inputTokens: number;
