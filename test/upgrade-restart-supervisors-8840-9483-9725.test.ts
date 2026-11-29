@@ -264,7 +264,8 @@ describe('#10291: a jobs worker run by a container process manager', () => {
         expect(checkSelfUpgradeHealth(await upgradeRestartReadiness()).status).toBe('warn');
         writeFileSync(configPath, JSON.stringify({ ...config, self_upgrade: { worker_launcher: 'external' } }));
         const health = checkSelfUpgradeHealth(await upgradeRestartReadiness());
-        expect(health.status).toBe('ok');
+        // The message rides along so a red run names why doctor still warned (an unreadable worker home, an unreadable ps row) instead of only "warn".
+        expect({ status: health.status, message: health.message }).toMatchObject({ status: 'ok' });
         expect(health.message).toContain(`upgrades restart worker pid ${running.pid} through the launcher self_upgrade.worker_launcher declares`);
       });
     } finally {
