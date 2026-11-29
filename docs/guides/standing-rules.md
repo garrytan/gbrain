@@ -117,7 +117,10 @@ approved in the last 7 days are named at the end.
 - `context_pack` with `include_rules: true` adds a `rules` field.
 - `gbrain compile-context --include-rules` adds them to a compiled context file (never into a file git tracks).
 - The session-start pack adds a standing-rules section only when you switch it on with
-  `gbrain config set rules.session_start on`. It is off by default until our cross-harness test shows it helps.
+  `gbrain config set rules.session_start on` (`off` switches it off again). It stays off by default because, tested in
+  Claude Code and Codex, it helped with one kind of rule only: agents already followed rules about roles and values
+  without it, but followed ways-of-working rules (how to do the work, such as "run the tests before you commit") clearly
+  more often with it on, and coding tasks went no worse. If most of your rules are ways of working, switch it on.
 
 ## Managing rules
 
