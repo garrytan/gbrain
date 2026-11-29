@@ -481,7 +481,7 @@ export async function readFactSnapshots(raw: EngineRawRead, sourceId: string, id
       'claim_metric',f.claim_metric,'claim_value',f.claim_value,'claim_unit',f.claim_unit,'claim_period',f.claim_period,
       'event_type',f.event_type,'dimension',f.dimension,'value',f.value,'dim_status',f.dim_status,'attributed_to',f.attributed_to
     ) AS value FROM facts f
-    WHERE f.source_id=$1 AND f.id=ANY($2::integer[]) ORDER BY f.id FOR UPDATE`
+    WHERE f.source_id=$1 AND f.id=ANY($2::bigint[]) ORDER BY f.id FOR UPDATE`
     : `SELECT f.id,jsonb_build_object(
       'source_id',f.source_id,'entity_slug',f.entity_slug,'source_markdown_slug',f.source_markdown_slug,'row_num',f.row_num,
       'fact',f.fact,'kind',f.kind,'visibility',f.visibility,'notability',f.notability,'context',f.context,
@@ -491,7 +491,7 @@ export async function readFactSnapshots(raw: EngineRawRead, sourceId: string, id
       'claim_metric',f.claim_metric,'claim_value',f.claim_value,'claim_unit',f.claim_unit,'claim_period',f.claim_period,
       'event_type',f.event_type,'dimension',f.dimension,'value',f.value,'dim_status',f.dim_status,'attributed_to',f.attributed_to
     ) AS value FROM facts f
-    WHERE f.source_id=$1 AND f.id=ANY($2::integer[]) ORDER BY f.id`, [sourceId, ids]);
+    WHERE f.source_id=$1 AND f.id=ANY($2::bigint[]) ORDER BY f.id`, [sourceId, ids]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

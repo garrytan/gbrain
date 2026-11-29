@@ -92,15 +92,15 @@ import { atomSourceDate, transcriptAtomSourceDate } from './atom-source-date.ts'
 import { normalizeForGrounding, isGroundingQuoteMark } from './synthesize-verify.ts';
 import type { TranscriptPageIndex } from '../transcripts/discover.ts';
 import { atomOriginPin, atomWriteFailure, type AtomWriteFailure, concurrentAtomBatch, managedAtomSession, readAtomOrigin, resumeManagedAtoms, publishManagedAtoms, publishManagedAtomGeneration, resumeManagedGenerationMembers,
-  MANAGED_ATOM_DISCOVERY_SQL, managedAtomDiscoverySql, type AtomOrigin } from '../persistence/atom-maintenance.ts';
+  MANAGED_ATOM_DISCOVERY_SQL, managedAtomDiscoverySql, reuseManagedAtomCompletion, type AtomOrigin } from '../persistence/atom-maintenance.ts';
 import { effectiveVisibility, folderRestricted } from '../search/private-visibility.ts';
 import { OperationError } from '../ops/contract.ts';
 import { isOpPageSlug } from '../ops/context.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
-import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, reuseUnchangedAtoms, scanStillCurrentSql, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
+import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
-import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, heldLine, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireRenamedOriginAtoms, transcriptRoot } from './extract-atoms-generation.ts';
+import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, heldLine, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, transcriptRoot } from './extract-atoms-generation.ts';
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
 import { parseAtomsOutcome } from './extract-atoms-parse.ts';
@@ -432,13 +432,13 @@ export async function discoverExtractablePages(
       AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
       ${RAW_SOURCE_HOLDER_EXCLUSION_SQL}
       AND ${minCompiledTruthChars('$3')}
-      ${MANAGED_ATOM_DISCOVERY_SQL}
+      AND ((TRUE ${MANAGED_ATOM_DISCOVERY_SQL}
       ${PAGE_SCAN_STATE_EXCLUSION_SQL}
+      ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamedPrivateReofferSql()})
       ${connectorExclusion}
       ${SOURCE_ATOM_OPT_OUT_SQL}
       ${heldAtomInputExclusionSql('$5')}
       ${hasFilter ? "AND p.slug = ANY($6::text[])" : ''}
-      ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}
     ORDER BY p.updated_at DESC
     LIMIT $4
   `;
@@ -506,7 +506,9 @@ export async function countExtractAtomsBacklog(
     const holdIds = await currentHoldIds(engine, 'atom');
     return await engine.countAtomExtractionBacklog(
       { sourceId: sourceId ?? null, types: extractableTypes, minChars: MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, connectorExclusion, holdIds,
-        sourcePolicy: opts.sourcePolicy === 'excluded' ? 'excluded' : 'apply' },
+        sourcePolicy: opts.sourcePolicy === 'excluded' ? 'excluded' : 'apply',
+        // GST-4061: a page renamed to private is offered again whatever its hash, as discovery offers it.
+        renamedReoffer: renamedPrivateReofferSql() },
       { signal: opts.signal },
     );
   } catch (err) {
@@ -1058,7 +1060,7 @@ export async function runPhaseExtractAtoms(
 
   let stoppedEarly = false;
   await withBudgetTracker(budgetTracker, async () => {
-  for (const item of work) {
+  for (let item of work) {
     if (opts.signal?.aborted || opts.stopSignal?.aborted) { stoppedEarly = true; break; }
     await maybeYield();
     if (budgetExhausted || budgetTracker.totalSpent >= budgetCap) {
@@ -1066,6 +1068,7 @@ export async function runPhaseExtractAtoms(
       else pagesSkipped++;
       continue;
     }
+    if (item.kind === 'page') { const current = await currentPageInput(engine, sourceId, item, opts); if (!current) continue; item = current; } // GST-4061
 
     const originLabel = item.kind === 'transcript' ? item.filePath : item.slug;
     // #4706: bind the cut ONCE. This is the exact text the model receives,
@@ -1080,7 +1083,8 @@ export async function runPhaseExtractAtoms(
           await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: item.content }))
         : extractAtomsInput(item, maxInputChars);
       const { promptContent, truncated } = input;
-      origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}) } : null;
+      origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}),
+        ...(item.kind === 'page' && !truncated && input.inputSha256 ? { inputSha256: input.inputSha256 } : {}) } : null;
       const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;
       const contentDate = await (item.kind === 'page' ? atomSourceDate(engine, sourcePage) : transcriptAtomSourceDate(engine, item.content, sourceDate(item.filePath, ''))); // #6720, #7268: captured with the input, before inference
       const visibility = origin?.visibility ?? effectiveVisibility(item.kind === 'transcript' ? { kind: 'transcript' } // #5525
@@ -1093,7 +1097,8 @@ export async function runPhaseExtractAtoms(
       if (!opts.dryRun && !truncated && await heldForInput(engine, atomGenerationOrigin(sourceId, item).key, origin ? atomOriginPin(origin) : atomInputPin(item))) { duplicatesSkipped++; continue; }
       // GST-4020 (#10435): an edit that leaves the model input unchanged (a takes or private facts row) reuses the atoms.
       const reused = !opts.dryRun && !origin && !atomFiles && item.kind === 'page' && !truncated && input.inputSha256
-        ? await reuseUnchangedAtoms(engine, sourceId, item, input.inputSha256, { visibility, date: contentDate ? String(contentDate) : null }, opts.signal) : null;
+        ? await reuseUnchangedAtoms(engine, sourceId, item, input.inputSha256, { visibility, date: contentDate ? String(contentDate) : null }, opts.signal)
+        : !opts.dryRun && managed && origin && item.kind === 'page' && await reuseManagedAtomCompletion(engine, managed, origin, item, promptContent); // GST-4135
       if (reused && item.kind === 'page') {
         await commitAtomsWatermark(item, input, []);
         duplicatesSkipped++;
@@ -1150,12 +1155,12 @@ export async function runPhaseExtractAtoms(
         // row is (source_id, file_path, content_hash)-keyed, so editing the
         // file re-eligibilizes it — which is what makes the permanence safe.
         if (!opts.dryRun) {
+          // GST-4020, GST-4061: an empty result retires only what retireOnEmptyRescan names (GBRA-161 D4), before the completion.
+          const retired = item.kind === 'page' && !truncated ? await retireOnEmptyRescan(engine, sourceId, item, promptContent, visibility,
+            { runId, originLabel, signal: opts.signal, managed: managed && origin ? { session: managed, origin } : undefined }) : [];
           const published = managed && origin ? await publishManagedAtoms(engine, managed, origin, []) : [];
           writeRequests.push(...published);
-          // GST-4020: an empty result never retires the page's own atoms (GBRA-161 D4), but atoms that still name a slug
-          // the page was renamed from carry the visibility it had then; once the page is private they go.
-          const renamed = !origin && item.kind === 'page' && !truncated && visibility === 'private' ? await retireRenamedOriginAtoms(engine, sourceId, item, { runId, originLabel, signal: opts.signal }) : [];
-          if (renamed.length) await atomFiles?.write([], renamed);
+          if (retired.length && !origin) await atomFiles?.write([], retired);
           if (!origin && truncated) await recordPartialDisposition(engine, sourceId, item, maxInputChars);
           else if (!origin && item.kind === 'page') await stampAtomsScanHash(item, input.inputSha256);
           else if (!origin && item.kind === 'transcript') await stampTranscriptTombstone(engine, sourceId, item.filePath, item.contentHash);
@@ -1293,6 +1298,7 @@ export async function runPhaseExtractAtoms(
         if (managed && origin) {
           for (const atom of managedAtoms) atom.links = provenanceLinks.filter(link => link.to_slug === atom.slug);
           throwIfAborted(opts.signal, 'extract_atoms');
+          if (item.kind === 'page' && !truncated) await retireRenamedOriginAtoms(engine, sourceId, item, { runId, originLabel, signal: opts.signal, managed: { session: managed, origin } }); // GST-4061
           const generation = await publishManagedAtomGeneration(engine, managed, origin, managedAtoms, { ...atomGenerationOrigin(sourceId, item), content: item.content, runId });
           if (generation.state === 'held') { console.error(heldLine(originLabel, atomGenerationOrigin(sourceId, item).key, generation.reason)); continue; }
           const published = generation.receipts;

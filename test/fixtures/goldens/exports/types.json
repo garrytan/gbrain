@@ -5064,6 +5064,7 @@
           "private attributionReads",
           "private autocommitSql",
           "private batchRetry",
+          "private brainChunkEstimate",
           "private checkoutGauge",
           "private chunkRead",
           "private cleanupSql",
