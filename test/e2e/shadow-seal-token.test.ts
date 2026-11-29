@@ -390,6 +390,42 @@ d('the seal change token on Postgres', () => {
       expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
     }, 60_000);
 
+    // The serving process writes a setting of its own at start (the persistence consumer's compaction record). Its follower
+    // has not sent that write to the copy when the next session's confirmation reads the copy, so the two differ for a moment.
+    describe('a setting this process wrote that the copy has not applied yet', () => {
+      const compaction = "INSERT INTO config (key, value) VALUES ('persistence.maintenance.last_compaction', '{\"at\":1}') ON CONFLICT (key) DO UPDATE SET value = '{\"at\":1}'";
+      /** The seeded setting, the basis, the copy as it stands, then the process's own write: the copy is behind by exactly that row. */
+      async function ownWriteBehind(): Promise<string> {
+        await engine.executeRaw(setting);
+        const basis = (await readBasis())!;
+        await copyNow();
+        await engine.executeRaw(compaction);
+        expect(await configDigestNow()).not.toEqual(copy!); // the test cannot pass for the wrong reason
+        return basis;
+      }
+      afterEach(async () => { await engine.executeRaw("DELETE FROM config WHERE key = 'persistence.maintenance.last_compaction'"); });
+
+      test('is waited for once, and the seal is confirmed and committed', async () => {
+        const basis = await ownWriteBehind();
+        const { calls, rpc } = fakeRpc(basis);
+        let settled = 0;
+        const d = { ...deps(), rpc, settle: async () => { settled++; await copyNow(); } }; // the follower catches the copy up
+        expect(await confirmSeal(d)).toEqual({ doubt: null, basis });
+        expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
+        expect(calls[1]!.args).toEqual({ db_at: basis, ok: true, reason: null });
+        expect(settled).toBe(1);
+      }, 60_000);
+
+      test('still refuses when the copy has not caught up after the wait (fail closed)', async () => {
+        const basis = await ownWriteBehind();
+        const { calls, rpc } = fakeRpc(basis);
+        const d = { ...deps(), rpc, settle: async () => undefined }; // the follower did not apply it in time
+        expect(await confirmSeal(d)).toEqual({ doubt: null });
+        expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal']);
+        expect(calls[1]!.args).toEqual({ db_at: basis, ok: false, reason: 'config_differs' });
+      }, 60_000);
+    });
+
     // The copy's config is read in pages of 1,000 keys: a brain with more keys than a page must still seal when the copy
     // matches, and a change on the last page must still be refused at both boundaries.
     test('a config with more keys than one page seals when it matches the copy, and a change on the last page is refused', async () => {
