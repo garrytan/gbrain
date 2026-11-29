@@ -62,7 +62,8 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
 /**
  * The owner-only gate (A1) on a front with no store to open a principal session in: a served client, or a second
  * process on the brain host that is the owner's client. The request's credential gets in only when it is bound to the
- * brain's owner member (`access.owner_member`, read from the store's owner). The owner's calls then go on as they did
+ * brain's owner member (`access.owner_member`, read from the store's owner and normalized as every other owner check
+ * reads it: trimmed, ill-formed is no owner). The owner's calls then go on as they did
  * before: a served client sends them as remote calls under the owner's narrowing record, and an owner's client runs
  * them with no session (undefined), so the dispatcher still builds the owner's caller record and sends it over the
  * owner socket; an empty session there would drop that record and leave the owner only world pages. Every other
@@ -71,7 +72,8 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
  */
 async function ownerOnlyGate(engine: { getConfig(key: string): Promise<string | null> }, front: 'served' | 'owner_client',
   member: { id?: unknown } | null | undefined): Promise<SessionLike | undefined> {
-  const owner = await engine.getConfig('access.owner_member');
+  const { ownerMemberId } = await import('../../access/owner.ts');
+  const owner = await ownerMemberId(engine);
   if (owner && typeof member?.id === 'string' && member.id === owner) return front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() };
   const { denied } = await import('../principal-session.ts');
   const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`);
