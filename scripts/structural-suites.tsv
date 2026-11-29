@@ -128,7 +128,7 @@ test/docs-mcp-deploy.test.ts	DEPLOY.md documents the owner magic-link flow (#500
 test/docs-navigation.test.ts	primary documentation navigation	2	readFileSync
 test/doctor-acc-sql.test.ts	doctor reads, second set: pages that name readers and the chat census	3	readFileSync
 test/doctor-acc-sql.test.ts	doctor reads, second set: statement text	2	readFileSync
-test/doctor-atom-provenance-drift.test.ts	computeAtomProvenanceDriftCheck	21	doctor-source-helper
+test/doctor-atom-provenance-drift.test.ts	computeAtomProvenanceDriftCheck	21	readFileSync
 test/doctor-embedding-env-override.test.ts	cross-surface parity (source-grep regression guard)	1	doctor-source-helper
 test/doctor-fix.test.ts	gbrain doctor --fix CLI integration	3	readFileSync
 test/doctor-frontmatter-partial.test.ts	doctor frontmatter_integrity — load-bearing render strings	5	doctor-source-helper
@@ -291,7 +291,7 @@ test/openclaw-plugin-manifest.test.ts	bundled-skill reference closure (nothing b
 test/openclaw-plugin-manifest.test.ts	plugin membership curation (skills = plugin ∪ exclusions, disjoint)	9	readFileSync
 test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
-test/openclaw-skill-plugin.serial.test.ts	(file-level)	89	readFileSync
+test/openclaw-skill-plugin.serial.test.ts	(file-level)	95	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync

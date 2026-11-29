@@ -201,6 +201,7 @@ export const FACTS_MEMBERS = {
   // The deletes and reads of a page purge's sweep and of its segment storage (engine-sql/page-purge-sweep.ts).
   deletePurgedPageTrustProposals: 'facts',
   deletePurgedPageHolds: 'facts',
+  discardPurgedPageBatchItems: 'facts',
   deletePurgedPageGateReceipts: 'facts',
   deletePurgedPageFacts: 'facts',
   deletePurgedPageFiles: 'facts',

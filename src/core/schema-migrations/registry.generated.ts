@@ -346,6 +346,7 @@ import { v342 } from './v342-content-author-attribution.ts';
 import { v343 } from './v343-content-author-backfill.ts';
 import { v344 } from './v344-persistence-request-window-indexes.ts';
 import { v345 } from './v345-managed-read-indexes.ts';
+import { v346 } from './v346-model-batches.ts';
 import { v350 } from './v350-byte-order-slug-indexes.ts';
 import { v351 } from './v351-projection-jobs-byte-order-index.ts';
 import { v352 } from './v352-pages-projection-waiting-haystack-trgm.ts';
@@ -694,6 +695,7 @@ export const MIGRATIONS: Migration[] = [
   v343,
   v344,
   v345,
+  v346,
   v350,
   v351,
   v352,

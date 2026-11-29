@@ -1901,6 +1901,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'deletePurgedPageGateReceipts': OOS.pagePurgeSweep,
   'deletePurgedPageFacts': OOS.pagePurgeSweep,
   'deletePurgedPageFiles': OOS.pagePurgeSweep,
+  'discardPurgedPageBatchItems': OOS.pagePurgeSweep,
   'listPageTimelineReceipts': OOS.pagePurgeSweep,
   'listPageSegmentShas': OOS.pagePurgeSweep,
   'countPageManifestRows': OOS.pagePurgeSweep,

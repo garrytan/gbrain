@@ -28,6 +28,9 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 export const deletePurgedPageTrustProposals: Member<'deletePurgedPageTrustProposals'> = (brain, sourceId, pageId, factIds, takeIds) =>
   storeCall({ member: 'deletePurgedPageTrustProposals', sourceId }, () => brain.deletePurgedPageTrustProposals(sourceId, pageId, [...factIds], [...takeIds]));
 
+/** #9820: the Rust store has no batch ledger (the batch route needs raw SQL, which a Rust brain refuses), so no page has a batch answer to discard: no store call. */
+export const discardPurgedPageBatchItems: Member<'discardPurgedPageBatchItems'> = async () => 0;
+
 export const deletePurgedPageHolds: Member<'deletePurgedPageHolds'> = async (brain, sourceId, slug) =>
   ((await storeCall({ member: 'deletePurgedPageHolds', sourceId }, () => brain.deletePurgedPageHolds(sourceId, slug))) as string[]).sort(byId);
 

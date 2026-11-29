@@ -517,7 +517,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'deleteTakeRows', 'deleteTakesByIds', 'deleteTerminalJob', 'deleteTimelineRows', 'deleteUnkeptChunks',
   'deleteUnreferencedPurgedTexts', 'deleteUnreferencedSecretEntry', 'deleteUnstagedSegmentChunks',
   'deleteVolunteerEventsOlderThan', 'detachChildJob', 'detachFenceFactRows', 'detachFenceRowFacts', 'detachPageOrigin',
-  'dispatchBudgetReservation', 'dropRearmedPurgeParks', 'endBeliefLifetime', 'endWakeWatches',
+  'discardPurgedPageBatchItems', 'dispatchBudgetReservation', 'dropRearmedPurgeParks', 'endBeliefLifetime', 'endWakeWatches',
   'enrollSharedSkillMember', 'ensureAccessPolicyState', 'ensureDecideState', 'ensureDreamMapConfigRow',
   'expireAllOauthCredentials', 'expireAndDetachFact', 'expireApprovedFacts', 'expireCapturedFacts',
   'expireDerivedFacts', 'expireFact', 'expireFactAtDate', 'expireFactInPlace', 'expireFactRows',

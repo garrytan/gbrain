@@ -6,7 +6,9 @@
  * purge's suppression writes (`registerPurgeRedaction`, `releasePurgeRedactionsForField`) and the restore replay's
  * tombstones (`replayPagePurges`) with the purge receipt's count of them (`countPagePurgeTombstones`).
  * `readPurgeReplaySchema` makes no store call: the store always has the live schema, so every listed
- * store and every probed table and column is present (as connect-gate.ts answers `hasPersistenceTable`).
+ * store and every probed table and column is present (as connect-gate.ts answers `hasPersistenceTable`). One listed store has no
+ * table on the Rust store: `model_batch_items` (#9820, the batch route needs raw SQL); its purge member `discardPurgedPageBatchItems`
+ * answers 0 there (store-members/page-purge-sweep.ts), so the listing is harmless and parity with the SQL engines holds.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { storeCall, type StoreMember } from './common.ts';

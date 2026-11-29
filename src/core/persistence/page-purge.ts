@@ -334,7 +334,8 @@ export interface PurgedPageSweep {
 
 /** The stores the shared sweep touches that an older restored archive may not have yet. */
 export const PURGE_SWEEP_STORES = ['decide_review_queue', 'decide_review_proposals', 'decide_proposals', 'trust_proposals', 'write_gate_holds', 'write_gate_hold_rechecks', 'write_gate_receipts',
-  'persistence_requests', 'persistence_effects', 'files', 'derived_generations', 'derived_generation_items', 'retrieval_event_pages', 'mention_gazetteer_entries', 'op_checkpoints'] as const;
+  'persistence_requests', 'persistence_effects', 'files', 'derived_generations', 'derived_generation_items', 'retrieval_event_pages', 'mention_gazetteer_entries', 'op_checkpoints',
+  'model_batch_items'] as const;
 type SweptStore = typeof PURGE_SWEEP_STORES[number];
 
 /**
@@ -352,6 +353,8 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   const timelineCap = input.timelineCap ?? TIMELINE_RECEIPT_CAP;
   const refs = factIds.map(String);
   const removed: Record<string, number> = {};
+  // #9820: a batch answer for the page loses its text; a text-free marker keeps the attempt's accounting until its batch settles.
+  if (has('model_batch_items')) removed.model_batch_items = await tx.discardPurgedPageBatchItems(sourceId, pageId);
   if (has('decide_review_queue')) removed.decide_review_queue = await tx.deletePurgeReviewQueue(sourceId, refs);
   if (has('decide_review_proposals')) removed.decide_review_proposals = await tx.deletePurgeReviewProposals(sourceId, refs);
   if (has('decide_proposals')) removed.decide_proposals = await tx.deletePurgeDecideProposals(sourceId, factIds);

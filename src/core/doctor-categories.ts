@@ -191,6 +191,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'extract_atoms_backlog',
   // #6325: managed atom origins held after repeated extraction failures.
   'extract_atoms_held_failed',
+  // #9820: batch route batches that need a pickup or a person, and answers unapplied for 3 days.
+  'model_batches_stuck',
   'extract_health',
   // Large pages A7: page extractions that read only part of their input.
   'extraction_input_truncated',

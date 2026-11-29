@@ -39,8 +39,9 @@ describe('migrations full-record golden', () => {
     // index, 352 the pages projection-waiting words index and 353 fact_fingerprint_v3: renumbered above master's v350
     // (oauth_refresh_rotations, #10485) and the open master PRs' claims (sync 20). Sync 21 brought master's 338 to 343
     // (oauth_refresh_rotations, facts_valid_from_nullable, engine_writer_observations_write_protocol, atom_scan_input_digest,
-    // content_author_attribution and its backfill); 344 to 349 stay gaps until master's next migrations arrive.
-    expect(golden.gaps).toEqual([17, 18, 19, 100, 344, 345, 346, 347, 348, 349]);
+    // content_author_attribution and its backfill); sync 23 brought 344 and 345 (persistence_request_window_indexes, managed_read_indexes)
+    // and 346 (model_batches, #9820, which sits below the trunk's 350 by design); 347 to 349 stay gaps until master's next migrations arrive.
+    expect(golden.gaps).toEqual([17, 18, 19, 100, 347, 348, 349]);
     expect(sorted[0]).toBe(2);
     expect(sorted[sorted.length - 1]).toBe(LATEST_VERSION);
   }, 60_000);

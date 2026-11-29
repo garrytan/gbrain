@@ -793,6 +793,7 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   deleteFactPurgesByRequests: 'nothing: it deletes the source\'s fact tombstones of those request ids by key, so running it again deletes nothing more',
   deleteTakePurgesByRequests: 'nothing: it deletes the source\'s take tombstones of those request ids by key, so running it again deletes nothing more',
   deletePurgedPageTrustProposals: 'nothing: it deletes trust proposals by the page, fact and take ids it was given, so running it again deletes nothing more',
+  discardPurgedPageBatchItems: 'nothing: it discards the page\'s batch items and clears their answer text by source and page id, so running it again changes no row more',
   deletePurgedPageHolds: 'countPurgeProbe for that store (the store probes of the purge receipt)',
   deletePurgedPageGateReceipts: 'nothing: it deletes gate receipts by the page, fact, take and hold ids it was given, so running it again deletes nothing more',
   deletePurgedPageFacts: 'nothing: it deletes the page\'s facts by the page\'s slug and source, so running it again deletes nothing more',

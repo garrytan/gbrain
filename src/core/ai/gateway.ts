@@ -3592,18 +3592,59 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
   }
 }
 
+/**
+ * Whether `modelStr` can ride the batch lane (src/core/ai/batch/): the native
+ * Anthropic recipe, an API key in this engine's scope and the official
+ * endpoint. Returns the scoped key, or the reason the call keeps the normal route.
+ */
+export function batchLaneEligibility(modelStr: string): { ok: true; apiKey: string; modelId: string } | { ok: false; reason: string } {
+  let resolved: ReturnType<typeof resolveRecipe>;
+  try { resolved = resolveRecipe(modelStr); } catch { return { ok: false, reason: 'unknown_model' }; }
+  const { parsed, recipe } = resolved;
+  if (recipe.implementation !== 'native-anthropic') return { ok: false, reason: `provider ${recipe.id} has no batch route (native Anthropic API keys only)` };
+  let cfg: AIGatewayConfig;
+  try { cfg = configFor(recipe, 'chat'); } catch { return { ok: false, reason: 'the Anthropic provider is not configured for this engine' }; }
+  const apiKey = cfg.env.ANTHROPIC_API_KEY;
+  if (!apiKey) return { ok: false, reason: 'no Anthropic API key in this engine scope' };
+  if (resolveNativeBaseUrl('anthropic', cfg)) return { ok: false, reason: 'a custom Anthropic base URL (proxy) is configured' };
+  return { ok: true, apiKey, modelId: parsed.modelId };
+}
+
+/**
+ * One chat on the batch lane. The request goes to a fresh, uncached native
+ * Anthropic client whose `fetch` is the lane's local capture/replay fetch, so
+ * the cached client an interactive call uses is never touched. Nothing reaches
+ * the network here: no budget reservation or record, no usage row, no
+ * invocation guard, no SDK retry and no fallback model. The lane admits and
+ * settles the money itself, when it submits a batch and when results arrive.
+ */
+export async function chatOnBatchLane(opts: ChatOpts, laneFetch: typeof fetch): Promise<ChatResult> {
+  const { BatchLaneUnsupported } = await import('./batch/errors.ts');
+  refuseUnscoped();
+  if (opts.tools?.length) throw new BatchLaneUnsupported('tool-using calls do not batch');
+  const modelStr = opts.model ?? getChatModel();
+  const eligible = batchLaneEligibility(modelStr);
+  if (!eligible.ok) throw new BatchLaneUnsupported(eligible.reason);
+  const maxOutputTokens = opts.thinking === 'off' ? thinkingOffOutputCap(modelStr, opts.maxTokens ?? defaultMaxOutputTokens(modelStr)) : (opts.maxTokens ?? defaultMaxOutputTokens(modelStr));
+  const model = createAnthropic({ apiKey: eligible.apiKey, fetch: laneFetch }).languageModel(eligible.modelId);
+  return chatAdmitted(opts, {
+    tracker: null, modelStrEarly: modelStr, estimatedInputTokens: 0, maxOutputTokens,
+    chatRecord: { requestedModelId: modelStr, purpose: opts.purpose, label: 'gateway.chat.batch_lane' },
+  }, { model });
+}
+
 /** One admitted chat attempt: the provider call plus its budget record. */
 async function chatAdmitted(opts: ChatOpts, admitted: {
   tracker: BudgetTracker | null; modelStrEarly: string; estimatedInputTokens: number; maxOutputTokens: number;
   chatRecord: { requestedModelId: string; purpose?: string; label: string; reservation?: BudgetReservation };
-}): Promise<ChatResult> {
+}, lane?: { model: any }): Promise<ChatResult> {
   const { tracker, modelStrEarly, estimatedInputTokens, maxOutputTokens, chatRecord } = admitted;
 
   // Test seam: when a test transport is installed, route through it without
   // touching provider resolution, AI SDK, or any network. See
   // __setChatTransportForTests. Production paths see _chatTransport === null.
   if (gw().providers) configFor(resolveRecipe(modelStrEarly).recipe, 'chat');
-  if (_chatTransport) {
+  if (_chatTransport && !lane) {
     let res: ChatResult | null = null;
     let threw: unknown = null;
     try {
@@ -3636,7 +3677,9 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
   }
 
   const modelStr = modelStrEarly;
-  const { model, recipe, modelId } = await resolveChatProvider(modelStr);
+  const { model, recipe, modelId } = lane
+    ? (({ parsed, recipe: r }) => ({ model: lane.model, recipe: r, modelId: parsed.modelId }))(resolveRecipe(modelStr))
+    : await resolveChatProvider(modelStr);
   const cfg = requireConfig();
 
   const supportsCache = chatSupportsPromptCache(recipe, modelId);
@@ -3724,7 +3767,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
 
   let _budgetRecorded = false;
   const _recordBudget = (usage: { inputTokens: number; outputTokens: number; failed?: boolean; estimated?: boolean }): void => {
-    if (_budgetRecorded) return;
+    if (_budgetRecorded || lane) return;
     _budgetRecorded = true;
     recordOnTracker(tracker, { ...chatRecord, modelId: `${recipe.id}:${modelId}`, ...usage });
   };
@@ -3764,7 +3807,9 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     ? jsonSchemaOutput(opts.responseSchema)
     : undefined;
 
-  const generate = (out: typeof output) => guardedGeneration(modelStr, _generateTextTransport, {
+  const generate = (out: typeof output) => (lane
+    ? (args: any) => _generateTextTransport({ ...args, maxRetries: 0 })
+    : (args: any) => guardedGeneration(modelStr, _generateTextTransport, args))({
     model,
     system: systemParam,
     messages: toModelMessages(repairToolPairing(opts.messages), cacheControlValue) as any,
@@ -3858,7 +3903,8 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
       ...(typeof reasoningTokens === 'number' && Number.isFinite(reasoningTokens) ? { reasoning_tokens: reasoningTokens } : {}),
     };
     // #4218 success boundary: durable usage ledger (fire-and-forget, fail-open).
-    recordChatUsage({
+    // A batch-lane answer is paid and recorded once, at its batch's settlement.
+    if (!lane) recordChatUsage({
       model: `${recipe.id}:${modelId}`,
       provider: recipe.id,
       usage: { ...usageOut, cache_write_tokens: usageOut.cache_creation_tokens },
@@ -3876,7 +3922,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
       providerMetadata,
     };
   } catch (err) {
-    if (isAIInvocationPolicyError(err)) throw err;
+    if (isAIInvocationPolicyError(err) || lane) throw err;
     // Pessimistic fallback (A3 amended): when err.usage isn't there, charge
     // the worst-case ceiling — better to overcount on failure than under.
     _recordBudget(failedCallUsage(err, { inputTokens: estimatedInputTokens, outputTokens: maxOutputTokens }));

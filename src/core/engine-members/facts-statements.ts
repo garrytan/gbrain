@@ -312,6 +312,8 @@ export interface FactsStatementMembers {
   // The deletes and reads of a page purge's sweep and of its segment storage (engine-sql/page-purge-sweep.ts; persistence/page-purge.ts).
   /** The trust proposals that name the page, one of its facts or one of its takes as target or related row; how many. Writes trust_proposals; run it in the purge transaction. */
   deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]): Promise<number>;
+  /** #9820: the page's batch items that hold or await an answer are discarded (an applied one keeps its state) and every stored answer body is cleared; how many items. Writes model_batch_items; run it in the purge transaction. A Rust brain has no batch ledger and answers 0. */
+  discardPurgedPageBatchItems(sourceId: string, pageId: number): Promise<number>;
   /** The page's held writes (every hold of the slug in the source); their ids as text, in id order. Writes write_gate_holds; run it in the purge transaction. */
   deletePurgedPageHolds(sourceId: string, slug: string, pageId?: number | null): Promise<string[]>;
   /** The gate receipts that name the page, one of its facts or takes, or one of its held writes (`holdIds`, as text); how many. Writes write_gate_receipts; run it in the purge transaction. */

@@ -273,7 +273,7 @@ describe('engine parity: the page purge sweep, its segment storage and its slug 
     methods: ['putPage', 'insertFacts', 'insertFact', 'addTakesBatch', 'listTakes', 'insertDecideProposal', 'insertDecideReviewProposal', 'applyDecideReviewQueue', 'insertTrustProposal',
       'upsertWriteGateHold', 'upsertWriteGateReceipt', 'upsertFile', 'transaction', 'listDecideProposals', 'listDecideReviewProposals', 'listDueDecideReviewQueue', 'listTrustProposals',
       'listWriteGateHoldRows', 'listWriteGateReceiptsFor', 'listFilesForPage', 'listFactsSince', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals',
-      'deletePurgedPageTrustProposals', 'deletePurgedPageHolds', 'deletePurgedPageGateReceipts', 'deletePurgedPageFacts', 'deletePurgedPageFiles'],
+      'deletePurgedPageTrustProposals', 'deletePurgedPageHolds', 'deletePurgedPageGateReceipts', 'deletePurgedPageFacts', 'deletePurgedPageFiles', 'discardPurgedPageBatchItems'],
     timeout: 120_000,
   }, async (engine, backend) => {
     const s = await seed(engine, backend);
@@ -291,6 +291,8 @@ describe('engine parity: the page purge sweep, its segment storage and its slug 
       receipts: await tx.deletePurgedPageGateReceipts(999999, [], [], []),
       facts: [await tx.deletePurgedPageFacts(SRC, 'notes/never'), await tx.deletePurgedPageFacts('nobody', SLUG)],
       files: [await tx.deletePurgedPageFiles(SRC, 'notes/never', 999999), await tx.deletePurgedPageFiles('nobody', 'notes/never', 999999)],
+      // #9820: no batch item names the page (a Rust brain has no batch ledger and answers 0 for every page).
+      batch: [await tx.discardPurgedPageBatchItems(SRC, 999999), await tx.discardPurgedPageBatchItems('nobody', s.doomed), await tx.discardPurgedPageBatchItems(SRC, s.doomed)],
     }));
     const untouched = await pageState(engine, s);
     const removed = await engine.transaction(async tx => {
