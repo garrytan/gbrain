@@ -15,10 +15,9 @@
  *    every arm (the legacy token write grant is served on Rust since batch 10); (3) a
  *    trusted `capture` of a local file outside any source root commits as `cli-file`; (4) a revert_version on an
  *    unclaimed rooted source whose current revision has no file is judged by the version's file: file-backed, it
- *    claims the source and commits on PGLite (Postgres refuses owner_unavailable until a writer claims it, as
- *    bench-save-repro case 1). On Rust the version-file preparation still reads isMirrorOnlyPage through raw SQL
- *    (RUST_ENGINE.md conflict row 64), so the Rust arm stops on raw_sql BEFORE it claims the source: it asserts
- *    `claimedAfterRefusal: false` (row 61, the claim comes only after the reads pass).
+ *    claims the source and commits on PGLite and Rust (Postgres refuses owner_unavailable until a writer claims it, as
+ *    bench-save-repro case 1). The preparation's database-only checks read the typed `readPageDatabaseOnlyReason`
+ *    (RUST_ENGINE.md conflict row 64, closed), so the Rust arm no longer stops on raw_sql before the claim.
  *  - Regression: the three reads were `executeRaw` calls in page-mutations.ts; the Rust engine refuses raw SQL, so a
  *    quoted put_page, a capture of a file and a revert on an unclaimed rooted source failed there before admission.
  *  - Why existing coverage misses it: test/search-transcript-quote-*.test.ts and test/capture-*.test.ts run on PGLite
@@ -53,12 +52,9 @@ const run = async (engine: BrainEngine, name: string, params: Record<string, unk
     return { ok: true, state: r.state ?? null, status: r.status ?? null };
   } catch (error) {
     const out = { ok: false, code: (error as { code?: string }).code ?? String(error), detail: (error as { detail?: string }).detail ?? null };
-    thrown.set(out, error);
     return out;
   }
 };
-/** The error each refused `run` caught, kept off the compared value. */
-const thrown = new WeakMap<object, unknown>();
 /**
  * A re-put of an existing page versions it with the `preimage` option, which the Rust createVersion member does not
  * serve yet (bench-save-repro case 2, another lane). Until it does, the Rust arm ends on that typed refusal, which
@@ -202,21 +198,9 @@ describe('the reads a page write makes before admission', () => {
         try {
           const current = await engine.readPageSnapshot(slug, { sourceId: 'vault' });
           const reverted = await run(engine, 'revert_version', { slug, version_id: Number(version.id), expected_revision: current?.revision }, 'vault');
-          if (backend === 'rust') {
-            // A multi-user-trunk Rust arm serves managed_persistence (lane LM slices 1-3; arm-capabilities.ts), so the plain
-            // arm runs as main's managed mode (GBRAIN_TEST_RUST_MANAGED=1) does. Admission makes the page's database-only
-            // reads before it claims the unclaimed rooted source (row 61), and the read-only mirror check is still raw
-            // (persistence/mirror-read-only.ts isMirrorOnlyPage, executeRaw: raw_sql), so the revert stops there with
-            // nothing claimed and nothing written. Named known loss, RUST_ENGINE.md row 64. Assert the stop and that the
-            // source stays unclaimed, then rethrow, so the Rust arm counts the case as stopped.
-            const refusal = thrown.get(reverted as object) as { detail?: unknown } | undefined;
-            expect({ reverted, rawSql: String(refusal?.detail ?? '').includes('member=executeRaw capability=raw_sql'),
-              claimedAfterRefusal: (await getWorktreeBinding(engine, 'vault')) !== null })
-              .toEqual({ reverted: expect.objectContaining({ ok: false, code: 'engine_capability_missing' }), rawSql: true, claimedAfterRefusal: false });
-            throw refusal;
-          }
           // File-backed by its version, the revert claims the unclaimed rooted source and writes the file; a revert judged
-          // database-only would leave the source unclaimed. Postgres is a multi-process engine: an unclaimed rooted
+          // database-only would leave the source unclaimed. Rust follows the PGLite rule (row 64: its database-only checks
+          // are typed reads, no raw SQL). Postgres is a multi-process engine: an unclaimed rooted
           // source refuses until a writer claims it (#6608), and its revert is judged the same way first.
           const seen = { reverted: reverted.ok ? { ok: true, state: (reverted as { state?: unknown }).state } : { ok: false, code: (reverted as { code?: string }).code },
             claimed: (await getWorktreeBinding(engine, 'vault')) !== null };
