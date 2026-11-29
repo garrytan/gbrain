@@ -8,6 +8,8 @@
  *    torn-tail and corrupt-line handling, unsafe log refusals, 20 concurrent
  *    savers, lock-free reads, exit codes, and scaffold writing only the skill's
  *    own files in a harness folder.
+ *    The JSON documents validate against docs/schemas/skill-save-dir.v1.json and
+ *    docs/schemas/skill-saves.v1.json.
  * 2. Fails when: any of those drift.
  * 3. Every run uses scratch HOME and GBRAIN_HOME folders with no brain
  *    (repo-less and brainless); nothing reads the real home.
