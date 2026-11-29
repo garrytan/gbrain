@@ -625,6 +625,8 @@ The shadow is an eventual-state copy, not a commit-log replica. Three mechanisms
 - Every full pass rewrites rows that were already correct, so that each interval's generation fence stands; this costs time on a large brain.
 - A seed written before follow existed has no digest entries and is not followed: `status` says the brain needs a reseed and gives the commands.
 - The write map names what each member writes, including trigger and cleanup effects (owner marks, slug-keyed stores, the restriction flag); a member added later without an entry is reported as unmapped and invalidates the watermark.
+- Until the driver change lands (due Fri Dec 4), a brain with both a pooled and a direct URL refuses the seal while any of its direct connections is active or was used in the last 61 seconds, so a session that used its direct pool late reaches valid only after a full reconcile pass.
+- A pooler or proxy on the primary URL that reports a pid equal to another writer's pid stays trusted as the sealing process's own until the driver proves each socket.
 
 The shadow lives on one host, the **shadow host**: the machine that would own the brain after a swap. On Postgres brains with several hosts, the others keep writing to Postgres as today and reconcile picks their writes up.
 
@@ -655,7 +657,7 @@ The shadow lives on one host, the **shadow host**: the machine that would own th
 
 `READY` needs every criterion below, from evidence in the current epoch (thresholds proposed in D14 and fixed before any candidate result is collected):
 
-1. At least 14 days of shadowing in the epoch; follower lag p99 under 60 s; three consecutive nightly reconcile passes that repaired nothing.
+1. At least 14 days of shadowing in the epoch; follower lag p99 under 60 s; three consecutive nightly reconcile passes that repaired nothing, the newest of which finished under 24 hours ago. Only a finished full pass counts: a seal carried from one serving process to the next, or a pass left half done, is never one. The 24-hour rule is applied by the evaluator, like caught-up following, and is not part of the readiness policy, so `policyHash()` and the evidence epoch do not change with it.
    Override (C1): the maintainer, "Do it" (Slack channel C0CJDTJG5PE, thread 1795295460.046919, message 1795295827.787139, 2026-11-21 at 1:17 PM PST), keeping the Dec 1 opt-in swap. For the maintainer's own brain only, 5 days of shadowing count instead of 14, until 2026-12-08 at 12:00 AM PST. The override binds one brain by `brain_ref` (a one-way digest of `persistence_brain.brain_id`); after its expiry, and for every other brain, 14 days stand again. Lag, clean reconciles and criteria 2 to 11 still gate, and the reverse shadow stays the way back. The value lives in `src/core/engine-swap/policy.ts` (`READINESS_POLICY`); the swap run applies it (the read-only plan still uses 14 days). `policyHash()` (the policy version, this duration and the unwaivable list; never `brain_ref`) is part of the shadow evidence epoch, so `policy.ts` is frozen for the Dec 1 swap: a change restarts the 5-day shadow clock.
 2. Every operation class used in the window meets its minimum of successful comparisons (at least 10,000 reads in total). An errored, stale, inconclusive or dropped attempt is not successful coverage and never counts as a match. Missing evidence is `NOT READY`, never an omitted row. None was `capability_missing` in the last 7 days.
 3. Zero unresolved `rust_error` and zero unexplained `diverged` results on deterministic operations in the last 7 days.
