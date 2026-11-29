@@ -477,7 +477,11 @@ answers nothing. It narrows the sources to the claim's
 grant, leaves out a source, ref or target outside the grant, and drops a page id or relationship-note subject the caller
 may not read. A call that names no granted source, or no ref or id that is left, answers the member's empty answer (not
 an error) and reads nothing: that answer is the value the store gives for a scope that reads no page, so a member never
-runs with an empty source list, which some members read as every source. The one exception is the link-target list of a
+runs with an empty source list, which some members read as every source. The core-page read (`listCorePageRows`)
+also adds the `default` source when the claim names no source allowlist (a caller bound to one source), as
+`sessionCoreSources` does in process; private core pages stay out. A core-page read with no claim, or with an empty
+source list, reads nothing. Residual, fail-closed: a claim whose allowlist comes from federation or a connection binding
+looks like a token grant, so a list without `default` leaves the default core block out, where in process it is in. The one exception is the link-target list of a
 record read (`referrerSources`): both stores read an empty list as no source, so its readable pages still answer their
 status. The page check and the member's own read are two reads: a page whose readers change between them is answered as
 the check saw it. `listRelationshipNoteRows` keeps its row: the server keeps only granted and readable subjects and sets
@@ -511,7 +515,10 @@ arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-r
   source grant of the call's claim (its allowlist, else its scalar source; a call with no claim reads nothing), whatever
   the client sent (served/remote-arg-scope.ts).
 - `denied`: the member left the hand list for `OWNER_IPC_REMOTE_DENY`. `getAllConfig` (the whole config table, owner
-  token keys included) and nine reads across every caller that no remote operation reaches are denied. A remote
+  token keys included) and thirteen other hand reads that no remote operation reaches are denied, among them
+  `getPageTimestamps`, `getTakeEmbeddings`, `resolveSlugWithAliasDetailed` and `searchKeywordChunks`
+  (`test/rust-served-hand-reads.serial.test.ts`). A local caller still treats all fourteen as reads
+  (`OWNER_IPC_LOCAL_ONLY_READS`, `test/rust-owner-ipc-local-only-reads.test.ts`). A remote
   request's config snapshot on a client of the owner then reads config per key (`src/core/member-refusal.ts`), and its
   decide readers take the decide keys in one keyed read (`loadDecideSnapshot` and `readDecideKeys`, `src/core/ai/decide/config.ts`).
 - `store-guarded`: a test reads the member with `excludePrivate: false` and the store still applies the caller's
