@@ -18,13 +18,18 @@ import type { SyncResult } from '../../src/commands/sync.ts';
 import type { StatementRecord } from './statement-counter.ts';
 
 export const SWEEP_SOURCE = 'source-a';
-/** The statements #10644 found running once per owned source in every sync. */
+/**
+ * The statements #10644 found running once per owned source in every sync. `begin` counts only the transactions that
+ * set a write context (coordinated writes): the consumer heartbeat and claim lease renew on 10 s timers, so a bare BEGIN
+ * count depends on how long the measured sync ran, not on how many sources the host owns.
+ */
 export const NAMED: Record<string, RegExp> = {
   manifest_sweep: /^DELETE FROM page_body_manifest m USING pages p/,
   managed_mode: /^SELECT enabled FROM persistence_brain WHERE singleton=1$/,
   begin: /^begin( read write)?$/i,
   write_context: /^SELECT b\.brain_id,prev\.\*/,
 };
+const END = /^(commit|rollback)$/i;
 
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const commit = (root: string, message: string) => { git(root, 'add', '-A'); git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', message); };
@@ -65,10 +70,14 @@ export async function prepareOwnedSources(engine: BrainEngine, home: string, opt
 /** Counts of each `NAMED` statement among the records. */
 export function namedCounts(records: StatementRecord[]): Record<string, number> {
   const counts: Record<string, number> = Object.fromEntries(Object.keys(NAMED).map(name => [name, 0]));
+  const open = new Map<number, boolean>();
   for (const record of records) {
     if (record.kind !== 'execute' && record.kind !== 'simple') continue;
     const text = record.sql.replace(/\s+/g, ' ').trim();
-    for (const [name, pattern] of Object.entries(NAMED)) if (pattern.test(text)) counts[name]!++;
+    if (NAMED.begin!.test(text)) { open.set(record.conn, false); continue; }
+    if (END.test(text)) { open.delete(record.conn); continue; }
+    for (const [name, pattern] of Object.entries(NAMED)) if (name !== 'begin' && pattern.test(text)) counts[name]!++;
+    if (NAMED.write_context!.test(text) && open.get(record.conn) === false) { open.set(record.conn, true); counts.begin!++; }
   }
   return counts;
 }
