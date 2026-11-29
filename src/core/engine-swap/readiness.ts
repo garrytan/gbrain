@@ -184,6 +184,35 @@ const DAY_MS = 86_400_000;
 type Check = { state: CriterionState; detail: string; lines?: string[] };
 
 function num(v: unknown): v is number { return typeof v === 'number' && Number.isFinite(v); }
+const isCount = (v: unknown): v is number => num(v) && Number.isInteger(v) && v >= 0;
+
+/** Fields that only hold a count: anything but a non-negative integer is malformed, so `missing`. */
+const COUNT_FIELDS = new Set([
+  'reconcile.consecutive_clean_full_passes', 'follower.queue_depth', 'seed.unseeded_gap_rows_total',
+  'reads.capability_missing_7d', 'reads.rust_error_unresolved_7d', 'reads.diverged_unexplained_7d',
+  'search.trigram_exact_disagreements', 'search.keyword_title.exact_disagreements',
+  'write_comparisons.comparable', 'write_comparisons.unexplained_difference',
+  'privacy_diverged', 'fingerprints.mismatches', 'child.panics', 'child.faults', 'eligibility.unknown_writer_paths',
+]);
+/** Recall is a fraction: outside [0, 1] it is malformed. */
+const RATIO_FIELDS = new Set(['search.vector_recall_at_10', 'search.primary_recall_at_10']);
+/** Lag is a duration in ms: it need not be whole, but it is never negative. */
+const DURATION_FIELDS = new Set(['follower.lag_ms', 'follower.lag_ms_p99_epoch']);
+
+function wellFormed(path: string, v: unknown): boolean {
+  if (!num(v)) return false;
+  if (COUNT_FIELDS.has(path)) return isCount(v);
+  if (RATIO_FIELDS.has(path)) return v >= 0 && v <= 1;
+  if (DURATION_FIELDS.has(path)) return v >= 0;
+  return true;
+}
+
+/** What criterion 1 says for a follower state other than following; `behind` and `invalid` get the lag detail. */
+const FOLLOWER_STATE_DETAIL: Record<string, string> = {
+  stopped: 'the follower is stopped (shadow mode is off, or no live follower wrote follower.json in the last minute)',
+  needs_reseed: 'the seed needs reseeding (it has no row digests, so the follower cannot run; reseed the shadow)',
+  not_seeded: 'the shadow is not seeded',
+};
 
 /** Collects missing dotted paths while the criteria read the document. */
 class Reader {
@@ -205,7 +234,8 @@ class Reader {
     }
     return cur as T | undefined;
   }
-  n(path: string): number | undefined { return this.get<number>(path, num); }
+  /** A number at `path`; a count, ratio or duration field that is out of its range reads as missing. */
+  n(path: string): number | undefined { return this.get<number>(path, v => wellFormed(path, v)); }
   b(path: string): boolean | undefined { return this.get<boolean>(path, v => typeof v === 'boolean'); }
   s(path: string): string | undefined { return this.get<string>(path, v => typeof v === 'string' && v.length > 0); }
   /** An optional text field: its value, or undefined without recording it as missing. */
@@ -246,16 +276,22 @@ function shadowDuration(r: Reader, now: Date, min: { required: boolean; days: nu
     const lag = r.n('follower.lag_ms');
     const queue = r.n('follower.queue_depth');
     const watermark = r.b('follower.coverage_watermark.valid');
+    // The follower's own state: only `following` is caught up. A stopped follower or a seed that needs reseeding keeps
+    // its last lag and queue, so those alone never prove it follows (S3 rule, shadow/status-document.ts).
+    const followerState = r.s('follower.state');
     // null is evidence (no clean full pass); a document without the field (an older build) is not.
     const lastClean = r.peek<unknown>('reconcile.last_clean_full_pass_at');
     if (lastClean === undefined && !r.missing.includes('reconcile.last_clean_full_pass_at')) r.missing.push('reconcile.last_clean_full_pass_at');
-    if (started === undefined || p99 === undefined || clean === undefined || lag === undefined || queue === undefined || watermark === undefined || lastClean === undefined) {
+    if (started === undefined || p99 === undefined || clean === undefined || lag === undefined || queue === undefined || watermark === undefined || followerState === undefined || lastClean === undefined) {
       return { state: 'missing', detail: '' };
     }
     const t = Date.parse(started);
     if (!Number.isFinite(t)) return { state: 'fail', detail: `epoch_started_at is not a time: ${started}` };
     const days = (now.getTime() - t) / DAY_MS;
     const fails: string[] = [];
+    if (followerState !== 'following' && followerState !== 'behind' && followerState !== 'invalid') {
+      fails.push(FOLLOWER_STATE_DETAIL[followerState] ?? `the follower state is ${/^[a-z0-9_]{1,40}$/i.test(followerState) ? followerState : 'unknown'}, not following`);
+    }
     if (min.required && days < min.days) fails.push(`${days.toFixed(1)} of ${min.days} days in the epoch`);
     if (p99 >= MAX_LAG_P99_MS) fails.push(`follower lag p99 ${p99} ms (needs under ${MAX_LAG_P99_MS})`);
     if (clean < MIN_CLEAN_RECONCILES) fails.push(`${clean} of ${MIN_CLEAN_RECONCILES} consecutive clean reconcile passes`);
@@ -272,7 +308,7 @@ function readCoverage(r: Reader): Check {
     const ops = r.get<Array<{ op: string; successful: number; minimum: number }>>('reads.ops', v => Array.isArray(v) && v.length > 0);
     const capMissing = r.n('reads.capability_missing_7d');
     if (ops === undefined || capMissing === undefined) return { state: 'missing', detail: '' };
-    const malformed = ops.filter(o => !o || typeof o.op !== 'string' || !num(o.successful) || !num(o.minimum));
+    const malformed = ops.filter(o => !o || typeof o.op !== 'string' || !isCount(o.successful) || !isCount(o.minimum));
     if (malformed.length) return { state: 'missing', detail: `no evidence: reads.ops has ${malformed.length} malformed row(s)` };
     const total = ops.reduce((s, o) => s + o.successful, 0);
     const short = ops.filter(o => o.successful < o.minimum).map(o => `${o.op} ${o.successful}/${o.minimum}`);
@@ -453,11 +489,11 @@ function eligibility(r: Reader): Eligibility {
   return { state: 'pass', detail: 'one writer host, no unknown write path, a personal brain on a preview target' };
 }
 
-/** Follower not caught up: lag, a queue, or an invalid coverage watermark (S3 rule). */
+/** Follower not caught up: a state other than following, lag, a queue, or an invalid coverage watermark (S3 rule). */
 function followerBehind(doc: ShadowStatus | null): boolean {
   const f = doc?.follower;
   if (!f) return false;
-  return (num(f.lag_ms) && f.lag_ms > 0) || (num(f.queue_depth) && f.queue_depth > 0) || f.coverage_watermark?.valid === false;
+  return (typeof f.state === 'string' && f.state !== 'following') || (num(f.lag_ms) && f.lag_ms > 0) || (num(f.queue_depth) && f.queue_depth > 0) || f.coverage_watermark?.valid === false;
 }
 
 export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [

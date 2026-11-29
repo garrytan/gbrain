@@ -327,3 +327,81 @@ describe('criterion 1 uses the minimum in force (override c1-dec1-swap)', () => 
     expect(policyHash(READINESS_POLICY)).toBe('69c02b309b037f6b');
   });
 });
+
+describe('swap readiness: only a following follower is caught up, and counts must be counts', () => {
+  test.each([
+    ['stopped', 'the follower is stopped'],
+    ['needs_reseed', 'the seed needs reseeding'],
+    ['not_seeded', 'the shadow is not seeded'],
+    ['paused_for_upgrade', 'the follower state is paused_for_upgrade, not following'],
+    ['a b\nc', 'the follower state is unknown, not following'],
+  ] as const)('a follower in state %p fails criterion 1 and names it, even with zero lag and queue (follower_behind)', (state, detail) => {
+    const v = evaluateReadiness(edit(d => { d.follower!.state = state; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(v.reason as string | null).toBe('follower_behind');
+    expect(row(v, 1).state).toBe('fail');
+    expect(row(v, 1).detail).toContain(detail);
+    expect(v.criteria.filter(c => c.n !== 1 && c.gating).every(c => c.state === 'pass')).toBe(true);
+  });
+
+  test.each(['behind', 'invalid'])('a follower in state %p fails criterion 1 even when lag, queue and watermark look caught up', (state) => {
+    const v = evaluateReadiness(edit(d => { d.follower!.state = state; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(v.reason as string | null).toBe('follower_behind');
+    expect(row(v, 1).state).toBe('fail');
+  });
+
+  test.each([
+    ['absent', (d: ShadowStatus) => { delete d.follower!.state; }],
+    ['empty', (d: ShadowStatus) => { d.follower!.state = ''; }],
+    ['not text', (d: ShadowStatus) => { (d.follower as Record<string, unknown>).state = 1; }],
+  ] as Array<[string, (d: ShadowStatus) => void]>)('a follower state that is %s is missing evidence, never a pass', (_name, patch) => {
+    const v = evaluateReadiness(edit(patch), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 1).state).toBe('missing');
+    expect(v.missing_fields).toContain('follower.state');
+  });
+
+  test.each([
+    ['privacy_diverged', 6, (d: ShadowStatus) => { d.privacy_diverged = -1; }],
+    ['privacy_diverged', 6, (d: ShadowStatus) => { d.privacy_diverged = 0.5; }],
+    ['child.panics', 9, (d: ShadowStatus) => { d.child!.panics = -1; }],
+    ['child.faults', 9, (d: ShadowStatus) => { d.child!.faults = -2; }],
+    ['fingerprints.mismatches', 7, (d: ShadowStatus) => { d.fingerprints!.mismatches = -1; }],
+    ['write_comparisons.unexplained_difference', 5, (d: ShadowStatus) => { d.write_comparisons!.unexplained_difference = -1; }],
+    ['write_comparisons.comparable', 5, (d: ShadowStatus) => { d.write_comparisons!.comparable = 1500.5; }],
+    ['reads.rust_error_unresolved_7d', 3, (d: ShadowStatus) => { d.reads!.rust_error_unresolved_7d = -1; }],
+    ['reads.diverged_unexplained_7d', 3, (d: ShadowStatus) => { d.reads!.diverged_unexplained_7d = 0.25; }],
+    ['reads.capability_missing_7d', 2, (d: ShadowStatus) => { d.reads!.capability_missing_7d = -3; }],
+    ['search.trigram_exact_disagreements', 4, (d: ShadowStatus) => { d.search!.trigram_exact_disagreements = -1; }],
+    ['search.keyword_title.exact_disagreements', 4, (d: ShadowStatus) => { d.search!.keyword_title = { ranker: 'ts_rank', exact_disagreements: -1 }; }],
+    ['search.vector_recall_at_10', 4, (d: ShadowStatus) => { d.search!.vector_recall_at_10 = 1.5; }],
+    ['search.primary_recall_at_10', 4, (d: ShadowStatus) => { d.search!.primary_recall_at_10 = -0.1; }],
+    ['follower.lag_ms', 1, (d: ShadowStatus) => { d.follower!.lag_ms = -5; }],
+    ['follower.lag_ms_p99_epoch', 1, (d: ShadowStatus) => { d.follower!.lag_ms_p99_epoch = -1; }],
+    ['follower.queue_depth', 1, (d: ShadowStatus) => { d.follower!.queue_depth = -1; }],
+    ['follower.queue_depth', 1, (d: ShadowStatus) => { d.follower!.queue_depth = 0.5; }],
+    ['reconcile.consecutive_clean_full_passes', 1, (d: ShadowStatus) => { d.reconcile!.consecutive_clean_full_passes = 3.5; }],
+    ['seed.unseeded_gap_rows_total', 1, (d: ShadowStatus) => { d.seed!.unseeded_gap_rows_total = -1; }],
+    ['eligibility.unknown_writer_paths', 11, (d: ShadowStatus) => { d.eligibility!.unknown_writer_paths = -1; }],
+  ] as Array<[string, number, (d: ShadowStatus) => void]>)('a malformed %s is missing evidence, never a pass', (field, n, patch) => {
+    const v = evaluateReadiness(edit(patch), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, n).state).toBe('missing');
+    expect(v.missing_fields).toContain(field);
+  });
+
+  test.each([
+    ['a negative successful count', (d: ShadowStatus) => { d.reads!.ops![0]!.successful = -1; }],
+    ['a fractional minimum', (d: ShadowStatus) => { d.reads!.ops![0]!.minimum = 0.5; }],
+  ] as Array<[string, (d: ShadowStatus) => void]>)('a reads row with %s is malformed: criterion 2 is missing', (_name, patch) => {
+    const v = evaluateReadiness(edit(patch), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 2)).toMatchObject({ state: 'missing', detail: 'no evidence: reads.ops has 1 malformed row(s)' });
+  });
+
+  test('a fractional lag p99 is a valid duration, so a healthy document stays READY', () => {
+    const v = evaluateReadiness(edit(d => { d.follower!.lag_ms_p99_epoch = 1200.5; }), NOW);
+    expect(v.verdict).toBe('READY');
+  });
+});

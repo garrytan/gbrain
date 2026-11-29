@@ -272,6 +272,11 @@ of your own brain. The preview swaps personal brains only. Not retried; ask whet
 The shadow follower has lag, a queue, or an invalid coverage watermark. Wait, up to 3 times 60 s apart, reading the
 shadow status; then report.
 
+The same reason covers a follower whose state (`follower.state` in `gbrain engine shadow status --json`) is anything
+but `following`, and criterion 1 names the state. Waiting does not help for two of them: `stopped` (shadow mode is off,
+or no live follower wrote its status in the last minute) needs the shadow running again, and `needs_reseed` (a seed
+without row digests) needs the reseed steps the status prints under `follower.action`.
+
 When criterion 1's other checks pass, its detail names why the watermark is invalid and the last seal decision, as
 `engine shadow status` does (`coverage watermark: invalid (<reason>)`, `seal: <outcome> (<reason>)`). A short serving session that wrote to
 the brain after its last full reconcile pass leaves `seal: not_sealed (writes_since_verified)`, its own writes included,
