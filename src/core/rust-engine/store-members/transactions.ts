@@ -146,6 +146,8 @@ interface BoundEngine extends RustEngine {
   _heldPageKeys: HeldPageKeys | null;
   /** Serializes the savepoints opened on this clone, so sibling savepoints never interleave on the layer stack. */
   _savepoints: Promise<unknown>;
+  /** Nested transactions started on this clone that have not settled, counted from the call (before their savepoint opens). */
+  _nestedPending: { count: number };
 }
 
 /** A clone of `parent` whose served members run on the transaction's store handle. */
@@ -164,6 +166,7 @@ function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: Held
     _txScope: { value: scope, writable: false, enumerable: false },
     _heldPageKeys: { value: held, writable: false, enumerable: false },
     _savepoints: { value: Promise.resolve(), writable: true, enumerable: false },
+    _nestedPending: { value: { count: 0 }, writable: false, enumerable: false },
     openStore: {
       value(member: string): RustStore {
         if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member });
@@ -187,6 +190,8 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
   engine._savepoints = new Promise<void>((resolve) => { finished = resolve; });
   // Counted from the call, its wait for a sibling included: the transaction never commits while it is pending.
   scope.pendingChildren++;
+  const siblings = engine._nestedPending;
+  siblings.count++;
   try {
     await previous.catch(() => undefined);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
@@ -194,10 +199,18 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
     const depth: number = await storeCall({ member: 'transaction' }, () => brain.savepoint());
     return await withHeldPageKeys(engine._heldPageKeys, async (held) => {
+      const inner = boundEngine(engine, scope, held);
+      // A nested transaction `fn` started and left unsettled may not have opened its savepoint yet, so neither the
+      // rollback nor the release below sees it: it would open later, outside this savepoint, and its writes would commit
+      // with the transaction. The transaction must not commit then, as when the store refuses the rollback or release.
+      const leftPending = () => {
+        if (inner._nestedPending.count > 0) scope.savepointRollbackFailed ??= new Error('a nested transaction was still pending when its parent ended');
+      };
       let value: T;
       try {
-        value = await fn(asEngine(boundEngine(engine, scope, held)));
+        value = await fn(asEngine(inner));
       } catch (error) {
+        leftPending();
         try {
           await brain.rollbackSavepoint(depth);
         } catch (rollbackError) {
@@ -211,6 +224,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         await brain.applyWriteTrust([...TRUST_SETTINGS], trust.map((value) => value ?? '')).catch(() => undefined);
         throw error;
       }
+      leftPending();
       try {
         await storeCall({ member: 'transaction' }, () => brain.releaseSavepoint(depth));
       } catch (releaseError) {
@@ -223,6 +237,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     });
   } finally {
     scope.pendingChildren--;
+    siblings.count--;
     finished();
   }
 }
