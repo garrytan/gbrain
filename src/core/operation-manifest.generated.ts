@@ -8771,7 +8771,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "What needs you this week at home and on your teams: bills, renewals (cancel-by dates), deadlines, invoices, supplies, birthdays, returns and credits, overdue or at risk first, each with a reason, its slug, its audience (home or team) and a proposed action. Every action needs the user's yes: never buy, pay, renew, cancel, book or send without it.",
+    "description": "What needs the user this week at home and on their teams (bills, renewals, deadlines, invoices), overdue or at risk first, each with a reason and a proposed action. Never pay, renew, cancel or send without the user's yes.",
     "params": {
       "window_days": {
         "type": "number",
@@ -8788,7 +8788,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "team": {
         "type": "string",
-        "description": "Only this team (an access group id)."
+        "description": "Only this team (an access group id).",
+        "fullSurfaceOnly": true
       },
       "kinds": {
         "type": "array",
@@ -8805,7 +8806,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
             "renewal"
           ]
         },
-        "description": "Only these kinds."
+        "description": "Only these kinds.",
+        "fullSurfaceOnly": true
       },
       "include": {
         "type": "string",
@@ -8814,7 +8816,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "due",
           "all"
         ],
-        "description": "at_risk, due or all (default due)."
+        "description": "at_risk, due or all (default due).",
+        "fullSurfaceOnly": true
       },
       "as_of": {
         "type": "string",
@@ -8837,7 +8840,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "cliHints": {
       "name": "at-risk"
-    }
+    },
+    "area": "household"
   },
   {
     "name": "questions_pin",

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 339383,
-    "stdoutSha256": "cd4364e37f93a85767cc55e2b2182c501c3e7775e1af23cf7495ce7481c7a1b2",
+    "stdoutBytes": 339257,
+    "stdoutSha256": "cf4402b334bbe15a81656bef2af730e0f2aaea2de6f4776987989c571b23fefa",
     "toolNames": [
       "remember",
       "entity",
@@ -10126,7 +10126,7 @@
         "scope": "write"
       },
       {
-        "description": "What needs you this week at home and on your teams: bills, renewals (cancel-by dates), deadlines, invoices, supplies, birthdays, returns and credits, overdue or at risk first, each with a reason, its slug, its audience (home or team) and a proposed action. Every action needs the user's yes: never buy, pay, renew, cancel, book or send without it.",
+        "description": "What needs the user this week at home and on their teams (bills, renewals, deadlines, invoices), overdue or at risk first, each with a reason and a proposed action. Never pay, renew, cancel or send without the user's yes.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

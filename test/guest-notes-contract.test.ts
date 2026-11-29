@@ -123,6 +123,7 @@ const CLASSIFIED: Record<string, Args | { skip: string }> = {
   code_blast: { symbol: SENTINEL }, code_flow: { entry_point: SENTINEL },
   open_loops: {},
   household_due: { include: 'all', window_days: 366 },
+  at_risk: { include: 'all', window_days: 366 },
   questions_pin: skip(WRITE), questions_refresh: skip(WRITE), questions_unpin: skip(WRITE),
   questions_list: {},
   questions_status: { id: 'q-1' },
