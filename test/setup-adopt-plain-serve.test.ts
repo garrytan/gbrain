@@ -94,4 +94,16 @@ describe('gbrain setup adopts a plain gbrain serve entry of this install', () =>
     expect(removed.exitCode).toBe(0);
     expect(toml(b).mcp_servers.gbrain.command).toBe(launcher(b));
   });
+
+  test('an adopted codex table rewritten with another surface stays adopted, so --remove keeps it', async () => {
+    const b = box();
+    mkdirSync(codexDir(b), { recursive: true });
+    writeFileSync(codexToml(b), `[mcp_servers.gbrain]\ncommand = ${JSON.stringify(b.bin)}\nargs = ["serve"]\n`);
+    expect((await setup(b, ['codex', '--json'], DEFAULT_HOME)).exitCode).toBe(0);
+    expect((await setup(b, ['codex', '--surface', 'verbs', '--json'], DEFAULT_HOME)).exitCode).toBe(0);
+    expect(toml(b).mcp_servers.gbrain.args).toContain('verbs');
+    expect(readJson(codexReceipt(b)).mcp_adopted).toBe(true);
+    expect((await setup(b, ['codex', '--remove', '--json'], DEFAULT_HOME)).exitCode).toBe(0);
+    expect(toml(b).mcp_servers.gbrain.command).toBe(launcher(b));
+  });
 });

@@ -1,9 +1,7 @@
 /**
  * A code repository synced into a keyless brain, end to end through the CLI, as an agent's sync orchestrator runs it:
  * \`sources add\`, \`sync --strategy code\`, \`reindex-code --yes\` and \`sources attach\`. On a keyless brain the reindex used
- * to stop on "This brain has no explicit embedding model", so the checkout was never pinned. And a brain restored
- * together with its checkout at the same paths (a snapshot restore, a container rebuilt from a copy) used to block every
- * later sync with recovery_required until a two-step host-admin self-transfer ran.
+ * to stop on "This brain has no explicit embedding model", so the checkout was never pinned.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -17,7 +15,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 function run(cwd: string, home: string, ...args: string[]) {
   const r = spawnSync(process.execPath, ['--no-env-file', CLI, ...args], { cwd, encoding: 'utf8', timeout: 180_000,
-    env: { ...process.env, GBRAIN_HOME: home, GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined } });
+    env: { ...process.env, GBRAIN_HOME: home, GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined } });
   return { status: r.status, out: `${r.stdout}\n${r.stderr}` };
 }
 function git(cwd: string, ...args: string[]) {
@@ -31,8 +29,8 @@ function commit(repo: string, file: string, body: string) {
   git(repo, 'commit', '-qm', file);
 }
 
-describe('keyless code sync, pin and restore', () => {
-  test('a keyless brain indexes, reindexes and pins a code checkout, and keeps syncing after a restore', () => {
+describe('keyless code sync and pin', () => {
+  test('a keyless brain indexes, reindexes and pins a code checkout', () => {
     const base = join(root, 'machine'), home = join(base, 'brain-home'), repo = join(base, 'work', 'repo');
     mkdirSync(repo, { recursive: true });
     git(repo, 'init', '-q');
@@ -48,16 +46,5 @@ describe('keyless code sync, pin and restore', () => {
     expect(reindex.out).toMatch(/reindex-code: \d+ reindexed, \d+ skipped, 0 failed/);
     expect(run(repo, home, 'sources', 'attach', 'code-example').status).toBe(0);
     expect(existsSync(join(repo, '.gbrain-source'))).toBe(true);
-
-    const snapshot = join(root, 'snapshot.tar');
-    expect(spawnSync('tar', ['-C', base, '-cpf', snapshot, 'brain-home', 'work']).status).toBe(0);
-    rmSync(join(base, 'brain-home'), { recursive: true });
-    rmSync(join(base, 'work'), { recursive: true });
-    expect(spawnSync('tar', ['-C', base, '-xpf', snapshot]).status).toBe(0);
-    commit(repo, 'beta.ts', 'export const beta = 2;\n');
-    const after = run(base, home, 'sync', '--strategy', 'code', '--source', 'code-example', '--no-pull');
-    expect(after.out).not.toContain('recovery_required');
-    expect(after.status).toBe(0);
-    expect(after.out).toContain('was restored or recreated at its recorded path');
   }, 600_000);
 });

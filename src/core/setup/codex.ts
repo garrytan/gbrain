@@ -37,7 +37,7 @@ import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { ownedEntryFingerprint } from '../bootstrap/adopted-connections.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { codexConfigPath } from '../bootstrap/host-specs.ts';
-import { appendCodexTomlTable, prependCodexTomlTopLevelInt, readCodexTomlTable, removeCodexTomlTable, removeCodexTomlTopLevelInt, type CodexTomlValue } from '../bootstrap/codex-toml.ts';
+import { appendCodexTomlTable, prependCodexTomlTopLevelInt, readCodexTomlTable, removeCodexTomlTable, removeCodexTomlTopLevelInt, replaceCodexTomlTable, type CodexTomlValue } from '../bootstrap/codex-toml.ts';
 import {
   CODEX_SETUP_EVENTS,
   CODEX_SETUP_LANE_TOKEN,
@@ -379,12 +379,13 @@ export async function applyCodexSetup(
       if (!prior?.entry_hash && !prior?.pending_entry_hash) receipt.mcp_adopted = true;
       steps.push({ step: 'mcp', action: 'keep', detail: `[mcp_servers.${plan.name}] in ${paths.configPath} is current${receipt.mcp_adopted ? ' (adopted: it was already there, so --remove keeps it)' : ''}` });
     } else {
-      const adopt = found.mcp.state === 'adoptable';
-      if ((found.mcp.state === 'owned' || adopt) && removeCodexTomlTable(paths.configPath, ['mcp_servers', plan.name]) === 'unlocatable') {
+      const adopt = found.mcp.state === 'adoptable', replace = found.mcp.state === 'owned' || adopt;
+      const comment = `gbrain setup (${plan.name}): owned by fingerprint; \`gbrain setup codex --remove\` deletes it while unchanged`;
+      if (replace && replaceCodexTomlTable(paths.configPath, ['mcp_servers', plan.name], desired, comment) === 'unlocatable') {
         throw new Error(`[mcp_servers.${plan.name}] in ${paths.configPath} is ${adopt ? 'a plain gbrain serve table' : 'setup\'s'} but was rendered in a shape setup cannot rewrite safely; remove that table by hand, then run setup again.`);
       }
-      appendCodexTomlTable(paths.configPath, ['mcp_servers', plan.name], desired, `gbrain setup (${plan.name}): owned by fingerprint; \`gbrain setup codex --remove\` deletes it while unchanged`);
-      if (adopt) receipt.mcp_adopted = true; else delete receipt.mcp_adopted;
+      if (!replace) appendCodexTomlTable(paths.configPath, ['mcp_servers', plan.name], desired, comment);
+      if (adopt) receipt.mcp_adopted = true; else if (found.mcp.state !== 'owned') delete receipt.mcp_adopted;
       steps.push({ step: 'mcp', action: 'write', detail: `[mcp_servers.${plan.name}] in ${paths.configPath}${adopt ? ' (adopted: it was a plain gbrain serve table of this install, now started through the launcher; --remove keeps it)' : ''}` });
     }
     if (!opts.pluginOwner) receipt.entry_hash = desiredHash;

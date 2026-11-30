@@ -363,7 +363,7 @@ export async function applyClaudeSetup(
       mcpServers(config, plan, true)![plan.name] = desired;
       atomicWriteTextFile(paths.configPath, `${JSON.stringify(config, null, 2)}\n`, { freshMode: 0o600 });
       receipt.entry_hash = desiredHash;
-      if (found.mcp.state === 'adoptable') receipt.mcp_adopted = true; else delete receipt.mcp_adopted;
+      if (found.mcp.state === 'adoptable') receipt.mcp_adopted = true; else if (found.mcp.state !== 'owned') delete receipt.mcp_adopted;
       steps.push({ step: 'mcp', action: 'write', detail: `'${plan.name}' in ${paths.configPath}${found.mcp.state === 'adoptable' ? ' (adopted: it was a plain gbrain serve entry of this install, now started through the launcher; --remove keeps it)' : ''}` });
     }
     receipt.pending_entry_hash = null;
