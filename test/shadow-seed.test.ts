@@ -207,7 +207,7 @@ describe('shadow seed under limited reads of the marks', () => {
   });
 
   /** The marks probe: the one statement that names the marks table through `to_regclass`, outside the transaction and inside its snapshot. */
-  const PROBE = /to_regclass\('public\.owner_only_marks'\)/;
+  const PROBE = /to_regclass\('owner_only_marks'\) AS rel/;
   type MarksState = 'absent' | 'present_lockable' | 'present_unreadable';
 
   /**
@@ -272,7 +272,7 @@ describe('shadow seed under limited reads of the marks', () => {
     expect(w.events.filter(e => e.startsWith('tx1:') && /LOCK TABLE .*owner_only_marks/.test(e))).toEqual([]);
     const firstTarget = w.events.findIndex(e => e.startsWith('target:'));
     expect(firstTarget).toBeGreaterThan(w.events.findIndex(e => e.startsWith('tx2:')));
-    const lock = w.events.findIndex(e => /^tx2:LOCK TABLE .*public\.owner_only_marks/.test(e));
+    const lock = w.events.findIndex(e => /^tx2:LOCK TABLE .*owner_only_marks/.test(e));
     expect(lock).toBeGreaterThan(-1);
     expect(lock).toBeLessThan(w.events.indexOf('tx2:DIGEST_SESSION_SETTINGS'));
     expect(lock).toBeLessThan(firstTarget);
@@ -334,7 +334,7 @@ describe('shadow seed under limited reads of the marks', () => {
     expect(record.relations.pages?.imported).toBe(2);
     expect(w.transactions()).toBe(2);
     expect(w.events.filter(e => e.startsWith('tx1:') && /LOCK TABLE .*owner_only_marks/.test(e))).toEqual([]);
-    expect(w.events.some(e => /^tx2:LOCK TABLE .*public\.owner_only_marks/.test(e))).toBe(true);
+    expect(w.events.some(e => /^tx2:LOCK TABLE .*owner_only_marks/.test(e))).toBe(true);
   });
 });
 

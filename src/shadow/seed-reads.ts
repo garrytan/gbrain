@@ -60,19 +60,19 @@ export interface SeedTables {
 const SIMPLE = /^[a-z_][a-z0-9_]*$/;
 const qualified = (schema: string, name: string): string => [schema, name].map(p => (SIMPLE.test(p) ? p : quoteIdent(p))).join('.');
 
-const TABLES_SQL = `SELECT n.nspname::text AS schema, c.relname::text AS name, pg_catalog.has_table_privilege(c.oid, 'SELECT')::text AS selectable
+const TABLES_SQL = `SELECT n.nspname::text AS schema, c.relname::text AS name, pg_catalog.has_table_privilege(c.oid, 'SELECT')::text AS selectable,
+    (c.oid = pg_catalog.to_regclass('${MARKS_TABLE}'))::text AS marks
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
-    AND (n.nspname = current_schema() OR (n.nspname = 'public' AND c.relname = 'owner_only_marks'))
+  WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname = current_schema()
   ORDER BY 1, 2`;
 
-/** The base tables of the current schema, plus the marks table, with whether this login may select each (the marks are probed apart). */
+/** The base tables of the current schema except the marks table (the one `MARKS_TABLE` resolves to, probed apart), with whether this login may select each. */
 export async function discoverSeedTables(run: MarksQuery): Promise<SeedTables> {
   const [who] = await run('SELECT current_user::text AS role, current_schema()::text AS schema');
   const rows = await run(TABLES_SQL);
   const tables = rows
+    .filter(r => r.marks !== 'true')
     .map(r => ({ name: qualified(String(r.schema), String(r.name)), selectable: r.selectable === 'true' }))
-    .filter(t => t.name !== MARKS_TABLE)
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return { role: String(who?.role ?? ''), schema: String(who?.schema ?? ''), tables };
 }

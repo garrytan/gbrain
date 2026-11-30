@@ -9,7 +9,12 @@
 /** One read, outside or inside a transaction. */
 export type MarksQuery = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 
-export const MARKS_TABLE = 'public.owner_only_marks';
+/**
+ * The marks table as every shadow read names it: unqualified, so it resolves through the connection's search path, the
+ * same way the row queries of the seed and of a reconcile pass resolve `owner_only_marks`. The probe, the locks and the
+ * completeness test all take the name from here, so they judge the table whose rows are read.
+ */
+export const MARKS_TABLE = 'owner_only_marks';
 
 /**
  * `absent`: the primary has no marks table (an older schema). `present_lockable`: the login may take the ACCESS SHARE
@@ -20,7 +25,7 @@ export type MarksState = 'absent' | 'present_lockable' | 'present_unreadable';
 
 const PROBE_SQL = `SELECT (m.rel IS NOT NULL)::text AS present,
   (CASE WHEN m.rel IS NULL THEN false ELSE pg_catalog.has_table_privilege(m.rel, 'SELECT') END)::text AS lockable
-  FROM (SELECT pg_catalog.to_regclass('public.owner_only_marks') AS rel) AS m`;
+  FROM (SELECT pg_catalog.to_regclass('${MARKS_TABLE}') AS rel) AS m`;
 
 export async function probeOwnerOnlyMarks(run: MarksQuery): Promise<MarksState> {
   const [row] = await run(PROBE_SQL);

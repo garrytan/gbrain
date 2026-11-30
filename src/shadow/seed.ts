@@ -177,7 +177,9 @@ export async function ownerOnlyMarksUnreadable(query: SeedQuery): Promise<boolea
 
 /** The SQL test `ownerOnlyMarksUnreadable` runs, true when the marks read is incomplete. Null on a primary with no marks table. */
 async function marksDeniedExpr(query: SeedQuery): Promise<string | null> {
-  const [check] = await query(`SELECT (pg_catalog.to_regclass('${MARKS_TABLE}') IS NOT NULL)::text AS marks, (pg_catalog.to_regprocedure('public.gbrain_owner_only_marks_denied(text)') IS NOT NULL)::text AS helper`);
+  // The helper reads `public.owner_only_marks`: it speaks for the table the rows come from only when that is the one.
+  const [check] = await query(`SELECT (pg_catalog.to_regclass('${MARKS_TABLE}') IS NOT NULL)::text AS marks,
+    (pg_catalog.to_regprocedure('public.gbrain_owner_only_marks_denied(text)') IS NOT NULL AND pg_catalog.to_regclass('${MARKS_TABLE}') = pg_catalog.to_regclass('public.owner_only_marks'))::text AS helper`);
   if (check?.marks !== 'true') return null;
   const rel = `'${MARKS_TABLE}'::pg_catalog.regclass`;
   const helper = check.helper === 'true' ? "public.gbrain_owner_only_marks_denied('r') OR " : '';
