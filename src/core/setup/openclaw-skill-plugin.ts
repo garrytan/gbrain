@@ -55,7 +55,7 @@ import { openclawPluginRegistered, runOpenclawCli } from './openclaw-turn-plugin
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { catalogSkillPaths, pinnedBlockFor, type PinClass } from './skill-pins.ts';
 import { readResolverConfig } from './skill-resolver-config.ts';
-import { recordSendGuardOptin, removeSendGuardOptin, SEND_GUARD_LIST_PIN, SEND_GUARD_PLUGIN_VERSION, sendGuardConfigured, sendGuardEntry, sendGuardReinstall, type SendGuardAgentFields, type SendGuardTuning } from './openclaw-send-guard.ts';
+import { recordSendGuardOptin, removeSendGuardOptin, SEND_GUARD_LIST_PIN, SEND_GUARD_PLUGIN_VERSION, sendGuardConfigured, sendGuardEntry, sendGuardFix, sendGuardReinstall, type SendGuardAgentFields, type SendGuardTuning } from './openclaw-send-guard.ts';
 import { laneTurnSettings } from '../skills/resolver/config.ts';
 
 export const OPENCLAW_SKILL_PLUGIN_ID = 'gbrain-skill-resolver';
@@ -122,7 +122,7 @@ export function operatorRuleProblem(line: string): string | null {
 export interface OpenclawSkillState { v: 1; gbrain_version: string; library_sha256: string; gbrain_home?: string; agents: Record<string, OpenclawSkillAgentState> }
 
 export interface OpenclawSkillStep { step: 'library' | 'catalog' | 'state' | 'plugin' | 'install' | 'verify' | 'self-test'; action: 'write' | 'keep' | 'remove' | 'skip' | 'run'; detail: string }
-export interface OpenclawSkillError { code: 'skill_resolver_plugin_not_installed' | 'skill_resolver_setup_incomplete' | 'skill_resolver_host_not_local' | 'skill_resolver_selftest_failed' | 'skill_source_unreadable' | 'skill_resolver_config_invalid'; message: string; commands?: string[]; argv?: string[]; recovery?: string }
+export interface OpenclawSkillError { code: 'skill_resolver_plugin_not_installed' | 'skill_resolver_send_guard_set' | 'skill_resolver_setup_incomplete' | 'skill_resolver_host_not_local' | 'skill_resolver_selftest_failed' | 'skill_source_unreadable' | 'skill_resolver_config_invalid'; message: string; commands?: string[]; argv?: string[]; recovery?: string }
 export interface OpenclawSkillResult {
   mode: OpenclawSkillMode;
   steps: OpenclawSkillStep[];
@@ -695,7 +695,7 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
       const a = from[id];
       if (!a || !sendGuardConfigured(a)) continue;
       if (a.send_guard === 'owner-direct' && !(a.owner_sender_ids ?? []).length) out.notes.push(`agent ${id}: --send-guard owner-direct lets only a verified owner sender's turns through, and no --owner-sender is set, so every listed call asks until one is: ${ownerSenderFix(id)}`);
-      if (loader === null || loader < SEND_GUARD_PLUGIN_VERSION) out.notes.push(`agent ${id}: --send-guard ${a.send_guard} is saved, but the installed plugin code (${loader === null ? 'none readable' : `version ${loader}`}) predates the send guard (version ${SEND_GUARD_PLUGIN_VERSION}), so nothing asks yet: run ${sendGuardReinstall(id)} (keep the --workspace and --name flags you installed with), then restart the OpenClaw gateway (skill_resolver_send_guard_outdated)`);
+      if (loader === null || loader < SEND_GUARD_PLUGIN_VERSION) out.notes.push(`agent ${id}: --send-guard ${a.send_guard} is saved, but the installed plugin code (${loader === null ? 'none readable' : `version ${loader}`}) predates the send guard (version ${SEND_GUARD_PLUGIN_VERSION}), so nothing asks yet: run ${sendGuardReinstall(id, a.mode)} (keep the --workspace and --name flags you installed with), then restart the OpenClaw gateway (skill_resolver_send_guard_outdated)`);
     }
   };
   const unapplied = explicit.size ? skipped.filter((s) => (prior?.agents[s.id]?.mode ?? 'off') !== 'off') : [];
@@ -847,7 +847,12 @@ function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dry
     if (agents[id]) { agents[id] = { ...agents[id]!, mode: 'off' }; out.agents.push({ id, mode: 'off', catalog: agents[id]!.catalog, skills: 0, pins: 0, unknown_pins: [] }); }
   }
   const writeOff = () => atomicWriteTextFile(openclawSkillStatePath(opts.home), `${JSON.stringify({ ...state!, agents }, null, 2)}\n`, { freshMode: 0o600 });
-  if (state && Object.values(agents).some((a) => a.mode !== 'off')) {
+  const anyOn = Object.values(agents).some((a) => a.mode !== 'off');
+  const guarded = Object.entries(agents).filter(([, a]) => a.send_guard !== undefined && a.send_guard !== 'off').map(([id]) => id);
+  if (state && !anyOn && guarded.length) {
+    return { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_send_guard_set', message: `Turning the resolver off here leaves no agent with it on, which would uninstall the plugin and with it the send guard set for ${guarded.join(', ')}, so nothing was written.`, commands: guarded.map((id) => sendGuardFix(id, 'off')), recovery: `nothing changed: turn the guard off first (${guarded.map((id) => sendGuardFix(id, 'off')).join('; ')}), then run this command again, or use --remove to take everything out` } };
+  }
+  if (state && anyOn) {
     if (!opts.dryRun) writeOff();
     out.steps.push({ step: 'state', action: 'write', detail: `${openclawSkillStatePath(opts.home)} (${(opts.agents ?? []).join(', ')} off; the plugin stays for the others)` });
     return out;

@@ -7385,9 +7385,19 @@ More: [docs/guides/skill-resolver.md#skill_resolver_selftest_failed](../../docs/
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| An OpenClaw agent has --send-guard ask or owner-direct set, but the skill-resolver plugin code installed in OpenClaw, or the code the gateway last ran, predates the send guard, so no send, spend, delete or publish tool call asks yet. | The request itself was wrong or no longer matches the brain; nothing was changed. | Run gbrain setup openclaw --skill-loading resolve --agent <id> with the --workspace and --name flags you installed with, which rewrites and reinstalls the plugin, then restart the OpenClaw gateway once. | agent | `repeat the read that failed` | 1 | no |
+| An OpenClaw agent has --send-guard ask or owner-direct set, but the skill-resolver plugin code installed in OpenClaw, or the code the gateway last ran, predates the send guard, so no send, spend, delete or publish tool call asks yet. | The request itself was wrong or no longer matches the brain; nothing was changed. | Rerun the gbrain setup openclaw command you installed with (its --workspace, --name, --agent and --skill-loading flags), which rewrites and reinstalls the plugin, then restart the OpenClaw gateway once. | user | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-resolver.md#skill_resolver_send_guard_outdated](../../docs/guides/skill-resolver.md#skill_resolver_send_guard_outdated)
+
+### skill_resolver_send_guard_set
+
+<a id="skill_resolver_send_guard_set"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Turning the OpenClaw skill resolver off would leave no agent with it on, which uninstalls the plugin and with it the send guard an agent still has set, so the run refused and wrote nothing. | The send guard runs inside the plugin; removing it silently would stop every send, spend, delete or publish from asking, which the user chose to change how skills load, not to drop. | Turn the guard off first (gbrain setup openclaw --skills-index-only --agent <id> --send-guard off), then turn the resolver off again, or use --remove to take everything out. | user | `repeat the read that failed` | 3 | no |
+
+More: [docs/guides/skill-resolver.md#skill_resolver_send_guard_set](../../docs/guides/skill-resolver.md#skill_resolver_send_guard_set)
 
 ### skill_resolver_setup_incomplete
 

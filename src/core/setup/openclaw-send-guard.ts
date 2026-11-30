@@ -169,7 +169,9 @@ export function effectiveSendGuard(recorded: unknown, optedIn: boolean): { mode:
 
 /** The setup command that sets an agent's send guard, and the one that reinstalls the plugin code that enforces it. */
 export const sendGuardFix = (agentId: string, mode: SendGuardMode = 'ask'): string => `gbrain setup openclaw --skills-index-only --agent ${agentId} --send-guard ${mode}`;
-export const sendGuardReinstall = (agentId: string): string => `gbrain setup openclaw --skill-loading resolve --agent ${agentId}`;
+export const sendGuardReinstall = (agentId: string, skillMode: string | null | undefined): string => skillMode === 'live' || skillMode === 'shadow'
+  ? `gbrain setup openclaw --skill-loading ${skillMode === 'live' ? 'resolve' : 'shadow'} --agent ${agentId}`
+  : 'the gbrain setup openclaw command you installed with';
 
 export interface SendGuardStatusAgent {
   id: string;
@@ -333,8 +335,8 @@ function guardClassOf(call) {
   if (parts.length === 1 && bare === SEND_GUARD_LIST.message.tool) {
     const p = call.tool_input && typeof call.tool_input === 'object' ? call.tool_input : {};
     const action = typeof p.action === 'string' ? p.action.trim() : '';
-    if (!action || SEND_GUARD_LIST.message.passive.includes(action)) return null;
-    return { tool: 'message', name: 'message', cls: SEND_GUARD_LIST.message.actions[action] || 'send', action };
+    if (SEND_GUARD_LIST.message.passive.includes(action)) return null;
+    return { tool: 'message', name: 'message', cls: (action && SEND_GUARD_LIST.message.actions[action]) || 'send', action: action || null };
   }
   const cls = SEND_GUARD_TOOLS.get(bare);
   return cls ? { tool: bare, name: String(call.tool_name).slice(0, 128), cls, action: null } : null;

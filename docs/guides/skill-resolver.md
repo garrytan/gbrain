@@ -465,7 +465,7 @@ gbrain setup openclaw --status --json                                           
 - OpenClaw's `message` tool asks by action. Its action names are OpenClaw's
   core vocabulary and mean the same on every channel. Reads, reactions and
   pins never ask; deletes ask as `delete`; every other action, a new one
-  included, asks as `send`. A send, reply or thread reply passes on a user
+  or a missing one included, asks as `send`. A send, reply or thread reply passes on a user
   turn only when it goes back into the conversation the turn came from: the
   session key names a peer, and every channel, account, target and thread the
   call names equals that conversation (no target means this conversation). An
@@ -475,8 +475,10 @@ gbrain setup openclaw --status --json                                           
   ever had `ask` or `owner-direct` asks, because setup keeps a separate
   opt-in record (`openclaw-send-guard.json` in the gbrain home, mode 0600).
   An agent that never opted in stays off. `--send-guard off` keeps the
-  record; `--remove` (or turning the last agent off) deletes it with the
-  plugin.
+  record; `--remove` deletes it with the plugin. Turning the resolver off
+  for the last agent that has it on refuses while any agent still has a
+  guard set ([skill_resolver_send_guard_set](#skill_resolver_send_guard_set)),
+  because that run would uninstall the plugin and the guard with it.
 - Each decision writes one line to the plugin's daily log with `guard: send`,
   the agent, tool, class, mode, decision (`asked`, `allowed-owner`,
   `allowed-scheduled`, `allowed-same-conversation`, then `allowed-once`,
@@ -1432,11 +1434,21 @@ pins are not delivered.
 An agent has `--send-guard ask` or `owner-direct` set, but the plugin code
 installed in OpenClaw, or the code the gateway ran on its newest logged turn,
 is older than version 12, so no send, spend, delete or publish asks yet.
-`--skills-index-only` saves the setting without rewriting the plugin. Run
-`gbrain setup openclaw --skill-loading resolve --agent <id>` with the
-`--workspace` and `--name` flags you installed with, then restart the gateway
-once. `gbrain setup openclaw --status --json` reads `enforced: true` once
+`--skills-index-only` saves the setting without rewriting the plugin. Rerun
+the `gbrain setup openclaw` command you installed with, keeping its
+`--workspace`, `--name`, `--agent` and `--skill-loading` flags (the warning
+names the command for the agent's own mode), then restart the gateway once. `gbrain setup openclaw --status --json` reads `enforced: true` once
 the gateway runs the new code.
+
+### skill_resolver_send_guard_set
+
+`gbrain setup openclaw --skill-loading off` (or `spring`) would leave no agent
+with the resolver on, which uninstalls the plugin, but an agent still has
+`--send-guard ask` or `owner-direct` set. The guard runs inside the plugin, so
+the run refuses and writes nothing rather than drop it. Turn the guard off
+first with `gbrain setup openclaw --skills-index-only --agent <id> --send-guard off`
+(the message names each agent), then turn the resolver off again. `--remove`
+takes the plugin, the state and the guard out in one step.
 
 ### skill_resolver_owner_unverified
 

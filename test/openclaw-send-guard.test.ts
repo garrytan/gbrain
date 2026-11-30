@@ -164,6 +164,10 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
       { event: msg({ action: 'react', emoji: 'thumbsup' }), ctx: user(STRANGER) },
     ]);
     expect(quiet).toMatchObject({ out: [null, null, null, null, null], logs: [] });
+    const bare = drive(b, [{ event: msg({ message: 'hi', target: '999' }), ctx: user(STRANGER) }, { event: msg({ action: 7, message: 'hi' }), ctx: { trigger: 'cron' } }]);
+    expect(bare.out.map((o) => o?.requireApproval !== undefined)).toEqual([true, true]);
+    expect(bare.logs).toEqual([expect.objectContaining({ tool: 'message', class: 'send', decision: 'asked' }), expect.objectContaining({ tool: 'message', class: 'send', decision: 'asked' })]);
+    expect(bare.logs[0]).not.toHaveProperty('action');
   });
 
   test('ask: a listed call returns requireApproval within the gateway\'s bounds, with no secret or whole body, and logs metadata only', () => {

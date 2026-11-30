@@ -198,8 +198,8 @@ export function skillResolverCheck(v: SkillResolverView | null): Check | null {
   }
   if (oc?.code === 'skill_resolver_send_guard_outdated') {
     return { name, status: 'warn', message: `${describeSkillResolver(v)} OpenClaw: ${oc.what}.`, details: { ...details, code: oc.code },
-      fix: { argv: ['gbrain', 'setup', 'openclaw', '--skill-loading', 'resolve', '--agent', oc.agent ?? 'main'], consent: ['persistent_install'], actor: 'user', requires_exclusive: false, verify: doctorVerify(name), docs: `docs/guides/skill-resolver.md#${oc.code}`,
-        why: 'The send guard runs inside the plugin code, so only a setup run that rewrites and reinstalls the plugin (with the --workspace and --name flags the install used) and a gateway restart put it in force. The saved --send-guard and --send-guard-allow settings stay as they are.',
+      fix: { consent: ['persistent_install'], actor: 'user', requires_exclusive: false, verify: doctorVerify(name), docs: `docs/guides/skill-resolver.md#${oc.code}`,
+        why: 'The send guard runs inside the plugin code, so only a setup run that rewrites and reinstalls the plugin (with the --workspace and --name flags the install used) and a gateway restart put it in force. Only the user knows those flags, so doctor runs nothing itself, and the command it names keeps the agent\'s own --skill-loading mode. The saved --send-guard and --send-guard-allow settings stay as they are.',
         user_message: `${oc.what}.` } };
   }
   if (oc?.code === 'skill_resolver_owner_skill_outside_owner') {

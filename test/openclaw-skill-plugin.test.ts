@@ -2302,9 +2302,20 @@ describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
     expect(doctor).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_send_guard_outdated' } });
     expect(doctor.message).toContain('--send-guard ask is set (--send-guard-allow message)');
     expect(doctor.message).toContain('send guard ask (scheduled runs may use message)');
-    expect(doctor.fix).toMatchObject({ actor: 'user', argv: ['gbrain', 'setup', 'openclaw', '--skill-loading', 'resolve', '--agent', 'main'] });
+    expect(doctor.fix.actor).toBe('user');
+    expect(doctor.fix.argv).toBeUndefined();
+    expect(doctor.fix.user_message).toContain('run gbrain setup openclaw --skill-loading resolve --agent main (keep the --workspace and --name flags');
     expect(doctor.fix.user_message).toContain('restart the OpenClaw gateway');
     expect((await status()).agents[0]).toMatchObject({ plugin_code_version: 11, enforced: false, summary: 'reminder only' });
+
+    const before = readFileSync(statePath(b), 'utf8');
+    const off = await setup(b, ['--skill-loading', 'off']);
+    expectExit(off, 3);
+    expect(off.stdout + off.stderr).toContain('skill_resolver_send_guard_set');
+    expect(off.stdout + off.stderr).toContain('gbrain setup openclaw --skills-index-only --agent main --send-guard off');
+    expect(readFileSync(statePath(b), 'utf8')).toBe(before);
+    expect(existsSync(optin)).toBe(true);
+    expect(existsSync(index)).toBe(true);
 
     rmSync(statePath(b));
     expect((await status()).agents).toEqual([expect.objectContaining({ id: 'main', send_guard: null, effective: 'ask', effective_reason: 'send_guard_state_missing' })]);
