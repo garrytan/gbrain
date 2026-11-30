@@ -145,7 +145,7 @@ describe('reseed exclusion: the lock and the held store (finding 2)', () => {
   test('a store this build cannot open when the move begins (another build may hold it) is not moved: store_unreadable', async () => {
     await inRig(async r => {
       const hash = await r.hash();
-      r.unreadableFrom = 2; // the precheck opens it; the hold for the move finds a format this build does not read
+      r.unreadableFrom = 1; // the check under the lock is the first open of the store, and it finds a format this build does not read
       r.err.length = 0;
       expect(await r.run(['--yes', '--expect', hash])).toBe(1);
       expect(r.err.join('\n')).toContain('store_unreadable');
@@ -195,6 +195,20 @@ describe('reseed exclusion: the lock and the held store (finding 2)', () => {
       expect(r.events).not.toContain('seed');
       done(false);
       expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+    });
+  });
+
+  test('a confirmed reseed refused for the drill lock never opens the old store, so it cannot upgrade it in place', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      const done = takeDrillLockForDelete(r.dir)!;
+      expect(done).not.toBeNull();
+      r.events.length = 0; r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('store_held');
+      expect(r.events).toContain('open_brain'); // the brain is still checked first
+      expect(r.events).not.toContain('hold'); // the store is not opened
+      done(false);
     });
   });
 

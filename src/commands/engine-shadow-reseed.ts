@@ -244,17 +244,21 @@ function saveJournal(r: Run, patch: Partial<Journal>): void {
   }
 }
 
-/** What must hold before the first change: the addon, a store nobody else holds, a brain that opens. null when all do. */
-async function precheck(r: Run): Promise<number | null> {
+/**
+ * What must hold before the first change: a brain that opens and, with `probeStore`, the addon and a store nobody else holds.
+ * null when all do. The store probe opens the old store writably (the addon has no read-only open), and that open can write
+ * into it (an older format is upgraded in place), so the run probes only under the drill lock, where the reseed is going on.
+ */
+async function precheck(r: Run, probeStore: boolean): Promise<number | null> {
   const { facts, brain } = r;
   if (facts.phase === 'seeded') return null;
-  // The brain is opened first: the store probe below opens the old store writably (the addon has no read-only open), and
-  // that open writes into it, so a refusal that needs no probe leaves the old store as it was.
+  // The brain is opened first: a refusal that needs no probe leaves the old store as it was.
   const openCode = await r.steps.openBrain();
   if (openCode !== null) {
     return refuse(refusal('brain_unopenable', `The reseed is refused: the brain could not be opened (${openCode}), so a new seed could not be read. Nothing was changed.`,
       `${openCode === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then ' : 'Fix the brain connection, then '}run the same command again.`, planFix('Prints the current plan; writes nothing.'), true), r.opts.json, r.top);
   }
+  if (!probeStore) return null;
   const hold = await r.steps.holdStore();
   await hold.release();
   const probe = hold.probe;
@@ -539,8 +543,9 @@ export async function runShadowReseedCommand<B extends BrainRef>(args: string[],
 
   const steps = ctx.steps(brain);
   const run: Run = { ctx, steps, brain, opts, seed, io, top, notes, facts: first.facts, hash: first.hash, journal: first.facts.journal };
-  // The checks that need no lock run first, so a refusal here leaves the directory exactly as it was; they run again under the lock.
-  const early = await precheck(run);
+  // The check that needs no lock and no store open runs first (the brain opens), so a refusal here leaves the directory and the old
+  // store exactly as they were; the full check, with the store probe, runs under the lock.
+  const early = await precheck(run, false);
   if (early !== null) return early;
   const release = steps.lock();
   if (!release) return refuse(lockHeldError(), opts.json, top);
@@ -551,7 +556,7 @@ export async function runShadowReseedCommand<B extends BrainRef>(args: string[],
     if (again.hash !== opts.expect) return refuse(planChangedError(again.hash, opts.expect), opts.json, top);
     run.facts = again.facts;
     run.journal = again.facts.journal;
-    const late = await precheck(run);
+    const late = await precheck(run, true);
     if (late !== null) return late;
     return await runUnderLock(run);
   } finally {

@@ -61,6 +61,9 @@ function snapshot(dir: string): Record<string, string> {
   return out;
 }
 
+/** The snapshot without `drills/`: a refusal under the shadow directory's lock leaves that empty directory the lock was taken in. */
+const withoutLockDir = (dir: string): Record<string, string> => { const s = snapshot(dir); delete s['drills/']; return s; };
+
 interface Case {
   home: string;
   dir: string;
@@ -223,7 +226,7 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
       expect(await c.run(['reseed', '--yes', '--expect', hash], locked)).toBe(1);
       expect(c.err.join('\n')).toContain('store_held');
       expect(existsSync(join(c.dir, 'retired'))).toBe(false);
-      expect(snapshot(c.dir)).toEqual(before);
+      expect(withoutLockDir(c.dir)).toEqual(before);
     });
   });
 
@@ -237,7 +240,7 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
       expect(await c.run(['reseed', '--yes', '--expect', hash], newer)).toBe(1);
       expect(c.err.join('\n')).toContain('store_unreadable');
       expect(existsSync(join(c.dir, 'retired'))).toBe(false);
-      expect(snapshot(c.dir)).toEqual(before);
+      expect(withoutLockDir(c.dir)).toEqual(before);
     });
   });
 

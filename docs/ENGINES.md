@@ -2419,7 +2419,8 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 - **One reseed at a time.** After the hash is confirmed, the command takes the shadow directory's exclusive lock (`drills/drill.lock`, the
   lock `stop --delete` and the restore drill take; every `seed` run takes it too, so `seed`, `seed --restart` and `seed --reseed` cannot run
   beside a reseed). It reads the plan again under the lock: a plan that changed since is `plan_changed`, and a lock held by another
-  reseed, seed, drill or delete is `store_held` (nothing is written). The Rust store is opened and held (its own lock) while the old
+  reseed, seed, drill or delete is `store_held` (nothing is written). Before the lock the command only checks that the brain opens: it does not open the old store, which can upgrade an
+  older store's format in place, so a run refused for the lock never touches the store. The Rust store is opened and held (its own lock) while the old
   `store/` and `seed.json` move, so nothing can open the store between the check and the move; a store it cannot open is never moved
   (`store_unreadable`). A lock left by a dead process is taken over. A shadow mode started by hand while a reseed is stopped is
   stopped again by the rerun, so it cannot block the new seed.
