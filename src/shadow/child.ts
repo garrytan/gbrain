@@ -88,8 +88,6 @@ export interface ShadowChildDeps {
   build?: () => EpochBuild;
   /** The TS adapter version, an epoch input; default the computed one (adapter-identity.ts `shadowAdapterVersion`). */
   adapterVersion?: number | string;
-  /** What the child calls once at startup to fix its adapter version when `adapterVersion` is not given; default `shadowAdapterVersion`. A throw leaves the child with no epoch. */
-  readAdapterVersion?: () => string;
   /** The capability names the Rust engine reports; default `servedCapabilities()`. */
   capabilities?: () => Iterable<string>;
   /** The session nonce the supervisor gave this child (GBRAIN_SHADOW_SESSION); asks and answers carry it. */
@@ -273,8 +271,7 @@ function createWedgeWatch(pending: () => Promise<unknown>, track: (chain: Promis
  * child is the owner of the Rust store: a client of another process's owner reads answers from an addon whose digest
  * the owner handshake does not carry, so it cannot name an epoch and its rows and counts carry none (fail closed).
  * Without a seed or a writable manifest there is no epoch either. The role is checked on every use, so a client that
- * takes over opens (or joins) the epoch for its own addon from then on. `isClient` is also true for a child whose adapter version
- * failed to pin at startup (`pinAdapterVersion`): it names no epoch at all.
+ * takes over opens (or joins) the epoch for its own addon from then on.
  */
 function childEpoch(
   shadowDir: string, deps: ShadowChildDeps, load: Awaited<ReturnType<RustEngineAddonLoaderFn>>,
@@ -318,15 +315,14 @@ function bookPipeLoss(writes: Pick<WriteTally, 'missing'>, owedRecord: OwedRecor
  * Fix this process's adapter version now, while the adapter files on disk are the ones it just loaded. A client that takes
  * ownership much later must not hash files edited since and put its evidence in the new build's epoch (adapter-identity.ts).
  */
-function pinAdapterVersion(deps: Pick<ShadowChildDeps, 'adapterVersion' | 'readAdapterVersion'>): boolean {
-  if (deps.adapterVersion !== undefined) return true;
-  // Fail closed: a pin that fails is never retried against later bytes, so this child names no epoch until it restarts.
-  try { (deps.readAdapterVersion ?? shadowAdapterVersion)(); return true; } catch { return false; }
+function pinAdapterVersion(deps: { adapterVersion?: number | string }): void {
+  if (deps.adapterVersion !== undefined) return;
+  try { shadowAdapterVersion(); } catch { /* an unreadable source tree: the first epoch use tries again */ }
 }
 
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
 export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): Promise<number> {
-  const pinned = pinAdapterVersion(deps);
+  pinAdapterVersion(deps);
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? SHADOW_CHILD_CALL_TIMEOUT_MS;
   const childId = deps.childId ?? `${process.pid}-${now()}`;
@@ -348,7 +344,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const hadState = existsSync(shadowStatePath(shadowDir));
   const deleted = (): boolean => !existsSync(shadowDir) || (hadState && !existsSync(shadowStatePath(shadowDir)));
   const isClient = (): boolean => (engine as { ownerRole?: string | null } | null)?.ownerRole === 'client';
-  const epochNow = childEpoch(shadowDir, deps, load, deleted, () => isClient() || !pinned, now);
+  const epochNow = childEpoch(shadowDir, deps, load, deleted, isClient, now);
   const curEpoch = (): string | null => epochNow()?.epoch_id ?? null;
   const recordRustError = internalErrorRecorder(shadowDir, () => epochNow()?.epoch_id ?? null, now);
   const opened = await openRustStore(shadowDir, deps, load, deleted, recordRustError);

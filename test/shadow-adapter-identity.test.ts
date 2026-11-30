@@ -15,9 +15,8 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
@@ -26,9 +25,7 @@ import { ADAPTER_FILE_DIGESTS } from '../src/shadow/adapter-digests.generated.ts
 import { adapterFilePaths, adapterSourcesOnDisk, collectAdapterDigests as collectDigestsIn, RUST_ENGINE_DIR } from '../src/shadow/adapter-files.ts';
 import { adapterSourceDigest, computeAdapterVersion, LEGACY_ADAPTER_VERSION, ruleTagsDigest, runtimeAdapterDigests, shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
 import { adapterIdentity, capabilitySetHash, ensureEpoch, epochPath, readEpoch, readEpochState, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
-import { runShadowChild } from '../src/shadow/child.ts';
 import { SHADOW_RULE_TAGS } from '../src/shadow/rule-tags.ts';
-import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -48,7 +45,7 @@ const BASE_TAGS = Object.fromEntries(['reads', 'search', 'write_compare', 'follo
 
 describe('the generated adapter digests', () => {
   test('list every adapter file on disk, with the SHA-256 of its exact bytes, and nothing else', () => {
-    const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts') && !n.startsWith('.')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts', ...readdirSync(join(ADAPTER_ROOT, 'members')).filter((n) => n.endsWith('.ts') && !n.startsWith('.')).map((n) => `members/${n}`)].sort();
+    const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts', ...readdirSync(join(ADAPTER_ROOT, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`)].sort();
     expect(ADAPTER_FILE_DIGESTS.map(([path]) => path)).toEqual(onDisk);
     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the identity under test; each digest must be that file's
     for (const [path, digest] of ADAPTER_FILE_DIGESTS) expect(digest).toBe(createHash('sha256').update(readFileSync(join(ADAPTER_ROOT, path), 'utf8').replace(/\r\n/g, '\n')).digest('hex'));
@@ -334,65 +331,15 @@ describe('parallel branches', () => {
   }, 120_000);
 });
 
-// Only the adapter files, by their known names: a working tree may hold an editor's lock or swap entry next to them.
-const adapterCopy = (): string => {
-  const copy = join(tmp(), 'rust-engine');
-  for (const rel of adapterFilePaths(RUST_ENGINE_DIR)) { mkdirSync(dirname(join(copy, rel)), { recursive: true }); cpSync(join(RUST_ENGINE_DIR, rel), join(copy, rel)); }
-  return copy;
-};
-const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as unknown as SeedRecord;
-const LINK_TARGET = 'export const linked = 1;\n';
-
 describe('what counts as an adapter file, and when the child fixes its version', () => {
   test('an editor lock symlink or a hidden file next to the adapter files is not an adapter file and cannot fail the identity', () => {
-    const copy = adapterCopy();
+    const copy = join(tmp(), 'rust-engine');
+    cpSync(RUST_ENGINE_DIR, copy, { recursive: true });
     const expected = adapterFilePaths(copy);
     symlinkSync('someone@host.1234:1700000000', join(copy, 'store-members', '.#pages.ts')); // a dangling lock link, as an editor leaves it
     writeFileSync(join(copy, 'store-members', '.pages.ts.swp.ts'), 'not source\n');
     expect(adapterFilePaths(copy)).toEqual(expected);
     expect(collectDigestsIn(copy).map(([path]) => path)).toEqual(expected);
-  });
-
-  test('a visible .ts symlink is an adapter file: its target\'s bytes are hashed, so an edit to the target moves the identity; a dangling or hidden link stays out', () => {
-    const copy = adapterCopy();
-    expect(computeAdapterVersion(collectDigestsIn(copy))).toBe(computeAdapterVersion(ADAPTER_FILE_DIGESTS)); // no link yet: the same identity as the tree
-    const target = join(tmp(), 'outside.ts'); // outside the scanned directories
-    writeFileSync(target, LINK_TARGET);
-    symlinkSync(target, join(copy, 'store-members', 'zz-linked.ts'));
-    symlinkSync(join(tmp(), 'missing.ts'), join(copy, 'store-members', 'zz-dangling.ts'));
-    symlinkSync(target, join(copy, 'store-members', '.#hidden.ts'));
-    expect(adapterFilePaths(copy)).toContain('store-members/zz-linked.ts');
-    expect(adapterFilePaths(copy).filter((p) => p.includes('zz-dangling') || p.includes('hidden'))).toEqual([]);
-    const linked = (): string | undefined => Object.fromEntries(collectDigestsIn(copy))['store-members/zz-linked.ts'];
-    expect(linked()).toBe(sha(LINK_TARGET));
-    const withLink = computeAdapterVersion(collectDigestsIn(copy));
-    expect(withLink).not.toBe(computeAdapterVersion(ADAPTER_FILE_DIGESTS));
-    writeFileSync(target, 'export const linked = 2;\n');
-    expect(linked()).toBe(sha('export const linked = 2;\n'));
-    expect(computeAdapterVersion(collectDigestsIn(copy))).not.toBe(withLink);
-  });
-
-  test('a child whose adapter version failed to pin at startup names no epoch, and never retries against later bytes', async () => {
-    // The first read of the adapter version fails once (a file replaced while the child started); a later read would succeed.
-    // The control run has no failure and opens an epoch; the failed run must open none.
-    const run = async (readAdapterVersion?: () => string): Promise<boolean> => {
-      const dir = tmp();
-      writeSeedRecord(dir, SEED);
-      const input = new PassThrough();
-      const engine = { ownerRole: 'owner', async connect() {}, async disconnect() {} };
-      const done = runShadowChild(dir, {
-        input, writeControl: () => {}, openEngine: () => engine as never, childId: 'c1', heartbeatMs: 60_000, readAdapterVersion,
-        loadAddon: async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never }),
-        addonSha256: () => 'a'.repeat(64), capabilities: () => ['pages'], readinessPolicyHash: () => 'p1',
-      });
-      input.end();
-      await done;
-      return existsSync(join(dir, 'evidence', 'epoch.json'));
-    };
-    expect(await run()).toBe(true);
-    let calls = 0;
-    expect(await run(() => { calls++; throw new Error('EIO: the file moved'); })).toBe(false);
-    expect(calls).toBe(1);
   });
 
   test('the child fixes this process\'s adapter version when it starts, before a client could take ownership much later', () => {

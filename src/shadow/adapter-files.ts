@@ -4,7 +4,7 @@
  * source checkout computes (adapter-identity.ts), so the two cannot disagree on what counts.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** Line endings do not count: a CRLF checkout (git `core.autocrlf=true`) gets the same digests as an LF one. */
@@ -13,20 +13,12 @@ const lf = (text: string): string => text.replace(/\r\n/g, '\n');
 /** The rust-engine directory of this source tree (`src/core/rust-engine`). Inside a compiled binary it is not on disk. */
 export const RUST_ENGINE_DIR = join(import.meta.dir, '..', 'core', 'rust-engine');
 
-/** True when the entry is a file, or a link whose target is one (`statSync` follows it; a dangling link throws and is not one). */
-const isSourceFile = (dir: string, e: { name: string; isFile(): boolean; isSymbolicLink(): boolean }): boolean => {
-  if (e.isFile()) return true;
-  if (!e.isSymbolicLink()) return false;
-  try { return statSync(join(dir, e.name)).isFile(); } catch { return false; }
-};
-
 /**
- * The adapter source files in `dir`: files named `*.ts`, not hidden. A visible symlink counts and its target's bytes are
- * hashed (Bun loads it, so an edit to the target is an edit to the adapter). A hidden entry (an editor's `.#pages.ts` lock,
- * `.pages.ts.swp`) or a dangling link is not source: reading it would fail the whole identity.
+ * The adapter source files in `dir`: regular files named `*.ts`, not hidden. An editor's lock or swap entry (a dangling
+ * `.#pages.ts` symlink, `.pages.ts.swp`) is not source, and reading it would fail the whole identity.
  */
 const sourceNames = (dir: string): string[] =>
-  readdirSync(dir, { withFileTypes: true }).filter((e) => e.name.endsWith('.ts') && !e.name.startsWith('.') && isSourceFile(dir, e)).map((e) => e.name);
+  readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith('.ts') && !e.name.startsWith('.')).map((e) => e.name);
 
 /** The adapter file paths under `dir`, relative to it, in path order. */
 export function adapterFilePaths(dir: string = RUST_ENGINE_DIR): string[] {
