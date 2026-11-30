@@ -1,6 +1,6 @@
 /**
- * `gbrain skills index build|status|remove`, `gbrain skills resolve` and
- * `gbrain skills library`: the skill resolver's CLI (library:
+ * `gbrain skills index build|status|remove`, `gbrain skills resolve`,
+ * `gbrain skills library` and `pin`: the skill resolver's CLI (library:
  * src/core/skills/resolver/). The router (src/cli/command-route.ts) sends these `skills` subcommands here
  * before any engine or brain is touched; plain `gbrain skills` keeps
  * listing skills through `list_skills`.
@@ -40,6 +40,9 @@ export const SKILLS_RESOLVER_CLI = {
   resolve: { subcommands: [], valued: ['--catalog', '--text', '--previous', '--input-json', '--session', '--harness', '--exclude', '--top-k', '--min-match', '--top-gate', '--shadow-log', '--explain-target', '--expect-catalog', '--load-hint'], booleans: ['--shadow', '--json', '--fail-open', '--reset-session', '--names-only'] },
   library: { subcommands: [], valued: ['--out'], booleans: ['--json'] },
   pin: { subcommands: ['add', 'remove', 'list'], valued: ['--catalog', '--line', '--class'], booleans: ['--json', '--brief', '--every-turn'] },
+  'save-dir': { subcommands: [], valued: ['--harness', '--agent', '--skills-dir', '--skill', '--saver'], booleans: ['--json'] },
+  saved: { subcommands: [], valued: ['--saver'], booleans: ['--pending', '--json'] },
+  saves: { subcommands: [], valued: ['--after', '--limit'], booleans: ['--json'] },
 } as const;
 
 const HELP_INDEX = `Usage: gbrain skills index <build|status|remove> [options]
@@ -147,13 +150,13 @@ function toOpError(e: ResolverError) {
     e.fix.argv ? { fix: { argv: e.fix.argv, consent: [], actor: 'agent', why: e.fix.suggestion, requires_exclusive: false } } : {});
 }
 
-function usage(message: string, suggestion: string): never {
+export function usage(message: string, suggestion: string): never {
   exitCliError(usageError(message, suggestion), CMD);
 }
 
-interface Parsed { flags: Map<string, string[]>; bools: Set<string>; positionals: string[] }
+export interface Parsed { flags: Map<string, string[]>; bools: Set<string>; positionals: string[] }
 
-function parseFlags(args: string[], valued: readonly string[], booleans: readonly string[], help: string): Parsed {
+export function parseFlags(args: string[], valued: readonly string[], booleans: readonly string[], help: string): Parsed {
   const flags = new Map<string, string[]>();
   const bools = new Set<string>();
   const positionals: string[] = [];
@@ -171,7 +174,7 @@ function parseFlags(args: string[], valued: readonly string[], booleans: readonl
   return { flags, bools, positionals };
 }
 
-const one = (p: Parsed, f: string) => { const v = p.flags.get(f); if (v && v.length > 1) usage(`${f} was given more than once.`, `Pass ${f} once.`); return v?.[0]; };
+export const one = (p: Parsed, f: string) => { const v = p.flags.get(f); if (v && v.length > 1) usage(`${f} was given more than once.`, `Pass ${f} once.`); return v?.[0]; };
 
 async function readStdinCapped(max: number): Promise<string | null> {
   if (process.stdin.isTTY) return null;
@@ -181,7 +184,7 @@ async function readStdinCapped(max: number): Promise<string | null> {
   usage(r.kind === 'timeout' ? 'stdin sent no data before the read timed out.' : 'stdin could not be read: ' + (r.kind === 'error' ? r.error.message : 'cancelled') + '.', 'Send one turn (or one catalog of at most 64 MB) on stdin and close it.');
 }
 
-function write(text: string): Promise<boolean> {
+export function write(text: string): Promise<boolean> {
   if (!text) return Promise.resolve(true);
   return new Promise(res => { try { process.stdout.write(text, err => res(!err)); } catch { res(false); } });
 }
@@ -435,5 +438,12 @@ export async function runSkillResolver(args: string[]): Promise<void> {
   if (sub === 'resolve') return runResolve(rest);
   if (sub === 'library') return runLibrary(rest);
   if (sub === 'pin') return runPin(rest);
-  process.stdout.write(`${HELP_RESOLVE}\n${HELP_INDEX}\n${HELP_PIN}\n${HELP_LIBRARY}`);
+  const saves = await import('./skill-saves.ts');
+  if (sub === 'save-dir') return saves.runSaveDir(rest);
+  if (sub === 'saved') return saves.runSaved(rest);
+  if (sub === 'saves') return saves.runSaves(rest);
+  if (sub !== undefined && sub !== 'help' && sub !== '--help' && sub !== '-h') {
+    exitCliError(usageError(`Unknown subcommand "skills ${sub}".`, `Use gbrain skills ${Object.keys(SKILLS_RESOLVER_CLI).join(', ')}; plain gbrain skills lists skills.`, { code: 'unknown_command' }), CMD);
+  }
+  process.stdout.write(`${HELP_RESOLVE}\n${HELP_INDEX}\n${HELP_PIN}\n${HELP_LIBRARY}\n${saves.HELP_SAVE_DIR}\n${saves.HELP_SAVED}\n${saves.HELP_SAVES}`);
 }

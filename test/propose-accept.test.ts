@@ -132,6 +132,15 @@ describe('priced job proposals and answers (repo-less PGLite)', () => {
     expect(await resolveProposeTarget(engine, '1', undefined, NOW)).toMatchObject({ ok: false, code: 'propose_list_stale' });
   });
 
+  test('a signal named with a list id that the list does not include is refused, not taken as found now', async () => {
+    const r = await proposeJobs(engine, { now: NOW, maxJobs: 1 });
+    const listId = await recordProposeList(engine, r, NOW);
+    const missing = PROPOSE_SIGNALS.find(s => ![...r.jobs, ...r.more].some(j => j.signal === s))!;
+    expect(missing).toBeDefined();
+    expect(await resolveProposeTarget(engine, missing, `${missing}@${listId}`, NOW)).toMatchObject({ ok: false, code: 'propose_list_changed' });
+    expect(await resolveProposeTarget(engine, r.jobs[0]!.signal, `${r.jobs[0]!.signal}@${listId}`, NOW)).toMatchObject({ ok: true, list_id: listId });
+  });
+
   test('the first accept keeps the estimate the owner saw (a flag rate included); repeats keep it; decline then accept starts over', async () => {
     const r = await proposeJobs(engine, { now: NOW, settings: await readEstimateSettings(engine, PROPOSE_SIGNALS, { hourlyUsd: 200 }) });
     const listId = await recordProposeList(engine, r, NOW);

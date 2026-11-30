@@ -27,6 +27,7 @@ import { remoteReadPolicySql } from '../persistence/page-visibility.ts';
 import { worldOnlyFacts } from '../search/private-visibility.ts';
 import { LARGE_PAGES_CAPABILITY } from './get-page-body.ts';
 import { GUEST_MARKER_CAPABILITY } from '../guests/marker.ts';
+import { KNOWN_NAMES_CAPABILITY } from './known-names.ts';
 import { isSegmentedPage, pageBodyBytes } from '../page-body/page-shape.ts';
 import { openSegmentedBody } from '../page-body/read-range.ts';
 import { segmentedReadDocument } from '../page-window/segmented.ts';
@@ -138,7 +139,7 @@ const get_brain_identity: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page). Read-scope.',
+  description: 'Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page; known_names_v1: the known_names op). Read-scope.',
   params: {},
   handler: async (ctx) => {
     // #4592: read-scope + unscoped counters made this op the quiet third
@@ -169,7 +170,7 @@ const get_brain_identity: Operation = {
       last_sync_iso: null as string | null,
       update_available,
       latest_version,
-      capabilities: [LARGE_PAGES_CAPABILITY, GUEST_MARKER_CAPABILITY],
+      capabilities: [LARGE_PAGES_CAPABILITY, GUEST_MARKER_CAPABILITY, KNOWN_NAMES_CAPABILITY],
     };
   },
   scope: 'read',

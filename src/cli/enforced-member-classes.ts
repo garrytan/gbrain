@@ -36,7 +36,7 @@ const WRITE_OPS = [
 const REFUSED_OPS = [
   // reads not yet covered by a no-trace test (each can move to READ_OPS with one)
   'assemble_evidence', 'check_claims', 'chronicle_day', 'chronicle_last_seen', 'chronicle_on_this_day', 'chronicle_since', 'context_pack',
-  'delta', 'entity_identity_list', 'extraction_pending', 'fetch', 'find_contradictions', 'find_trajectory',
+  'delta', 'entity_identity_list', 'known_names', 'extraction_pending', 'fetch', 'find_contradictions', 'find_trajectory',
   'get_active_schema_pack', 'get_brain_health', 'get_brain_identity', 'get_calibration_profile', 'get_chunks',
   'get_ingest_log', 'get_memory_settings', 'get_raw_data', 'get_skill', 'get_skill_asset', 'join_brain', 'learned', 'leave_brain',
   'list_brain_skillpack', 'list_link_sources', 'list_schema_packs', 'list_skills', 'list_write_conflicts',
@@ -107,7 +107,7 @@ export const CLI_COMMAND_CLASSES: Readonly<Record<string, EnforcedClass | Enforc
   hook: 'silent',
   doctor: 'allowed',
   ...Object.fromEntries([
-    'schema', 'bundled-skill', 'skill-resolver', 'notices', 'init', 'bench', 'reinit-pglite', 'embeddings', 'pglite-repair',
+    'schema', 'bundled-skill', 'skill-resolver', 'skills-loop', 'notices', 'init', 'bench', 'reinit-pglite', 'embeddings', 'pglite-repair',
     'engine', 'db-repair', 'auth', 'google', 'creds', 'remote', 'connect', 'setup', 'bootstrap', 'backup', 'upgrade',
     'post-upgrade', 'check-update', 'self-upgrade', 'integrations', 'providers', 'resolvers', 'integrity', 'publish',
     'check-backlinks', 'frontmatter', 'lint', 'check-resolvable', 'mounts', 'cache', 'routing-eval', 'skillify', 'skillpack',
