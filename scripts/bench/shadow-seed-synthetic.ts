@@ -42,6 +42,7 @@ import { relationRead, runSeed, SeedBudgetError, type SeedTarget } from '../../s
 import { runPieceSeed, SeedStop, type PieceTarget } from '../../src/shadow/seed-pieces.ts';
 import { createFixtureDatabase, fixtureDbName, loadFixture, PROFILES, probeFixture, urlForDatabase, withFixtureBuildLock, copiedRows, type Profile } from './shadow-seed-synthetic-fixture.ts';
 import { startBackendSampler, startDelayProxy, startMemorySampler, startPgbouncer, type BackendSample, type MemorySample } from './shadow-seed-synthetic-net.ts';
+import { claimRunDir } from './shadow-seed-run-dir.ts';
 
 const BENCH_VERSION = 1;
 const DEFAULT_ADMIN_URL = 'postgresql://postgres@127.0.0.1:5545/postgres';
@@ -310,8 +311,8 @@ async function runVariant(c: RunContext): Promise<Record<string, unknown>> {
   const { a, spec } = c;
   const runDir = join(a.workDir, `${a.runId}-${c.variant}`);
   const storePath = join(runDir, 'store');
-  mkdirSync(storePath, { recursive: true, mode: 0o700 });
-  mkdirSync(join(runDir, 'shadow'), { recursive: true, mode: 0o700 });
+  // Created exclusively before its cleanup is registered: a run never removes a directory it did not create.
+  claimRunDir(runDir);
   c.cleanups.push(async () => { if (!a.keep) rmSync(runDir, { recursive: true, force: true }); else c.retained.push({ kind: 'directory', name: runDir, note: 'store and progress, kept by --keep' }); });
   c.stage = 'transport';
   const url = await startTransport(c);
