@@ -10,7 +10,9 @@
  *   fresh     no journal: seed.json is the old seed, nothing moved (shadow mode may be on)
  *   retiring  a journal and the old seed.json still in place: the moves are not finished (seed.json moves last)
  *   moved     a journal and no seed.json: the old store is retired; the new seed is missing or partial
- *   seeded    a journal and a seed.json of another seed: the new seed is finished; only the restart is left
+ *   seeded    a journal, a seed.json of another seed and the store beside it: the new seed is finished; only the restart is left
+ * A seed.json of another seed with no store beside it is none of these (the new store is gone): the run refuses and the
+ * user moves seed.json aside, which makes it `moved`.
  * The journal records the old seed id, whether shadow mode was on and its settings, so the plan hash of every phase is
  * the one the operator confirmed, and the old store's size, so the disk floor never drops when the store is already moved.
  */
@@ -66,7 +68,7 @@ export interface Facts {
 }
 
 /** Why there is no plan to run: `suggestion` is the prose next step (its commands rendered by shellQuote from argv), `fix` the structured one. */
-export type RefusalFound = { reason: 'no_seed' | 'partial_store' | 'store_symlink'; message: string; suggestion: string; fix: Action };
+export type RefusalFound = { reason: 'no_seed' | 'partial_store' | 'store_symlink' | 'seed_store_missing'; message: string; suggestion: string; fix: Action };
 export type Found = { ok: true; facts: Facts } | ({ ok: false } & RefusalFound);
 
 /** `$GBRAIN_HOME/.gbrain/shadow/<brain>/...`: the shadow code never shows an absolute path of the machine. */
@@ -179,15 +181,26 @@ function partial(key: string, dir: string): RefusalFound {
   };
 }
 
-/** The journal of a run in progress, and the phase the files show; null when there is no journal for this brain or it is stale. */
-function resumeOf(brain: { key: string; dir: string }): { journal: Journal; phase: Phase; newSeedId: string | null } | null {
+function storeMissingRefusal(key: string, seedId: string): RefusalFound {
+  const message = `seed.json in ${shown(key)} names a new seed (${seedId}), but there is no store beside it, so the new seed cannot be used`;
+  return {
+    reason: 'seed_store_missing', message,
+    suggestion: `Move seed.json aside yourself (out of ${shown(key)}, for example next to the store you keep), then run the same command again (${RESEED_COMMAND} --yes --expect <plan_hash>; the plan hash does not change): it then reads the old store as moved and seeds again from the start. Nothing is changed until then, and the progress file stays.`,
+    fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, docs: DOCS, why: message,
+      user_message: `The new seed's record (seed.json) is in the shadow directory, but its store is missing. Can you move seed.json aside yourself and run the same reseed command again? It then seeds again from the start. Nothing was changed.` },
+  };
+}
+
+/** The journal of a run in progress, and the phase the files show; null when there is no journal for this brain or it is stale. `missingStore` is set when seed.json names a new seed and the store beside it is gone. */
+function resumeOf(brain: { key: string; dir: string }): { journal: Journal; phase: Phase; newSeedId: string | null; missingStore?: true } | null {
   const raw = readJournal(brain.dir);
   if (!raw || raw.brain !== brain.key) return null;
   const seed = readSeedRecord(brain.dir);
   const aside = existsSync(retiredDir(brain.dir, raw.retired));
   if (seed?.seed_id === raw.old_seed_id) return { journal: raw, phase: 'retiring', newSeedId: null };
   if (!aside) return null; // a journal whose retirement directory never existed and whose seed is not the old one: left by something else
-  return seed ? { journal: raw, phase: 'seeded', newSeedId: seed.seed_id } : { journal: raw, phase: 'moved', newSeedId: null };
+  if (!seed) return { journal: raw, phase: 'moved', newSeedId: null };
+  return { journal: raw, phase: 'seeded', newSeedId: seed.seed_id, ...(existsSync(join(brain.dir, 'store')) ? {} : { missingStore: true as const }) };
 }
 
 export function gather(brain: { key: string; dir: string }): Found {
@@ -195,6 +208,7 @@ export function gather(brain: { key: string; dir: string }): Found {
   const resume = resumeOf(brain);
   if (resume) {
     const { journal, phase, newSeedId } = resume;
+    if (resume.missingStore) return { ok: false, ...storeMissingRefusal(brain.key, newSeedId!) };
     const link = phase === 'retiring' ? symlinkIn(brain.dir) : null;
     if (link) return { ok: false, ...linkRefusal(brain.key, link) };
     return { ok: true, facts: { phase, oldSeedId: journal.old_seed_id, newSeedId, shadowWasOn: journal.shadow_was_on, settings: journal.settings, journal } };

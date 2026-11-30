@@ -355,6 +355,37 @@ describe('reseed recovery after the new seed, before the restart (finding 4)', (
     }, { on: true });
   });
 
+  test('a new seed.json with the retirement directory but no store beside it is refused: seed_store_missing, journal kept, nothing reported as reseeded', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'seeded';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      rmSync(join(r.dir, 'store'), { recursive: true, force: true });
+      const before = names(r.dir);
+      r.out.length = 0; r.err.length = 0; r.events.length = 0;
+      const code = await r.run(['--yes', '--expect', hash, '--json']);
+      expect(code).toBe(1);
+      expect(r.err.join('\n')).toContain('seed_store_missing');
+      expect(r.out.join('\n')).not.toContain('"reseeded": true');
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+      expect(names(r.dir)).toEqual(before);
+      expect(r.events).not.toContain('start');
+      // The plan refuses the same way and names the user's step.
+      r.err.length = 0;
+      expect(await r.run(['--plan'])).toBe(1);
+      expect(r.err.join('\n')).toMatch(/move seed\.json aside/i);
+      // Once the user moves seed.json aside, the same command seeds again from the start and finishes.
+      renameSync(join(r.dir, 'seed.json'), join(r.home, 'seed.aside.json'));
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(r.events).toContain('seed');
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+      expect(existsSync(join(r.dir, 'store'))).toBe(true);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+    });
+  });
+
   test('a failed restart keeps the journal, and the rerun starts it again', async () => {
     await inRig(async r => {
       const hash = await r.hash();

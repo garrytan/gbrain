@@ -2410,7 +2410,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 - **Refusals come before the first change** (exit 3 for a hash that is wrong or missing, and for an authoritative brain; exit 1 for the rest),
   with the error code `shadow_reseed_refused` and a `reason`: `authoritative_store` (the configured engine is `rust`: its Rust store is the real
   brain, so the command never deletes or replaces it, and asks you to confirm which brain is the authoritative primary), `plan_changed`,
-  `no_seed`, `partial_store` (run `seed --restart` first), `store_held` (another process, or another reseed, seed, drill or delete, holds the
+  `no_seed`, `partial_store` (run `seed --restart` first), `seed_store_missing` (a progress file and a `seed.json` of a new seed, but no `store/` beside it: move `seed.json` aside yourself and run the same command again, which then seeds again from the start; nothing is changed and the progress file stays), `store_held` (another process, or another reseed, seed, drill or delete, holds the
   Rust store or the shadow directory lock; the shadow child that shadow mode itself holds does not count), `store_symlink`, `disk_space`, `brain_unopenable`, `addon_unavailable`, `store_unreadable` (this build cannot open the old store, so it cannot hold its lock while it moves it: a store a newer gbrain wrote, which may still have it open, or a damaged one) and `state_unwritable`.
 - **Disk floor.** The volume holding the shadow directory must have free space of at least twice the old store's size on disk, so
   the old store is kept and a new one built. On a rerun after the move, the partial new store the rerun clears counts as free space.
@@ -2453,7 +2453,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   rerun works from is read from the files, not trusted from the file: a progress file with the old `seed.json` still in place is a move
   that did not finish (the missing moves are made into the same `retired/` entry; nothing is overwritten, and a name that exists on both
   sides stops the run), a progress file with no `seed.json` is a moved store with a new seed to write (a partial new store is cleared, and
-  the seed starts from the start), and a progress file with a `seed.json` of another seed is a finished new seed with only the restart left.
+  the seed starts from the start), and a progress file with a `seed.json` of another seed and a `store/` beside it is a finished new seed with only the restart left.
   A run that stops anywhere (a crash after any rename, the seed's 30-minute budget, a brain that closes, a failed restart) is finished by the
   same command with the same `--expect` hash: `--plan` prints that hash and says which phase is left. A rerun that only has the restart
   left starts shadow mode again with the recorded settings (and does nothing when it is already on); when shadow mode was off it only
