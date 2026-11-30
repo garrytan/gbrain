@@ -36,7 +36,7 @@ export function spoolPost(entry: SpooledPost, home?: string): boolean {
     if ((existsSync(path) ? statSync(path).size : 0) + line.length > SPOOL_MAX_BYTES) return false;
     appendFileSync(path, line, { mode: 0o600 });
     return true;
-  } catch {
+  } catch { // silent-read-ok: a post that cannot be kept answers like before (no opinion); its hold ages out
     return false;
   }
 }
@@ -46,7 +46,7 @@ export async function replayPostSpool(engine: BrainEngine, config: GBrainConfig 
   const dir = policyDir(home);
   if (!existsSync(dir)) return { replayed: 0, kept: 0 };
   const mine = join(dir, `post-spool.${process.pid}.replaying`);
-  try { if (existsSync(spoolPath(home))) renameSync(spoolPath(home), mine); } catch { /* another serve took it */ }
+  try { if (existsSync(spoolPath(home))) renameSync(spoolPath(home), mine); } catch { /* another serve took it */ } // silent-read-ok: a spool another serve renamed first is that serve's to replay
   // A replaying file left by a serve that died mid-replay is picked up too (its lines are idempotent).
   const files = readdirSync(dir).filter(f => /^post-spool\.\d+\.replaying$/.test(f) && (f === `post-spool.${process.pid}.replaying` || !pidAlive(Number(f.split('.')[1]))));
   const { policyHookOnServe } = await import('./hook-serve.ts');

@@ -136,7 +136,7 @@ export async function pruneApprovalRecords(engine: BrainEngine, now = new Date()
       }, [ACTION_APPROVAL_PREFIX]);
       pruned++;
     }
-  } catch { /* the next tick tries again */ }
+  } catch { /* the next tick tries again */ } // silent-read-ok: pruning is housekeeping; what it could not delete is retried on the next serve tick
   return pruned;
 }
 

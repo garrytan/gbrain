@@ -540,6 +540,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
     const j = await readStdinJson(io, 250);
     startup = j?.source === 'startup';
     sessionId = sanitizeSessionId(j?.session_id);
+    // silent-read-ok: a thin client's background policy refresh never delays or fails session start; the hook decides from the copy it has
     void import('../core/policy/hosted.ts').then(m => m.refreshHostedPolicySoon(io.configOverride !== undefined ? io.configOverride : loadConfig())).catch(() => undefined);
     const ws = io.cwd ?? (typeof j?.cwd === 'string' ? (j.cwd as string) : hookSessionCwd());
     const awaitServe = sessionStartAwaitsServe(j?.source, io.harness ?? 'claude-code', ws);

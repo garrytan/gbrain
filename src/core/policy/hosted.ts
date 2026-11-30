@@ -10,7 +10,7 @@
  * keeps the last copy, which goes stale after a day like any other: the hook then asks (Codex: denies) about every
  * mapped call until a fetch succeeds.
  */
-import { spawn } from 'node:child_process';
+import { spawn } from '../spawn.ts';
 import { mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isThinClient, type GBrainConfig } from '../config.ts';
@@ -60,13 +60,13 @@ export function refreshHostedPolicySoon(cfg: GBrainConfig | null, opts: { home?:
     const read = readServedFile(opts.home, now);
     if ('snapshot' in read && read.state === 'ok' && now - Date.parse(read.snapshot.written_at) < HOSTED_FETCH_INTERVAL_MS) return false;
     const stamp = join(policyDir(opts.home), 'fetch.stamp');
-    try { if (now - statSync(stamp).mtimeMs < SPAWN_GAP_MS) return false; } catch { /* never started here */ }
+    try { if (now - statSync(stamp).mtimeMs < SPAWN_GAP_MS) return false; } catch { /* never started here */ } // silent-read-ok: no stamp means no fetch started here yet
     mkdirSync(policyDir(opts.home), { recursive: true, mode: 0o700 });
     writeFileSync(stamp, '', { mode: 0o600 });
     utimesSync(stamp, now / 1000, now / 1000);
     (opts.spawnFn ?? spawnDetached)(selfArgv(['hook', 'policy-fetch']));
     return true;
-  } catch {
+  } catch { // silent-read-ok: a refresh that cannot start leaves the copy as it is, and the hook already decides from it (stale asks)
     return false;
   }
 }
