@@ -210,9 +210,9 @@ export async function maybeDelegateLocalOperation(
   }
   const registration = readPersistenceCliRegistration(capability.brain_id);
   const roomSent = options.room !== undefined && options.room.length <= PERSISTENCE_ROOM_MAX_CHARS && capability.room === true;
-  // GST-4183: the owner checks the agent policy for this caller; an owner that cannot hear the agent marker gets no guarded call.
+  // GST-4183: the owner checks the agent policy for this caller; an owner that cannot hear the agent marker gets no call that derives a policy effect.
   const marker = (await import('../interaction.ts')).ownerWriteAgentMarker();
-  if (marker && !capability.agent_marker && (await import('../policy/effects.ts')).POLICY_EFFECTS[operation]) {
+  if (marker && !capability.agent_marker && (await import('../policy/effects.ts')).POLICY_EFFECTS[operation]?.effectOf(wireParams, false)) {
     throw new OperationError('owner_unavailable', `The running persistence owner predates agent policy enforcement, so it cannot check this agent's ${operation} against the owner's policy; nothing ran.`,
       'Restart gbrain serve on this gbrain release, then retry the same call.');
   }
