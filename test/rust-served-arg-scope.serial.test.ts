@@ -23,6 +23,9 @@
  *      no granted link source still answers the status of the readable pages;
  *    - the core page rows of a caller bound to one source with no allowlist include the default public core page (as
  *      in process), and an allowlist that leaves `default` out keeps it out;
+ *    - a core page a withdrawal (forget) covers crosses with no stored text: the store's body is the text before the
+ *      withdrawal, and only the caller's snapshot read (core-memory.ts listCorePages) applies it; a local caller still
+ *      gets the stored body;
  *    - a call with no member claim reads nothing (NO_CLAIM); a page-id member with no claim does not even look up the
  *      page refs of its ids (PAGE_ID_NO_CLAIM);
  *    - a local caller's call over the same served client still runs with the arguments it sent;
@@ -346,5 +349,15 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
     const notes = await settle(conn.request('call', 'listRelationshipNoteRows', [[{ source_id: 'team', slug: 'notes/team' }], { excludePrivate: false }]));
     expect({ count: view(count), slugs: view(slugs), notes: view(notes, field('from_slug', 'to_slug')) })
       .toEqual({ count: 1, slugs: ['notes/team'], notes: ['notes/team:companies/widget-co'] });
+  });
+
+  // Last in this block: the withdrawal it writes covers notes/core-open for the rest of the file.
+  test('a core page a withdrawal covers crosses with no stored text to a remote caller, on both routes', async () => {
+    await owner.insertFactWithdrawal('default', 'world', 'Core open.', 'notes/core-open', null);
+    const core = (v: unknown) => (v as Row[]).map(r => `${r.slug}:${r.withdrawn}:${r.compiled_truth}`).sort();
+    const { plain, held } = await sendMember('listCorePageRows', [{ limit: 10, sourceIds: ['default'] }]);
+    const local = await settle((servedConnectionOf(client) as unknown as Conn).request('call', 'listCorePageRows', [{ limit: 10, sourceIds: ['default'], excludePrivate: true }]));
+    expect({ frame: view(plain, core), txn: view(held, core), local: view(local, core) })
+      .toEqual({ frame: ['notes/core-open:true:null'], txn: ['notes/core-open:true:null'], local: ['notes/core-open:true:Core open.'] });
   });
 });
