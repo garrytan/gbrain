@@ -4,7 +4,7 @@
  *
  *   bar = min(WRITE_BAR_CAP, max(WRITE_BAR_FLOOR, window_days x W))
  *
- * `window_days` is criterion 1's shadow minimum in force (5 days while the opt-in override applies, 14 after), and W is
+ * `window_days` is criterion 1's shadow minimum in force (2 days while the B1 opt-in override applies, 14 after), and W is
  * the brain's qualifying writes a day: every call of a qualifying write member the shadow wrapper saw, sampled out or
  * compared, over the last `window_days` UTC days, divided by the days the call history covers (a history shorter than
  * the window is scaled up, never padded with zeros). Zero unexplained differences stay required; below the floor the

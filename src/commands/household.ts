@@ -30,17 +30,18 @@ const ADD_SHAPES: Record<string, string> = {
   appointment: 'gbrain household add appointment --title "Dentist" --cadence 6m --last-done 2026-06-15',
   return: 'gbrain household add return --title "Winter boots" --due 2026-12-03',
   credit: 'gbrain household add credit --title "Store credit" --due 2027-01-31 --amount 25 USD',
+  renewal: 'gbrain household add renewal --title "Streaming plan" --cancel-by 2026-12-04 --renews-on 2026-12-05 --recurs monthly --amount 15 USD',
 };
 
 export function printUsage(): void {
   process.stdout.write([
-    'gbrain household — bills, supplies, birthdays, school deadlines, returns and credits',
+    'gbrain household — bills, supplies, birthdays, school deadlines, returns, credits and renewals, at home or for a team',
     '  due     [--window <days>] [--kinds bill,supply] [--include at_risk|due|all] [--about <slug>] [--handled-by <who>]',
     '          [--as-of YYYY-MM-DD] [--limit N] [--source <id>] [--json]     what is overdue, at risk or coming up',
     '  add     <kind> --title <title> [--due D] [--recurs none|weekly|monthly|quarterly|yearly] [--cadence 30d] [--last-done D]',
     '          [--on MM-DD] [--lead-days N] [--amount N CUR] [--about slug,slug] [--about-role adult|child|helper|pet|home|other]',
     '          [--child] [--handled-by who] [--gift none|ideas|bought|given] [--proposed-verb v] [--proposed-note text]',
-    '          [--audience adults] [--school] [--note text] [--slug name] [--source <id>] [--json]',
+    '          [--cancel-by D] [--renews-on D] [--team <group>] [--audience adults|team] [--school] [--note text] [--slug name] [--source <id>] [--json]',
     `  mark    <slug> <event> [--on D] [--due D] [--note text] [--json]   events: ${HOUSEHOLD_EVENTS.join(', ')}`,
     '  list    [--source <id>] [--json]                                     every record, ranked',
     '  replace [--about slug,slug [--role adult|child|helper|pet|home|other]] [--source <id>] [--json]',
@@ -51,6 +52,9 @@ export function printUsage(): void {
     '',
     `Kinds: ${HOUSEHOLD_KINDS.join(', ')}. One example per kind:`,
     ...Object.values(ADD_SHAPES).map(s => `  ${s}`),
+    'A team record (read by the owner and the team\'s access group, under team/<group>/due/): add --team <group>, e.g.',
+    '  gbrain household add deadline --title "Quarterly report" --due 2026-12-03 --team team-a',
+    'What needs you this week at home and on your teams: gbrain at-risk [--audience home|team|all] [--team <group>] [--window-days N]',
     '',
     'GBrain never buys, pays, books, calls or sends: every proposed action needs your yes. Docs: docs/guides/household.md',
   ].join('\n') + '\n');
@@ -62,13 +66,13 @@ const FLAGS: Readonly<Record<string, string>> = {
   '--due': 'due', '--recurs': 'recurs', '--cadence': 'cadence', '--last-done': 'last_done', '--on': 'on', '--lead-days': 'lead_days',
   '--amount': 'amount', '--gift': 'gift', '--proposed-verb': 'proposed_verb', '--proposed-note': 'proposed_note', '--audience': 'audience',
   '--school': 'school', '--note': 'note', '--source': 'source_id', '--request-id': 'request_id', '--window': 'window_days', '--kinds': 'kinds',
-  '--include': 'include', '--as-of': 'as_of', '--limit': 'limit', '--role': 'role',
+  '--include': 'include', '--as-of': 'as_of', '--limit': 'limit', '--role': 'role', '--cancel-by': 'cancel_by', '--renews-on': 'renews_on', '--team': 'team',
 };
 const BOOLEAN_FLAGS = new Set(['child', 'school']);
 const NUMBER_FLAGS = new Set(['lead_days', 'amount', 'window_days', 'limit']);
 const LIST_FLAGS = new Set(['about', 'kinds']);
 const ADD_PARAMS = ['title', 'slug', 'about', 'about_role', 'child', 'handled_by', 'due', 'recurs', 'cadence', 'last_done', 'on', 'lead_days', 'amount',
-  'currency', 'gift', 'proposed_verb', 'proposed_note', 'audience', 'school', 'note', 'source_id', 'request_id'];
+  'currency', 'gift', 'proposed_verb', 'proposed_note', 'audience', 'school', 'note', 'source_id', 'request_id', 'cancel_by', 'renews_on', 'team'];
 
 /** Op params from the flags (--amount takes an optional currency after it), and the bare words in order. */
 function parseFlags(args: string[]): { values: Record<string, unknown>; words: string[] } {
@@ -132,8 +136,8 @@ export async function runHousehold(engine: BrainEngine, args: string[]): Promise
       if (!kind || !(HOUSEHOLD_KINDS as readonly string[]).includes(kind)) {
         throw usageError(`gbrain household add needs a kind: ${HOUSEHOLD_KINDS.join(', ')}.`, `Example: ${ADD_SHAPES.bill}`);
       }
-      const result = await handleToolCall(engine, 'household_add', { kind, ...pick(values, ADD_PARAMS) }) as { slug: string; audience: string; records_replaced: string[] };
-      print(json, result, `Added ${result.slug} (readable by ${result.audience === 'adults' ? 'adults only' : 'adults, helpers and family chats'}).`
+      const result = await handleToolCall(engine, 'household_add', { kind, ...pick(values, ADD_PARAMS) }) as { slug: string; audience: string; team?: string; records_replaced: string[] };
+      print(json, result, `Added ${result.slug} (readable by ${result.audience === 'team' ? `team ${result.team}` : result.audience === 'adults' ? 'adults only' : 'adults, helpers and family chats'}).`
         + (result.records_replaced.length ? ` Re-placed ${result.records_replaced.length} record(s) about the same subject.` : ''));
       return;
     }

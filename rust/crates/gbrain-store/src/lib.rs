@@ -798,6 +798,7 @@ impl Store {
                 } else {
                     stored
                 };
+                owner_only_marks::mark_native_at_open(&*kv)?;
                 (stored, false)
             }
             None => {
@@ -816,6 +817,8 @@ impl Store {
                     (raced, false)
                 } else {
                     put_json(&mut *tx, &keys::meta("format"), &fresh)?;
+                    // This build's store: its own source writers hold (`owner_only_marks::mark_native_at_open`).
+                    tx.put(&owner_only_marks::native_key(), b"1")?;
                     seed(&mut *tx, &*env, &options)?;
                     tx.commit()?;
                     (fresh, true)

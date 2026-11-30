@@ -74,6 +74,14 @@ export async function seedEmbeddingIdentity(engine: object): Promise<{ model: st
   }
 }
 
+/**
+ * Marks a brain handle as a shadow's seeded copy, which holds none of the primary's folder rules (`foldersUnseeded`; read by
+ * store-members/private-provenance.ts `storeFoldersUnseeded`). Every handle a shadow store reads through carries it.
+ */
+export function markFoldersUnseeded(brain: StoreBrain): void {
+  (brain as { foldersUnseeded?: boolean }).foldersUnseeded = true;
+}
+
 /** The napi `Brain`: every method returns a promise and rejects with an `Error` carrying a `code`. */
 export interface StoreBrain {
   readonly isOpen: boolean;
@@ -107,6 +115,12 @@ export interface RustStore {
    * Every value is the column's text form (`::text`, UTC) or null. Not a BrainEngine member.
    */
   importRelation(seedId: string, relation: string, rows: SeedRow[], digests?: SeedDigest[]): Promise<SeedImportResult>;
+  /**
+   * Records that the primary's owner-only held flag (a catalog comment no row shows) was set when the seed read it, so
+   * this store holds too (rust/docs/store/seed.md). Resolves true when the record was written. Rejects `invalid_state`
+   * for another seed's store. Not a BrainEngine member.
+   */
+  holdOwnerOnly(seedId: string): Promise<boolean>;
   /**
    * Applies one batch of the primary's changes to a relation: the rows `keys` name are stored (with the digests in
    * `digests`, by sort key) or, when `rows` has none for a key, deleted. One write transaction; an entry written at a
@@ -334,6 +348,8 @@ export interface SeedImportResult {
   losses: Record<string, number>;
 }
 
+const NO_HELD_RECORD = 'this addon has no seedOwnerOnlyHeld: install the addon built with this gbrain';
+
 /**
  * Opens (or creates) the brain store at `databasePath`. A second open of the same directory rejects `rust_store_locked`.
  * A created brain records `embedding` as its embedding identity; an existing brain keeps its own.
@@ -343,7 +359,7 @@ export async function openRustStore(
   databasePath: string,
   embedding?: { model: string; dimensions: number },
   origin?: { hostId?: string; mint?: () => string },
-  opts: { createMissing?: boolean; withholdSerializedTransactions?: boolean } = {},
+  opts: { createMissing?: boolean; withholdSerializedTransactions?: boolean; foldersUnseeded?: boolean } = {},
 ): Promise<RustStore> {
   const { Pool, Brain } = addon as StoreAddon;
   const pool = new Pool(STORE_POOL_THREADS, STORE_READ_THREADS);
@@ -405,13 +421,24 @@ export async function openRustStore(
       throw mapStoreError(error, { member });
     }
   };
+  const readBrain = typeof brain.withReadLane === 'function' ? brain.withReadLane() as StoreBrain : brain;
+  if (opts.foldersUnseeded === true) { markFoldersUnseeded(brain); markFoldersUnseeded(readBrain); }
   return {
     brain,
-    readBrain: typeof brain.withReadLane === 'function' ? brain.withReadLane() as StoreBrain : brain,
+    readBrain,
     multiuser,
     serializedTransactions: storePromisesSerializedTransactions(opened),
     commitLog,
-    importRelation: (seedId, relation, rows, digests) => call('importRelation', () => brain.importRelation(seedId, relation, rows, digests ?? null)),
+    // An addon built before the held record cannot keep it or the global marks: it refuses by name, whether or not this
+    // primary is held, rather than seed a store that a later hold or global mark would leave reading open.
+    importRelation: (seedId, relation, rows, digests) => call('importRelation', () => {
+      if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
+      return brain.importRelation(seedId, relation, rows, digests ?? null);
+    }),
+    holdOwnerOnly: seedId => call('seedOwnerOnlyHeld', () => {
+      if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
+      return brain.seedOwnerOnlyHeld(seedId);
+    }),
     replaceRelationRows: (seedId, relation, generation, keys, rows, digests) =>
       call('replaceRelationRows', () => brain.replaceRelationRows(seedId, relation, generation, keys, rows, digests)),
     replaceInterval: (seedId, relation, generation, lo, hi, rows, digests) =>

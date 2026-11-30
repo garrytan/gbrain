@@ -108,11 +108,11 @@ export async function listExpiringOriginPages(exec: Raw, hours: string): Promise
   return rows.map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug }));
 }
 
-/** One expired tombstone: its id, source and slug. */
-export interface ExpiredPage { id: number; source_id: string; slug: string }
+/** One expired tombstone: its id, source and slug, and its soft-delete time in microseconds (`deleted_us`, what an approval binds a purge to). */
+export interface ExpiredPage { id: number; source_id: string; slug: string; deleted_us?: string }
 
-const expired = (rows: Array<{ id: number | string; source_id: string; slug: string }>): ExpiredPage[] =>
-  rows.map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug }));
+const expired = (rows: Array<{ id: number | string; source_id: string; slug: string; deleted_us?: string }>): ExpiredPage[] =>
+  rows.map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug, ...(row.deleted_us !== undefined ? { deleted_us: row.deleted_us } : {}) }));
 
 /** The concept tombstones a purge input hid whose re-derive mark is still open at their delete (#9653), by no order. */
 export async function listRederiveHeldConceptIds(exec: Raw): Promise<number[]> {
@@ -121,7 +121,7 @@ export async function listRederiveHeldConceptIds(exec: Raw): Promise<number[]> {
 
 /** Every tombstone expired past `hours`, with its source and slug, in no order. */
 export async function listExpiredPages(exec: Raw, hours: string): Promise<ExpiredPage[]> {
-  return expired(await exec.executeRaw<{ id: number | string; source_id: string; slug: string }>(EXPIRED_PAGES_SQL, [hours]));
+  return expired(await exec.executeRaw<{ id: number | string; source_id: string; slug: string; deleted_us: string }>(EXPIRED_PAGES_SQL, [hours]));
 }
 
 /** The ids of every tombstone expired past `hours`, in no order. */
@@ -131,5 +131,5 @@ export async function listExpiredPageIds(exec: Raw, hours: string): Promise<numb
 
 /** The pages among `ids` expired past `hours` that no page hold keeps (identity downgrade, retirements, origin park), oldest first. */
 export async function listOwedExpiredPages(exec: Raw, ids: readonly number[], hours: string): Promise<ExpiredPage[]> {
-  return expired(await exec.executeRaw<{ id: number | string; source_id: string; slug: string }>(owedExpiredPagesSql(), [[...ids], hours]));
+  return expired(await exec.executeRaw<{ id: number | string; source_id: string; slug: string; deleted_us: string }>(owedExpiredPagesSql(), [[...ids], hours]));
 }

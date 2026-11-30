@@ -22,13 +22,14 @@ import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
 import type { EngineConfig } from './types.ts';
 import type { GBrainConfig } from './config.ts';
 import { capabilityMissing } from './rust-engine/errors.ts';
-import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
-import { openRustStore, readView, seedEmbeddingIdentity, type RustStore, type StoreBrain } from './rust-engine/store.ts';
 import { opError } from './ops/contract.ts';
 import { transactionAborted } from './postgres-engine/transaction-abort.ts';
+import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
+import { markFoldersUnseeded, openRustStore, readView, seedEmbeddingIdentity, type RustStore, type StoreBrain } from './rust-engine/store.ts';
 import { withManagedPersistencePaused as withManagedPersistencePausedOver, type ManagedPauseOutcome } from './engine-sql/eval-harness-reads.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { mapStoreError } from './rust-engine/store-errors.ts';
+import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { brainWithCallDeadline, endOptimisticTransactions, runOptimisticTransaction, type OptimisticTransactions, type TransactionScopes } from './rust-engine/optimistic-transaction.ts';
 import { servedCapabilities, storeCapabilities } from './rust-engine/store-capabilities.ts';
@@ -117,6 +118,14 @@ export interface OpenRustEngineOptions {
    * with `brain_missing`. Unset or true creates a missing store, as an embedded open or a seed does.
    */
   createStore?: boolean;
+  /**
+   * The store is a shadow's: seeded from a primary, it holds none of the primary's folder rules, pending coverage or grants
+   * (the seed copies none of them). The store's brain handles then carry `foldersUnseeded`, which makes the page reads that
+   * judge a caller by folder rules or a private-readable grant refuse (`folder_rules_unseeded`, `private_grant`,
+   * `suppress_flagged_unseeded`; store-members/private-provenance.ts `storeFoldersUnseeded`). Every shadow open sets it; a
+   * served or multi-user brain leaves it unset and judges those callers from its own rules.
+   */
+  foldersUnseeded?: boolean;
 }
 
 /**
@@ -148,6 +157,8 @@ export interface RustTransactionScope {
 /** An open transaction as the writer gate holds it (RustEngine `_writer`). */
 interface OpenWriter {
   scope: RustTransactionScope;
+  /** The number `transaction()` was called as (`RustEngine._transactionsCalled`), counted before its first await. */
+  called: number;
   done: Promise<void>;
   release: () => void;
   forceEnd: (error: unknown) => void;
@@ -181,6 +192,11 @@ const transactionScopes: TransactionScopes = {
   getStore: () => engineContext.getStore()?.transactions,
   run: (transactions, fn) => engineContext.run({ transactions, writes: engineContext.getStore()?.writes ?? [] }, fn),
 };
+/**
+ * The number a root `transaction()` call was counted as, from the served call before its first await to where its
+ * writer opens (`_openTransaction`); the transaction's callback runs outside it.
+ */
+const transactionCallNumber = new AsyncLocalStorage<number>();
 /** How long `disconnect` waits for an open transaction to finish before it rolls it back (milliseconds). */
 const TRANSACTION_SHUTDOWN_WAIT_MS = 5_000;
 
@@ -257,7 +273,9 @@ export class RustEngine implements BrainEngine {
   private _writer: OpenWriter | null = null;
   /** Settles when the next transaction takes the writer; made on demand by `_nextWriter`. */
   private _writerOpened: { promise: Promise<void>; resolve: () => void } | null = null;
-  /** Root writes and transactions now waiting at the gate for an open transaction to end. */
+  /** Root `transaction()` calls so far, counted at the call (`served`): `disconnect` bounds the ones made before it began. */
+  _transactionsCalled = 0;
+  /** Root writes and transactions now waiting at the gate for an open transaction to end, or behind one waiting to open. */
   private _gateWaiters = 0;
   /** The transaction executor's pool, made on the first transaction and shut down by `disconnect`. */
   private _txPool: { shutdown(waitMs: number): Promise<unknown> } | null = null;
@@ -274,6 +292,14 @@ export class RustEngine implements BrainEngine {
    */
   private _writesInFlight = 0;
   private _writesDrained: { promise: Promise<void>; resolve: () => void } | null = null;
+  /**
+   * Root transactions waiting for the admitted writes to drain before they take the writer. While one waits, a new root
+   * write waits behind it (`_admit`, `_writeWouldWait`): otherwise a steady stream of overlapping writes keeps
+   * `_writesInFlight` above zero and the transaction waits forever. A write made inside a write that is still counted is
+   * not held back, since the waiting transaction waits for that outer write to end.
+   */
+  private _reservations = 0;
+  private _reservationChanged: { promise: Promise<void>; resolve: () => void } | null = null;
 
   constructor(opts: OpenRustEngineOptions) {
     this.addon = opts.addon;
@@ -283,7 +309,11 @@ export class RustEngine implements BrainEngine {
     this._served = opts.served;
     this._servedOptions = opts.servedOptions;
     this._createStore = opts.createStore !== false;
+    this._foldersUnseeded = opts.foldersUnseeded === true;
   }
+
+  /** The store is a shadow's seeded copy (`OpenRustEngineOptions.foldersUnseeded`): its brain handles are marked at open and in each transaction. */
+  private readonly _foldersUnseeded: boolean;
 
   private readonly _withholdSerializedTransactions: boolean;
 
@@ -443,7 +473,7 @@ export class RustEngine implements BrainEngine {
             if (!this._createStore) await refuseMissingStore(this.databasePath);
             store = await openRustStore(
               this.addon, this.databasePath, await seedEmbeddingIdentity(this),
-              this._multiuserOrigin(), { createMissing: this._createStore, withholdSerializedTransactions: this._withholdSerializedTransactions },
+              this._multiuserOrigin(), { createMissing: this._createStore, withholdSerializedTransactions: this._withholdSerializedTransactions, foldersUnseeded: this._foldersUnseeded },
             );
             if (generation !== this._generation) {
               await store.close().catch(() => undefined);
@@ -575,12 +605,14 @@ export class RustEngine implements BrainEngine {
     if (this._owner?.role === 'owner' && this._owner.server.attachServed) await this._owner.server.close();
     const stops = [...this._beforeDisconnect];
     this._beforeDisconnect.clear();
+    // Taken before a hook runs: a transaction called before this point is bounded even when its writer opens later.
+    const calledBefore = this._transactionsCalled;
     const hooks = (async () => {
       for (const stop of stops) {
         try { await stop(); } catch { /* a stop barrier never blocks shutdown */ }
       }
     })();
-    await this._endStuckWritersDuring(hooks);
+    await this._endStuckWritersDuring(hooks, calledBefore);
     // An open still in flight owns its role until it settles: it sees the new generation, closes the store it made and
     // leaves the role itself. Reading `_owner` before that would release the owner lock while the store is still
     // opening, and another process could then open the same brain.
@@ -647,7 +679,7 @@ export class RustEngine implements BrainEngine {
   /**
    * Admits one served call. On the engine itself (not a transaction-bound clone) a call made from inside one of its own
    * open transactions throws `internal_error` with reason `transaction_reentry` (it would wait for the writer that
-   * transaction holds), and a write waits while a transaction is open. Reads never wait.
+   * transaction holds), and a write waits while a transaction is open or waiting to open. Reads never wait.
    */
   async _admit(member: string): Promise<AdmittedWrite | null> {
     if (this._txScope) return null;
@@ -662,11 +694,11 @@ export class RustEngine implements BrainEngine {
     }
     // Multi-user mode has no writer gate (transactions run optimistically), so no write waits or is counted.
     if (SELF_ADMITTED.has(member) || isReadMember(member) || this.multiuser) return null;
-    if (this._writer) {
+    if (this._writeHeld()) {
       this._gateWaiters++;
       try {
-        while (this._writer) {
-          await this._writer.done;
+        while (this._writeHeld()) {
+          await (this._writer ? this._writer.done : this._whenReservationChanges());
           this._throwIfGateClosed(member);
         }
       } finally {
@@ -693,6 +725,29 @@ export class RustEngine implements BrainEngine {
       admitted.live = false;
       this._uncount(admitted);
     }
+  }
+
+  /** Whether a new root write in this context waits now: for the open transaction, or behind a waiting one. */
+  private _writeHeld(): boolean {
+    if (this._writer) return true;
+    if (this._reservations <= 0) return false;
+    return !(engineContext.getStore()?.writes ?? []).some((admitted) => admitted.engine === this && admitted.counted);
+  }
+
+  /** Settles when a waiting transaction takes the writer or stops waiting, or `disconnect` closes the gate. */
+  private _whenReservationChanges(): Promise<void> {
+    if (!this._reservationChanged) {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => { resolve = r; });
+      this._reservationChanged = { promise, resolve };
+    }
+    return this._reservationChanged.promise;
+  }
+
+  private _wakeReservationWaiters(): void {
+    const changed = this._reservationChanged;
+    this._reservationChanged = null;
+    changed?.resolve();
   }
 
   /** Takes one admitted write's count off (once) and wakes a transaction waiting for the writes to drain. */
@@ -780,9 +835,11 @@ export class RustEngine implements BrainEngine {
     if (!this._store && this._storeReady) await this._storeReady.catch(() => undefined);
     if (this.multiuser) {
       await this._admit('transaction');
-      return runOptimisticTransaction(this, this._optimistic, transactionScopes, opts, run);
+      // The callback runs outside the call number, as the gated path's does (`transactionCallNumber`).
+      return runOptimisticTransaction(this, this._optimistic, transactionScopes, opts, (scope) => transactionCallNumber.exit(() => run(scope)));
     }
     if (opts?.signal?.aborted) throw transactionAborted(opts.signal);
+    const called = transactionCallNumber.getStore() ?? ++this._transactionsCalled;
     await this._admit('transaction');
     // The live writes this call runs inside (an adapter that opens its own transaction) lend their count to it; a write
     // whose call has already settled (a timer it started) lends nothing, so its transaction waits for every running write.
@@ -793,33 +850,41 @@ export class RustEngine implements BrainEngine {
       this._uncount(admitted);
     }
     try {
-      return await this._openGatedTransaction(opts, run);
+      return await this._openGatedTransaction(opts, run, called);
     } finally {
       for (const admitted of lent) admitted.loans--;
       for (const admitted of lent) await this._recount(admitted);
     }
   }
 
-  private async _openGatedTransaction<T>(opts: TransactionOptions | undefined, run: (scope: RustTransactionScope) => Promise<T>): Promise<T> {
+  private async _openGatedTransaction<T>(opts: TransactionOptions | undefined, run: (scope: RustTransactionScope) => Promise<T>, called: number): Promise<T> {
     const signal = opts?.signal;
     // Every await can let another transaction take the writer, so the check that the writer is free and the claim of
     // it run with no await between them. Otherwise two transactions pass the gate together, and the second one's
     // begin blocks the one-thread transaction pool that the first one needs to commit: both wait forever.
+    // The reservation holds new root writes back while this waits; it ends with no await before the writer is taken.
     let rootBrain: StoreBrain;
-    for (;;) {
-      await this._awaitWriter(signal);
-      this._throwIfGateClosed('transaction');
-      rootBrain = (await this.storeFor('transaction')).brain;
-      this._throwIfGateClosed('transaction');
-      if (!this._writer && this._writesInFlight <= 0) break;
+    this._reservations++;
+    try {
+      for (;;) {
+        await this._awaitWriter(signal);
+        this._throwIfGateClosed('transaction');
+        rootBrain = (await this.storeFor('transaction')).brain;
+        this._throwIfGateClosed('transaction');
+        if (!this._writer && this._writesInFlight <= 0) break;
+      }
+      // The waits above can end after an abort with no writer left to wait for; nothing has opened yet, so it rejects here.
+      if (signal?.aborted) throw transactionCancelledWhileWaiting();
+    } finally {
+      this._reservations--;
+      this._wakeReservationWaiters();
     }
-    // The waits above can end after an abort with no writer left to wait for; nothing has opened yet, so it rejects here.
-    if (signal?.aborted) throw transactionCancelledWhileWaiting();
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => { resolveDone = resolve; });
     const { Pool, Brain } = this.addon as { Pool: new (threads: number) => { shutdown(waitMs: number): Promise<unknown> }; Brain: new (pool: unknown) => StoreBrain };
     this._txPool ??= new Pool(TRANSACTION_POOL_THREADS);
     const brain = new Brain(this._txPool);
+    if (this._foldersUnseeded) markFoldersUnseeded(brain);
     const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
     const release = (): void => {
       if (this._writer?.scope === scope) this._writer = null;
@@ -828,7 +893,7 @@ export class RustEngine implements BrainEngine {
     let forceEnd!: (error: unknown) => void;
     const forced = new Promise<never>((_, reject) => { forceEnd = reject; });
     forced.catch(() => undefined);
-    this._writer = { scope, done, release, forceEnd };
+    this._writer = { scope, called, done, release, forceEnd };
     const opened = this._writerOpened;
     this._writerOpened = null;
     opened?.resolve();
@@ -843,7 +908,7 @@ export class RustEngine implements BrainEngine {
         // A forced shutdown rejects here even when the callback never returns, so transaction() always settles.
         const context = engineContext.getStore();
         const inside = { transactions: [scope, ...(context?.transactions ?? [])], writes: context?.writes ?? [] };
-        value = await Promise.race([engineContext.run(inside, () => run(scope)), forced]);
+        value = await Promise.race([transactionCallNumber.exit(() => engineContext.run(inside, () => run(scope))), forced]);
         // A nested transaction that failed and could not be rolled back alone, or whose release was refused, leaves its
         // writes in this one: it rolls back (the catch below) instead of committing them.
         if (scope.savepointRollbackFailed !== undefined) {
@@ -888,6 +953,7 @@ export class RustEngine implements BrainEngine {
     // Closed before the wait: a transaction queued behind the open one must not take the writer when the open one ends
     // during the wait, since nothing would then end it before the pool and the store shut down.
     this._gateClosed = true;
+    this._wakeReservationWaiters();
     const open = this._writer;
     if (!open) return;
     if (await settleWithin(open.done, TRANSACTION_SHUTDOWN_WAIT_MS) !== 'timeout') return;
@@ -928,10 +994,12 @@ export class RustEngine implements BrainEngine {
    * a write queued behind an open transaction would wait as long as that transaction does, and `disconnect` would never
    * reach the forced rollback that ends it (nor release the owner lock). So while the hooks run, a transaction that is
    * still open after the shutdown wait, with a write or transaction queued behind it (here or on the owner socket), is
-   * rolled back as `disconnect` would roll it back after the hooks; the queued writes then run. Hooks that wait on
-   * nothing a transaction holds are not bounded, as on PGLite and Postgres.
+   * rolled back as `disconnect` would roll it back after the hooks; the queued writes then run. A transaction called
+   * before `disconnect` began (`calledBefore`), open then or opened later, gets the same bound with nothing queued,
+   * since a hook may wait for it itself; a transaction a hook opens is bounded only by the writes queued behind it.
+   * Hooks that wait on nothing a transaction holds are not bounded, as on PGLite and Postgres.
    */
-  private async _endStuckWritersDuring(hooks: Promise<void>): Promise<void> {
+  private async _endStuckWritersDuring(hooks: Promise<void>, calledBefore: number): Promise<void> {
     let finished = false;
     const hooksDone = hooks.then(() => { finished = true; return 'hooks' as const; });
     while (!finished) {
@@ -941,21 +1009,21 @@ export class RustEngine implements BrainEngine {
         continue;
       }
       const outcome = await settleWithin(Promise.race([hooksDone, open.done.then(() => 'done' as const)]), TRANSACTION_SHUTDOWN_WAIT_MS);
-      if (outcome === 'timeout' && this._writer === open && this._waitersOnWriter() > 0) await this._forceEnd(open);
+      if (outcome === 'timeout' && this._writer === open && (open.called <= calledBefore || this._waitersOnWriter() > 0)) await this._forceEnd(open);
     }
   }
 
   /**
    * For the owner socket (owner-ipc/server.ts `writerGate`): null when a call of `member` (null: a whole operation)
-   * would run now, or the promise that settles when the open transaction it would wait for ends. The owner then keeps
-   * the call queued instead of giving it a permit to wait with.
+   * would run now, or a promise that settles when the open transaction it would wait for ends (or, with none open, when
+   * a transaction waiting to open takes the writer or stops waiting). The owner then keeps the call queued instead of
+   * giving it a permit to wait with.
    */
   _writeWouldWait(member: string | null): Promise<void> | null {
-    if (!this._writer) return null;
     if (member !== null && (SELF_ADMITTED.has(member) || isReadMember(member))) return null;
-    return this._writer.done;
+    if (this._writer) return this._writer.done;
+    return this._reservations > 0 ? this._whenReservationChanges() : null;
   }
-
   async reconnect(_ctx?: { error?: unknown }): Promise<void> {
     if (!this._savedConfig) return; // never connected; nothing to restore
     const config = this._savedConfig;
@@ -992,19 +1060,25 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
     configurable: true,
     writable: true,
     enumerable: false,
-    value: async function served(this: RustEngine, ...args: unknown[]): Promise<unknown> {
-      const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
-      refuseUnfencedLeaseCall(this, member, args); // decision A: a registered process must send its host fence
-      return this._runAdmitted(member, () => {
-        // A member that only reads waits in the pool's read lane, not behind queued writes (store.ts, readView). The
-        // audited list decides (routes.ts ownerMemberOnlyReads), not the name: an unlisted member stays general. A
-        // transaction scope keeps its own handle: its reads must see its uncommitted writes.
-        const base = !this._txScope && ownerMemberOnlyReads(member) ? readView(store) : store.brain;
-        const brain = this.multiuser && !this._txScope ? brainWithCallDeadline(base) : base;
-        // Multi-user lane L4: a store in multi-user mode runs the member with its answer in context (access-self-check.ts).
-        return withAccessStore(store, this.addon, () =>
-          (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, brain, ...args));
+    value: function served(this: RustEngine, ...args: unknown[]): Promise<unknown> {
+      // On a transaction-bound clone the call keeps its order with the clone's nested transactions (clone-calls.ts).
+      const run = () => runServedCall(this, member, async () => {
+        const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
+        refuseUnfencedLeaseCall(this, member, args); // decision A: a registered process must send its host fence
+        return this._runAdmitted(member, () => {
+          // A member that only reads waits in the pool's read lane, not behind queued writes (store.ts, readView). The
+          // audited list decides (routes.ts ownerMemberOnlyReads), not the name: an unlisted member stays general. A
+          // transaction scope keeps its own handle: its reads must see its uncommitted writes.
+          const base = !this._txScope && ownerMemberOnlyReads(member) ? readView(store) : store.brain;
+          const brain = this.multiuser && !this._txScope ? brainWithCallDeadline(base) : base;
+          // Multi-user lane L4: a store in multi-user mode runs the member with its answer in context (access-self-check.ts).
+          return withAccessStore(store, this.addon, () =>
+            (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, brain, ...args));
+        });
       });
+      // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
+      return !this._txScope && (member === 'transaction' || member === 'transactionDirect')
+        ? transactionCallNumber.run(++this._transactionsCalled, run) : run();
     },
   });
 }

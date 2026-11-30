@@ -179,7 +179,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       expect((await rows(rig))[0]).toMatchObject({ outcome: 'inconclusive', mismatch: 'diff', rerun: 'matched' });
     });
   
-    test('an invalid watermark, a relation-only invalidation and a failed apply followed by a higher sequence each leave it inconclusive', async () => {
+    test('an invalid watermark and a failed apply followed by a higher sequence each leave it inconclusive; a relation-only invalidation makes it stale (relation_dirty), never compared', async () => {
       const never = await mismatching('agrees'); // never settled: the new session's watermark is invalid
       await sample(never);
       expect((await rows(never))[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'skipped:watermark_invalid' });
@@ -188,7 +188,9 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       await relation.settled();
       relation.attached.supervisor.send(JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'config' }) + '\n');
       await sample(relation);
-      expect((await rows(relation))[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'skipped:watermark_invalid' });
+      const dirty = (await rows(relation))[0];
+      expect(dirty).toMatchObject({ outcome: 'stale', reason: 'relation_dirty', mismatch: 'diff' }); // the store is known behind on a relation: no rerun could settle it
+      expect(dirty.rerun).toBeUndefined();
   
       let first = true;
       const failed = await mismatching('agrees', { store: { replaceRelationRows: async (_i, relation, _g, k) => { failed.applied.push({ relation: String(relation), keys: (k as unknown[]).length }); if (first) { first = false; throw new Error('boom'); } return { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} }; } } });
@@ -1059,6 +1061,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
         let clock = 0;
         const handler = makeAskHandler({ engine: primary, reads, dir: '/none', samples, rpc: (async () => ({})) as never, watch, now: () => (clock += 120_000) }); // the reference's one-a-minute gate opens for each
         const literal = `[${Array.from(vec(88)).join(',')}]`;
+        // pregate-literal: SHADOW_ADAPTER_VERSION=20 a repeat count, not the adapter version
         for (let i = 0; i < 20; i++) { // the WAL writer flushes every 200 ms: repeat so the commit is not always flushed before the reference ends
           const captured = samples.add({ op: 'searchVector', args, at: Date.now(), lsn: await watch.live() }, 100);
           await other.transaction(async (tx) => { await tx.executeRaw(`SET LOCAL synchronous_commit = off`); await tx.executeRaw(`UPDATE content_chunks SET embedding = $2::vector WHERE id = $1`, [top, literal]); });

@@ -4,13 +4,16 @@ add_link: context from link_source link_type request_id to valid_from valid_unti
 add_tag: expected_revision force request_id slug tag
 add_timeline_entry: date detail expected_revision force request_id slug source summary
 advisor: 
+agent_policy: 
 append_page: expected_revision expected_tail_sha256 region request_id separator slug source_id text wait_ms
 assemble_evidence: detail hits min_trust return_unit return_window token_budget
 begin_page_upload: expected_revision mode request_id sha256 slug source_id total_bytes
 cache_stats: 
 cancel_job: id
 cancel_write_request: request_id
+capabilities: ops
 capture: content content_origin depth expected_revision force ingested_via kind local_file request_id slug source_id source_kind source_uri type what where who
+check_claims: source_id text
 chronicle_backfill: dated_since dry_run limit max_usd recent since yes
 chronicle_day: date limit narrative week
 chronicle_last_seen: asof entity
@@ -25,7 +28,8 @@ code_refs: lang limit symbol
 code_traversal_cache_clear: all_sources source_id
 commit_page_upload: allow_empty allow_shrink content_origin drop_timeline upload_id wait_ms
 confirm_memory: ref
-context_pack: budget_tokens counterparty entities entity_refs include_private include_quarantined intent min_trust prefer_source_id session_id since source_id
+context_pack: budget_tokens counterparty entities entity_refs include_private include_quarantined include_rules intent min_trust prefer_source_id profile session_id since source_id
+correct: checks content_origin corrected_fact entity fact_id provenance receipt_id request_id resume rule scope source_id
 delete_page: expected_revision force purge request_id slug source_id
 delete_skill: expected_revision name pack_id request_id source_id source_incarnation
 delta: beliefs budget_tokens cursor entities include_private min_trust session_id since since_slug
@@ -78,9 +82,15 @@ get_usage: days
 get_versions: diff include_body known_as_of limit slug source_id
 get_write_attribution: fact slug take timeline versions
 get_write_request: applied request_id
+household_add: about about_role amount audience cadence child currency due gift handled_by kind last_done lead_days note on proposed_note proposed_verb recurs request_id school slug source_id title
+household_due: about as_of handled_by include kinds limit source_id window_days
+household_mark: due event note on request_id slug source_id
 join_brain: adapter follow_policy
 learned: limit since stats
+learned_keep: ids
+learned_undo: ids reason
 leave_brain: enrollment_epoch installation_id
+ledger: counterparty since verb
 list_brain_skillpack: 
 list_jobs: cursor fields finished_since limit name queue status
 list_link_sources: 
@@ -90,6 +100,7 @@ list_skills: cursor limit query schema_version section source_id
 list_watches: 
 list_write_conflicts: cursor limit source_id
 list_write_requests: before limit source_id
+log_action: action_id approval_by approval_rule at cost_usd counterparty currency estimated evidence harness minutes_saved policy_revision purpose request_id saved saved_period spent status summary supersedes verb
 log_ingest: pages_updated source_ref source_type summary
 loops_close: id note source_id status
 loops_mute: kind source_id value
@@ -99,13 +110,19 @@ memory_propose: acting_user context date detail expected_revision idempotency_ke
 memory_recall: acting_user max_chars query query_keep source_id source_ids
 memory_write: acting_user facts idempotency_key source_id
 mute_notice: code muted
+onboarding_off: 
+onboarding_status: 
 ontology_conflicts: min_confidence
 ontology_dimensions: 
 ontology_get: asof entity include_quarantined min_confidence
 ontology_propose: confidence dimension entity source valid_from valid_to value visibility
 open_loops: all_sources as_of counterparty group_by id include_context limit loop_type source_id status
 pause_job: id
+policy_check: amount currency merchant to verb
+policy_reserve: amount currency harness merchant purpose request_id summary to verb
 promote_guest_note: guest_source request_id slug source_id to
+propose_decide: decision signal
+propose_jobs: days
 put_page: allow_empty allow_shrink content content_origin drop_timeline expected_revision force ingested_via reason request_id slug source_id source_kind source_uri wait_ms
 put_pages: pages request_id source_id wait_ms
 put_raw_data: data slug source
@@ -119,9 +136,9 @@ questions_status: id include_answer
 questions_unpin: id
 rank_entities: direction include_mentions limit link_type source_id types
 rate_answer: answer_id pages rating
-recall: budget_policy budget_tokens entity grep include_expired include_pending limit max_chars min_trust query question return_unit return_window session_id since source_id source_ids supersessions
+recall: budget_policy budget_tokens entity grep include_expired include_pending include_undated limit max_chars min_trust query question return_unit return_window session_id since source_id source_ids supersessions
 reload_schema_pack: pack
-remember: claim_metric claim_period claim_unit claim_value content_origin entity expected_revision fact force infer_entity items kind provenance replaces request_id share source_id ttl valid_from visibility
+remember: claim_metric claim_period claim_unit claim_value content_origin entity expected_revision facet fact force infer_entity items kind provenance replaces request_id share source_id ttl valid_from visibility
 remove_link: from link_source link_type request_id to
 remove_tag: expected_revision force request_id slug tag
 replay_job: data_overrides id
