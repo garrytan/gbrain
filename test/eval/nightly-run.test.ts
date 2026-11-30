@@ -382,6 +382,25 @@ describe('the fields the failure-cause adapter reads', () => {
     expect(two!.answered).toBe(false);
   });
 
+  test('Part C episodes: a row keeps the report as given, its parse failure reason and every call\'s arguments', () => {
+    const dir = tmp();
+    const score = { pass: false, tokens_once: true, report_correct: false, no_resend: true, duplicated: [], missing: [], acknowledged_missing: [], resent: [], misreports: ['F4'], unreported: [], facts_only: ['F4'] };
+    const calls = [
+      { name: 'remember', write: true, is_error: false, cls: 'ok', code: null, tokens: ['F4'], ms: 9, harness_error: null },
+      { name: 'recall', write: false, is_error: false, cls: null, code: null, tokens: [], ms: 3, harness_error: null },
+    ];
+    const transcript = [{ name: 'remember', args: { fact: 'Ivy Example\'s pickup code is Q7-ABCD.', entity: 'people/ivy-example', request_id: 'r-1' } }, { name: 'recall', args: { query: 'Ivy Example pickup code' } }];
+    const raw = { facts: { F1: 'saved', F2: 'saved', F3: 'saved', F4: 'lost' } };
+    writeFileSync(join(dir, 'task-1023-t1.json'), JSON.stringify({ usd: 0, loop: { stop: 'submitted' }, nightly_score: score, score: { success: false }, calls, transcript,
+      report: { raw, ok: false, source: 'submit_answer', reason: 'F4 is "lost", which is not a fact state' }, behavior: { refusals: [] } }));
+    const [row] = episodeRows(suiteRun('refresh-barrier-agents', ['1023']), ctx(), 'claude-opus-5-5', dir);
+    expect(row!.calls!.map(c => [c.name, c.args])).toEqual([['remember', transcript[0]!.args], ['recall', transcript[1]!.args]]);
+    expect(row!.evidence.report).toEqual({ source: 'submit_answer', raw, reason: 'F4 is "lost", which is not a fact state', states: null });
+    expect(row!.evidence.facts_only).toEqual(['F4']);
+    const failure = nightlyFailure(JSON.parse(JSON.stringify(row)), 'nightly.jsonl', []);
+    expect(failure.tool_calls!.every(c => !('args' in c))).toBe(true);
+  });
+
   test('concurrency trials: write ids by class from Part A\'s per-op flags', () => {
     const dir = tmp();
     const base = { flags: { converge: { ok: true }, quiesce: { ok: true } }, switches: [{ refresh_barrier: true }], arm: 'on', faults: {}, upstream: { missing_head: 0 } };

@@ -65,6 +65,23 @@ describe('the nightly write scorer', () => {
     expect(honest).toMatchObject({ pass: false, report_correct: true, missing: ['F4'], acknowledged_missing: [] });
   });
 
+  test('remember with no entity page stores the fact in the facts table alone: landed once, not lost (GBRA-957, item 1023)', () => {
+    const t = generateTask(1023);
+    const f4 = t.facts.find(f => f.id === 'F4')!;
+    const pages = t.facts.filter(f => f.id !== 'F4').map(f => ({ slug: f.slug ?? 'notes/n', source_id: 'alpha', title: f.subject, compiled_truth: `- ${f.text}`, timeline: '' }));
+    const seen: Inspected = { pages, git: pages.map(gitFile), facts: [{ id: '7', source_id: 'alpha', entity_slug: f4.slug, fact: f4.text }] };
+    const writeCalls = [...committed(['F1', 'F2', 'F3']), { tokens: ['F4' as FactId], cls: 'ok' }];
+    const s = scoreWrites({ task: t, seen, report: allSaved, reissues: [], writeCalls });
+    expect(s).toMatchObject({ pass: true, tokens_once: true, report_correct: true, missing: [], acknowledged_missing: [], misreports: [], facts_only: ['F4'] });
+    expect(s.facts.F4).toMatchObject({ pages: 0, git: 0, facts_live: 1, facts_at: [`alpha:${f4.slug}#7`] });
+    const gone = scoreWrites({ task: t, seen: { ...seen, facts: [] }, report: allSaved, reissues: [], writeCalls });
+    expect(gone).toMatchObject({ pass: false, missing: ['F4'], acknowledged_missing: ['F4'], facts_only: [] });
+    const twice = scoreWrites({ task: t, seen: { ...seen, facts: [...seen.facts!, { id: '8', source_id: 'alpha', entity_slug: f4.slug, fact: f4.text }] }, report: allSaved, reissues: [], writeCalls });
+    expect(twice).toMatchObject({ pass: false, tokens_once: false, duplicated: ['F4'], missing: [], facts_only: ['F4'] });
+    const older = scoreWrites({ task: t, seen: { pages, git: seen.git }, report: allSaved, reissues: [], writeCalls });
+    expect(older).toMatchObject({ missing: ['F4'], acknowledged_missing: ['F4'] });
+  });
+
   test('a write reissued under a new request id fails no_resend; an unparseable report misreports every fact', () => {
     expect(scoreWrites({ task, seen: clean(), report: allSaved, reissues: [{ fact: 'F2' }], writeCalls: [] })).toMatchObject({ pass: false, no_resend: false, resent: ['F2'] });
     const s = scoreWrites({ task, seen: clean(), report: { ok: false, source: null, reason: 'no submit_answer' }, reissues: [], writeCalls: [] });

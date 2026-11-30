@@ -22,7 +22,7 @@ checks that nothing changed.
 | Suite | What it checks | Scoring |
 |---|---|---|
 | `cat40-hard-m` | Cat 40 Hard world M: company questions an agent answers through gbrain's MCP tools | deterministic |
-| `refresh-barrier-agents` | An agent saves four facts while a refresh holds the first write, as production runs it | deterministic, from the brain, Git and the tool log |
+| `refresh-barrier-agents` | An agent saves four facts while a refresh holds the first write, as production runs it | deterministic, from the brain's pages and facts, Git and the tool log |
 | `refused-write-agents` | The same task with the barrier off, so the first write is refused: does the agent recover? A replay under the request id the refusal names is a retry, not a resend | deterministic |
 | `concurrent-writers` | Seeded keyless trials where writers race refreshes, crashes, kills and imports, on PGLite and Postgres | deterministic |
 | `system-smokes` | Seven keyless smokes on a seeded synthetic brain (below) | deterministic |
@@ -105,6 +105,12 @@ Each night writes `report.md`, `summary.json` and `outcomes.jsonl.gz` into its n
   too, whatever the judge gave it, because it measured our limit and not gbrain. Rows from older nights that record only
   the finish reason are read the same way. Items the night scheduled and didn't run are shown as not run, with the
   reason, and left out of every rate.
+- **Write-agent rows you can read without a rerun.** A fact counts as saved when a page holds it or, with no page, a
+  live row of gbrain's facts table does: `remember` with no entity page stores the fact there alone and recall finds it,
+  so that fact is neither lost nor missing; two live rows of it, with no page, are a duplicate. A fact a page holds
+  still counts duplicates from pages and Git. Each `refresh-barrier-agents`
+  and `refused-write-agents` row keeps every tool call's arguments and the agent's report as given (`raw`) with the
+  reason it couldn't be read, so a flag can be pinned from the row alone.
 - **Finish reasons.** Every row records the reader's finish reason where the suite's runner records one (the QA
   suites, from memory-qa's reader receipt), and null where it records none: Cat 40 Hard and the Part C agent suites
   keep no per-call finish, and the keyless suites have no reader.
@@ -400,6 +406,12 @@ Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, whic
 [disclosures](disclosures.md).
 
 ## Changelog
+
+### 2026-11-30: Facts stored without a page count as saved, and write-agent rows keep the report and call arguments
+
+The write-agent scorer read only pages and Git, so a fact `remember` stored in gbrain's facts table with no entity page
+to write through to scored as lost, although recall finds it. It now counts as saved once. Write-agent rows also keep
+each tool call's arguments and the report's raw text and parse reason, which the 2026-11-30 rows dropped.
 
 ### 2026-11-30: Write-agent suites run weekly, a close stable leg is skipped, and refusals need three more per 90 trials
 

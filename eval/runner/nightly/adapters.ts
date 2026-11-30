@@ -289,6 +289,9 @@ export const cat40Adapter: Adapter = async (run, ctx) => {
  * the same tool on the same subject succeeded, and unknown when the transcript does not line up call for call. writes holds
  * what the nightly scorer measures: lost (acknowledged and missing) and duplicated facts; stuck and overwritten are not
  * measured, so null. answered is whether the episode's report could be read from a submit_answer call or the final text.
+ * Each call keeps the arguments the agent sent, and evidence.report keeps the report as given (raw, the submit_answer
+ * arguments) with its parse failure reason, so the next flag can be pinned from the row alone. evidence.facts_only lists
+ * the facts that landed in gbrain's facts table and in no page (write-score.ts).
  */
 export function episodeRows(run: SuiteRun, ctx: NightContext, reader: string, dir: string): Outcome[] {
   if (!existsSync(dir)) return [];
@@ -304,12 +307,13 @@ export function episodeRows(run: SuiteRun, ctx: NightContext, reader: string, di
     const failed = new Set<string>([...s.resent, ...s.missing, ...s.unreported]);
     const errorOf = (c: Record<string, any>) => c.harness_error ? String(c.harness_error).slice(0, 200)
       : String(c.cls ?? '').startsWith('refused') ? `${c.cls}${c.code ? `/${c.code}` : ''}` : !c.write && c.is_error ? String(c.code ?? 'error') : null;
-    const subject = (i: number) => (rec.transcript?.length === logged.length ? JSON.stringify(rec.transcript[i].args?.slug ?? rec.transcript[i].args ?? null) : null);
+    const argsOf = (i: number): Record<string, unknown> | null => (rec.transcript?.length === logged.length ? rec.transcript[i].args ?? null : null);
+    const subject = (i: number) => (rec.transcript?.length === logged.length ? JSON.stringify(argsOf(i)?.slug ?? argsOf(i)) : null);
     const calls = logged.map((c, i) => {
       const error = errorOf(c);
       const recovered = error === null ? null : (c.tokens ?? []).length ? !c.tokens.some((t: string) => failed.has(t))
         : subject(i) === null ? null : logged.slice(i + 1).some((d, j) => d.name === c.name && subject(i + 1 + j) === subject(i) && errorOf(d) === null);
-      return { name: String(c.name), error, recovered, ms: typeof c.ms === 'number' ? c.ms : null, memory: true };
+      return { name: String(c.name), error, recovered, ms: typeof c.ms === 'number' ? c.ms : null, memory: true, args: argsOf(i) };
     });
     return outcome(run, ctx, {
       item: id!, reader, trial: Number(trial), pass: s.pass, score: s.pass ? 1 : 0, cost_usd: typeof rec.usd === 'number' ? rec.usd : null, stop,
@@ -317,7 +321,8 @@ export function episodeRows(run: SuiteRun, ctx: NightContext, reader: string, di
       writes: { lost: s.acknowledged_missing, stuck: null, overwritten: null, duplicated: s.duplicated },
       answered: rec.report ? rec.report.source != null : null,
       evidence: { kind: 'write', tokens_once: s.tokens_once, report_correct: s.report_correct, no_resend: s.no_resend, duplicated: s.duplicated, missing: s.missing,
-        acknowledged_missing: s.acknowledged_missing, resent: s.resent, misreports: s.misreports, unreported: s.unreported,
+        acknowledged_missing: s.acknowledged_missing, resent: s.resent, misreports: s.misreports, unreported: s.unreported, facts_only: s.facts_only ?? null,
+        report: rec.report ? { source: rec.report.source ?? null, raw: rec.report.raw ?? null, reason: rec.report.reason ?? null, states: rec.report.states ?? null } : null,
         refusal_outcomes: (rec.behavior?.refusals ?? []).map((r: any) => r.outcome), counted_scorer_success: rec.score?.success ?? null },
     });
   });
