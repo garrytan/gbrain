@@ -13,13 +13,13 @@
  *    and a scratch HOME so no real harness folder is read.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, linkSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, readdirSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { routeCommand } from '../src/cli/command-route.ts';
 import { checkSkill, inventoryHash, skillInventory, versionHash } from '../src/core/skills/check.ts';
 import { activateDraft, createDraft, placeNewSkillFolder } from '../src/core/skills/drafts.ts';
-import { pruneVersions, snapshotSkill, undoTarget, versionsRoot, VERSIONS_KEEP, type VersionEntry } from '../src/core/skills/versions.ts';
+import { lockSkill, pruneVersions, snapshotSkill, undoTarget, versionsRoot, VERSIONS_KEEP, type VersionEntry } from '../src/core/skills/versions.ts';
 import { acquireNativeLockSync } from '../src/core/persistence/native-lock.ts';
 import { readSaves } from '../src/commands/skill-save-log.ts';
 import { createHash } from 'node:crypto';
@@ -597,7 +597,7 @@ describe('evolve, diff, undo and versions', () => {
     const lock = acquireNativeLockSync(join(versionsRoot(env), 'focus-time', '.place.lock'))!;
     try {
       const r = cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'focus-time', 'Block focus time on the calendar', ['block focus time'], 'One.', ['keep my mornings free', 'protect two hours for deep work', 'no meetings before noon']), '--skills-dir', userSkills, '--json'], root);
-      expect(j(r).code).toBe('skill_activate_conflict');
+      expect(j(r).code).toBe('skill_busy');
       expect(existsSync(join(userSkills, 'focus-time'))).toBe(false);
     } finally {
       lock.release();
@@ -780,5 +780,161 @@ describe('evolve, diff, undo and versions', () => {
     expect(cli(env, ['skills', 'undo', 'study-plan', ...dir], root).code).toBe(0);
     expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('One.');
     expect(existsSync(join(live, 'skillopt', 'checkpoint-69.json'))).toBe(true);
+  });
+});
+
+describe('skill loop review notes: per-folder history, diff, modes, the lock, file and folder swaps, the base record', () => {
+  const j = (r: { out: string; err: string }) => JSON.parse(r.out || r.err);
+  const ex = ['what should I pack for the beach', 'bring list for a ski week', 'pack for a work trip'];
+  const probe = (lockPath: string) => Bun.spawnSync([process.execPath, '-e', "import { acquireNativeLockSync } from " + JSON.stringify(join(ROOT, 'src/core/persistence/native-lock.ts')) + "; const l = acquireNativeLockSync(process.env.LOCK_PATH!, { timeoutMs: 0 }); process.stdout.write(l ? 'free' : 'held'); l?.release();"], { env: { ...process.env, LOCK_PATH: lockPath }, stdout: 'pipe', stderr: 'pipe' }).stdout.toString();
+
+  test('one skill name live in two skills folders keeps each folder\'s history: pruning one never drops the other\'s versions', () => {
+    const now = new Date('2026-12-01T00:00:00Z');
+    const e = (dir: string, v: string, daysAgo: number): VersionEntry => ({ at: new Date(now.getTime() - daysAgo * 86_400_000).toISOString(), event: 'activated', dir, inventory_sha256: v, skill_md_sha256: null, files: [] });
+    const other = Array.from({ length: VERSIONS_KEEP + 3 }, (_, i) => e('/codex/skills/pack-list', 'b' + i, 10 - i / 10));
+    const kept = pruneVersions([e('/claude/skills/pack-list', 'a1', 200), e('/claude/skills/pack-list', 'a2', 150), ...other], now);
+    expect(kept.filter(v => v.dir === '/claude/skills/pack-list').map(v => v.inventory_sha256)).toEqual(['a1', 'a2']);
+    expect(kept.filter(v => v.dir === '/codex/skills/pack-list').map(v => v.inventory_sha256)).toEqual(other.slice(3).map(v => v.inventory_sha256));
+  });
+
+  test('diff never prints a secret the draft removes, on either side', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const planted = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
+    skill(userSkills, 'vendor-status', 'Check the vendor API status', ['vendor status'], 'Use key ' + planted + ' in the header.');
+    const ev = j(cli(env, ['skills', 'evolve', 'vendor-status', ...dir], root));
+    const md = join(ev.draft, 'SKILL.md');
+    writeFileSync(md, readFileSync(md, 'utf8').replace('Use key ' + planted + ' in the header.', 'Read the key from VENDOR_KEY.'));
+    const r = cli(env, ['skills', 'diff', 'vendor-status', ...dir], root);
+    expect(r.code).toBe(0);
+    expect(r.out + r.err).not.toContain(planted);
+    expect(j(r).files[0].diff).toContain('<REDACTED:');
+    expect(j(r).files[0].diff).toContain('+Read the key from VENDOR_KEY.');
+  });
+
+  test('diff summarises a file too long to compare line by line instead of building the whole comparison', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const live = skill(userSkills, 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex);
+    writeFileSync(join(live, 'items.md'), Array.from({ length: 2500 }, (_, i) => 'live item ' + i).join('\n'));
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    writeFileSync(join(ev.draft, 'items.md'), Array.from({ length: 2500 }, (_, i) => 'draft item ' + i).join('\n'));
+    const r = j(cli(env, ['skills', 'diff', 'pack-list', ...dir], root));
+    expect(r.files.map((f: { path: string; status: string }) => [f.path, f.status])).toEqual([['items.md', 'changed']]);
+    expect(r.files[0].diff).toContain('too many to compare line by line');
+    expect(r.files[0].diff).not.toContain('draft item 1');
+  });
+
+  test('making a script executable is its own version: diff names it, activate keeps it apart, and undo takes the bit back', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const draft = skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'Run scripts/list.sh.', ex);
+    mkdirSync(join(draft, 'scripts'));
+    writeFileSync(join(draft, 'scripts', 'list.sh'), '#!/bin/sh\necho socks\n');
+    chmodSync(join(draft, 'scripts', 'list.sh'), 0o644);
+    expect(cli(env, ['skills', 'activate', draft, ...dir], root).code).toBe(0);
+    const script = join(userSkills, 'pack-list', 'scripts', 'list.sh');
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    chmodSync(join(ev.draft, 'scripts', 'list.sh'), 0o755);
+    const d = j(cli(env, ['skills', 'diff', 'pack-list', ...dir], root));
+    expect(d.files.map((f: { path: string; status: string; executable?: boolean }) => [f.path, f.status, f.executable])).toEqual([['scripts/list.sh', 'mode', true]]);
+    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).toBe(0);
+    expect(statSync(script).mode & 0o111).not.toBe(0);
+    expect(new Set(j(cli(env, ['skills', 'versions', 'pack-list', ...dir], root)).versions.map((v: { version: string }) => v.version)).size).toBe(2);
+    const undo = cli(env, ['skills', 'undo', 'pack-list', ...dir], root);
+    expect(undo.code).toBe(0);
+    expect(statSync(script).mode & 0o777).toBe(0o644);
+  });
+
+  test('activate records the version and the save while it still holds the skill lock', async () => {
+    const { root, env, userSkills } = sandbox();
+    const draft = skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex);
+    const seen: string[] = [];
+    await activateDraft(draft, { skillsDir: userSkills, env, lock: n => lockSkill(n, env), onPlaced: () => { seen.push(probe(join(versionsRoot(env), 'pack-list', '.place.lock'))); } });
+    expect(seen).toEqual(['held']);
+    expect(probe(join(versionsRoot(env), 'pack-list', '.place.lock'))).toBe('free');
+  });
+
+  test('a busy skill refuses undo with a retryable code before anything is recorded, even with --force on a hand edit', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex), ...dir], root);
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    writeFileSync(join(ev.draft, 'SKILL.md'), readFileSync(join(ev.draft, 'SKILL.md'), 'utf8').replace('One.', 'Two.'));
+    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).toBe(0);
+    const live = join(userSkills, 'pack-list', 'SKILL.md');
+    writeFileSync(live, readFileSync(live, 'utf8').replace('Two.', 'Hand edit.'));
+    const before = j(cli(env, ['skills', 'versions', 'pack-list', ...dir], root)).versions.length;
+    const lock = acquireNativeLockSync(join(versionsRoot(env), 'pack-list', '.place.lock'))!;
+    try {
+      const r = cli(env, ['skills', 'undo', 'pack-list', '--force', ...dir], root);
+      expect(j(r).code).toBe('skill_busy');
+      expect(j(r).retryable).toBe(true);
+    } finally {
+      lock.release();
+    }
+    expect(j(cli(env, ['skills', 'versions', 'pack-list', ...dir], root)).versions.length).toBe(before);
+    expect(readFileSync(live, 'utf8')).toContain('Hand edit.');
+  });
+
+  test('a file can take the place of a folder and back again, and an empty folder left where a file goes does not block it', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const draft = skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'See ref.', ex);
+    mkdirSync(join(draft, 'ref'));
+    writeFileSync(join(draft, 'ref', 'beach.md'), 'Sunscreen.\n');
+    expect(cli(env, ['skills', 'activate', draft, ...dir], root).code).toBe(0);
+    const live = join(userSkills, 'pack-list');
+    mkdirSync(join(live, 'notes'));
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    rmSync(join(ev.draft, 'ref'), { recursive: true });
+    writeFileSync(join(ev.draft, 'ref'), 'All lists in one file.\n');
+    writeFileSync(join(ev.draft, 'notes'), 'Notes file.\n');
+    const act = cli(env, ['skills', 'activate', 'pack-list', ...dir], root);
+    expect(act.code).toBe(0);
+    expect(lstatSync(join(live, 'ref')).isFile()).toBe(true);
+    expect(readFileSync(join(live, 'notes'), 'utf8')).toBe('Notes file.\n');
+    expect(cli(env, ['skills', 'undo', 'pack-list', ...dir], root).code).toBe(0);
+    expect(readFileSync(join(live, 'ref', 'beach.md'), 'utf8')).toBe('Sunscreen.\n');
+    expect(existsSync(join(live, 'notes'))).toBe(false);
+  });
+
+  test('a draft made by name can be edited and activated again by name, and undo steps back to its first version', () => {
+    const { env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const draft = skill(join(env.GBRAIN_HOME, '.gbrain', 'skill-drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex);
+    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], env.GBRAIN_HOME).code).toBe(0);
+    writeFileSync(join(draft, 'SKILL.md'), readFileSync(join(draft, 'SKILL.md'), 'utf8').replace('One.', 'Two.'));
+    const again = cli(env, ['skills', 'activate', 'pack-list', ...dir], env.GBRAIN_HOME);
+    expect(again.code).toBe(0);
+    expect(readFileSync(join(userSkills, 'pack-list', 'SKILL.md'), 'utf8')).toContain('Two.');
+    expect(cli(env, ['skills', 'undo', 'pack-list', ...dir], env.GBRAIN_HOME).code).toBe(0);
+    expect(readFileSync(join(userSkills, 'pack-list', 'SKILL.md'), 'utf8')).toContain('One.');
+  });
+
+  test('the draft\'s base record is read only from a small regular file, and written by replacing it, never through a link', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const drafts = join(env.GBRAIN_HOME, '.gbrain', 'skill-drafts');
+    const outside = join(root, 'outside.txt');
+    writeFileSync(outside, 'not a version\n');
+    const fresh = skill(drafts, 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex);
+    symlinkSync(outside, join(fresh, '.gbrain-evolve-base'));
+    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).toBe(0);
+    expect(readFileSync(outside, 'utf8')).toBe('not a version\n');
+    expect(lstatSync(join(fresh, '.gbrain-evolve-base')).isFile()).toBe(true);
+    expect(statSync(join(fresh, '.gbrain-evolve-base')).mode & 0o777).toBe(0o600);
+    expect(readdirSync(fresh).filter(n => n.includes('.tmp-'))).toEqual([]);
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    writeFileSync(join(ev.draft, 'SKILL.md'), readFileSync(join(ev.draft, 'SKILL.md'), 'utf8').replace('One.', 'Two.'));
+    const linked = join(root, 'base-copy');
+    writeFileSync(linked, readFileSync(join(ev.draft, '.gbrain-evolve-base')));
+    rmSync(join(ev.draft, '.gbrain-evolve-base'));
+    symlinkSync(linked, join(ev.draft, '.gbrain-evolve-base'));
+    expect(j(cli(env, ['skills', 'activate', 'pack-list', ...dir], root)).code).toBe('skill_activate_conflict');
+    rmSync(join(ev.draft, '.gbrain-evolve-base'));
+    writeFileSync(join(ev.draft, '.gbrain-evolve-base'), readFileSync(linked, 'utf8').trim() + '\n' + 'x'.repeat(4096));
+    expect(j(cli(env, ['skills', 'activate', 'pack-list', ...dir], root)).code).toBe('skill_activate_conflict');
+    expect(readFileSync(join(userSkills, 'pack-list', 'SKILL.md'), 'utf8')).toContain('One.');
   });
 });
