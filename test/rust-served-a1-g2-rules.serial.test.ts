@@ -266,7 +266,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       tooLong = await both('readPrivateOnlySlugs', [['notes/open', `${long(0)}y`], { sourceIds: ['default', ...BULK] }], BULK_CLAIM, sorted);
       full = await both('readPrivateOnlySlugs', [list, { sourceIds: ['default', ...BULK] }], BULK_CLAIM, sorted);
     } finally { spy.mockRestore(); }
-    expect({ tooLong, full, batches: bytes.length > 0 && bytes.every(n => n <= 1 << 20) }).toEqual({
+    // 64 slugs of 4 KiB in 18 sources fill a 1 MiB batch every 256 pairs: about 5 batches a call, on the frame and the txn.
+    expect({ tooLong, full, batches: bytes.length > 0 && bytes.length <= 12 && bytes.every(n => n <= 1 << 20) }).toEqual({
       tooLong: twice('permission_denied:slug_too_long'),
       full: twice([...list].sort()),
       batches: true,
