@@ -574,6 +574,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
 
     // v0.45.7 ambient recall: age out stale session cursors once per serve boot (7-day TTL, indexed DELETE). Best-effort — GC failure never blocks serve.
     gcSessionContextState(engine).catch(() => {});
+    import('../core/household/at-risk.ts').then(m => m.refreshAtRiskCandidates(engine)).catch(() => {}); // R2-Q: at_risk candidates rebuilt once per boot
 
     // Startup maintenance sweep [ENG-5][CX-P0.1+P0.3]: the serve process is
     // the lock owner, so it runs the bounded sweep that ingests the corpus +

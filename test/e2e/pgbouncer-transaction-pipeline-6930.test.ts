@@ -26,10 +26,13 @@ import { declarePersistenceProtocol, isPersistenceDeclaration } from '../../src/
 import { isPipelinableSearchRead } from '../../src/core/postgres-engine/search-settings.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../../src/shadow/write-capture.ts';
+import { samplePostgresWritesForTests, createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { readSqlTrace, type StatementRecord } from '../helpers/statement-counter.ts';
 import { withEnv } from '../helpers/with-env.ts';
+// These cases test the Postgres write comparison itself, which ships off (POSTGRES_SAMPLING_OFF); the switch is put back after this file.
+beforeAll(() => samplePostgresWritesForTests(true));
+afterAll(() => samplePostgresWritesForTests(false));
 
 const pooled = process.env.GBRAIN_PGBOUNCER_URL;
 const pooledAdmin = process.env.GBRAIN_PGBOUNCER_DIRECT_URL;
@@ -433,8 +436,9 @@ describe.skipIf(!(pooled && pooledAdmin))('GBRA-156: a search read transaction s
 });
 
 /**
- * The shadow wrapper over the warm single-write lane (src/shadow/wrapper.ts `laneConnection`): a sampled page write in the reserved
- * connection's transaction reads its preimage in a savepoint, and the caller's options, `pipelineFirst` included, reach the driver.
+ * The shadow wrapper over the warm single-write lane (src/shadow/wrapper.ts `laneConnection`): the caller's options, `pipelineFirst`
+ * included, reach the driver, and a page write in the reserved connection's transaction is booked `in_transaction` at its call and reads
+ * no preimage (ruling EMBER-lane12:0055-PST C; master read one in a savepoint).
  * It runs in a database of its own, created and dropped here, in both modes: through the CI PgBouncer fixture (administered on
  * `pooledAdmin`, tested on the pooled URL with `?prepare=false`, which the driver treats as a transaction-mode pooler) and, without one,
  * directly on DATABASE_URL with the same `?prepare=false`. It never shares the earlier cases' database, whose `persistence_brain`
@@ -457,7 +461,7 @@ describe.skipIf(!(pooled && pooledAdmin) && !direct)('the shadow-wrapped warm la
     try { await admin.unsafe(`DROP DATABASE IF EXISTS ${own} WITH (FORCE)`); } finally { await admin.end(); }
   });
 
-  test('the declaration reaches the socket before BEGIN is answered, every preimage statement follows that answer, and the page is committed and sampled', async () => {
+  test('the declaration reaches the socket before BEGIN is answered, every later statement follows that answer, and the page is committed and booked in_transaction with no preimage read', async () => {
     const declaration = "SELECT set_config('gbrain.persistence_protocol','2',true)";
     expect(isPersistenceDeclaration(declaration)).toBe(true);
     const sent: Array<Record<string, unknown>> = [];
@@ -490,11 +494,10 @@ describe.skipIf(!(pooled && pooledAdmin) && !direct)('the shadow-wrapped warm la
     const preimage = records.filter((r) => /shadow write preimage/.test(r.sql));
     expect(declared.conn).toBe(begin.conn);
     expect(declared.t < end(begin)).toBe(true); // the caller's pipelineFirst reached the driver through the shadow wrapper
-    expect(preimage.length).toBeGreaterThan(0);
+    expect(preimage).toEqual([]); // a write in a transaction reads nothing for its sample (ruling 0055 C; master read a preimage here)
     expect(afterDeclaration.length).toBeGreaterThan(0);
-    expect(afterDeclaration.every((r) => r.t >= end(begin))).toBe(true); // nothing else, the preimage included, goes out ahead of BEGIN's answer
-    expect(preimage.every((r) => r.t >= end(begin))).toBe(true);
+    expect(afterDeclaration.every((r) => r.t >= end(begin))).toBe(true); // nothing else goes out ahead of BEGIN's answer
     expect(title).toBe('Warm Lane First');
-    expect(sent.filter((e) => e.op === 'putPage' && e.outcome === undefined)).toHaveLength(1); // a full sample was taken after the commit
+    expect(sent.filter((e) => e.op === 'putPage').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]); // booked at its call, never a full sample
   }, 180_000);
 });

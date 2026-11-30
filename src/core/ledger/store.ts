@@ -115,7 +115,8 @@ export interface ScanResult { rows: StoredAction[]; partial: boolean; scanned: n
  * Only readable rows count toward `max`, so other people's actions never make a caller's read partial. An action id
  * starts with its creation time and action.at is never earlier (a settled hold moves it to the settlement, within
  * HOLD_TTL_MS), so the walk starts at since - HOLD_TTL_MS and stops at until, by slug. LEDGER_RAW_SCAN_MAX bounds
- * the pages it looks at.
+ * the pages it looks at. It reads bodies too (an action page's body is its summary, at most 200 characters), because
+ * the Rust engine serves listPages without omitBodies and the ledger must read the same on every engine.
  */
 export async function scanActions(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max = LEDGER_SCAN_MAX, liveHoldsAt?: Date): Promise<ScanResult> {
   const rows: StoredAction[] = [];
@@ -129,7 +130,7 @@ export async function scanActions(engine: BrainEngine, reader: LedgerReader, sin
     const prefix = `actions/${month.getUTCFullYear()}/${String(month.getUTCMonth() + 1).padStart(2, '0')}/`;
     let after = prefix + low;
     for (;;) {
-      const pages = await withoutCallerAccess(() => engine.listPages({ type: AGENT_ACTION_TYPE as never, slugPrefix: prefix, slugAfter: after, sort: 'slug', limit: SCAN_BATCH, sourceId: ACTION_SOURCE, omitBodies: true }));
+      const pages = await withoutCallerAccess(() => engine.listPages({ type: AGENT_ACTION_TYPE as never, slugPrefix: prefix, slugAfter: after, sort: 'slug', limit: SCAN_BATCH, sourceId: ACTION_SOURCE }));
       for (const page of pages) {
         if (page.slug.slice(prefix.length, prefix.length + 10) >= high) return { rows, partial: false, scanned };
         if (++read > LEDGER_RAW_SCAN_MAX) return { rows, partial: true, scanned };
@@ -353,6 +354,7 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
       actor: prior?.action.actor ?? actor },
     ...(money ? { money } : {}),
     ...(input.minutes_saved !== undefined ? { minutes_saved: input.minutes_saved } : prior?.minutes_saved !== undefined ? { minutes_saved: prior.minutes_saved } : {}),
+    ...(prior?.minutes_confirmed === true && (input.minutes_saved === undefined || input.minutes_saved === prior.minutes_saved) ? { minutes_confirmed: true } : {}),
     evidence,
     approval: { by: input.approval_by ?? prior?.approval.by ?? 'none', ...(input.approval_rule ?? prior?.approval.rule ? { rule: input.approval_rule ?? prior?.approval.rule } : {}),
       ...(input.policy_revision ?? prior?.approval.policy_revision ? { policy_revision: input.policy_revision ?? prior?.approval.policy_revision } : {}) },
@@ -449,17 +451,33 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
   });
 }
 
-/** gbrain ledger confirm: the owner marks a done action's amounts as confirmed (claim_basis user_confirmed). Local only. */
-export async function confirmAction(ctx: OperationContext, slug: string): Promise<{ action_id: string; claim_basis: 'user_confirmed'; unchanged: boolean }> {
+export interface ConfirmResult { action_id: string; claim_basis: 'user_confirmed'; minutes_saved?: number; minutes_confirmed: boolean; unchanged: boolean }
+
+/**
+ * gbrain ledger confirm: the owner marks a done action's amounts as confirmed (claim_basis user_confirmed). Its minutes
+ * count as confirmed only when the owner also passes the exact minutes the action records (`minutes`), so a number
+ * the owner never saw is never confirmed. Local only.
+ */
+export async function confirmAction(ctx: OperationContext, slug: string, opts: { minutes?: number } = {}): Promise<ConfirmResult> {
   const stored = await readStored(ctx.engine, slug);
-  if (!stored) throw opError('action_not_found', `No action ${slug} was found, so nothing was confirmed.`, 'List actions with gbrain ledger --json and pass one action_id.');
-  if (stored.record.action.status !== 'done') throw opError('action_transition_invalid', `${slug} is ${stored.record.action.status}; only a done action is confirmed.`, 'Confirm the action after it is logged done.');
-  if (stored.record.claim_basis === 'user_confirmed') return { action_id: slug, claim_basis: 'user_confirmed', unchanged: true };
-  const fm: Record<string, unknown> = { ...stored.frontmatter, type: AGENT_ACTION_TYPE, claim_basis: 'user_confirmed' };
+  if (!stored) throw opError('action_not_found', `No action ${slug} was found, so nothing was confirmed.`, 'List actions with gbrain ledger entries and pass one action_id.');
+  const r = stored.record;
+  if (r.action.status !== 'done') throw opError('action_transition_invalid', `${slug} is ${r.action.status}; only a done action is confirmed.`, 'Confirm the action after it is logged done.');
+  if (opts.minutes !== undefined && r.minutes_saved === undefined) {
+    throw opError('invalid_params', `${slug} records no minutes saved, so nothing was confirmed.`, `Run gbrain ledger confirm ${slug} without --minutes to confirm its amounts.`);
+  }
+  if (opts.minutes !== undefined && opts.minutes !== r.minutes_saved) {
+    throw opError('invalid_params', `${slug} records ${r.minutes_saved} minutes saved, not ${opts.minutes}, so nothing was confirmed.`,
+      `Check the number with gbrain ledger get ${slug}, then run gbrain ledger confirm ${slug} --minutes ${r.minutes_saved} if it is right.`);
+  }
+  const minutesConfirmed = r.minutes_confirmed === true || opts.minutes !== undefined;
+  const result = { action_id: slug, claim_basis: 'user_confirmed' as const, ...(r.minutes_saved !== undefined ? { minutes_saved: r.minutes_saved } : {}), minutes_confirmed: minutesConfirmed };
+  if (r.claim_basis === 'user_confirmed' && minutesConfirmed === (r.minutes_confirmed === true)) return { ...result, unchanged: true };
+  const fm: Record<string, unknown> = { ...stored.frontmatter, type: AGENT_ACTION_TYPE, claim_basis: 'user_confirmed', ...(minutesConfirmed ? { minutes_confirmed: true } : {}) };
   for (const key of SERVER_STAMPED_KEYS) delete fm[key];
   const confirmId = randomUUID();
-  await writeAction(ctx, slug, fm, stored.record.action.summary, confirmId, confirmId, stored.revision);
-  return { action_id: slug, claim_basis: 'user_confirmed', unchanged: false };
+  await writeAction(ctx, slug, fm, r.action.summary, confirmId, confirmId, stored.revision);
+  return { ...result, unchanged: false };
 }
 
 export interface LedgerQuery { since: Date; until: Date; verb?: AgentVerb; counterparty?: string; /** Scan bound (default LEDGER_SCAN_MAX). */ max?: number }
@@ -468,7 +486,7 @@ export type LedgerReport =
   | { state: 'complete'; scope: 'brain' | 'yours' | 'none'; since: string; until: string; totals: LedgerTotals; note: string }
   | { state: 'partial'; scope: 'brain' | 'yours'; since: string; until: string; totals: null; code: 'ledger_scan_too_large'; scanned: number; fix: Action };
 
-const TOTALS_NOTE = 'Amounts are split by claim basis: evidenced (a readable page backs it, not checked against the amount), user_confirmed (the user ran gbrain ledger confirm) and estimated. minutes_saved is never totalled.';
+const TOTALS_NOTE = 'Amounts are split by claim basis: evidenced (a readable page backs it, not checked against the amount), user_confirmed (the user ran gbrain ledger confirm) and estimated. Minutes saved are split into confirmed (the user confirmed that number with gbrain ledger confirm --minutes) and estimated; one action adds at most 480 minutes, and capped says how many were cut.';
 
 /** gbrain ledger and the ledger op: totals for a window over the caller's readable actions, or a partial state with the narrowing fix. */
 export async function ledgerReport(engine: BrainEngine, reader: LedgerReader, q: LedgerQuery, now = new Date()): Promise<LedgerReport> {
@@ -485,6 +503,138 @@ export async function ledgerReport(engine: BrainEngine, reader: LedgerReader, q:
   const party = q.counterparty?.trim().toLowerCase();
   const keep = (r: StoredAction) => (!q.verb || r.record.action.verb === q.verb) && (!party || r.record.action.counterparty?.trim().toLowerCase() === party);
   return { state: 'complete', scope, ...window, totals: ledgerTotals(scan.rows, now, keep), note: TOTALS_NOTE };
+}
+
+/** One action as get_action and ledger_entries return it: the action's fields, never its page body or the writer's call fingerprints. */
+export interface LedgerEntry {
+  action_id: string;
+  verb: AgentVerb;
+  purpose?: SpendPurpose;
+  status: ActionStatus;
+  at: string;
+  summary: string;
+  counterparty?: string;
+  harness?: string;
+  actor: string;
+  money?: ActionRecord['money'];
+  minutes_saved?: number;
+  minutes_confirmed: boolean;
+  claim_basis: ClaimBasis;
+  approval: ActionRecord['approval'];
+  evidence: string[];
+  supersedes?: string;
+  hold?: ActionRecord['hold'];
+  request_id?: string;
+  /** The page's normalized readable_by, or null when it names none. */
+  readers: string[] | null;
+  /** Who reads it at the page layer: the owner and the listed readers, or (no readers) the owner and any member key with private-page grants on the source. */
+  visible_to: 'owner_and_listed' | 'owner_and_private_grant_members';
+}
+
+export function ledgerEntry(slug: string, r: ActionRecord): LedgerEntry {
+  const a = r.action;
+  const readers = r.readable_by === undefined ? null : normalizeReaders({ readable_by: r.readable_by });
+  return {
+    action_id: slug, verb: a.verb, ...(a.purpose ? { purpose: a.purpose } : {}), status: a.status, at: a.at, summary: a.summary,
+    ...(a.counterparty ? { counterparty: a.counterparty } : {}), ...(a.harness ? { harness: a.harness } : {}), actor: a.actor,
+    ...(r.money ? { money: r.money } : {}), ...(r.minutes_saved !== undefined ? { minutes_saved: r.minutes_saved } : {}), minutes_confirmed: r.minutes_confirmed === true,
+    claim_basis: r.claim_basis, approval: r.approval, evidence: (r.evidence ?? []).map(e => e.ref), ...(r.supersedes ? { supersedes: r.supersedes } : {}),
+    ...(r.hold ? { hold: r.hold } : {}), ...(r.request_id ? { request_id: r.request_id } : {}),
+    readers, visible_to: readers ? 'owner_and_listed' : 'owner_and_private_grant_members',
+  };
+}
+
+function actionNotFound(what: string): OperationError {
+  return opError('ledger_action_not_found', `No action ${what} that you can read was found.`,
+    'Pass the action_id log_action or policy_reserve returned, or the request_id you sent with that call; list what you can read with ledger_entries.',
+    { fix: { argv: ['gbrain', 'ledger', 'entries', '--json'], mcp: { tool: 'ledger_entries', arguments: { since: '30d' } }, consent: [], actor: 'agent', requires_exclusive: false,
+      why: 'ledger_entries lists the actions you can read, with their action_id.' } });
+}
+
+/**
+ * get_action: one action the caller can read, by action_id or by the request_id the caller sent to log_action or
+ * policy_reserve. Missing and unreadable answer the same ledger_action_not_found, so no caller learns another's
+ * action exists. A call still being written answers write_pending: retry the read, never the outside action.
+ */
+export async function getLedgerAction(ctx: OperationContext, q: { action_id?: string; request_id?: string }): Promise<LedgerEntry> {
+  const remote = ctx.remote !== false;
+  const reader = ledgerReader(remote, ctx);
+  let slug = q.action_id;
+  if (!slug && q.request_id) {
+    if (reader.kind === 'none') throw actionNotFound(`for request_id ${q.request_id}`);
+    const id = writeRequestId(actorFor(remote), q.request_id);
+    const prior = await withoutCallerAccess(async () => { const principal = await requestPrincipalForContext(trustedCtx(ctx)); return ctx.engine.readWriteRequest(principal.kind, principal.id, id); })
+      .catch((error: unknown) => { if (error instanceof OperationError && error.code === 'writer_registration_required') return null; throw error; }); // silent-read-ok: only "no local writer registered yet" means no write of this request; a storage error propagates
+    if (prior && !isTerminal(prior)) throw stillWriting(q.request_id);
+    if (!prior || prior.state !== 'committed') throw actionNotFound(`for request_id ${q.request_id}`);
+    slug = prior.slug;
+  }
+  if (!slug || !isActionSlug(slug)) throw actionNotFound(slug ?? '');
+  const page = reader.kind === 'none' ? null : await withoutCallerAccess(() => ctx.engine.getPage(slug!, { sourceId: ACTION_SOURCE }));
+  if (!page || page.type !== AGENT_ACTION_TYPE || !readable(reader, page.frontmatter)) throw actionNotFound(slug);
+  const checked = validateActionFrontmatter(page.frontmatter ?? {}, { read: true });
+  if (!checked.ok) throw actionNotFound(slug);
+  return ledgerEntry(page.slug, checked.record);
+}
+
+export interface EntriesQuery { since: Date; until: Date; verb?: AgentVerb; counterparty?: string; harness?: string; status?: ActionStatus; limit: number; cursor?: string; max?: number }
+
+export type EntriesReport =
+  | { state: 'complete'; scope: 'brain' | 'yours' | 'none'; since: string; until: string; matched: number; entries: LedgerEntry[]; next_cursor: string | null }
+  | { state: 'partial'; scope: 'brain' | 'yours'; since: string; until: string; entries: null; code: 'ledger_scan_too_large'; scanned: number; fix: Action };
+
+const filterArgs = (q: EntriesQuery) => Object.fromEntries(Object.entries({ verb: q.verb, status: q.status, counterparty: q.counterparty, harness: q.harness, limit: q.limit }).filter(([, v]) => v !== undefined));
+const filterArgv = (q: EntriesQuery) => Object.entries(filterArgs(q)).flatMap(([k, v]) => [`--${k}`, String(v)]);
+
+/** The filters a cursor belongs to, so a next_cursor sent back with different filters is refused instead of paging another list. */
+function filterKey(q: Pick<EntriesQuery, 'verb' | 'status' | 'counterparty' | 'harness'>): string {
+  const norm = (v?: string) => v?.trim().toLowerCase() ?? '';
+  return createHash('sha256').update(JSON.stringify([q.verb ?? '', q.status ?? '', norm(q.counterparty), norm(q.harness)])).digest('hex').slice(0, 16);
+}
+
+const encodeCursor = (e: { at: string; action_id: string }, key: string, since: Date) => Buffer.from(JSON.stringify([e.at, e.action_id, key, since.toISOString()])).toString('base64url');
+
+/** A next_cursor: the last entry returned, the filters it belongs to, and the window start of the first page, so later pages read the same window. */
+export function decodeEntriesCursor(raw: string): { at: string; action_id: string; key: string; since: string } | null {
+  try {
+    const v = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    return Array.isArray(v) && v.length === 4 && v.every(x => typeof x === 'string') && !Number.isNaN(Date.parse(v[3])) ? { at: v[0], action_id: v[1], key: v[2], since: v[3] } : null;
+  } catch { return null; } // silent-read-ok: a cursor that does not decode is refused by the caller as invalid
+}
+
+/** ledger_entries: the caller's readable actions in a window, newest first, filtered, a page at a time. */
+export async function listLedgerEntries(engine: BrainEngine, reader: LedgerReader, query: EntriesQuery): Promise<EntriesReport> {
+  const pinned = query.cursor ? decodeEntriesCursor(query.cursor) : null;
+  const key = filterKey(query);
+  if (query.cursor && pinned?.key !== key) {
+    throw opError('invalid_params', 'This cursor belongs to a list with other filters (verb, status, counterparty or harness), so no page was read.', 'Send the cursor with the same filters as the call that returned it, or call again without a cursor.');
+  }
+  if (pinned && Date.parse(pinned.since) > query.until.getTime()) {
+    throw opError('invalid_params', 'This cursor\'s window starts after its end, so no page was read.', 'Send the next_cursor a previous ledger_entries call returned, or call again without a cursor.');
+  }
+  const q = pinned ? { ...query, since: new Date(Math.max(Date.parse(pinned.since), Date.now() - MAX_SINCE_DAYS * 86_400_000)) } : query;
+  const scope = reader.kind === 'brain' ? 'brain' : reader.kind === 'member' ? 'yours' : 'none';
+  const window = { since: q.since.toISOString(), until: q.until.toISOString() };
+  const max = q.max ?? LEDGER_SCAN_MAX;
+  const scan = await scanActions(engine, reader, q.since, q.until, max);
+  if (scan.partial) {
+    const days = Math.max(1, Math.floor((q.until.getTime() - q.since.getTime()) / 86_400_000 / 2));
+    return { state: 'partial', scope: scope as 'brain' | 'yours', ...window, entries: null, code: 'ledger_scan_too_large', scanned: scan.scanned,
+      fix: { argv: ['gbrain', 'ledger', 'entries', '--since', `${days}d`, ...filterArgv(q), '--json'], mcp: { tool: 'ledger_entries', arguments: { since: `${days}d`, ...filterArgs(q) } }, consent: [], actor: 'agent', requires_exclusive: false,
+        why: `More than ${max} actions fall in this window; a shorter since window fits in one read.` } };
+  }
+  const party = q.counterparty?.trim().toLowerCase();
+  const harness = q.harness?.trim().toLowerCase();
+  const matched = scan.rows
+    .filter(({ record: { action: a } }) => (!q.verb || a.verb === q.verb) && (!q.status || a.status === q.status)
+      && (!party || a.counterparty?.trim().toLowerCase() === party) && (!harness || a.harness?.trim().toLowerCase() === harness))
+    .map(r => ledgerEntry(r.slug, r.record))
+    .sort((x, y) => Date.parse(y.at) - Date.parse(x.at) || (x.action_id < y.action_id ? 1 : -1));
+  const after = pinned;
+  const before = (e: LedgerEntry) => !after || Date.parse(e.at) < Date.parse(after.at) || (Date.parse(e.at) === Date.parse(after.at) && e.action_id < after.action_id);
+  const rest = matched.filter(before);
+  const entries = rest.slice(0, q.limit);
+  return { state: 'complete', scope, ...window, matched: matched.length, entries, next_cursor: rest.length > q.limit ? encodeCursor(entries[entries.length - 1]!, key, q.since) : null };
 }
 
 /** Parse --since/since: <n>d, or an ISO date. */
