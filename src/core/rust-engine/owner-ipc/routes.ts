@@ -71,7 +71,7 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'listChunklessPagesWithContent', 'listConfigKeys', 'listCorpusSample', 'listEmbeddingStateRows',
   'listEnrichCandidates', 'listEntityKeyRows', 'listEvalCandidates', 'listEvalCaptureFailures', 'listFactsByEntity',
   'listFactsBySession', 'listFactsKeyset', 'listFactsSince', 'listFilesForPage', 'listIdentityDecisions',
-  'listLinkSources', 'listPages', 'listPrefixSampledPages', 'listRestrictedIdentityMembers', 'listSourceLocalPaths',
+  'listKnownNames', 'listLinkSources', 'listPages', 'listPrefixSampledPages', 'listRestrictedIdentityMembers', 'listSourceLocalPaths',
   'listStaleChunks', 'listStaleFrontmatterKeyPages', 'listStalePagesForExtraction', 'listStaleTakes',
   'listSupersessions', 'listTakes', 'livePageIdsAt', 'loadContradictionsTrend', 'pageCollapseFacts',
   'pagesLinkingTo', 'readCycleLocks', 'readEmbeddingStateCounts', 'readLedgerSource', 'readLocalWriterRow',

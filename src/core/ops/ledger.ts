@@ -2,8 +2,9 @@
  * Action ledger ops (L2): log_action records an outside action an agent took (or moves a proposed
  * one on), ledger reads the caller's totals, get_action reads one action back and ledger_entries
  * lists them, and policy_reserve checks the agent policy with its budget windows and holds the
- * amount in one locked step. Advisory, like the policy: a budget is
- * shown as advice, never enforced.
+ * amount in one locked step. A budget is advice unless the owner turned
+ * enforcement on (gbrain policy enforce enforced): then a spent budget refuses
+ * policy_budget_exhausted before anything is held.
  */
 import type { Operation, OperationContext } from './contract.ts';
 import { AGENT_VERBS, RECIPIENT_CLASSES, SPEND_PURPOSES, isAgentVerb, isRecipientClass } from '../agent-verbs.ts';
@@ -22,29 +23,30 @@ function verbOf(ctx: OperationContext, tool: string, v: unknown) {
 
 const log_action: Operation = {
   name: 'log_action',
-  description: 'After you act on the user\'s behalf outside this brain (send, spend, cancel, sign up...), record it. An amount needs evidence (the slug of a saved page that shows it) or estimated: true. Pass action_id to settle a policy_reserve hold or move a proposed action on. Keep request_id and retry with the same arguments.',
+  description: 'After you act for the user outside this brain (send, spend, cancel...), record it. An amount needs evidence (a page slug showing it) or estimated: true. action_id settles a policy_reserve hold. Retry with the same request_id.',
   params: {
     verb: { type: 'string', required: true, enum: [...AGENT_VERBS], description: 'The outside action.' },
-    summary: { type: 'string', description: 'What was done, at most 200 characters (required for a new action).' },
+    summary: { type: 'string', description: 'What was done (≤200 chars; required when new).' },
     status: { type: 'string', enum: [...ACTION_STATUSES], description: 'Default done.' },
     purpose: { type: 'string', enum: [...SPEND_PURPOSES], description: 'For spend: buy or pay.' },
-    counterparty: { type: 'string', description: 'The merchant, service or person on the other side.' },
-    harness: { type: 'string', description: 'The agent or harness that acted.' },
-    at: { type: 'string', description: 'When it happened (ISO time; default now).' },
+    counterparty: { type: 'string', description: 'Merchant, service or person.' },
+    harness: { type: 'string', description: 'The agent or harness that acted.', fullSurfaceOnly: true },
+    at: { type: 'string', description: 'When it happened (ISO time; default now).', fullSurfaceOnly: true },
     currency: { type: 'string', description: 'Three-letter code for spent or saved.' },
     spent: { type: 'number', description: 'Money spent.' },
     saved: { type: 'number', description: 'Money saved, with saved_period.' },
-    saved_period: { type: 'string', enum: [...SAVED_PERIODS], description: 'one_time, monthly or yearly (never annualized).' },
-    estimated: { type: 'boolean', description: 'true when the amount is an estimate with no evidence.' },
-    minutes_saved: { type: 'number', description: 'Minutes saved. Totalled as an estimate until the user confirms the number (gbrain ledger confirm --minutes).' },
-    evidence: { type: 'array', items: { type: 'object', properties: { ref: { type: 'string' }, note: { type: 'string' } } }, description: 'Refs to evidence: a page slug (counts as evidence when you can read it) or a URL.' },
-    approval_by: { type: 'string', enum: [...APPROVERS], description: 'Who approved it: owner, policy or none.' },
-    approval_rule: { type: 'string', description: 'The policy rule id that allowed it.' },
-    policy_revision: { type: 'string', description: 'The policy revision policy_check returned.' },
-    cost_usd: { type: 'number', description: 'What the agent run cost, as reported by the harness.' },
-    supersedes: { type: 'string', description: 'The action_id this entry corrects.' },
-    action_id: { type: 'string', description: 'An action you logged or reserved, to move it on (settles a hold).' },
+    saved_period: { type: 'string', enum: [...SAVED_PERIODS], description: 'Never annualized.' },
+    estimated: { type: 'boolean', description: 'The amount is an estimate.' },
+    minutes_saved: { type: 'number', description: 'Minutes saved; an estimate until the user confirms it.' },
+    evidence: { type: 'array', items: { type: 'object', properties: { ref: { type: 'string' }, note: { type: 'string' } } }, description: 'Page slugs (evidence when readable) or URLs.' },
+    approval_by: { type: 'string', enum: [...APPROVERS], description: 'Who approved it: owner, policy or none.', fullSurfaceOnly: true },
+    approval_rule: { type: 'string', description: 'The policy rule id that allowed it.', fullSurfaceOnly: true },
+    policy_revision: { type: 'string', description: 'The policy revision policy_check returned.', fullSurfaceOnly: true },
+    cost_usd: { type: 'number', description: 'What the agent run cost, as reported by the harness.', fullSurfaceOnly: true },
+    supersedes: { type: 'string', description: 'The action_id this entry corrects.', fullSurfaceOnly: true },
+    action_id: { type: 'string', description: 'An action you logged or reserved, to move on.' },
     request_id: { type: 'string', description: 'A UUID; reuse it only to replay the same call.' },
+    owner_only: { type: 'boolean', description: 'Readable by the owner member only.', fullSurfaceOnly: true },
   },
   callShape: '{"verb":"cancel","summary":"Cancelled the acme-example trial","counterparty":"acme-example","saved":12,"currency":"USD","saved_period":"monthly","evidence":[{"ref":"inbox/acme-example-cancel"}],"request_id":"<uuid>"}',
   scope: 'write',
@@ -63,6 +65,7 @@ const log_action: Operation = {
       saved_period: p.saved_period as LogActionInput['saved_period'], estimated: typeof p.estimated === 'boolean' ? p.estimated : undefined,
       minutes_saved: num(p.minutes_saved), evidence, approval_by: p.approval_by as LogActionInput['approval_by'], approval_rule: str(p.approval_rule),
       policy_revision: str(p.policy_revision), cost_usd: num(p.cost_usd), supersedes: str(p.supersedes), action_id: str(p.action_id), request_id: str(p.request_id),
+      ...(p.owner_only === true ? { owner_only: true } : {}),
     });
   },
 };
@@ -103,6 +106,7 @@ const policy_reserve: Operation = {
     purpose: { type: 'string', enum: [...SPEND_PURPOSES], description: 'For spend: buy or pay.' },
     harness: { type: 'string', description: 'The agent or harness that will act.' },
     request_id: { type: 'string', description: 'A UUID; reuse it only to replay the same call.' },
+    owner_only: { type: 'boolean', description: 'Label the hold readable by the owner member only.' },
   },
   callShape: '{"verb":"spend","amount":40,"currency":"USD","merchant":"acme-example","summary":"Reorder printer ink","request_id":"<uuid>"}',
   scope: 'write',
@@ -110,7 +114,7 @@ const policy_reserve: Operation = {
   idempotent: true,
   outputRedaction: { exempt: 'derived decision and budget fields from the owner-approved policy and the caller\'s readable actions; no page text' },
   cliHints: { name: 'policy-reserve', hidden: true },
-  annotations: { title: 'policy_reserve (advisory budget hold)' },
+  annotations: { title: 'policy_reserve (budget hold)' },
   handler: async (ctx, p) => {
     const verb = verbOf(ctx, 'policy_reserve', p.verb);
     const amount = typeof p.amount === 'number' ? parseLimit(`${p.amount} ${typeof p.currency === 'string' ? p.currency : ''}`) : null;
@@ -119,7 +123,7 @@ const policy_reserve: Operation = {
     const summary = str(p.summary);
     if (!summary) throw invalidParam(ctx, 'policy_reserve', 'summary', 'summary is required.', { example: 'Reorder printer ink' });
     if (ctx.dryRun) return { dry_run: true, action: 'policy_reserve', verb };
-    return policyReserve(ctx, { verb, amount, summary, merchant: str(p.merchant)?.slice(0, 200), to: p.to as never, purpose: p.purpose as never, harness: str(p.harness), request_id: str(p.request_id) });
+    return policyReserve(ctx, { verb, amount, summary, merchant: str(p.merchant)?.slice(0, 200), to: p.to as never, purpose: p.purpose as never, harness: str(p.harness), request_id: str(p.request_id), ...(p.owner_only === true ? { owner_only: true } : {}) });
   },
 };
 

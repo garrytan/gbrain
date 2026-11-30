@@ -59,7 +59,8 @@ const propose_jobs: Operation = {
     '7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same ' +
     'question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never ' +
     'summed across jobs; dollars only from the owner\'s own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job ' +
-    'at a time; propose_decide records the user\'s yes or no. An empty result carries empty.fix: what to run or tell the user.',
+    'at a time; propose_decide records the user\'s yes or no, given the job\'s offer id so it binds to the job as offered. An empty result carries ' +
+    'empty.fix: what to run or tell the user.',
   params: {
     days: { type: 'number', description: 'How many days back to look (1-90, default 7).' },
   },
@@ -88,6 +89,7 @@ const propose_decide: Operation = {
     signal: { type: 'string', required: true, enum: [...PROPOSE_SIGNALS], description: 'The job\'s signal, as propose_jobs returns it.' },
     decision: { type: 'string', required: true, enum: ['accepted', 'declined'], description: 'The user\'s answer.' },
     days: { type: 'number', description: 'The window propose_jobs listed with (1-90, default 7), so the kept estimate and pages match what the user saw.' },
+    offer: { type: 'string', description: 'The job\'s offer id from propose_jobs. On accept, a job that changed since (new mail, a closed loop, a passed meeting) is refused with propose_list_changed and nothing is recorded.' },
   },
   scope: 'write',
   annotations: { idempotentHint: true },
@@ -96,15 +98,20 @@ const propose_decide: Operation = {
     await requireOwner(ctx, 'answer');
     const { isProposeSignal } = await import('../onboard/propose.ts');
     const days = p.days;
-    if (!isProposeSignal(p.signal) || (p.decision !== 'accepted' && p.decision !== 'declined') || (days !== undefined && !(Number.isInteger(days) && (days as number) >= 1 && (days as number) <= 90))) {
-      throw opError('invalid_params', `signal must be one of ${PROPOSE_SIGNALS.join(', ')}, decision accepted or declined, and days a whole number from 1 to 90; nothing was recorded.`,
-        'Pass the signal propose_jobs returned, the user\'s answer and the days you listed with.');
+    const offer = p.offer;
+    if (!isProposeSignal(p.signal) || (p.decision !== 'accepted' && p.decision !== 'declined') || (days !== undefined && !(Number.isInteger(days) && (days as number) >= 1 && (days as number) <= 90))
+      || (offer !== undefined && !(typeof offer === 'string' && /^[0-9a-f]{12}$/.test(offer)))) {
+      throw opError('invalid_params', `signal must be one of ${PROPOSE_SIGNALS.join(', ')}, decision accepted or declined, days a whole number from 1 to 90, and offer the id propose_jobs returned; nothing was recorded.`,
+        'Pass the signal and offer propose_jobs returned, the user\'s answer and the days you listed with.');
     }
     const signal = p.signal;
     const decision = p.decision;
     const r = await guarded('propose_decide', 'whether the answer was stored is unknown (each job in propose_jobs shows its stored decision).', async () => {
-      const { answerProposal } = await import('../onboard/propose-accept.ts');
-      return answerProposal(ctx.engine, { signal, decision, days: days as number | undefined, by: ctx.remote === false ? 'cli' : 'mcp', sourceIds: await sourceIdsOf(ctx), forCaller: ctx.remote !== false });
+      const { ProposeOfferChanged, answerProposal } = await import('../onboard/propose-accept.ts');
+      return answerProposal(ctx.engine, { signal, decision, days: days as number | undefined, offer: offer as string | undefined, by: ctx.remote === false ? 'cli' : 'mcp', sourceIds: await sourceIdsOf(ctx), forCaller: ctx.remote !== false }).catch(e => {
+        if (e instanceof ProposeOfferChanged) throw opError('propose_list_changed', e.message, 'Call propose_jobs again and offer the job as it is now.');
+        throw e;
+      });
     });
     if (!r.verified) {
       throw opError('propose_answer_unverified', `${signal}: the answer did not show up in the stored state, so it is not confirmed (effects unknown).`,

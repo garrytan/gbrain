@@ -516,7 +516,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'putPage': 'pages', 'deletePage': 'pages', 'deletePages': 'pages', 'resolveSlugsByPaths': 'pages',
   'softDeletePage': 'pages', 'softDeletePages': 'pages', 'restorePage': 'pages', 'purgeDeletedPages': 'pages',
   'refreshPageBody': 'pages', 'updatePageContextualRetrievalState': 'pages', 'listPages': 'pages',
-  'findPages': 'pages', 'countPagesBy': 'pages',
+  'findPages': 'pages', 'listKnownNames': 'pages', 'countPagesBy': 'pages',
   'getAllSlugs': 'pages', 'listAllPageRefs': 'pages', 'listEntityKeyRows': 'pages', 'listPrefixSampledPages': 'pages', 'listCorpusSample': 'pages',
   'resolveSlugs': 'pages', 'findByTitleFuzzy': 'pages', 'getPageTimestamps': 'pages',
   'createVersion': 'pages', 'getVersions': 'pages', 'revertToVersion': 'pages', 'updateSlug': 'pages',
@@ -777,6 +777,10 @@ export const SQL_CASES: SqlCase[] = [
     ['effective_after', (e) => e.listPages({ effective_after: '2026-01-01' })],
     ['effective_before', (e) => e.listPages({ effective_before: '2026-01-01' })],
     ['sort', (e) => e.listPages({ sort: 'slug' })],
+  ]),
+  ...variants('listKnownNames', [
+    ['person', (e) => e.listKnownNames({ sourceIds: SRCS, types: { types: ['person'], per_source: [] } })],
+    ['remote', (e) => e.listKnownNames({ sourceIds: SRCS, types: { types: ['person', 'company'], per_source: [] }, policy: { excludePrivate: true } })],
   ]),
   ...variants('findPages', [
     ['name', (e) => e.findPages({ pattern: { kind: 'name', like: '%acme%', lead: '' }, limit: 50, excludeSlugPrefixes: [] })],

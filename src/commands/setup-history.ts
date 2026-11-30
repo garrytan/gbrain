@@ -29,6 +29,8 @@ export interface HistoryOutcome {
   version: 1; status: HistoryStatus; reason?: string; stages: HistoryStageSummary[]; sessions_found: number | null; sessions_imported: number; no_history: boolean;
   decision: { id: string; stage: 'latest' | 'range'; sessions: number; expires_at: string; accept_argv: string[]; decline_argv: string[] } | null;
   card: unknown; recall?: HistoryRecall; error?: { code: string; message: string }; exit: 0 | 1 | 10; lines: string[];
+  /** After an import: how many jobs gbrain propose ranks now, and the top one's sentence (null when the read failed). */
+  proposals?: { jobs: number; top: string | null } | null;
 }
 /** A6: whether one imported session came back for a card question's search (`gbrain query`), the read a new session makes. */
 export interface HistoryRecall { status: 'passed' | 'not_found' | 'failed'; query: string; slug?: string }
@@ -192,7 +194,21 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
           + ', so setup does not claim a new session can recall them yet.']));
     }
   }
+  if (o.sessions_imported > 0) {
+    o.proposals = proposeAfterImport(ctx.launcher, deadline);
+    if (o.proposals?.top) o.lines.push('A job this brain could take over: ' + o.proposals.top + ' See every job, priced in minutes saved: gbrain onboard --propose');
+  }
   return o;
+}
+
+/** The jobs the brain ranks now that the sessions landed: one keyless 'gbrain propose --json' child (database reads only). */
+function proposeAfterImport(launcher: string, deadline: number): HistoryOutcome['proposals'] {
+  const run = bunSpawnSync([launcher, '--brain', 'host', 'propose', '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: process.env, timeout: Math.max(0, deadline - Date.now()) + CHILD_GRACE_MS });
+  if (run.exitCode !== 0) return null;
+  try {
+    const jobs = (JSON.parse(run.stdout?.toString() ?? '') as { jobs?: Array<{ sentence?: unknown }> }).jobs ?? [];
+    return { jobs: jobs.length, top: typeof jobs[0]?.sentence === 'string' ? jobs[0].sentence : null };
+  } catch { return null; } // silent-read-ok: the job line is optional; setup's own result does not depend on it
 }
 
 /** A keyword search of the import's own source: no embedding provider sees the query, and only this import's pages count. */

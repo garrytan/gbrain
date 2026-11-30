@@ -726,6 +726,24 @@
             "<anonymous>"
           ],
           "method": "post",
+          "path": "/admin/api/policy/enforce"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "jsonParser",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/policy/approve"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "jsonParser",
+            "<anonymous>"
+          ],
+          "method": "post",
           "path": "/admin/api/revoke-client"
         },
         {
@@ -1547,6 +1565,24 @@
           ],
           "method": "post",
           "path": "/admin/api/policy/accept"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "jsonParser",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/policy/enforce"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "jsonParser",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/policy/approve"
         },
         {
           "handlers": [
