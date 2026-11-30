@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SqlEngine } from './model.ts';
@@ -15,6 +16,7 @@ import { inspectPhysicalRootRecovery, repairPhysicalRoot, type PhysicalRootRecov
 import { hardenedGitSync } from '../hardened-git.ts';
 import { readLivePassRows } from './sync-pass-row.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { existingLocalHostId, localHostIdentity, readMachineId } from './identity.ts';
 
 export { assertPhysicalRoot, isPhysicalRootMetadata, readPhysicalRootReservation } from './physical-root-record.ts';
 export interface PhysicalRootClaim { hostId: string; worktreeId?: string; coordinationPath?: string; }
@@ -201,13 +203,22 @@ export async function restampPhysicalRoot(engine: BrainEngine, binding: { worktr
   return change;
 }
 
+/** True when this process's file identity is `hostId` and was minted on this machine: a restore in place keeps both, a copy onto another machine or container does not. */
+function hostIdentityMintedHere(hostId: string): boolean {
+  if (existingLocalHostId() !== hostId) return false;
+  const minted = localHostIdentity().minted_under, machineId = readMachineId();
+  return !!minted && minted.hostname === hostname() && minted.machine_id === machineId;
+}
+
 /**
  * A checkout restored or recreated at its recorded path (a backup or snapshot restore, a container rebuilt from a
  * copy) keeps its ownership stamp and the reservation beside it, but the directory has a new inode and birth time
  * (on a new filesystem, a new device too). It is re-stamped here, under the caller's native lock, only when it is
  * provably the same checkout: the stamp and the outside-root reservation agree on token, brain, worktree, root and
- * host (the checks the relocated-root self-transfer makes); the directory is the top of a Git checkout holding the
- * commit every source bound to the worktree last synced; and, in one transaction, this host owns the active worktree
+ * host (the checks the relocated-root self-transfer makes); this host's identity file was minted on this machine (same
+ * hostname, and same machine id where either side has one), so a brain copied into another container or machine keeps
+ * the refusal; the directory is the top of a Git checkout whose HEAD contains the commit every source bound to the
+ * worktree last synced; and, in one transaction, this host owns the active worktree
  * with no transfer or topology recovery under way, the brain is the stamp's and the host binding names this root.
  * Anything else (no Git history to check, as on a repo-less brain, a different repository, a missing reservation)
  * returns null and keeps the refusal with its deliberate self-transfer exit.
@@ -219,7 +230,7 @@ export async function restampRestoredPhysicalRoot(engine: BrainEngine, binding: 
   let recovery: PhysicalRootRecovery;
   try {
     const reservation = readPhysicalRootReservation(root);
-    if (!reservation || reservation.hostId !== hostId || !readPhysicalRootStamp(root)) return null;
+    if (!reservation || reservation.hostId !== hostId || !readPhysicalRootStamp(root) || !hostIdentityMintedHere(hostId)) return null;
     recovery = inspectPhysicalRootRecovery(root, { brainId: reservation.brainId, worktreeId: binding.worktree_id, hostId, coordinationPath }, { relocated: true });
   } catch { return null; } // silent-read-ok: records that do not verify keep the caller's refusal
   const stamp = recovery.before.stamp!;
@@ -231,7 +242,7 @@ export async function restampRestoredPhysicalRoot(engine: BrainEngine, binding: 
   const git = (args: string[]) => hardenedGitSync(root, args, { timeoutMs: 10_000, maxBytes: 4096 });
   const top = git(['rev-parse', '--show-toplevel']);
   try { if (!top.ok || realpathSync(top.stdout.toString('utf8').trim()) !== root) return null; } catch { return null; } // silent-read-ok: an unresolvable top level is no proof; the refusal stands
-  if (commits.some(commit => !git(['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]).ok)) return null;
+  if (commits.some(commit => !git(['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]).ok || !git(['merge-base', '--is-ancestor', commit, 'HEAD']).ok)) return null;
   try {
     return await engine.transaction(async tx => {
       const [owner] = await tx.executeRaw<{ owner_host_id: string | null; state: string; manifest: Record<string, any> | null }>(

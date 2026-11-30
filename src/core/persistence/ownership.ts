@@ -237,7 +237,7 @@ async function lockWorktree(binding: WorktreeBinding, waitMs: number, signal: Ab
         if (restored) {
           assertPhysicalRoot(binding.local_path, identity);
           process.stderr.write(`[persistence] checkout ${binding.local_path} was restored or recreated at its recorded path; its ownership records matched this brain and worktree `
-            + `and its Git history holds the last synced commit ${restored.commits.map(c => c.slice(0, 12)).join(', ')}, so it was re-stamped.\n`);
+            + `on this machine, and its Git HEAD contains the last synced commit ${restored.commits.map(c => c.slice(0, 12)).join(', ')}, so it was re-stamped.\n`);
           return lock;
         }
         // #6501: a directory recreated (or drifted beyond tolerance) at its recorded path; fill the #5914 exit for this source.

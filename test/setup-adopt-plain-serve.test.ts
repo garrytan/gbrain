@@ -53,6 +53,21 @@ describe('gbrain setup adopts a plain gbrain serve entry of this install', () =>
     expect(readFileSync(claudeJson(b), 'utf8')).toBe(cfg);
   });
 
+  const refusedTables: Array<[string, (bin: string) => string]> = [
+    ['another binary', () => 'command = "/opt/example/gbrain"\nargs = ["serve"]\n'],
+    ['other serve arguments', (bin) => `command = ${JSON.stringify(bin)}\nargs = ["serve", "--http"]\n`],
+  ];
+  for (const [label, make] of refusedTables) test(`codex still refuses a gbrain table with ${label}`, async () => {
+    const b = box();
+    mkdirSync(codexDir(b), { recursive: true });
+    const cfg = `[mcp_servers.gbrain]\n${make(b.bin)}`;
+    writeFileSync(codexToml(b), cfg);
+    const r = await setup(b, ['codex', '--json'], DEFAULT_HOME);
+    expect(r.exitCode).toBe(1);
+    expect(r.doc).toMatchObject({ code: 'setup_owner_conflict', reason: 'unowned_entry' });
+    expect(readFileSync(codexToml(b), 'utf8')).toBe(cfg);
+  });
+
   test('codex adopts a plain serve table of this install and keeps it on --remove', async () => {
     const b = box();
     mkdirSync(codexDir(b), { recursive: true });

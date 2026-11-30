@@ -3,9 +3,8 @@
  * `gbrain reindex-code` used to stop on "This brain has no explicit embedding
  * model" and every caller that runs it after a code sync (a sync orchestrator
  * pinning the checkout afterwards) failed with it. On such a brain the rebuild
- * is the free text-and-symbol one (--no-embed); a brain whose embedding model
- * is merely unrecorded still refuses, since its stored vectors need the
- * explicit migration.
+ * is the free text-and-symbol one (--no-embed); a brain with embeddings on
+ * keeps the paid embed path and its consent gate.
  *
  * Serial: configureGateway/resetGateway mutate module-level gateway state.
  */
@@ -50,6 +49,14 @@ describe('reindex-code on a keyless brain', () => {
     expect(result.status).toBe('ok');
     expect(result.failed).toBe(0);
     expect(result.reindexed + result.skipped).toBe(1);
+  });
+
+  test('a brain with embeddings on keeps the paid embed path and its consent gate', async () => {
+    await engine.setConfig('embedding_disabled', 'false');
+    const { stdout, stderr } = await capture(() => runReindexCodeCli(engine, ['--force', '--yes']));
+    expect(stderr).toContain('[consent] reindex-code');
+    expect(stderr).not.toContain('Embeddings are disabled on this brain');
+    expect(stdout).toContain('1 failed');
   });
 
   test('the CLI says so and skips the paid confirmation', async () => {

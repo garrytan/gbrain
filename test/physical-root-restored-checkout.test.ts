@@ -1,14 +1,15 @@
 /**
  * A checkout restored at its recorded path (a backup or snapshot restore, a container rebuilt from a copy) is a new
- * directory carrying its own ownership stamp and the reservation beside it. When its Git history holds the commit the
- * brain last synced from it, the next managed write re-stamps it and goes on; a different repository or a checkout
- * the brain never synced keeps the refusal and its deliberate self-transfer exit, and a caller that cannot verify
- * database ownership re-stamps nothing.
+ * directory carrying its own ownership stamp and the reservation beside it. When its Git HEAD contains the commit the
+ * brain last synced from it, the next managed write re-stamps it and goes on; a different repository, a checkout the
+ * brain never synced, a HEAD behind the synced commit, a prepared self-transfer and a host identity minted on another
+ * machine keep the refusal and its deliberate self-transfer exit, and a caller that cannot verify database ownership
+ * re-stamps nothing.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -17,6 +18,7 @@ import { runPersistenceAdministration } from '../src/core/persistence/administra
 import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { readPhysicalRootReservation, readPhysicalRootStamp } from '../src/core/persistence/physical-root-record.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { localHostIdentity } from '../src/core/persistence/identity.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { reviewedWriterIntent } from './helpers/writer-admin-intent.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -92,6 +94,27 @@ for (const kind of testBackends()) describe(`checkout restored at its recorded p
 
   test('a checkout with no Git history keeps the refusal', () => fixture(async f => {
     restoreRoot(f.root, copy => rmSync(join(copy, '.git'), { recursive: true }));
+    await expect(acquireWorktree(f.binding, 0, undefined, engine)).rejects.toMatchObject({ code: 'recovery_required', detail: 'physical_root_directory_changed' });
+  }));
+
+  test('a restore whose HEAD is behind the synced commit keeps the refusal', () => fixture(async f => {
+    const later = commitRepo(f.root, 'later.md', 'Synced after the backup');
+    await engine.executeRaw('UPDATE sources SET last_commit=$2 WHERE id=$1', [f.source, later]);
+    restoreRoot(f.root, copy => { git(copy, 'branch', '-q', 'kept', later); git(copy, 'reset', '-q', '--hard', f.head); });
+    await expect(acquireWorktree(f.binding, 0, undefined, engine)).rejects.toMatchObject({ code: 'recovery_required', detail: 'physical_root_directory_changed' });
+  }));
+
+  test('a restore during a prepared self-transfer keeps the refusal', () => fixture(async f => {
+    restoreRoot(f.root);
+    await engine.executeRaw(`UPDATE persistence_worktrees SET manifest=COALESCE(manifest,'{}'::jsonb) || '{"self_transfer":true}'::jsonb WHERE id=$1::uuid`, [f.binding.worktree_id]);
+    await expect(acquireWorktree(f.binding, 0, undefined, engine)).rejects.toMatchObject({ code: 'recovery_required', detail: 'physical_root_directory_changed' });
+  }));
+
+  test('a brain whose host identity was minted on another machine keeps the refusal', () => fixture(async f => {
+    const identity = localHostIdentity();
+    const file = JSON.parse(readFileSync(identity.path, 'utf8'));
+    writeFileSync(identity.path, JSON.stringify({ ...file, minted_under: { ...file.minted_under, hostname: 'another-host.example' } }));
+    restoreRoot(f.root);
     await expect(acquireWorktree(f.binding, 0, undefined, engine)).rejects.toMatchObject({ code: 'recovery_required', detail: 'physical_root_directory_changed' });
   }));
 
