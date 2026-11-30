@@ -156,7 +156,9 @@ record, so no removed text stays in a live keyword record. A document with more 
 (`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 512 pending records of 512 postings) is not staged
 either: its write goes to the postings at once. On a store with one writer neither is a document whose pending record
 would be over 32 KiB (`STAGE_MAX_BYTES`), so the pre-fold's decode cache, which keeps each pending record three times,
-holds about 50 MiB at most with 512 records pending. A document's effective postings are its pending set when it has one, else its
+holds about 50 MiB at most with 512 records pending. That bound covers the records this build stages on one writer:
+records staged with concurrent writers, or by a format-14 build before the upgrade, can be wider, and the cache holds
+more until they retire. A document's effective postings are its pending set when it has one, else its
 postings. Every reader of the postings (`Postings::read`, the basename and title-trigram reads) drops the pending
 documents from the posting lists, ignores their forward records and adds their pending entries, so each member answers
 exactly as when every write rewrote its postings. A build batch writes a document's postings directly and drops its

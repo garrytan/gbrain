@@ -73,7 +73,11 @@
 //! The [`Hint`]'s cache keeps each pending record three times (its bytes, its decoded postings
 //! and its sorted posting keys). A store with one writer stages no record over
 //! `pending::STAGE_MAX_BYTES` (32 KiB), so with `pending::SW_PENDING_LIMIT` records pending the
-//! cache holds about 50 MiB of text at most; a wider document writes its postings at once.
+//! cache holds about 50 MiB of text at most; a wider document writes its postings at once. The
+//! bound covers the records this build stages on one writer. Records a store with concurrent
+//! writers staged, or a format-14 build staged before the upgrade, can be wider (up to
+//! `STAGE_MAX_POSTINGS` postings each), and until they retire the cache can hold more (about
+//! 90 MiB for 60 such records of 512 terms of 1 KiB).
 //!
 //! The [`Hint`] is a cache only. Its decoded sets are checked byte for byte against what the
 //! write reads and its waiting retirements are checked key by key: a stale hint costs time, never
