@@ -35,7 +35,7 @@ import { withEnv } from '../helpers/with-env.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { writerAdminState } from '../../src/core/persistence/admin-intent.ts';
 import { runPersistenceAdministration } from '../../src/core/persistence/administration.ts';
-import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
+import { disposePersistenceConsumer, persistenceConsumerConfig } from '../../src/core/persistence/service.ts';
 import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
 import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
 import { hostIdFor, readLocalWriter } from '../../src/core/persistence/identity.ts';
@@ -246,6 +246,9 @@ describe('managed claims on a Rust brain, hold kept for users', () => {
       params: { slug: 'notes/mira-example', content: '---\ntype: note\ntitle: Mira Example\n---\nWorks at widget-co.\n', request_id } }).catch(() => null);
     const claimed = await claimNextWrite(engine, host, 30_000);
     await engine.transaction(async tx => { await tx.lockPersistenceCounters(KEYS); await completeWrite(tx, (await tx.lockWriteRequest(claimed!.id))!, 'committed', {}); });
+    // The staged effect is the case's alone: no owner pass of this process runs beside it. A live owner's effect drain
+    // would run the queued withdrawal itself (effects.ts runEffectPass, effect-targets.ts) once the hold lifts.
+    expect(persistenceConsumerConfig(engine)).toBeUndefined();
     const incarnation = (await engine.readSourceMembership('work'))!.incarnation;
     await engine.insertPublicationEffects({ requestId: claimed!.id, revision: null, sourceId: 'work', sourceIncarnation: incarnation, worktreeId: await worktreeOf(engine),
       effects: [{ kind: 'withdrawal-mirror', data: {} }] });
