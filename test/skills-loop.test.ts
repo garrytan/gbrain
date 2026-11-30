@@ -58,6 +58,13 @@ describe('routing', () => {
     expect(routeCommand('skills', ['index', 'build']).command).toBe('skill-resolver');
   });
 
+  test('the loop verbs are taken before the skill resolver takes every other verb (skill saves)', () => {
+    expect(routeCommand('skills', ['check']).command).toBe('skills-loop');
+    expect(routeCommand('skills', ['saved']).command).toBe('skill-resolver');
+    expect(routeCommand('skills', ['list']).command).toBe('skills');
+    expect(routeCommand('skills', ['frobnicate']).command).toBe('skill-resolver');
+  });
+
   test('a planned verb exits 2 with skills_subcommand_unavailable', () => {
     const { env } = sandbox();
     const r = cli(env, ['skills', 'undo', 'x', '--json']);
