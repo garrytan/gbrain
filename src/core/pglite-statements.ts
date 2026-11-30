@@ -236,10 +236,15 @@ function changesTransactionMode(sql: string): boolean {
   return first === 'DO' || /set_config/i.test(sql);
 }
 
-/** A statement that ends a transaction, after any leading trivia: a stale-plan failure here has already ended it, so it is never retried. */
-function endsTransaction(sql: string): boolean {
+/**
+ * A statement whose stale-plan failure (0A000, 26000) must be reported, never retried, after any leading trivia: one that
+ * ends a transaction (the failure has already ended it, so a second run on the idle connection would report a rolled-back
+ * batch as saved), and CALL or DO, which can COMMIT part of their work before failing (a second run would commit it twice).
+ */
+function neverRetried(sql: string): boolean {
   const [first, next] = keywordAt(sql, 0);
-  return TRANSACTION_END_KEYWORDS.has(first) || (first === 'PREPARE' && isPrepareTransaction(sql, next));
+  return TRANSACTION_END_KEYWORDS.has(first) || first === 'CALL' || first === 'DO'
+    || (first === 'PREPARE' && isPrepareTransaction(sql, next));
 }
 
 type Execute = <R>(sql: string, params?: unknown[]) => Promise<R[]>;
@@ -395,7 +400,8 @@ export class PgliteStatementCache {
       catch (error) {
         if (!STALE_STATEMENT.has(String((error as { code?: unknown }).code))) throw error;
         this.forget(sql);
-        if (inTransaction) throw error;
+        // Only an autocommit statement that kept nothing is sent again; see reservedStatement.
+        if (inTransaction || neverRetried(sql) || db.isInTransaction()) throw error;
         result = await this.execute(sql, params);
       }
       if (!inTransaction) await db.syncToFs();
@@ -512,8 +518,8 @@ export class PgliteStatementCache {
       this.forget(sql);
       // Inside the caller's own transaction the error has already aborted it: report it, as a transaction handle does.
       // In autocommit nothing ran, so a fresh Parse retries it, as the root handle does. A failed COMMIT has already
-      // rolled its transaction back, so it is reported, never sent again on the idle connection.
-      if (endsTransaction(sql) || (this.db as ExclusiveDatabase).isInTransaction()) throw error;
+      // rolled its transaction back, and a CALL or DO may have committed part of its work, so those are reported (neverRetried).
+      if (neverRetried(sql) || (this.db as ExclusiveDatabase).isInTransaction()) throw error;
       return this.execute(sql, params);
     }
   }
