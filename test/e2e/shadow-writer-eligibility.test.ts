@@ -336,15 +336,16 @@ d('writer observations on Postgres', () => {
     expect((await read()).unclaimed_writer_last_seen).toBeNull();
   }, 60_000);
 
-  test('a coverage gap moves unclaimed_writer_last_seen after it leaves the 7-day count, and not once it is older than the 14 days', async () => {
+  test('a coverage gap moves coverage_gap_last_seen after it leaves the 7-day count, and not once it is older than the 14 days', async () => {
     const at = new Date(Date.now() - 10 * 86_400_000);
     await engine.executeRaw(`INSERT INTO engine_writer_coverage_gaps (created_at, code, backend_pid) VALUES ($1::timestamptz, '55P03', 945)`, [at.toISOString()]);
     await engine.executeRaw(`INSERT INTO engine_writer_coverage_gaps (created_at, code, backend_pid) VALUES ($1::timestamptz, '55P03', 946)`, [new Date(Date.now() - 20 * 86_400_000).toISOString()]);
     const out = await readWriterEvidence(engine, new Date(Date.now() - 7 * 86_400_000), false, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000));
     expect(out.gaps).toBe(0); // criterion 11's 7-day count no longer sees it
-    expect(Date.parse(out.unclaimed_writer_last_seen!)).toBe(at.getTime());
+    expect(Date.parse(out.coverage_gap_last_seen!)).toBe(at.getTime());
+    expect(out.unclaimed_writer_last_seen).toBeNull();
     await engine.executeRaw(`DELETE FROM engine_writer_coverage_gaps WHERE backend_pid = 945`);
-    expect((await readWriterEvidence(engine, new Date(Date.now() - 7 * 86_400_000), false, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000))).unclaimed_writer_last_seen).toBeNull();
+    expect((await readWriterEvidence(engine, new Date(Date.now() - 7 * 86_400_000), false, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000))).coverage_gap_last_seen).toBeNull();
   }, 60_000);
 
   // Criterion 5 from the evidence this read returns, at a fixed time after the opt-in override (a 14-day window that opens 2026-11-27T00:00Z).

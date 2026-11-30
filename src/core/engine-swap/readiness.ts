@@ -89,8 +89,10 @@ export interface ShadowStatus {
     legacy_write_writers?: number;
     /** The last time a writer whose write meter missed the warm transaction's writes (write_protocol below 3) was seen writing; null when none (criterion 5). */
     old_counter_last_seen?: string | null;
-    /** The last time a writing session no process of this build claimed was seen, or a trigger coverage gap was recorded; null when none (criterion 5, no first-count cutoff). */
+    /** The last time a writing session no process of this build claimed and no older row names was seen; null when none (criterion 5, no first-count cutoff). */
     unclaimed_writer_last_seen?: string | null;
+    /** The newest trigger coverage gap recorded in the write bar's window; null when none (criterion 5, no first-count cutoff, no refresh slack). */
+    coverage_gap_last_seen?: string | null;
     team_brain?: boolean;
     preview_target?: boolean;
   };
@@ -383,10 +385,16 @@ function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check 
       return untrusted(`no evidence: a gbrain process of an earlier build, whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after or less than 10 minutes before this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
     }
     // A session no process of this version claimed, or a coverage gap, names no build: its writes may be uncounted whenever they happened.
+    // A session's last_seen refreshes at most once per OBSERVATION_REFRESH_MS, so it may have written until that long after; a gap's time is exact.
     const unclaimed = r.peek<string | null>('eligibility.unclaimed_writer_last_seen');
     const unclaimedAt = typeof unclaimed === 'string' ? Date.parse(unclaimed) + OBSERVATION_REFRESH_MS : Number.NaN;
     if (Number.isFinite(unclaimedAt) && unclaimedAt >= windowStart) {
-      return untrusted(`no evidence: a writing session no process of this version claimed, or a writer trigger coverage gap, was seen at ${unclaimed}, so its writes may be missing from the write count; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
+      return untrusted(`no evidence: a writing session no process of this version claimed was seen at ${unclaimed}, so its writes may be missing from the write count; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
+    }
+    const gap = r.peek<string | null>('eligibility.coverage_gap_last_seen');
+    const gapAt = typeof gap === 'string' ? Date.parse(gap) : Number.NaN;
+    if (Number.isFinite(gapAt) && gapAt >= windowStart) {
+      return untrusted(`no evidence: a writer trigger coverage gap was recorded at ${gap}, so writes may be missing from the write count; the check opens once that time is older than the ${bar.window_days}-day window`);
     }
     const how = describeWriteBar(bar);
     const fails: string[] = [];

@@ -432,8 +432,7 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
 
     test('a trigger coverage gap 7 to 14 days old, before the first marked line: missing', () => {
       const h = sparse();
-      // The evidence read folds the newest gap's time into the same field as an unclaimed session.
-      const row = criterion5(withUnclaimed(h, daysAgo(10, 9)), NOW);
+      const row = criterion5({ ...status(h, 100), eligibility: { old_counter_last_seen: null, unclaimed_writer_last_seen: null, coverage_gap_last_seen: daysAgo(10, 9) } as ShadowStatus['eligibility'] }, NOW);
       expect(row.state).toBe('missing');
       expect(row.detail).toContain('coverage gap');
     });

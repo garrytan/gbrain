@@ -36,8 +36,10 @@ export interface EligibilityFields {
   legacy_write_writers?: number;
   /** The last time, in the write bar's longest window, a writer whose write meter missed the warm transaction's writes (write_protocol below 3) was seen writing; null when none. Criterion 5 reads it. */
   old_counter_last_seen?: string | null;
-  /** The last time, in that window, a writing session no process of this build claimed was seen, or a trigger coverage gap was recorded; null when none. Criterion 5 reads it with no first-count cutoff. */
+  /** The last time, in that window, a writing session no process of this build claimed and no older row names was seen; null when none. Criterion 5 reads it with no first-count cutoff. */
   unclaimed_writer_last_seen?: string | null;
+  /** The newest trigger coverage gap recorded in that window; null when none. Criterion 5 reads it as recorded, with no first-count cutoff. */
+  coverage_gap_last_seen?: string | null;
   team_brain: boolean;
   preview_target: boolean;
 }
@@ -132,5 +134,5 @@ export async function buildEligibilityStatus(input: EligibilityInput): Promise<E
   }
   const source = input.source ?? planAsWrittenSource(input.dir);
   const unknown = ev.legacy_write_writers + (epochRead.kind === 'unreadable' ? 1 : 0) + ev.unresolved + ev.gaps + ev.unhooked + ev.uncovered_roles + source.unknownPaths(since) + coverageBreaks(input.state, since) + (stateDisagrees ? 1 : 0) + (stateMissing ? 1 : 0);
-  return { eligibility: { writer_hosts_7d: ev.hosts, unknown_writer_paths: unknown, legacy_write_writers: ev.legacy_write_writers, old_counter_last_seen: ev.old_counter_last_seen, unclaimed_writer_last_seen: ev.unclaimed_writer_last_seen, ...fields } };
+  return { eligibility: { writer_hosts_7d: ev.hosts, unknown_writer_paths: unknown, legacy_write_writers: ev.legacy_write_writers, old_counter_last_seen: ev.old_counter_last_seen, unclaimed_writer_last_seen: ev.unclaimed_writer_last_seen, coverage_gap_last_seen: ev.coverage_gap_last_seen, ...fields } };
 }
