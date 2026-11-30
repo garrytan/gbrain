@@ -35,18 +35,12 @@ const asWorld = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCa
 const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, fn));
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?/g;
-/**
- * Keys a write request row carries that this case does not compare: `terminal_reservation` after commit is 7978 on PGLite
- * and 16384 on the embedded Rust arm for the same put_page (a write-side difference of the engines, not of the served
- * route; reported to the lane lead 2026-11-29).
- */
-const UNCOMPARED = new Set(['terminal_reservation']);
-/** Keys in byte order, null and absent fields made one (the Rust store omits a null column), uncompared keys dropped. */
+/** Keys in byte order, null and absent fields made one (the Rust store omits a null column). */
 function canonical(value: unknown): unknown {
   if (value instanceof Date) return value.toISOString();
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).filter(([k, v]) => v != null && !UNCOMPARED.has(k)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    return Object.fromEntries(Object.entries(value).filter(([, v]) => v != null).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([k, v]) => [k, canonical(v)]));
   }
   return value;
@@ -62,7 +56,7 @@ function scrub(value: unknown, names: Map<string, string>): unknown {
 
 parityTest('a remote caller reads the persistence rows, write grants, slug fence and write requests of a remote write as the in-process read does', {
   methods: ['putPage', 'insertOauthClient', 'readSourceMembership', 'readLedgerSource', 'readJournalLimitRows', 'readManagedModeRows', 'getWorktreeBinding',
-    'readAccessTokenWriteGrant', 'readOAuthClientWriteGrant', 'readWriterSlugFence', 'readWriteRequestsByRequestIds'],
+    'readAccessTokenWriteGrant', 'readOAuthClientWriteGrant', 'readWriterSlugFence', 'readWriteRequestsByRequestIds', 'readRequestEffects'],
   timeout: 240_000,
 }, async (engine: BrainEngine, backend) => {
   await createSource(engine, backend, 'work');
@@ -83,6 +77,17 @@ parityTest('a remote caller reads the persistence rows, write grants, slug fence
     bound_slug_prefixes: ['notes/*'], delegated_slug_prefixes: ['notes/shared/*'] });
   await engine.insertOauthClient({ client_id: 'client-deleted', client_name: 'deleted', scope: 'read write', source_id: 'work', deleted_at: new Date('2026-02-01T00:00:00Z') });
   const [mine, other] = writers as [{ id: string; requestId: string }, { id: string; requestId: string }];
+  // A request keeps its whole terminal reservation while an effect is unfinished and trues it down when the last one
+  // commits (COMPLETE_WRITE_SQL). put_page answers before the resident consumer drains its embedding and links effects,
+  // and on the Rust arm that drain is still queued when the call returns, so wait until both requests have settled.
+  for (const w of writers) {
+    const [row] = await engine.readWriteRequestsByRequestIds('legacy_token', w.id, [w.requestId]) as Array<{ id: string }>;
+    const deadline = Date.now() + 60_000;
+    while ((await engine.readRequestEffects(row!.id)).some(e => e.state !== 'committed')) {
+      if (Date.now() > deadline) throw new Error(`effects of ${w.requestId} did not settle in 60 s`);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
   const unknown = 'c0000000-0000-4000-8000-0000000000c9';
   const read = async () => ({
     membership: { work: await engine.readSourceMembership('work'), elsewhere: await engine.readSourceMembership('elsewhere'), missing: await engine.readSourceMembership('no-such-source') },
