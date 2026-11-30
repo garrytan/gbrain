@@ -5,7 +5,7 @@
  * harness loads, so gbrain skills undo works with or without gskills or git.
  * index.jsonl lists the versions oldest first; blobs/<sha256> holds each file
  * once. Bounded per skill: the newest VERSIONS_KEEP distinct versions, and
- * none older than VERSIONS_MAX_AGE_DAYS except the newest. Engine-free.
+ * none older than VERSIONS_MAX_AGE_DAYS except the newest two. Engine-free.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -35,13 +35,15 @@ export function readVersions(name: string, env: NodeJS.ProcessEnv): VersionEntry
   return readFileSync(p, 'utf8').split('\n').flatMap(l => { try { const e = JSON.parse(l) as VersionEntry; return typeof e.inventory_sha256 === 'string' && Array.isArray(e.files) ? [e] : []; } catch { return []; } });
 }
 
-/** The versions kept: the newest VERSIONS_KEEP distinct ones (the newest five entries of each), none older than the age limit except the newest entry. */
+/** The versions kept: the newest VERSIONS_KEEP distinct ones (the newest five entries of each), none older than the age limit except the newest entry of the two newest versions, so the copy a write just replaced stays. */
 export function pruneVersions(entries: readonly VersionEntry[], now: Date): VersionEntry[] {
   const minAt = now.getTime() - VERSIONS_MAX_AGE_DAYS * 86_400_000;
   const kept = new Set<string>();
   for (const e of [...entries].reverse()) if (kept.size < VERSIONS_KEEP) kept.add(e.inventory_sha256);
+  const exempt: number[] = [];
+  for (let i = entries.length - 1; i >= 0 && exempt.length < 2; i--) if (!exempt.some(j => entries[j].inventory_sha256 === entries[i].inventory_sha256)) exempt.push(i);
   const seen = new Map<string, number>();
-  return entries.filter((e, i) => i === entries.length - 1 || (kept.has(e.inventory_sha256) && Date.parse(e.at) >= minAt))
+  return entries.filter((e, i) => exempt.includes(i) || (kept.has(e.inventory_sha256) && Date.parse(e.at) >= minAt))
     .reverse().filter(e => { const n = (seen.get(e.inventory_sha256) ?? 0) + 1; seen.set(e.inventory_sha256, n); return n <= 5; }).reverse();
 }
 
@@ -71,7 +73,7 @@ export function lockSkill(name: string, env: NodeJS.ProcessEnv): { release(): vo
 /** Store the folder's current files as one version (the event says why) and return its entry. */
 export function snapshotSkill(name: string, liveDir: string, event: VersionEvent, env: NodeJS.ProcessEnv, extra: { restored_from?: string; now?: Date } = {}): VersionEntry {
   const ring = ringDir(name, env);
-  const inv = skillInventory(liveDir);
+  const inv = skillInventory(liveDir, { live: true });
   if (inv.lint.some(l => l.level === 'error' && l.code !== 'skill_file_unscannable')) throw new SkillCheckError('skill_activate_conflict', liveDir + ' holds a symlink or more files than a skill may, so gbrain cannot keep a copy of it.', 'Fix what gbrain skills check ' + liveDir + ' --json lists under lint, then run the command again.');
   mkdirSync(join(ring, 'blobs'), { recursive: true, mode: 0o700 });
   const lock = acquireNativeLockSync(join(ring, '.lock'), { timeoutMs: 5000 });

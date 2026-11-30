@@ -68,16 +68,16 @@ export class SkillCheckError extends Error {
 
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 
-/** Every regular file under dir (dot entries and node_modules skipped), bounded; a symlink or an oversize tree is a lint error, never followed. */
+/** Every regular file under dir (dot entries and node_modules skipped; with live, the optimizer's own top-level skillopt/ too), bounded; a symlink or an oversize tree is a lint error, never followed. */
 /** Reads each file once; contents holds those exact bytes, so lint, the secret scan and the copy all see what was hashed. */
-export function skillInventory(dir: string): { files: InventoryFile[]; lint: LintFinding[]; contents: Map<string, Buffer> } {
+export function skillInventory(dir: string, opts: { live?: boolean } = {}): { files: InventoryFile[]; lint: LintFinding[]; contents: Map<string, Buffer> } {
   const files: InventoryFile[] = [];
   const contents = new Map<string, Buffer>();
   const lint: LintFinding[] = [];
   let total = 0;
   const walk = (d: string, depth: number) => {
     for (const ent of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (ent.name.startsWith('.') || ent.name === 'node_modules') continue;
+      if (ent.name.startsWith('.') || ent.name === 'node_modules' || (opts.live && depth === 0 && ent.name === 'skillopt')) continue;
       const p = join(d, ent.name);
       const rel = relative(dir, p);
       if (ent.isSymbolicLink()) { lint.push({ code: 'skill_file_symlink', level: 'error', message: rel + ' is a symlink; a skill folder holds regular files only.' }); continue; }
