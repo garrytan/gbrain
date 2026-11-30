@@ -72,6 +72,8 @@ export interface SessionCallsContext {
   afterCommit?(position: { sequence: number; index: number } | null): Promise<Error | null>;
   /** True while an ordinary call of this connection holds `id` (admitted or still being prepared, session.ts). */
   callOpen?(id: number): boolean;
+  /** True while a call frame with `id` waits to be prepared (session.ts): a transaction frame does not wait behind it. */
+  callQueued?(id: number): boolean;
 }
 
 export function sessionCalls(ctx: SessionCallsContext) {
@@ -233,7 +235,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
   const onTxnFrame = (frame: Record<string, unknown>) => {
     const id = Number(frame.id);
     if (refusedReusedId(id, 'transaction')) return;
-    if (ctx.callOpen?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }
+    if (ctx.callOpen?.(id) || ctx.callQueued?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }
     const op = frame.op;
     // Begin and commit do work: once the credential stopped working they refuse, and a commit rolls back instead
     // (review G2). Rollback always runs, so cleanup never needs a working credential.

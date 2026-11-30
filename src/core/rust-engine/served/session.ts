@@ -199,11 +199,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   let authenticating = false;
   let preauthCounted = false;
   let closed = false;
-  // Frames are handled in arrival order: a call whose preparation waits (a position, nothing else) holds back later
-  // frames of the same connection, as one FIFO lane does on the owner.
+  // Call frames prepare in arrival order (a position wait holds back later calls, as one FIFO lane on the owner).
   let chain: Promise<void> = Promise.resolve();
   // Calls whose preparation has not reached the dispatcher yet, so a cancel can still stop them.
   const preparing = new Map<number, AbortController>();
+  const queued = new Map<number, number>(); // call frames in the chain by id, from arrival: a transaction frame checks them
   let follower: PrimaryFollowerSession | null = null;
   let recheckTimer: ReturnType<typeof setInterval> | null = null;
   let helloTimer: ReturnType<typeof setTimeout> | null = null;
@@ -436,7 +436,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
 
   // Returning callbacks and transactions over the wire (session-calls.ts).
   const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, onTxnFrame, closeCalls } = sessionCalls({
-    side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id),
+    side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id),
     afterCommit: position => replica.afterCommit(position),
   });
 
@@ -453,10 +453,10 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     }
     switch (frame.t) {
       case 'call': case 'fn': {
-        const id = Number(frame.id);
+        const id = Number(frame.id); queued.set(id, (queued.get(id) ?? 0) + 1);
         chain = chain.then(() => prepareCall(frame, tail, bytes)).catch(error => {
           replyDirect(id, String(frame.t === 'fn' ? frame.name : frame.member), error);
-        });
+        }).finally(() => { const left = queued.get(id)! - 1; if (left > 0) queued.set(id, left); else queued.delete(id); });
         return;
       }
       case 'cancel': {
@@ -466,7 +466,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
-      case 'txn': chain = chain.then(() => onTxnFrame(frame)).catch(error => replyDirect(Number(frame.id), 'transaction', error)); return; // behind the calls sent before it
+      case 'txn': onTxnFrame(frame); return; // at once: a call frame sent before it holds its id from arrival (queued)
       case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)
