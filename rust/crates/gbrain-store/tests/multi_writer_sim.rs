@@ -1365,6 +1365,21 @@ impl KvWrite for RecWrite {
         self.blind(key);
         self.inner.add_i64(key, delta)
     }
+    fn add_u64_be(&mut self, key: &[u8], delta: u64) -> Result<(), StoreError> {
+        self.blind(key);
+        self.inner.add_u64_be(key, delta)
+    }
+    fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<(), StoreError> {
+        self.blind(key);
+        self.inner.add_i64_or_remove(key, delta)
+    }
+    fn set_key_wait_guard(
+        &mut self,
+        give_up: gbrain_store::kv::KeyWaitGuard,
+        deadline: Option<std::time::Instant>,
+    ) {
+        self.inner.set_key_wait_guard(give_up, deadline)
+    }
     fn counter_below(&mut self, key: &[u8], cap: i64) -> Result<Option<i64>, StoreError> {
         self.blind(key);
         self.inner.counter_below(key, cap)

@@ -700,3 +700,115 @@ fn combined_counter_calls_match_the_calls_one_after_the_other() {
         }
     }
 }
+
+/// A retry never takes a key after its deadline, even a key that is free by then: it ends
+/// `timeout` (reason `key_wait`) and holds nothing, as a wait for a held key does.
+#[test]
+fn a_free_key_is_not_taken_after_the_deadline() {
+    let kv = crate::test_support::occ_kv();
+    let past = std::time::Instant::now();
+    let err = kv
+        .begin_write_locked_until(&locked(COUNT), Some(past))
+        .err()
+        .expect("a key was taken after the deadline");
+    assert_eq!(err.code, crate::error::TIMEOUT);
+    assert!(!kv.shared.locks.busy_key(COUNT));
+}
+
+/// A multi-user brain on `kv`, which the test keeps so it can reach the key locks.
+fn mu_store_on(kv: &std::sync::Arc<OccKv>) -> crate::Store {
+    crate::Store::open_kv(
+        kv.clone(),
+        std::sync::Arc::new(crate::env::SystemEnv),
+        crate::OpenOptions {
+            multiuser: true,
+            ..crate::OpenOptions::default()
+        },
+    )
+    .unwrap()
+}
+
+/// A write whose admission wait reached the call's deadline commits nothing, even when the holder
+/// ends after the deadline and before the retry queues for the key: the retry does not run.
+#[test]
+fn a_write_whose_admission_wait_reached_the_deadline_commits_nothing_when_the_key_frees() {
+    let kv = std::sync::Arc::new(crate::test_support::occ_kv());
+    let s = mu_store_on(&kv);
+    s.write(|w| w.add_i64(COUNT, 3)).unwrap();
+    let mut holder = Some(kv.begin_write_locked(&locked(COUNT)).unwrap());
+    let mut runs = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+    let got = crate::call_context::with_deadline(Some(deadline), || {
+        s.write(|w| {
+            runs += 1;
+            let admitted = w.counter_below(COUNT, 64);
+            // The holder ends past the deadline, before the retry queues for the key.
+            holder.take();
+            admitted?;
+            w.put(b"ypage/late", b"late")
+        })
+    });
+    assert_eq!(got.map_err(|e| e.code), Err(crate::error::TIMEOUT));
+    assert_eq!(runs, 1, "the write ran again after its deadline");
+    assert_eq!(kv.snapshot().unwrap().get(b"ypage/late").unwrap(), None);
+    assert_eq!(le(&kv, COUNT), Some(3));
+}
+
+/// An admission in a transaction whose layer holds the counter key in another encoding (here a
+/// raise) decides on the value with the layers applied, but still waits for an owner in line for
+/// the key first, here until its deadline, instead of reading ahead of the line.
+#[test]
+fn a_transaction_admission_over_another_encoding_does_not_pass_a_waiter_in_line() {
+    let kv = std::sync::Arc::new(crate::test_support::occ_kv());
+    let s = mu_store_on(&kv);
+    s.write(|w| w.add_i64(COUNT, 3)).unwrap();
+    {
+        let mut table = kv.shared.locks.table.lock().unwrap();
+        kv.shared.locks.join_line(&mut table, COUNT, 0);
+    }
+    let t = s
+        .begin_bound(crate::transactions::TxnOptions {
+            mode: crate::transactions::TxnMode::Optimistic,
+            ..crate::transactions::TxnOptions::default()
+        })
+        .unwrap();
+    let start = std::time::Instant::now();
+    let got = crate::call_context::with_deadline(
+        Some(start + std::time::Duration::from_millis(100)),
+        || {
+            t.write(|w| {
+                w.raise_counter(COUNT, 0)?;
+                w.counter_below(COUNT, 64)
+            })
+        },
+    );
+    assert_eq!(got.map_err(|e| e.code), Err(WRITE_CONFLICT));
+    assert!(start.elapsed() >= std::time::Duration::from_millis(90));
+    {
+        let mut table = kv.shared.locks.table.lock().unwrap();
+        kv.shared.locks.leave_line(&mut table, COUNT, 0);
+    }
+}
+
+/// A refusal over another encoding at the key (this write's own raise) that had to wait for a
+/// holder read a value the holder may have changed: it ends with a conflict, as any refusal that
+/// waited does.
+#[test]
+fn a_refusal_over_another_encoding_that_waited_for_a_holder_is_a_conflict() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 100).unwrap();
+    seed.commit().unwrap();
+    let mut holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    let mut w = kv.begin_write().unwrap();
+    w.raise_counter(COUNT, 0).unwrap();
+    std::thread::scope(|sc| {
+        sc.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            holder.put(COUNT, &5i64.to_le_bytes()).unwrap();
+            holder.commit().unwrap();
+        });
+        let got = w.counter_below(COUNT, 64);
+        assert_eq!(got.map_err(|e| e.code), Err(WRITE_CONFLICT));
+    });
+}

@@ -465,7 +465,7 @@ mod tests {
             ("leases_tests.rs", 3),
             ("lib.rs", 7),
             ("occ_kv.rs", 8),
-            ("occ_kv_counter_tests.rs", 59),
+            ("occ_kv_counter_tests.rs", 64),
             ("page_body/purge_record.rs", 1),
             ("redb_kv.rs", 9),
             ("seed/v0_60_766_tests.rs", 1),
