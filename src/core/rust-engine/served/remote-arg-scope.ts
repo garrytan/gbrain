@@ -62,8 +62,13 @@ type Grant = ReadonlySet<string>;
  * it keeps), or the answer given without a read.
  */
 type Verdict = { args: unknown[]; mapRow?: (row: Raw) => Raw; keep?: (row: Raw) => boolean; mapAnswer?: (answer: unknown) => unknown } | { empty: unknown };
-/** One member's scope for a remote caller with source grant `grant`. */
-type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[]) => Promise<Verdict> | Verdict;
+/**
+ * The route a call came by: `served` (the served wire, the default) or `socket` (the owner socket, which only processes
+ * of the brain host's own user reach).
+ */
+export type CallRoute = 'served' | 'socket';
+/** One member's scope for a remote caller with source grant `grant`, for a call that came by `route`. */
+type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[], route?: CallRoute) => Promise<Verdict> | Verdict;
 
 /** The source grant of the current claim: its non-empty allowlist, else its scalar source; null with no claim. */
 function grantedSources(): Grant | null {
@@ -222,13 +227,25 @@ const REMOTE_PRINCIPAL_KINDS: readonly string[] = ['oauth_client', 'legacy_token
 
 /**
  * A read keyed by a principal the client named: only the caller's own (its claim's client id, which is its OAuth client
- * or legacy token id) runs; another principal, a local writer or a call with no claim is refused, so nothing is read. A
- * refusal, not an empty answer: a missing slug fence or grant reads as unfenced or revoked to its callers.
+ * or legacy token id) runs; another principal, a local writer or a call with no claim is refused, so nothing is read
+ * (one exception: a stdio process's own write receipts on the owner socket, ownStdioReceipts). A refusal, not an empty
+ * answer: a missing slug fence or grant reads as unfenced or revoked to its callers.
  */
 function ownPrincipal(member: string, what: string, kind: unknown, id: unknown): void {
   const mine = currentMemberClaim()?.clientId;
   if (kind !== undefined && !REMOTE_PRINCIPAL_KINDS.includes(kind as string)) throw principalRefused(member, what);
   if (typeof id !== 'string' || !mine || id !== mine) throw principalRefused(member, what);
+}
+/**
+ * True for a stdio MCP process's own write receipts on the owner socket: the claim names no credential (client id
+ * `local`, member-claim.ts memberClaimOf), the principal is `local_stdio`, and its id is a live stdio registration of
+ * this brain (put_pages reads its batch and polls its receipts as that writer: persistence/page-batch.ts readBatch).
+ * The served wire never admits a local principal.
+ */
+async function ownStdioReceipts(engine: BrainEngine, route: CallRoute | undefined, kind: unknown, id: unknown): Promise<boolean> {
+  if (route !== 'socket' || kind !== 'local_stdio' || typeof id !== 'string' || currentMemberClaim()?.clientId !== 'local') return false;
+  const row = await engine.readLocalWriterRow(id);
+  return row !== undefined && row.lane === 'stdio' && row.revoked_at == null;
 }
 const principalRefused = (member: string, what: string) =>
   refusedForm(member, `The ${what} read`, 'principal_not_caller', 'a remote caller reads only its own credential\'s grant, slug fence and write requests');
@@ -414,8 +431,8 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     ownPrincipal('readWriterSlugFence', 'writer slug fence', p.kind, p.id);
     return run(principal, ...rest);
   },
-  readWriteRequestsByRequestIds: (_e, _grant, [kind, id, ...rest]) => {
-    ownPrincipal('readWriteRequestsByRequestIds', 'write request', kind, id);
+  readWriteRequestsByRequestIds: async (e, _grant, [kind, id, ...rest], route) => {
+    if (!(await ownStdioReceipts(e, route, kind, id))) ownPrincipal('readWriteRequestsByRequestIds', 'write request', kind, id);
     return run(kind, id, ...rest);
   },
   scanExactBatch: (_e, grant, [opts, ...rest]) => {
@@ -428,14 +445,14 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
 };
 
 /** The member wrapped in its scope for a remote caller, or undefined when the member is not in the table. */
-export function remoteArgScope(engine: object, member: string, plain: Member, isRemote: () => boolean): Member | undefined {
+export function remoteArgScope(engine: object, member: string, plain: Member, isRemote: () => boolean, route: CallRoute = 'served'): Member | undefined {
   const scope = Object.hasOwn(ARG_SCOPES, member) ? ARG_SCOPES[member]! : undefined;
   if (!scope) return undefined;
   return async (...args) => {
     if (!isRemote()) return plain(...args);
     // A call with no claim names no grant: every scope answers its empty answer for the empty grant.
     const grant = grantedSources() ?? new Set<string>();
-    const verdict = await scope(engine as BrainEngine, grant, args);
+    const verdict = await scope(engine as BrainEngine, grant, args, route);
     if ('empty' in verdict) return verdict.empty;
     if (grant.size === 0) throw new Error(`the ${member} scope ran a read with no granted source`);
     const read = await plain(...verdict.args);
