@@ -239,6 +239,7 @@ import * as volunteerEvents from './volunteer-events.ts';
 import * as retrievalFeedback from './retrieval-feedback.ts';
 import * as gitGapCensus from './git-gap-census.ts';
 import * as evalHarnessReads from './eval-harness-reads.ts';
+import * as access from './access.ts';
 
 const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelease;
 
@@ -468,6 +469,8 @@ export const STORE_MEMBERS = {
   ...fenceProjection,
   // The memory-trust evals' harness reads (rust/docs/store/eval-harness-reads.md).
   ...evalHarnessReads,
+  // Access reads the store answers (rust/docs/store/access-members.md).
+  ...access,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;

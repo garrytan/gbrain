@@ -10263,6 +10263,7 @@
         "hasMcpLogRowsPastWindow": "none",
         "hasNewQuestionFacts": "none",
         "hasNewQuestionPages": "none",
+        "hasNonOwnerAccessHolder": "none",
         "hasNotifierCoverage": "none",
         "hasOAuthBoundSourceColumn": "none",
         "hasOverdueWatchdogSuspect": "none",

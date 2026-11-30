@@ -19,6 +19,8 @@ export const ACCESS_MEMBERS = {
   readLastUndoneHandoverId: 'access_control',
   readHandoverRow: 'access_control',
   listMemberSourceRows: 'access_control',
+  // Served by the store (store-members/access.ts); whoami's `shared`.
+  hasNonOwnerAccessHolder: 'access_control',
   readMayActFor: 'access_control',
   readJobPrincipal: 'access_control',
   readAudiencePrincipals: 'access_control',
