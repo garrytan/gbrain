@@ -18,6 +18,8 @@
  *    - the principal family (readAccessTokenWriteGrant, readOAuthClientWriteGrant, readWriterSlugFence,
  *      readWriteRequestsByRequestIds) refuses any principal but the caller's own (its claim's client id), so bob-example's
  *      token, OAuth client, slug fence and write requests do not cross; the caller's own still answer;
+ *    - over the served wire a local principal stays refused even with the claim `local` (a stdio writer's own receipts
+ *      cross only on the owner socket: test/rust-owner-socket-write-receipts.serial.test.ts);
  *    - readJournalLimitRows takes no source or principal: on this store its one brain-wide number (the largest segmented
  *      page) is always null, so it carries nothing of a private page (the ruling that gives it no row);
  *    - a call with no member claim reads nothing (NO_CLAIM);
@@ -60,6 +62,7 @@ const saved = process.env.GBRAIN_RUST_MULTIUSER;
 const TOKEN = 'a1-hazards-owner-token';
 const BOB_REQUEST = 'd0000000-0000-4000-8000-0000000000b1';
 const ALICE_REQUEST = 'd0000000-0000-4000-8000-0000000000a1';
+const STDIO_REQUEST = 'd0000000-0000-4000-8000-0000000000a2';
 let dir = '';
 let teamDir = '';
 let owner: RustEngine;
@@ -69,6 +72,7 @@ let aliceAccess: unknown;
 let host = '';
 let aliceId = '';
 let bobTokenId = '';
+let stdioId = '';
 
 type Conn = {
   request(kind: 'call', member: string, args: unknown[], opts?: { txn?: string }): Promise<unknown>;
@@ -81,6 +85,8 @@ const settle = (p: Promise<unknown>): Promise<Outcome> => p.then(value => ({ cod
 const aliceClaim = (): MemberClaim => ({ clientId: aliceId, sourceId: 'default', allowedSources: null });
 /** A claim whose grant also names the owner-only source `team`. */
 const teamClaim = (): MemberClaim => ({ clientId: aliceId, sourceId: 'default', allowedSources: ['default', 'team'] });
+/** The claim of a caller with no credential (a stdio MCP process): the client id `local`. */
+const localClaim = (): MemberClaim => ({ clientId: 'local', sourceId: 'default', allowedSources: null });
 const asAlice = <T,>(fn: () => Promise<T>, claim: MemberClaim | null) =>
   withRemoteCaller(true, () => withCallerAccess(aliceAccess as never, () => withMemberClaim(claim, fn)));
 
@@ -146,6 +152,7 @@ const CASES: ReadonlyArray<Case> = [
   ['readWriterSlugFence: another client', 'readWriterSlugFence', () => [{ kind: 'oauth_client', id: 'bob-client' }], undefined, 'permission_denied'],
   ['readWriterSlugFence: a local writer named with the caller\'s id', 'readWriterSlugFence', () => [{ kind: 'local_cli', id: aliceId }], undefined, 'permission_denied'],
   ['readWriteRequestsByRequestIds: another principal', 'readWriteRequestsByRequestIds', () => ['oauth_client', 'bob-client', [BOB_REQUEST]], undefined, 'permission_denied'],
+  ['readWriteRequestsByRequestIds: a stdio writer, with the claim local', 'readWriteRequestsByRequestIds', () => ['local_stdio', stdioId, [STDIO_REQUEST]], undefined, 'permission_denied', localClaim],
   ['readWriteRequestsByRequestIds: the caller\'s own', 'readWriteRequestsByRequestIds', () => ['legacy_token', aliceId, [ALICE_REQUEST, BOB_REQUEST]], field('slug'), ['alice/x']],
   ['readJournalLimitRows: the brain-wide segmented size', 'readJournalLimitRows', () => [], limitTail, [{ key: null, value: null }]],
 ];
@@ -194,6 +201,8 @@ describeAddon('served typed reads that named a source or a principal (A1 hazards
     await bindCredential(owner, { kind: 'token', id: bob.id }, { member: 'bob-example' });
     await owner.insertOauthClient({ client_id: 'bob-client', client_name: 'bob-client', scope: 'read write', source_id: 'team', bound_slug_prefixes: ['bob/'] } as never);
     await registerLocalWriter(owner as never, 'cli');
+    stdioId = (await registerLocalWriter(owner as never, 'stdio')).id;
+    await seedRequest(owner, { kind: 'local_stdio', id: stdioId }, 'default', STDIO_REQUEST, 'stdio/x');
     await seedRequest(owner, { kind: 'oauth_client', id: 'bob-client' }, 'team', BOB_REQUEST, 'bob/x');
     await seedRequest(owner, { kind: 'legacy_token', id: aliceId }, 'default', ALICE_REQUEST, 'alice/x');
     const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(owner), engine: owner }).verifyAccessToken(minted.token) as unknown as AuthInfo;
