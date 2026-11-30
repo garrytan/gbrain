@@ -24,6 +24,19 @@ describe('the panel', () => {
     expect(panelFor('gemini-4-carbon-preview-11-2026', 'model').map(m => m.model)).not.toContain('gemini:gemini-4-carbon');
   });
 
+  test('reads vendor-path, slash-form and mixed-case ids, and refuses a judge of no known family', () => {
+    expect(familyOf('openrouter:openai/gpt-6.2-astra')).toBe('openai');
+    expect(familyOf('google/gemini-3.8-flash')).toBe('google');
+    expect(panelFor('openrouter:openai/gpt-6.2-astra').map(m => m.family)).not.toContain('openai');
+    expect(panelFor('openai/gpt-6.2-sol').map(m => m.family)).not.toContain('openai');
+    expect(panelFor('openrouter:google/gemini-4-neon', 'model').map(m => m.model)).not.toContain('gemini:gemini-4-neon');
+    expect(panelFor('Gemini-4-Neon-001', 'model').map(m => m.model)).not.toContain('gemini:gemini-4-neon');
+    expect(() => panelFor('openrouter:openai/gpt-4o-mini')).toThrow(/suspended/);
+    expect(() => panelFor('openai/gpt-4o')).toThrow(/suspended/);
+    expect(() => panelFor('openrouter:particle/particle-1')).toThrow(/never judges a counted cell/);
+    expect(() => panelFor('mystery-model-9')).toThrow(/no known family/);
+  });
+
   test('refuses a panel under three voters, a particle-1 judge and a suspended gpt-4o judge', () => {
     expect(() => panelFor('gemini-4-neon')).toThrow(/2 voters; it needs 3/);
     expect(() => panelFor('particle:particle-1')).toThrow(/never judges a counted cell/);

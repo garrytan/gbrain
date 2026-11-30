@@ -33,11 +33,13 @@ export const PANEL_KAPPA_MIN = 0.6;
 export const PANEL_MAX_FAILED_SHARE = 0.01;
 export const PANEL_DISCLOSURE = 'checked by a model panel, not people';
 
-const bare = (model: string) => model.slice(model.indexOf(':') + 1);
+/** The model's own name, lowercased: no `route:` prefix and no `vendor/` segment (`openrouter:openai/gpt-6.2-astra` is `gpt-6.2-astra`). */
+const bare = (model: string) => model.slice(model.indexOf(':') + 1).replace(/^[^/]*\//, '').toLowerCase();
 
-/** The provider family of a `provider:model` or bare model name. */
+/** The provider family of a `provider:model`, `route:vendor/model`, `vendor/model` or bare model name. */
 export function familyOf(model: string): string {
-  const name = bare(model).toLowerCase(), provider = model.includes(':') ? model.slice(0, model.indexOf(':')) : '';
+  const id = model.slice(model.indexOf(':') + 1), slash = id.indexOf('/');
+  const name = bare(model), provider = (slash > 0 ? id.slice(0, slash) : model.includes(':') ? model.slice(0, model.indexOf(':')) : '').toLowerCase();
   if (provider === 'anthropic' || name.startsWith('claude')) return 'anthropic';
   if (provider === 'openai' || name.startsWith('gpt') || /^o\d/.test(name)) return 'openai';
   if (provider === 'gemini' || provider === 'google' || name.startsWith('gemini')) return 'google';
@@ -49,12 +51,13 @@ export function familyOf(model: string): string {
  * The voters for a judge: the panel less the judge's own family (`exclude: 'family'`, the default), or less only the
  * judge's own model line (`'model'`, R131's minimum, which a Gemini judge needs to keep three voters; a snapshot or
  * version suffix on either name still counts as the same model). Refuses fewer than
- * three voters, a particle-1 judge (it never judges a counted cell) and a suspended gpt-4o judge.
+ * three voters, a particle-1 judge (it never judges a counted cell), a suspended gpt-4o judge and a judge of no known family.
  */
 export function panelFor(judge: string, exclude: 'family' | 'model' = 'family'): PanelMember[] {
   const family = familyOf(judge);
   if (family === 'particle') throw new Error(`${judge} can't be a judge under check: particle-1 never judges a counted cell`);
-  if (/^gpt-4o/i.test(bare(judge))) throw new Error(`${judge} is suspended (gpt-4o and gpt-4o-mini, 2026-11-21)`);
+  if (/^gpt-4o/.test(bare(judge))) throw new Error(`${judge} is suspended (gpt-4o and gpt-4o-mini, 2026-11-21)`);
+  if (!R131_PANEL.some(m => m.family === family)) throw new Error(`${judge} has no known family (${family}), so the panel can't leave its own family out`);
   const sameModel = (m: PanelMember) => bare(judge).startsWith(bare(m.model)) || bare(m.model).startsWith(bare(judge));
   const voters = R131_PANEL.filter(m => (exclude === 'family' ? m.family !== family : !sameModel(m)));
   if (voters.length < 3) throw new Error(`a panel for ${judge} less its ${exclude} has ${voters.length} voters; it needs 3 (try exclude 'model')`);
