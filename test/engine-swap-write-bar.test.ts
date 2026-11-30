@@ -11,8 +11,8 @@
  * and the compared count. (3) The readiness test pins the other criteria; nothing else computes this bar. (4) No seam:
  * the real evaluator, policy, write-usage files in a temp directory and the real shadow wrapper over a stub engine.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -296,12 +296,99 @@ describe('a lost day file inside the window: missing evidence, never a lower bar
       write(dir, '2026-12-09', 100, 'e1');
       writeFileSync(join(writeUsageDir(dir), '2026-12-08.jsonl'), '');
       expect(readQualifyingWrites(dir, now, 50)).toBeNull();
-      // Lines appended without the flush that records the day (an older build) read as before.
+      // Today and yesterday may hold an append whose flush has not run yet: read as they are.
       const old = mkdtempSync(join(tmpdir(), 'gbrain-write-old-'));
       try {
         appendWriteUsage(old, { ts: '2026-12-09T13:00:00.000Z', epoch_id: 'e1', ops: put(40) });
         expect(readQualifyingWrites(old, now, 40)?.by_day).toEqual({ '2026-12-09': 40 });
       } finally { rmSync(old, { recursive: true, force: true }); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  const record = (dir: string, day: string) => readFileSync(join(dir, 'write-usage-days', day), 'utf8').trim();
+
+  test('one ordinary write after a busy day file is lost does not hide the loss: the day stays lost', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-lost-day-'));
+    const late = new Date('2026-12-10T20:00:00Z');
+    try {
+      write(dir, '2026-11-20', 200, 'e-old'); // outside the window
+      write(dir, '2026-12-10', 1800, 'e1');
+      expect(criterion5(doc(200, readQualifyingWrites(dir, late, 200)), late).state).toBe('fail'); // bar 1,000
+      rmSync(join(writeUsageDir(dir), '2026-12-10.jsonl'));
+      write(dir, '2026-12-10', 1, 'e1'); // the next call writes the day file again, with one line
+      expect(record(dir, '2026-12-10')).toBe('lost');
+      expect(readQualifyingWrites(dir, late, 200)).toBeNull();
+      expect(criterion5(doc(200, readQualifyingWrites(dir, late, 200)), late).state).toBe('missing');
+      // Cut short in place, then written again: lost too.
+      write(dir, '2026-12-09', 900, 'e1');
+      writeFileSync(join(writeUsageDir(dir), '2026-12-09.jsonl'), '');
+      write(dir, '2026-12-09', 1, 'e1');
+      expect(record(dir, '2026-12-09')).toBe('lost');
+      // Many single calls: the record trails the file by under an eighth, and a deletion still reads lost.
+      for (let i = 0; i < 60; i++) write(dir, '2026-12-08', 1, 'e1');
+      const size = statSync(join(writeUsageDir(dir), '2026-12-08.jsonl')).size;
+      expect(Number(record(dir, '2026-12-08'))).toBeGreaterThan(size * 7 / 8);
+      rmSync(join(writeUsageDir(dir), '2026-12-08.jsonl'));
+      write(dir, '2026-12-08', 1, 'e1');
+      expect(record(dir, '2026-12-08')).toBe('lost');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a day whose record could not be written is recorded by a later flush on another day, and is missing evidence until then', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-lost-day-'));
+    try {
+      write(dir, '2026-11-20', 200, 'e-old');
+      appendWriteUsage(dir, { ts: '2026-12-05T13:00:00.000Z', epoch_id: 'e1', ops: put(1800) }); // its flush failed
+      expect(readQualifyingWrites(dir, now, 200)).toBeNull(); // a day before yesterday with no record
+      write(dir, '2026-12-09', 100, 'e1'); // a later call, four days on
+      expect(Number(record(dir, '2026-12-05'))).toBeGreaterThan(0);
+      expect(readQualifyingWrites(dir, now, 200)).not.toBeNull();
+      rmSync(join(writeUsageDir(dir), '2026-12-05.jsonl'));
+      expect(readQualifyingWrites(dir, now, 200)).toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a restore without the day records, and without a busy day file, is missing evidence', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-lost-day-'));
+    try {
+      write(dir, '2026-11-20', 200, 'e-old');
+      write(dir, '2026-12-05', 1800, 'e1');
+      write(dir, '2026-12-07', 100, 'e1');
+      rmSync(join(dir, 'write-usage-days'), { recursive: true });
+      rmSync(join(writeUsageDir(dir), '2026-12-05.jsonl'));
+      expect(readQualifyingWrites(dir, now, 200)).toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a record whose flush failed is flushed on the retry', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-lost-day-'));
+    const durable = await import('../src/core/fs-durable.ts');
+    const original = durable.flushFile;
+    const recordFlushes: string[] = [];
+    let failed = false;
+    const spy = spyOn(durable, 'flushFile').mockImplementation((path: string) => {
+      if (path.includes('write-usage-days')) {
+        recordFlushes.push(path);
+        if (!failed) { failed = true; throw Object.assign(new Error('EIO'), { code: 'EIO' }); }
+      }
+      return original(path);
+    });
+    try {
+      appendWriteUsage(dir, { ts: '2026-12-10T10:00:00.000Z', epoch_id: 'e1', ops: put(5) });
+      expect(() => syncWriteUsage(dir, now)).toThrow('EIO');
+      expect(failed).toBe(true);
+      syncWriteUsage(dir, now);
+      expect(recordFlushes).toHaveLength(2);
+    } finally { spy.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a record dated after the evaluated day is outside the window', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-lost-day-'));
+    try {
+      write(dir, '2026-12-09', 100, 'e1');
+      write(dir, '2026-12-21', 5, 'e1'); // a clock that ran ahead, then was corrected
+      rmSync(join(writeUsageDir(dir), '2026-12-21.jsonl'));
+      expect(readQualifyingWrites(dir, now, 100)).not.toBeNull();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
