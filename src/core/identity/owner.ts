@@ -143,7 +143,9 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     pages = (await engine.executeRaw<ExactIdentityRow>(text, params))
       .filter(r => frontmatterEmails(r).some(e => wanted.has(e)))
       .map(r => ({ slug: r.slug, source_id: r.source_id }));
-    const own = pages.length === 1 ? pages : pages.filter(p => !connectorSources.has(p.source_id));
+    // A default-source page wins over connector copies; otherwise use the unique page outside connector sources.
+    const home = pages.filter(p => p.source_id === 'default');
+    const own = pages.length === 1 ? pages : home.length === 1 ? home : pages.filter(p => !connectorSources.has(p.source_id));
     if (own.length === 1) entity = { ...own[0]!, basis: 'identifier_page' };
   }
   return { member, identifiers, entity, pages, conflicts, skipped_sources: skipped, ...(degraded ? { degraded } : {}) };
