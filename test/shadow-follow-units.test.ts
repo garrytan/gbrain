@@ -1260,6 +1260,46 @@ describe('a timed-out call that is still queued is cancelled, and every call lea
     expect(records(dir).filter((r) => r.kind === 'rpc').map((r) => [r.id, r.outcome])).toEqual([[7, 'cancelled'], [8, 'ok']]);
   });
 
+  test('a relationDirty queued behind a slow apply is not dropped when its caller times out: coverage was valid and ends invalid', async () => {
+    const hold = gate();
+    const { child, lines, dir, clock } = make({ replaceRelationRows: async () => { await hold.wait; return RESULT; } });
+    child.handle(rpc(1, 'watermark', { since: clock.now() + 500 })); // a pass that started after this session restores coverage
+    await child.close();
+    expect(resp(lines, 1)[0]).toMatchObject({ ok: true, value: { valid: true } }); // coverage is valid before the veto
+    child.handle(apply(1));
+    child.handle(rpc(9, 'relationDirty', { relation: 'pages', reason: 'owner_only_marks_unreadable', at: clock.now() - 1 }));
+    expect(child.queuedRpcCount()).toBe(1);
+    clock.advance(40_000); // the caller's 30 s deadline passes while the apply runs
+    child.cancel(9);
+    hold.open();
+    await child.close();
+    expect(resp(lines, 9)).toHaveLength(1); // it ran and answered
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: false, invalidated_reason: 'owner_only_marks_unreadable' });
+    expect(records(dir).filter((r) => r.kind === 'rpc').map((r) => [r.id, r.outcome])).toEqual([[1, 'ok'], [9, 'ok']]);
+  });
+
+  test('a monotonic veto or a recorded check is never cancelled in the queue, while a read or a probe is', async () => {
+    const hold = gate();
+    const ran: string[] = [];
+    const { child, lines } = make({
+      replaceRelationRows: async () => { await hold.wait; return RESULT; },
+      holdOwnerOnly: async () => { ran.push('holdOwnerOnly'); return false; },
+      allocatorCheck: async () => { ran.push('allocatorCheck'); return []; },
+      relationDigest: async () => { ran.push('relationDigest'); return { rows: 0, digest: '' }; },
+      factFingerprints: async (texts) => { ran.push('factFingerprints'); return texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })); },
+    });
+    child.handle(apply(1));
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['revokeSeal', { reason: 'x' }], ['probeReset', {}], ['holdOwnerOnly', {}], ['allocatorCheck', { primaryMax: {} }],
+      ['factCheck', { texts: ['a'], sql: [{ fingerprint: 'a', fingerprint_v1: 'b' }] }], ['relationDigest', { relation: 'pages' }], ['probe', { sql: [] }],
+    ];
+    calls.forEach(([method, args], i) => { child.handle(rpc(i + 1, method, args)); child.cancel(i + 1); });
+    hold.open();
+    await child.close();
+    expect(calls.map((_, i) => resp(lines, i + 1).length)).toEqual([1, 1, 1, 1, 1, 0, 0]);
+    expect(ran).toEqual(['holdOwnerOnly', 'allocatorCheck', 'factFingerprints']);
+  });
+
   test('cancel of a call that is running, one that finished, an unknown id and a non-number: all ignored, and nothing is kept', async () => {
     const hold = gate();
     let started = false;

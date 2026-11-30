@@ -143,6 +143,14 @@ export interface FollowChildOptions {
   pid?: number;
 }
 
+/**
+ * The rpc methods a queued call may be dropped for when the parent gave up on it: reads and probes, whose answer only the
+ * caller wanted. Every other method changes what the child records (a dirty relation, a revoked seal, a reset probe, a failed
+ * check, rows written) and must still run after its caller timed out, or a veto the serving process already decided on
+ * would be lost: a relationDirty queued behind a slow apply would leave a valid coverage watermark in place.
+ */
+const CANCELLABLE_RPC: ReadonlySet<string> = new Set(['state', 'barrier', 'seedPlan', 'relationDigest', 'relationEntries', 'probe']);
+
 /** A call waiting in the queue: when it was queued (wall clock for the record, monotonic for its wait), and whether the parent gave up on it (`cancel`). */
 interface Queued { wall: number; mono: number; cancelled: boolean }
 
@@ -397,7 +405,7 @@ export class FollowChild {
     this.chain = this.chain.then(() => this.run(event, queued)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; });
   }
 
-  /** The parent gave up on rpc `id`: a call still queued is skipped (no store call, no response). One that has started or ended, or none, is left alone. Runs at once, not in the queue. */
+  /** The parent gave up on rpc `id`: a read or probe still queued is skipped (no store call, no response); a veto or a write is kept and still runs. One that has started or ended, or none, is left alone. Runs at once, not in the queue. */
   cancel(id: unknown): void { if (typeof id === 'number') { const queued = this.queuedRpc.get(id); if (queued) queued.cancelled = true; } }
 
   /** The rpc calls still queued (a test seam: it must drain). */
@@ -477,7 +485,7 @@ export class FollowChild {
   private async run(event: FollowEvent, queued: Queued): Promise<void> {
     if (event.t === 'rpc') {
       if (this.queuedRpc.get(event.id) === queued) this.queuedRpc.delete(event.id); // it starts now: a cancel can no longer reach it
-      if (queued.cancelled) { this.record('rpc', queued, this.mono(), 'cancelled', { method: event.method, id: event.id }); return; } // never reaches the store, writes no response
+      if (queued.cancelled && CANCELLABLE_RPC.has(event.method)) { this.record('rpc', queued, this.mono(), 'cancelled', { method: event.method, id: event.id }); return; } // never reaches the store, writes no response
     }
     this.syncEpoch();
     if (event.t === 'seal') { this.sealNow(event.db_at ?? null, event.refused); return; }
