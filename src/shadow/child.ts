@@ -44,8 +44,8 @@ export const SHADOW_HEARTBEAT_MS = 5_000;
 export const SHADOW_CHILD_EXIT_DEADLINE_MS = 30_000;
 /** Timed-out calls that may still be running at once; past it new reads are shed and the heartbeat stops, so the supervisor restarts the child. */
 export const SHADOW_CHILD_STALL_LIMIT = 4;
-/** Ledger rows a child keeps in memory for the next flush while appends fail; past it the oldest are dropped. */
-export const SHADOW_LEDGER_RETRY_ROWS = 5_000;
+/** Private relation_dirty rows a child keeps for the next flush after their append failed; past it the oldest are dropped. */
+export const SHADOW_PRIVATE_DIRTY_HOLD_ROWS = 1_000;
 /** What a wait for the follow lock that ran out of time answers (child.ts `rerunOne`, `scoreWithReruns`): a timeout whose stall is the lock's chain, not a Rust call. */
 const LOCK_WAIT_TIMEOUT = Object.freeze({ timedOut: true as const });
 /** Runs of one sample (the first check, then reruns from a new freshness token) before one that keeps moving stays unresolved. */
@@ -318,17 +318,13 @@ function privateRead(args: unknown): boolean {
 }
 
 /**
- * Appends rows one day file at a time and returns the rows of each day whose append failed (the newest
- * SHADOW_LEDGER_RETRY_ROWS), for the next flush: a passing write error cannot lose the only row that holds a privacy
- * check open (a relation_dirty read gets no rerun to say it again). A disk that stays full loses the oldest evidence, never the child.
+ * Appends a flush's rows and returns, when the append fails, its private relation_dirty rows for the next flush. Such a
+ * row is written at once and is the only row that holds its privacy check open (no rerun says it again). Only these rows
+ * are kept: written twice, a kept row adds one more open check (fail closed), while a compared row written twice would
+ * count twice toward the read minimum. Every other row of a failed append is lost, as before.
  */
-function appendKeepingUnwritten(shadowDir: string, rows: readonly ShadowLedgerRow[]): ShadowLedgerRow[] {
-  const unwritten: ShadowLedgerRow[] = [];
-  for (const day of new Set(rows.map((r) => r.ts.slice(0, 10)))) {
-    const batch = rows.filter((r) => r.ts.slice(0, 10) === day);
-    try { appendLedgerRows(shadowDir, batch); } catch { unwritten.push(...batch); }
-  }
-  return unwritten.slice(-SHADOW_LEDGER_RETRY_ROWS);
+function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedgerRow[]): ShadowLedgerRow[] {
+  try { appendLedgerRows(shadowDir, rows); return []; } catch { return rows.filter((r) => r.private_read === true && r.reason === 'relation_dirty').slice(-SHADOW_PRIVATE_DIRTY_HOLD_ROWS); }
 }
 
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
@@ -386,10 +382,11 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const pending: ReadEvent[] = []; const rows: ShadowLedgerRow[] = [];
   let handled = 0; let paused = false; let lastFlush = now();
 
+  let held: ShadowLedgerRow[] = []; // private relation_dirty rows whose append failed (appendHoldingPrivateDirty)
   const flush = (force: boolean): void => {
     if (!force && rows.length < 50 && now() - lastFlush < 2_000) return;
     lastFlush = now();
-    rows.splice(0, rows.length, ...appendKeepingUnwritten(shadowDir, rows));
+    held = appendHoldingPrivateDirty(shadowDir, [...held.splice(0), ...rows.splice(0)]);
     try {
       summary.updated_at = new Date(now()).toISOString();
       writeSummaryFile(shadowDir, summary);
