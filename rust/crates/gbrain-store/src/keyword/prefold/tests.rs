@@ -330,6 +330,49 @@ fn a_step_visits_a_slice_of_the_pending_entries_and_a_pass_retires_documents() {
     assert_fresh(&store);
 }
 
+/// A process that opens the brain for one save and exits (each CLI command) goes on from where
+/// the last process's step left the walk: within about two passes the staged documents retire,
+/// as they do on a store that stays open.
+#[test]
+fn a_store_reopened_for_every_save_goes_on_where_the_last_step_left_the_walk() {
+    let kv = mem_kv();
+    let folded = indexed(open(&mem_kv(), 0));
+    drop(indexed(open(&kv, 0)));
+    for i in 0..20u64 {
+        page(
+            &open(&kv, (i + 1) << 32),
+            &format!("notes/s{i}"),
+            &words(i, 300),
+        );
+        with_fold_at(1, || page(&folded, &format!("notes/s{i}"), &words(i, 300)));
+    }
+    let staged = pending_entries(&open(&kv, 99 << 32));
+    assert!(staged > 16 * PREFOLD_SLICES, "{staged}");
+    let mut retired = false;
+    for j in 0..(2 * PREFOLD_SLICES as u64) {
+        clear_steps();
+        let store = open(&kv, (100 + j) << 32);
+        page(&store, &format!("notes/q{j}"), &words(5_000 + j, 2));
+        with_fold_at(1, || {
+            page(&folded, &format!("notes/q{j}"), &words(5_000 + j, 2))
+        });
+        retired |= steps().iter().any(|s| s.retired > 0);
+        if pending_entries(&store) < staged / 2 {
+            break;
+        }
+    }
+    let store = open(&kv, 1 << 40);
+    assert!(
+        pending_entries(&store) < staged / 2,
+        "after {} reopened saves {} of {staged} entries are still pending (retired any: {retired})",
+        2 * PREFOLD_SLICES,
+        pending_entries(&store)
+    );
+    assert_eq!(answers(&store, true), answers(&folded, false));
+    assert_verified(&store);
+    assert_fresh(&store);
+}
+
 #[test]
 fn a_rebuild_of_a_partly_pre_folded_index_answers_the_same() {
     let store = indexed(open(&mem_kv(), 0));
