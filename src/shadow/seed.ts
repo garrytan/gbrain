@@ -18,7 +18,8 @@ import { ownerOnlyReadsCompleteExpr } from '../core/schema-migrations/v328-owner
 import type { BrainEngine } from '../core/engine.ts';
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
 import {
-  DIGEST_SESSION_SETTINGS, digestQuery, quoteIdent, readKeysetRows, tableColumns, type DigestPlan,
+  DIGEST_SESSION_SETTINGS, digestQuery, quoteIdent, readKeysetRows, readKeysetRowsGuarded, tableColumns, type DigestPlan,
+  type KeysetRow,
 } from '../core/persistence/graduation-digest.ts';
 import type { SeedDigest, SeedImportResult, SeedPlan, SeedRow } from '../core/rust-engine/store.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
@@ -159,11 +160,17 @@ export async function primaryOwnerOnlyHeld(query: SeedQuery): Promise<boolean> {
  * is judged by the v328 test alone, so a marks table it does have is never read as complete for want of the function.
  */
 export async function ownerOnlyMarksUnreadable(query: SeedQuery): Promise<boolean> {
+  const denied = await marksDeniedExpr(query);
+  return denied !== null && (await query(`SELECT (${denied})::text AS denied`))[0]?.denied === 'true';
+}
+
+/** The SQL test `ownerOnlyMarksUnreadable` runs, true when the marks read is incomplete. Null on a primary with no marks table. */
+async function marksDeniedExpr(query: SeedQuery): Promise<string | null> {
   const [check] = await query(`SELECT (pg_catalog.to_regclass('${MARKS_TABLE}') IS NOT NULL)::text AS marks, (pg_catalog.to_regprocedure('public.gbrain_owner_only_marks_denied(text)') IS NOT NULL)::text AS helper`);
-  if (check?.marks !== 'true') return false;
+  if (check?.marks !== 'true') return null;
   const rel = `'${MARKS_TABLE}'::pg_catalog.regclass`;
   const helper = check.helper === 'true' ? "public.gbrain_owner_only_marks_denied('r') OR " : '';
-  return (await query(`SELECT (${helper}NOT (${ownerOnlyReadsCompleteExpr(rel, "'r'")}))::text AS denied`))[0]?.denied === 'true';
+  return `${helper}NOT (${ownerOnlyReadsCompleteExpr(rel, "'r'")})`;
 }
 
 /**
@@ -180,6 +187,13 @@ export async function marksUnreadableInSnapshot(query: SeedQuery, state: MarksSt
 async function refuseUnreadableMarks(query: SeedQuery): Promise<void> {
   if (!await ownerOnlyMarksUnreadable(query)) return;
   throw marksUnreadableError();
+}
+
+/** One keyset batch of the marks, refused with `owner_only_marks_unreadable` when the same statement finds them unreadable. */
+async function readMarksBatch(tx: BrainEngine, read: DigestPlan, after: readonly string[] | null, limit: number, denied: string): Promise<KeysetRow[]> {
+  const batch = await readKeysetRowsGuarded(tx, read, after, limit, `NOT (${denied})`);
+  if (!batch.guard) throw marksUnreadableError();
+  return batch.rows;
 }
 
 function marksUnreadableError(): Error {
@@ -307,10 +321,14 @@ async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedO
       const read = await relationRead(tx, relation, key);
       const unmapped = new Set<string>();
       const digested = sortKeyUnsupported(read.key) === null;
+      // Each batch of marks carries the readability test in its own statement: role membership is checked against the
+      // live catalog, so a membership revoked between a separate check and the read (and granted again before the check
+      // after the last row) would hide marks from the read with every check passing.
+      const denied = relation === 'owner_only_marks' ? await marksDeniedExpr(query) : null;
       let after: readonly string[] | null = null;
       for (;;) {
         if (budgetMs !== null && now().getTime() - started.getTime() > budgetMs) throw new SeedBudgetError(relation, budgetMs);
-        const rows = await readKeysetRows(tx, read, after, batchRows);
+        const rows: KeysetRow[] = denied === null ? await readKeysetRows(tx, read, after, batchRows) : await readMarksBatch(tx, read, after, batchRows, denied);
         if (!rows.length) break;
         const result = await target.importRelation(seedId, relation, rows.map(r => r.values), digested
           ? rows.map((r): SeedDigest => ({ sort: sortKey(read.key, r.key).toString('hex'), digest: rowDigest(r.values).toString('hex') }))

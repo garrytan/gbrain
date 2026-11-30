@@ -239,31 +239,106 @@ const RACE_MS = 500;
     }
   }, 120_000);
 
-  // Fails on the old code: a primary at v322 to v327 keeps v322's `gbrain_owner_only_marks_denied`, which counts any
-  // permissive policy as a complete read. A login without BYPASSRLS whose permissive policy hides the global mark read
-  // one of two marks, the check passed, and the seed copied the owner-only rows as open ones.
-  test('a filtered marks policy on a v322 schema refuses the seed', async () => {
+  /**
+   * A primary at v322 to v327 keeps v322's `gbrain_owner_only_marks_denied`, which counts any permissive policy as a
+   * complete read. With that function installed and the marks policy set to `using` (which hides the global mark from a
+   * login without BYPASSRLS), returns what the seed did: its refusal code, or how many of the two marks it copied.
+   */
+  async function seedUnderV322Policy(using: string, seedId: string): Promise<{ outcome: string; calls: string[] }> {
     const [{ def }] = await admin.executeRaw<{ def: string }>("SELECT pg_get_functiondef('gbrain_owner_only_marks_denied(text)'::regprocedure) AS def");
     const v322Body = /CREATE OR REPLACE FUNCTION gbrain_owner_only_marks_denied\(p_cmd TEXT\)[\s\S]*?\$fn\$;/.exec(v322.sql)?.[0];
     expect(v322Body).toBeDefined();
     await admin.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', '-1') ON CONFLICT DO NOTHING`);
     try {
       await admin.executeRaw(v322Body!);
-      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (row_table <> '*')`);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (${using})`);
       expect((await reader.executeRaw<{ bypass: boolean }>(`SELECT rolbypassrls AS bypass FROM pg_roles WHERE rolname = current_user`))[0]!.bypass).toBe(false);
       expect((await reader.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM owner_only_marks WHERE row_table = '*'`))[0]!.n).toBe('0');
       // The v322 function is fooled by the filtered policy: this is the schema the seed must not trust.
       expect((await reader.executeRaw<{ denied: boolean }>(`SELECT gbrain_owner_only_marks_denied('r') AS denied`))[0]!.denied).toBe(false);
       const target = recordingTarget();
-      const outcome = await runSeed(reader as unknown as BrainEngine, target, { primaryEngine: 'postgres', seedId: 'seed-v322-filtered' } as never)
-        .then(() => `the seed finished with ${target.sent.owner_only_marks?.length ?? 0} mark(s) of 2`, (e: { code?: string }) => e.code);
-      expect(outcome).toBe('owner_only_marks_unreadable');
-      expect(target.calls).toEqual([]);
+      const outcome = await runSeed(reader as unknown as BrainEngine, target, { primaryEngine: 'postgres', seedId } as never)
+        .then(() => `the seed finished with ${target.sent.owner_only_marks?.length ?? 0} mark(s) of 2`, (e: { code?: string; tables?: string[] }) => [e.code ?? String(e), ...(e.tables ?? [])].join(' '));
+      return { outcome, calls: target.calls };
     } finally {
       await admin.executeRaw(def);
       await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
       await admin.executeRaw(`DELETE FROM owner_only_marks WHERE row_table = 'pages' AND row_id = '-1'`);
     }
+  }
+
+  // Fails on the old code: a login without BYPASSRLS whose permissive policy hides the global mark read one of two marks,
+  // the v322 check passed, and the seed copied the owner-only rows as open ones.
+  test('a filtered marks policy on a v322 schema refuses the seed', async () => {
+    expect(await seedUnderV322Policy(`row_table <> '*'`, 'seed-v322-filtered')).toEqual({ outcome: 'owner_only_marks_unreadable', calls: [] });
+  }, 120_000);
+
+  // Fails on the old code: the same, with a policy whose predicate reads another table (a row there per readable kind).
+  // The v322 check looks only at whether a permissive policy exists, never at what its predicate reads.
+  test('a marks policy whose predicate reads a helper table refuses the seed on a v322 schema', async () => {
+    const gate = `${READER}_gate`;
+    await admin.executeRaw(`CREATE TABLE ${gate} (row_table text PRIMARY KEY)`);
+    try {
+      await admin.executeRaw(`INSERT INTO ${gate} VALUES ('pages')`);
+      await admin.executeRaw(`GRANT SELECT ON ${gate} TO ${READER}`);
+      // New public tables get row-level security on this schema: the login reads the helper table in full, so only the
+      // marks are limited.
+      await admin.executeRaw(`CREATE POLICY ${gate}_read ON ${gate} FOR SELECT TO ${READER} USING (true)`);
+      expect(await seedUnderV322Policy(`EXISTS (SELECT 1 FROM ${gate} g WHERE g.row_table = owner_only_marks.row_table)`, 'seed-v322-helper'))
+        .toEqual({ outcome: 'owner_only_marks_unreadable', calls: [] });
+    } finally {
+      await admin.executeRaw(`DROP TABLE IF EXISTS ${gate}`);
+    }
+  }, 120_000);
+
+  /**
+   * The marks policy granted through a role the login is a member of, and that membership revoked by the owner once the
+   * seed has checked the marks and before it reads them (`restore`: granted again right after the marks read). Postgres
+   * checks role membership against the live catalog, not the read's snapshot, so the read sees the marks the revoke hides.
+   * Returns what the seed did: its refusal code, or how many of the two marks it copied.
+   */
+  async function seedAcrossMembershipRevoke(restore: boolean): Promise<string> {
+    const grantor = `${READER}_all`;
+    await admin.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', '-1') ON CONFLICT DO NOTHING`);
+    await admin.executeRaw(`CREATE ROLE ${grantor} NOLOGIN`);
+    try {
+      await admin.executeRaw(`GRANT ${grantor} TO ${READER}`);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks TO ${grantor}`);
+      expect((await reader.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM owner_only_marks`))[0]!.n).toBe('2');
+      let checked = false;
+      let revoked = false;
+      let restored = false;
+      const login = hooked(async (sql) => {
+        if (!checked && / AS denied/.test(sql)) {
+          checked = true;
+          await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`);
+          revoked = true;
+        } else if (restore && revoked && !restored && /FROM "?owner_only_marks"? AS t/.test(sql)) {
+          await admin.executeRaw(`GRANT ${grantor} TO ${READER}`);
+          restored = true;
+        }
+      });
+      const plan = { ...MARKS_ONLY, relations: [...MARKS_ONLY.relations, { relation: 'sources', key: ['id'], removable: false }] } as SeedPlan;
+      const target = recordingTarget(plan);
+      const outcome = await runSeed(login, target, { primaryEngine: 'postgres', seedId: `seed-member-${restore ? 'restored' : 'revoked'}` } as never)
+        .then(() => `the seed finished with ${target.sent.owner_only_marks?.length ?? 0} mark(s) of 2`, (e: { code?: string }) => e.code ?? String(e));
+      expect(revoked).toBe(true);
+      expect(restored).toBe(restore);
+      return outcome;
+    } finally {
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks TO ${READER}`);
+      await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`).catch(() => undefined);
+      await admin.executeRaw(`DROP ROLE IF EXISTS ${grantor}`);
+      await admin.executeRaw(`DELETE FROM owner_only_marks WHERE row_table = 'pages' AND row_id = '-1'`);
+    }
+  }
+
+  test('a role membership revoked between the marks check and the marks read refuses the seed', async () => {
+    expect(await seedAcrossMembershipRevoke(false)).toBe('owner_only_marks_unreadable');
+  }, 120_000);
+
+  test('a role membership revoked before the marks read and granted again after it refuses the seed', async () => {
+    expect(await seedAcrossMembershipRevoke(true)).toBe('owner_only_marks_unreadable');
   }, 120_000);
 
   /**
@@ -464,12 +539,12 @@ const RACE_MS = 500;
   }, 120_000);
 
   /** The seed's plan and a store that records what it was sent, for tests that need no addon. */
-  function recordingTarget(): SeedTarget & { sent: Record<string, SeedRow[]>; calls: string[]; close(): Promise<void> } {
+  function recordingTarget(plan: SeedPlan = MARKS_ONLY): SeedTarget & { sent: Record<string, SeedRow[]>; calls: string[]; close(): Promise<void> } {
     const sent: Record<string, SeedRow[]> = {};
     const calls: string[] = [];
     return {
       sent, calls,
-      async seedPlan() { return MARKS_ONLY; },
+      async seedPlan() { return plan; },
       async holdOwnerOnly() { calls.push('holdOwnerOnly'); return true; },
       async importRelation(_seedId, relation, rows) {
         calls.push(`importRelation:${relation}`);
