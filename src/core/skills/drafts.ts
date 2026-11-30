@@ -77,13 +77,13 @@ function assertWritableSkillsDir(skillsDir: string): string {
   return real;
 }
 
-/** A new skill: reserve the folder with an exclusive mkdir, then rename the staging folder over that empty reservation; a folder another writer made or filled meanwhile is a conflict. */
+/** A new skill: reserve the folder with an exclusive mkdir, then rename the staging folder over that empty reservation (Windows renames only onto a free path, so there the reservation goes first); a folder another writer made or filled meanwhile is a conflict. */
 export function placeNewSkillFolder(staging: string, target: string): void {
   const appeared = () => new SkillCheckError('skill_activate_conflict', target + ' appeared while the skill was being activated.', 'Look at what is in ' + target + ', then activate again under another name or with gbrain skills evolve.');
   try { mkdirSync(target); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw appeared(); throw e; }
-  try { renameSync(staging, target); } catch (e) {
+  try { if (process.platform === 'win32') rmdirSync(target); renameSync(staging, target); } catch (e) {
     try { rmdirSync(target); } catch { /* another writer's files stay */ }
-    if (['ENOTEMPTY', 'EEXIST'].includes((e as NodeJS.ErrnoException).code ?? '')) throw appeared();
+    if (['ENOTEMPTY', 'EEXIST', ...(process.platform === 'win32' ? ['EPERM'] : [])].includes((e as NodeJS.ErrnoException).code ?? '')) throw appeared();
     throw e;
   }
 }
@@ -134,13 +134,13 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
  * check refuses. expectLive pins the live folder's inventory hash the caller saw (evolve
  * passes it); a new skill expects no live folder.
  */
-export async function activateDraft(draftArg: string, opts: { skillsDir: string; harness?: CheckHarness | null; expectLive?: string | null; expectLiveFor?: (name: string) => string | null; writeThrough?: boolean; env: NodeJS.ProcessEnv }): Promise<ActivateResult> {
+export async function activateDraft(draftArg: string, opts: { skillsDir: string; harness?: CheckHarness | null; expectLive?: string | null; expectLiveFor?: (name: string) => string | null; writeThrough?: boolean; lock?: (name: string) => { release(): void }; env: NodeJS.ProcessEnv }): Promise<ActivateResult> {
   const draft = resolveDraft(draftArg, opts.env);
   if (!existsSync(draft)) throw new SkillCheckError('skill_check_failed', 'No draft at ' + draft + '.', 'Create one with gbrain skills draft <name>, or pass the draft folder.');
   const { result: receipt, contents: bytes } = await checkSkillBytes(draft, { harness: opts.harness ?? null, env: opts.env, extraDirs: [resolvePath(opts.skillsDir)] });
   if (receipt.verdict === 'fail' || !receipt.name || !NAME_RE.test(receipt.name)) throw new SkillCheckError('skill_check_failed', 'The check failed: ' + [...receipt.lint.filter(l => l.level === 'error').map(l => l.code), ...(receipt.privacy.secrets.length ? ['secret_found'] : [])].join(', ') + '.', 'Fix the draft and run gbrain skills check ' + draft + ' --json.');
   const files = receipt.inventory.map(f => ({ path: f.path, data: bytes.get(f.path)!, mode: (statSync(join(draft, f.path)).mode & 0o755) | 0o644 }));
-  const placed = placeSkill(receipt.name, opts.skillsDir, files, receipt.inventory_sha256, { expectLive: opts.expectLive ?? opts.expectLiveFor?.(receipt.name), writeThrough: opts.writeThrough });
+  const placed = placeSkill(receipt.name, opts.skillsDir, files, receipt.inventory_sha256, { expectLive: opts.expectLive ?? opts.expectLiveFor?.(receipt.name), writeThrough: opts.writeThrough, lock: opts.lock });
   const advisories = [
     ...receipt.overlap.filter(o => o.score >= 0.75 || o.stolen.length).map(o => 'overlaps ' + o.skill + ' (' + o.score + (o.stolen.length ? ', takes ' + o.stolen.length + ' of its phrases' : '') + ')'),
     ...(receipt.routing.misses.length ? ['did not route: ' + receipt.routing.misses.slice(0, 5).join(', ')] : []),
@@ -155,9 +155,17 @@ export interface StagedFile { path: string; data: Buffer; mode: number }
  * folder (same volume), then one rename for a new skill, or a per-file swap of
  * the live skill whose inventory hash the caller pinned (expectLive). Refuses a
  * symlinked skill folder unless writeThrough, and a live folder holding a
- * symlink. Activate and undo both write through here.
+ * symlink. Activate and undo both write through here, under opts.lock when given,
+ * so the live hash check and the write are one step for every gbrain.
  */
-export function placeSkill(name: string, skillsDir: string, files: readonly StagedFile[], inventorySha: string, opts: { expectLive?: string | null; writeThrough?: boolean }): { dest: string; linked: boolean; event: 'created' | 'updated'; prev_skill_md_sha256: string | null } {
+export function placeSkill(name: string, skillsDir: string, files: readonly StagedFile[], inventorySha: string, opts: { expectLive?: string | null; writeThrough?: boolean; lock?: (name: string) => { release(): void } }): PlaceResult {
+  const held = opts.lock?.(name);
+  try { return placeUnlocked(name, skillsDir, files, inventorySha, opts); } finally { held?.release(); }
+}
+
+type PlaceResult = { dest: string; linked: boolean; event: 'created' | 'updated'; prev_skill_md_sha256: string | null };
+
+function placeUnlocked(name: string, skillsDir: string, files: readonly StagedFile[], inventorySha: string, opts: { expectLive?: string | null; writeThrough?: boolean }): PlaceResult {
   const root = assertWritableSkillsDir(skillsDir);
   const dest = join(root, name);
   let linked = false;

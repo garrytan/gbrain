@@ -7,7 +7,7 @@
  * the skills folder with G5's save-dir resolution (--skills-dir wins), and
  * activate and undo write one line to the skill save log.
  */
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -17,7 +17,8 @@ import { parseSkillFrontmatter } from '../core/skill-frontmatter.ts';
 import { unifiedDiff } from '../core/skillpack/diff-text.ts';
 import { checkSkill, inventoryHash, skillInventory, writeCheckReceipt, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckTarget } from '../core/skills/check.ts';
 import { activateDraft, createDraft, draftsRoot, placeSkill, resolveDraft } from '../core/skills/drafts.ts';
-import { readVersions, snapshotSkill, versionFiles, type VersionEntry } from '../core/skills/versions.ts';
+import { lockSkill, readVersions, snapshotSkill, undoTarget, versionFiles, type VersionEntry } from '../core/skills/versions.ts';
+import { NativeLockUnavailableError } from '../core/persistence/native-lock.ts';
 import { resolveSkillSaveDir, SaveDirUnresolved, type SaveDirAnswer } from './skill-save-dir.ts';
 import { recordSkillSave, unrecordedNotice } from './skill-save-log.ts';
 
@@ -64,6 +65,7 @@ function fail(e: unknown, json: boolean): never {
   if (e instanceof SkillCheckError) exitCliError(opError(e.code as RegistryCode, e.message, e.fix ?? 'See gbrain skills --help.', { docs: 'docs/guides/skill-development.md#' + e.code }), CMD, { json });
   if (e instanceof SaveDirUnresolved) exitCliError(e.error, CMD, { json });
   if (e instanceof OperationError) exitCliError(e, CMD, { json });
+  if (e instanceof NativeLockUnavailableError) exitCliError(opError('skill_activate_conflict', 'gbrain could not lock the undo history: ' + e.message + '.', 'Run the command again; if it keeps failing, run gbrain doctor --json.', { docs: 'docs/guides/skill-development.md#skill_activate_conflict' }), CMD, { json });
   throw e;
 }
 
@@ -96,6 +98,10 @@ async function saveDir(vals: Record<string, string[]>, json: boolean): Promise<S
   return resolveSkillSaveDir({ ...(dir ? { skillsDir: dir } : {}), ...(harness !== undefined ? { harness } : {}), env: process.env });
 }
 
+const refuseLinked = (dest: string) => {
+  const link = (() => { try { return lstatSync(dest).isSymbolicLink(); } catch { return false; } })();
+  if (link) throw new SkillCheckError('skill_activate_conflict', dest + ' is a symlink (often a skill another tool installed); gbrain does not read or replace it.', 'Save the draft under another name (change name: in its SKILL.md).');
+};
 const liveReal = (dest: string) => existsSync(dest) ? realpathSync(dest) : dest;
 const liveHashOf = (dest: string) => existsSync(dest) ? inventoryHash(skillInventory(realpathSync(dest)).files) : null;
 const versionsAt = (name: string, dest: string) => readVersions(name, process.env).filter(e => e.dir === liveReal(dest));
@@ -156,7 +162,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
         if (!existsSync(dest) || !base) return null;
         return versionsAt(name, dest).some(e => e.event === 'evolve-base' && e.inventory_sha256 === base) ? base : null;
       };
-      const r = await activateDraft(arg, { skillsDir: sd.dir, harness, env: process.env, expectLiveFor });
+      const r = await activateDraft(arg, { skillsDir: sd.dir, harness, env: process.env, expectLiveFor, lock: name => lockSkill(name, process.env) });
       const w = afterWrite(r.name, r.live_dir, sd, 'gbrain-activate', { prev_skill_md_sha256: r.prev_skill_md_sha256, check: r.check });
       out({ ...r, recorded: w.recorded, cursor: w.cursor, notes: w.notes }, json, r.event + ' ' + r.name + ' at ' + r.live_dir + ' (check: ' + r.check.verdict + ')' + [...r.advisories.map(a => '\nadvisory: ' + a), ...w.notes.map(n => '\nnote: ' + n)].join(''));
       return;
@@ -167,6 +173,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const name = parseSkillFrontmatter(readFileSync(join(draft, 'SKILL.md'), 'utf8'))?.name?.trim() || basename(draft);
       if (!NAME_RE.test(name)) throw badName(name);
       const dest = join(sd.dir, name);
+      refuseLinked(dest);
       const before = existsSync(dest) ? skillInventory(realpathSync(dest)).contents : new Map<string, Buffer>();
       const after = skillInventory(draft).contents;
       const files = [...new Set([...before.keys(), ...after.keys()])].sort().flatMap(p => {
@@ -187,31 +194,40 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       return;
     }
     if (sub === 'evolve') {
+      refuseLinked(dest);
       if (!existsSync(join(dest, 'SKILL.md'))) throw new SkillCheckError('skill_version_not_found', 'No live skill named ' + name + ' in ' + sd.dir + '.', 'Pass the folder that holds it with --skills-dir, or start a new skill with gbrain skills draft ' + name + '.');
-      const base = snapshotSkill(name, realpathSync(dest), 'evolve-base', process.env);
       const draft = join(draftsRoot(process.env), name);
+      const liveHash = inventoryHash(skillInventory(dest).files);
+      const activated = existsSync(draft) && inventoryHash(skillInventory(draft).files) === liveHash;
+      if (existsSync(draft) && !activated) throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + ' and differs from the live skill.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft);
       mkdirSync(dirname(draft), { recursive: true, mode: 0o700 });
-      try { mkdirSync(draft, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + '.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft); throw e; }
-      for (const f of versionFiles(name, base, process.env)) { mkdirSync(dirname(join(draft, f.path)), { recursive: true, mode: 0o700 }); writeFileSync(join(draft, f.path), f.data, { mode: f.mode }); chmodSync(join(draft, f.path), f.mode); }
+      if (!activated) try { mkdirSync(draft, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + '.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft); throw e; }
+      let base: VersionEntry;
+      try { base = snapshotSkill(name, realpathSync(dest), 'evolve-base', process.env); }
+      catch (e) { if (!activated) rmSync(draft, { recursive: true, force: true }); throw e; }
+      if (!activated) {
+        for (const f of versionFiles(name, base, process.env)) { mkdirSync(dirname(join(draft, f.path)), { recursive: true, mode: 0o700 }); writeFileSync(join(draft, f.path), f.data, { mode: f.mode }); chmodSync(join(draft, f.path), f.mode); }
+        writeFileSync(join(draft, EXAMPLES_FILE), JSON.stringify({ examples: ['TODO: a request worded differently from the triggers', 'TODO: another', 'TODO: a third'] }, null, 2) + '\n', { mode: 0o600 });
+      }
       writeFileSync(join(draft, EVOLVE_BASE_FILE), base.inventory_sha256 + '\n', { mode: 0o600 });
-      writeFileSync(join(draft, EXAMPLES_FILE), JSON.stringify({ examples: ['TODO: a request worded differently from the triggers', 'TODO: another', 'TODO: a third'] }, null, 2) + '\n', { mode: 0o600 });
       out({ schema_version: 1, name, draft, live_dir: dest, base_version: base.inventory_sha256 }, json, 'Draft of the live ' + name + ' at ' + draft + '. Edit it, then: gbrain skills diff ' + name + ', gbrain skills check ' + name + ', gbrain skills activate ' + name);
       return;
     }
     const to = vals['--to']?.[0];
     if (to !== undefined && !/^[0-9a-f]{7,64}$/.test(to)) exitCliError(usageError('--to takes a version from gbrain skills versions (7 or more hex characters).', 'Example: gbrain skills undo ' + name + ' --to 1a2b3c4d5e6f'), CMD, { json });
+    refuseLinked(dest);
     const entries = versionsAt(name, dest);
     const live = liveHashOf(dest);
     const known = entries.at(-1);
-    if (live && known && live !== known.inventory_sha256) {
-      if (!flags.has('--force')) throw new SkillCheckError('skill_activate_conflict', name + ' at ' + dest + ' was changed by hand after gbrain last wrote it (live version ' + short(live) + ').', 'Pass --force to keep the hand edit in the undo history and restore anyway; gbrain skills versions ' + name + ' lists what is kept.');
-      snapshotSkill(name, realpathSync(dest), 'hand-edit', process.env);
-    }
-    const target = to ? [...entries].reverse().find(e => e.inventory_sha256.startsWith(to)) : [...entries].reverse().find(e => e.inventory_sha256 !== live);
+    const handEdit = !!(live && known && live !== known.inventory_sha256);
+    if (handEdit && !flags.has('--force')) throw new SkillCheckError('skill_activate_conflict', name + ' at ' + dest + ' was changed by hand after gbrain last wrote it (live version ' + short(live) + ').', 'Pass --force to keep the hand edit in the undo history and restore anyway; gbrain skills versions ' + name + ' lists what is kept.');
+    const target = to ? [...entries].reverse().find(e => e.inventory_sha256.startsWith(to)) : undoTarget(entries, live);
     if (!target) throw new SkillCheckError('skill_version_not_found', to ? 'No kept version of ' + name + ' starts with ' + to + '.' : 'gbrain has no earlier version of ' + name + ' in ' + sd.dir + '.', 'gbrain skills versions ' + name + ' lists the versions kept.');
     if (target.inventory_sha256 === live) throw new SkillCheckError('skill_version_not_found', 'Version ' + short(live) + ' of ' + name + ' is already live.', 'Pick another version from gbrain skills versions ' + name + '.');
+    const files = versionFiles(name, target, process.env);
+    if (handEdit) snapshotSkill(name, realpathSync(dest), 'hand-edit', process.env);
     const prev = existsSync(dest) ? skillInventory(realpathSync(dest)).files.find(f => f.path === 'SKILL.md')?.sha256 ?? null : null;
-    const placed = placeSkill(name, sd.dir, versionFiles(name, target, process.env), target.inventory_sha256, { expectLive: live });
+    const placed = placeSkill(name, sd.dir, files, target.inventory_sha256, { expectLive: live, lock: n => lockSkill(n, process.env) });
     const w = afterWrite(name, placed.dest, sd, 'gbrain-undo', { prev_skill_md_sha256: prev, ...(live ? { restored_from: live } : {}) });
     out({ schema_version: 1, name, live_dir: placed.dest, restored: target.inventory_sha256, restored_from: live, recorded: w.recorded, cursor: w.cursor, notes: w.notes }, json, 'Restored ' + name + ' to version ' + short(target.inventory_sha256) + ' at ' + placed.dest + (live ? ' (was ' + short(live) + ')' : '') + w.notes.map(n => '\nnote: ' + n).join(''));
   } catch (e) {

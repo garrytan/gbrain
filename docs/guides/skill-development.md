@@ -236,11 +236,17 @@ save log (saver `gbrain-activate` or `gbrain-undo`, with the replaced SKILL.md's
 from, and a hand edit it is told to keep, in
 `GBRAIN_HOME/.gbrain/skill-versions/<name>/` (owner-only, outside every
 harness folder): the newest 20 versions per skill, and none older than 90 days
-except the newest. `gbrain skills undo <name>` puts back the newest kept version
-that differs from the live one, byte for byte, and `--to <version>` picks one
-from `gbrain skills versions`. When the live skill was edited by hand after
+except the newest. `gbrain skills undo <name>` puts back the version that was
+live before the current one, byte for byte and with its file permissions, so a
+second undo goes one further back; `--to <version>` picks one from
+`gbrain skills versions`. When the live skill was edited by hand after
 gbrain last wrote it, undo refuses and names the live version; `--force` keeps
-that hand edit as a version first, so it can be restored too.
+that hand edit as a version first, so it can be restored too. One gbrain at a
+time replaces a skill: a second one waits up to 2 seconds, then refuses with
+`skill_activate_conflict`. Diff, evolve and undo refuse a live skill folder that
+is a symlink, as activate does. Evolving a skill again after activating its
+draft reuses that draft and its example requests; a draft that differs from the
+live skill refuses with `skill_draft_exists`.
 
 ### Errors
 

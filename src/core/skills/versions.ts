@@ -35,12 +35,35 @@ export function readVersions(name: string, env: NodeJS.ProcessEnv): VersionEntry
   return readFileSync(p, 'utf8').split('\n').flatMap(l => { try { const e = JSON.parse(l) as VersionEntry; return typeof e.inventory_sha256 === 'string' && Array.isArray(e.files) ? [e] : []; } catch { return []; } });
 }
 
-/** The versions kept: the newest VERSIONS_KEEP distinct ones, none older than the age limit except the newest entry. */
+/** The versions kept: the newest VERSIONS_KEEP distinct ones (at most five entries each on average), none older than the age limit except the newest entry. */
 export function pruneVersions(entries: readonly VersionEntry[], now: Date): VersionEntry[] {
   const minAt = now.getTime() - VERSIONS_MAX_AGE_DAYS * 86_400_000;
   const kept = new Set<string>();
   for (const e of [...entries].reverse()) if (kept.size < VERSIONS_KEEP) kept.add(e.inventory_sha256);
-  return entries.filter((e, i) => i === entries.length - 1 || (kept.has(e.inventory_sha256) && Date.parse(e.at) >= minAt));
+  return entries.filter((e, i) => i === entries.length - 1 || (kept.has(e.inventory_sha256) && Date.parse(e.at) >= minAt)).slice(-VERSIONS_KEEP * 5);
+}
+
+/**
+ * The version plain undo puts back: the history read as a stack, where a restore
+ * moves back down to the version it restored. A live copy that is not the top
+ * (a hand edit) gets the top; otherwise the one below it.
+ */
+export function undoTarget(entries: readonly VersionEntry[], live: string | null): VersionEntry | undefined {
+  const stack: VersionEntry[] = [];
+  for (const e of entries) {
+    const k = e.event === 'restored' ? stack.map(s => s.inventory_sha256).lastIndexOf(e.inventory_sha256) : -1;
+    if (k >= 0) { stack.length = k + 1; stack[k] = e; continue; }
+    if (stack.at(-1)?.inventory_sha256 === e.inventory_sha256) stack[stack.length - 1] = e;
+    else stack.push(e);
+  }
+  return stack.at(-1)?.inventory_sha256 !== live ? stack.at(-1) : stack.at(-2);
+}
+
+/** Hold the skill's write lock while one gbrain checks the live copy and replaces it; a second writer waits, then refuses. */
+export function lockSkill(name: string, env: NodeJS.ProcessEnv): { release(): void } {
+  const lock = acquireNativeLockSync(join(ringDir(name, env), '.place.lock'), { timeoutMs: 2000 });
+  if (!lock) throw new SkillCheckError('skill_activate_conflict', 'Another gbrain is changing ' + name + ' right now.', 'Run the command again in a few seconds.');
+  return lock;
 }
 
 /** Store the folder's current files as one version (the event says why) and return its entry. */
@@ -85,6 +108,6 @@ export function versionFiles(name: string, entry: VersionEntry, env: NodeJS.Proc
     const blob = join(ring, 'blobs', f.sha256);
     const data = existsSync(blob) ? readFileSync(blob) : null;
     if (!data || createHash('sha256').update(data).digest('hex') !== f.sha256) throw new SkillCheckError('skill_version_not_found', 'The stored copy of ' + f.path + ' in version ' + entry.inventory_sha256.slice(0, 12) + ' of ' + name + ' is missing or damaged.', 'Pick another version from gbrain skills versions ' + name + '.');
-    return { path: f.path, data, mode: (f.mode & 0o755) | 0o644 };
+    return { path: f.path, data, mode: f.mode & 0o777 };
   });
 }

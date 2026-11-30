@@ -13,13 +13,14 @@
  *    and a scratch HOME so no real harness folder is read.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, linkSync, statSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { routeCommand } from '../src/cli/command-route.ts';
 import { checkSkill, inventoryHash, skillInventory } from '../src/core/skills/check.ts';
 import { activateDraft, createDraft, placeNewSkillFolder } from '../src/core/skills/drafts.ts';
-import { pruneVersions, VERSIONS_KEEP, type VersionEntry } from '../src/core/skills/versions.ts';
+import { pruneVersions, snapshotSkill, undoTarget, versionsRoot, VERSIONS_KEEP, type VersionEntry } from '../src/core/skills/versions.ts';
+import { acquireNativeLockSync } from '../src/core/persistence/native-lock.ts';
 import { readSaves } from '../src/commands/skill-save-log.ts';
 import { createHash } from 'node:crypto';
 
@@ -524,6 +525,102 @@ describe('evolve, diff, undo and versions', () => {
     expect(readFileSync(join(userSkills, 'standup', 'SKILL.md'), 'utf8')).toContain('One.');
     writeFileSync(join(fresh, '.gbrain-evolve-base'), 'f'.repeat(64) + '\n');
     expect(j(cli(env, ['skills', 'activate', fresh, ...dir], root)).code).toBe('skill_activate_conflict');
+  });
+
+  test('diff and evolve refuse a live skill folder that is a symlink, printing nothing from where it points', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'secret.txt'), 'PRIVATE-BYTES');
+    symlinkSync(outside, join(userSkills, 'notes'), 'dir');
+    const r = cli(env, ['skills', 'diff', skill(join(root, 'drafts'), 'notes', 'Take meeting notes', ['take notes']), ...dir], root);
+    expect(j(r).code).toBe('skill_activate_conflict');
+    expect(r.out + r.err).not.toContain('PRIVATE-BYTES');
+    expect(j(cli(env, ['skills', 'evolve', 'notes', ...dir], root)).code).toBe('skill_activate_conflict');
+  });
+
+  test('undo puts a file back with the permissions it had, never wider', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'vault-notes', 'Keep private notes on accounts', ['vault notes'], 'One.', ['jot down the account details', 'save this login note', 'private note for later']), ...dir], root);
+    const live = join(userSkills, 'vault-notes', 'SKILL.md');
+    chmodSync(live, 0o600);
+    const ev = j(cli(env, ['skills', 'evolve', 'vault-notes', ...dir], root));
+    writeFileSync(join(ev.draft, 'SKILL.md'), readFileSync(join(ev.draft, 'SKILL.md'), 'utf8').replace('One.', 'Two.'));
+    expect(cli(env, ['skills', 'activate', 'vault-notes', ...dir], root).code).toBe(0);
+    expect(cli(env, ['skills', 'undo', 'vault-notes', ...dir], root).code).toBe(0);
+    expect(readFileSync(live, 'utf8')).toContain('One.');
+    expect(statSync(live).mode & 0o777).toBe(0o600);
+  });
+
+  test('a draft activated by name can be evolved again under the same name, keeping its example requests', () => {
+    const { env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const ex = ['plan a drive up the coast', 'stops on the way to the mountains', 'road trip for the long weekend'];
+    skill(join(env.GBRAIN_HOME, '.gbrain', 'skill-drafts'), 'road-trip', 'Plan a road trip with stops and drive times', ['plan a road trip'], 'One.', ex);
+    expect(cli(env, ['skills', 'activate', 'road-trip', ...dir], env.GBRAIN_HOME).code).toBe(0);
+    const ev = cli(env, ['skills', 'evolve', 'road-trip', ...dir], env.GBRAIN_HOME);
+    expect(ev.code).toBe(0);
+    expect(JSON.parse(readFileSync(join(j(ev).draft, '.gbrain-examples.json'), 'utf8')).examples).toEqual(ex);
+    writeFileSync(join(j(ev).draft, 'SKILL.md'), readFileSync(join(j(ev).draft, 'SKILL.md'), 'utf8').replace('One.', 'Two.'));
+    expect(cli(env, ['skills', 'activate', 'road-trip', ...dir], env.GBRAIN_HOME).code).toBe(0);
+    expect(readFileSync(join(userSkills, 'road-trip', 'SKILL.md'), 'utf8')).toContain('Two.');
+  });
+
+  test('evolve refuses an unfinished draft of the same name before recording anything', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'reading-list', 'Keep a reading list of articles', ['reading list'], 'One.', ['save this article for later', 'what should I read next', 'add the paper to my list']), ...dir], root);
+    skill(join(env.GBRAIN_HOME, '.gbrain', 'skill-drafts'), 'reading-list', 'Keep a reading list of articles', ['reading list'], 'Half done.');
+    expect(j(cli(env, ['skills', 'evolve', 'reading-list', ...dir], root)).code).toBe('skill_draft_exists');
+    expect(j(cli(env, ['skills', 'versions', 'reading-list', ...dir], root)).versions.map((v: { event: string }) => v.event)).toEqual(['activated']);
+  });
+
+  test('a forced undo at the version limit can still restore the oldest kept version', () => {
+    const { env, userSkills } = sandbox();
+    const live = join(userSkills, 'daily-log');
+    skill(userSkills, 'daily-log', 'Write the daily log', ['daily log'], 'Version 0.');
+    const first = snapshotSkill('daily-log', realpathSync(live), 'activated', env);
+    for (let i = 1; i < VERSIONS_KEEP; i++) {
+      writeFileSync(join(live, 'SKILL.md'), readFileSync(join(live, 'SKILL.md'), 'utf8').replace(/Version \d+\./, 'Version ' + i + '.'));
+      snapshotSkill('daily-log', realpathSync(live), 'activated', env);
+    }
+    writeFileSync(join(live, 'SKILL.md'), readFileSync(join(live, 'SKILL.md'), 'utf8') + '\nHand edit.\n');
+    const r = cli(env, ['skills', 'undo', 'daily-log', '--to', first.inventory_sha256.slice(0, 12), '--force', '--skills-dir', userSkills, '--json'], env.GBRAIN_HOME);
+    expect(r.code).toBe(0);
+    expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('Version 0.');
+  });
+
+  test('activate and undo wait for another gbrain changing the same skill, then refuse instead of racing it', () => {
+    const { root, env, userSkills } = sandbox();
+    const lock = acquireNativeLockSync(join(versionsRoot(env), 'focus-time', '.place.lock'))!;
+    try {
+      const r = cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'focus-time', 'Block focus time on the calendar', ['block focus time'], 'One.', ['keep my mornings free', 'protect two hours for deep work', 'no meetings before noon']), '--skills-dir', userSkills, '--json'], root);
+      expect(j(r).code).toBe('skill_activate_conflict');
+      expect(existsSync(join(userSkills, 'focus-time'))).toBe(false);
+    } finally {
+      lock.release();
+    }
+  });
+
+  test('plain undo steps back through the history: a second undo goes further back instead of redoing', () => {
+    const e = (v: string, event: VersionEntry['event'] = 'activated'): VersionEntry => ({ at: '2026-12-01T00:00:00.000Z', event, dir: '/x', inventory_sha256: v, skill_md_sha256: null, files: [] });
+    const t = (entries: VersionEntry[], live: string) => undoTarget(entries, live)?.inventory_sha256;
+    expect(t([e('v1'), e('v2'), e('v3')], 'v3')).toBe('v2');
+    expect(t([e('v1'), e('v2'), e('v3'), e('v2', 'restored')], 'v2')).toBe('v1');
+    expect(t([e('v1'), e('v2'), e('v3'), e('v2', 'restored'), e('v1', 'restored')], 'v1')).toBeUndefined();
+    expect(t([e('v1'), e('v2'), e('v1', 'restored'), e('v3')], 'v3')).toBe('v1');
+    expect(t([e('v1'), e('v1', 'evolve-base'), e('v2')], 'v2')).toBe('v1');
+    expect(t([e('v1'), e('v2')], 'hand')).toBe('v2');
+  });
+
+  test('toggling between two versions keeps the undo index bounded', () => {
+    const now = new Date('2026-12-01T00:00:00Z');
+    const e = (i: number): VersionEntry => ({ at: now.toISOString(), event: 'restored', dir: '/x', inventory_sha256: 'v' + (i % 2), skill_md_sha256: null, files: [] });
+    const kept = pruneVersions(Array.from({ length: 500 }, (_, i) => e(i)), now);
+    expect(kept.length).toBeLessThanOrEqual(VERSIONS_KEEP * 5);
+    expect(kept.at(-1)!.inventory_sha256).toBe('v1');
   });
 
   test('the ring keeps the newest ' + VERSIONS_KEEP + ' versions and drops ones older than 90 days, except the newest', () => {
