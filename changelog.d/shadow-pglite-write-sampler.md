@@ -3,7 +3,7 @@
 <!-- behavior-change: shadow_pglite_write_sampler -->
 
 ### Changed
-- Named loss: PGLite write compares are 0; PGLite brains cannot pass the write check (criterion 5) until order-safe capture lands. A PGLite brain still builds no shadow write sampler, so criterion 5 there reads `missing` (no evidence), as before, and never passes. `gbrain engine shadow status`, the swap plan and the swap report now name this loss.
+- Named loss: PGLite write compares are 0; PGLite brains cannot pass the write check (criterion 5) until order-safe capture lands. A PGLite brain still builds no shadow write sampler, so criterion 5 there reads `missing` (no evidence), as before, and never passes. The swap check now enforces this itself: a write tally an earlier build saved on a PGLite brain no longer counts toward criterion 5. `gbrain engine shadow status`, the swap plan and the swap report now name this loss.
 - Criterion 5 in the swap report now lists the write samples that were not compared, by reason (for example `postgres_sampling_off 12` or `send_shed 1`). The list is information only and never moves the verdict.
 
 ### Fixed

@@ -22,7 +22,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { runEngineSwap } from '../src/commands/engine-swap.ts';
-import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
+import { PGLITE_WRITE_BAR, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
@@ -117,6 +117,18 @@ async function tracedPlan(engine: BrainEngine, hooks: TraceHooks = {}): Promise<
   return { code, stdout, error, statusReads, events, handed };
 }
 
+/**
+ * Whether the plan judged a READY status. On a Postgres brain that is a READY verdict. A PGLite brain is never READY:
+ * criterion 5 reads missing there whatever the status says (readiness.ts PGLITE_WRITE_BAR, owner ruling of
+ * 2026-11-29), so on PGLite every other gating criterion passes and criterion 5 alone is short, with that reason.
+ */
+function judgedReady(stdout: string, kind: string): boolean {
+  const plan = JSON.parse(stdout) as { verdict: string; criteria: Array<{ n: number; state: string; detail: string; gating: boolean }> };
+  if (kind !== 'pglite') return plan.verdict === 'READY';
+  const short = plan.criteria.filter(c => c.gating && c.state !== 'pass');
+  return plan.verdict === 'NOT READY' && short.length === 1 && short[0]!.n === 5 && short[0]!.state === 'missing' && short[0]!.detail.startsWith(PGLITE_WRITE_BAR);
+}
+
 /** What the plan did after its last storage-mode query: only reads that cannot wait (the epoch-file re-check). */
 const afterLastMode = (events: string[]): string[] => events.slice(events.lastIndexOf('mode') + 1);
 
@@ -199,7 +211,7 @@ describe(`engine swap refuses a brain that uses managed storage (${kind})`, () =
     const run = await tracedPlan(engine);
     expect(run.error).toBe('');
     expect(run.code).toBe(0);
-    expect(JSON.parse(run.stdout).verdict).toBe('READY');
+    expect(judgedReady(run.stdout, kind)).toBe(true);
     expect(run.events).toEqual(['mode', 'status', 'mode', 'epoch']);
     expect(afterLastMode(run.events)).toEqual(['epoch']);
   });
@@ -241,9 +253,9 @@ describe(`engine swap refuses a brain that uses managed storage (${kind})`, () =
     const run = await tracedPlan(engine, { status: (n, epoch) => ({ ...readyStatus(epoch, '2026-11-10T00:00:00Z'), privacy_diverged: n >= 2 ? 1 : 0 }) });
     expect(run.error).toBe('');
     expect(run.code).toBe(0);
-    const verdict = JSON.parse(run.stdout).verdict;
-    if (run.handed.at(-1)!.privacy_diverged! > 0) expect(verdict).not.toBe('READY');
-    else expect(verdict).toBe('READY');
+    const privacy = (JSON.parse(run.stdout) as { criteria: Array<{ n: number; state: string }> }).criteria.find(c => c.n === 6)!.state;
+    if (run.handed.at(-1)!.privacy_diverged! > 0) { expect(privacy).toBe('fail'); expect(JSON.parse(run.stdout).verdict).not.toBe('READY'); }
+    else { expect(privacy).toBe('pass'); expect(judgedReady(run.stdout, kind)).toBe(true); }
     expect(run.statusReads).toBe(1);
   });
 });

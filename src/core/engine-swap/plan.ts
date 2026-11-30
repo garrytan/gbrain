@@ -149,7 +149,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   // The minimum in force for this brain. The only override names no brain (it applies to every brain without managed
   // storage), so the plan reads no brain identity; a bound override reads as `unknown_brain` here and does not apply.
   const policy = policyInForce(READINESS_POLICY, null, now, { managed });
-  const readiness = evaluateReadiness(status, now, policy);
+  const readiness = evaluateReadiness(status, now, policy, { primaryEngine: String(engine.kind) });
   const base: Omit<SwapPlan, 'plan_hash'> = {
     schema_version: 1,
     to: 'rust',

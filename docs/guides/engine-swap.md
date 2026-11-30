@@ -102,8 +102,9 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    sampled write until the rows it touches are read was measured to break PGLite's single connection three ways: a later save of the same
    page could land first and be overwritten, the read's own transaction could roll back another caller's open transaction, and a held save
    and a dated link batch could wait on each other. So `write_comparisons` stays `capability_missing` with zero counts, and criterion 5
-   reads `missing` (no evidence) with the PGLite loss above; it never passes, so a PGLite brain stays closed to a swap. Postgres write
-   sampling is off too, in a different way (below).
+   reads `missing` (no evidence) with the PGLite loss above; it never passes, so a PGLite brain stays closed to a swap. The check
+   enforces this itself: when the brain it opens is PGLite, or the shadow was started on PGLite, criterion 5 reads `missing` even if the
+   shadow holds a write tally an earlier build saved. Postgres write sampling is off too, in a different way (below).
 
    **Only the owner child records.** Shadow mode runs one child per gbrain process, and only the child that owns the Rust store has a
    fixed evidence epoch; a client of another process's store has none. A client child records no write comparison at all: it adds no

@@ -38,6 +38,12 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await engine.disconnect(); rmSync(home, { recursive: true, force: true }); });
 
+/**
+ * The test brain as a Postgres primary, for the criterion 5 tests: only a Postgres primary samples writes, and on a
+ * PGLite primary criterion 5 reads missing whatever the status says (readiness.ts PGLITE_WRITE_BAR, owner ruling of 2026-11-29).
+ */
+const asPostgresPrimary = async (): Promise<BrainEngine> => Object.assign(Object.create(engine), { kind: 'postgres', disconnect: async () => undefined }) as BrainEngine;
+
 async function run(args: string[], extra: Partial<EngineSwapCliDeps> = {}) {
   let stdout = '';
   let error = '';
@@ -229,7 +235,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
     write_comparisons: { state: 'measured', sample_rate: 1, comparable: 5, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: byFamily },
   }) as unknown as ShadowStatus;
   const plan = async (doc: ShadowStatus, json: boolean) => {
-    const r = await run(['--to', 'rust', '--plan', ...(json ? ['--json'] : [])], { readShadowStatus: async () => doc });
+    const r = await run(['--to', 'rust', '--plan', ...(json ? ['--json'] : [])], { readShadowStatus: async () => doc, openEngine: asPostgresPrimary });
     return json ? JSON.parse(r.stdout) as { criteria: Array<Record<string, unknown>> } : r.stdout;
   };
   const MIXED = { content_chunks: 3, tags: 1, decide_state: 2, decide_spend: 1, 'pages:updateSlug': 4, 'pages:softDeletePage': 1, raw_sql: 2, takes: 0, facts: 'x', other: 5,
@@ -458,7 +464,7 @@ describe('A1: the swap check waits a bounded 60 s for a moment when every sample
 
   test('a brain that is never settled for 60 s refuses criterion 5 with exactly "brain busy: no 60 s lull with all samples settled; retry when idle", after waiting 60 s and no longer', async () => {
     const rig = clockRig(); let reads = 0;
-    const r = await run(['--to', 'rust', '--plan', '--json'], { readShadowStatus: async () => { reads++; return doc(2); }, clock: rig.clock, sleep: rig.sleep });
+    const r = await run(['--to', 'rust', '--plan', '--json'], { readShadowStatus: async () => { reads++; return doc(2); }, clock: rig.clock, sleep: rig.sleep, openEngine: asPostgresPrimary });
     const c = crit5(r.stdout);
     expect(c.state).toBe('missing');
     expect(c.detail.startsWith(BUSY)).toBe(true); // verbatim
@@ -469,7 +475,7 @@ describe('A1: the swap check waits a bounded 60 s for a moment when every sample
 
   test('a brain with a lull passes on its first settled read: it stops waiting at once and reads criterion 5 from that read', async () => {
     const rig = clockRig(); let reads = 0;
-    const r = await run(['--to', 'rust', '--plan', '--json'], { readShadowStatus: async () => doc(++reads < 3 ? 1 : 0), clock: rig.clock, sleep: rig.sleep });
+    const r = await run(['--to', 'rust', '--plan', '--json'], { readShadowStatus: async () => doc(++reads < 3 ? 1 : 0), clock: rig.clock, sleep: rig.sleep, openEngine: asPostgresPrimary });
     const c = crit5(r.stdout);
     expect(reads).toBe(3); // the first read with nothing unsettled
     expect(rig.sleeps).toHaveLength(2);

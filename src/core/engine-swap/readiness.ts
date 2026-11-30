@@ -16,6 +16,8 @@ import type { SwapRefusalReason } from './refusals.ts';
 /** The fields S5a reads; S3 owns the document. Counts are epoch-scoped totals unless the name says otherwise. */
 export interface ShadowStatus {
   epoch_id?: string;
+  /** The shadow's state file (shadow/state.ts): `primary_engine` names the engine the shadow was started on. Criterion 5 never passes when it is PGLite. */
+  state?: { primary_engine?: unknown } | null;
   /** ISO time the current epoch started; criterion 1 counts the minimum in force (14 days by default) from it. */
   epoch_started_at?: string;
   follower?: {
@@ -168,8 +170,10 @@ const NO_ROW_PREFIX = 'no_row:';
 export const WRITE_NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';
 /** The second named loss: the writes `writeFamily` names by the first table they write and nothing compares. The last line under criterion 5. */
 export const WRITE_TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
-/** And on which brains: a PGLite brain builds no write sampler (shadow/attach.ts, write-capture.ts PGLITE_SAMPLING_OFF), so none is compared and criterion 5 reads missing there. A named loss, not a fix. */
+/** And on which brains: a PGLite brain builds no write sampler (shadow/attach.ts, write-capture.ts PGLITE_SAMPLING_OFF), so none is compared and criterion 5 reads missing there. A named loss, not a fix. The evaluator enforces it (`PGLITE_WRITE_BAR`): a write tally an earlier build saved on a PGLite brain is not counted. */
 export const WRITE_PGLITE_LIMIT = 'PGLite write compares are 0; PGLite brains cannot pass the write check (criterion 5) until order-safe capture lands';
+/** What criterion 5 says on a PGLite primary (owner ruling of 2026-11-29): no evidence, whatever write tally the shadow holds. */
+export const PGLITE_WRITE_BAR = 'no evidence: the primary is PGLite, which builds no write sampler; write comparisons saved on a PGLite brain are not counted toward the write bar';
 /** And by whom: only the shadow child that owns the Rust store records; a client child adds no evidence and can never make criterion 5 pass. */
 export const WRITE_CLIENT_LIMIT = 'client shadow children record no write comparisons';
 
@@ -350,8 +354,10 @@ function uncoveredWriteLines(byFamily: Record<string, unknown>): string[] {
   return [...lines, `other write families sampled: ${other.length ? other.join(', ') : 'none'}`, WRITE_NOT_VERIFIED, WRITE_COVERAGE_LOSS, WRITE_TABLE_LOSS];
 }
 
-function writeComparisons(r: Reader): Check {
+function writeComparisons(r: Reader, primaryEngine: string | undefined): Check {
   const out = guarded(r, () => {
+    // A PGLite primary never passes, from the engine in hand or the shadow's state file, whichever names PGLite: a tally on disk does not show which build saved it.
+    if (primaryEngine === 'pglite' || r.peek('state.primary_engine') === 'pglite') return { state: 'missing', detail: PGLITE_WRITE_BAR };
     const state = r.s('write_comparisons.state');
     const comparable = r.count('write_comparisons.comparable');
     const unexplained = r.count('write_comparisons.unexplained_difference');
@@ -493,8 +499,10 @@ export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [
  * Evaluates every criterion against the shadow status. `doc` null means no shadow runs for this brain: every gating
  * criterion is `missing` and the verdict is NOT READY (`no_shadow`). `policy` is the readiness policy in force for this
  * brain (the swap plan resolves it); without one, criterion 1 needs the design's default and no override applies.
+ * `opts.primaryEngine` is the kind of the brain the caller has open (the swap plan passes `engine.kind`); criterion 5
+ * never passes when it or the document's `state.primary_engine` is `pglite`.
  */
-export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy?: PolicyInForce): ReadinessVerdict {
+export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy?: PolicyInForce, opts: { primaryEngine?: string } = {}): ReadinessVerdict {
   const inForce = policy ?? policyInForce({ ...READINESS_POLICY, overrides: [] }, null, now, { managed: true });
   const r = new Reader(doc);
   const elig = eligibility(r);
@@ -503,7 +511,7 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
     readCoverage(r),
     zeroCounts(r, [['reads.rust_error_unresolved_7d', 'unresolved rust_error'], ['reads.diverged_unexplained_7d', 'unexplained diverged']]),
     searchArms(r),
-    writeComparisons(r),
+    writeComparisons(r, opts.primaryEngine),
     zeroCounts(r, [['privacy_diverged', 'privacy_diverged']]),
     fingerprintsAndAllocators(r),
     speed(r),
