@@ -41,6 +41,7 @@ import { getLedgerAction, logAction, LEDGER_OWNER_ONLY_KEY } from '../src/core/l
 import { OWNER_MEMBER_KEY, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { ownerWriteAgentMarker } from '../src/core/interaction.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { runPolicy } from '../src/commands/policy.ts';
 import { mountAdminPolicy } from '../src/commands/serve-http-access.ts';
 import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
@@ -352,6 +353,25 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
     expect((await withCallerAccess(BOB, () => getLedgerAction(remote, { action_id: open.action_id }))).action_id).toBe(open.action_id);
     expect(code(await caught(() => withCallerAccess(BOB, () => getLedgerAction(remote, { action_id: closed.action_id }))))).toBe('ledger_action_not_found');
     expect(code(await caught(() => withCallerAccess(CAROL, () => getLedgerAction(remote, { action_id: open.action_id }))))).toBe('ledger_action_not_found');
+  });
+
+  test('an engine without raw SQL (the Rust engine): whoami shared is null and a member reads only actions labelled for it, never a raw SQL error', async () => {
+    const noRawSql = new Proxy(engine, { get(target, prop, receiver) {
+      if (prop === 'executeRaw' || prop === 'executeRawDirect') return async () => { throw capabilityMissing('raw_sql', String(prop)); };
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } }) as BrainEngine;
+    expect((await op('whoami').handler(localCtx(noRawSql), {}) as { shared: boolean | null }).shared).toBeNull();
+
+    await engine.setConfig(OWNER_MEMBER_KEY, 'owner-example');
+    const remote = { ...localCtx(engine), remote: true } as OperationContext;
+    const ALICE = { identity: ['member:alice-example'], audience: ['member:alice-example'], audienceIdentities: [['member:alice-example']], privateReadableSources: ['default'] };
+    const mine = await withCallerAccess(ALICE, () => logAction(remote, { verb: 'book', summary: 'Booked a table', estimated: true, request_id: randomUUID() } as never));
+    const ownerAction = await logAction(localCtx(engine), { verb: 'book', summary: 'Booked a dentist', estimated: true, request_id: randomUUID() } as never);
+    const remoteNoRaw = { ...remote, engine: noRawSql } as OperationContext;
+    expect((await withCallerAccess(ALICE, () => getLedgerAction(remoteNoRaw, { action_id: mine.action_id }))).action_id).toBe(mine.action_id);
+    expect(code(await caught(() => withCallerAccess(ALICE, () => getLedgerAction(remoteNoRaw, { action_id: ownerAction.action_id }))))).toBe('ledger_action_not_found');
+    expect((await withCallerAccess(ALICE, () => getLedgerAction(remote, { action_id: ownerAction.action_id }))).action_id).toBe(ownerAction.action_id);
   });
 
   test('a remote agent never confirms its own minutes or claim basis', async () => {

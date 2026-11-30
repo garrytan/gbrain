@@ -27,6 +27,7 @@ import { normalizeReaders, readersAllow } from '../access/principals.ts';
 import { callerAccessRecord, callerIdentities, currentCallerAccess, isPrivatePageForCaller, OWNER_MEMBER_KEY, withoutCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode } from '../access/scope-read.ts';
 import { remotePageAccess } from '../persistence/page-visibility.ts';
+import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { budgetExhausted, callerScopes, checkPolicy, type PolicyCheckAnswer } from '../policy/check.ts';
 import type { PolicyLimit, PolicyRule } from '../policy/fence.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -77,11 +78,17 @@ function labelledFor(reader: LedgerReader, frontmatter: unknown): boolean {
  * Which of `pages` (action pages of the ledger's source) the reader reads. A member reads what the page layer shows it
  * (folder page_readers rules and private grants on the source included, GBRA-108 ruling a) and the actions labelled
  * readable_by it that the member-access part (readers and folder rules) admits. Run inside the caller's access record.
+ * An engine that cannot run that read (engine_capability_missing, the Rust engine) falls back to the narrower rule: the
+ * actions whose readable_by names the member, never more.
  */
 async function readableSlugs(engine: BrainEngine, reader: LedgerReader, pages: readonly { slug: string; frontmatter: unknown }[]): Promise<Set<string>> {
   if (reader.kind === 'brain') return new Set(pages.map(p => p.slug));
   if (reader.kind === 'none' || !pages.length) return new Set();
-  const access = await remotePageAccess(engine, pages.map(p => ({ source_id: ACTION_SOURCE, slug: p.slug })));
+  const access = await remotePageAccess(engine, pages.map(p => ({ source_id: ACTION_SOURCE, slug: p.slug }))).catch((error: unknown) => {
+    if (!isEngineCapabilityRefusal(error)) throw error;
+    return null;
+  });
+  if (!access) return new Set(pages.filter(p => labelledFor(reader, p.frontmatter)).map(p => p.slug));
   const key = (slug: string) => `${ACTION_SOURCE}\u0000${slug}`;
   return new Set(pages.filter(p => access.readable.has(key(p.slug)) || (access.accessible.has(key(p.slug)) && labelledFor(reader, p.frontmatter))).map(p => p.slug));
 }
