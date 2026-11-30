@@ -74,6 +74,8 @@ export const RUST_ENGINE_MEMBERS = {
   purgeDeletedPages: 'pages',
   listPages: 'pages',
   findPages: 'pages',
+  // gskills G8: one SQL statement over pages, page_aliases and the read policy; refused as raw SQL until the Rust store serves it.
+  listKnownNames: 'raw_sql',
   countPagesBy: 'pages',
   resolveSlugs: 'pages',
   getAllSlugs: 'pages',
