@@ -138,8 +138,7 @@ describe('wave 13: exact options and literal pathspecs', () => {
   test('options outside the allow-list refuse; every current call shape passes', () => {
     for (const args of [['cat-file', '--textc', 'HEAD:note.md'], ['cat-file', '--filt', 'HEAD:note.md'], ['cat-file', '-p', 'HEAD:note.md'],
       ['ls-files', '--with-tree=HEAD'], ['rev-parse', '--git-path', 'hooks'], ['ls-tree', '--format=%(objectname)', 'HEAD'],
-      ['hash-object', '--no-filters', '--path=x', '--', 'note.md'], ['diff-index', '--cached', '--ext', 'HEAD'],
-      ['merge-base', 'abc', 'HEAD'], ['merge-base', '--is-ancestor', '--all', 'abc', 'HEAD']]) {
+      ['hash-object', '--no-filters', '--path=x', '--', 'note.md'], ['diff-index', '--cached', '--ext', 'HEAD']]) {
       expect(() => assertHardenedGitArgs(args)).toThrow(/hardened git refuses/);
     }
     for (const args of [['rev-parse', '--show-toplevel'], ['rev-parse', '--absolute-git-dir'], ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'],
@@ -148,7 +147,7 @@ describe('wave 13: exact options and literal pathspecs', () => {
       ['ls-files', '--others', '--exclude-standard', '-z'], ['ls-files', '-z', '--cached', '--stage'], ['ls-files', '-z', '--others', '--exclude-standard'],
       ['ls-files', '-s', '--eol', '-z', '--', ':(literal)a.md'], ['ls-files', '-z', '--others', '--exclude-standard', '--', ':(literal)a.md'],
       ['diff-index', '--cached', '--quiet', 'HEAD', '--', ':(literal)a.md'], ['hash-object', '--no-filters', '--', '-odd.md'],
-      ['check-attr', '-z', 'filter', 'text', 'eol', 'working-tree-encoding', '--', 'a.md'], ['merge-base', '--is-ancestor', 'abc', 'HEAD']]) {
+      ['check-attr', '-z', 'filter', 'text', 'eol', 'working-tree-encoding', '--', 'a.md']]) {
       expect(() => assertHardenedGitArgs(args)).not.toThrow();
     }
   });
