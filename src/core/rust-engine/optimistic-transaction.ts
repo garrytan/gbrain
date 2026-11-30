@@ -28,7 +28,7 @@ import { transactionAborted } from '../postgres-engine/transaction-abort.ts';
 import type { RustEngine, RustTransactionScope } from '../rust-engine.ts';
 import { callDeadline } from './owner-ipc/client.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
-import type { StoreBrain } from './store.ts';
+import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
 
 /** What an optimistic engine keeps about its open attempts (`disconnect` ends them). */
 export interface OptimisticTransactions {
@@ -231,7 +231,8 @@ async function runAttempt<T>(
   const rootBrain = (await engine.storeFor('transaction')).brain;
   const { Pool, Brain } = engine.addon as unknown as Executor;
   const pool = new Pool(1);
-  const brain = new Brain(pool);
+  // The attempt's handle reads as the root does: a shadow store's mark (store.ts markFoldersUnseeded) rides along.
+  const brain = carryFoldersUnseeded(rootBrain, new Brain(pool));
   const scope: RustTransactionScope = { root: engine, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
   let finished!: () => void;
   state.open.set(scope, new Promise<void>((resolve) => { finished = resolve; }));
@@ -333,5 +334,5 @@ export async function endOptimisticTransactions(state: OptimisticTransactions, w
 /** A store handle whose calls run under the caller's deadline (multi-user mode; `brain` itself when there is none). */
 export function brainWithCallDeadline(brain: StoreBrain): StoreBrain {
   const deadlineAt = callDeadline().deadlineAt;
-  return deadlineAt !== undefined && typeof brain.withDeadline === 'function' ? brain.withDeadline(deadlineAt) : brain;
+  return deadlineAt !== undefined && typeof brain.withDeadline === 'function' ? carryFoldersUnseeded(brain, brain.withDeadline(deadlineAt) as StoreBrain) : brain;
 }

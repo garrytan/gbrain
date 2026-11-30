@@ -104,6 +104,12 @@ impl TransactionClock {
             inner,
         }
     }
+
+    /// A clock whose transaction started at `started_us` (read when the transaction registered as
+    /// an open write, `open_writes.rs`).
+    pub(crate) fn starting_at(inner: Arc<dyn Env>, started_us: i64) -> Self {
+        TransactionClock { started_us, inner }
+    }
 }
 
 impl Env for TransactionClock {
@@ -616,6 +622,9 @@ pub struct OpenTransaction {
     doomed: Mutex<Option<StoreError>>,
     #[allow(dead_code)] // lane L2 stamps it on the write journal
     origin: Option<WriteOrigin>,
+    /// Multi-user mode: the transaction's start, registered as an open write until it ends, so the
+    /// cycle's listing instant stays before it (`open_writes.rs`, `cycle_window.rs`).
+    pub(crate) registration: crate::open_writes::Registration,
     /// The primary fence of the store it began on (`primary.rs`): judged again at its commit, and carried by the
     /// id-sequence write of a refusal or a rollback.
     fencer: crate::primary::Fencer,
@@ -630,6 +639,7 @@ impl Drop for OpenTransaction {
         if self.optimistic {
             self.flights.release_all(self.owner);
         }
+        self.registration.release();
     }
 }
 
@@ -1528,6 +1538,13 @@ impl Store {
                 options.deadline,
             );
         }
+        // Multi-user mode: the start is read under the open-write registry's lock and kept for the
+        // transaction's clock (`bound_to`). With the mode off the clock starts as before.
+        let registration = if self.multiuser() {
+            crate::open_writes::Registration::open(&self.open_writes, &*self.env)
+        } else {
+            crate::open_writes::Registration::none()
+        };
         let tx = Arc::new(OpenTransaction {
             state: Mutex::new(State {
                 base: Some(base),
@@ -1553,6 +1570,7 @@ impl Store {
             flights: self.flights.clone(),
             doomed: Mutex::new(None),
             origin: options.origin,
+            registration,
             fencer: self.fencer(),
         });
         Ok(self.bound_to(tx))
@@ -1695,6 +1713,8 @@ impl Store {
     /// The commit itself (`Transaction::commit`, and `commit_transaction_at` after its check).
     pub(crate) fn commit_owned_at(&self) -> Result<CommitPosition> {
         let tx = self.transaction()?;
+        // The open-write registration ends with the call, after the commit (or its refusal).
+        let _registered = tx.registration.release_at_exit();
         let _exclusive = lock(&tx.exclusive);
         let mut state = lock(&tx.state);
         state.base()?;
@@ -1862,6 +1882,7 @@ impl Store {
     /// The rollback itself (`Transaction::rollback`, and `rollback_transaction` after its check).
     pub(crate) fn rollback_owned(&self) -> Result<()> {
         let tx = self.transaction()?;
+        let _registered = tx.registration.release_at_exit();
         let _exclusive = lock(&tx.exclusive);
         let ended = {
             let mut state = lock(&tx.state);
@@ -1884,7 +1905,9 @@ impl Store {
     /// <id>`). The keys are held by the innermost savepoint (or the transaction) until it ends.
     /// An optimistic transaction also takes them in the single-flight table first (see the module
     /// docs). Returns every key the transaction holds, sorted.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (single flight, `page_keys_are_held_single_flight_so_a_slug_is_created_once`): the keys are held in the brain's single-flight table until the transaction ends.
     pub fn hold_page_keys(&self, keys: &[PageKeyHint], hinted: bool) -> Result<Vec<HeldKey>> {
+        self.assert_serialized_transactions("holdPageKeys")?;
         let tx = self.transaction()?;
         let _exclusive = lock(&tx.exclusive);
         let mut ordered: Vec<&PageKeyHint> = keys.iter().collect();

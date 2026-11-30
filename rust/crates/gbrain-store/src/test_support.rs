@@ -229,6 +229,9 @@ impl crate::kv::Kv for FaultyKv {
     fn version(&self) -> crate::Result<u64> {
         self.inner.version()
     }
+    fn serializes_explicit_transactions(&self) -> bool {
+        self.inner.serializes_explicit_transactions()
+    }
 }
 
 /// A brain behind the concurrent store with the multi-user switch resolved on (optimistic explicit

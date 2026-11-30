@@ -31,6 +31,7 @@ export const SWAP_REFUSAL_REASONS = [
   'checkpoint_unavailable',
   'failback_unavailable',
   'failback_mismatch',
+  'evidence_epoch_changed',
 ] as const;
 export type SwapRefusalReason = typeof SWAP_REFUSAL_REASONS[number];
 
@@ -74,6 +75,7 @@ export const SWAP_RECOVERY: Readonly<Record<SwapRefusalReason, SwapRecoveryRow>>
   checkpoint_unavailable: { class: 'unavailable', exit: 1, blocker: 'The recovery checkpoint of a Postgres brain cannot be taken: pg_dump is missing or older than the server, or the disk under the gbrain home has less free space than the database.', authority: KEPT, side_effects: 'None: the check runs before the checkpoint, the fence or any write.', next: 'tell_user_to_run', retry: 'Once, after the user installs pg_dump at the server\'s version or newer, or frees the space named.', anchor: `${SWAP_GUIDE}#checkpoint_unavailable` },
   failback_unavailable: { class: 'caller', exit: 1, blocker: 'There is no finished swap to undo: the swap run record is missing or not succeeded, the config does not name the Rust engine, the old primary does not record this run at cutover, or a read call failback needs cannot return every row (a source removed on Rust, a full open-loop bucket).', authority: 'Authority stays where it is (normally the Rust engine); nothing was written.', side_effects: 'None: failback checks this before any write.', next: 'report', retry: 'Never on a timer: read `gbrain engine swap --status` first.', anchor: `${SWAP_GUIDE}#failback_unavailable` },
   failback_mismatch: { class: 'unavailable', exit: 1, blocker: 'After the copy, a read call returned a different answer on the old primary than on the Rust engine (a page part, a fact, an open loop, a config key or a source), so the copy cannot be proved complete.', authority: 'The Rust engine keeps authority; the old primary stays fenced and holds the partial copy.', side_effects: 'Rows were written to the fenced old primary only; no client reads them.', next: 'run', retry: 'Once: run the failback plan again (a write on Rust during the copy is the usual cause); report a second mismatch.', anchor: `${SWAP_GUIDE}#failback_mismatch` },
+  evidence_epoch_changed: { class: 'retryable', exit: 1, blocker: 'A new shadow evidence epoch opened while the plan was read (between the settled shadow status and the last storage-mode check), so the readiness evidence the plan read is no longer current.', authority: KEPT, side_effects: NONE, next: 'run', retry: 'Up to 3 times, right away: read the plan again; if the epoch keeps changing, report it.', anchor: `${SWAP_GUIDE}#evidence_epoch_changed` },
 };
 
 export function planArgv(): string[] { return ['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json']; }
@@ -143,4 +145,15 @@ export function swapRefusal(reason: SwapRefusalReason, message: string, why: str
     fix: fix ?? { consent: [], actor: row.next === 'ask_user' || row.next === 'tell_user_to_run' ? 'user' : 'agent', requires_exclusive: false, docs: row.anchor, verify: PLAN_VERIFY, why: row.blocker,
       ...(row.next === 'ask_user' || row.next === 'tell_user_to_run' ? { user_message: `${message} Nothing changed; the brain stays on its current engine.` } : {}) },
   });
+}
+
+/** `engine_swap_refused` / `evidence_epoch_changed`: the shadow status is read again after the last storage-mode check,
+ * and a different epoch id means the evidence the plan read is superseded, so the plan refuses instead of judging it. */
+export function evidenceEpochChangedError(before: string | null, after: string | null): OperationError {
+  const row = SWAP_RECOVERY.evidence_epoch_changed;
+  const why = `The shadow evidence epoch changed while the plan was read (${before ?? 'none'} before the last storage-mode check, ${after ?? 'none'} after it). A plan judged on the earlier epoch could report READY on evidence that no longer counts, so it refuses instead.`;
+  return opError('engine_swap_refused', 'The swap plan is refused: a new shadow evidence epoch opened while the plan was read.',
+    'Read the swap plan again (fix); nothing changed.',
+    { reason: 'evidence_epoch_changed', why, docs: row.anchor, detail: `epoch before: ${before ?? 'none'}; epoch after: ${after ?? 'none'}. ${row.authority}`,
+      fix: { argv: planArgv(), consent: [], actor: 'agent', requires_exclusive: false, docs: row.anchor, verify: PLAN_VERIFY, why: 'Reads the plan again against the current evidence epoch; nothing is written.' } });
 }

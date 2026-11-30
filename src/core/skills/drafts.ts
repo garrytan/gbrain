@@ -1,0 +1,169 @@
+/**
+ * Skill drafts and activation. A draft lives under
+ * GBRAIN_HOME/.gbrain/skill-drafts/<name>/ (0700), outside every folder a
+ * harness loads, until gbrain skills activate puts it live. Activation stages
+ * a dot folder inside the destination skills folder (same volume, so the
+ * final step is a rename), refuses a destination whose live skill changed
+ * since the check, and refuses a symlinked skill folder unless the caller asks
+ * to write through it (the link then stays a link). Replacing a live skill
+ * rewrites only the files of the inventory the caller pinned, one temp file
+ * and rename each, so skillopt/ history and dot files in the folder stay; a
+ * hard-linked live file is refused, and a failure half way restores every
+ * file from memory. Engine-free.
+ */
+import { randomBytes } from 'node:crypto';
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
+import { resolverHome } from './resolver/paths.ts';
+import { checkSkillBytes, inventoryHash, skillInventory, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckResult } from './check.ts';
+
+const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MANAGED_SEGMENTS = [sep + 'plugins' + sep + 'cache' + sep, sep + 'plugins' + sep + 'marketplaces' + sep, sep + 'node_modules' + sep];
+
+export const draftsRoot = (env: NodeJS.ProcessEnv) => join(resolverHome(env), 'skill-drafts');
+
+export function draftTemplate(name: string, description: string): string {
+  const title = name.split('-').filter(Boolean).map(w => w[0]!.toUpperCase() + w.slice(1)).join(' ');
+  return ['---', 'name: ' + name, 'description: ' + JSON.stringify(description || 'TODO: what this skill does and when to use it, in one or two sentences.'), 'triggers:', '  - "TODO: a phrase the user says"', '---', '', '# ' + title, '', '## When to use', '', '## Steps', '', '1. ', '', '## Done when', '', ''].join('\n');
+}
+
+export function createDraft(name: string, opts: { description?: string; env: NodeJS.ProcessEnv }): { dir: string; files: string[] } {
+  if (!NAME_RE.test(name)) throw new SkillCheckError('skill_draft_exists', 'A draft name must be lowercase letters, digits and dashes (up to 64): "' + name + '".', 'Pick a name like weekly-report.');
+  const root = draftsRoot(opts.env);
+  const dir = join(root, name);
+  const exists = () => new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + dir + '.', 'Edit that draft, or remove it first: rm -r ' + dir);
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw exists(); throw e; }
+  writeFileSync(join(dir, 'SKILL.md'), draftTemplate(name, opts.description ?? ''), { mode: 0o600 });
+  writeFileSync(join(dir, EXAMPLES_FILE), JSON.stringify({ examples: ['TODO: a request worded differently from the triggers', 'TODO: another', 'TODO: a third'] }, null, 2) + '\n', { mode: 0o600 });
+  return { dir, files: ['SKILL.md', EXAMPLES_FILE] };
+}
+
+/** A draft argument is a path, or a name under the drafts folder. */
+export function resolveDraft(arg: string, env: NodeJS.ProcessEnv): string {
+  if (arg.includes('/') || arg.includes(sep) || arg.startsWith('.')) return resolvePath(arg);
+  return join(draftsRoot(env), arg);
+}
+
+export interface ActivateResult {
+  schema_version: 1;
+  name: string;
+  live_dir: string;
+  event: 'created' | 'updated';
+  linked: boolean;
+  check: { verdict: CheckResult['verdict']; receipt_sha256: string };
+  advisories: string[];
+  recorded: false;
+  record_note: string;
+}
+
+function nearestRealAncestor(p: string): string {
+  let cur = resolvePath(p);
+  const rest: string[] = [];
+  while (!existsSync(cur) && dirname(cur) !== cur) { rest.unshift(basename(cur)); cur = dirname(cur); }
+  return join(realpathSync(cur), ...rest);
+}
+
+function assertWritableSkillsDir(skillsDir: string): string {
+  if (!isAbsolute(skillsDir)) throw new TypeError('skillsDir must be an absolute path: ' + skillsDir);
+  const managed = (p: string) => MANAGED_SEGMENTS.some(s => (p + sep).toLowerCase().includes(s));
+  if (managed(resolvePath(skillsDir)) || managed(nearestRealAncestor(skillsDir))) throw new SkillCheckError('skill_managed_readonly', resolvePath(skillsDir) + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
+  mkdirSync(skillsDir, { recursive: true });
+  const real = realpathSync(skillsDir);
+  if (managed(real)) throw new SkillCheckError('skill_managed_readonly', real + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
+  try { accessSync(real, constants.W_OK); } catch { throw new SkillCheckError('skill_managed_readonly', real + ' is not writable by you.', 'Save into a skills folder you own (--skills-dir).'); }
+  return real;
+}
+
+/**
+ * Write the staged files over the live folder one file at a time. The swap
+ * owns the live inventory the caller pinned by hash, except skillopt/ (its
+ * version history lives in the folder); dot files sit outside the inventory.
+ */
+function replaceInPlace(staging: string, target: string, files: string[], rnd: string): void {
+  files = files.filter(p => p.split(sep)[0] !== 'skillopt');
+  const keep = new Set(files);
+  const drop = skillInventory(target).files.map(f => f.path).filter(p => !keep.has(p) && p.split(sep)[0] !== 'skillopt');
+  for (const p of [...files, ...drop]) {
+    const st = (() => { try { return lstatSync(join(target, p)); } catch { return null; } })();
+    if (st?.isFile() && st.nlink > 1) throw new SkillCheckError('skill_activate_conflict', join(target, p) + ' has another hard link, so replacing it would leave the other copy behind.', 'Replace the hard link with a plain copy of the file, then activate again.');
+  }
+  const backups: { path: string; data: Buffer | null; mode: number }[] = [];
+  try {
+    for (const p of files) {
+      const full = join(target, p);
+      const st = existsSync(full) ? statSync(full) : null;
+      backups.push({ path: full, data: st ? readFileSync(full) : null, mode: st ? st.mode & 0o777 : 0 });
+      mkdirSync(dirname(full), { recursive: true });
+      const tmpFile = join(dirname(full), '.' + basename(full) + '.gbrain-tmp-' + rnd);
+      copyFileSync(join(staging, p), tmpFile);
+      if (st) chmodSync(tmpFile, st.mode & 0o777);
+      renameSync(tmpFile, full);
+    }
+    for (const p of drop) {
+      const full = join(target, p);
+      backups.push({ path: full, data: readFileSync(full), mode: statSync(full).mode & 0o777 });
+      rmSync(full);
+    }
+  } catch (e) {
+    for (const b of backups.reverse()) {
+      if (b.data === null) rmSync(b.path, { force: true });
+      else { mkdirSync(dirname(b.path), { recursive: true }); writeFileSync(b.path, b.data, { mode: b.mode }); chmodSync(b.path, b.mode); }
+    }
+    throw e;
+  }
+}
+
+/**
+ * Put a checked draft live in skillsDir/<name>. The check always runs again
+ * here: a receipt inside the draft folder is the draft's own claim, so it is
+ * never trusted, and only files the fresh check read are copied. A failing
+ * check refuses. expectLive pins the live folder's inventory hash the caller saw (evolve
+ * passes it); a new skill expects no live folder.
+ */
+export async function activateDraft(draftArg: string, opts: { skillsDir: string; harness?: CheckHarness | null; expectLive?: string | null; writeThrough?: boolean; env: NodeJS.ProcessEnv }): Promise<ActivateResult> {
+  const draft = resolveDraft(draftArg, opts.env);
+  if (!existsSync(draft)) throw new SkillCheckError('skill_check_failed', 'No draft at ' + draft + '.', 'Create one with gbrain skills draft <name>, or pass the draft folder.');
+  const { result: receipt, contents: bytes } = await checkSkillBytes(draft, { harness: opts.harness ?? null, env: opts.env, extraDirs: [resolvePath(opts.skillsDir)] });
+  if (receipt.verdict === 'fail' || !receipt.name || !NAME_RE.test(receipt.name)) throw new SkillCheckError('skill_check_failed', 'The check failed: ' + [...receipt.lint.filter(l => l.level === 'error').map(l => l.code), ...(receipt.privacy.secrets.length ? ['secret_found'] : [])].join(', ') + '.', 'Fix the draft and run gbrain skills check ' + draft + ' --json.');
+  const name = receipt.name;
+  const root = assertWritableSkillsDir(opts.skillsDir);
+  const dest = join(root, name);
+  let linked = false;
+  let target = dest;
+  const exists = existsSync(dest) || (() => { try { lstatSync(dest); return true; } catch { return false; } })();
+  if (exists) {
+    if (lstatSync(dest).isSymbolicLink()) {
+      if (!opts.writeThrough) throw new SkillCheckError('skill_activate_conflict', dest + ' is a symlink (often a skill another tool installed); gbrain does not replace it by default.', 'Save the draft under another name (change name: in its SKILL.md); replacing a live skill comes with gbrain skills evolve in a later release.');
+      linked = true; target = realpathSync(dest); assertWritableSkillsDir(dirname(target));
+    }
+    if (!statSync(target).isDirectory()) throw new SkillCheckError('skill_activate_conflict', dest + ' exists and is not a skill folder.', 'Move it aside, then activate again.');
+    const liveInv = skillInventory(target);
+    if (liveInv.lint.some(l => l.code === 'skill_file_symlink')) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' at ' + dest + ' holds a symlink, so replacing its files could write outside the folder.', 'Replace the symlink in ' + dest + ' with a real folder or file, then activate again.');
+    const liveHash = inventoryHash(liveInv.files);
+    if (opts.expectLive === undefined || opts.expectLive === null) throw new SkillCheckError('skill_activate_conflict', 'A skill named ' + name + ' is already live at ' + dest + '.', 'Save the draft under another name (change name: in its SKILL.md); replacing a live skill comes with gbrain skills evolve in a later release.');
+    if (opts.expectLive !== liveHash) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' changed after the draft was made (someone edited ' + dest + ').', 'Re-draft from the current live copy at ' + dest + ', then activate again.');
+  } else if (opts.expectLive) {
+    throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' is gone from ' + dest + '.', 'Activate it as a new skill (no expected live copy).');
+  }
+  const parent = dirname(target);
+  const rnd = randomBytes(4).toString('hex');
+  const staging = join(parent, '.' + name + '.gbrain-staging-' + rnd);
+  mkdirSync(staging, { mode: 0o755 });
+  try {
+    for (const f of receipt.inventory) {
+      mkdirSync(dirname(join(staging, f.path)), { recursive: true });
+      writeFileSync(join(staging, f.path), bytes.get(f.path)!, { mode: 0o644 });
+    }
+    if (inventoryHash(skillInventory(staging).files) !== receipt.inventory_sha256) throw new SkillCheckError('skill_activate_conflict', 'The draft changed while it was being copied.', 'Run gbrain skills activate again.');
+    if (exists) replaceInPlace(staging, target, receipt.inventory.map(f => f.path), rnd);
+    else renameSync(staging, target);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+  const advisories = [
+    ...receipt.overlap.filter(o => o.score >= 0.75 || o.stolen.length).map(o => 'overlaps ' + o.skill + ' (' + o.score + (o.stolen.length ? ', takes ' + o.stolen.length + ' of its phrases' : '') + ')'),
+    ...(receipt.routing.misses.length ? ['did not route: ' + receipt.routing.misses.slice(0, 5).join(' | ')] : []),
+  ];
+  return { schema_version: 1, name, live_dir: dest, event: exists ? 'updated' : 'created', linked, check: { verdict: receipt.verdict, receipt_sha256: receipt.receipt_sha256 }, advisories, recorded: false, record_note: 'The save log arrives with gskills G5 (gbrain skills saves); this activation is not logged yet.' };
+}

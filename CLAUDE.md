@@ -466,7 +466,7 @@ and user impact; keep detailed exposure analysis in private investigation
 artifacts. A reader should learn how to update, not how to target old installs.
 This applies to README, CHANGELOG, docs, PRs, commits, issues, and release pages.
 
-## PR title format — version FIRST (IRON RULE)
+## PR title format — plain words; release PRs lead with the version (IRON RULE)
 
 A PR without a version is titled in plain words. Release PR titles and version-bump commit subjects start with the
 version, followed by the conventional-commit subject:

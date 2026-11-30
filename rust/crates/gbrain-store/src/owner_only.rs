@@ -33,7 +33,7 @@ use std::collections::HashSet;
 use crate::Result;
 use crate::facts::concept_inputs;
 use crate::facts::read_fact;
-use crate::generations::lineage_reaches;
+use crate::generations::{has_inputs, lineage_reaches};
 use crate::kv::KvRead;
 use crate::owner_only_marks::{any_marked, is_marked, is_row_marked, timeline_rows};
 use crate::pages::{PageRecord, read_page_by_id};
@@ -104,6 +104,9 @@ pub(crate) struct OwnerOnlySources {
     /// A row was marked owner-only when its origin was deleted (`owner_only_marks`), so the guard
     /// stays on.
     marked: bool,
+    /// A global mark is stored (`owner_only_marks::lineage_closed`): SQL reads lineage closed, so every concept and
+    /// question reads as owner-only. Reads only: [`Self::lineage_strict`], which decides delete marks, ignores it.
+    closed: bool,
 }
 
 impl OwnerOnlySources {
@@ -117,6 +120,7 @@ impl OwnerOnlySources {
         Ok(Self {
             ids,
             marked: any_marked(read)?,
+            closed: crate::owner_only_marks::lineage_closed(read)?,
         })
     }
 
@@ -132,7 +136,8 @@ impl OwnerOnlySources {
 
     /// `gbrain_owner_only_lineage_strict('pages', id)`: marked, held in an owner-only source, a
     /// concept or question with a `concept-provenance` input page in one, or derived (by its recorded
-    /// inputs) from an owner-only row.
+    /// inputs) from an owner-only row. It ignores global marks, as SQL's does: delete marks are decided
+    /// with it, so a read closure never writes a permanent mark.
     pub(crate) fn lineage_strict(&self, read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
         if is_marked(read, page.id)? || self.holds(&page.source_id) {
             return Ok(true);
@@ -202,6 +207,27 @@ impl OwnerOnlySources {
         self.derived_from_owner_only(read, table, &id_text)
     }
 
+    /// `ownerOnlyTimelineSql(alias, form)` (and the take form) for a caller that is not the owner: the row's own
+    /// owner-only test; its page is tested apart. The closed form hides every row while the brain holds an owner-only
+    /// source or a mark. The function form hides a row that is marked or derived (by its recorded inputs) from an
+    /// owner-only row, and, while a global mark reads lineage closed, any row with a recorded input (v328's `closed`
+    /// mode, which counts every row with a recorded input as owner-only).
+    pub(crate) fn row_hidden(
+        &self,
+        read: &dyn KvRead,
+        form: OwnerOnlyForm,
+        table: &str,
+        id: u64,
+    ) -> Result<bool> {
+        match form {
+            OwnerOnlyForm::Off => Ok(false),
+            OwnerOnlyForm::Closed => Ok(self.guarded()),
+            OwnerOnlyForm::Fn => Ok(self.guarded()
+                && ((self.closed && has_inputs(read, table, &id.to_string())?)
+                    || self.row_lineage(read, table, id, None)?)),
+        }
+    }
+
     /// `ownerOnlyPageSql(alias, form)` for a caller that is not the owner.
     pub(crate) fn page_hidden(
         &self,
@@ -212,7 +238,11 @@ impl OwnerOnlySources {
         match form {
             OwnerOnlyForm::Off => Ok(false),
             OwnerOnlyForm::Closed => Ok(self.guarded()),
-            OwnerOnlyForm::Fn => Ok(self.guarded() && self.lineage_strict(read, page)?),
+            // `gbrain_owner_only_lineage(t, id)`: while a global mark reads lineage closed, every concept
+            // and question is owner-only; otherwise the strict lineage decides.
+            OwnerOnlyForm::Fn => Ok(self.guarded()
+                && ((self.closed && matches!(page.page_type.as_str(), "concept" | "question"))
+                    || self.lineage_strict(read, page)?)),
         }
     }
 

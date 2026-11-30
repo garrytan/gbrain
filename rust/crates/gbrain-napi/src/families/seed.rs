@@ -63,6 +63,17 @@ impl Brain {
         })
     }
 
+    /// `seedOwnerOnlyHeld(seedId)`: records that the primary's owner-only held flag was set when the seed read it, so the
+    /// store holds too. Resolves `true` when the record was written. Rejects `invalid_state` for another seed's store.
+    #[napi]
+    pub fn seed_owner_only_held<'env>(
+        &self,
+        env: &'env Env,
+        seed_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.seed_owner_only_held(&seed_id))
+    }
+
     /// `replaceRelationRows(seedId, relation, generation, keys, rows, digests)`: resolves
     /// `{ upserted, deleted, skipped_older, displaced, dropped, unmapped_columns, losses }`.
     #[napi]

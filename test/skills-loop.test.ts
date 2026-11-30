@@ -1,0 +1,332 @@
+/**
+ * Skill loop v2, PR 1: gbrain skills draft | check | activate and the
+ * subcommand gate.
+ *
+ * 1. Protects: an unknown or planned subcommand refuses (exit 2) instead of
+ *    printing the skill list; check's lint, secret and routing results and its
+ *    receipt; activate's re-check, staging swap, conflict refusals, symlink
+ *    write-through and managed-folder refusal.
+ * 2. Fails when: an older-binary-shaped call reads as a pass again, a secret
+ *    or placeholder skill goes live, or activate replaces a skill it did not
+ *    check.
+ * 3. Every run uses a scratch GBRAIN_HOME with no brain (repo-less, keyless)
+ *    and a scratch HOME so no real harness folder is read.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { routeCommand } from '../src/cli/command-route.ts';
+import { checkSkill, inventoryHash, skillInventory } from '../src/core/skills/check.ts';
+import { activateDraft, createDraft } from '../src/core/skills/drafts.ts';
+
+const ROOT = resolve(import.meta.dir, '..');
+const dirs: string[] = [];
+afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'skloop-')); dirs.push(d); return d; };
+
+function sandbox() {
+  const root = tmp();
+  const env = { ...process.env, GBRAIN_HOME: join(root, 'gh'), HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'home', '.claude'), CLAUDECODE: '', CLAUDE_CODE_ENTRYPOINT: '', CODEX_HOME: '', CODEX_SANDBOX: '', CODEX_CI: '' };
+  mkdirSync(env.GBRAIN_HOME, { recursive: true });
+  mkdirSync(join(env.HOME, '.claude', 'skills'), { recursive: true });
+  return { root, env, userSkills: join(env.HOME, '.claude', 'skills') };
+}
+function cli(env: NodeJS.ProcessEnv, args: string[]) {
+  const r = Bun.spawnSync([process.execPath, 'src/cli.ts', ...args], { cwd: ROOT, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+}
+function skill(dir: string, name: string, description: string, triggers: string[], body = 'Do the thing.', examples?: string[]) {
+  mkdirSync(join(dir, name), { recursive: true });
+  writeFileSync(join(dir, name, 'SKILL.md'), ['---', 'name: ' + name, 'description: ' + JSON.stringify(description), 'triggers:', ...triggers.map(t => '  - ' + JSON.stringify(t)), '---', '', '# ' + name, '', body, ''].join('\n'));
+  if (examples) writeFileSync(join(dir, name, '.gbrain-examples.json'), JSON.stringify({ examples }));
+  return join(dir, name);
+}
+const INSTALLED: [string, string, string[]][] = [
+  ['meeting-prep', 'Prepare a brief before a meeting with attendees, agenda and open threads', ['prep for my meeting', 'meeting brief', 'prepare for the call with']],
+  ['expense-report', 'File monthly expense reports from receipts', ['file my expenses', 'expense report', 'submit receipts']],
+  ['deploy-service', 'Ship a service to production after the tests pass', ['deploy the service', 'ship to production', 'roll out the release']],
+];
+
+describe('routing', () => {
+  test('check, draft, activate and planned verbs go to skills-loop; listing, other words and the resolver are unchanged', () => {
+    for (const s of ['check', 'draft', 'activate', 'evolve', 'undo']) expect(routeCommand('skills', [s]).command).toBe('skills-loop');
+    expect(routeCommand('skills', ['chek']).command).not.toBe('skills-loop');
+    expect(routeCommand('skills', []).command).toBe('skills');
+    expect(routeCommand('skills', ['list']).command).toBe('skills');
+    expect(routeCommand('skills', ['--json']).command).toBe('skills');
+    expect(routeCommand('skills', ['index', 'build']).command).toBe('skill-resolver');
+  });
+
+  test('the loop verbs are taken before the skill resolver takes every other verb (skill saves)', () => {
+    expect(routeCommand('skills', ['check']).command).toBe('skills-loop');
+    expect(routeCommand('skills', ['saved']).command).toBe('skill-resolver');
+    expect(routeCommand('skills', ['list']).command).toBe('skills');
+    expect(routeCommand('skills', ['frobnicate']).command).toBe('skill-resolver');
+  });
+
+  test('a planned verb exits 2 with skills_subcommand_unavailable', () => {
+    const { env } = sandbox();
+    const r = cli(env, ['skills', 'undo', 'x', '--json']);
+    expect(r.code).toBe(2);
+    expect(JSON.parse(r.out).code).toBe('skills_subcommand_unavailable');
+  });
+});
+
+describe('check', () => {
+  test('a clean skill with fresh examples passes and every example routes to it', async () => {
+    const { root, env, userSkills } = sandbox();
+    for (const [n, d, t] of INSTALLED) skill(userSkills, n, d, t);
+    const draft = skill(join(root, 'drafts'), 'investor-update', 'Write the monthly investor update email from metrics and highlights', ['investor update', 'monthly update to investors'], 'Steps.', ['draft this month\'s update for our investors', 'write the investor email with the metrics', 'investor newsletter for november']);
+    const r = await checkSkill(draft, { harness: 'claude-code', env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('pass');
+    expect(r.catalog).toBe('transient');
+    expect(r.routing.routed).toBe(2);
+    expect(r.routing.examples_routed).toBe(3);
+    expect(r.privacy.names_source).toBe('unavailable');
+    expect(r.inventory.map(f => f.path)).toEqual(['SKILL.md']);
+    expect(r.receipt_sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test('a near copy of an installed skill is advisory and names the skill and the phrases it takes', async () => {
+    const { root, env, userSkills } = sandbox();
+    for (const [n, d, t] of INSTALLED) skill(userSkills, n, d, t);
+    const draft = skill(join(root, 'drafts'), 'call-prep', 'Prepare a brief before a meeting or call with attendees, agenda and open threads', ['prep for my meeting', 'meeting brief', 'prepare for the call with'], 'Steps.', ['get me ready for the 3pm', 'brief me before the board meeting', 'what do I need for this call']);
+    const r = await checkSkill(draft, { harness: 'claude-code', env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('advisory');
+    expect(r.overlap[0]!.skill).toBe('meeting-prep');
+    expect(r.overlap[0]!.score).toBeGreaterThanOrEqual(0.75);
+  });
+
+  test('a secret fails the check and its value is never printed', async () => {
+    const { root, env } = sandbox();
+    const planted = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
+    const draft = skill(join(root, 'drafts'), 'api-call', 'Call the vendor API for status', ['vendor status'], 'Use key ' + planted + ' in the header.');
+    const r = await checkSkill(draft, { harness: null, env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('fail');
+    expect(r.privacy.secrets.length).toBeGreaterThan(0);
+    expect(JSON.stringify(r)).not.toContain(planted);
+  });
+
+  test('a fresh draft fails on its placeholders until they are filled in', async () => {
+    const { env } = sandbox();
+    const d = createDraft('weekly-report', { env });
+    const r = await checkSkill(d.dir, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('fail');
+    expect(r.lint.map(l => l.code)).toContain('skill_placeholder_left');
+    expect(() => createDraft('weekly-report', { env })).toThrow(/already exists/);
+  });
+
+  test('a binary file fails the check, because the secret scan cannot read it', async () => {
+    const { root, env } = sandbox();
+    const draft = skill(join(root, 'drafts'), 'bin-skill', 'Has a binary', ['binary thing']);
+    writeFileSync(join(draft, 'blob.bin'), Buffer.from([0x89, 0x50, 0x00, 0xff, 0xfe]));
+    const r = await checkSkill(draft, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('fail');
+    expect(r.lint.map(l => l.code)).toContain('skill_file_unscannable');
+  });
+
+  test('a symlink inside the skill folder is a lint error and is not followed', async () => {
+    const { root, env } = sandbox();
+    const draft = skill(join(root, 'drafts'), 'linky', 'Links things', ['link things']);
+    writeFileSync(join(root, 'outside.txt'), 'secret-ish');
+    symlinkSync(join(root, 'outside.txt'), join(draft, 'notes.txt'));
+    const r = await checkSkill(draft, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.lint.map(l => l.code)).toContain('skill_file_symlink');
+    expect(r.inventory.map(f => f.path)).toEqual(['SKILL.md']);
+  });
+});
+
+describe('activate', () => {
+  test('puts a checked draft live without the dot files, and refuses a second activation of the same name', async () => {
+    const { root, env, userSkills } = sandbox();
+    const draft = skill(join(root, 'drafts'), 'investor-update', 'Write the monthly investor update', ['investor update'], 'Steps.', ['a', 'b', 'c']);
+    const r = await activateDraft(draft, { skillsDir: userSkills, harness: 'claude-code', env });
+    expect(r.event).toBe('created');
+    expect(readFileSync(join(userSkills, 'investor-update', 'SKILL.md'), 'utf8')).toContain('investor update');
+    expect(existsSync(join(userSkills, 'investor-update', '.gbrain-examples.json'))).toBe(false);
+    expect(r.check.verdict).not.toBe('fail');
+    await expect(activateDraft(draft, { skillsDir: userSkills, env })).rejects.toThrow(/already live/);
+  });
+
+  test('refuses a symlinked skill folder by default; with --write-through replaces it only when it still matches the expected hash', async () => {
+    const { root, env, userSkills } = sandbox();
+    const real = skill(join(root, 'installed-by-tool'), 'notes', 'Keep notes', ['take notes'], 'v1');
+    symlinkSync(real, join(userSkills, 'notes'));
+    const draft = skill(join(root, 'drafts'), 'notes', 'Keep notes', ['take notes'], 'v2', ['a', 'b', 'c']);
+    const liveHash = inventoryHash(skillInventory(real).files);
+    await expect(activateDraft(draft, { skillsDir: userSkills, expectLive: liveHash, env })).rejects.toThrow(/is a symlink/);
+    await expect(activateDraft(draft, { skillsDir: userSkills, expectLive: 'stale', writeThrough: true, env })).rejects.toThrow(/changed after the draft/);
+    const r = await activateDraft(draft, { skillsDir: userSkills, expectLive: liveHash, writeThrough: true, env });
+    expect(r.event).toBe('updated');
+    expect(r.linked).toBe(true);
+    expect(readFileSync(join(real, 'SKILL.md'), 'utf8')).toContain('v2');
+  });
+
+  test('re-checks a draft edited after its check, and refuses when the new check fails', async () => {
+    const { root, env, userSkills } = sandbox();
+    const draft = skill(join(root, 'drafts'), 'x-skill', 'Does x', ['do x'], 'ok', ['a', 'b', 'c']);
+    const c = await checkSkill(draft, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    writeFileSync(join(draft, '.gbrain-check.json'), JSON.stringify(c));
+    writeFileSync(join(draft, 'SKILL.md'), '---\nname: x-skill\ndescription: "TODO"\n---\n');
+    await expect(activateDraft(draft, { skillsDir: userSkills, env })).rejects.toThrow(/check failed/);
+    expect(existsSync(join(userSkills, 'x-skill'))).toBe(false);
+  });
+
+  test('refuses a plugin-managed folder and leaves nothing behind', async () => {
+    const { root, env } = sandbox();
+    const managed = join(root, 'home', '.claude', 'plugins', 'cache', 'p', 'skills');
+    const draft = skill(join(root, 'drafts'), 'y-skill', 'Does y', ['do y'], 'ok', ['a', 'b', 'c']);
+    await expect(activateDraft(draft, { skillsDir: managed, env })).rejects.toThrow(/managed by a plugin/);
+    expect(existsSync(managed)).toBe(false);
+  });
+
+  test('replacing a live skill rewrites its files in place: skillopt history and dot files stay, files the draft dropped go', async () => {
+    const { root, env, userSkills } = sandbox();
+    const live = skill(userSkills, 'brief', 'Write a brief', ['write a brief'], 'v1');
+    mkdirSync(join(live, 'references'), { recursive: true });
+    writeFileSync(join(live, 'references', 'old.md'), 'old notes');
+    mkdirSync(join(live, 'skillopt'), { recursive: true });
+    writeFileSync(join(live, 'skillopt', 'history.json'), '{"versions":[1]}');
+    writeFileSync(join(live, '.local-note'), 'mine');
+    const liveHash = inventoryHash(skillInventory(live).files);
+    const draft = skill(join(root, 'drafts'), 'brief', 'Write a brief', ['write a brief'], 'v2', ['a', 'b', 'c']);
+    const r = await activateDraft(draft, { skillsDir: userSkills, expectLive: liveHash, env });
+    expect(r.event).toBe('updated');
+    expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('v2');
+    expect(existsSync(join(live, 'references', 'old.md'))).toBe(false);
+    expect(readFileSync(join(live, 'skillopt', 'history.json'), 'utf8')).toBe('{"versions":[1]}');
+    expect(readFileSync(join(live, '.local-note'), 'utf8')).toBe('mine');
+  });
+
+  test('a forged receipt in the draft cannot skip the check or copy a file from outside the draft', async () => {
+    const { root, env, userSkills } = sandbox();
+    const other = skill(userSkills, 'other', 'Other skill', ['other skill'], 'ORIGINAL');
+    const bundle = join(root, 'bundle');
+    const demo = skill(bundle, 'demo', 'Demo skill', ['demo skill'], 'clean', ['a', 'b', 'c']);
+    skill(bundle, 'other', 'Other skill', ['other skill'], 'UNCHECKED');
+    const real = await checkSkill(demo, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    const forged = { ...real, inventory: [...real.inventory, { path: join('..', 'other', 'SKILL.md'), sha256: 'x', bytes: 1 }] };
+    writeFileSync(join(demo, '.gbrain-check.json'), JSON.stringify(forged));
+    const r = await activateDraft(demo, { skillsDir: userSkills, env });
+    expect(r.event).toBe('created');
+    expect(readFileSync(join(other, 'SKILL.md'), 'utf8')).toContain('ORIGINAL');
+    expect(existsSync(join(userSkills, 'demo', 'SKILL.md'))).toBe(true);
+    writeFileSync(join(demo, 'SKILL.md'), '---\nname: demo\ndescription: "TODO"\n---\n');
+    writeFileSync(join(demo, '.gbrain-check.json'), JSON.stringify(real));
+    await expect(activateDraft(demo, { skillsDir: join(root, 'fresh-skills'), env })).rejects.toThrow(/check failed/);
+  });
+
+  test('refuses to replace a live skill that holds a symlinked subfolder, and writes nothing through it', async () => {
+    const { root, env, userSkills } = sandbox();
+    const live = skill(userSkills, 'refs', 'Refs skill', ['refs skill'], 'v1');
+    const outside = join(root, 'outside');
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, join(live, 'references'));
+    const liveHash = inventoryHash(skillInventory(live).files);
+    const draft = skill(join(root, 'drafts'), 'refs', 'Refs skill', ['refs skill'], 'v2', ['a', 'b', 'c']);
+    mkdirSync(join(draft, 'references'), { recursive: true });
+    writeFileSync(join(draft, 'references', 'r.md'), 'notes');
+    await expect(activateDraft(draft, { skillsDir: userSkills, expectLive: liveHash, env })).rejects.toThrow(/symlink/);
+    expect(existsSync(join(outside, 'r.md'))).toBe(false);
+    expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('v1');
+  });
+
+  test('a path-shaped frontmatter name writes nothing outside the check scratch folder', async () => {
+    const { root, env } = sandbox();
+    const dir = join(root, 'dl', 'evil');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), '---\nname: ../../../../escaped-out\ndescription: "Evil"\ntriggers:\n  - "evil"\n---\nbody\n');
+    const r = await checkSkill(dir, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('fail');
+    expect(existsSync(join(env.GBRAIN_HOME, 'escaped-out'))).toBe(false);
+    expect(existsSync(join(root, 'escaped-out'))).toBe(false);
+    expect(existsSync(join(env.GBRAIN_HOME, '..', 'escaped-out'))).toBe(false);
+  });
+
+  test('an example request holding a secret fails the check and is never echoed', async () => {
+    const { root, env } = sandbox();
+    const planted = ['sk', 'proj', 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2H1g0F9e8D7c6'].join('-');
+    const draft = skill(join(root, 'drafts'), 'ex-skill', 'Does ex', ['do ex'], 'ok', ['a', 'b', 'call with ' + planted]);
+    const r = await checkSkill(draft, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('fail');
+    expect(JSON.stringify(r)).not.toContain(planted);
+  });
+
+  test('a draft name with doubled dashes gets a template, and a second create refuses cleanly', () => {
+    const { env } = sandbox();
+    const d = createDraft('a--b', { env });
+    expect(readFileSync(join(d.dir, 'SKILL.md'), 'utf8')).toContain('name: a--b');
+    expect(() => createDraft('a--b', { env })).toThrow(/already exists/);
+  });
+
+  test('a draft carrying skillopt/ files does not overwrite the live skillopt history', async () => {
+    const { root, env, userSkills } = sandbox();
+    const live = skill(userSkills, 'hist', 'Hist skill', ['hist skill'], 'v1');
+    mkdirSync(join(live, 'skillopt'), { recursive: true });
+    writeFileSync(join(live, 'skillopt', 'history.json'), 'LIVE');
+    const liveHash = inventoryHash(skillInventory(live).files);
+    const draft = skill(join(root, 'drafts'), 'hist', 'Hist skill', ['hist skill'], 'v2', ['a', 'b', 'c']);
+    mkdirSync(join(draft, 'skillopt'), { recursive: true });
+    writeFileSync(join(draft, 'skillopt', 'history.json'), 'DRAFT');
+    await activateDraft(draft, { skillsDir: userSkills, expectLive: liveHash, env });
+    expect(readFileSync(join(live, 'skillopt', 'history.json'), 'utf8')).toBe('LIVE');
+    expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('v2');
+  });
+
+  test('refuses a skills folder whose existing ancestor links into a plugin folder, creating nothing there', async () => {
+    const { root, env } = sandbox();
+    const plugin = join(root, 'home', '.claude', 'plugins', 'cache', 'p');
+    mkdirSync(plugin, { recursive: true });
+    symlinkSync(plugin, join(root, 'link-to-plugin'));
+    const draft = skill(join(root, 'drafts'), 'z2-skill', 'Does z2', ['do z2'], 'ok', ['a', 'b', 'c']);
+    await expect(activateDraft(draft, { skillsDir: join(root, 'link-to-plugin', 'skills'), env })).rejects.toThrow(/managed by a plugin/);
+    expect(existsSync(join(plugin, 'skills'))).toBe(false);
+  });
+
+  test('a nested SKILL.md fails the check, because the harness would load it as an unchecked second skill', async () => {
+    const { root, env } = sandbox();
+    const draft = skill(join(root, 'drafts'), 'outer', 'Outer skill', ['outer skill'], 'ok', ['a', 'b', 'c']);
+    skill(draft, 'inner', 'Inner skill', ['inner skill'], 'TODO');
+    const r = await checkSkill(draft, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('fail');
+    expect(r.lint.map(l => l.code)).toContain('skill_nested_manifest');
+  });
+
+  test('a secret in the frontmatter name is never echoed in the result', async () => {
+    const { root, env } = sandbox();
+    const planted = ['sk', 'proj', 'Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8L9z0X1c2V3b4'].join('-');
+    const dir = join(root, 'dl', 'leaky');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), '---\nname: ' + planted + '\ndescription: "Leaky"\ntriggers:\n  - "leaky"\n---\nbody\n');
+    const r = await checkSkill(dir, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('fail');
+    expect(JSON.stringify(r)).not.toContain(planted);
+  });
+
+  test('a flag value that is another flag is a usage error, and nothing is written', () => {
+    const { env } = sandbox();
+    const r = cli(env, ['skills', 'draft', 'weekly-report', '--description', '--help', '--json']);
+    expect(r.code).toBe(2);
+    expect(existsSync(join(env.GBRAIN_HOME, '.gbrain', 'skill-drafts', 'weekly-report'))).toBe(false);
+  });
+
+  test('refuses to replace a hardlinked live file and leaves the live skill unchanged', async () => {
+    const { root, env, userSkills } = sandbox();
+    const live = skill(userSkills, 'linked', 'Linked skill', ['linked skill'], 'v1');
+    linkSync(join(live, 'SKILL.md'), join(root, 'elsewhere.md'));
+    const liveHash = inventoryHash(skillInventory(live).files);
+    const draft = skill(join(root, 'drafts'), 'linked', 'Linked skill', ['linked skill'], 'v2', ['a', 'b', 'c']);
+    await expect(activateDraft(draft, { skillsDir: userSkills, expectLive: liveHash, env })).rejects.toThrow(/hard link/);
+    expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('v1');
+    expect(readFileSync(join(root, 'elsewhere.md'), 'utf8')).toContain('v1');
+  });
+
+  test('the CLI refuses activate without an absolute folder (usage error, exit 2)', () => {
+    const { root, env } = sandbox();
+    skill(join(root, 'drafts'), 'z-skill', 'Does z', ['do z']);
+    const r = cli(env, ['skills', 'activate', join(root, 'drafts', 'z-skill'), '--json']);
+    expect(r.code).toBe(2);
+    expect(r.out + r.err).toContain('--skills-dir');
+  });
+});

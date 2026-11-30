@@ -30,12 +30,13 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
     if (await runConnectedSourceLifecycle(engine, ['set-path', ...rawArgs])) return;
   }
   const force = rawArgs.includes('--force');
-  const args = rawArgs.filter((a) => a !== '--force');
+  const dryRun = rawArgs.includes('--dry-run');
+  const args = rawArgs.filter((a) => a !== '--force' && a !== '--dry-run');
   const id = args[0];
   const rawPath = args[1];
 
   if (!id || !rawPath) {
-    console.error('Usage: gbrain sources set-path <id> <path> [--force] | gbrain sources set-path <id> --clear');
+    console.error('Usage: gbrain sources set-path <id> <path> [--force] [--dry-run] | gbrain sources set-path <id> --clear');
     console.error("  Sets the source's local_path — the on-disk directory gbrain treats as");
     console.error('  its write-through target and walks for sync/audit. Non-destructive: only');
     console.error('  updates the pointer, never touches files on disk.');
@@ -87,6 +88,11 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
       }
       throw e;
     }
+  }
+
+  if (dryRun) {
+    console.log(`Dry run: source "${id}" local_path would change: ${priorPath ?? '(NULL)'} -> ${path}. Nothing was changed.`);
+    return;
   }
 
   await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = $2`, [path, id]);

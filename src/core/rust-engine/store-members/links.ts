@@ -11,7 +11,7 @@ import type { StoreBrain } from '../store.ts';
 import { storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
 import { linkRelationshipKeysTouching, refreshOnStore } from './link-refresh.ts';
 import { checkTemporalDates } from './link-temporal-dates.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { CALLER_RECORD, pageReadOpts, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 type EndpointSources = { fromSourceId?: string; toSourceId?: string; originSourceId?: string };
 
@@ -56,7 +56,11 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
 
 /**
  * `getLinks` / `getBacklinks`: the store applies the page policy, the keyset page and the temporal match, and returns
- * the raw temporal columns, which are annotated here as engine-sql's `finishTemporal` does. `requireSafeChunks` and
+ * the raw temporal columns, which are annotated here as engine-sql's `finishTemporal` does. `excludePrivate` is the page
+ * policy the SQL applies to both endpoints and the origin page (engine-sql/links.ts `privatePagesFilterForCaller` on `f`
+ * and `t`, `privateLinkOriginFilterForCaller` on `l`, all the same page policy); a caller whose policy is wider than the
+ * store's refuses (private-provenance.ts), as does a read under the lineage form of the owner-only rule that the store
+ * cannot judge (`refuseUnmodelledLineage`). `requireSafeChunks` and
  * `takesHoldersAllowList` (the rest of readPolicyOpts) gate chunk and take reads only; engine-sql's link reads never
  * read them, so the store ignores them too.
  */
@@ -64,7 +68,9 @@ async function readLinks(brain: StoreBrain, member: 'getLinks' | 'getBacklinks',
   opts: LinkReadScope | undefined): Promise<Link[]> {
   const o = takeOptions(member, opts, ['sourceId', 'sourceIds', 'temporal', 'page', 'excludePrivate'], ['requireSafeChunks', 'takesHoldersAllowList']);
   checkTemporalDates((o.page as LinkReadPage | undefined)?.relationship?.policy);
-  const scope = { ...o, excludePrivate: storePagePolicy(member, o.excludePrivate, { callerReaders: true }) ?? null };
+  const excludePrivate = storePagePolicy(member, o.excludePrivate, pageReadOpts(brain, CALLER_RECORD));
+  await refuseUnmodelledLineage(brain, member, excludePrivate, { slug });
+  const scope = { ...o, excludePrivate: excludePrivate ?? null };
   const rows: Link[] = await storeCall({ member, slug }, () => member === 'getLinks' ? brain.getLinks(slug, scope) : brain.getBacklinks(slug, scope));
   const temporal = (o.page as LinkReadPage | undefined)?.count ? undefined : o.temporal as EdgeTemporalOpts | undefined;
   return temporal ? rows.map(r => annotateTemporalRow(r, temporal.asOf)) : rows;

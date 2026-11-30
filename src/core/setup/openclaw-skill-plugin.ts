@@ -156,7 +156,7 @@ export function openclawCatalogName(agentId: string): string {
   return `openclaw-${slug.slice(0, 45) || 'agent'}-${createHash('sha256').update(agentId).digest('hex').slice(0, 8)}`;
 }
 
-interface RosterEntry { id: string; workspace?: string }
+export interface RosterEntry { id: string; workspace?: string }
 
 /** The agents openclaw.json defines (agents.list[] or agents.entries), each with its workspace when set. */
 export function openclawRoster(): RosterEntry[] {
@@ -237,7 +237,7 @@ export function openclawAgentPolicy(agentId: string, roster: RosterEntry[] = ope
  * The agent's workspace as OpenClaw resolves it (src/agents/agent-scope-config.ts resolveAgentWorkspaceDir): its own
  * workspace, else the default agent's, else agents.defaults.workspace/<id>, else <state dir>/workspace-<id>.
  */
-function openclawAgentWorkspace(agentId: string, roster: RosterEntry[], cfg?: Cfg): string | undefined {
+export function openclawAgentWorkspace(agentId: string, roster: RosterEntry[], cfg?: Cfg): string | undefined {
   const entry = roster.find((r) => r.id === agentId);
   if (entry?.workspace) return openclawPath(entry.workspace);
   if (roster.length <= 1 || agentId === 'main') {

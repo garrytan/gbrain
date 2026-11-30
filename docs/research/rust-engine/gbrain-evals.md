@@ -1,5 +1,7 @@
 # Research map: gbrain-evals as the parity oracle
 
+> This map is not yet refreshed. It describes gbrain-evals at `cd447b3ae` (2026-11-16), which pins gbrain at `6ce7195b44a0` (VERSION `0.60.733.0`), not current gbrain master `d97ddd139c`.
+
 This map describes `garrytan/gbrain-evals`: every benchmark runner, corpus, metric and published reference number, and exactly how each runner reaches TypeScript gbrain. It ends with a recommendation for running the evals against a Rust storage engine (the confirmed first build target) and, later, a Rust binary.
 
 - gbrain-evals: `main` at `cd447b3ae60560ef69b629151640b318f86fe8ae` ("Release v0.10.237", 2026-11-16). Read from a shallow clone. Paths without a prefix are relative to the gbrain-evals root.

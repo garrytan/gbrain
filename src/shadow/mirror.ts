@@ -17,6 +17,8 @@ import type { SampleRegistry } from './samples.ts';
 export interface CapturedRead {
   /** The caller-access record the primary read ran under (private-visibility.ts, frozen), absent when there was none; the child runs Rust under it and the policy check judges rows by it. Never written to the ledger. */
   access?: CallerAccess;
+  /** With no `access`: the schema version the primary read rendered its page policy by (its engine scope's); the child replays under it. */
+  schema_version?: number;
   op: string;
   /** Encoded call arguments (plain JSON). */
   args: unknown;
@@ -30,6 +32,8 @@ export interface CapturedRead {
   gen?: number;
   /** The primary's freshness token (checks.ts `createLsnWatch`; the field is still called `lsn`) the serving process knew before the primary read started (MirrorQueue.token). */
   lsn?: string;
+  /** True when, before the primary read started, this process's follower held committed writes it had not yet sent to the child (MirrorQueue.token): a mismatch is then stale, not unexplained. */
+  behind?: boolean;
 }
 
 /** Counters the serving process keeps; sent to the child in `stats` events. Cumulative for the process. */
@@ -118,6 +122,8 @@ export interface MirrorQueueOptions {
   generation?: () => number | undefined;
   /** The primary's freshness token, as last read: never newer than the read it is taken for (checks.ts `createLsnWatch`). */
   lsn?: () => string | undefined;
+  /** True while this process's follower holds committed writes it has not yet read and sent to the child (ShadowFollower.inFlight). */
+  behind?: () => boolean;
 }
 
 export const DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
@@ -147,6 +153,7 @@ export class MirrorQueue {
   private readonly samples?: SampleRegistry;
   private readonly generation?: () => number | undefined;
   private readonly lsn?: () => string | undefined;
+  private readonly behind?: () => boolean;
 
   constructor(opts: MirrorQueueOptions) {
     this.bound = Math.max(1, opts.bound);
@@ -157,6 +164,7 @@ export class MirrorQueue {
     this.samples = opts.samples;
     this.generation = opts.generation;
     this.lsn = opts.lsn;
+    this.behind = opts.behind;
   }
 
   /**
@@ -164,10 +172,11 @@ export class MirrorQueue {
    * ahead of the call and hands it back in the capture. It is never taken later: a token adopted after the read's snapshot could
    * name a newer corpus than the one the answer came from, and a sample without one is never proven unchanged.
    */
-  token(): { gen?: number; lsn?: string } {
-    const out: { gen?: number; lsn?: string } = {};
+  token(): { gen?: number; lsn?: string; behind?: boolean } {
+    const out: { gen?: number; lsn?: string; behind?: boolean } = {};
     try { out.gen = this.generation?.(); } catch { /* none: unresolved, never cleared */ }
     try { out.lsn = this.lsn?.(); } catch { /* none: unresolved, never cleared */ }
+    try { if (this.behind?.()) out.behind = true; } catch { /* unknown: no lag evidence, so a mismatch stays unexplained */ }
     return out;
   }
 
@@ -229,10 +238,10 @@ export class MirrorQueue {
       let sid: string | undefined;
       try {
         // The child names this sample by `sid` alone when it asks the serving process about it (samples.ts).
-        sid = this.samples?.add({ op: read.op, args: read.args, result: read.result, access: read.access, at: read.at, gen: read.gen, lsn: read.lsn }, 1024);
+        sid = this.samples?.add({ op: read.op, args: read.args, result: read.result, access: read.access, ...(read.schema_version !== undefined ? { schema_version: read.schema_version } : {}), at: read.at, gen: read.gen, lsn: read.lsn }, 1024);
         line = JSON.stringify({
           t: 'read', id: nextId++, sid, at: read.at, op: read.op, primary_ms: read.primary_ms,
-          args: read.args, result: read.result, access: read.access,
+          args: read.args, result: read.result, access: read.access, ...(read.behind ? { behind: true } : {}), ...(read.schema_version !== undefined ? { schema_version: read.schema_version } : {}),
         }) + '\n';
       } catch {
         if (sid) this.samples?.drop(sid);

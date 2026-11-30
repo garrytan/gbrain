@@ -424,6 +424,10 @@ impl Store {
                 return Ok(false);
             };
             record.config = config.clone();
+            // The sources trigger holds on the new config only: opening an owner-only source holds nothing.
+            if crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(id), &record)?;
             Ok(true)
         })

@@ -151,6 +151,7 @@ export const HANDLER_COVERAGE: Record<string, { covered: ContractCase } | { exem
   'doctor-refresh': { exempt: 'read-only doctor checks; records last known results in op_checkpoints (#7142)' },
   'patterns': { exempt: 'dream patterns phase over synthesis output, not connector pages' },
   'purge': { exempt: 'operator purge of deleted pages; covered by purge tests' },
+  'purge-approved': { exempt: 'the purge handler run for an approved restricted purge; covered by policy-carried-notes purge tests' },
   'recompute_emotional_weight': { exempt: 'writes pages.emotional_weight, a physical projection column outside the guard' },
   'reindex': { exempt: 'search reindex; projection tables only' },
   'repair-jsonb': { exempt: 'one-shot JSONB repair migration helper' },
