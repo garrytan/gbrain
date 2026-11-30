@@ -114,6 +114,11 @@ const READ_ONLY_FLIPS: Statement[] = [
   ["SELECT pg_catalog.set_config('transaction_read_only', 'off', true)"],
   ["DO $$ BEGIN PERFORM set_config('transaction_read_only', 'off', true); END $$"],
   ['DO $$ BEGIN SET LOCAL transaction_read_only = off; END $$'],
+  ['SET U&"transaction_read_only" = off'],
+  ['SET LOCAL u&"transaction\\005Fread_only" = off'],
+  ['SET U&"transaction!005Fread_only" UESCAPE \'!\' = off'],
+  ['RESET U&"default_transaction_read_only"'],
+  ['RESET ALL'],
 ];
 
 /** The same flips in the other direction, for a caller whose transaction is read-write. */
@@ -128,6 +133,8 @@ const READ_WRITE_FLIPS: Statement[] = [
   ["SELECT set_config('transaction_read_only', 'on', true)"],
   ["SELECT set_config('default_transaction_read_only', 'on', false)"],
   ['DO $$ BEGIN SET LOCAL transaction_read_only = on; END $$'],
+  ['SET U&"transaction_read_only" TO on'],
+  ['SET SESSION U&"default\\005Ftransaction_read_only" = on'],
 ];
 
 describe('a withReservedConnection callback cannot change the read-only mode of its caller\'s transaction', () => {

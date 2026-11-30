@@ -195,9 +195,13 @@ function isTransactionControl(sql: string): boolean {
   return TRANSACTION_CONTROL_KEYWORDS.has(first) || (first === 'PREPARE' && isPrepareTransaction(sql, next));
 }
 
-/** The ASCII-folded name of a SET / RESET parameter at `from` (a plain or double-quoted identifier; `""` is a quote inside one), and the index after it. */
+/**
+ * The ASCII-folded name of a SET / RESET parameter at `from` (a plain or double-quoted identifier; `""` is a quote inside one), and the index after it.
+ * A Unicode-escaped identifier (`U&"..."`, any case) can spell any name, so it reads as '' (a name that cannot be read).
+ */
 function settingNameAt(sql: string, from: number): [string, number] {
   const start = skipTrivia(sql, from);
+  if (/^[Uu]&"/.test(sql.slice(start, start + 3))) return ['', start];
   if (sql[start] !== '"') return keywordAt(sql, start);
   let name = '';
   let i = start + 1;
@@ -214,7 +218,7 @@ const READ_ONLY_SETTINGS = new Set(['TRANSACTION_READ_ONLY', 'DEFAULT_TRANSACTIO
  * A statement that could switch the open transaction between read-only and read-write, after any leading trivia:
  * SET TRANSACTION, SET SESSION CHARACTERISTICS, SET or RESET of `transaction_read_only` or `default_transaction_read_only`
  * (plain or quoted, any case), a statement naming either setting that calls set_config, and a DO block naming either
- * (it can SET one inside its body). A SET whose name cannot be read is refused too. Other settings
+ * (it can SET one inside its body), and RESET ALL. A SET whose name cannot be read, such as a Unicode-escaped `U&"..."` name, is refused too. Other settings
  * (statement_timeout, row_security, custom `gbrain.*` settings) are not mode changes.
  */
 function changesTransactionMode(sql: string): boolean {
@@ -229,7 +233,8 @@ function changesTransactionMode(sql: string): boolean {
         name = next;
       }
     }
-    return name === '' || READ_ONLY_SETTINGS.has(name);
+    // RESET ALL resets default_transaction_read_only too.
+    return name === '' || READ_ONLY_SETTINGS.has(name) || (first === 'RESET' && name === 'ALL');
   }
   // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters.
   if (!/transaction_read_only/i.test(sql)) return false;
