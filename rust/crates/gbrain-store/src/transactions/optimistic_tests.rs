@@ -523,6 +523,25 @@ fn a_kept_admission_check_refuses_the_commit_when_the_cap_was_reached_meanwhile(
     assert_eq!(counter(&s, b"yroom"), 2);
 }
 
+/// A kept admission in a statement holds for the exact value the transaction leaves: one that saw
+/// 0, took one off and was admitted under 1 must not commit once another writer has set the count
+/// to i64::MIN, where taking one off wraps to i64::MAX.
+#[test]
+fn a_kept_admission_in_a_statement_fails_the_commit_when_its_add_wraps_on_the_latest_value() {
+    let s = mu_store();
+    let t = s.begin_bound(optimistic()).unwrap();
+    t.write(|w| {
+        w.add_i64(b"ycount", -1)?;
+        assert_eq!(w.counter_below(b"ycount", 1)?, None);
+        Ok(())
+    })
+    .unwrap();
+    s.write(|w| w.put(b"ycount", &i64::MIN.to_le_bytes()))
+        .unwrap();
+    assert_eq!(t.commit_transaction().unwrap_err().code, WRITE_CONFLICT);
+    assert_eq!(counter(&s, b"ycount"), i64::MIN);
+}
+
 #[test]
 fn a_swallowed_conflict_dooms_the_transaction() {
     let s = mu_store();
@@ -948,23 +967,9 @@ fn counter_calls_in_a_transaction_match_the_calls_one_after_the_other() {
                     .unwrap();
                     let seen = want.unwrap_or(0);
                     let caps = [1, i64::MAX - 1, i64::MAX, i64::MIN];
-                    // An admission while the calls are still in a layer above the base. It is
-                    // exact while no add leaves the i64 range; a wrap past i64::MIN in the layer
-                    // is a known gap (the base checks only an upper bound), so those cases skip.
-                    let stays_in_range = [first, second]
-                        .iter()
-                        .try_fold(start, |value, call| {
-                            let before = value.unwrap_or(0);
-                            Some(match *call {
-                                CounterCall::Add(d) => Some(before.checked_add(d)?),
-                                CounterCall::AddOrRemove(d) => {
-                                    Some(before.checked_add(d)?).filter(|v| *v > 0)
-                                }
-                            })
-                        })
-                        .is_some();
+                    // An admission while the calls are still in a layer above the base.
                     let admit_in_layer = |w: &mut dyn crate::kv::KvWrite| {
-                        for cap in caps.into_iter().filter(|_| stays_in_range) {
+                        for cap in caps {
                             let admitted = w.counter_below(b"ycount", cap)?;
                             assert_eq!(
                                 admitted,

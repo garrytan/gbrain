@@ -546,6 +546,53 @@ fn an_admission_that_gives_up_does_not_pass_a_waiter_in_line() {
     assert_eq!(after.counter_below(COUNT, 64).unwrap(), None);
 }
 
+/// An admission after this write's own add-or-remove still waits for an owner in line for the key:
+/// with the record removed at the floor, the decision needs the value, and reading it must not go
+/// on ahead of the waiter either.
+#[test]
+fn an_admission_after_an_add_or_remove_does_not_pass_a_waiter_in_line() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    {
+        let mut table = kv.shared.locks.table.lock().unwrap();
+        kv.shared.locks.join_line(&mut table, COUNT, 0);
+    }
+    let mut w = kv.begin_write().unwrap();
+    w.add_i64_or_remove(COUNT, -1).unwrap();
+    let start = std::time::Instant::now();
+    let got = crate::call_context::with_deadline(
+        Some(start + std::time::Duration::from_millis(100)),
+        || w.counter_below(COUNT, 0),
+    );
+    assert_eq!(got.map_err(|e| e.code), Err(WRITE_CONFLICT));
+    {
+        let mut table = kv.shared.locks.table.lock().unwrap();
+        kv.shared.locks.leave_line(&mut table, COUNT, 0);
+    }
+    let mut after = kv.begin_write().unwrap();
+    after.add_i64_or_remove(COUNT, -1).unwrap();
+    assert_eq!(after.counter_below(COUNT, 0).unwrap(), Some(2));
+}
+
+/// A kept admission holds for the exact value its writes leave, not for a shifted bound: a writer
+/// that saw 0, took one off and was admitted under 1 must not commit once another writer has set
+/// the count to i64::MIN, where taking one off wraps to i64::MAX.
+#[test]
+fn a_kept_admission_fails_the_commit_when_its_own_add_wraps_on_the_latest_value() {
+    let kv = crate::test_support::occ_kv();
+    let mut a = kv.begin_write().unwrap();
+    a.add_i64(COUNT, -1).unwrap();
+    assert_eq!(a.counter_below(COUNT, 1).unwrap(), None);
+    let mut b = kv.begin_write().unwrap();
+    b.put(COUNT, &i64::MIN.to_le_bytes()).unwrap();
+    b.commit().unwrap();
+    let err = a.commit().unwrap_err();
+    assert_eq!(err.code, WRITE_CONFLICT);
+    assert_eq!(le(&kv, COUNT), Some(i64::MIN));
+}
+
 /// The deadline given with the wait guard (the transaction's) ends an admission wait as the call's
 /// does: `write_conflict` on the key while the holder stays open.
 #[test]
