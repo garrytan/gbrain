@@ -239,6 +239,33 @@ const RACE_MS = 500;
     }
   }, 120_000);
 
+  // Fails on the old code: a primary at v322 to v327 keeps v322's `gbrain_owner_only_marks_denied`, which counts any
+  // permissive policy as a complete read. A login without BYPASSRLS whose permissive policy hides the global mark read
+  // one of two marks, the check passed, and the seed copied the owner-only rows as open ones.
+  test('a filtered marks policy on a v322 schema refuses the seed', async () => {
+    const [{ def }] = await admin.executeRaw<{ def: string }>("SELECT pg_get_functiondef('gbrain_owner_only_marks_denied(text)'::regprocedure) AS def");
+    const v322Body = /CREATE OR REPLACE FUNCTION gbrain_owner_only_marks_denied\(p_cmd TEXT\)[\s\S]*?\$fn\$;/.exec(v322.sql)?.[0];
+    expect(v322Body).toBeDefined();
+    await admin.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', '-1') ON CONFLICT DO NOTHING`);
+    try {
+      await admin.executeRaw(v322Body!);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (row_table <> '*')`);
+      expect((await reader.executeRaw<{ bypass: boolean }>(`SELECT rolbypassrls AS bypass FROM pg_roles WHERE rolname = current_user`))[0]!.bypass).toBe(false);
+      expect((await reader.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM owner_only_marks WHERE row_table = '*'`))[0]!.n).toBe('0');
+      // The v322 function is fooled by the filtered policy: this is the schema the seed must not trust.
+      expect((await reader.executeRaw<{ denied: boolean }>(`SELECT gbrain_owner_only_marks_denied('r') AS denied`))[0]!.denied).toBe(false);
+      const target = recordingTarget();
+      const outcome = await runSeed(reader as unknown as BrainEngine, target, { primaryEngine: 'postgres', seedId: 'seed-v322-filtered' } as never)
+        .then(() => `the seed finished with ${target.sent.owner_only_marks?.length ?? 0} mark(s) of 2`, (e: { code?: string }) => e.code);
+      expect(outcome).toBe('owner_only_marks_unreadable');
+      expect(target.calls).toEqual([]);
+    } finally {
+      await admin.executeRaw(def);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+      await admin.executeRaw(`DELETE FROM owner_only_marks WHERE row_table = 'pages' AND row_id = '-1'`);
+    }
+  }, 120_000);
+
   /**
    * A primary whose `gbrain_owner_only_marks_denied` is not installed (a schema before v322), with the marks filtered by
    * row-level security for the login. Runs `body`, then puts the function and the policy back.
