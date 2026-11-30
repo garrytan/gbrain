@@ -345,7 +345,7 @@ function uncoveredWriteLines(byFamily: Record<string, unknown>): string[] {
 
 /**
  * Criterion 5: zero unexplained differences on at least the brain's own write bar of compared writes (write-bar.ts:
- * min(1000, max(100, window x W)), the window being criterion 1's shadow minimum in force).
+ * min(1000, max(100, window x W, K)), the window being criterion 1's shadow minimum in force).
  */
 function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check {
   const out = guarded(r, () => {
