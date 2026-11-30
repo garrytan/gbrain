@@ -446,4 +446,24 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
       await removeCaptureHooks(e, d);
     }
   }, 120_000);
+  test('closing a reader whose connection is still being opened returns within seconds (p4 outside-voice#13, adversarial-native#2)', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    const other = postgres(urlOf(e), { max: 1, onnotice: () => undefined });
+    const release = Promise.withResolvers<void>(); const holding = Promise.withResolvers<void>();
+    // The reader's connect reads config at startup: with config locked, opening its connection waits.
+    const held = other.begin(async (t) => { await t.unsafe('LOCK TABLE config IN ACCESS EXCLUSIVE MODE'); holding.resolve(); await release.promise; });
+    try {
+      await holding.promise;
+      void captureReader(e).start();
+      await sleep(400); // the first tick waits in connect
+      const t0 = performance.now();
+      const closed = await Promise.race([closeCaptureReader(e).then(() => 'closed'), sleep(20_000).then(() => 'hung')]);
+      expect({ closed, fast: performance.now() - t0 < 8_000 }).toEqual({ closed: 'closed', fast: true });
+    } finally {
+      release.resolve(); await held.catch(() => undefined);
+      await other.end({ timeout: 5 });
+      await closeCaptureReaders();
+    }
+  }, 120_000);
 });
