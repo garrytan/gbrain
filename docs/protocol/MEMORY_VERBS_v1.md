@@ -402,6 +402,10 @@ text equal to the target is `status: duplicate` and changes nothing. On success
 `replaced_by_caller` is `true`; the replaced fact is expired with
 `superseded_by` and its `## Facts` row is struck with `superseded by #N` in
 the same publication. Every `superseded` response carries `superseded_fact_id`.
+`replaces` is left out of the starter surface's schema, but a starter client
+that passes it (per call or per `items[]` entry) is honored under the same
+target checks, so the `remember {fact, replaces}` call that `correct`'s
+rule-less refusal names works there.
 
 Remembering a claim with an entity (given or inferred) when the same claim is
 an active fact saved without an entity, in the same source and visibility,
