@@ -250,7 +250,7 @@ second undo goes one further back; `--to <version>` picks one from
 `gbrain skills versions`. When the live skill was edited by hand after
 gbrain last wrote it, undo refuses and names the live version; `--force` keeps
 that hand edit as a version first, so it can be restored too. One gbrain at a
-time replaces a skill and records the write: a second one waits up to 2
+time replaces a skill and records the write: a second one waits 2 to 5
 seconds, then refuses with `skill_busy`, and running it again is safe. Diff,
 evolve and undo refuse a live skill folder that is a symlink, as activate does.
 `gbrain skills diff` shows anything the secret scan finds as `<REDACTED:…>` on
