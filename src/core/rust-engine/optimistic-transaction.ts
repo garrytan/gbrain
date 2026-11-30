@@ -27,6 +27,7 @@ import { opError } from '../ops/contract.ts';
 import { transactionAborted } from '../postgres-engine/transaction-abort.ts';
 import type { RustEngine, RustTransactionScope } from '../rust-engine.ts';
 import { callDeadline } from './owner-ipc/client.ts';
+import { setDeadlineTimer } from './owner-ipc/timer.ts';
 import { nativeCallDeadline } from './native-call-deadline.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
@@ -118,17 +119,17 @@ async function settle(step: Promise<unknown>): Promise<void> {
 const EXECUTOR_SHUTDOWN_WAIT_MS = 5_000;
 
 /**
- * The absolute deadline of a transaction that starts now, or undefined for none: the earlier of the caller's own
- * deadline and the deadline the client sent with the call the owner runs it for (native-call-deadline.ts), so a rerun's
- * retry-key wait ends at it too.
+ * The absolute deadline of a transaction that starts now, or undefined for none: the caller's own deadline, else the
+ * configured budget (`GBRAIN_RUST_TXN_DEADLINE_MS`), and then the earlier of that and the deadline the client sent with
+ * the call the owner runs it for (native-call-deadline.ts), so a rerun's retry-key wait ends at it too. The client's
+ * deadline only ever shortens the budget.
  */
 export function transactionDeadlineAt(): number | undefined {
   const local = callDeadline().deadlineAt;
+  const ms = local === undefined ? rustTransactionDeadlineMs() : undefined;
+  const own = local ?? (ms === undefined ? undefined : Date.now() + ms);
   const sent = nativeCallDeadline();
-  const own = local === undefined ? sent : sent === undefined ? local : Math.min(local, sent);
-  if (own !== undefined) return own;
-  const ms = rustTransactionDeadlineMs();
-  return ms === undefined ? undefined : Date.now() + ms;
+  return own === undefined ? sent : sent === undefined ? own : Math.min(own, sent);
 }
 
 function deadlineError(member: string): Error {
@@ -175,15 +176,16 @@ function raceDeadline<T>(work: Promise<T>, deadlineAt: number | undefined, onTim
   if (deadlineAt === undefined) return work;
   return new Promise<T>((resolve, reject) => {
     let settled = false;
-    const timer = setTimeout(() => {
+    // setDeadlineTimer, not setTimeout: a deadline more than 2^31 - 1 ms away must not fire at once (owner-ipc/timer.ts).
+    const timer = setDeadlineTimer(() => {
       if (settled) return;
       settled = true;
       onTimeout();
       reject(deadlineError('transaction'));
     }, Math.max(0, deadlineAt - Date.now()));
     work.then(
-      (value) => { if (settled) return; settled = true; clearTimeout(timer); resolve(value); },
-      (error) => { if (settled) return; settled = true; clearTimeout(timer); reject(error); },
+      (value) => { if (settled) return; settled = true; timer.clear(); resolve(value); },
+      (error) => { if (settled) return; settled = true; timer.clear(); reject(error); },
     );
   });
 }
