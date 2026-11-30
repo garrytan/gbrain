@@ -219,8 +219,9 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * an adapter-37 build compared counts in this build's epoch, and an adapter-37 producer's samples are uncomparable (producer_version). 53: the same rules as 40 on top of master's adapter 47. (Values 48 to 52 are taken or held by other branches.)
  * 54: master's adapter 53 plus the listKnownNames member in members.ts (known_names, gskills G8).
  * 62: the multi-user Rust trunk's adapter on top of master's 54 (served store, owner IPC, read and write lanes, member access).
+ * 67: the connector lane on top of the multi-user trunk's 62; the adapter files are unchanged (63 to 66 are taken by other branches).
  */
-export const SHADOW_ADAPTER_VERSION = 62;
+export const SHADOW_ADAPTER_VERSION = 67;
 
 /** The adapter identity an epoch records: the adapter version, the engine ABI and the addon's catalog version. */
 export function adapterIdentity(abi: number, catalog: string, adapterVersion: number = SHADOW_ADAPTER_VERSION): string {
