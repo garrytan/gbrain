@@ -2158,8 +2158,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   refuses a finished seed, a store another process holds and a `store` path that is a symbolic link. It deletes the
   store by renaming it away while it holds the store's lock. `seed --reseed` previews replacing a finished seed;
   `seed --reseed --yes` needs shadow mode stopped, moves `seed.json` (first), the store, and any progress file or marker a
-  crash left beside them to `retired/<timestamp>/` (nothing is deleted; the ledger, reconcile records, reports and drills
-  stay where they are) and seeds a fresh generation.
+  crash left beside them to `retired/<timestamp>/`, with any ledger day file that cannot be read whole (into its
+  `ledger/` folder: the new evidence epoch reads the day before it starts). Nothing is deleted; whole ledger files,
+  reconcile records, reports and drills stay where they are. Then it seeds a fresh generation.
   `stop --delete` still removes the whole shadow directory.
   **A partial seed in `status` and `start`.** A marker, `seed-incomplete.json`, is written before the store is first
   created and removed only after `seed.json` is durable. `status` prints the partial state (`partial`, `quarantined`,

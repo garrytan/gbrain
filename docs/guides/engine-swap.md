@@ -193,24 +193,29 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
 ### Lost evidence rows
 
 The shadow child holds finished comparisons in memory for up to 2 s before it appends them to the ledger. Before it
-holds the first row of an evidence epoch, it writes a writer record, `evidence/writer.<epoch>.<pid>.<random>.json`, and
-flushes it to disk. A clean end appends the last rows, syncs the day files and removes the record. If the child dies
-first (a crash, an out-of-memory kill, a power cut), the record stays and names a process that is gone. An append that
-fails or stops short writes a loss record, `evidence/evidence-missing.<epoch>.json`; if that record cannot be written
-either, the child exits at once and leaves its writer record. A ledger file whose last line is cut off counts as a
-loss too.
+compares the first read of an evidence epoch, it writes a writer record, `evidence/writer.<epoch>.<pid>.<random>.json`,
+and flushes it to disk. If it can write neither that record nor a loss record, it exits before it compares anything. A
+clean end appends the last rows, syncs the day files and the ledger folder, and removes the record; a service stop
+(SIGTERM) does the same. If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
+names a process that is gone. An append that fails or stops short writes a loss record,
+`evidence/evidence-missing.<epoch>.json`; if that record cannot be written either, the child exits at once and leaves
+its writer record. A ledger file whose last line is cut off counts as a loss too.
 
 When any of these says the epoch lost rows, `gbrain engine shadow status` reads `evidence missing (<reason>)` and
 leaves reads, search and privacy out, and the swap plan reads criteria 2 to 6 as `missing`: "no evidence: the evidence
 epoch is missing rows (<reason>); a reseed starts a new epoch". Reasons: `writer_interrupted`, `writer_open_failed`,
 `append_failed:<code>` (for example `append_failed:enospc` or `append_failed:short_write`), `ledger_tail_cut`,
 `integrity_record_unreadable` and `integrity_unreadable`. The fix is a reseed (stop shadow mode, `gbrain engine shadow seed --reseed`,
-then `gbrain engine shadow start`), which opens a new epoch, so the shadow days start again. A cut-off last line is the
-one reason that is not on disk as a record; it goes away when the day file is whole again. A record from another epoch
+then `gbrain engine shadow start`), which opens a new epoch, so the shadow days start again. The reseed also moves
+every ledger day file that cannot be read whole into its `retired/` folder, so a damaged file the new epoch would read
+does not keep it missing. A cut-off last line is the one reason that is not on disk as a record; it goes away when the
+day file is whole again. A record from another epoch
 does not count.
 
-Named limits: a child that dies before its first row writes no record and loses nothing. The record names its process
-by id, so a process that later reuses that id makes a dead writer read as live until that process ends.
+Named limits: a child that dies before its first comparison writes no record and loses nothing. The record names its
+process by id, and on Linux also by boot and start time, so a reused process id reads as a dead writer. Where the
+system shows neither (no `/proc`), a process that later reuses the id makes a dead writer read as live until that
+process ends. A disk where neither record can be written records nothing: the child exits instead of comparing.
 
 <a id="refusals"></a>
 ## Refusals: `engine_swap_refused`
