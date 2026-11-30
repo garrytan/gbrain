@@ -891,10 +891,10 @@ export class PGLiteEngine implements BrainEngine {
    * returns the tx handle) runs migrated domain SQL inside its transaction.
    */
   private get engineSql(): SqlExecutor {
-    return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry(), this.admittedIdleQuery, this.guardedStatement));
+    return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry(), this.admittedIdleQuery(), this.guardedStatement()));
   }
-  private readonly admittedIdleQuery = (sql: string) => this._dbWork?.admit(() => this._statements!.idleQuery(sql)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); // the guard's probe before a transaction joins the shutdown drain (engines-1.md)
-  private readonly guardedStatement: GuardedStatement = (sql, params, inTransaction, after) => this._dbWork?.admitNow(() => this._statements!.statementThen(sql, params, inTransaction, after)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); // a statement and its probe, in one turn and in issue order
+  private admittedIdleQuery(work = this._dbWork, statements = this._statements) { return (sql: string) => work?.admit(() => statements!.idleQuery(sql)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); } // the guard's probe before a transaction joins the shutdown drain (engines-1.md)
+  private guardedStatement(work = this._dbWork, statements = this._statements): GuardedStatement { return (sql, params, inTransaction, after) => work?.admitNow(() => statements!.statementThen(sql, params, inTransaction, after)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); } // a statement and its probe in one turn, in issue order, on the database the handle was made on (a closed one refuses)
 
   // Lifecycle
   async connect(config: EngineConfig): Promise<void> {
@@ -3432,7 +3432,7 @@ export class PGLiteEngine implements BrainEngine {
     }
     // #5449: an autocommit write is its own outermost transaction, so it takes the WAL checkpoint guard.
     const queryPromise = !this._pageTransaction && this._dbWork !== null && takesStatementGuard(sql)
-      ? this.guardedStatement(sql, params ?? [], writesWal(sql), (this._checkpointGuard ??= new PgliteCheckpointGuard()).afterStatement).then((r) => r.rows as T[])
+      ? this.guardedStatement()(sql, params ?? [], writesWal(sql), (this._checkpointGuard ??= new PgliteCheckpointGuard()).afterStatement).then((r) => r.rows as T[])
       : withStatementSignal(opts?.signal, () => this.db.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
     if (!opts?.signal) return queryPromise;
     const abortPromise = new Promise<T[]>((_resolve, reject) => {

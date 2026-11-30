@@ -267,6 +267,12 @@ describe('autocommit write statements take the guard', () => {
       'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT s', 'SET search_path = public', 'CHECKPOINT']) expect(writesWal(sql)).toBe(false);
   });
 
+  test('a leading comment does not hide what a statement is, and statements that take no snapshot are not writes', () => {
+    for (const sql of ['/* c */ INSERT INTO t VALUES (1)', '-- note\nUPDATE t SET v = 1', '; /* a /* nested */ b */ DELETE FROM t']) expect(writesWal(sql)).toBe(true);
+    for (const sql of ['/* c */ COMMIT AND CHAIN', '-- note\n END AND CHAIN', 'ABORT AND CHAIN', 'abort', '/* c */ SELECT 1',
+      'LOCK TABLE t', 'FETCH 1 FROM c', 'MOVE 1 IN c', 'LISTEN ch', 'NOTIFY ch', 'UNLISTEN *']) expect(writesWal(sql)).toBe(false);
+  });
+
   test('an autocommit write past the threshold checkpoints before the next statement; a read never does', async () => {
     const spy = install(engine, { threshold: 0 });
     await engine.executeRaw("INSERT INTO autocommit_probe VALUES (1, 'guarded')");
@@ -447,6 +453,38 @@ describe('autocommit write statements take the guard', () => {
       expect(await count('refused')).toBe(3);
     });
 
+    for (const chain of ['/* c */ COMMIT AND CHAIN', '-- c\n END AND CHAIN', 'ABORT AND CHAIN']) {
+      test(`${JSON.stringify(chain)} queued behind a reservation takes no probe, so the chained transaction can still set its isolation level`, async () => {
+        await arm();
+        await engine.executeRaw('BEGIN');
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const active = engine.withReservedConnection(async () => { entered.resolve(); await release.promise; });
+        await entered.promise;
+        const chained = engine.executeRaw(chain);
+        release.resolve();
+        try {
+          await Promise.all([chained, active]);
+          await engine.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+          expect((await engine.executeRaw<{ transaction_isolation: string }>('SHOW transaction_isolation'))[0]!.transaction_isolation).toBe('repeatable read');
+        } finally { await engine.executeRaw('ROLLBACK'); }
+      });
+    }
+
+    test('a reservation inside a BEGIN that only sets a local setting takes no probe, even a stale one, so the caller can still set its isolation level', async () => {
+      await engine.executeRaw('CHECKPOINT');
+      (engine as unknown as Guarded)._checkpointGuard = Object.assign(new PgliteCheckpointGuard(), { threshold: 256 * MB, lastProbe: { at: Date.now(), walSinceRedo: 0 } });
+      await engine.executeRaw('BEGIN');
+      try {
+        await engine.withReservedConnection(async conn => {
+          await conn.executeRaw('SET LOCAL statement_timeout = 2000');
+          await Bun.sleep(80);
+        });
+        await engine.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        expect((await engine.executeRaw<{ transaction_isolation: string }>('SHOW transaction_isolation'))[0]!.transaction_isolation).toBe('repeatable read');
+      } finally { await engine.executeRaw('ROLLBACK'); }
+    });
+
     test('SET TRANSACTION ISOLATION LEVEL right after BEGIN still works with the guard armed', async () => {
       await arm();
       await engine.executeRaw('BEGIN');
@@ -494,6 +532,24 @@ describe('autocommit write statements take the guard', () => {
       expect(stdout).toMatch(/done \d+/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 120_000);
+});
+
+describe('an engine-sql handle taken before a reconnect', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+  });
+  afterAll(async () => { await engine.disconnect(); });
+
+  test('is refused on the newly opened database instead of writing into it', async () => {
+    const old = (engine as unknown as { engineSql: { executeRaw(sql: string): Promise<unknown> } }).engineSql;
+    await engine.disconnect();
+    await engine.connect({});
+    await engine.executeRaw('CREATE TABLE reconnect_rows (id int)');
+    await expect(old.executeRaw('INSERT INTO reconnect_rows VALUES (1)')).rejects.toThrow('PGLite not connected');
+    expect(await engine.executeRaw('SELECT * FROM reconnect_rows')).toEqual([]);
+  });
 });
 
 describe('engine-sql writes take the guard (GBRA-69 stamp wedge)', () => {

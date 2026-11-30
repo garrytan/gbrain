@@ -15,13 +15,31 @@ import { GBrainError } from '../types.ts';
 
 export const CHECKPOINT_GUARD_MAX_BYTES = 256 * 1024 * 1024;
 
-/** Reads and transaction control never start a WAL-writing transaction of their own. */
-const READ_OR_CONTROL = /^\s*(select|show|explain|values|table|begin|start|commit|end|rollback|savepoint|release|set|reset|checkpoint)\b/i;
+/**
+ * Reads, transaction control and the statements PostgreSQL runs without a snapshot (LOCK, FETCH/MOVE, LISTEN, NOTIFY,
+ * UNLISTEN) never start a WAL-writing transaction of their own. Inside a transaction, a probe after one of the latter
+ * would be the transaction's first snapshot and fail a later SET TRANSACTION ISOLATION LEVEL with 25001.
+ */
+const READ_OR_CONTROL = /^(select|show|explain|values|table|begin|start|commit|end|rollback|abort|savepoint|release|set|reset|checkpoint|lock|fetch|move|listen|notify|unlisten)\b/i;
+
+/** `sql` after its leading whitespace, semicolons and comments (a line comment ends at CR or LF; block comments nest). */
+function leadingStatement(sql: string): string {
+  let i = 0;
+  for (;;) {
+    while (i < sql.length && /[\s;]/.test(sql[i]!)) i++;
+    if (sql.startsWith('--', i)) { const end = sql.slice(i).search(/[\n\r]/); i = end < 0 ? sql.length : i + end + 1; }
+    else if (sql.startsWith('/*', i)) {
+      let depth = 0;
+      do { if (sql.startsWith('/*', i)) { depth++; i += 2; } else if (sql.startsWith('*/', i)) { depth--; i += 2; } else if (i >= sql.length) return ''; else i++; } while (depth > 0);
+    } else return sql.slice(i);
+  }
+}
 
 /** Whether a statement run on its own (autocommit) may write WAL, so it takes the guard like an outermost transaction. */
 export function writesWal(sql: string): boolean {
-  if (READ_OR_CONTROL.test(sql)) return false;
-  return !/^\s*with\b/i.test(sql) || /\b(insert|update|delete|merge)\b/i.test(sql);
+  const statement = leadingStatement(sql);
+  if (READ_OR_CONTROL.test(statement)) return false;
+  return !/^with\b/i.test(statement) || /\b(insert|update|delete|merge)\b/i.test(statement);
 }
 
 /**
@@ -31,7 +49,7 @@ export function writesWal(sql: string): boolean {
  * transaction is open after it (not after COMMIT AND CHAIN) and covers a transaction whose last statement was not a write.
  */
 export function takesStatementGuard(sql: string): boolean {
-  return writesWal(sql) || /^\s*(commit|end)\b/i.test(sql);
+  return writesWal(sql) || /^(commit|end)\b/i.test(leadingStatement(sql));
 }
 
 /** Resolves undefined when the statement was skipped because a transaction was open on the connection. */

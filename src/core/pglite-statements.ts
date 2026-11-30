@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { protocol, types, type PGlite, type Results, type Transaction } from '@electric-sql/pglite';
 import type { ReservedConnection } from './engine.ts';
+import { writesWal } from './pglite-engine/checkpoint-guard.ts';
 
 type Field = { name: string; dataTypeID: number };
 type BackendMessage = { name: string; dataTypeIDs?: number[]; fields?: (Field | string | null)[]; text?: string };
@@ -213,18 +214,103 @@ function settingNameAt(sql: string, from: number): [string, number] {
 }
 
 const READ_ONLY_SETTINGS = new Set(['TRANSACTION_READ_ONLY', 'DEFAULT_TRANSACTION_READ_ONLY']);
-/** Whitespace and comments (a line comment ends at CR or LF). */
-const TRIVIA = String.raw`(?:\s|/\*[\s\S]*?\*/|--[^\r\n]*[\r\n])*`;
-/** A current_setting read of a constant name: the name may be quoted or schema-qualified, with comments around its parenthesis. */
-const CURRENT_SETTING_READ = new RegExp(String.raw`"?current_setting"?${TRIVIA}\(${TRIVIA}'[^']*'`, 'gi');
+type SqlToken = { kind: 'word' | 'quoted' | 'string' | 'other'; text: string; end: number; plain?: boolean };
+const WORD = /[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/uy;
+const DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_\u0080-\u{10FFFF}]*)?\$/uy;
+
+/**
+ * The tokens of `sql` with comments dropped: words, quoted names, string literals (`plain` when a standard '...'
+ * literal with no prefix), and single other characters. Undefined when a comment, string or name is not closed.
+ * Linear in the length of `sql`.
+ */
+function sqlTokens(sql: string): SqlToken[] | undefined {
+  const tokens: SqlToken[] = [];
+  let i = 0;
+  const quoted = (quote: string, from: number, backslash: boolean): number => {
+    let at = from;
+    for (;;) {
+      if (at >= sql.length) return -1;
+      if (backslash && sql[at] === '\\') { at += 2; continue; }
+      if (sql[at] === quote) { if (sql[at + 1] === quote) { at += 2; continue; } return at + 1; }
+      at++;
+    }
+  };
+  while (i < sql.length) {
+    const c = sql[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (sql.startsWith('--', i)) { const end = sql.slice(i).search(/[\n\r]/); i = end < 0 ? sql.length : i + end + 1; continue; }
+    if (sql.startsWith('/*', i)) {
+      let depth = 0;
+      do {
+        if (sql.startsWith('/*', i)) { depth++; i += 2; } else if (sql.startsWith('*/', i)) { depth--; i += 2; } else if (i >= sql.length) return undefined; else i++;
+      } while (depth > 0);
+      continue;
+    }
+    if (c === "'") {
+      const prefix = tokens.at(-1);
+      const adjacent = prefix?.kind === 'word' && prefix.end === i;
+      const escape = adjacent && /^[Ee]$/.test(prefix!.text);
+      const end = quoted("'", i + 1, escape);
+      if (end < 0) return undefined;
+      tokens.push({ kind: 'string', text: sql.slice(i + 1, end - 1), end, plain: !adjacent && sql[i - 1] !== '&' });
+      i = end;
+      continue;
+    }
+    if (c === '"') {
+      const end = quoted('"', i + 1, false);
+      if (end < 0) return undefined;
+      tokens.push({ kind: 'quoted', text: sql.slice(i + 1, end - 1).replaceAll('""', '"'), end });
+      i = end;
+      continue;
+    }
+    if (c === '$') {
+      DOLLAR_TAG.lastIndex = i;
+      const tag = DOLLAR_TAG.exec(sql)?.[0];
+      if (tag) {
+        const end = sql.indexOf(tag, i + tag.length);
+        if (end < 0) return undefined;
+        tokens.push({ kind: 'string', text: sql.slice(i + tag.length, end), end: end + tag.length });
+        i = end + tag.length;
+        continue;
+      }
+    }
+    WORD.lastIndex = i;
+    const word = WORD.exec(sql)?.[0];
+    if (word) { tokens.push({ kind: 'word', text: word, end: i + word.length }); i += word.length; continue; }
+    tokens.push({ kind: 'other', text: c, end: i + 1 });
+    i++;
+  }
+  return tokens;
+}
+
+/**
+ * Whether `sql` names `transaction_read_only` (or `default_transaction_read_only`) outside comments, other than as the
+ * constant argument of a current_setting read (unqualified or `pg_catalog.`, the name plain or quoted). An unclosed
+ * comment, string or name is read as naming it.
+ */
+function namesReadOnlySetting(sql: string): boolean {
+  const tokens = sqlTokens(sql);
+  if (!tokens) return /transaction_read_only/i.test(sql);
+  const read = new Set<number>();
+  tokens.forEach((token, at) => {
+    const name = token.kind === 'word' ? token.text.toLowerCase() : token.kind === 'quoted' ? token.text : '';
+    if (name !== 'current_setting' || tokens[at + 1]?.text !== '(' || tokens[at + 2]?.kind !== 'string' || !tokens[at + 2]!.plain) return;
+    if (tokens[at - 1]?.text === '.') {
+      const schema = tokens[at - 2];
+      if (!schema || (schema.kind === 'word' ? schema.text.toLowerCase() : schema.kind === 'quoted' ? schema.text : '') !== 'pg_catalog' || tokens[at - 3]?.text === '.') return;
+    }
+    read.add(at + 2);
+  });
+  return tokens.some((token, at) => token.kind !== 'other' && !read.has(at) && /transaction_read_only/i.test(token.text));
+}
 
 /**
  * A statement that could switch the open transaction between read-only and read-write, after any leading trivia:
  * SET TRANSACTION, SET SESSION CHARACTERISTICS, SET or RESET of `transaction_read_only` or `default_transaction_read_only`
  * (plain or quoted, any case), a statement naming either setting that calls set_config, and a DO block naming either
  * (it can SET one inside its body), and RESET ALL. A SET whose name cannot be read, such as a Unicode-escaped `U&"..."` name, is refused too. Other settings
- * (statement_timeout, row_security, custom `gbrain.*` settings) are not mode changes, and a `current_setting('...')` read
- * beside a set_config of one does not count as naming the setting.
+ * (statement_timeout, row_security, custom `gbrain.*` settings) are not mode changes, and a name in a comment, or in a
+ * `current_setting('...')` read beside a set_config of one, does not count as naming the setting (namesReadOnlySetting).
  */
 function changesTransactionMode(sql: string): boolean {
   const [first, afterFirst] = keywordAt(sql, 0);
@@ -241,9 +327,9 @@ function changesTransactionMode(sql: string): boolean {
     // RESET ALL resets default_transaction_read_only too.
     return name === '' || READ_ONLY_SETTINGS.has(name) || (first === 'RESET' && name === 'ALL');
   }
-  // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters. A current_setting read
-  // of a constant name never changes the mode, so set_config of another setting beside it still runs.
-  if (!/transaction_read_only/i.test(sql.replace(CURRENT_SETTING_READ, ''))) return false;
+  // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters. A comment, or a
+  // current_setting read of a constant name, never changes the mode, so set_config of another setting beside it still runs.
+  if (!namesReadOnlySetting(sql)) return false;
   return first === 'DO' || /set_config/i.test(sql);
 }
 
@@ -543,8 +629,11 @@ export class PgliteStatementCache {
         // A transaction open before fn started is its caller's (an engine-level BEGIN); fn runs inside it, as it always did.
         const ownsTransactions = !db.isInTransaction();
         // Its statements run inside that transaction; ending or splitting it is the caller's call (PgliteReservationCallerTransactionError).
-        const settled = untilSettled(reservation, ownsTransactions ? execute : inCallerTransaction(execute), fn);
-        const probe = () => after?.(text => this.probeNow(text, true));
+        let wrote = false;
+        const tracked: Execute = (sql, params) => { wrote ||= writesWal(sql); return execute(sql, params); };
+        const settled = untilSettled(reservation, ownsTransactions ? execute : inCallerTransaction(tracked), fn);
+        // Only after a write: a probe would otherwise be the caller's first snapshot (25001 on a later SET TRANSACTION ISOLATION LEVEL).
+        const probe = () => (wrote ? after?.(text => this.probeNow(text, true)) : undefined);
         if (!ownsTransactions) await settled.then(probe, probe);
         const result = await settled.catch(async (error: unknown) => {
           // Only a ROLLBACK that left the writes open outranks the callback's own error.

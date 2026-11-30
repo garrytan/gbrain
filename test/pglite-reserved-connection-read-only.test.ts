@@ -119,6 +119,8 @@ const READ_ONLY_FLIPS: Statement[] = [
   ['SET U&"transaction!005Fread_only" UESCAPE \'!\' = off'],
   ['RESET U&"default_transaction_read_only"'],
   ['RESET ALL'],
+  ["SELECT set_config( -- check with current_setting(\n 'transaction_read_only', 'off', true)"],
+  ["SELECT set_config(/* current_setting( */ 'transaction_read_only', 'off', true)"],
 ];
 
 /** The same flips in the other direction, for a caller whose transaction is read-write. */
@@ -135,6 +137,7 @@ const READ_WRITE_FLIPS: Statement[] = [
   ['DO $$ BEGIN SET LOCAL transaction_read_only = on; END $$'],
   ['SET U&"transaction_read_only" TO on'],
   ['SET SESSION U&"default\\005Ftransaction_read_only" = on'],
+  ["SELECT set_config( -- check with current_setting(\n 'transaction_read_only', 'on', true)"],
 ];
 
 describe('a withReservedConnection callback cannot change the read-only mode of its caller\'s transaction', () => {
@@ -222,6 +225,9 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["SELECT set_config('statement_timeout', '2s', true), current_setting /* mode */ (/* name */ 'transaction_read_only')"],
         ["SELECT set_config('statement_timeout', '2s', true), pg_catalog.\"current_setting\"('transaction_read_only')"],
         ["SELECT set_config('statement_timeout', '2s', true), current_setting --name\r('transaction_read_only')"],
+        ["SELECT set_config('statement_timeout', '2s', true) /* transaction_read_only stays unchanged */ AS timeout"],
+        ["SELECT set_config('statement_timeout', '2s', true) -- leaves transaction_read_only alone"],
+        ["SELECT set_config('statement_timeout', '2s', true), current_setting /* outer /* inner */ tail */ ('transaction_read_only') AS mode"],
         ['SHOW transaction_read_only'],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);
@@ -229,4 +235,20 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
       expect({ write, rows }).toEqual(mode.readOnly ? { write: '25006', rows: [] } : { write: 'resolved', rows: [1, 2] });
     });
   }
+
+  test('the setting-name check reads a statement in time linear in its length, so long runs of comments return promptly', async () => {
+    const statements = [
+      ...[16, 26, 64, 256].map(n => 'SELECT current_setting ' + '/* c */ '.repeat(n) + " ('statement_timeout') AS timeout"),
+      'SELECT 1 AS current_setting ' + '/* note */ '.repeat(256),
+    ];
+    await engine.transaction(async tx => {
+      await tx.withReservedConnection(async c => {
+        for (const sql of statements) {
+          const start = performance.now();
+          await c.executeRaw(sql);
+          expect(performance.now() - start).toBeLessThan(250);
+        }
+      });
+    });
+  });
 });
