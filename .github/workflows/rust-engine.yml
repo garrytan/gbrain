@@ -18,8 +18,8 @@ name: Rust engine
 #              tree matches an earlier run's reuses that addon and skips the Rust toolchain, the Cargo
 #              cache and the build (any change under rust/ builds again; the Cargo target cache, keyed
 #              on Cargo.lock and the toolchain, keeps dependencies from rebuilding). The test files run
-#              as a pool of one Bun process per file, as many at once as the runner has CPUs, on a
-#              PGLite schema snapshot (the one `bun run test` uses).
+#              as a pool of Bun processes (one per file; the four store files share one), as many at once
+#              as the runner has CPUs, on a PGLite schema snapshot (the one `bun run test` uses).
 #   shadow-follow  builds the addon and runs the shadow seed and follow test files that need it, on PGLite and
 #              against a PostgreSQL service container (Linux only; a missing addon, a skipped test or a lane
 #              that ran no test fails the job).
@@ -274,7 +274,9 @@ jobs:
       # The addon depends only on files under rust/ (build.rs hashes a subset of them into engineBuild), so the git
       # tree id of rust/ names it exactly: a run whose rust/ tree matches an earlier run's reuses that .node file and
       # skips the toolchain, the Cargo cache and the build. Any change under rust/ (sources, Cargo.lock,
-      # rust-toolchain.toml, build.rs, the napi crate, rust/scripts/build.ts) is a new tree id and a new build.
+      # rust-toolchain.toml, build.rs, the napi crate, rust/scripts/build.ts) is a new tree id and a new build. The key
+      # also holds a hash of the `rust:build` command in package.json, the one build input outside rust/; this workflow
+      # sets no build environment (no RUSTFLAGS or linker flags), so a change that adds one must also bump the v1 prefix.
       # Pull requests read caches saved on master and on their own earlier runs.
       - name: Name the built addon from the rust/ tree
         id: addonkey
@@ -282,8 +284,11 @@ jobs:
         run: |
           set -euo pipefail
           tree="$(git rev-parse HEAD:rust)"
-          echo "rust/ tree: $tree"
-          echo "value=rust-addon-node-v1-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-$tree" >> "$GITHUB_OUTPUT"
+          build="$(bun -e 'console.log(require("./package.json").scripts["rust:build"] ?? "")')"
+          test -n "$build"
+          recipe="$(printf '%s' "$build" | git hash-object --stdin | cut -c1-12)"
+          echo "rust/ tree: $tree; rust:build is \"$build\" ($recipe)"
+          echo "value=rust-addon-node-v1-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe" >> "$GITHUB_OUTPUT"
       - name: Reuse the addon built from the same rust/ tree
         id: addoncache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
@@ -361,8 +366,9 @@ jobs:
         with:
           path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
           key: ${{ steps.addonkey.outputs.value }}
-      # Every engine test file against the built addon, each in its own Bun process, as many at once as the runner
-      # has CPUs, longest files first. Each lane keeps the environment its own step had before the pool:
+      # Every engine test file against the built addon, each in its own Bun process (the four store files share one
+      # lane, as their step did), as many at once as the runner has CPUs, longest files first. Each lane keeps the
+      # environment its own step had before the pool:
       #   - store and parity lanes (GBRAIN_TEST_RUST_ADDON_REQUIRED + GBRAIN_TEST_RUST_ARM): the store tests, the
       #     raw-value differential against PGLite, and every parity file with the Rust arm added. A missing build fails
       #     instead of skipping.
@@ -403,9 +409,15 @@ jobs:
           lane transaction-gate "env $req bash scripts/run-with-receipt.sh rust-store transaction-gate -- $t test/rust-engine-transaction-gate.test.ts"
           lane transaction-lifetime "env $req bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- $t test/rust-engine-transaction-lifetime.test.ts"
           lane store "env $arm $t test/rust-engine-store.test.ts test/rust-engine-shell.test.ts test/rust-engine-differential.test.ts test/rust-engine-store-snapshot.test.ts"
+          # Each path is quoted for the lane's command line. A discovery that finds no parity file fails the step
+          # (the loop alone would run no parity lane and stay green).
           while IFS= read -r file; do
-            lane "parity-$(basename "$file" .test.ts)" "env $arm $t $file"
+            lane "parity-$(basename "$file" .test.ts)" "env $arm $t $(printf '%q' "$file")"
           done < <(ls -S test/engine-parity/*.test.ts)
+          if ! grep -q '^parity-' "$pool/order.txt"; then
+            echo "::error::No test/engine-parity/*.test.ts file was found, so the parity suite's Rust arm would not run."
+            exit 1
+          fi
           lane drill-addon "env $req bash scripts/run-with-receipt.sh rust-store drill-addon -- $t test/shadow-drill-addon.test.ts"
           lane source-target "env $req bash scripts/run-with-receipt.sh rust-cli source-target -- $t test/rust-cli-source-target.test.ts"
           lane writer-seed "env $req bash scripts/run-with-receipt.sh rust-store writer-seed -- $t test/shadow-writer-seed.test.ts"
@@ -440,6 +452,15 @@ jobs:
             fi
           done < "$pool/order.txt"
           exit "$failed"
+      # A lane that hangs until the step's timeout never reaches the log printout above, so keep every lane's log.
+      - name: Keep the engine test logs when the pool fails or times out
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: engine-test-logs-${{ matrix.target }}
+          path: ${{ runner.temp }}/test-pool/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Fail the withdrawn-lead lane when no test ran
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-store
