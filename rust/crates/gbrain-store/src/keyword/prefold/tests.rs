@@ -671,8 +671,8 @@ fn save(store: &Store, k: u64) {
     }
 }
 
-/// An import (statements of an explicit transaction, written at once) then saves (staged and
-/// pre-folded), and saves then an import over the documents the saves left pending: after every
+/// An import (statements of an explicit transaction, staged and pre-folded as saves are) then
+/// saves, and saves then an import over the documents the saves left pending: after every
 /// write the keyword answers are byte for byte those of a store that folds every write (the
 /// answers the trunk gives), no key is stale and the full fold is a rebuild.
 #[test]
@@ -703,7 +703,7 @@ fn an_import_then_saves_and_saves_then_an_import_answer_as_a_store_that_folds_ev
             both(&|s| import(s, 20, 40));
         } else {
             both(&|s| import(s, 0, 40));
-            assert_eq!(pending(&store), 0);
+            assert!(pending(&store) > 0, "the import staged nothing");
             saves(0);
         }
         assert_eq!(answers(&store, true), answers(&folded, false));
@@ -711,8 +711,9 @@ fn an_import_then_saves_and_saves_then_an_import_answer_as_a_store_that_folds_ev
     }
 }
 
-/// An import transaction that rolls back writes no posting: the keyword records and answers are
-/// those of the brain before the transaction, documents pending before it included.
+/// An import transaction that rolls back, the steps its statements ran included, writes no
+/// posting: the keyword records and answers are those of the brain before the transaction,
+/// documents pending before it included.
 #[test]
 fn a_rolled_back_import_writes_no_postings() {
     let store = indexed(open(&mem_kv(), 0));
@@ -727,12 +728,13 @@ fn a_rolled_back_import_writes_no_postings() {
     for i in 0..40u64 {
         page(&tx, &format!("notes/p{i}"), &words(30_000 + i, 60));
     }
+    assert!(!steps().is_empty(), "the import's statements ran no step");
     tx.rollback_transaction().unwrap();
-    assert!(steps().is_empty());
     assert_eq!(super::super::index::tests::postings(&store), before);
     assert_eq!(answers(&store, true), answered);
     assert_eq!(stale_keys(&store), 0);
     assert_verified(&store);
+    clear_steps();
     save(&store, 12);
     assert!(!steps().is_empty());
     assert_fresh(&store);
@@ -1295,6 +1297,8 @@ fn read_cost_with_pending_records_up_to_the_limit() {
         }
         tx.commit_transaction().unwrap();
     }
+    // The import's statements staged and stepped; the timed states start from no pending record.
+    store.write(|w| super::super::pending::fold_all(w)).unwrap();
     assert_eq!(pending(&store), 0);
     let mut i = 0;
     with_slices(1 << 20, || {
