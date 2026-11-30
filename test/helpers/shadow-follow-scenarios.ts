@@ -640,6 +640,39 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       }
     }, 90_000);
 
+    // Fails on the old code: the relationDirty call a pass makes when it cannot read the marks is not a write, but it
+    // added a lag sample (and, for facts, a relation-level fact write) that the restoring pass then counted.
+    test('a relationDirty call adds no lag sample and no fact write count', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      const lagSamples = () => readFollowerFile(r.dir)!.lag.epoch.reduce((a, n) => a + (n ?? 0), 0);
+      const factWrites = () => readFollowerFile(r.dir)!.fingerprints.relation_level_fact_writes ?? 0;
+      try {
+        status(r);
+        const before = { lag: lagSamples(), facts: factWrites() };
+        for (const relation of ['owner_only_marks', 'facts']) {
+          await r.rpc('relationDirty', { relation, reason: 'owner_only_marks_unreadable', at: Date.now() - 1 });
+          expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false });
+        }
+        await tick();
+        expect((await r.reconciler.run('dirty', ['owner_only_marks', 'facts'])).error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        expect({ lag: lagSamples(), facts: factWrites() }).toEqual(before);
+
+        // A real committed fact write still counts: one lag sample and one relation-level fact write.
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example');
+          await tx.insertFact({ fact: 'Bob likes C++ and .NET, v3.5.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        await r.settle();
+        await tick();
+        expect((await r.reconciler.run('dirty', [...new Set(dirtied.splice(0))])).error).toBeUndefined();
+        status(r);
+        expect(lagSamples()).toBeGreaterThan(before.lag);
+        expect(factWrites()).toBeGreaterThan(before.facts);
+      } finally { await r.close(); }
+    }, 90_000);
+
     test('a resumed pass that reads the marks in full is verified and restores the watermark', async () => {
       const r = await rig();
       const base = openReadSource(ctx.primary(), { pauseMs: 0 });

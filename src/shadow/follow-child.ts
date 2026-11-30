@@ -488,8 +488,10 @@ export class FollowChild {
    * `relation` makes only that relation dirty; `until` (default now) is the time a pass must start after to settle it.
    * A relation mark also waits for a lag sample (from `committed`, else now) and, for `facts`, counts a fact write no
    * fingerprint checks: readiness criterion 7 reads no evidence while those are the only fact writes of the epoch.
+   * `write: false` is a mark that is no write (the serving process could not read a relation): it dirties the relation
+   * and invalidates the watermark, and adds no lag sample and no fact write count.
    */
-  private invalidate(reason: string, relation?: string, until = this.now(), committed?: number): void {
+  private invalidate(reason: string, relation?: string, until = this.now(), committed?: number, write = true): void {
     const w = this.file?.watermark;
     if (!w) return;
     this.changes++;
@@ -499,8 +501,8 @@ export class FollowChild {
       this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
       const at = Math.min(committed ?? until, until);
       const mark = this.deferred.get(relation);
-      if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
-      if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
+      if (!write) { /* no write happened: nothing waits for a lag sample */ } else if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
+      if (write && relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
     } else this.fullAt = Math.max(this.fullAt ?? 0, until);
     // The first reason is kept, except a confirmation waiting for its commit: what invalidated it is the reason then.
     if (!w.valid && w.invalidated_reason !== SEAL_CONFIRM_PENDING) return;
@@ -668,7 +670,7 @@ export class FollowChild {
         // resumed run of that pass, which reads the relation again, can settle it; never later than now.
         const reason = typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'relation_dirty';
         const at = typeof a.at === 'number' && Number.isFinite(a.at) ? Math.min(a.at, this.now()) : this.now();
-        this.invalidate(reason, a.relation as string, at);
+        this.invalidate(reason, a.relation as string, at, undefined, false);
         return { ...file.watermark };
       }
       case 'holdOwnerOnly': {
