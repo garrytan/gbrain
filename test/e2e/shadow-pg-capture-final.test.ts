@@ -28,6 +28,7 @@ import { CAPTURE_FUNCTION, CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_LOST, CAPTURE_S
 import { captureReader, closeCaptureReader, closeCaptureReaders, type CaptureJob, type CaptureReads } from '../../src/shadow/pg-capture.ts';
 import { runEngineShadow } from '../../src/commands/engine-shadow.ts';
 import { deleteSourceRow } from '../../src/core/source-delete.ts';
+import { scrubCapturedSource } from '../../src/core/persistence/capture-scrub.ts';
 import { runManagedSourceLifecycle } from '../../src/core/persistence/source-lifecycle.ts';
 import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
@@ -464,6 +465,30 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
       release.resolve(); await held.catch(() => undefined);
       await other.end({ timeout: 5 });
       await closeCaptureReaders();
+    }
+  }, 120_000);
+  test('a role without SELECT on the images skips the source removal sweep instead of aborting the removal (p4 red-team#1)', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    const d = dir();
+    await installCaptureHooks(e, d);
+    const role = roleName('src');
+    try {
+      await e.executeRaw(`CREATE ROLE ${role} LOGIN NOSUPERUSER NOBYPASSRLS`);
+      await e.executeRaw(`GRANT DELETE ON ${CAPTURE_IMAGES} TO ${role}`);
+      await e.executeRaw(`GRANT INSERT ON ${CAPTURE_GAPS} TO ${role}`);
+      const url = new URL(urlOf(e)); url.username = role;
+      const as = postgres(url.toString(), { max: 1, onnotice: () => undefined });
+      let got: unknown;
+      try {
+        got = await as.begin(async (t) => scrubCapturedSource({ executeRaw: ((s: string, p?: unknown[]) => t.unsafe(s, p as never)) as never }, 'default'))
+          .then((n) => n, (error) => `failed ${(error as { code?: string }).code}`);
+      } finally { await as.end({ timeout: 5 }); }
+      expect(got).toBe(0);
+    } finally {
+      await removeCaptureHooks(e, d);
+      await e.executeRaw(`DROP OWNED BY ${role}`).catch(() => undefined);
+      await e.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined);
     }
   }, 120_000);
 });
