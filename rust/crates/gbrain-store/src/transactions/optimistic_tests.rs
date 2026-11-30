@@ -351,7 +351,7 @@ fn an_optimistic_admission_at_a_held_key_conflicts_instead_of_closing_a_cycle() 
 /// and T2 takes p once T1 rolls back.
 #[test]
 fn an_optimistic_admission_wait_stops_when_the_holder_comes_to_wait_for_its_page() {
-    let s = mu_store();
+    let (s, kv) = crate::test_support::mu_store_and_kv();
     s.write(|w| w.add_i64(b"ycount", 3)).unwrap();
     let t1 = s
         .begin_bound(TxnOptions {
@@ -375,7 +375,17 @@ fn an_optimistic_admission_wait_stops_when_the_holder_comes_to_wait_for_its_page
                 t1.write(|w| w.counter_below(b"ycount", 64))
             })
         });
-        std::thread::sleep(Duration::from_millis(200));
+        // The page waiter comes only once the admission is in its wait, so the wait's own asks
+        // (not the ask before it) see the waiter.
+        while kv.waits_started() == 0 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            kv.waits_started(),
+            1,
+            "the admission never started its wait"
+        );
+        std::thread::sleep(Duration::from_millis(50));
         assert!(
             !admission.is_finished(),
             "the admission waits while nobody waits for p"

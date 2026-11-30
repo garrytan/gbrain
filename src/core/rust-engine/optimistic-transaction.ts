@@ -57,6 +57,17 @@ export function withTransactionRerun(opts: TransactionOptions | undefined, rerun
   return { ...opts, [TRANSACTION_RERUN]: rerun } as TransactionOptions;
 }
 
+/** The options key that carries an absolute deadline (ms since the epoch) a server gives a transaction it runs for a client. */
+const TRANSACTION_DEADLINE: unique symbol = Symbol('gbrain.transaction-deadline') as never;
+
+/**
+ * `opts` plus a deadline for the optimistic transaction they open: it ends `timeout` at the earlier of `deadlineAt` and
+ * its call's own deadline, and so does every key wait inside it (the brain server's transaction time limit).
+ */
+export function withTransactionDeadline(opts: TransactionOptions | undefined, deadlineAt: number): TransactionOptions {
+  return { ...opts, [TRANSACTION_DEADLINE]: deadlineAt } as TransactionOptions;
+}
+
 /**
  * Records the key a call inside a transaction lost on (`write_conflict`) into `rerun`, as a lost commit's key is
  * recorded below. True when `error` is a lost conflict: the caller's rerun then keeps its place in line.

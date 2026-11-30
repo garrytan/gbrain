@@ -812,3 +812,25 @@ fn a_refusal_over_another_encoding_that_waited_for_a_holder_is_a_conflict() {
         assert_eq!(got.map_err(|e| e.code), Err(WRITE_CONFLICT));
     });
 }
+
+/// A retry checks its deadline when it takes each key, under the table lock: a retry that reached
+/// the table only after its deadline (here the table stays locked past it) takes no key, even a
+/// free one.
+#[test]
+fn a_retry_that_reaches_a_free_key_after_its_deadline_does_not_take_it() {
+    let kv = crate::test_support::occ_kv();
+    let table = kv.shared.locks.table.lock().unwrap();
+    let got = std::thread::scope(|sc| {
+        let retry = sc.spawn(|| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            kv.begin_write_locked_until(&locked(COUNT), Some(deadline))
+                .err()
+                .map(|e| e.code)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(table);
+        retry.join().unwrap()
+    });
+    assert_eq!(got, Some(crate::error::TIMEOUT));
+    assert!(!kv.shared.locks.busy_key(COUNT));
+}

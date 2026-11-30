@@ -244,6 +244,22 @@ pub(crate) fn mu_store_on_file(file: &FlakyFile) -> Store {
     mu_store_over(kv)
 }
 
+/// [`mu_store`], and the concurrent store under it, so a test can see its key waits.
+pub(crate) fn mu_store_and_kv() -> (Store, Arc<crate::occ_kv::OccKv>) {
+    let kv = RedbKv::open_backend(Box::<MemFile>::default()).unwrap();
+    let occ = Arc::new(crate::occ_kv::OccKv::new(kv).unwrap());
+    let store = Store::open_kv(
+        occ.clone(),
+        Arc::new(SystemEnv),
+        OpenOptions {
+            multiuser: true,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    (store, occ)
+}
+
 fn mu_store_over(kv: RedbKv) -> Store {
     Store::open_kv(
         Arc::new(crate::occ_kv::OccKv::new(kv).unwrap()),

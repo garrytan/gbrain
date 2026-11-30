@@ -313,6 +313,9 @@ struct KeyLocks {
     /// just released stays busy until its first waiter has taken it.
     busy: AtomicUsize,
     next_owner: AtomicU64,
+    /// Test only: how many admission waits have started (a test waits for one to be waiting).
+    #[cfg(test)]
+    waits_started: AtomicUsize,
 }
 
 /// The held keys and, per busy key, its waiters in arrival order.
@@ -458,6 +461,8 @@ impl KeyLocks {
         if !busy(&table) {
             return Ok(false);
         }
+        #[cfg(test)]
+        self.waits_started.fetch_add(1, Ordering::SeqCst);
         while busy(&table) {
             let now = Instant::now();
             if deadline.is_some_and(|at| now >= at) {
@@ -1225,6 +1230,12 @@ impl OccKv {
             accepted,
             conflicts: taken - accepted.min(taken),
         }))
+    }
+
+    /// Test only: how many admission waits have started on this store.
+    #[cfg(test)]
+    pub(crate) fn waits_started(&self) -> usize {
+        self.shared.locks.waits_started.load(Ordering::SeqCst)
     }
 
     pub fn stats(&self) -> Arc<OccStats> {
