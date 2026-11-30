@@ -57,6 +57,12 @@ describe('a delete beside a nested transaction that rolls back (PGLite)', () => 
     // without the fix: rollback() resolved, the transaction reported success, and the held insert still committed
     expect(result.rollback === 'rolled back' && result.value !== null).toBe(false);
   }, 30_000);
+  test('round 6: a rollback() read from the top-level handle while nothing was open, and called once a nested transaction is open and a statement is held, is refused', async () => {
+    const result = await rootRollbackWithHeldStatementIsRefused(engine, true);
+    expect(result.rollback).toBeInstanceOf(NestedTransactionUnsafeError);
+    // without the fix: the captured rollback() resolved, then the held insert was sent and committed with no error
+    expect(result.rollback === 'rolled back' && result.value !== null).toBe(false);
+  }, 30_000);
   test('round 5 control: a write made right after a nested transaction is opened waits for it (PGLite sends at once)', async () => {
     await engine.setConfig('race.k', 'start');
     await engine.transaction(async (tx) => {

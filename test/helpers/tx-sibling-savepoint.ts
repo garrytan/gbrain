@@ -356,11 +356,15 @@ export async function abortedHeldStatementIsNotSent(engine: BrainEngine): Promis
   return ended;
 }
 
-/** An explicit rollback() on the top-level handle while a nested transaction is open and a statement is held for it. */
-export async function rootRollbackWithHeldStatementIsRefused(engine: BrainEngine): Promise<{ rollback: unknown; held: string; value: string | null }> {
+/**
+ * An explicit rollback() on the top-level handle while a nested transaction is open and a statement is held for it.
+ * `captured`: the rollback function is read from the handle while nothing is open yet, and called later.
+ */
+export async function rootRollbackWithHeldStatementIsRefused(engine: BrainEngine, captured = false): Promise<{ rollback: unknown; held: string; value: string | null }> {
   let rollback: unknown; let held = '';
   await engine.transaction(async (tx) => {
     const db = (tx as unknown as { db: PGlite }).db;
+    const idleRollback = captured ? (db as unknown as { rollback(): Promise<void> }).rollback : null;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const nested = db.transaction(async () => { await gate; });
@@ -368,7 +372,7 @@ export async function rootRollbackWithHeldStatementIsRefused(engine: BrainEngine
     await new Promise((resolve) => setTimeout(resolve, 20));
     const heldInsert = db.sql`INSERT INTO config(key, value) VALUES ('held.k', 'x')`.then(() => 'sent', () => 'refused');
     await new Promise((resolve) => setTimeout(resolve, 10));
-    rollback = await (db as unknown as { rollback(): Promise<void> }).rollback().then(() => 'rolled back', (error: unknown) => error);
+    rollback = await (idleRollback ? idleRollback() : (db as unknown as { rollback(): Promise<void> }).rollback()).then(() => 'rolled back', (error: unknown) => error);
     release();
     await nested;
     held = await heldInsert;
