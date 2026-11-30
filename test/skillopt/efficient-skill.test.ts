@@ -85,15 +85,24 @@ describe('proposed scripts', () => {
     expect(listSkillScripts(dir, 'demo')).toEqual(['scripts/real.sh']);
   });
 
-  test('a planted symlink is replaced, never written through, and a linked folder is refused', () => {
+  test('an existing proposal with the same name is kept and the new set is refused', () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage2-'));
+    const [file] = writeProposedScripts(dir, 'demo', [{ path: 'scripts/check.mjs', purpose: '', content: 'x\n' }]);
+    fs.writeFileSync(file!, 'reviewed by hand\n');
+    expect(() => writeProposedScripts(dir, 'demo', [{ path: 'scripts/new.mjs', purpose: '', content: 'n\n' }, { path: 'scripts/check.mjs', purpose: '', content: 'y\n' }])).toThrow(/already exists/);
+    expect(fs.readFileSync(file!, 'utf8')).toBe('reviewed by hand\n');
+    expect(fs.existsSync(path.join(path.dirname(file!), 'new.mjs'))).toBe(false);
+  });
+
+  test('a planted symlink is refused, never written through, and a linked folder is refused', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage2-'));
     const outside = path.join(dir, 'outside.txt');
     fs.writeFileSync(outside, 'keep\n', { mode: 0o600 });
     const proposals = path.join(dir, 'demo', 'skillopt', 'proposed-scripts');
     fs.mkdirSync(proposals, { recursive: true });
     fs.symlinkSync(outside, path.join(proposals, 'check.mjs'));
-    const [file] = writeProposedScripts(dir, 'demo', [{ path: 'scripts/check.mjs', purpose: '', content: 'x\n' }]);
-    expect(fs.lstatSync(file!).isSymbolicLink()).toBe(false);
+    expect(() => writeProposedScripts(dir, 'demo', [{ path: 'scripts/check.mjs', purpose: '', content: 'x\n' }])).toThrow(/already exists/);
+    expect(fs.lstatSync(path.join(proposals, 'check.mjs')).isSymbolicLink()).toBe(true);
     expect(fs.readFileSync(outside, 'utf8')).toBe('keep\n');
     expect(fs.statSync(outside).mode & 0o777).toBe(0o600);
     fs.rmSync(proposals, { recursive: true });

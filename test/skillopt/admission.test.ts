@@ -88,6 +88,16 @@ describe('safety before scoring', () => {
 });
 
 describe('resumed incumbent medians', () => {
+  test('a resumed run re-measuring the baseline still needs the stored best score to be cleared', () => {
+    const a = admission();
+    a.setBaseline(gate([1, 0, 0]).perTaskMedians, true, true);
+    expect(a.admit(TEXT, TEXT, gate([1, 1, 0], false), 1)).toMatchObject({ accepted: false, reason: 'directional_regret' });
+    expect(a.admit(TEXT, TEXT, gate([1, 1, 0], true), 1).accepted).toBe(true);
+    const fresh = admission();
+    fresh.setBaseline(gate([1, 0, 0]).perTaskMedians, true);
+    expect(fresh.admit(TEXT, TEXT, gate([1, 1, 0], false), 1).accepted).toBe(true);
+  });
+
   test('best_per_task survives a checkpoint round trip and keeps GUARD against the incumbent', () => {
     const saved = [{ task_id: 't0', median: 1 }, { task_id: 't1', median: 0 }, { task_id: 't2', median: 0 }, { task_id: 't3', median: 0 }];
     saveCheckpoint(skillsDir, SKILL, { schema: 1, run_id: 'run-a', best_per_task: saved } as unknown as RunCheckpoint);

@@ -48,6 +48,11 @@ describe('directional regret', () => {
     expect(guardVerdict({ incumbentText: TEXT, candidateText: TEXT, incumbentPerTask: pt(1, 0, 0), candidatePerTask: pt(1, 1, 0), epsilon: 0.05, scalarAccepted: false }).accepted).toBe(true);
   });
 
+  test('a re-measured incumbent keeps the scalar verdict in force', () => {
+    expect(guardVerdict({ incumbentText: TEXT, candidateText: TEXT, incumbentPerTask: pt(1, 0, 0), candidatePerTask: pt(1, 1, 0), epsilon: 0.05, scalarAccepted: false, requireScalar: true })).toMatchObject({ accepted: false, reason: 'directional_regret' });
+    expect(guardVerdict({ incumbentText: TEXT, candidateText: TEXT, incumbentPerTask: pt(1, 0, 0), candidatePerTask: pt(1, 1, 0), epsilon: 0.05, scalarAccepted: true, requireScalar: true }).accepted).toBe(true);
+  });
+
   test('without incumbent medians it falls back to the scalar verdict but keeps the text rules', () => {
     expect(guardVerdict({ incumbentText: TEXT, candidateText: TEXT, candidatePerTask: pt(1), epsilon: 0.05, scalarAccepted: true }).accepted).toBe(true);
     expect(guardVerdict({ incumbentText: TEXT, candidateText: TEXT, candidatePerTask: pt(1), epsilon: 0.05, scalarAccepted: false }).reason).toBe('directional_regret');

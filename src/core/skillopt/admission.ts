@@ -49,6 +49,7 @@ export function createRunAdmission(input: {
   const safetyRejections: NonNullable<RunReceipt['safety_rejections']> = [];
   let baselinePerTask: PerTaskMedians | undefined;
   let incumbentPerTask = input.incumbentPerTask;
+  let requireScalar = false;
 
   const safetyCheck = (candidate: string, step: number): SafetyAssessment => {
     const safety = assessSkillSafetyDiff(input.baselineText, candidate);
@@ -83,20 +84,21 @@ export function createRunAdmission(input: {
     memoryPrompt: renderOptMemoryForPrompt(prior.records),
     checklist: (skillText: string) => renderTurn0Checklist(buildTurn0Checklist(skillText)),
     /** Baseline per-task medians; they become the incumbent's when the run starts from the baseline. */
-    setBaseline(perTask: PerTaskMedians, isIncumbent: boolean) {
+    setBaseline(perTask: PerTaskMedians, isIncumbent: boolean, resumed = false) {
       baselinePerTask = copy(perTask);
-      if (isIncumbent) incumbentPerTask = baselinePerTask;
+      if (isIncumbent) { incumbentPerTask = baselinePerTask; requireScalar = resumed; }
     },
     /** Records the promoted candidate's per-task medians; returns them for the checkpoint. */
     promoted(perTask: PerTaskMedians) {
       incumbentPerTask = copy(perTask);
+      requireScalar = false;
       return copy(incumbentPerTask);
     },
     get incumbentPerTask() { return incumbentPerTask; },
     /** GUARD + safety verdict for a candidate against the current incumbent; pass `safety` when it was checked before scoring. */
     admit(incumbentText: string, candidate: string, gate: GateResult, step: number, safety: SafetyAssessment = safetyCheck(candidate, step)): Admission {
       if (!safety.safe) return { accepted: false, reason: 'safety_regression', regret: null, safety };
-      const guard = guardVerdict({ incumbentText, candidateText: candidate, incumbentPerTask, candidatePerTask: gate.perTaskMedians, epsilon: VALIDATION_EPSILON, scalarAccepted: gate.accepted });
+      const guard = guardVerdict({ incumbentText, candidateText: candidate, incumbentPerTask, candidatePerTask: gate.perTaskMedians, epsilon: VALIDATION_EPSILON, scalarAccepted: gate.accepted, requireScalar });
       const base = { regret: guard.regret, safety, ...(guard.detail ? { detail: guard.detail } : {}) };
       if (input.disableGuard) return { ...base, accepted: true };
       return { ...base, accepted: guard.accepted, ...(guard.reason ? { reason: guard.reason } : {}) };

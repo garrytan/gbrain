@@ -181,18 +181,20 @@ Compress the body now.`;
   return { newBody, meta, usage };
 }
 
-/** Writes accepted proposals (mode 0644, never executable) and returns their paths. Never writes through a symlink. */
+/** Writes accepted proposals (mode 0644, never executable) and returns their paths. Never writes through a symlink or over an existing proposal. */
 export function writeProposedScripts(skillsDir: string, skillName: string, scripts: readonly ProposedScript[]): string[] {
   const dir = path.join(skillsDir, skillName, 'skillopt', 'proposed-scripts');
+  for (const p of [path.dirname(dir), dir]) {
+    if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`refusing to write script proposals through the symlink ${p}`);
+  }
+  const files = scripts.map((s) => path.join(dir, path.basename(s.path)));
+  const taken = files.find((f) => fs.lstatSync(f, { throwIfNoEntry: false }));
+  if (taken) throw new Error(`refusing to replace ${taken}: a proposal with that name already exists; move or delete it first`);
   const written: string[] = [];
-  for (const s of scripts) {
-    const file = path.join(dir, path.basename(s.path));
+  for (const [i, s] of scripts.entries()) {
+    const file = files[i]!;
     assertLegacySkillFilesystemWrite(file);
-    for (const p of [path.dirname(dir), dir]) {
-      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`refusing to write script proposals through the symlink ${p}`);
-    }
     fs.mkdirSync(dir, { recursive: true });
-    fs.rmSync(file, { force: true });
     fs.writeFileSync(file, s.content, { mode: 0o644, flag: 'wx' });
     fs.chmodSync(file, 0o644);
     written.push(file);

@@ -151,10 +151,13 @@ export function guardVerdict(input: {
   candidatePerTask: PerTaskMedians;
   epsilon: number;
   scalarAccepted: boolean;
+  /** The incumbent's medians were re-measured on resume, so the stored best score still decides first. */
+  requireScalar?: boolean;
 }): GuardVerdict {
   const base = guardNonRegression(input);
   if (!base.accepted) return base;
-  if (!base.regret) return input.scalarAccepted ? base : { accepted: false, reason: 'directional_regret', detail: 'selection score did not clear the margin', regret: null };
+  if (!input.scalarAccepted && (input.requireScalar || !base.regret)) return { accepted: false, reason: 'directional_regret', detail: 'selection score did not clear the margin', regret: base.regret };
+  if (!base.regret) return base;
   if (base.regret.net > input.epsilon) return base;
   return {
     accepted: false,

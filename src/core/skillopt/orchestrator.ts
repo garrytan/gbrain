@@ -656,14 +656,15 @@ async function runOptimizationLoop(
       // Baseline eval: score the baseline skill on D_sel to set best_sel_score.
       // We use the FULL validation gate with median-of-3 for a stable baseline.
       const baselineGate = await score('baseline_sel', baselineText, split.sel);
-      if (checkpoint!.best_sel_score === 0) {
+      const resumed = checkpoint!.best_sel_score !== 0;
+      if (!resumed) {
         // Fresh run; set baseline.
         checkpoint!.best_sel_score = baselineGate.selScore;
         checkpoint!.best_skill_text = baselineText;
         saveCheckpoint(skillsDir, skillName, checkpoint!);
       }
       baselineSelScore = baselineGate.selScore;
-      admission.setBaseline(baselineGate.perTaskMedians, checkpoint!.best_skill_text === baselineText);
+      admission.setBaseline(baselineGate.perTaskMedians, checkpoint!.best_skill_text === baselineText, resumed);
 
       // ── E1 one-shot rewrite (the default) ─────────────────────────────────
       // The loop's first step with a whole-body rewrite instead of edits:
