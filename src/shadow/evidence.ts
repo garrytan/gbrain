@@ -18,6 +18,8 @@
  *   - every rust_error (error, timeout, addon_unavailable) in the epoch's last 7 days is unresolved; only a new epoch clears it.
  *   - until the stable rerun exists, every inconclusive mismatch on an exactness comparison (exactness.ts) counts as
  *     unexplained, as does a `diff` (which will mean "diverged after rerun"); stale does not.
+ *   - a mismatch while a relation was dirty (`stale`, reason `relation_dirty`) is not compared at all: not a match, not
+ *     unexplained, it never makes a search arm's field present, and on a read under excludePrivate it leaves the privacy question open.
  *   - child.panics = `rust_internal_error` faults plus SIGABRT child exits; child.faults = child_exit + spawn_failed.
  */
 import { existsSync, readdirSync } from 'node:fs';
@@ -128,7 +130,7 @@ export function swapReadinessMinimum(now: Date, recordedManaged?: boolean | null
   };
 }
 
-/** The outcomes that settle the privacy question of a private read: a completed comparison with an outcome (`stale` is the lagged mismatch). `order_diff` settles only because the child's judge (child.ts) turns any non-clean privacy verdict into `inconclusive` or `privacy_diverged` before it can be written. Not `inconclusive`, `capability_missing`, `error`, `timeout`, `addon_unavailable`. */
+/** The outcomes that settle the privacy question of a private read: a completed comparison with an outcome (`stale` is the lagged mismatch; a `stale` row with reason `relation_dirty` is not compared and settles nothing; `diff` is the plain one and `order_diff` the reordered one). Each is booked for a private read only when its privacy check judged every extra Rust row: child.ts `judge` turns an incomplete one into `inconclusive`, reason `privacy_check_incomplete`, and a rerun that still differs with an incomplete check closes `skipped:privacy_check_incomplete`, never `differed`. Any non-clean privacy verdict is `inconclusive` or `privacy_diverged` before it can be written. Not `inconclusive`, `capability_missing`, `error`, `timeout`, `addon_unavailable`. */
 export const PRIVACY_SETTLING_OUTCOMES = ['match', 'order_diff', 'collation_order', 'diff', 'privacy_diverged', 'stale'] as const satisfies readonly ShadowOutcome[];
 
 const COMPARED = new Set(['match', 'order_diff', 'diff', 'stale', 'inconclusive', 'collation_order']);
@@ -176,12 +178,16 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     const unexplained = arm !== null && ((r.outcome === 'diff' && diffCounts) || (r.outcome === 'inconclusive' && r.rerun !== 'matched'));
     const leak = r.outcome === 'privacy_diverged'; // a row the caller may not read is never explained: criterion 3 fails with criterion 6
     if (accepted) fold.ranking_differences[r.op] = (fold.ranking_differences[r.op] ?? 0) + 1;
-    if (COMPARED.has(r.outcome)) fold.compared++;
+    // A mismatch while a relation was dirty (stale, reason relation_dirty) is not a comparison: the store was known to differ.
+    const knownStale = r.outcome === 'stale' && r.reason === 'relation_dirty';
+    const compared = COMPARED.has(r.outcome) && !knownStale;
+    if (compared) fold.compared++;
     if (r.outcome === 'privacy_diverged') fold.privacy_rows++;
     // The privacy question of a read made under excludePrivate is open by default, and only an ALLOWLIST settles it: a row of such a read settles it when a rerun completed
     // (matched or differed), or when its outcome is one that completed a comparison (PRIVACY_SETTLING_OUTCOMES) and no rerun is pending or skipped. Everything else is open,
     // whatever reason it carries or lacks, including an outcome nobody has written yet. A reason alone also opens it (older rows without the private-read marker).
-    const settled = rerunDone || ((PRIVACY_SETTLING_OUTCOMES as readonly string[]).includes(r.outcome) && r.rerun !== 'pending' && !r.rerun?.startsWith('skipped:'));
+    // A relation_dirty row is not compared (above), so it settles no privacy question either: the store was known to differ, and a privacy check can say clean without identifying every row.
+    const settled = rerunDone || (!knownStale && (PRIVACY_SETTLING_OUTCOMES as readonly string[]).includes(r.outcome) && r.rerun !== 'pending' && !r.rerun?.startsWith('skipped:'));
     const open = r.private_read === true && !settled;
     if (recent && !rerunDone && (open || (r.outcome === 'inconclusive' && (r.reason?.startsWith('privacy_check_') || r.rerun?.startsWith('skipped:privacy_check_'))))) fold.privacy_unsettled_7d++;
     if (r.outcome === 'match' || r.outcome === 'collation_order') fold.matches.set(r.op, (fold.matches.get(r.op) ?? 0) + 1);
@@ -193,7 +199,8 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     }
     if (recent && RUST_ERRORS.has(r.outcome)) fold.rust_error_unresolved_7d++;
     if (recent && (unexplained || leak)) fold.diverged_unexplained_7d++;
-    if ((arm === 'trigram' || arm === 'keyword_title') && COMPARED.has(r.outcome)) {
+    // A stale row (behind or dirty) says the store differed when it was read: it is no evidence for or against a search arm.
+    if ((arm === 'trigram' || arm === 'keyword_title') && compared && r.outcome !== 'stale') {
       fold.arms[arm].compared++;
       if (unexplained) fold.arms[arm].bad++;
     }

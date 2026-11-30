@@ -5560,7 +5560,12 @@ The message names the guide for the harness you asked for (OpenClaw:
   `gbrain bootstrap harness --harness <claude-code|codex>`.
 - `unowned_entry`: the harness configuration already has an entry under the
   same MCP server name, and its hash is not one this setup recorded (you or
-  another tool wrote it, or you edited it). Setup never overwrites it. A bare
+  another tool wrote it, or you edited it). Setup never overwrites it. A plain
+  `claude mcp add gbrain -- <gbrain> serve` (or `codex mcp add`) entry that
+  starts this install's own gbrain binary with `serve` alone and no env but
+  this install's `GBRAIN_HOME` is not refused: setup adopts it, rewrites it to
+  start through its launcher with the surface it served (`mcp_surface`, else
+  `full`, unless you pass `--surface`) and keeps it on `--remove`. Any other bare
   `claude mcp add` or `codex mcp add` registration is the usual cause: keep
   it and run `gbrain setup <claude-code|codex> --instructions-only`, which
   adds the brain-first block and the per-turn hook and leaves the entry alone.

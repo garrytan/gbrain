@@ -197,6 +197,70 @@ describe('swap readiness', () => {
     expect(row(odd, 1).detail).toBe('the follower is behind: lag 0 ms, queue 0, coverage watermark invalid');
   });
 
+  // GBEV-143: a killed follower's last file still reads as caught up (lag 0, queue 0, a valid watermark); only its state says it stopped.
+  test.each(['stopped', 'needs_reseed', 'not_seeded'])('a follower in state %s fails criterion 1 with follower_behind, whatever its last lag and queue', (state) => {
+    const v = evaluateReadiness(edit(d => { d.follower!.state = state; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(v.reason as string | null).toBe('follower_behind');
+    expect(row(v, 1)).toMatchObject({ state: 'fail', detail: `the follower is not following (state ${state}): lag 0 ms, queue 0, coverage watermark valid` });
+    expect(v.criteria.filter(c => c.n !== 1 && c.gating).every(c => c.state === 'pass')).toBe(true);
+  });
+
+  test('a follower without a state is missing evidence, never caught up', () => {
+    const v = evaluateReadiness(edit(d => { delete d.follower!.state; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 1).state).toBe('missing');
+    expect(v.missing_fields).toContain('follower.state');
+  });
+
+  // GBEV-143: counts must be non-negative integers, lags non-negative and recalls within [0, 1]; anything else is malformed.
+  test.each([
+    ['privacy_diverged', -1, 6], ['child.panics', -2, 9], ['child.faults', 1.5, 9], ['fingerprints.mismatches', -3, 7],
+    ['write_comparisons.unexplained_difference', -4, 5], ['write_comparisons.comparable', 1500.5, 5],
+    ['reads.rust_error_unresolved_7d', -1, 3], ['reads.diverged_unexplained_7d', 0.5, 3], ['reads.capability_missing_7d', -1, 2],
+    ['search.trigram_exact_disagreements', -1, 4], ['search.keyword_title.exact_disagreements', -1, 4],
+    ['search.vector_recall_at_10', 1.5, 4], ['search.vector_recall_at_10', -0.1, 4], ['search.primary_recall_at_10', 1.2, 4],
+    ['follower.lag_ms', -500, 1], ['follower.lag_ms_p99_epoch', -1, 1], ['follower.queue_depth', -1, 1], ['follower.queue_depth', 0.5, 1],
+    ['reconcile.consecutive_clean_full_passes', 3.5, 1], ['seed.unseeded_gap_rows_total', -5, 1], ['eligibility.unknown_writer_paths', -1, 11],
+  ] as Array<[string, number, number]>)('a malformed %s (%d) is missing evidence for criterion %i, never a pass', (path, value, n) => {
+    const v = evaluateReadiness(edit(d => {
+      const keys = path.split('.');
+      let o = d as Record<string, unknown>;
+      for (const k of keys.slice(0, -1)) o = o[k] as Record<string, unknown>;
+      o[keys.at(-1)!] = value;
+    }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, n).state).toBe('missing');
+    expect(v.missing_fields).toContain(path);
+    expect(v.criteria.filter(c => c.n !== n && c.gating).every(c => c.state === 'pass')).toBe(true);
+  });
+
+  test.each([
+    ['a negative successful count', { op: 'search', successful: -1, minimum: 1000 }],
+    ['a fractional successful count', { op: 'search', successful: 8000.5, minimum: 1000 }],
+    ['a zero minimum', { op: 'search', successful: 12000, minimum: 0 }],
+    ['a negative minimum', { op: 'search', successful: 12000, minimum: -1 }],
+  ] as Array<[string, { op: string; successful: number; minimum: number }]>)('a reads.ops row with %s is malformed: criterion 2 missing', (_name, op) => {
+    const v = evaluateReadiness(edit(d => { d.reads!.ops = [op, { op: 'get_page', successful: 4000, minimum: 1000 }]; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 2)).toMatchObject({ state: 'missing', detail: 'no evidence: reads.ops has 1 malformed row(s)' });
+  });
+
+  test.each([
+    ['a fractional checked_rows', (d: ShadowStatus) => { d.fingerprints!.checked_rows = 0.5; }],
+    ['a negative relation_level_fact_writes', (d: ShadowStatus) => { d.fingerprints!.relation_level_fact_writes = -1; }],
+    ['a fractional relation_level_fact_writes', (d: ShadowStatus) => { d.fingerprints!.relation_level_fact_writes = 1.5; }],
+  ] as Array<[string, (d: ShadowStatus) => void]>)('criterion 7 with %s is missing evidence, never a pass', (_name, patch) => {
+    const v = evaluateReadiness(edit(patch), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 7).state).toBe('missing');
+  });
+
+  test('the edges stay valid: zero counts, recall of exactly 0 and 1, and a fractional lag pass', () => {
+    expect(evaluateReadiness(edit(d => { d.search!.vector_recall_at_10 = 1; d.search!.primary_recall_at_10 = 1; d.follower!.lag_ms_p99_epoch = 1200.5; }), NOW).verdict).toBe('READY');
+    expect(row(evaluateReadiness(edit(d => { d.search!.primary_recall_at_10 = 0; }), NOW), 4).state).toBe('pass');
+  });
+
   test('a topology reason outranks every other failure', () => {
     const v = evaluateReadiness(edit(d => { d.eligibility!.writer_hosts_7d = 3; d.fingerprints!.probe!.state = 'fail'; d.follower!.lag_ms = 50; }), NOW);
     expect(v.reason).toBe('multiple_writer_hosts');
@@ -284,41 +348,51 @@ describe('criterion 7 at zero checked rows', () => {
 });
 
 /**
- * The 5-day override is the minimum in force for every brain without managed storage until the end of Dec 8 PST
- * (2026-12-09T08:00Z); after that, and for a managed brain at any time, criterion 1 needs 14 days. The plan passes the
+ * The 2-day override is the minimum in force for every brain without managed storage until the end of Dec 13 PST
+ * (2026-12-14T08:00Z); after that, and for a managed brain at any time, criterion 1 needs 14 days. The plan passes the
  * minimum in force; the evaluator never uses a fixed 14 when it is given one.
  */
 describe('criterion 1 uses the minimum in force (override c1-dec1-swap)', () => {
-  // An epoch that started on Dec 3: 5.5 days old at the first time, 6.3 days at the second, never 14.
-  const LAST_DAY = new Date('2026-12-08T12:00:00Z');
-  const AFTER = new Date('2026-12-09T08:00:00Z');
-  const fiveDays = (now: Date): ShadowStatus => edit(d => {
-    d.epoch_started_at = '2026-12-03T00:00:00Z';
+  // An epoch that started on Dec 11: 2.5 days old at the first time, 3.3 days at the second, never 14.
+  const LAST_DAY = new Date('2026-12-13T12:00:00Z');
+  const JUST_BEFORE = new Date('2026-12-14T07:59:59.999Z');
+  const AFTER = new Date('2026-12-14T08:00:00Z');
+  const twoDays = (now: Date): ShadowStatus => edit(d => {
+    d.epoch_started_at = '2026-12-11T00:00:00Z';
     d.reconcile!.last_clean_full_pass_at = new Date(now.getTime() - 3_600_000).toISOString();
   });
   const crit1 = (now: Date, managed: boolean) =>
-    row(evaluateReadiness(fiveDays(now), now, policyInForce(READINESS_POLICY, null, now, { managed })), 1);
+    row(evaluateReadiness(twoDays(now), now, policyInForce(READINESS_POLICY, null, now, { managed })), 1);
 
-  test('a brain without managed storage and 5 shadow days passes on Dec 8 PST and fails once the override expires', () => {
+  test('a brain without managed storage and 2 shadow days passes on Dec 13 PST and fails once the override expires', () => {
     expect(crit1(LAST_DAY, false).state).toBe('pass');
+    expect(crit1(JUST_BEFORE, false).state).toBe('pass');
     expect(crit1(AFTER, false).state).toBe('fail');
-    expect(crit1(AFTER, false).detail).toContain('6.3 of 14 days in the epoch');
+    expect(crit1(AFTER, false).detail).toContain('3.3 of 14 days in the epoch');
   });
 
-  test('a managed brain fails at both times: the override never applies to it', () => {
+  test('a managed brain fails at every time: the override never applies to it', () => {
     expect(crit1(LAST_DAY, true).state).toBe('fail');
-    expect(crit1(LAST_DAY, true).detail).toContain('5.5 of 14 days in the epoch');
+    expect(crit1(LAST_DAY, true).detail).toContain('2.5 of 14 days in the epoch');
+    expect(crit1(JUST_BEFORE, true).state).toBe('fail');
     expect(crit1(AFTER, true).state).toBe('fail');
   });
 
   test('the criterion 1 row prints the minimum in force and where it comes from', () => {
-    expect(crit1(LAST_DAY, false).lines).toEqual(['minimum in force: 5 days, from override c1-dec1-swap until 2026-12-09T08:00:00.000Z']);
+    expect(crit1(LAST_DAY, false).lines).toEqual(['minimum in force: 2 days, from override c1-dec1-swap until 2026-12-14T08:00:00.000Z']);
+    expect(crit1(JUST_BEFORE, false).lines).toEqual(['minimum in force: 2 days, from override c1-dec1-swap until 2026-12-14T08:00:00.000Z']);
     expect(crit1(AFTER, false).lines).toEqual(['minimum in force: 14 days, the default (override c1-dec1-swap does not apply: it has expired)']);
-    expect(crit1(LAST_DAY, true).lines).toEqual(['minimum in force: 14 days, the default (override c1-dec1-swap does not apply: this brain uses managed storage)']);
+    for (const now of [new Date('2026-11-30T00:00:00Z'), LAST_DAY, JUST_BEFORE, AFTER]) {
+      const expected = now < AFTER
+        ? 'minimum in force: 14 days, the default (override c1-dec1-swap does not apply: this brain uses managed storage)'
+        : 'minimum in force: 14 days, the default (override c1-dec1-swap does not apply: it has expired)';
+      expect(crit1(now, true).lines).toEqual([expected]);
+      expect(policyInForce(READINESS_POLICY, null, now, { managed: true }).policy.shadow_min).toEqual({ kind: 'days', days: 14 });
+    }
   });
 
-  test.each([[5 * 86_400_000 - 1, 'fail'], [5 * 86_400_000, 'pass']] as const)('while the override applies, an epoch %i ms old gives %s: the five days are still checked', (age, expected) => {
-    const doc = fiveDays(LAST_DAY);
+  test.each([[2 * 86_400_000 - 1, 'fail'], [2 * 86_400_000, 'pass']] as const)('while the override applies, an epoch %i ms old gives %s: the two days are still checked', (age, expected) => {
+    const doc = twoDays(LAST_DAY);
     doc.epoch_started_at = new Date(LAST_DAY.getTime() - age).toISOString();
     expect(row(evaluateReadiness(doc, LAST_DAY, policyInForce(READINESS_POLICY, null, LAST_DAY, { managed: false })), 1).state).toBe(expected);
   });

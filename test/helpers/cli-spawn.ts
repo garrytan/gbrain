@@ -41,6 +41,8 @@ export interface CliSpawnOpts {
   home?: string;
   /** SIGTERM the child after this long (SIGKILL +2s later). Default 60000. */
   timeoutMs?: number;
+  /** Text piped to the child's stdin; null keeps an open pipe nothing writes to; without it stdin is /dev/null. */
+  stdin?: string | null;
 }
 
 /**
@@ -98,8 +100,8 @@ function buildEnv(opts?: CliSpawnOpts): Record<string, string> {
 
 // Wrapper exists so `Child` is the exact inferred Subprocess specialization
 // (stdout/stderr typed as ReadableStream) without naming Bun generics.
-function spawnChild(cmd: string[], env: Record<string, string>, cwd: string) {
-  return Bun.spawn({ cmd, env, cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+function spawnChild(cmd: string[], env: Record<string, string>, cwd: string, stdin?: string | null) {
+  return Bun.spawn({ cmd, env, cwd, stdin: stdin === undefined ? 'ignore' : stdin === null ? 'pipe' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
 }
 type Child = ReturnType<typeof spawnChild>;
 
@@ -114,7 +116,7 @@ async function spawnOnce(
   // GBRAIN_DATABASE_URL un-hermeticizes every consumer). The wrapper this
   // helper replaced passed the flag for the same reason.
   const prefix = spawnTargetOverride ?? [process.execPath, '--no-env-file', CLI_PATH];
-  const proc = spawnChild([...prefix, ...args], buildEnv(opts), opts?.cwd ?? REPO_ROOT);
+  const proc = spawnChild([...prefix, ...args], buildEnv(opts), opts?.cwd ?? REPO_ROOT, opts?.stdin);
   onSpawn?.(proc);
   const timeoutMs = opts?.timeoutMs ?? 60_000;
   const term = setTimeout(() => {
