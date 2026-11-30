@@ -348,41 +348,51 @@ describe('criterion 7 at zero checked rows', () => {
 });
 
 /**
- * The 5-day override is the minimum in force for every brain without managed storage until the end of Dec 8 PST
- * (2026-12-09T08:00Z); after that, and for a managed brain at any time, criterion 1 needs 14 days. The plan passes the
+ * The 2-day override is the minimum in force for every brain without managed storage until the end of Dec 13 PST
+ * (2026-12-14T08:00Z); after that, and for a managed brain at any time, criterion 1 needs 14 days. The plan passes the
  * minimum in force; the evaluator never uses a fixed 14 when it is given one.
  */
 describe('criterion 1 uses the minimum in force (override c1-dec1-swap)', () => {
-  // An epoch that started on Dec 3: 5.5 days old at the first time, 6.3 days at the second, never 14.
-  const LAST_DAY = new Date('2026-12-08T12:00:00Z');
-  const AFTER = new Date('2026-12-09T08:00:00Z');
-  const fiveDays = (now: Date): ShadowStatus => edit(d => {
-    d.epoch_started_at = '2026-12-03T00:00:00Z';
+  // An epoch that started on Dec 11: 2.5 days old at the first time, 3.3 days at the second, never 14.
+  const LAST_DAY = new Date('2026-12-13T12:00:00Z');
+  const JUST_BEFORE = new Date('2026-12-14T07:59:59.999Z');
+  const AFTER = new Date('2026-12-14T08:00:00Z');
+  const twoDays = (now: Date): ShadowStatus => edit(d => {
+    d.epoch_started_at = '2026-12-11T00:00:00Z';
     d.reconcile!.last_clean_full_pass_at = new Date(now.getTime() - 3_600_000).toISOString();
   });
   const crit1 = (now: Date, managed: boolean) =>
-    row(evaluateReadiness(fiveDays(now), now, policyInForce(READINESS_POLICY, null, now, { managed })), 1);
+    row(evaluateReadiness(twoDays(now), now, policyInForce(READINESS_POLICY, null, now, { managed })), 1);
 
-  test('a brain without managed storage and 5 shadow days passes on Dec 8 PST and fails once the override expires', () => {
+  test('a brain without managed storage and 2 shadow days passes on Dec 13 PST and fails once the override expires', () => {
     expect(crit1(LAST_DAY, false).state).toBe('pass');
+    expect(crit1(JUST_BEFORE, false).state).toBe('pass');
     expect(crit1(AFTER, false).state).toBe('fail');
-    expect(crit1(AFTER, false).detail).toContain('6.3 of 14 days in the epoch');
+    expect(crit1(AFTER, false).detail).toContain('3.3 of 14 days in the epoch');
   });
 
-  test('a managed brain fails at both times: the override never applies to it', () => {
+  test('a managed brain fails at every time: the override never applies to it', () => {
     expect(crit1(LAST_DAY, true).state).toBe('fail');
-    expect(crit1(LAST_DAY, true).detail).toContain('5.5 of 14 days in the epoch');
+    expect(crit1(LAST_DAY, true).detail).toContain('2.5 of 14 days in the epoch');
+    expect(crit1(JUST_BEFORE, true).state).toBe('fail');
     expect(crit1(AFTER, true).state).toBe('fail');
   });
 
   test('the criterion 1 row prints the minimum in force and where it comes from', () => {
-    expect(crit1(LAST_DAY, false).lines).toEqual(['minimum in force: 5 days, from override c1-dec1-swap until 2026-12-09T08:00:00.000Z']);
+    expect(crit1(LAST_DAY, false).lines).toEqual(['minimum in force: 2 days, from override c1-dec1-swap until 2026-12-14T08:00:00.000Z']);
+    expect(crit1(JUST_BEFORE, false).lines).toEqual(['minimum in force: 2 days, from override c1-dec1-swap until 2026-12-14T08:00:00.000Z']);
     expect(crit1(AFTER, false).lines).toEqual(['minimum in force: 14 days, the default (override c1-dec1-swap does not apply: it has expired)']);
-    expect(crit1(LAST_DAY, true).lines).toEqual(['minimum in force: 14 days, the default (override c1-dec1-swap does not apply: this brain uses managed storage)']);
+    for (const now of [new Date('2026-11-30T00:00:00Z'), LAST_DAY, JUST_BEFORE, AFTER]) {
+      const expected = now < AFTER
+        ? 'minimum in force: 14 days, the default (override c1-dec1-swap does not apply: this brain uses managed storage)'
+        : 'minimum in force: 14 days, the default (override c1-dec1-swap does not apply: it has expired)';
+      expect(crit1(now, true).lines).toEqual([expected]);
+      expect(policyInForce(READINESS_POLICY, null, now, { managed: true }).policy.shadow_min).toEqual({ kind: 'days', days: 14 });
+    }
   });
 
-  test.each([[5 * 86_400_000 - 1, 'fail'], [5 * 86_400_000, 'pass']] as const)('while the override applies, an epoch %i ms old gives %s: the five days are still checked', (age, expected) => {
-    const doc = fiveDays(LAST_DAY);
+  test.each([[2 * 86_400_000 - 1, 'fail'], [2 * 86_400_000, 'pass']] as const)('while the override applies, an epoch %i ms old gives %s: the two days are still checked', (age, expected) => {
+    const doc = twoDays(LAST_DAY);
     doc.epoch_started_at = new Date(LAST_DAY.getTime() - age).toISOString();
     expect(row(evaluateReadiness(doc, LAST_DAY, policyInForce(READINESS_POLICY, null, LAST_DAY, { managed: false })), 1).state).toBe(expected);
   });

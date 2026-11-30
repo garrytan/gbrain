@@ -446,12 +446,13 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     const { verdict, complete } = await privacyVerdict(ask, args, phase === 'rerun' ? undefined : primary, rust, sid, phase, at, expectList, phase === 'rerun' ? asked.attempt : undefined);
     if (verdict === 'violation') return { outcome: 'privacy_diverged', reason: 'row_not_readable_by_caller' };
     if (verdict !== 'clean') return { outcome: 'inconclusive', reason: verdict, mismatch: c.outcome as 'diff' | 'order_diff' };
-    if (exactnessArm(op) === 'private_ranked') {
-      // The ranked-search exception (exactness.ts RANKED_PRIVATE_EXCEPTION): reported, with its count per member, only when every extra Rust row passed the check.
+    if (exactnessArm(op) === 'private_ranked') { // the ranked-search exception (exactness.ts RANKED_PRIVATE_EXCEPTION): reported, with its count per member, only when every extra Rust row passed the check
       if (!policyApplies(args)) return c;
       if (complete) return c.outcome === 'diff' ? { ...c, reason: 'extra_rows_cleared' } : c;
     }
-    return lagged === null ? c : qualifyMismatch(op, c, lagged, { args: encodedArgs, primary, rust });
+    const q = lagged === null ? c : qualifyMismatch(op, c, lagged, { args: encodedArgs, primary, rust });
+    // `stale`, `diff` and `order_diff` settle the privacy question (evidence.ts PRIVACY_SETTLING_OUTCOMES): a read under the read policy whose check did not judge every extra Rust row stays open, gets its rerun (whatever write was pending), and a rerun that still differs closes `skipped:privacy_check_incomplete`. A `relation_dirty` mismatch stays `stale`: evidence.ts never counts it as compared, so it settles nothing.
+    return ((q.outcome === 'stale' && q.reason !== 'relation_dirty') || q.outcome === 'diff' || q.outcome === 'order_diff') && policyApplies(args) && !complete ? { outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: c.outcome as 'diff' | 'order_diff' } : q;
   };
 
   /**

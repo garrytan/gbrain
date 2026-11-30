@@ -48,14 +48,14 @@ the same registry.
 ## Install (the 4-command quickstart)
 
 ```bash
-gbrain init --pglite                                      # 2-second local brain
+gbrain init --pglite                                      # local brain; finishes its setup and checks memory
 gbrain setup claude-code                                  # registers serve behind gbrain's launcher; lists the verbs, the daily-driver tools stay callable
-gbrain remember "gbrain install check" --provenance install-check
-gbrain recall --query "gbrain install check"              # …now ask your agent in a NEW session
 ```
 
-The marker is a test value, never a fact about the user; ask the agent to
-`forget` it once the new session recalled it.
+Init's first-run check saves a note on a throwaway check brain, recalls it and
+deletes that brain (`Memory check: passed` in its readout), so your brain holds
+no test fact. Then ask your agent, in a NEW session, to remember something and
+recall it.
 
 > Memories agents save are readable by every agent connected to this brain;
 > pass `visibility: "private"` for local-CLI-only facts.
