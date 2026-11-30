@@ -27,6 +27,7 @@ import { opError } from '../ops/contract.ts';
 import { transactionAborted } from '../postgres-engine/transaction-abort.ts';
 import type { RustEngine, RustTransactionScope } from '../rust-engine.ts';
 import { callDeadline } from './owner-ipc/client.ts';
+import { nativeCallDeadline } from './native-call-deadline.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
 
@@ -331,8 +332,14 @@ export async function endOptimisticTransactions(state: OptimisticTransactions, w
   await Promise.all(scopes.map((scope) => settle(scope.brain.close())));
 }
 
-/** A store handle whose calls run under the caller's deadline (multi-user mode; `brain` itself when there is none). */
+/**
+ * A store handle whose calls run under the caller's deadline (multi-user mode; `brain` itself when there is none): the
+ * earlier of this process's own (`callDeadline`) and the `deadline_at` a client sent with the call the owner runs
+ * (native-call-deadline.ts).
+ */
 export function brainWithCallDeadline(brain: StoreBrain): StoreBrain {
-  const deadlineAt = callDeadline().deadlineAt;
+  const own = callDeadline().deadlineAt;
+  const sent = nativeCallDeadline();
+  const deadlineAt = own === undefined ? sent : sent === undefined ? own : Math.min(own, sent);
   return deadlineAt !== undefined && typeof brain.withDeadline === 'function' ? carryFoldersUnseeded(brain, brain.withDeadline(deadlineAt) as StoreBrain) : brain;
 }
