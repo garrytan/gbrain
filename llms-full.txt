@@ -6535,19 +6535,39 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 - **Refusals come before the first change** (exit 3 for a hash that is wrong or missing, and for an authoritative brain; exit 1 for the rest),
   with the error code `shadow_reseed_refused` and a `reason`: `authoritative_store` (the configured engine is `rust`: its Rust store is the real
   brain, so the command never deletes or replaces it, and asks you to confirm which brain is the authoritative primary), `plan_changed`,
-  `no_seed`, `partial_store` (run `seed --restart` first), `store_held` (another process holds the Rust store; the shadow child that
-  shadow mode itself holds does not count), `disk_space`, `brain_unopenable`, `addon_unavailable` and `state_unwritable`.
+  `no_seed`, `partial_store` (run `seed --restart` first), `store_held` (another process, or another reseed, seed, drill or delete, holds the
+  Rust store or the shadow directory lock; the shadow child that shadow mode itself holds does not count), `store_symlink`, `disk_space`, `brain_unopenable`, `addon_unavailable` and `state_unwritable`.
 - **Disk floor.** The volume holding the shadow directory must have free space of at least twice the old store's size on disk, so
   the old store is kept and a new one built. When PR 10700's reseed path lands, this command calls it and uses its floor instead
   (the estimate times 1.25, plus 1 GiB).
-- **A seed that stops** (its 30-minute budget, a brain that closes) leaves the old store under `retired/` and a partial new store. `reseed.json`
-  in the shadow directory records the old seed id, whether shadow mode was on and its settings, so the same command with the same
-  `--expect` hash runs again: it clears the partial new store and seeds from the start. On success `reseed.json` moves into the
-  `retired/` entry as the record of what ran.
+- **One reseed at a time.** After the hash is confirmed, the command takes the shadow directory's exclusive lock (`drills/drill.lock`, the
+  lock `stop --delete` and the restore drill take; every `seed` run takes it too, so `seed`, `seed --restart` and `seed --reseed` cannot run
+  beside a reseed). It reads the plan again under the lock: a plan that changed since is `plan_changed`, and a lock held by another
+  reseed, seed, drill or delete is `store_held` (nothing is written). The Rust store is opened and held (its own lock) while the old
+  `store/` and `seed.json` move, so nothing can open the store between the check and the move. A lock left by a dead process is taken over.
+- **Symbolic links.** A `store/` or `seed.json` that is a symbolic link, or a `store/` that holds one at its top level, is refused
+  with `store_symlink` before any change: moving it would leave the data it names where it is and break a relative link, and the disk
+  floor would measure the link, not the data. Replace the link with the real directory yourself, then run `--plan` again.
+- **The progress file and recovery.** Before the first change the command writes `reseed.json` in the shadow directory: the plan
+  hash, the old seed id, whether shadow mode was on and its settings, the one `retired/<date-time>` name this run uses, the old store's
+  size on disk (the disk floor never falls when the store has already moved) and a `phase` (`started`, `moved`, `seeded`). The phase a
+  rerun works from is read from the files, not trusted from the file: a progress file with the old `seed.json` still in place is a move
+  that did not finish (the missing moves are made into the same `retired/` entry; nothing is overwritten, and a name that exists on both
+  sides stops the run), a progress file with no `seed.json` is a moved store with a new seed to write (a partial new store is cleared, and
+  the seed starts from the start), and a progress file with a `seed.json` of another seed is a finished new seed with only the restart left.
+  A run that stops anywhere (a crash after any rename, the seed's 30-minute budget, a brain that closes, a failed restart) is finished by the
+  same command with the same `--expect` hash: `--plan` prints that hash and says which phase is left. A rerun that only has the restart
+  left starts shadow mode again with the recorded settings (and does nothing when it is already on); when shadow mode was off it only
+  finishes the record. `reseed.json` moves into `retired/<date-time>/reseed.json` as the record of what ran only after the restart
+  succeeded, so it stays through a failed restart.
 - **What a reseed costs until PR 10700 lands.** A seed is one read snapshot and does not resume: a stopped attempt starts again from the
   start. Expect about 54 seconds per 10,000 pages and 1.0 to 1.5 GB peak memory; the brain database holds the snapshot open for the whole run.
 - `--json` prints one document: `reseeded`, `plan_hash`, `old_seed_id`, `new_seed_id`, `retired_to`, `shadow` (`was_on`, `started_again`,
-  `settings`) and `notes`. Paths are written `$GBRAIN_HOME/.gbrain/shadow/<brain>/...`.
+  `settings`) and `notes`. A run that stops after its first change prints ONE failure document instead (never the seed's own document as a
+  second one): `reseeded: false`, the seed's typed failure kept whole when it has one (`code` such as `seed_reads_limited`, with its `tables`, `role`,
+  `schema`, `outcome`, `requirement`, `doc` and the next step in `fix`), or `code: seed_stopped` with its `message`; the other stops
+  (`stop_failed`, `store_held`, `retire_blocked`, `partial_store_kept`, `shadow_start_failed`) carry `code` and `message` the same way; and always
+  `plan_hash`, `old_seed_id`, `retired_to`, `retry` (the command to run again) and `notes`. Paths are written `$GBRAIN_HOME/.gbrain/shadow/<brain>/...`.
 
 [Shadow capture](guides/shadow-capture.md) records engine calls for a later replay.
 

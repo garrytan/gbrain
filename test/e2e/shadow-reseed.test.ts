@@ -19,6 +19,10 @@ import { hasDatabase } from './helpers.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { openRustStore } from '../../src/core/rust-engine/store.ts';
+import type { ReseedStep } from '../../src/commands/engine-shadow-reseed.ts';
+import { SeedReadsLimitedError } from '../../src/shadow/seed-reads.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState } from '../../src/shadow/state.ts';
 import { expectFinishedSeed, inSeedHome, runSeedCommand, steppingClock, type SeedBudgetCase } from '../helpers/shadow-seed-budget.ts';
@@ -38,6 +42,7 @@ let engine: PostgresEngine;
 let close: () => Promise<void>;
 let addon: RustAddon;
 const dirs: string[] = [];
+class Crash extends Error {}
 
 const tempDir = (): string => {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-reseed-pg-'));
@@ -57,7 +62,7 @@ d('gbrain engine shadow reseed on Postgres', () => {
   afterEach(async () => {
     await close();
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-  });
+  }, 60_000);
 
   const reseedCase = (): SeedBudgetCase =>
     ({ primary: engine, addon, home: tempDir(), config: { engine: 'postgres', database_url: 'postgresql://example.invalid/brain' } });
@@ -163,6 +168,92 @@ d('gbrain engine shadow reseed on Postgres', () => {
       expect(state.sample_rate).toBe(0.3);
       expect(state.queue_bound).toBe(64);
       expect(existsSync(join(dir, 'reseed.json'))).toBe(false);
+    });
+  }, 120_000);
+
+  /** The next `reseed --yes` throws right after `step`, the way a crash would; returns the thrown value. */
+  const crashAfter = async (c: SeedBudgetCase, args: string[], step: ReseedStep): Promise<unknown> => {
+    try {
+      await runSeedCommand(c, args, { reseedAfterStep: async s => { if (s === step) throw new Crash(step); } });
+    } catch (e) { return e; }
+    return null;
+  };
+
+  for (const step of ['store_moved', 'seed_json_moved', 'seeded'] as const) {
+    withAddon(`a stop after ${step} on the real store is finished by the same command and hash, into the one retirement directory`, async () => {
+      const c = reseedCase();
+      await inSeedHome(c, {}, async dir => {
+        const oldSeed = await seededAndOn(c, dir);
+        const plan = await runSeedCommand(c, ['reseed', '--plan']);
+        const hash = hashOf(plan.out);
+        expect(await crashAfter(c, ['reseed', '--yes', '--expect', hash], step)).toBeInstanceOf(Crash);
+        const entries = retiredEntries(dir);
+        expect(entries.length).toBe(1);
+        expect(existsSync(join(dir, 'reseed.json'))).toBe(true);
+        // The plan the operator confirmed is still the plan, whichever rename the stop followed.
+        const replan = await runSeedCommand(c, ['reseed', '--plan']);
+        expect(replan.code, replan.err).toBe(0);
+        expect(hashOf(replan.out)).toBe(hash);
+        const rerun = await runSeedCommand(c, ['reseed', '--yes', '--expect', hash]);
+        expect(rerun.code, rerun.err).toBe(0);
+        expect(retiredEntries(dir)).toEqual(entries);
+        const aside = join(dir, 'retired', entries[0]!);
+        expect(JSON.parse(readFileSync(join(aside, 'seed.json'), 'utf8')).seed_id).toBe(oldSeed);
+        expect(existsSync(join(aside, 'store'))).toBe(true);
+        expect(existsSync(join(aside, 'reseed.json'))).toBe(true);
+        expect(existsSync(join(dir, 'reseed.json'))).toBe(false);
+        expect(readSeedRecord(dir)?.seed_id).not.toBe(oldSeed);
+        await expectFinishedSeed(c, dir, { code: 0, out: 'Seeded the Rust store from brain', err: '' });
+        expect(readShadowState(dir)?.enabled).toBe(true);
+        expect(readShadowState(dir)?.sample_rate).toBe(0.3);
+      });
+    }, 120_000);
+  }
+
+  withAddon('a store another process holds (a real open handle) refuses with store_held and moves nothing', async () => {
+    const c = reseedCase();
+    await inSeedHome(c, {}, async dir => {
+      await fillSeedFixture(engine);
+      await expectFinishedSeed(c, dir, await runSeedCommand(c, ['seed']));
+      const oldSeed = readSeedRecord(dir)!.seed_id;
+      const plan = await runSeedCommand(c, ['reseed', '--plan']);
+      const holder = await openRustStore(addon, join(dir, 'store'));
+      let refused;
+      try { refused = await runSeedCommand(c, ['reseed', '--yes', '--expect', hashOf(plan.out)]); } finally { await holder.close(); }
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain('store_held');
+      expect(retiredEntries(dir)).toEqual([]);
+      expect(readSeedRecord(dir)?.seed_id).toBe(oldSeed);
+      expect(existsSync(join(dir, 'reseed.json'))).toBe(false);
+    });
+  }, 120_000);
+
+  withAddon('reseed --json on a primary whose reads are limited prints ONE failure document with the typed refusal, the retirement directory and the retry command', async () => {
+    const c = reseedCase();
+    await inSeedHome(c, {}, async dir => {
+      await fillSeedFixture(engine);
+      await expectFinishedSeed(c, dir, await runSeedCommand(c, ['seed']));
+      const plan = await runSeedCommand(c, ['reseed', '--plan']);
+      const hash = hashOf(plan.out);
+      const limited = new Proxy(engine, {
+        get: (target, prop) => (prop === 'transaction'
+          ? async () => { throw new SeedReadsLimitedError(['public.derivation_inputs'], 'reader', 'public', 'none'); }
+          : prop === 'disconnect' ? async () => undefined : Reflect.get(target, prop, target)),
+      }) as unknown as BrainEngine;
+      const run = await runSeedCommand(c, ['reseed', '--yes', '--expect', hash, '--json'], { openPrimary: async () => limited });
+      expect(run.code).toBe(1);
+      const doc = JSON.parse(run.out) as Record<string, unknown>; // one document: this throws on two
+      expect(doc.reseeded).toBe(false);
+      expect(doc.code).toBe('seed_reads_limited');
+      expect(doc.tables).toEqual(['public.derivation_inputs']);
+      expect(doc.role).toBe('reader');
+      expect(doc.outcome).toBe('none');
+      expect(String(doc.fix)).toContain('authorized complete-read login');
+      expect(String(doc.retired_to)).toContain('/retired/');
+      expect(doc.retry).toBe(`gbrain engine shadow reseed --yes --expect ${hash}`);
+      expect(run.err).toContain('Tables: public.derivation_inputs');
+      // The old store is kept in the retirement directory; the rerun says how to finish.
+      expect(retiredEntries(dir).length).toBe(1);
     });
   }, 120_000);
 });

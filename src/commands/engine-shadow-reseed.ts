@@ -7,51 +7,58 @@
  * drills stay), runs the same seed as `gbrain engine shadow seed` and, when shadow mode was on, starts it again with the
  * sample rates and queue bound state.json recorded. Every refusal comes before the first change.
  *
- * The seed runs through the steps this module is given (engine-shadow.ts passes its own `stop`, `seed`, `start` and
+ * One reseed runs at a time per brain: after the hash is confirmed the command takes the shadow directory's exclusive
+ * lock (the drill lock `stop --delete` and the drill use; `seed` takes it too), checks the plan again under it, and holds the
+ * Rust store's own lock while it moves the store, so no other process can take the store between the check and the move.
+ *
+ * The steps run through the steps this module is given (engine-shadow.ts passes its own `stop`, `seed`, `start` and
  * `clearPartialStore`), so nothing here copies them. Until PR 10700 lands the seed is one read-only snapshot that restarts
  * from the start; after it lands this command calls 10700's reseed path and uses its disk floor
  * (ceil(estimate x 1.25) + 1 GiB) in place of the 2x floor below.
  *
- * A stopped reseed (the seed's time budget) is run again with the same command: the old store is already under retired/, so
- * the rerun clears the partial new store and seeds from the start. `reseed.json` in the shadow directory records the old
- * seed id, whether shadow mode was on and its settings, so the plan hash of the rerun is the same one the operator
- * confirmed. On success the file moves into the retired directory as the record of what ran.
+ * A run that stops anywhere after the first change (the seed's time budget, a crash, a failed restart) is run again with the
+ * same command and the same hash: `reseed.json` (src/shadow/reseed-state.ts) keeps the one retirement directory, the old seed
+ * id, whether shadow mode was on and its settings, and each rerun finishes only what is missing. On success the file moves
+ * into the retirement directory as the record of what ran.
  */
-import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statfsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderCliError } from '../core/agent-output.ts';
 import type { Action } from '../core/agent-output.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
-import { readSeedRecord, seedRecordPath } from '../shadow/seed.ts';
-import { readShadowState, writeSampleRate } from '../shadow/state.ts';
+import { readSeedRecord } from '../shadow/seed.ts';
+import {
+  allocatedBytes, gather, journalPath, oldStoreBytes, readJournal, reseedPlan, RESEED_COMMAND, retiredDir, retiredEntry, shown, writeJournal,
+  type Facts, type Journal, type RefusalFound, type ReseedPlan, type ReseedSettings,
+} from '../shadow/reseed-state.ts';
+import { readShadowState } from '../shadow/state.ts';
+
+export { allocatedBytes, reseedPlan };
+export type { ReseedPlan, ReseedSettings };
 
 export const RESEED_DOCS = 'docs/ENGINES.md#shadow-reseed';
-const COMMAND = 'gbrain engine shadow reseed';
-
-/** The start settings state.json recorded; a reseed that turns shadow mode on again reuses them. */
-export interface ReseedSettings { sample_rate: number; write_sample_rate: number; queue_bound: number }
-
-export interface ReseedPlan {
-  brain: string;
-  primary_engine: string;
-  old_seed_id: string;
-  shadow_was_on: boolean;
-  settings: ReseedSettings | null;
-  steps: string[];
-}
+const COMMAND = RESEED_COMMAND;
 
 export type RefusalReason =
-  | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'store_held' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'state_unwritable';
+  | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'store_held' | 'store_symlink' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'state_unwritable';
 
 export type StoreProbe = { kind: 'free' | 'held' | 'absent' | 'unreadable' } | { kind: 'no_addon'; detail: string };
+
+/** The Rust store's own lock, taken for as long as `release` is not called (a store that is not free holds nothing). */
+export interface StoreHold { probe: StoreProbe; release(): Promise<void> }
 
 /** Where the command's output goes: the real streams, or (under `--json`) lists the final document carries. */
 export interface ReseedIo { out: (line: string) => void; err: (line: string) => void }
 
+/** The steps of a run, in the order a test seam can stop after (`afterStep`). */
+export type ReseedStep = 'journal' | 'stopped' | 'store_moved' | 'seed_json_moved' | 'seeded' | 'restarted';
+
 /** The existing shadow steps, bound to this brain by engine-shadow.ts. */
 export interface ReseedSteps {
-  probeStore(): Promise<StoreProbe>;
+  /** The shadow directory's exclusive lock (the drill lock); null when another reseed, seed, drill or delete holds it. Call the result to release. */
+  lock(): (() => void) | null;
+  /** Opens the Rust store and keeps it open: its lock is the store's. */
+  holdStore(): Promise<StoreHold>;
   /** null when the brain opens; else the short code of why it did not. */
   openBrain(): Promise<string | null>;
   stop(io: ReseedIo): Promise<number>;
@@ -77,6 +84,8 @@ export interface ReseedContext<B extends BrainRef = BrainRef> {
   sleep?: (ms: number) => Promise<void>;
   /** How long to wait for the shadow child to let go of the store after `stop` (default 60 s). */
   storeWaitMs?: number;
+  /** Test seam: runs after each step; throwing from it stops the run there, the way a crash would. */
+  afterStep?: (step: ReseedStep) => void | Promise<void>;
 }
 
 interface ReseedOpts { plan: boolean; yes: boolean; expect: string | null; seedArgs: string[]; json: boolean }
@@ -99,108 +108,6 @@ function parseReseed(args: string[], usage: (m: string) => Error, parseSeedFlags
   }
   if (opts.plan && opts.yes) throw usage('reseed takes --plan or --yes --expect <plan_hash>, not both');
   return { opts, seed: parseSeedFlags(opts.seedArgs) };
-}
-
-/** `$GBRAIN_HOME/.gbrain/shadow/<brain>/...`: the shadow code never shows an absolute path of the machine. */
-const shown = (key: string, ...rest: string[]): string => ['$GBRAIN_HOME/.gbrain/shadow', key, ...rest].join('/');
-
-interface Journal {
-  version: 1;
-  plan_hash: string;
-  brain: string;
-  old_seed_id: string;
-  shadow_was_on: boolean;
-  settings: ReseedSettings | null;
-  /** The `retired/` entry this reseed moves the old store into. */
-  retired: string;
-  started_at: string;
-}
-
-const journalPath = (dir: string): string => join(dir, 'reseed.json');
-
-function readJournal(dir: string): Journal | null {
-  if (!existsSync(journalPath(dir))) return null;
-  try {
-    const j = JSON.parse(readFileSync(journalPath(dir), 'utf8')) as Journal;
-    return j?.version === 1 && typeof j.plan_hash === 'string' && typeof j.old_seed_id === 'string' && typeof j.retired === 'string'
-      && /^[0-9A-Za-z-]+$/.test(j.retired) && typeof j.shadow_was_on === 'boolean' ? j : null;
-  } catch { return null; } // silent-read-ok: an unreadable progress file counts as none; the reseed then reads the directory as it finds it
-}
-
-function writeJournal(dir: string, j: Journal): void {
-  const tmp = `${journalPath(dir)}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(j, null, 2) + '\n', { mode: 0o600 });
-  renameSync(tmp, journalPath(dir));
-}
-
-/** What the plan is about: read once, before anything changes. */
-interface Facts {
-  oldSeedId: string;
-  shadowWasOn: boolean;
-  settings: ReseedSettings | null;
-  /** A stopped reseed's progress file: the old store is already retired and the new seed is partial. */
-  resuming: Journal | null;
-  /** The store the 2x floor measures: the live one, or (resuming) the one already under retired/. */
-  oldStore: string;
-}
-
-type Found = { ok: true; facts: Facts } | { ok: false; reason: 'no_seed' | 'partial_store'; message: string; fix: string; user: string };
-
-function gather(brain: { key: string; dir: string }): Found {
-  const seed = readSeedRecord(brain.dir);
-  const state = readShadowState(brain.dir);
-  const journal = readJournal(brain.dir);
-  const storeExists = existsSync(join(brain.dir, 'store'));
-  const fromState = (): { on: boolean; settings: ReseedSettings | null } => state
-    ? { on: state.enabled === true, settings: { sample_rate: state.sample_rate, write_sample_rate: writeSampleRate(state), queue_bound: state.queue_bound } }
-    : { on: false, settings: null };
-  if (seed) {
-    // A progress file for this same seed means an earlier run stopped after it began (shadow mode may already be off).
-    const mine = journal && journal.brain === brain.key && journal.old_seed_id === seed.seed_id ? journal : null;
-    const now = fromState();
-    return { ok: true, facts: { oldSeedId: seed.seed_id, shadowWasOn: mine ? mine.shadow_was_on : now.on, settings: mine ? mine.settings : now.settings, resuming: null, oldStore: join(brain.dir, 'store') } };
-  }
-  if (journal && journal.brain === brain.key && existsSync(join(brain.dir, 'retired', journal.retired))) {
-    return { ok: true, facts: { oldSeedId: journal.old_seed_id, shadowWasOn: journal.shadow_was_on, settings: journal.settings, resuming: journal, oldStore: join(brain.dir, 'retired', journal.retired, 'store') } };
-  }
-  if (storeExists || existsSync(seedRecordPath(brain.dir))) {
-    const unreadable = existsSync(seedRecordPath(brain.dir));
-    return {
-      ok: false, reason: 'partial_store',
-      message: unreadable
-        ? `seed.json in ${shown(brain.key)} cannot be read, so this is not a finished seed`
-        : `the Rust store in ${shown(brain.key)} has no seed.json, so it is a partial seed that never finished`,
-      fix: `${shown(brain.key)} was left by a seed that stopped. Run gbrain engine shadow seed --restart (add --budget-minutes <n> to raise the time limit), then run ${COMMAND} --plan.`,
-      user: 'A seed that never finished left a partial Rust store here. Run gbrain engine shadow seed --restart (it deletes only the partial store), then ask for the reseed plan again.',
-    };
-  }
-  return {
-    ok: false, reason: 'no_seed', message: `this brain has no finished seed (seed.json is missing in ${shown(brain.key)}), so there is nothing to reseed`,
-    fix: `Run gbrain engine shadow seed first. A reseed replaces a seed that already finished.`, user: 'This brain was never seeded, so there is nothing to reseed. Run gbrain engine shadow seed.',
-  };
-}
-
-export function reseedPlan(brain: { key: string; engine: string }, facts: Facts): { plan: ReseedPlan; hash: string } {
-  const s = facts.settings;
-  const steps = [
-    ...(facts.shadowWasOn ? ['stop shadow mode (the same code as gbrain engine shadow stop, without --delete)'] : []),
-    `move the old Rust store and seed.json (seed ${facts.oldSeedId}) under ${shown(brain.key, 'retired', '<date-time>')}/; nothing is deleted, and the ledger, reports and drills stay where they are`,
-    'seed the brain into a new Rust store (the same code as gbrain engine shadow seed: one read-only snapshot, restarted from the start if it stops)',
-    ...(facts.shadowWasOn && s ? [`start shadow mode again with the recorded settings (the same code as gbrain engine shadow start --yes): sample rate ${s.sample_rate}, write sample rate ${s.write_sample_rate}, queue bound ${s.queue_bound}`] : []),
-  ];
-  const plan: ReseedPlan = { brain: brain.key, primary_engine: brain.engine, old_seed_id: facts.oldSeedId, shadow_was_on: facts.shadowWasOn, settings: s, steps };
-  const hash = createHash('sha256').update(JSON.stringify({ brain: plan.brain, old_seed_id: plan.old_seed_id, settings: plan.settings, steps: plan.steps })).digest('hex').slice(0, 16);
-  return { plan, hash };
-}
-
-/** Allocated bytes of the files under a path (what the file system holds for them, not their lengths; directory entries are not counted). */
-export function allocatedBytes(path: string): number {
-  if (!existsSync(path)) return 0;
-  const st = lstatSync(path);
-  if (!st.isDirectory()) return st.blocks * 512;
-  let total = 0;
-  for (const name of readdirSync(path)) total += allocatedBytes(join(path, name));
-  return total;
 }
 
 function refusal(reason: RefusalReason, message: string, suggestion: string, fix: Action, retryable = false): OperationError {
@@ -241,6 +148,281 @@ function refuse(e: OperationError, json: boolean, io: ReseedIo): number {
   return r.exitCode;
 }
 
+
+/** A refusal read from the shadow directory: why there is no plan to run. */
+const foundRefusal = (f: RefusalFound): OperationError =>
+  refusal(f.reason, `The reseed is refused: ${f.message}. Nothing was changed.`, f.suggestion, f.fix);
+
+interface Assessed { facts: Facts; plan: ReseedPlan; hash: string; required: number; free: number }
+
+/** The plan and its checks that need no lock and change nothing: the facts, the hash, and the disk floor. */
+function assess(brain: BrainRef, ctx: Pick<ReseedContext, 'statfs'>): ({ ok: true } & Assessed) | { ok: false; error: OperationError } {
+  const found = gather(brain);
+  if (!found.ok) return { ok: false, error: foundRefusal(found) };
+  const { plan, hash } = reseedPlan(brain, found.facts);
+  // Once the new seed is finished nothing more is written but state.json: no floor then.
+  const old = found.facts.phase === 'seeded' ? 0 : oldStoreBytes(brain.dir, found.facts);
+  const required = 2 * old;
+  const stats = (ctx.statfs ?? ((p: string) => statfsSync(p)))(brain.dir);
+  const free = Number(stats.bavail) * Number(stats.bsize);
+  if (free < required) return { ok: false, error: diskError(free, required, old, brain.key) };
+  return { ok: true, facts: found.facts, plan, hash, required, free };
+}
+
+const RESUME_NOTE: Record<Facts['phase'], string | null> = {
+  fresh: null,
+  retiring: 'an earlier reseed stopped while it moved the old store aside; this run finishes the move into the same retirement directory',
+  moved: 'an earlier reseed stopped after it moved the old store aside; this run clears the partial new store and seeds again from the start',
+  seeded: 'an earlier reseed finished the new seed and stopped before shadow mode started again; this run only finishes that',
+};
+
+function printPlan(brain: BrainRef, a: Assessed, opts: ReseedOpts, ctx: Pick<ReseedContext, 'out'>): number {
+  const { facts, plan, hash } = a;
+  const retired = facts.journal ? shown(brain.key, 'retired', facts.journal.retired) : shown(brain.key, 'retired', '<date-time>');
+  if (opts.json) ctx.out(JSON.stringify({ plan_hash: hash, plan, phase: facts.phase, resuming: facts.phase !== 'fresh', free_bytes: a.free, required_bytes: a.required, retired_to: retired }, null, 2));
+  else {
+    ctx.out(`Reseed plan for brain ${plan.brain} (${plan.primary_engine}): the old seed ${plan.old_seed_id} is replaced by a new one.`);
+    const note = RESUME_NOTE[facts.phase];
+    if (note) ctx.out(`  ${note} (${retired})`);
+    plan.steps.forEach((s, i) => ctx.out(`  ${i + 1}. ${s}`));
+    ctx.out(`  free disk ${a.free} bytes; the floor is ${a.required} bytes (twice the old store on disk)`);
+    ctx.out(`plan_hash: ${hash}`);
+    ctx.out(`To run it: ${COMMAND} --yes --expect ${hash} [--budget-minutes <n|none>] [--batch-rows <n>]`);
+  }
+  return opts.plan ? 0 : 3;
+}
+
+/** One run: what the steps below share. */
+interface Run {
+  ctx: Pick<ReseedContext, 'now' | 'sleep' | 'storeWaitMs' | 'afterStep'>;
+  steps: ReseedSteps;
+  brain: BrainRef;
+  opts: ReseedOpts;
+  seed: ReturnType<ReseedContext['parseSeedFlags']>;
+  io: ReseedIo;
+  top: ReseedIo;
+  notes: string[];
+  facts: Facts;
+  hash: string;
+  journal: Journal | null;
+}
+
+const retryOf = (hash: string): string => `${COMMAND} --yes --expect ${hash}`;
+const retiredOf = (r: Run): string | null => (r.journal ? shown(r.brain.key, 'retired', r.journal.retired) : null);
+
+/**
+ * A run that stopped after its first change. Under `--json` the one document says why (`detail` keeps a typed failure of
+ * the seed, such as seed_reads_limited, whole) and names the retirement directory and the command that carries on.
+ */
+function stopped(r: Run, code: string, message: string, detail: Record<string, unknown> = {}, exit = 1): number {
+  r.io.err(`engine shadow reseed: ${message}`);
+  r.io.err(`Run the same command again to carry on: ${retryOf(r.hash)}`);
+  if (r.opts.json) {
+    r.top.out(JSON.stringify({
+      reseeded: false, code, message, ...detail, plan_hash: r.hash, old_seed_id: r.facts.oldSeedId, retired_to: retiredOf(r), retry: retryOf(r.hash), notes: r.notes,
+    }, null, 2));
+  }
+  return exit;
+}
+
+async function step(r: Run, name: ReseedStep): Promise<void> { await r.ctx.afterStep?.(name); }
+
+/** Writes the journal's new state; a write that fails here only warns: the files show the phase, and a rerun reads them. */
+function saveJournal(r: Run, patch: Partial<Journal>): void {
+  if (!r.journal) return;
+  r.journal = { ...r.journal, ...patch };
+  try { writeJournal(r.brain.dir, r.journal); } catch (e) {
+    r.io.err(`engine shadow reseed: the progress file could not be updated (${(e as { code?: unknown })?.code ?? 'unknown'}); a rerun reads the shadow directory as it is.`);
+  }
+}
+
+/** What must hold before the first change: the addon, a store nobody else holds, a brain that opens. null when all do. */
+async function precheck(r: Run): Promise<number | null> {
+  const { facts, brain } = r;
+  if (facts.phase === 'seeded') return null;
+  const hold = await r.steps.holdStore();
+  await hold.release();
+  const probe = hold.probe;
+  if (probe.kind === 'no_addon') {
+    return refuse(refusal('addon_unavailable', `The reseed is refused: the Rust engine addon cannot be loaded (${probe.detail}), so a new seed could not be written. Nothing was changed.`,
+      'Run gbrain doctor to check the installed addon, then run the reseed again.', { argv: ['gbrain', 'doctor', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Read-only: reports the addon state.' }, true), r.opts.json, r.top);
+  }
+  // The shadow child holds the store while shadow mode is on: that holder is the one the reseed stops itself.
+  if (probe.kind === 'held' && !stopNeeded(r)) {
+    return refuse(refusal('store_held', `The reseed is refused: another process holds the Rust store (${store(brain.key)}). Nothing was changed.`,
+      'Stop the process that holds it (a running seed, reconcile, drill or serving process), wait 30 seconds, then run the same command again.', planFix('Prints the current plan; writes nothing.'), true), r.opts.json, r.top);
+  }
+  const openCode = await r.steps.openBrain();
+  if (openCode !== null) {
+    return refuse(refusal('brain_unopenable', `The reseed is refused: the brain could not be opened (${openCode}), so a new seed could not be read. Nothing was changed.`,
+      `${openCode === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then ' : 'Fix the brain connection, then '}run the same command again.`, planFix('Prints the current plan; writes nothing.'), true), r.opts.json, r.top);
+  }
+  return null;
+}
+
+/** Shadow mode is on and still has to be stopped: it was on when the reseed began, and state.json still says so. */
+const stopNeeded = (r: Run): boolean =>
+  (r.facts.phase === 'fresh' || r.facts.phase === 'retiring') && r.facts.shadowWasOn && readShadowState(r.brain.dir)?.enabled === true;
+
+/** Opens the store for the move. After `stop`, the shadow child lets go of it within about 30 seconds: a held store is polled for once a second, bounded. */
+async function holdFree(r: Run, wait: boolean): Promise<StoreHold> {
+  const sleep = r.ctx.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const polls = wait ? Math.ceil((r.ctx.storeWaitMs ?? 60_000) / 1000) : 0;
+  for (let i = 0; ; i++) {
+    const hold = await r.steps.holdStore();
+    if (hold.probe.kind !== 'held' || i >= polls) return hold;
+    await sleep(1000);
+  }
+}
+
+/**
+ * Moves the old store and seed.json into the retirement directory, store first and seed.json last, while the store's own lock
+ * is held (the lock moves with the store). A move that is already done is skipped, so a rerun finishes the rest into the same
+ * directory; nothing is ever overwritten. Returns an exit code when the run has to stop.
+ */
+async function retire(r: Run, waited: boolean): Promise<number | null> {
+  const { dir, key } = r.brain;
+  const retired = r.journal!.retired;
+  const aside = retiredDir(dir, retired);
+  const hold = await holdFree(r, waited);
+  try {
+    if (hold.probe.kind === 'held') {
+      return stopped(r, 'store_held', waited ? 'shadow mode is off, but its child still holds the Rust store, so the old store was not moved (it lets go within 30 seconds).' : 'another process holds the Rust store, so the old store was not moved.');
+    }
+    mkdirSync(aside, { recursive: true, mode: 0o700 });
+    for (const [name, done] of [['store', 'store_moved'], ['seed.json', 'seed_json_moved']] as const) {
+      if (!existsSync(join(dir, name))) continue;
+      if (existsSync(join(aside, name))) {
+        return stopped(r, 'retire_blocked', `${name} exists both in ${shown(key)} and in ${shown(key, 'retired', retired)}; nothing was overwritten or deleted. Move one of them aside yourself.`);
+      }
+      renameSync(join(dir, name), join(aside, name));
+      await step(r, done);
+    }
+  } finally {
+    await hold.release();
+  }
+  r.io.out(`engine shadow reseed: moved the old Rust store and seed.json to ${shown(key, 'retired', retired)}/; nothing was deleted.`);
+  return null;
+}
+
+/** The seed's own output, kept: under `--json` its document is read here, so one reseed document says why a seed stopped. */
+function parseSeedDocument(lines: string[], errLines: string[]): Record<string, unknown> {
+  try {
+    const v = JSON.parse(lines.join('\n')) as Record<string, unknown> | null;
+    if (v && typeof v === 'object' && typeof v.code === 'string') return v;
+  } catch { /* not a document: the stderr lines are the message */ } // silent-read-ok: the seed printed no failure document; its stderr text is the detail
+  return { code: 'seed_stopped', message: errLines.join('\n') };
+}
+
+/** Runs the seed. Returns the exit code to stop with, or null when the new seed is finished. */
+async function runSeedStep(r: Run): Promise<number | null> {
+  const where = retiredOf(r)!;
+  const again = retryOf(r.hash);
+  const seedOut: string[] = [];
+  const seedErr: string[] = [];
+  const io: ReseedIo = r.opts.json ? { out: l => seedOut.push(l), err: l => { seedErr.push(l); r.io.err(l); } } : r.io;
+  let code: number;
+  try {
+    code = await r.steps.seed({ json: r.opts.json, budgetMs: r.seed.budgetMs, batchRows: r.seed.batchRows }, io);
+  } catch (e) {
+    r.io.err(`engine shadow reseed: the new seed stopped. The old store is kept under ${where}/. Run the same command again to seed from the start: ${again}`);
+    throw e;
+  }
+  if (code === 0) return null;
+  r.io.err(`engine shadow reseed: the new seed did not finish. The old store is kept under ${where}/, and the new seed starts again from the start when you run the same command: ${again}`);
+  r.io.err('To give the seed more time, add --budget-minutes <n> (0 or none means no limit) to that command.');
+  if (r.opts.json) {
+    const detail = parseSeedDocument(seedOut, seedErr);
+    r.top.out(JSON.stringify({ reseeded: false, ...detail, plan_hash: r.hash, old_seed_id: r.facts.oldSeedId, retired_to: where, retry: again, notes: r.notes }, null, 2));
+  }
+  return code;
+}
+
+/** The first change: the progress file, with the one retirement directory this run uses. */
+function beginJournal(r: Run): number | null {
+  if (r.journal) return null;
+  const { dir, key } = r.brain;
+  const name = retiredEntry(dir, r.ctx.now());
+  const journal: Journal = {
+    version: 1, phase: 'started', plan_hash: r.hash, brain: key, old_seed_id: r.facts.oldSeedId, new_seed_id: null, shadow_was_on: r.facts.shadowWasOn,
+    settings: r.facts.settings, retired: name, old_store_bytes: oldStoreBytes(dir, r.facts), started_at: r.ctx.now().toISOString(),
+  };
+  try {
+    mkdirSync(join(dir, 'retired'), { recursive: true, mode: 0o700 });
+    writeJournal(dir, journal);
+  } catch (e) {
+    const code = (e as { code?: unknown })?.code;
+    return refuse(refusal('state_unwritable', `The reseed is refused: its progress file could not be written (${typeof code === 'string' ? code : 'unknown'}). Nothing was changed.`,
+      'Check that the shadow directory is writable and the disk is not full, then run the same command again.', planFix('Prints the current plan; writes nothing.'), true), r.opts.json, r.top);
+  }
+  r.journal = journal;
+  return null;
+}
+
+/** The part of a run that changes things, under the lock: stop, move, seed, start again, record. */
+async function runUnderLock(r: Run): Promise<number> {
+  const { dir } = r.brain;
+  const phase = r.facts.phase;
+  const began = beginJournal(r);
+  if (began !== null) return began;
+  await step(r, 'journal');
+  const stopFirst = stopNeeded(r);
+  if (stopFirst) {
+    if ((await r.steps.stop(r.io)) !== 0) return stopped(r, 'stop_failed', 'shadow mode is off, but its writer hooks could not be removed yet, so the old store was not moved.');
+    await step(r, 'stopped');
+  }
+  if (phase === 'fresh' || phase === 'retiring') {
+    const blocked = await retire(r, stopFirst);
+    if (blocked !== null) return blocked;
+    saveJournal(r, { phase: 'moved' });
+  }
+  if (phase !== 'seeded') {
+    if (existsSync(join(dir, 'store')) && !(await r.steps.clearPartialStore(r.io))) return stopped(r, 'partial_store_kept', 'the partial store from the stopped seed could not be cleared (see above).');
+    const failed = await runSeedStep(r);
+    if (failed !== null) return failed;
+  }
+  const record = readSeedRecord(dir);
+  saveJournal(r, { phase: 'seeded', new_seed_id: record?.seed_id ?? null });
+  await step(r, 'seeded');
+  return await restartAndFinish(r, record);
+}
+
+/** The last phase: shadow mode on again when it was on, then the progress file becomes the record next to the old store. */
+async function restartAndFinish(r: Run, record: ReturnType<typeof readSeedRecord>): Promise<number> {
+  const { facts, brain } = r;
+  const settings = facts.shadowWasOn ? facts.settings : null;
+  let startedAgain = false;
+  if (settings) {
+    // A run that stopped after state.json went on has nothing left to start.
+    if (readShadowState(brain.dir)?.enabled !== true && (await r.steps.start(settings, r.io)) !== 0) {
+      return stopped(r, 'shadow_start_failed', `the new seed is finished${record ? ` (${record.seed_id})` : ''}, but shadow mode did not start again.`);
+    }
+    startedAgain = true;
+  }
+  await step(r, 'restarted');
+  const where = shown(brain.key, 'retired', r.journal!.retired);
+  const aside = retiredDir(brain.dir, r.journal!.retired);
+  mkdirSync(aside, { recursive: true, mode: 0o700 });
+  // The record of what ran goes next to the old store; the reseed is over, so a later reseed reads a fresh directory.
+  try { renameSync(journalPath(brain.dir), join(aside, 'reseed.json')); } catch { /* the progress file is already gone */ } // silent-read-ok: a missing progress file after a finished reseed loses nothing
+  const on = settings ? `; shadow mode is on again (sample rate ${settings.sample_rate}, write sample rate ${settings.write_sample_rate}, queue bound ${settings.queue_bound})` : '; shadow mode stays off';
+  if (r.opts.json) {
+    r.top.out(JSON.stringify({
+      reseeded: true, plan_hash: r.hash, old_seed_id: facts.oldSeedId, new_seed_id: record?.seed_id ?? null, new_seed: record, retired_to: where,
+      shadow: { was_on: facts.shadowWasOn, started_again: startedAgain, settings: facts.settings }, notes: r.notes,
+    }, null, 2));
+  } else {
+    r.top.out(`Reseeded brain ${brain.key}: new seed ${record?.seed_id ?? '(unknown)'}${on}.`);
+    r.top.out(`  the old store and seed.json (seed ${facts.oldSeedId}) are kept in ${where}/; delete that directory yourself once the new copy has proven itself`);
+  }
+  return 0;
+}
+
+const lockHeldError = (): OperationError => refusal('store_held',
+  'The reseed is refused: another reseed, seed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was changed.',
+  'Wait for it to end, then run the same command again. If none is running, remove drills/drill.lock (one that cannot be read) or drills/drill.lock.takeover (left by a crash).',
+  planFix('Prints the current plan; writes nothing.'), true);
+
 export async function runShadowReseedCommand<B extends BrainRef>(args: string[], ctx: ReseedContext<B>): Promise<number> {
   const { opts, seed } = parseReseed(args, ctx.usage, ctx.parseSeedFlags);
   // Under --json stdout carries one document; the steps' own lines go into it as `notes`.
@@ -251,132 +433,29 @@ export async function runShadowReseedCommand<B extends BrainRef>(args: string[],
   // The first check, before the brain is even resolved: a brain on the Rust engine has no shadow identity to resolve.
   if (ctx.engine() === 'rust') return refuse(authoritativeError(), opts.json, top);
   const brain = await ctx.resolveBrain();
-  const found = gather(brain);
-  if (!found.ok) {
-    return refuse(refusal(found.reason, `The reseed is refused: ${found.message}. Nothing was changed.`, found.fix, userFix(found.message, found.user)), opts.json, top);
-  }
-  const facts = found.facts;
-  const { plan, hash } = reseedPlan(brain, facts);
-
-  const required = 2 * allocatedBytes(facts.oldStore);
-  const stats = (ctx.statfs ?? ((p: string) => statfsSync(p)))(brain.dir);
-  const free = Number(stats.bavail) * Number(stats.bsize);
-  if (free < required) return refuse(diskError(free, required, required / 2, brain.key), opts.json, top);
-
-  if (opts.plan || !opts.yes) {
-    if (opts.json) ctx.out(JSON.stringify({ plan_hash: hash, plan, resuming: facts.resuming !== null, free_bytes: free, required_bytes: required, retired_to: shown(brain.key, 'retired', '<date-time>') }, null, 2));
-    else {
-      ctx.out(`Reseed plan for brain ${plan.brain} (${plan.primary_engine}): the old seed ${plan.old_seed_id} is replaced by a new one.`);
-      if (facts.resuming) ctx.out(`  an earlier reseed stopped after it moved the old store aside (${shown(brain.key, 'retired', facts.resuming.retired)}); this run clears the partial new store and seeds again from the start`);
-      plan.steps.forEach((s, i) => ctx.out(`  ${i + 1}. ${s}`));
-      ctx.out(`  free disk ${free} bytes; the floor is ${required} bytes (twice the old store on disk)`);
-      ctx.out(`plan_hash: ${hash}`);
-      ctx.out(`To run it: ${COMMAND} --yes --expect ${hash} [--budget-minutes <n|none>] [--batch-rows <n>]`);
-    }
-    return opts.plan ? 0 : 3;
-  }
-  if (opts.expect !== hash) return refuse(planChangedError(hash, opts.expect), opts.json, top);
+  const first = assess(brain, ctx);
+  if (!first.ok) return refuse(first.error, opts.json, top);
+  if (opts.plan || !opts.yes) return printPlan(brain, first, opts, ctx);
+  if (opts.expect !== first.hash) return refuse(planChangedError(first.hash, opts.expect), opts.json, top);
 
   const steps = ctx.steps(brain);
-  // Still before the first change: a store another process holds (the shadow child is the expected holder while shadow mode is on), the addon and the brain.
-  const probe = await steps.probeStore();
-  if (probe.kind === 'no_addon') {
-    return refuse(refusal('addon_unavailable', `The reseed is refused: the Rust engine addon cannot be loaded (${probe.detail}), so a new seed could not be written. Nothing was changed.`,
-      'Run gbrain doctor to check the installed addon, then run the reseed again.', { argv: ['gbrain', 'doctor', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Read-only: reports the addon state.' }, true), opts.json, top);
-  }
-  // The shadow child holds the store while shadow mode is on: that holder is the one the reseed stops itself.
-  const childHolds = facts.shadowWasOn && readShadowState(brain.dir)?.enabled === true;
-  if (probe.kind === 'held' && !childHolds) {
-    return refuse(refusal('store_held', `The reseed is refused: another process holds the Rust store (${store(brain.key)}). Nothing was changed.`,
-      'Stop the process that holds it (a running seed, reconcile, drill or serving process), wait 30 seconds, then run the same command again.', planFix('Prints the current plan; writes nothing.'), true), opts.json, top);
-  }
-  const openCode = await steps.openBrain();
-  if (openCode !== null) {
-    return refuse(refusal('brain_unopenable', `The reseed is refused: the brain could not be opened (${openCode}), so a new seed could not be read. Nothing was changed.`,
-      `${openCode === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then ' : 'Fix the brain connection, then '}run the same command again.`, planFix('Prints the current plan; writes nothing.'), true), opts.json, top);
-  }
-
-  // The first change: the progress file, so a stopped run is run again with this same hash.
-  const retiredName = facts.resuming?.retired ?? retiredEntry(brain.dir, ctx.now());
+  const run: Run = { ctx, steps, brain, opts, seed, io, top, notes, facts: first.facts, hash: first.hash, journal: first.facts.journal };
+  // The checks that need no lock run first, so a refusal here leaves the directory exactly as it was; they run again under the lock.
+  const early = await precheck(run);
+  if (early !== null) return early;
+  const release = steps.lock();
+  if (!release) return refuse(lockHeldError(), opts.json, top);
   try {
-    mkdirSync(join(brain.dir, 'retired'), { recursive: true, mode: 0o700 });
-    writeJournal(brain.dir, { version: 1, plan_hash: hash, brain: brain.key, old_seed_id: facts.oldSeedId, shadow_was_on: facts.shadowWasOn, settings: facts.settings, retired: retiredName, started_at: ctx.now().toISOString() });
-  } catch (e) {
-    const code = (e as { code?: unknown })?.code;
-    return refuse(refusal('state_unwritable', `The reseed is refused: its progress file could not be written (${typeof code === 'string' ? code : 'unknown'}). Nothing was changed.`,
-      'Check that the shadow directory is writable and the disk is not full, then run the same command again.', planFix('Prints the current plan; writes nothing.'), true), opts.json, top);
+    // What was confirmed is read again under the lock: another reseed or seed may have changed it since.
+    const again = assess(brain, ctx);
+    if (!again.ok) return refuse(again.error, opts.json, top);
+    if (again.hash !== opts.expect) return refuse(planChangedError(again.hash, opts.expect), opts.json, top);
+    run.facts = again.facts;
+    run.journal = again.facts.journal;
+    const late = await precheck(run);
+    if (late !== null) return late;
+    return await runUnderLock(run);
+  } finally {
+    release();
   }
-  const again = `${COMMAND} --yes --expect ${hash}`;
-  const stopped = (why: string): number => { io.err(`engine shadow reseed: ${why}`); io.err(`Run the same command again to carry on: ${again}`); return 1; };
-
-  if (facts.shadowWasOn && !facts.resuming) {
-    if ((await steps.stop(io)) !== 0) return stopped('shadow mode is off, but its writer hooks could not be removed yet, so the old store was not moved.');
-    if (!(await waitForStore(steps, ctx))) return stopped('shadow mode is off, but its child still holds the Rust store, so the old store was not moved (it lets go within 30 seconds).');
-  }
-  const aside = join(brain.dir, 'retired', retiredName);
-  if (!facts.resuming) {
-    mkdirSync(aside, { recursive: true, mode: 0o700 });
-    // The store first and seed.json last: a run that dies between them still has seed.json, so it reads as not moved yet and carries on.
-    for (const name of ['store', 'seed.json']) if (existsSync(join(brain.dir, name))) renameSync(join(brain.dir, name), join(aside, name));
-    io.out(`engine shadow reseed: moved the old Rust store and seed.json to ${shown(brain.key, 'retired', retiredName)}/; nothing was deleted.`);
-  } else if (existsSync(join(brain.dir, 'store')) && !(await steps.clearPartialStore(io))) {
-    return stopped('the partial store from the stopped seed could not be cleared (see above).');
-  }
-
-  let code: number;
-  try {
-    // Under --json the seed's own document is not printed: the final document carries its record.
-    code = await steps.seed({ json: opts.json, budgetMs: seed.budgetMs, batchRows: seed.batchRows }, opts.json ? { out: () => undefined, err: io.err } : io);
-  } catch (e) {
-    io.err(`engine shadow reseed: the new seed stopped. The old store is kept under ${shown(brain.key, 'retired', retiredName)}/. Run the same command again to seed from the start: ${again}`);
-    throw e;
-  }
-  if (code !== 0) {
-    io.err(`engine shadow reseed: the new seed did not finish. The old store is kept under ${shown(brain.key, 'retired', retiredName)}/, and the new seed starts again from the start when you run the same command: ${again}`);
-    io.err('To give the seed more time, add --budget-minutes <n> (0 or none means no limit) to that command.');
-    return code;
-  }
-  const record = readSeedRecord(brain.dir);
-  // The record of what ran goes next to the old store; the reseed is over, so a later reseed reads a fresh directory.
-  try { renameSync(journalPath(brain.dir), join(aside, 'reseed.json')); } catch { /* the progress file is already gone */ } // silent-read-ok: a missing progress file after a finished seed loses nothing
-  let startedAgain = false;
-  if (facts.shadowWasOn && facts.settings) {
-    const startCode = await steps.start(facts.settings, io);
-    if (startCode !== 0) {
-      io.err('engine shadow reseed: the new seed is finished, but shadow mode did not start again. Run gbrain engine shadow start --plan, then gbrain engine shadow start --yes --expect <plan_hash> (the recorded settings are in state.json).');
-      return 1;
-    }
-    startedAgain = true;
-  }
-  const settingsLine = facts.shadowWasOn && facts.settings ? `; shadow mode is on again (sample rate ${facts.settings.sample_rate}, write sample rate ${facts.settings.write_sample_rate}, queue bound ${facts.settings.queue_bound})` : '; shadow mode stays off';
-  if (opts.json) {
-    ctx.out(JSON.stringify({
-      reseeded: true, plan_hash: hash, old_seed_id: facts.oldSeedId, new_seed_id: record?.seed_id ?? null, new_seed: record, retired_to: shown(brain.key, 'retired', retiredName),
-      shadow: { was_on: facts.shadowWasOn, started_again: startedAgain, settings: facts.settings }, notes,
-    }, null, 2));
-  } else {
-    ctx.out(`Reseeded brain ${brain.key}: new seed ${record?.seed_id ?? '(unknown)'}${settingsLine}.`);
-    ctx.out(`  the old store and seed.json (seed ${facts.oldSeedId}) are kept in ${shown(brain.key, 'retired', retiredName)}/; delete that directory yourself once the new copy has proven itself`);
-  }
-  return 0;
-}
-
-/** A `retired/` entry name that does not exist yet: the date and time (UTC) the reseed began, with a counter on a clash. */
-function retiredEntry(dir: string, at: Date): string {
-  const base = at.toISOString().replace(/\.\d+Z$/, 'Z').replace(/[:]/g, '');
-  for (let n = 1; ; n++) {
-    const name = n === 1 ? base : `${base}-${n}`;
-    if (!existsSync(join(dir, 'retired', name))) return name;
-  }
-}
-
-/** After `stop` the shadow child lets go of the store within about 30 seconds; the reseed polls for it once a second, bounded. */
-async function waitForStore(steps: ReseedSteps, ctx: Pick<ReseedContext, 'sleep' | 'storeWaitMs'>): Promise<boolean> {
-  const sleep = ctx.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
-  const polls = Math.ceil((ctx.storeWaitMs ?? 60_000) / 1000);
-  for (let i = 0; i <= polls; i++) {
-    if ((await steps.probeStore()).kind !== 'held') return true;
-    if (i < polls) await sleep(1000);
-  }
-  return false;
 }

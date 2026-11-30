@@ -22,7 +22,7 @@ import { OperationError } from '../core/ops/contract.ts';
 import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
 import { buildBenchStatus, renderBenchStatus } from '../shadow/bench.ts';
 import { BENCH_DOCS, importBenchReceipt, sanitizeText } from '../shadow/bench-receipt.ts';
-import type { DrillDeps, DrillReason } from '../shadow/drill.ts';
+import { takeDrillLockForDelete, type DrillDeps, type DrillReason } from '../shadow/drill.ts';
 import type { FetchDeps } from '../shadow/eval-gates.ts';
 import { renderEvidenceStatus } from '../shadow/evidence.ts';
 import { renderFollowStatus } from '../shadow/follow-status.ts';
@@ -68,6 +68,8 @@ export interface EngineShadowDeps {
   /** Test seams for `reseed`: the free-space reading of the shadow directory's volume, and the wait between store probes after `stop`. */
   statfs?: (path: string) => { bavail: number | bigint; bsize: number | bigint };
   sleep?: (ms: number) => Promise<void>;
+  /** Test seam for `reseed`: runs after each step of a run; throwing from it stops the run there, the way a crash would. */
+  reseedAfterStep?: (step: import('./engine-shadow-reseed.ts').ReseedStep) => void | Promise<void>;
 }
 
 const HELP = `gbrain engine shadow — compare the Rust engine against this brain's reads, off the request path
@@ -305,7 +307,7 @@ export async function runEngineShadow(args: string[], deps: EngineShadowDeps = {
     if (sub === 'status') return await status(brain, flags(rest, ['--json'], 'status').has('--json'), out, now);
     if (sub === 'stop') return await stopWithDrillLock(brain, flags(rest, ['--delete'], 'stop').has('--delete'), deps, out, err, now);
     if (sub === 'report') return report(brain, flags(rest, ['--json'], 'report').has('--json'), out, now);
-    if (sub === 'seed') return await seed(brain, parseSeed(rest, deps.env ?? process.env), deps, out, err, now);
+    if (sub === 'seed') return await seedWithLock(brain, parseSeed(rest, deps.env ?? process.env), deps, out, err, now);
     if (sub === 'drill') return await drillCommand(brain, flags(rest, ['--json', '--backup', '--evals'], 'drill'), deps, out, err);
     if (sub === 'reconcile') return await reconcileCommand(brain, flags(rest, ['--json', '--full'], 'reconcile').has('--json'), deps, out, err);
     throw new UsageError(`Unknown engine shadow subcommand: ${sub}`);
@@ -557,21 +559,25 @@ async function reseedCommand(args: string[], deps: EngineShadowDeps, out: (l: st
     return openRustStore(addon, path);
   });
   return await runShadowReseedCommand(args, {
-    out, err, now, statfs: deps.statfs, sleep: deps.sleep,
+    out, err, now, statfs: deps.statfs, sleep: deps.sleep, afterStep: deps.reseedAfterStep,
     engine: () => (deps.config ?? (() => loadConfig()))()?.engine ?? null,
     resolveBrain: () => resolveBrain(deps),
     parseSeedFlags: a => { const o = parseSeed(a, env); return { json: o.json, budgetMs: o.budgetMs, batchRows: o.batchRows }; },
     usage: m => new UsageError(m),
     steps: brain => ({
-      async probeStore() {
-        if (!existsSync(join(brain.dir, 'store'))) return { kind: 'absent' };
+      lock: () => {
+        const done = takeDrillLockForDelete(brain.dir);
+        return done ? () => done(false) : null;
+      },
+      async holdStore() {
+        if (!existsSync(join(brain.dir, 'store'))) return { probe: { kind: 'absent' }, release: async () => undefined };
         const load = await loadAddon();
-        if (!load.ok) return { kind: 'no_addon', detail: `${load.code}: ${load.reason}` };
+        if (!load.ok) return { probe: { kind: 'no_addon', detail: `${load.code}: ${load.reason}` }, release: async () => undefined };
         try {
-          await (await openStore(load.addon, join(brain.dir, 'store'))).close();
-          return { kind: 'free' };
+          const handle = await openStore(load.addon, join(brain.dir, 'store'));
+          return { probe: { kind: 'free' }, release: () => handle.close() };
         } catch (e) {
-          return { kind: (e as { code?: unknown } | null)?.code === 'rust_store_locked' ? 'held' : 'unreadable' };
+          return { probe: { kind: (e as { code?: unknown } | null)?.code === 'rust_store_locked' ? 'held' : 'unreadable' }, release: async () => undefined };
         }
       },
       async openBrain() {
@@ -658,6 +664,16 @@ async function bench(args: string[], deps: EngineShadowDeps, out: (l: string) =>
     const name = e instanceof Error ? e.name : 'Error';
     return await refuseBench(benchRefusal('internal_error', `unexpected ${name} while importing the receipt: ${sanitizeText(e instanceof Error ? e.message : e, 160)}; nothing else was changed`, 'Rerun the same command once with --json; if it fails again, report it with the command and this message.'), json, out, err);
   }
+}
+
+/** `seed` under the shadow directory's exclusive lock (the drill lock), so no seed, reseed, drill or delete runs beside it. */
+async function seedWithLock(
+  brain: { key: string; dir: string; engine: string }, opts: SeedOpts, deps: EngineShadowDeps,
+  out: (l: string) => void, err: (l: string) => void, now: () => Date,
+): Promise<number> {
+  const done = takeDrillLockForDelete(brain.dir);
+  if (!done) { err('engine shadow: another seed, reseed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was written.'); return 1; }
+  try { return await seed(brain, opts, deps, out, err, now); } finally { done(false); }
 }
 
 async function seed(
@@ -911,7 +927,7 @@ function renderSeed(r: SeedRecord, path: string, out: (l: string) => void): void
 /** `stop`; with `--delete` it first takes the drill lock (made if no drill has run yet), so a delete never runs under a restore drill and no first drill starts under it: it refuses (exit 1) and changes nothing. The lock is held until the shadow is gone. */
 async function stopWithDrillLock(brain: { key: string; dir: string; engine: string }, del: boolean, deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date): Promise<number> {
   if (!del) return stop(brain, del, deps, out, err, now);
-  const done = (await import('../shadow/drill.ts')).takeDrillLockForDelete(brain.dir);
+  const done = takeDrillLockForDelete(brain.dir);
   if (!done) { err(`engine shadow: drill_running: ${DRILL_FIX.drill_running} Nothing was stopped or deleted.`); return 1; }
   let deleted = false;
   try { const code = await stop(brain, del, deps, out, err, now); deleted = true; return code; } finally { done(deleted); }

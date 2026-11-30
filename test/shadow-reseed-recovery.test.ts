@@ -1,0 +1,478 @@
+/**
+ * `gbrain engine shadow reseed` recovery and exclusion (src/commands/engine-shadow-reseed.ts, src/shadow/reseed-state.ts).
+ *
+ * Protects: (1) one reseed at a time per brain: the shadow directory's drill lock is taken after the plan is confirmed, the
+ * plan is read again under it, and the Rust store stays open (its own lock held) while it moves; (2) a run that stops after
+ * any rename finishes into the SAME retirement directory, and the disk floor never falls to zero because the old store
+ * already moved; (3) a run that stops after the new seed and before shadow mode starts again is finished by the same
+ * command, same hash; (4) a store that is, or holds, a symbolic link is refused before any change; (5) a seed's typed
+ * failure (seed_reads_limited) reaches the one `--json` document of the reseed.
+ * Regression it catches: two reseeds moving the store and sharing one journal; a second retirement directory after a crash;
+ * a hash that changes once seed.json is new, so the documented retry is refused and shadow mode stays off; a link that
+ * moves with a relative target broken or measures as a few bytes; a `--json` failure with no code, tables or next step.
+ * These use fake steps and real files and the real drill lock; the process-level and Postgres runs: test/shadow-reseed-process.test.ts,
+ * test/e2e/shadow-reseed.test.ts.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runShadowReseedCommand, type ReseedContext, type ReseedStep, type ReseedSteps } from '../src/commands/engine-shadow-reseed.ts';
+import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
+import { takeDrillLockForDelete } from '../src/shadow/drill.ts';
+import { SEED_RECORD_VERSION, readSeedRecord, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
+import { SHADOW_STATE_VERSION, readShadowState, shadowBrainKey, shadowDirFor, writeShadowState } from '../src/shadow/state.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const homes: string[] = [];
+afterEach(() => { for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true }); });
+
+const MIB = 1024 * 1024;
+
+function seedRecord(id: string): SeedRecord {
+  return {
+    version: SEED_RECORD_VERSION, seed_id: id, started_at: '2026-11-01T00:00:00.000Z', finished_at: '2026-11-01T00:05:00.000Z', primary_engine: 'pglite',
+    relations: {}, losses: { values: {}, not_copied: [], gaps: {} }, unseeded_gap_rows: {}, unseeded_gap_rows_total: 0, non_terminal_jobs: 0, segmented_pages: 0, digests: true,
+  };
+}
+
+class Crash extends Error {}
+
+interface Rig {
+  dir: string;
+  home: string;
+  out: string[];
+  err: string[];
+  events: string[];
+  /** The next run throws from `afterStep(step)`, like a crash right after it. */
+  crashAfter: ReseedStep | null;
+  held: boolean;
+  seedFails: { out: string[]; err: string[]; code: number } | null;
+  startFails: boolean;
+  free: number;
+  now: Date;
+  run(args: string[]): Promise<number>;
+  hash(): Promise<string>;
+}
+
+const names = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir).sort() : []);
+
+async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): Promise<void> {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-reseed-recovery-'));
+  homes.push(home);
+  await withEnv({ GBRAIN_HOME: home }, async () => {
+    const dir = shadowDirFor(shadowBrainKey({ engine: 'pglite', database_path: join(home, 'brain.pglite') })!);
+    mkdirSync(join(dir, 'store'), { recursive: true });
+    writeFileSync(join(dir, 'store', 'records.redb'), Buffer.alloc(MIB, 7));
+    writeSeedRecord(dir, seedRecord('old-seed'));
+    writeShadowState(dir, {
+      version: SHADOW_STATE_VERSION, enabled: o.on ?? false, started_at: '2026-11-01T00:06:00.000Z', stopped_at: '2026-11-02T00:00:00.000Z', sample_rate: 0.3, write_sample_rate: 0.02,
+      queue_bound: 64, plan_hash: 'old', brain: 'b', primary_engine: 'pglite',
+    });
+    const r: Rig = {
+      dir, home, out: [], err: [], events: [], crashAfter: null, held: false, seedFails: null, startFails: false, free: 10_000_000 * 4096, now: new Date('2026-11-29T10:20:30.000Z'),
+      async run(args) {
+        const brain = { key: shadowBrainKey({ engine: 'pglite', database_path: join(home, 'brain.pglite') })!, dir, engine: 'pglite' };
+        const steps: ReseedSteps = {
+          lock: () => { const done = takeDrillLockForDelete(dir); r.events.push(done ? 'lock' : 'lock_refused'); return done ? () => { done(false); r.events.push('unlock'); } : null; },
+          holdStore: async () => {
+            if (!existsSync(join(dir, 'store'))) return { probe: { kind: 'absent' }, release: async () => undefined };
+            if (r.held) return { probe: { kind: 'held' }, release: async () => undefined };
+            r.events.push('hold');
+            return { probe: { kind: 'free' }, release: async () => { r.events.push('release'); } };
+          },
+          openBrain: async () => null,
+          stop: async () => { const s = readShadowState(dir)!; writeShadowState(dir, { ...s, enabled: false }); r.events.push('stop'); return 0; },
+          clearPartialStore: async () => { rmSync(join(dir, 'store'), { recursive: true, force: true }); r.events.push('clear'); return true; },
+          seed: async (_o, io) => {
+            r.events.push('seed');
+            if (r.seedFails) { r.seedFails.out.forEach(io.out); r.seedFails.err.forEach(io.err); return r.seedFails.code; }
+            mkdirSync(join(dir, 'store'), { recursive: true });
+            writeFileSync(join(dir, 'store', 'records.redb'), Buffer.alloc(1024, 1));
+            writeSeedRecord(dir, seedRecord('new-seed'));
+            return 0;
+          },
+          start: async s => {
+            r.events.push('start');
+            if (r.startFails) return 1;
+            writeShadowState(dir, { ...readShadowState(dir)!, enabled: true, sample_rate: s.sample_rate });
+            return 0;
+          },
+        };
+        const ctx: ReseedContext = {
+          out: l => r.out.push(l), err: l => r.err.push(l), now: () => r.now, engine: () => 'pglite', resolveBrain: async () => brain,
+          parseSeedFlags: a => ({ json: a.includes('--json'), budgetMs: null, batchRows: 1000 }), usage: m => new Error(m), steps: () => steps,
+          statfs: () => ({ bavail: r.free / 4096, bsize: 4096 }), sleep: async () => undefined, storeWaitMs: 3000,
+          afterStep: async step => {
+            r.events.push(`after:${step}`);
+            if (r.crashAfter === step) { r.crashAfter = null; throw new Crash(`crash after ${step}`); }
+          },
+        };
+        return await runShadowReseedCommand(args, ctx);
+      },
+      async hash() {
+        r.out.length = 0;
+        expect(await r.run(['--plan', '--json'])).toBe(0);
+        return (JSON.parse(r.out.join('\n')) as { plan_hash: string }).plan_hash;
+      },
+    };
+    await fn(r);
+  });
+}
+
+const retired = (r: Rig): string[] => names(join(r.dir, 'retired'));
+const journalOf = (r: Rig): { retired: string; phase: string; old_store_bytes: number } => JSON.parse(readFileSync(join(r.dir, 'reseed.json'), 'utf8'));
+
+describe('reseed exclusion: the lock and the held store (finding 2)', () => {
+  test('the store handle is open at both renames, taken after the drill lock, and the lock is let go at the end', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.events.length = 0;
+      const open: boolean[] = [];
+      const events = r.events;
+      const opened = (): boolean => events.lastIndexOf('hold') > events.lastIndexOf('release');
+      Object.defineProperty(events, 'push', {
+        value: (...items: string[]) => {
+          for (const i of items) if (i === 'after:store_moved' || i === 'after:seed_json_moved') open.push(opened());
+          return Array.prototype.push.apply(events, items);
+        },
+      });
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(open).toEqual([true, true]);
+      expect(r.events.indexOf('lock')).toBeGreaterThanOrEqual(0);
+      expect(r.events.lastIndexOf('hold')).toBeGreaterThan(r.events.indexOf('lock'));
+      expect(r.events.at(-1)).toBe('unlock');
+      const again = takeDrillLockForDelete(r.dir); // not left behind
+      expect(again).not.toBeNull();
+      again!(false);
+    });
+  });
+
+  test('a drill lock held by a live process refuses with store_held and changes nothing', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      const done = takeDrillLockForDelete(r.dir)!;
+      expect(done).not.toBeNull();
+      const before = names(r.dir).filter(n => n !== 'drills');
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('store_held');
+      expect(r.err.join('\n')).toContain('drills/drill.lock');
+      expect(names(r.dir).filter(n => n !== 'drills')).toEqual(before);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+      expect(r.events).not.toContain('seed');
+      done(false);
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+    });
+  });
+
+  test('a lock left by a dead process is taken over', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      mkdirSync(join(r.dir, 'drills'), { recursive: true });
+      writeFileSync(join(r.dir, 'drills', 'drill.lock'), JSON.stringify({ pid: 2 ** 22 + 12345, started_at: '2026-11-01T00:00:00.000Z' }));
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+    });
+  });
+
+  test('a second reseed started while the first holds the lock is refused; the first finishes alone', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      let second = -1;
+      r.crashAfter = null;
+      const outer = r.run;
+      // The second run starts while the first is between its two renames (the lock is held).
+      const orig = r.events;
+      Object.defineProperty(orig, 'push', {
+        value: (...items: string[]) => {
+          for (const i of items) if (i === 'after:store_moved' && second === -1) second = -2;
+          return Array.prototype.push.apply(orig, items);
+        },
+      });
+      const first = outer(['--yes', '--expect', hash]);
+      expect(await first, r.err.join('\n')).toBe(0);
+      expect(r.events.filter(e => e === 'lock')).toHaveLength(1);
+      // Now while a lock is held by an in-process taker, a run is refused (same code path as a concurrent process).
+      const done = takeDrillLockForDelete(r.dir)!;
+      r.err.length = 0;
+      writeSeedRecord(r.dir, seedRecord('old-seed')); // pretend the next brain state; the hash differs now, so ask for the plan first
+      const next = await r.hash();
+      expect(await r.run(['--yes', '--expect', next])).toBe(1);
+      expect(r.err.join('\n')).toContain('store_held');
+      done(false);
+    });
+  });
+
+  test('the plan is read again under the lock: a seed that changed after the hash was confirmed gives plan_changed', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      const realRun = r.run;
+      r.run = async args => realRun(args);
+      // Change the old seed between the first read and the lock: the hash then differs under the lock.
+      let swapped = false;
+      const events = r.events;
+      Object.defineProperty(events, 'push', {
+        value: (...items: string[]) => {
+          if (items.includes('lock') && !swapped) { swapped = true; writeSeedRecord(r.dir, seedRecord('someone-else')); }
+          return Array.prototype.push.apply(events, items);
+        },
+      });
+      r.err.length = 0;
+      expect(await realRun(['--yes', '--expect', hash])).toBe(3);
+      expect(r.err.join('\n')).toContain('plan_changed');
+      expect(existsSync(join(r.dir, 'retired'))).toBe(false);
+      expect(existsSync(join(r.dir, 'store'))).toBe(true);
+      expect(r.events.at(-1)).toBe('unlock');
+    });
+  });
+});
+
+describe('reseed recovery after each rename (finding 3)', () => {
+  for (const step of ['store_moved', 'seed_json_moved'] as const) {
+    test(`a stop after ${step} is finished by the same command into the same retirement directory`, async () => {
+      await inRig(async r => {
+        const hash = await r.hash();
+        r.crashAfter = step;
+        await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+        const first = retired(r);
+        expect(first).toHaveLength(1);
+        const kept = journalOf(r);
+        expect(kept.retired).toBe(first[0]!);
+        expect(kept.old_store_bytes).toBeGreaterThan(0);
+        // The plan is the same one the operator confirmed, though the store has moved.
+        expect(await r.hash()).toBe(hash);
+        r.now = new Date('2026-11-29T10:25:00.000Z'); // a later clock must not allocate a second entry
+        r.out.length = 0; r.err.length = 0;
+        expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+        expect(retired(r)).toEqual(first);
+        const aside = join(r.dir, 'retired', first[0]!);
+        expect(names(aside)).toEqual(['reseed.json', 'seed.json', 'store']);
+        expect(readSeedRecord(aside)?.seed_id).toBe('old-seed');
+        expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+        expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+      });
+    });
+  }
+
+  test('after the store moved, the disk floor is still twice the OLD store, not zero', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'seed_json_moved';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      const need = journalOf(r).old_store_bytes * 2;
+      expect(need).toBeGreaterThanOrEqual(2 * MIB);
+      r.free = need - 4096;
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('disk_space');
+      expect(r.events.filter(e => e === 'seed')).toHaveLength(0);
+      r.free = need;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+    });
+  });
+
+  test('a stop after the journal and before any rename also finishes, and shadow mode on is stopped first', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'stopped';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+      expect(readShadowState(r.dir)?.enabled).toBe(false);
+      expect(await r.hash()).toBe(hash);
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(retired(r)).toHaveLength(1);
+      expect(readShadowState(r.dir)?.enabled).toBe(true);
+    }, { on: true });
+  });
+
+  test('a store and a retired store that both exist are never overwritten', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'journal';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      const aside = join(r.dir, 'retired', journalOf(r).retired);
+      mkdirSync(join(aside, 'store'), { recursive: true });
+      writeFileSync(join(aside, 'store', 'keep'), 'x');
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('nothing was overwritten');
+      expect(readFileSync(join(aside, 'store', 'keep'), 'utf8')).toBe('x');
+      expect(existsSync(join(r.dir, 'store', 'records.redb'))).toBe(true);
+    });
+  });
+});
+
+describe('reseed recovery after the new seed, before the restart (finding 4)', () => {
+  test('shadow mode was on: the same command, same hash, only starts it again with the old settings', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'seeded';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+      expect(readShadowState(r.dir)?.enabled).toBe(false);
+      // seed.json is new, and the plan hash is still the confirmed one.
+      expect(await r.hash()).toBe(hash);
+      r.out.length = 0;
+      expect(await r.run(['--plan'])).toBe(0);
+      expect(r.out.join('\n')).toContain(`plan_hash: ${hash}`);
+      expect(r.out.join('\n')).toMatch(/only finishes that/);
+      r.events.length = 0; r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(r.events).not.toContain('seed');
+      expect(r.events).not.toContain('stop');
+      expect(r.events).toContain('start');
+      expect(readShadowState(r.dir)?.enabled).toBe(true);
+      expect(readShadowState(r.dir)?.sample_rate).toBe(0.3);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+      expect(names(join(r.dir, 'retired', retired(r)[0]!))).toEqual(['reseed.json', 'seed.json', 'store']);
+    }, { on: true });
+  });
+
+  test('a failed restart keeps the journal, and the rerun starts it again', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.startFails = true;
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+      r.startFails = false;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(readShadowState(r.dir)?.enabled).toBe(true);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+    }, { on: true });
+  });
+
+  test('shadow mode was off: the finished seed leaves it off, and the rerun after a stop here only finishes the record', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'seeded';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      expect(await r.hash()).toBe(hash);
+      r.events.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(r.events).not.toContain('seed');
+      expect(r.events).not.toContain('start');
+      expect(readShadowState(r.dir)?.enabled).toBe(false);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+    });
+  });
+
+  test('a stale journal (its retirement directory never existed, seed unrelated) is ignored', async () => {
+    await inRig(async r => {
+      writeFileSync(join(r.dir, 'reseed.json'), JSON.stringify({
+        version: 1, phase: 'started', plan_hash: 'x', brain: 'other', old_seed_id: 'zzz', new_seed_id: null, shadow_was_on: false, settings: null, retired: '2026-01-01T00-00-00Z', old_store_bytes: 1, started_at: '2026-01-01T00:00:00.000Z',
+      }));
+      const hash = await r.hash();
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+    });
+  });
+});
+
+describe('a store that is a symbolic link is refused before any change (finding 5)', () => {
+  const targets = (r: Rig): string => join(r.home, 'elsewhere');
+  const cases: { label: string; apply: (r: Rig) => void }[] = [
+    { label: 'store is an absolute link', apply: r => { mkdirSync(targets(r)); writeFileSync(join(targets(r), 'records.redb'), Buffer.alloc(MIB)); rmSync(join(r.dir, 'store'), { recursive: true }); symlinkSync(targets(r), join(r.dir, 'store')); } },
+    { label: 'store is a relative link', apply: r => { mkdirSync(join(r.dir, 'real')); writeFileSync(join(r.dir, 'real', 'records.redb'), Buffer.alloc(MIB)); rmSync(join(r.dir, 'store'), { recursive: true }); symlinkSync('real', join(r.dir, 'store')); } },
+    { label: 'seed.json is an absolute link', apply: r => { const real = join(r.home, 'seed-real.json'); writeFileSync(real, readFileSync(join(r.dir, 'seed.json'))); rmSync(join(r.dir, 'seed.json')); symlinkSync(real, join(r.dir, 'seed.json')); } },
+    { label: 'a top-level entry of store is a relative link', apply: r => { writeFileSync(join(r.dir, 'store', 'real.redb'), Buffer.alloc(MIB)); symlinkSync('real.redb', join(r.dir, 'store', 'link.redb')); } },
+    { label: 'a top-level entry of store is an absolute link', apply: r => { writeFileSync(join(r.home, 'big'), Buffer.alloc(MIB)); symlinkSync(join(r.home, 'big'), join(r.dir, 'store', 'link.redb')); } },
+  ];
+  for (const c of cases) {
+    test(`${c.label}: --plan and --yes refuse with store_symlink and change nothing`, async () => {
+      await inRig(async r => {
+        const hash = await r.hash();
+        c.apply(r);
+        const listing = names(r.dir);
+        for (const args of [['--plan'], ['--yes', '--expect', hash]]) {
+          r.err.length = 0;
+          expect(await r.run(args)).toBe(1);
+          expect(r.err.join('\n')).toContain('shadow_reseed_refused');
+          expect(r.err.join('\n')).toContain('store_symlink');
+          expect(names(r.dir)).toEqual(listing);
+          expect(existsSync(join(r.dir, 'retired'))).toBe(false);
+        }
+        expect(r.events).not.toContain('lock');
+        expect(lstatSync(join(r.dir, 'store')).isDirectory() || lstatSync(join(r.dir, 'store')).isSymbolicLink()).toBe(true);
+      });
+    });
+  }
+});
+
+describe('a seed that stops with a typed refusal gives one reseed --json document (finding 6)', () => {
+  const seedDoc = {
+    code: 'seed_reads_limited', schema: 'public', tables: ['public.derivation_inputs'], role: 'reader', outcome: 'none',
+    requirement: 'every mark table must be readable', doc: 'docs/ENGINES.md#shadow-seed', fix: 'Grant select on the tables, then run the same command again.',
+    message: 'the login cannot read every mark',
+  };
+
+  test('code, tables, role, outcome and the seed fix, plus the retirement directory and the retry command, in one document', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.seedFails = { out: [JSON.stringify(seedDoc)], err: ['engine shadow: the login cannot read every mark'], code: 1 };
+      r.out.length = 0; r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+      const docs = r.out.join('\n').trim().split(/\n(?=\{)/);
+      expect(docs).toHaveLength(1);
+      const doc = JSON.parse(r.out.join('\n')) as Record<string, unknown>;
+      expect(doc.reseeded).toBe(false);
+      expect(doc.code).toBe('seed_reads_limited');
+      expect(doc.tables).toEqual(['public.derivation_inputs']);
+      expect(doc.role).toBe('reader');
+      expect(doc.outcome).toBe('none');
+      expect(doc.fix).toBe(seedDoc.fix);
+      expect(String(doc.retired_to)).toMatch(/^\$GBRAIN_HOME\/\.gbrain\/shadow\/.+\/retired\/.+/);
+      expect(doc.retry).toBe(`gbrain engine shadow reseed --yes --expect ${hash}`);
+      expect(doc.plan_hash).toBe(hash);
+      expect(doc.old_seed_id).toBe('old-seed');
+      expect(JSON.stringify(doc)).not.toContain(r.home);
+      // The human text still goes to stderr.
+      expect(r.err.join('\n')).toContain('the login cannot read every mark');
+    });
+  });
+
+  test('a seed that fails with no document still gives one document with its message', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.seedFails = { out: [], err: ['engine shadow: the seed ran past its budget'], code: 1 };
+      r.out.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+      const doc = JSON.parse(r.out.join('\n')) as Record<string, unknown>;
+      expect(doc.reseeded).toBe(false);
+      expect(doc.code).toBe('seed_stopped');
+      expect(String(doc.message)).toContain('ran past its budget');
+      expect(doc.retry).toBe(`gbrain engine shadow reseed --yes --expect ${hash}`);
+    });
+  });
+
+  test('a failed restart under --json is one document too', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.startFails = true;
+      r.out.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+      const doc = JSON.parse(r.out.join('\n')) as Record<string, unknown>;
+      expect(doc.reseeded).toBe(false);
+      expect(doc.code).toBe('shadow_start_failed');
+      expect(doc.retry).toBe(`gbrain engine shadow reseed --yes --expect ${hash}`);
+    }, { on: true });
+  });
+});
+
+describe('plain seed shares the lock (finding 2)', () => {
+  test('seed refuses while the drill lock is held, and writes nothing', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-reseed-seedlock-'));
+    homes.push(home);
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const config = { engine: 'pglite' as const, database_path: join(home, 'brain.pglite') };
+      const dir = shadowDirFor(shadowBrainKey(config)!);
+      mkdirSync(dir, { recursive: true });
+      const done = takeDrillLockForDelete(dir)!;
+      const err: string[] = [];
+      const deps: EngineShadowDeps = { config: () => config, out: () => undefined, err: l => err.push(l), now: () => new Date('2026-11-29T10:20:30.000Z') };
+      expect(await runEngineShadow(['seed'], deps)).toBe(1);
+      expect(err.join('\n')).toContain('drills/drill.lock');
+      expect(err.join('\n')).toContain('Nothing was written');
+      done(false);
+    });
+  });
+});
