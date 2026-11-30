@@ -20,7 +20,8 @@
  *      it), and still refuses the whole read, by name, when one id names a page the caller may not read, live or
  *      soft-deleted, or a page a purge hid for re-derivation;
  *    - a page a purge hid for re-derivation and then hard-deleted (deletePage, or a concept rebuild) between the read and the
- *      re-derivation check does not come back either: a page that is gone at the check is left out;
+ *      re-derivation check does not come back either: a page that is gone at the check is left out, and the marks are
+ *      read before the pages are read again, so a page deleted between the two is left out by its mark;
  *    - a local caller's call over the same served client runs with the arguments it sent.
  * 2. Fails on: a server that refuses `readGuestRefPages` to a remote caller (red 2: a remote get_page of a guest note
  *    fails with engine_capability_missing), that runs it with the privacy flag or sources the client sent, or that
@@ -139,6 +140,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`served guest-note
     expect((await owner.softDeleteDerivedPages([id['default:notes/race']!], 'default')).length).toBe(1);
     await owner.markNeedsRederive('pages', [String(id['default:notes/race'])], 'default', null, 'purge: synthetic', [String(id['default:notes/race'])]);
     expect(await owner.pageAwaitsRederive(id['default:notes/race']!)).toBe(true);
+    await owner.putPage('notes/race-late', NOTE('notes/race-late', 'Guest text of notes/race-late.', { topic: 'hidden-until-rederived' }), { sourceId: 'default' });
+    id['default:notes/race-late'] = Number((await owner.getPage('notes/race-late', { sourceId: 'default' }) as { id: number }).id);
+    expect((await owner.softDeleteDerivedPages([id['default:notes/race-late']!], 'default')).length).toBe(1);
+    await owner.markNeedsRederive('pages', [String(id['default:notes/race-late'])], 'default', null, 'purge: synthetic', [String(id['default:notes/race-late'])]);
     await addMember(owner, 'dana-member');
     await setOwner(owner, 'dana-member');
     await addMember(owner, 'alice-example');
@@ -207,6 +212,33 @@ for (const route of ['env', 'config'] as const) describeAddon(`served guest-note
       const out = await asAlice(() => settle(conn.request('call', 'readGuestRefPages', [[raceId, id['default:notes/open']!], [], false])));
       expect({ purged, answer: slugsOf(out) }).toEqual({ purged: 1, answer: ['default:notes/open'] });
     } finally { spy.mockRestore(); }
+  });
+
+  test('a page hidden for re-derivation and deleted after the read\'s own page check still does not come back', async () => {
+    const raceId = id['default:notes/race-late']!;
+    const read = owner.readGuestRefPages.bind(owner);
+    const refs = owner.listPageRefsByIds.bind(owner);
+    let afterRead = false;
+    let deleted = 0;
+    const readSpy = spyOn(owner, 'readGuestRefPages').mockImplementation(async (...args: Parameters<RustEngine['readGuestRefPages']>) => {
+      const rows = await read(...args);
+      afterRead = true;
+      return rows;
+    });
+    // The page is deleted just after the check reads which pages are still there, so only its mark can leave it out.
+    const refsSpy = spyOn(owner, 'listPageRefsByIds').mockImplementation(async (...args: Parameters<RustEngine['listPageRefsByIds']>) => {
+      const rows = await refs(...args);
+      if (afterRead && deleted === 0 && rows.some(row => Number(row.id) === raceId)) {
+        await owner.deletePage('notes/race-late', { sourceId: 'default' });
+        deleted = (await refs([raceId])).length === 0 ? 1 : -1;
+      }
+      return rows;
+    });
+    try {
+      const conn = servedConnectionOf(client) as unknown as Conn;
+      const out = await asAlice(() => settle(conn.request('call', 'readGuestRefPages', [[raceId, id['default:notes/open']!], [], false])));
+      expect({ deleted, answer: slugsOf(out) }).toEqual({ deleted: 1, answer: ['default:notes/open'] });
+    } finally { readSpy.mockRestore(); refsSpy.mockRestore(); }
   });
 
   test('a local caller\'s call over the served client runs with the arguments it sent', async () => {
