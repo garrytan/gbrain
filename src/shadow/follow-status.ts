@@ -19,6 +19,7 @@ import { readSeedRecord, RESEED_STEPS } from './seed.ts';
 import { writeSampleRate, type ShadowState } from './state.ts';
 import { readFaults } from './ledger.ts';
 import { outstandingReceipts, readWriteSnapshot } from './write-compare.ts';
+import { readQualifyingWrites, type QualifyingWrites } from './write-bar.ts';
 
 export interface ProbeRecord {
   state: 'pass' | 'fail' | 'not_run'; checked_at: string | null; server_version: string | null; collation: string | null; mismatches: number;
@@ -246,6 +247,8 @@ export interface FollowStatus {
     legacy_lines?: number;
     /** Write windows a crash of the serving process lost (`write_window_lost`): the samples they held are of unknown number, booked as one loss each and never compared or counted toward the write bar. State stays `capability_missing` for the rest of the epoch. */
     write_windows_lost?: number;
+    /** The brain's qualifying write calls by day (write-bar.ts), the source of criterion 5's bar; null when unreadable or holding fewer calls than were compared. */
+    qualifying_writes: QualifyingWrites | null;
   };
   fingerprints: { checked_rows: number; mismatches: number; relation_level_fact_writes?: number; probe: ProbeRecord };
   seed: { seed_id: string | null; finished_at: string | null; unseeded_gap_rows_total: number | null };
@@ -325,6 +328,7 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
       ...(legacy ? { legacy_lines: legacy } : {}),
       ...(windowsLost ? { write_windows_lost: windowsLost } : {}),
       ...(writes ? { capability_missing_by_family: writes.capability_missing_by_family, uncomparable_by_reason: writes.uncomparable_by_reason } : {}),
+      qualifying_writes: readQualifyingWrites(dir, now, (writes?.comparable ?? 0) + (writes?.unexplained_difference ?? 0)),
     },
     fingerprints: {
       checked_rows: counted?.fingerprints.checked_rows ?? 0, mismatches: counted?.fingerprints.mismatches ?? 0,

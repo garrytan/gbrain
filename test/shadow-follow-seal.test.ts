@@ -35,7 +35,7 @@ const STATE = { version: SHADOW_STATE_VERSION, enabled: true, started_at: 'state
 const RESULT = { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
 const store = (): FollowStore => ({
   replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
-  relationEntries: async () => [], allocatorCheck: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
+  relationEntries: async () => [], allocatorCheck: async () => [], allocatorAdvance: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
   seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never,
 });
 const rpc = (id: number, method: string, args: Record<string, unknown> = {}) => ({ t: 'rpc' as const, id, method, args });

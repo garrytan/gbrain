@@ -37,7 +37,7 @@ import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
 /** The store calls the follower makes; RustStore has them all. */
-export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>;
+export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>;
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -701,6 +701,13 @@ export class FollowChild {
         const checks = await store.allocatorCheck(id, a.primaryMax as Record<string, string | null>);
         file.allocators = { verified: checks.every((c) => c.ok), checked_at: new Date(this.now()).toISOString() };
         // A failed check is on disk, durably, before it is acknowledged, as a failed probe is.
+        if (!file.allocators.verified) this.recorded();
+        return checks;
+      }
+      case 'allocatorAdvance': {
+        // The engine swap (S5b) raises each counter to at least the primary's high-water mark before it compares.
+        const checks = await store.allocatorAdvance(id, a.primaryFloor as Record<string, string | null>);
+        file.allocators = { verified: checks.every((c) => c.ok), checked_at: new Date(this.now()).toISOString() };
         if (!file.allocators.verified) this.recorded();
         return checks;
       }

@@ -30,6 +30,7 @@ import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
 import type { TxScope, WriteSampler } from './write-capture.ts';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
+import { QUALIFYING_WRITE_OPS } from './write-bar.ts';
 
 export interface ShadowSink {
   readonly counters: MirrorCounters;
@@ -41,6 +42,10 @@ export interface ShadowSink {
   token?(): { gen?: number; lsn?: string };
   /** False once mirroring stopped in this process (state off, restart budget spent, privacy pause). */
   active(): boolean;
+  /** Notes one call of a qualifying write member (write-bar.ts): criterion 5's bar counts every call, compared or not. */
+  noteWrite?(op: string): void;
+  /** When the write meter counts (noteWrite); default active(). The warm lane turns read mirroring off but keeps this on. */
+  writesActive?(): boolean;
 }
 
 export interface ShadowWrapperOptions {
@@ -487,7 +492,8 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   const laneConnection = (conn: any): unknown => {
     if (!opts.writes || !conn || typeof conn.transaction !== 'function') return conn;
     const quiet = { ...opts, follow: undefined, onCommittedWrite: undefined };
-    const quietSink: ShadowSink = { ...sink, active: () => false };
+    // Reads pass through on the lane; qualifying writes still reach the write meter while the outer sink is active.
+    const quietSink: ShadowSink = { ...sink, active: () => false, writesActive: () => (sink.writesActive ? sink.writesActive() : sink.active()) };
     return new Proxy(conn, { get: (target, prop) => (prop !== 'transaction' ? Reflect.get(target, prop, target) : function laneTransaction(callback: unknown, ...rest: unknown[]) {
       if (typeof callback !== 'function') return target.transaction(callback, ...rest);
       const scope = opts.writes!.scope(engine, { followed: false }); // the lane's writes are not published to the follower: they do not move the write counter
@@ -505,6 +511,12 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     return kind === 'raw' ? followRaw(ctx, fn) : followWrite(ctx, name, fn);
   };
 
+  /** Counts each call of a qualifying write (outside or inside a transaction) on the write meter; never fails the call. */
+  const countWrite = (name: string, fn: Function): Function => function shadowCountedWrite(this: unknown, ...args: unknown[]) {
+    try { if (sink.writesActive ? sink.writesActive() : sink.active()) sink.noteWrite?.(name); } catch { /* the shadow never fails a call */ }
+    return fn.apply(this, args);
+  };
+
   /** The full wrapping of one engine member: the shadow read or transaction wrapper or the follower's, then the sampler's notes and wrap, the writer observer and the hold point. */
   const compose = (prop: PropertyKey, value: Function, target: E): Function => {
     let wrapped: Function;
@@ -516,6 +528,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     if (scope && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = noted(prop, wrapped, scope, txWrites!.path);
     if (opts.writes && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = opts.writes.wrap(prop, wrapped, { engine, inTransaction, mayWrite, scope, nested: txWrites?.nested });
     if (opts.onCommittedWrite && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = wrapObserved(prop, wrapped);
+    if (sink.noteWrite && typeof prop === 'string' && QUALIFYING_WRITE_OPS.has(prop)) wrapped = countWrite(prop, wrapped);
     if (scope || txWrites?.lane) wrapped = held(prop, wrapped, scope, txWrites?.lane);
     if (prop === 'withReservedConnection' && opts.writes && !inTransaction) { const reserved = wrapped; wrapped = function laneReserved(this: unknown, callback: unknown, ...rest: unknown[]) { return reserved.call(this, typeof callback === 'function' ? (conn: unknown) => (callback as (conn: unknown) => unknown)(laneConnection(conn)) : callback, ...rest); }; }
     return wrapped;

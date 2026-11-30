@@ -25,6 +25,13 @@ export const SWAP_REFUSAL_REASONS = [
   'host_access_changed',
   'fingerprint_semantics_differ',
   'evidence_epoch_changed',
+  'folder_rules_unserved',
+  'remote_access_unserved',
+  'brain_in_use',
+  'verification_incomplete',
+  'checkpoint_unavailable',
+  'swap_not_open',
+  'swap_build_floor',
 ] as const;
 export type SwapRefusalReason = typeof SWAP_REFUSAL_REASONS[number];
 
@@ -62,6 +69,13 @@ export const SWAP_RECOVERY: Readonly<Record<SwapRefusalReason, SwapRecoveryRow>>
   host_access_changed: { class: 'consent', exit: 3, blocker: 'A host would read something different through its planned credential.', authority: KEPT, side_effects: NONE, next: 'ask_user', retry: 'Only with the separate access approval (`--accept-access-change --expect <hash>`).', anchor: `${SWAP_GUIDE}#host_access_changed` },
   fingerprint_semantics_differ: { class: 'unavailable', exit: 1, blocker: 'The fingerprint probe failed: collation or server semantics differ between the engines.', authority: KEPT, side_effects: NONE, next: 'report', retry: 'Never until the engine or the source host changes.', anchor: `${SWAP_GUIDE}#fingerprint_semantics_differ` },
   evidence_epoch_changed: { class: 'retryable', exit: 1, blocker: 'A new shadow evidence epoch opened while the plan was read (between the settled shadow status and the last storage-mode check), so the readiness evidence the plan read is no longer current.', authority: KEPT, side_effects: NONE, next: 'run', retry: 'Up to 3 times, right away: read the plan again; if the epoch keeps changing, report it.', anchor: `${SWAP_GUIDE}#evidence_epoch_changed` },
+  folder_rules_unserved: { class: 'unavailable', exit: 1, blocker: 'The brain has folder rules (.gbrain/access.yml or access rule rows). The Rust engine cannot yet edit them (gbrain access rule add, rm, revert and import refuse on Rust), so a swapped brain could not change who reads what.', authority: KEPT, side_effects: NONE, next: 'report', retry: 'Never until a release serves access rule edits on Rust (row 32b-2).', anchor: `${SWAP_GUIDE}#folder_rules_unserved` },
+  remote_access_unserved: { class: 'unavailable', exit: 1, blocker: 'The brain has an access token, an OAuth client or remote MCP. The swap does not move a brain with remote callers yet: the Rust engine checks bearer tokens, but some remote fact reads refuse by name (RUST_ENGINE.md row 32e-b-5).', authority: KEPT, side_effects: NONE, next: 'report', retry: 'Never until a release lifts this gate. For a brain with an OAuth client, also not until Rust keeps refresh-token families (row OA-1).', anchor: `${SWAP_GUIDE}#remote_access_unserved` },
+  brain_in_use: { class: 'retryable', exit: 1, blocker: 'Another process (a gbrain serve, a shadow-serving process or a running command) holds the brain or its Rust store.', authority: KEPT, side_effects: NONE, next: 'tell_user_to_run', retry: 'Once, after the user stops that process.', anchor: `${SWAP_GUIDE}#brain_in_use` },
+  verification_incomplete: { class: 'unavailable', exit: 1, blocker: 'The final verification could not prove the engines equal: a reconcile pass failed or repaired rows, the allocators or the fingerprint probe did not pass, or the checkpoint no longer matches its digest.', authority: 'The old engine keeps authority; the write fence stays and diagnostics are kept.', side_effects: 'The run stopped at its last persisted state; --status shows it and --resume retries the step.', next: 'run', retry: 'Up to 3 times with --resume; then report the diagnostics.', anchor: `${SWAP_GUIDE}#verification_incomplete` },
+  checkpoint_unavailable: { class: 'unavailable', exit: 1, blocker: 'This build swaps only a PGLite brain, so a Postgres brain has no recovery checkpoint to take; or the disk under the gbrain home has less free space than the brain.', authority: KEPT, side_effects: 'None: the check runs before the checkpoint, the fence or any write.', next: 'tell_user_to_run', retry: 'Never for a Postgres brain in this build; for a PGLite brain, once, after the user frees the space named.', anchor: `${SWAP_GUIDE}#checkpoint_unavailable` },
+  swap_not_open: { class: 'unavailable', exit: 1, blocker: 'The opt-in swap is not open yet: it opens Thu 2026-12-03 00:00 Pacific (2026-12-03T08:00:00Z), after the swap safety checks are in.', authority: KEPT, side_effects: 'None: the check runs before the run record, the checkpoint, the fence or any write.', next: 'report', retry: 'Never before the open time; the plan and `--status` still work.', anchor: `${SWAP_GUIDE}#swap_not_open` },
+  swap_build_floor: { class: 'unavailable', exit: 1, blocker: 'The shadow evidence was recorded by an adapter build older than the swap floor (or its build record is missing), so it does not carry the swap safety fixes.', authority: KEPT, side_effects: 'None: the check runs before the run record, the checkpoint, the fence or any write.', next: 'report', retry: 'Never until a build at or above the floor has shadowed for the readiness window.', anchor: `${SWAP_GUIDE}#swap_build_floor` },
 };
 
 export function planArgv(): string[] { return ['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json']; }
@@ -125,4 +139,14 @@ export function evidenceEpochChangedError(before: string | null, after: string |
     'Read the swap plan again (fix); nothing changed.',
     { reason: 'evidence_epoch_changed', why, docs: row.anchor, detail: `epoch before: ${before ?? 'none'}; epoch after: ${after ?? 'none'}. ${row.authority}`,
       fix: { argv: planArgv(), consent: [], actor: 'agent', requires_exclusive: false, docs: row.anchor, verify: PLAN_VERIFY, why: 'Reads the plan again against the current evidence epoch; nothing is written.' } });
+}
+
+/** A typed `engine_swap_refused` for `reason`, from its recovery row. `detail` names what was measured (never a value). */
+export function swapRefusal(reason: SwapRefusalReason, message: string, why: string, fix?: Action): OperationError {
+  const row = SWAP_RECOVERY[reason];
+  return opError('engine_swap_refused', `The swap is refused: ${message}`, row.retry, {
+    reason, why, docs: row.anchor, detail: row.authority,
+    fix: fix ?? { consent: [], actor: row.next === 'ask_user' || row.next === 'tell_user_to_run' ? 'user' : 'agent', requires_exclusive: false, docs: row.anchor, verify: PLAN_VERIFY, why: row.blocker,
+      ...(row.next === 'ask_user' || row.next === 'tell_user_to_run' ? { user_message: `${message} Nothing changed; the brain stays on its current engine.` } : {}) },
+  });
 }

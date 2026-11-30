@@ -9,11 +9,14 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import type { EngineCapabilities } from '../engine-capabilities.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
+import { swapBlockers, type SwapBlocker } from './gates.ts';
 import { policyInForce, READINESS_POLICY } from './policy.ts';
 import { evaluateReadiness, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
 import { evidenceEpochChangedError, managedStorageError, refreshUnsettledError, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
+import { withStorageModeShareLock } from './storage-lock.ts';
 
 /** Environment variables that can select the current engine or its database (names only; values are never read out). */
 export const ENGINE_SELECTING_ENV = ['GBRAIN_DATABASE_URL', 'DATABASE_URL', 'GBRAIN_HOME', 'GBRAIN_BRAIN_ID'] as const;
@@ -47,8 +50,12 @@ export interface SwapPlan {
   missing_fields: string[];
   refreshes: { unsettled: 0; checked: true };
   routes: { env: string[]; services: ServiceDefinition[] };
+  /** What the Rust engine cannot serve for this brain yet; a run refuses while any is listed (bound into the plan hash). */
+  blockers: SwapBlocker[];
   disk: { path: string; free_bytes: number | null };
   deferred: typeof DEFERRED_TO_S5B;
+  /** The hash of the readiness policy in force (already bound into `plan_hash`); the run record keeps it. */
+  policy_hash: string;
   plan_hash: string;
 }
 
@@ -61,6 +68,12 @@ export interface SwapPlanInputs {
   /** Engine-selecting variable names set on this machine (the caller reads the environment, by name only). */
   envNames?: string[];
   services?: ServiceDefinition[];
+  /** Remote MCP is configured for this brain (the caller reads the config). */
+  remoteMcpConfigured?: boolean;
+  /** The capabilities the Rust engine serves (default: the member table's); tests pass another. */
+  rustServes?: EngineCapabilities;
+  /** The run path only: the last storage-mode read takes the row lock `FOR SHARE` (withStorageModeShareLock) instead of a plain read. `--plan` stays read only. */
+  lockStorageMode?: boolean;
   disk?: { path: string; free_bytes: number | null };
   now?: Date;
   /** Seams for tests only: the wait below is a constant, never a setting. */
@@ -119,10 +132,10 @@ export async function assertNotManaged(engine: BrainEngine): Promise<false> {
 
 /** The plan hash binds what a run would act on and the readiness policy in force (`PolicyInForce.hash`: an override
  * applying or expiring changes it), never volatile readings (time, free space). */
-function planHash(p: Omit<SwapPlan, 'plan_hash'>, policy: string): string {
+function planHash(p: Omit<SwapPlan, 'plan_hash' | 'policy_hash'>, policy: string): string {
   const bound = {
     to: p.to, from: p.from, verdict: p.verdict, reason: p.reason,
-    criteria: p.criteria.map(c => [c.n, c.state]), routes: p.routes, policy,
+    criteria: p.criteria.map(c => [c.n, c.state]), routes: p.routes, blockers: p.blockers.map(b => b.reason), policy,
   };
   return createHash('sha256').update(JSON.stringify(bound)).digest('hex').slice(0, 16);
 }
@@ -130,15 +143,20 @@ function planHash(p: Omit<SwapPlan, 'plan_hash'>, policy: string): string {
 /** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage`, `refresh_unsettled`) before reading any
  * criterion. The storage mode is read again after the settled-status wait (up to SWAP_SETTLE_WAIT_MS): managed storage
  * turned on during the wait refuses, so the override's minimum is never granted from the read made before it. That
- * query is the last thing the plan awaits. The status (a file) and the storage mode (a row) share no snapshot, so the
+ * query is the last thing the plan awaits (on the run path, `lockStorageMode`, it is the `FOR SHARE` read of
+ * `withStorageModeShareLock`, so activation cannot turn managed storage on while the row is read; the lock is released
+ * by the commit, which comes before the epoch check, so nothing is awaited after that check). The status (a file) and the storage mode (a row) share no snapshot, so the
  * epoch file is read once more after it, synchronously: a different epoch id refuses `evidence_epoch_changed`
  * (retryable), so the plan never judges a superseded epoch. The verdict is then computed with no wait, from the one
  * status read it judges (the newest it read). */
 export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs = {}): Promise<SwapPlan> {
   await assertNotManaged(engine);
   await assertRefreshesSettled(engine);
+  const blockers = await swapBlockers(engine, { remoteMcpConfigured: !!deps.remoteMcpConfigured, rustServes: deps.rustServes });
   const status = await readSettledStatus(engine, deps);
-  const managed = await assertNotManaged(engine);
+  const managed = deps.lockStorageMode
+    ? await withStorageModeShareLock(engine, async () => false as const, { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' })
+    : await assertNotManaged(engine);
   // No await from here to the return: the storage mode just read and the epoch id below hold at the verdict.
   if (deps.readEpochId) {
     const before = status?.epoch_id ?? null;
@@ -150,7 +168,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   // storage), so the plan reads no brain identity; a bound override reads as `unknown_brain` here and does not apply.
   const policy = policyInForce(READINESS_POLICY, null, now, { managed });
   const readiness = evaluateReadiness(status, now, policy);
-  const base: Omit<SwapPlan, 'plan_hash'> = {
+  const base: Omit<SwapPlan, 'plan_hash' | 'policy_hash'> = {
     schema_version: 1,
     to: 'rust',
     from: String(engine.kind),
@@ -161,8 +179,9 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
     missing_fields: readiness.missing_fields,
     refreshes: { unsettled: 0, checked: true },
     routes: { env: [...(deps.envNames ?? [])], services: [...(deps.services ?? [])] },
+    blockers,
     disk: deps.disk ?? { path: '', free_bytes: null },
     deferred: DEFERRED_TO_S5B,
   };
-  return { ...base, plan_hash: planHash(base, policy.hash) };
+  return { ...base, policy_hash: policy.hash, plan_hash: planHash(base, policy.hash) };
 }

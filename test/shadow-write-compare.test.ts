@@ -32,6 +32,7 @@ import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
 import { faultsPath, readFaults } from '../src/shadow/ledger.ts';
+import { appendWriteUsage } from '../src/shadow/write-bar.ts';
 import { sampleWeight } from '../src/shadow/supervisor.ts';
 import { droppedWeight, MAX_DROPPED, lostPath, movedOutsideFootprint, owedPath, pageRefs, readOwed, readWriteSnapshot, readWriteTally, recordLost, sampleQualifyingWeight, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -246,6 +247,8 @@ describe('the locked write tally', () => {
     const dir = tmp();
     const { epoch } = tallyOn(dir); saved(dir, epoch);
     const dead = Bun.spawnSync(['true']).pid; // exited and reaped: no such process
+    // The calls behind the 1,001 compared writes, counted before their samples were sent (attach.ts): criterion 5 reads them for its bar.
+    appendWriteUsage(dir, { ts: '2026-11-30T23:00:00.000Z', epoch_id: epoch, ops: { putPage: { offered: 1001 } } as never });
     expect(tallyOn(dir, dead).tally.begin()).toBe(true);
     expect(status(dir).state).toBe('capability_missing'); // until a child recovers it
     const next = tallyOn(dir, process.pid);

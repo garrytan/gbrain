@@ -127,8 +127,9 @@ describe('engine swap --plan', () => {
   });
 
   test.each([
-    [['--to', 'rust'], 'add --plan'],
-    [['--to', 'rust', '--yes', '--expect', 'abc'], 'not supported yet: --yes --expect'],
+    [['--to', 'rust', '--yes'], '--yes needs --expect'],
+    [['--to', 'rust', '--plan', '--resume'], 'Use one of'],
+    [['--to', 'rust', '--bogus'], 'Not a flag of engine swap: --bogus'],
     [['--to', 'postgres', '--plan'], '--to postgres is not available'],
     [['--plan'], '--to (missing) is not available'],
   ])('%j is refused as usage, before the brain is opened', async (args, text) => {
@@ -226,7 +227,9 @@ describe('the swap report names each write type criterion 5 does not compare', (
   const NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';
   const TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
   const sampled = (byFamily: Record<string, unknown>) => ({
-    write_comparisons: { state: 'measured', sample_rate: 1, comparable: 5, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: byFamily },
+    write_comparisons: { state: 'measured', sample_rate: 1, comparable: 5, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: byFamily,
+      // The write bar's call history (write-bar.ts); empty here, so the bar is its floor and 5 compared writes fail it.
+      qualifying_writes: { by_day: {}, first_seen: null } },
   }) as unknown as ShadowStatus;
   const plan = async (doc: ShadowStatus, json: boolean) => {
     const r = await run(['--to', 'rust', '--plan', ...(json ? ['--json'] : [])], { readShadowStatus: async () => doc });
@@ -320,12 +323,14 @@ describe('the swap report names each write type criterion 5 does not compare', (
     const after = { ...named, raw_sql: 2559 + 4263 - Object.values(named).reduce((a, b) => a + b, 0) };
     expect(after.raw_sql).toBeGreaterThan(0);
     const doc = (byFamily: Record<string, number>) => ({
-      write_comparisons: { state: 'measured', sample_rate: 1, comparable: 575, unexplained_difference: 0, uncomparable: 0, capability_missing: 6822, capability_missing_by_family: byFamily },
+      write_comparisons: { state: 'measured', sample_rate: 1, comparable: 575, unexplained_difference: 0, uncomparable: 0, capability_missing: 6822, capability_missing_by_family: byFamily,
+        // 500 qualifying writes a day for 20 days before the real clock the plan reads: the write bar is the 1,000 cap (write-bar.ts).
+        qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10), 500])), first_seen: new Date(Date.now() - 20 * 86_400_000).toISOString() } },
     }) as unknown as ShadowStatus;
     const rows = await Promise.all([before, after].map(async b => ((await plan(doc(b), true)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!));
     for (const row of rows) {
       expect(row.state).toBe('fail');
-      expect(String(row.detail).startsWith('575 of 1000 comparable write comparisons; ')).toBe(true);
+      expect(String(row.detail).startsWith('575 of 1000 compared writes')).toBe(true);
       // Only the not-verified line speaks of the comparable count or the bar, and it says none of these counts toward them.
       expect((row.lines as string[]).filter(l => /comparable|write bar|toward/.test(l))).toEqual([NOT_VERIFIED]);
     }
@@ -450,7 +455,8 @@ describe('the swap report names each write type criterion 5 does not compare', (
 describe('A1: the swap check waits a bounded 60 s for a moment when every sample is settled', () => {
   const BUSY = 'brain busy: no 60 s lull with all samples settled; retry when idle';
   const doc = (unresolved: number) => ({
-    write_comparisons: { state: unresolved ? 'capability_missing' : 'measured', sample_rate: 1, comparable: 5000, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, ...(unresolved ? { unresolved_replays: unresolved } : {}) },
+    write_comparisons: { state: unresolved ? 'capability_missing' : 'measured', sample_rate: 1, comparable: 5000, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, ...(unresolved ? { unresolved_replays: unresolved } : {}),
+      qualifying_writes: { by_day: {}, first_seen: null } },
   }) as unknown as ShadowStatus;
   /** A clock the fake sleep advances: the wait costs no real time. */
   function clockRig() { let t = 1_000_000; const sleeps: number[] = []; return { sleeps, clock: () => t, sleep: async (ms: number) => { sleeps.push(ms); t += ms; } }; }

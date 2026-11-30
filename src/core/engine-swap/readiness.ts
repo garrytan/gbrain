@@ -10,8 +10,9 @@
  * D23 (the maintainer's C1 ruling of 2026-11-19) makes the speed bar gate only turning Rust on by default, not the
  * opt-in swap.
  */
-import { effectiveShadowMin, policyInForce, READINESS_POLICY, shadowMinLine, type PolicyInForce } from './policy.ts';
+import { DEFAULT_SHADOW_MIN_DAYS, effectiveShadowMin, policyInForce, READINESS_POLICY, shadowMinLine, type PolicyInForce, type ReadinessPolicy } from './policy.ts';
 import type { SwapRefusalReason } from './refusals.ts';
+import { describeShortfall, describeWriteBar, writeBar, type QualifyingWrites } from '../../shadow/write-bar.ts';
 
 /** The fields S5a reads; S3 owns the document. Counts are epoch-scoped totals unless the name says otherwise. */
 export interface ShadowStatus {
@@ -47,6 +48,8 @@ export interface ShadowStatus {
     uncomparable_by_reason?: Record<string, number>;
     /** Paths of pending markers (`write-pending.<session>.json`, at most 8): the serving process could not make an owed record durable; status reads no evidence until the step in `PENDING_MARKER_STEP` is done. */
     pending_markers?: string[];
+    /** The brain's qualifying write calls by day (shadow/write-bar.ts): the source of criterion 5's bar. */
+    qualifying_writes?: QualifyingWrites | null;
   };
   fingerprints?: {
     /** Fact rows fingerprinted this epoch; criterion 7 reads no evidence unless it is a count above zero. */
@@ -126,7 +129,6 @@ export const MIN_CLEAN_RECONCILES = 3;
  */
 export const MAX_CLEAN_PASS_AGE_MS = 24 * 3_600_000;
 export const MIN_TOTAL_READS = 10_000;
-export const MIN_WRITE_COMPARISONS = 1_000;
 export const MIN_VECTOR_RECALL = 0.98;
 export const MIN_BENCH_PAIRS = 100;
 
@@ -350,12 +352,18 @@ function uncoveredWriteLines(byFamily: Record<string, unknown>): string[] {
   return [...lines, `other write families sampled: ${other.length ? other.join(', ') : 'none'}`, WRITE_NOT_VERIFIED, WRITE_COVERAGE_LOSS, WRITE_TABLE_LOSS];
 }
 
-function writeComparisons(r: Reader): Check {
+/**
+ * Criterion 5: zero unexplained differences on at least the brain's own write bar of compared writes (write-bar.ts:
+ * min(1000, max(100, window x W)), the window being criterion 1's shadow minimum in force).
+ */
+function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check {
   const out = guarded(r, () => {
     const state = r.s('write_comparisons.state');
     const comparable = r.count('write_comparisons.comparable');
     const unexplained = r.count('write_comparisons.unexplained_difference');
-    if (state === undefined || comparable === undefined || unexplained === undefined) return { state: 'missing', detail: '' };
+    const history = r.get<QualifyingWrites>('write_comparisons.qualifying_writes',
+      v => typeof v === 'object' && v !== null && typeof (v as QualifyingWrites).by_day === 'object' && (v as QualifyingWrites).by_day !== null);
+    if (state === undefined || comparable === undefined || unexplained === undefined || history === undefined) return { state: 'missing', detail: '' };
     // A shadow that cannot compare writes never passes (S3 rule: capability_missing refuses, like a missing field).
     if (state === 'capability_missing') {
       const lostWindows = r.peek<number>('write_comparisons.write_windows_lost');
@@ -366,10 +374,19 @@ function writeComparisons(r: Reader): Check {
       if (num(unsettled) && unsettled > 0) return { state: 'missing', detail: BRAIN_BUSY }; // the swap check already waited for a lull (plan.ts)
       return { state: 'missing', detail: 'no evidence: write_comparisons.state is capability_missing' };
     }
+    const min = effectiveShadowMin(policy, now);
+    const bar = writeBar(history, min.required ? min.days : DEFAULT_SHADOW_MIN_DAYS, now);
+    const how = describeWriteBar(bar);
     const fails: string[] = [];
-    if (comparable < MIN_WRITE_COMPARISONS) fails.push(`${comparable} of ${MIN_WRITE_COMPARISONS} comparable write comparisons`);
+    if (comparable < bar.bar) {
+      fails.push(`${comparable} of ${bar.bar} compared writes`);
+      fails.push(describeShortfall(history, bar, comparable, r.peek<string>('epoch_started_at'), {
+        uncomparable: r.peek<number>('write_comparisons.uncomparable') ?? 0, capability_missing: r.peek<number>('write_comparisons.capability_missing') ?? 0 }, now));
+    }
     if (unexplained > 0) fails.push(`${unexplained} unexplained differences`);
-    return fails.length ? { state: 'fail', detail: fails.join('; ') } : { state: 'pass', detail: `${comparable} comparable, zero unexplained` };
+    return fails.length
+      ? { state: 'fail', detail: `${fails.join('; ')} (${how})` }
+      : { state: 'pass', detail: `${comparable} compared writes, at least ${bar.bar}, zero unexplained (${how})` };
   });
   // The coverage limit rides on every outcome. Only page and link writes are compared; every other write family is capability_missing.
   const byFamily = r.peek<Record<string, number>>('write_comparisons.capability_missing_by_family') ?? {};
@@ -424,7 +441,7 @@ function speed(r: Reader): Check {
 }
 
 /** Where the eval half can first pass: the FINAL file for the Nov 26 tag lands about two days after the tag. */
-const EVAL_GATES_TIMING = 'it can first pass about Sat Nov 28 (the final eval file lands about 2 days after the Nov 26 tag), 3 days before Dec 1';
+const EVAL_GATES_TIMING = 'it can first pass about Sat Nov 28 (the final eval file lands about 2 days after the Nov 26 tag), well before the opt-in swap opens Thu Dec 3';
 
 function drills(r: Reader): Check {
   return guarded(r, () => {
@@ -499,7 +516,7 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
     readCoverage(r),
     zeroCounts(r, [['reads.rust_error_unresolved_7d', 'unresolved rust_error'], ['reads.diverged_unexplained_7d', 'unexplained diverged']]),
     searchArms(r),
-    writeComparisons(r),
+    writeComparisons(r, now, inForce.policy),
     zeroCounts(r, [['privacy_diverged', 'privacy_diverged']]),
     fingerprintsAndAllocators(r),
     speed(r),

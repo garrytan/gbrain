@@ -19,6 +19,7 @@ import { closeAllOwedAtExit, OWED_WINDOW_MS, OWED_WINDOW_SAMPLES, ShadowSupervis
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { carriesKnownLoss, holdBlocker, owedPath, pendingPath, readOwed, readWriteSnapshot, readWriteTally, unfoldedLines, WINDOW_BLOCKER_PREFIX, WINDOW_LOST_REASON, writeOwed, writeTallyPath, WriteTally, type OwedRecord } from '../src/shadow/write-compare.ts';
 import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
+import { appendWriteUsage } from '../src/shadow/write-bar.ts';
 import * as writeCompare from '../src/shadow/write-compare.ts';
 import * as fsm from 'node:fs';
 
@@ -521,6 +522,8 @@ describe('OWC F4: a lost window is always countable, even when the reason map is
     const dir = tmp(); const { epoch } = tallyOn(dir);
     const others = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`reason_${i}`, 1]));
     passing(dir, epoch, { uncomparable: 64, uncomparable_by_reason: others });
+    // The calls behind the 1,001 compared writes, counted before their samples were sent (attach.ts): criterion 5 reads them for its bar.
+    appendWriteUsage(dir, { ts: '2026-11-30T23:00:00.000Z', epoch_id: epoch, ops: { putPage: { offered: 1001 } } as never });
     writeOwed(dir, { v: 2, session: 'w1', serving_pid: deadPid(), child_pid: deadPid(), owed: 1, closed: false, child_exited: false, open_until: 1 });
     const booked = ownerPass(dir, epoch);
     expect(booked[WINDOW_LOST_REASON]).toBe(1); expect(booked.other).toBeUndefined(); expect(Object.keys(booked)).toHaveLength(65);
