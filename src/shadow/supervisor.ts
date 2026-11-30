@@ -54,6 +54,8 @@ export interface ShadowSupervisorOptions {
   stateCheckMs?: number;
   /** Bytes of write samples that may be staged or in the pipe, handed to it and not yet flushed, before a new sample is refused (the caller counts it `send_shed`). */
   maxBufferedBytes?: number;
+  /** Bytes of control lines (rpc, cancel, answer, seal and watermark lines) that may be in the pipe beyond the data budget (default 1 MiB): the child stays controllable while it reads nothing, and this room is bounded too. */
+  maxControlBytes?: number;
   /** Bytes of lines of every kind that may be staged behind an owed write (default twice `maxBufferedBytes`): past it a new line is refused whatever it is, so a failing owed write cannot grow memory. */
   maxStagedBytes?: number;
   /** Seam for tests: how long a failed owed write waits before its retry (default 100 ms). */
@@ -91,6 +93,17 @@ export const askCode = (error: unknown): string => {
 
 export { sampleWeight };
 
+/** The `t` of an NDJSON line the serving process writes (every producer puts it first), or '' for a line that is not one. */
+const lineType = (line: string): string => /^\{"t":"([a-z_]+)"/.exec(line)?.[1] ?? '';
+/**
+ * Lines that let the serving process control the child, or that carry an obligation: they are small, never replaceable, and have a byte room of their own (`maxControlBytes`)
+ * so a full data budget cannot starve them. A seal and a watermark line keep what the follower owes the reconciler.
+ */
+const CONTROL_LINES: ReadonlySet<string> = new Set(['rpc', 'cancel', 'answer', 'seal', 'watermark']);
+
+/** A line handed to the pipe whose write callback has not fired. `control` marks a line counted against the control room. */
+interface FlightEntry { bytes: number; weight: number; control: boolean }
+
 /** Supervisors with a running child: a process that exits with one still unflushed loses lines (Bun drops what its pipe holds), so the exit hook closes each one's owed record with the exact count for the child to compare. */
 const liveSupervisors = new Set<ShadowSupervisor>();
 let exitWatched = false;
@@ -123,12 +136,16 @@ export class ShadowSupervisor implements MirrorTransport {
   private nextRequestId = 0;
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   /** Lines handed to the pipe whose write callback has not fired (flow control and the drain wait only: Bun fires a callback before and after the bytes are really in the kernel pipe, so it never says what the child received). */
-  private readonly flight = new Set<{ bytes: number; weight: number }>();
+  private readonly flight = new Set<FlightEntry>();
   private sampleBytes = 0;
+  /** Bytes of the control lines in `flight`: they have a room of their own, so the data budget is what is left (`flightBytes - sampleBytes - controlBytes`). */
+  private controlBytes = 0;
+  /** The newest `stats` line that arrived while the data budget was spent: counters are cumulative, so it replaces the one before it and goes out when the pipe drains. */
+  private pendingStats: string | null = null;
   /** Bytes of every line in `flight` (lines of every kind; `sampleBytes` is the part that is write samples), so a child that is not reading yet (a slow store open) cannot make the serving process hold mirrored reads without bound. */
   private flightBytes = 0;
   /** Lines accepted but not yet handed to the pipe, in order: a sample waits here for its owed record (and every line behind it, so order holds). */
-  private staged: Array<{ line: string; entry: { bytes: number; weight: number } }> = [];
+  private staged: Array<{ line: string; entry: FlightEntry }> = [];
   private stagedBytes = 0;
   private flushScheduled = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -159,7 +176,7 @@ export class ShadowSupervisor implements MirrorTransport {
   constructor(opts: ShadowSupervisorOptions) {
     this.o = {
       now: Date.now, minBackoffMs: 1_000, maxBackoffMs: 60_000, maxRestarts: 5, restartWindowMs: 10 * 60_000, healthyMs: 5 * 60_000,
-      hangMs: 60_000, stateCheckMs: 30_000, maxBufferedBytes: 8 * 1024 * 1024, maxStagedBytes: 0, retryMs: 100, writeOwed, drainMs: 2_000, owedWindowMs: OWED_WINDOW_MS,
+      hangMs: 60_000, stateCheckMs: 30_000, maxBufferedBytes: 8 * 1024 * 1024, maxControlBytes: 1024 * 1024, maxStagedBytes: 0, retryMs: 100, writeOwed, drainMs: 2_000, owedWindowMs: OWED_WINDOW_MS,
       ...opts,
     };
     if (!this.o.maxStagedBytes) this.o.maxStagedBytes = 2 * this.o.maxBufferedBytes;
@@ -189,18 +206,27 @@ export class ShadowSupervisor implements MirrorTransport {
     const stdin = this.child.stdin;
     if (!stdin || stdin.destroyed || !stdin.writable) return false;
     if (stdin.writableLength > this.o.maxBufferedBytes) return false;
-    // Under Bun `writableLength` reads 0 and `drain` never fires while megabytes are queued, so the pipe is watched through the write callbacks. A write sample over the budget of samples still in
-    // the pipe is refused (the caller counts it `send_shed`); `write()` returning false is "queued", not "refused". Other lines (follower lines, answers) are never refused for size; a mirrored read is, once the pipe holds more than the budget in lines that are not write samples.
+    // Under Bun `writableLength` reads 0 and `drain` never fires while megabytes are queued, so the pipe is watched through the write callbacks. `write()` returning false is \"queued\", not \"refused\". Every kind of line is bounded
+    // by what the pipe holds, because a child that is still opening its store reads nothing yet heartbeats for hours, and the serving process must not grow with it:
+    // a write sample over the budget of samples still in the pipe is refused (the caller counts it `send_shed`);
+    // a control line (rpc, cancel, answer, seal, watermark) has a room of its own, so the child stays controllable when the data budget is spent;
+    // every other line (a mirrored read, a follower apply or depth line, stats) is refused once the pipe holds more than the budget of them, which is what keeps a refused apply owed to the reconciler (the follower's apply_shed path);
+    // a stats line is replaced, not refused: only the newest waits in memory, and it goes out when the pipe drains.
     const weight = sampleWeight(line);
     if (weight > 0 && this.closing) return false; // a close is in doubt: the accepted count is fixed until one is durable; the refused sample is counted `send_shed` by the caller, like one the pipe refused
     if (weight > 0 && this.sampleBytes > this.o.maxBufferedBytes) return false;
-    // A mirrored read is a sample of the primary's traffic, never owed: once the pipe holds more than the budget in lines that are not write samples (a child that is still opening its store reads nothing, yet heartbeats, so the watchdog never clears it) the caller sheds it.
-    if (weight === 0 && this.flightBytes - this.sampleBytes > this.o.maxBufferedBytes && line.startsWith('{"t":"read"')) return false;
+    const type = weight === 0 ? lineType(line) : '';
+    const control = weight === 0 && CONTROL_LINES.has(type);
+    if (control) { if (this.controlBytes > this.o.maxControlBytes) return false; }
+    else if (weight === 0 && this.flightBytes - this.sampleBytes - this.controlBytes > this.o.maxBufferedBytes) {
+      if (type !== 'stats') return false;
+      this.pendingStats = line; return true;
+    }
     // Lines wait behind a staged one, whatever they are, so order holds; behind a failing owed write that wait is bounded for lines of every kind, not for samples alone.
     if (this.staged.length > 0 && this.stagedBytes > this.o.maxStagedBytes) return false;
-    const entry = { bytes: line.length, weight };
+    const entry: FlightEntry = { bytes: line.length, weight, control };
     if (weight === 0 && this.staged.length === 0) {
-      this.flight.add(entry); this.flightBytes += entry.bytes;
+      this.flight.add(entry); this.flightBytes += entry.bytes; if (control) this.controlBytes += entry.bytes;
       try { stdin.write(line, () => this.forget(entry)); } catch { this.forget(entry); return false; }
       return true;
     }
@@ -211,7 +237,7 @@ export class ShadowSupervisor implements MirrorTransport {
       if (this.windowOpen) windowed = true;
       else if (this.staged.length === 0 && !this.retryTimer && !this.closedRecord && !this.childExited) { if (!this.openWindow()) return false; windowed = true; }
     }
-    this.flight.add(entry); this.flightBytes += entry.bytes; if (weight > 0) this.sampleBytes += entry.bytes;
+    this.flight.add(entry); this.flightBytes += entry.bytes; if (weight > 0) this.sampleBytes += entry.bytes; if (control) this.controlBytes += entry.bytes;
     this.staged.push({ line, entry }); this.stagedBytes += line.length;
     this.acceptedWeight += weight; this.acceptedQualifying += sampleQualifyingWeight(line);
     if (!windowed) { if (weight === 0 && this.windowOpen) return true; this.scheduleFlush(); return true; } // a line that is no sample waits behind the window's samples for its close (order holds)
@@ -407,10 +433,12 @@ export class ShadowSupervisor implements MirrorTransport {
     (this.keptTimer as { unref?: () => void }).unref?.();
   }
 
-  private forget(entry: { bytes: number; weight: number }): void {
+  private forget(entry: FlightEntry): void {
     if (!this.flight.delete(entry)) return;
     this.flightBytes -= entry.bytes;
     if (entry.weight > 0) this.sampleBytes -= entry.bytes;
+    if (entry.control) this.controlBytes -= entry.bytes;
+    if (this.pendingStats !== null && this.child && !this.disabledReason && this.flightBytes - this.sampleBytes - this.controlBytes <= this.o.maxBufferedBytes) { const stats = this.pendingStats; this.pendingStats = null; this.send(stats); } // the pipe drained: the newest counters go out (before the drain waiters are woken, so a drain waits for them)
     if (this.flight.size === 0) for (const wake of [...this.drainWaiters]) wake();
   }
 
@@ -427,6 +455,7 @@ export class ShadowSupervisor implements MirrorTransport {
 
   /** Lines that never reached the pipe (the child is gone or stopped) are forgotten here; the owed record already counts them, so the session's child books them as lost. */
   private dropStaged(): void {
+    this.pendingStats = null; // before the forgets below: a replaced or stopped child is sent nothing
     const lines = this.staged; this.staged = []; this.stagedBytes = 0;
     for (const { entry } of lines) this.forget(entry);
     this.endWindow();
@@ -537,7 +566,8 @@ export class ShadowSupervisor implements MirrorTransport {
       });
       this.child = child;
       this.stdinRef = child.stdin as never;
-      this.dropStaged(); this.oweDirty = false; this.markerStray = false; this.session = session; this.acceptedWeight = 0; this.acceptedQualifying = 0; this.owedWritten = ''; this.childExited = false; this.closedRecord = false;
+      this.dropStaged(); this.flight.clear(); this.flightBytes = 0; this.sampleBytes = 0; this.controlBytes = 0; // the pipe of an earlier child is gone with it: its unfired callbacks must not count against the new one
+      this.oweDirty = false; this.markerStray = false; this.session = session; this.acceptedWeight = 0; this.acceptedQualifying = 0; this.owedWritten = ''; this.childExited = false; this.closedRecord = false;
       liveSupervisors.add(this); watchProcessExit();
       this.controlBuffer = '';
       this.lastHeartbeat = this.spawnedAt = this.o.now();

@@ -23,6 +23,7 @@ import { MirrorQueue, newMirrorCounters, type CapturedRead } from '../src/shadow
 import { managedFilesystemDatastorePath, registerManagedFilesystemEngine } from '../src/core/persistence/filesystem-guard.ts';
 import { SHADOW_READ_MEMBERS } from '../src/shadow/reads.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown } from '../src/shadow/report.ts';
+import { ShadowFollower } from '../src/shadow/follower.ts';
 import { closeAllOwedAtExit, sampleWeight, ShadowSupervisor } from '../src/shadow/supervisor.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { ensureEpoch } from '../src/shadow/evidence-epoch.ts';
@@ -1227,7 +1228,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     h.done();
   });
 
-  test('a child that never reads (a slow open): mirrored reads are shed once the bytes in the pipe reach the bound, answers and follower lines are still accepted, and reads flow again when the pipe drains', async () => {
+  test('a child that never reads (a slow open): mirrored reads and follower applies are shed once the bytes in the pipe reach the bound, answers are still accepted, and reads flow again when the pipe drains', async () => {
     const h = harness({ maxBufferedBytes: 1_000 });
     const read = (i: number): string => `{"t":"read","id":${i},"pad":"${'r'.repeat(80)}"}\n`; // 100 bytes
     let accepted = 0; let refused = 0;
@@ -1238,10 +1239,74 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     expect(held).toBeLessThanOrEqual(1_100);
     expect(h.sup.send(read(999))).toBe(false); // still shed
     expect(h.sup.send('{"t":"answer","id":1,"ok":true}\n')).toBe(true); // an answer to the child's own request is never refused for size
-    expect(h.sup.send('{"t":"apply","n":1}\n')).toBe(true); // nor is a follower line
+    expect(h.sup.send('{"t":"apply","n":1}\n')).toBe(false); // a follower apply is bounded too (round 3): the follower books it apply_shed and the reconciler repairs it
     expect(h.sup.send(read(1_000))).toBe(false);
     h.children[0]!.flush(); // the child read what was in the pipe
     expect(h.sup.send(read(1_001))).toBe(true);
+    h.done();
+  });
+
+  // Round 3, A1: the pipe byte bound covers every kind of line, not only mirrored reads.
+  const stubPrimary = () => {
+    const tx = { executeRaw: async (sql: string) => (sql.includes('pg_attribute') ? [{ name: 'id', type: 'integer', category: 'N', collatable: false, generated: false }] : []) };
+    return { pauseMs: 0, read: async (fn: (t: unknown, q: unknown) => Promise<unknown>) => fn(tx, async () => []), close: async () => {} } as never;
+  };
+  const statsLine = (n: number): string => `{"t":"stats","at":${n},"pid":1,"counters":{"attempted":${n}}}\n`;
+
+  test('A1: a replacement child that stops reading cannot make the serving process hold unbounded follower applies, and every refused apply is still owed to the reconciler', async () => {
+    const h = harness({ maxBufferedBytes: 2_000, maxControlBytes: 500, minBackoffMs: 0, maxBackoffMs: 0 });
+    const lost: string[] = [];
+    const plan = { relations: [{ relation: 'tags', key: ['id'] }], carried: [], not_copied: [], gap_columns: [] };
+    const f = new ShadowFollower({ reads: stubPrimary(), send: (l) => h.sup.send(l), rpc: (async () => plan) as never, onLost: (r) => lost.push(r) });
+    const batch = (seq: number) => ({ seq, committed_at: seq, items: [{ kind: 'rows' as const, relation: 'tags', selector: { id: String(seq) }, before_keys: [0, 1, 2, 3].map((n) => [String(seq * 10 + n)]) }] });
+    f.publish(batch(1)); await f.settle(); // primes the plan cache against the first child
+    h.children[0]!.emit('exit', 1, null); // the child is replaced by one whose store open is slow: it reads nothing
+    const before = h.children.length;
+    for (let seq = 2; seq <= 80; seq++) { f.publish(batch(seq)); await f.settle(); }
+    expect(h.children.length).toBe(before + 1);
+    const child = h.children.at(-1)!;
+    const size = (lines: string[]): number => lines.reduce((n, l) => n + l.length, 0);
+    const applies = child.held.map((x) => x.line).filter((l) => l.includes('"t":"apply"'));
+    const everything = child.held.map((x) => x.line);
+    const biggest = Math.max(...applies.map((l) => l.length));
+    expect(size(applies)).toBeLessThanOrEqual(2_000 + biggest); // the bound plus the one line that crossed it, not 79 applies
+    expect(size(everything)).toBeLessThanOrEqual(2_000 + 500 + 2 * biggest); // and the control room (watermarks) is bounded as well
+    expect(lost).toContain('apply_shed'); // a refused apply reports its loss at once ...
+    expect(f.idle()).toBe(false); // ... and the follower still owes the watermark
+    child.flush(); // the child reads again
+    f.publish(batch(81)); await f.settle();
+    expect(child.writes.some((l) => l.includes('"t":"watermark"') && l.includes('"reason":"apply_shed"'))).toBe(true); // the obligation reached the child
+    h.done();
+  });
+
+  test('A1: stats lines are replaceable: while the pipe is full only the newest waits in memory, and it goes out when the pipe drains', async () => {
+    const h = harness({ maxBufferedBytes: 1_000 });
+    const read = (i: number): string => `{"t":"read","id":${i},"pad":"${'r'.repeat(80)}"}\n`;
+    for (let i = 0; i < 30; i++) h.sup.send(read(i));
+    const child = h.children[0]!;
+    const heldBefore = child.held.length;
+    for (let n = 1; n <= 200; n++) expect(h.sup.send(statsLine(n))).toBe(true); // accepted: a later line replaces it
+    expect(child.held.length).toBe(heldBefore); // none of them entered the pipe
+    expect(child.writes.some((l) => l.includes('"t":"stats"'))).toBe(false);
+    child.flush();
+    const sent = child.writes.filter((l) => l.includes('"t":"stats"'));
+    expect(sent).toEqual([statsLine(200)]); // one line, the newest: the counters are cumulative
+    h.done();
+  });
+
+  test('A1: control lines keep a reserve of their own when the data budget is spent, and the reserve is bounded too', async () => {
+    const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500 });
+    const read = (i: number): string => `{"t":"read","id":${i},"pad":"${'r'.repeat(80)}"}\n`;
+    for (let i = 0; i < 30; i++) h.sup.send(read(i));
+    expect(h.sup.send(read(99))).toBe(false); // data is over its budget
+    expect(h.sup.send('{"t":"cancel","id":3}\n')).toBe(true);
+    expect(h.sup.send('{"t":"answer","id":1,"ok":true}\n')).toBe(true);
+    expect(h.sup.send('{"t":"rpc","id":4,"method":"state","args":{}}\n')).toBe(true);
+    let accepted = 0;
+    for (let i = 0; i < 100; i++) if (h.sup.send(`{"t":"rpc","id":${i},"method":"state","args":{"pad":"${'c'.repeat(60)}"}}\n`)) accepted++;
+    expect(accepted).toBeLessThanOrEqual(8); // 500 bytes of reserve plus the line that crossed it
+    h.children[0]!.flush();
+    expect(h.sup.send('{"t":"cancel","id":5}\n')).toBe(true);
     h.done();
   });
 
