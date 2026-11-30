@@ -16,16 +16,19 @@
  *      loop, and a list left out reads the grant;
  *    - a page-id read refuses a page in a source outside the claim's grant even when the page policy lets the caller read
  *      it, except a default-source core page (always_load) for a caller with no allowlist (the core block a bound caller
- *      reads in process); any other default-source page stays refused;
- *    - the private-slug probe takes at most 64 slugs and checks the (granted source, slug) pairs in batches of at most
- *      1024, so one call cannot make the owner build every pair of a long list and a wide grant at once;
+ *      reads in process); any other default-source page stays refused; the core check reads the named pages only, so a
+ *      readable core page after 200 private core pages still reads, and an ordinary page is refused without a core list;
+ *    - the private-slug probe takes at most 64 slugs of at most 4096 bytes each, and checks the (granted source, slug)
+ *      pairs in batches of at most 1024 pairs and 1 MiB of slugs, so one call cannot make the owner build every pair of
+ *      a long list and a wide grant at once, or copy one long slug across a whole batch;
  *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
  *      whose operator relaxed privacy for remote reads (and holds no member-access restriction) a private page reads as
  *      it does in process; on a brain that hides private pages it never reads.
  * 2. Fails on: a server that answers a call with no claim as "your sources hold readable pages"; that reads the grant in
  *    place of the sources the caller named; that admits a page id outside the grant; that hides a private page from
  *    a remote caller of a relaxed brain while in process it reads; that admits a non-core default page by id to a caller
- *    bound to another source; or that builds the pairs of an unbounded slug list.
+ *    bound to another source; that refuses a readable core page that sorts after the first page of the core list; that
+ *    lists the whole core set to judge one page id; or that builds the pairs of an unbounded slug list or batch.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client); the local answers are the owner's own calls.
  */
@@ -130,10 +133,15 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     await owner.putPage('notes/team', NOTE('Team', 'Team text.'), { sourceId: 'team' });
     // A core page: the default core block a caller bound to another source reads in process (core-memory.ts sessionCoreSources).
     await owner.putPage('notes/core', NOTE('Core', 'Core text.', { always_load: true }), { sourceId: 'default' });
+    // 200 private core pages that sort first, then a readable core page after them (past the core list's first rows).
+    for (let i = 0; i < 200; i++) {
+      await owner.putPage(`notes/c-hidden-${String(i).padStart(3, '0')}`, NOTE('Hidden', 'Hidden text.', { always_load: true, visibility: 'private' }), { sourceId: 'default' });
+    }
+    await owner.putPage('notes/z-core', NOTE('Late core', 'Late core text.', { always_load: true }), { sourceId: 'default' });
     for (const id of BULK) await createRustSource(owner, id, {});
     // A page in the last granted source: its pair falls in the last batch of the private-slug probe.
     await owner.putPage('notes/bulk', NOTE('Bulk', 'Bulk text.'), { sourceId: BULK[BULK.length - 1]! });
-    for (const [key, slug, sourceId] of [['open', 'notes/open', 'default'], ['team', 'notes/team', 'team'], ['core', 'notes/core', 'default']] as const) {
+    for (const [key, slug, sourceId] of [['open', 'notes/open', 'default'], ['team', 'notes/team', 'team'], ['core', 'notes/core', 'default'], ['late', 'notes/z-core', 'default']] as const) {
       ids[key] = Number((await owner.getPage(slug, { sourceId }))!.id);
     }
     // A private page in the trash: the guest marks read admits a deleted page only where the page policy reads it.
@@ -200,6 +208,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     const REFUSED = 'permission_denied:read_out_of_scope';
     expect({
       'a default core page, caller bound to team with no allowlist': await both('readPageDateFieldsByIds', [[ids.core]], BOUND_TEAM, count),
+      'a readable default core page after 200 private ones, caller bound to team': await both('readPageDateFieldsByIds', [[ids.late]], BOUND_TEAM, count),
       'a default core page, caller whose allowlist leaves default out': await both('readPageDateFieldsByIds', [[ids.core]], TEAM_LIST, count),
       'a default core page and a default page, caller bound to team': await both('readPageDateFieldsByIds', [[ids.core, ids.open]], BOUND_TEAM, count),
       'a team page, caller bound to default': await both('readPageDateFieldsByIds', [[ids.team]], BOUND_DEFAULT, count),
@@ -213,6 +222,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       'a team page, caller bound to default': twice(REFUSED),
       'a default page, caller whose allowlist leaves default out': twice(REFUSED),
       'a default core page, caller bound to team with no allowlist': twice(1),
+      'a readable default core page after 200 private ones, caller bound to team': twice(1),
       'a default core page, caller whose allowlist leaves default out': twice(REFUSED),
       'a default core page and a default page, caller bound to team': twice(REFUSED),
       // Only the core block crosses: an ordinary default page is outside a team-bound caller's sources, as in process.
@@ -221,6 +231,45 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       'a team page, no claim': twice(REFUSED),
       'a default page, no claim': twice(REFUSED),
       'a default core page, no claim': twice(REFUSED),
+    });
+  });
+
+  test('the core check of a page-id read reads only the named pages, never the core list', async () => {
+    const lists: unknown[] = [];
+    const orig = owner.listCorePageRows.bind(owner);
+    const spy = spyOn(owner, 'listCorePageRows').mockImplementation((async (...args: Parameters<RustEngine['listCorePageRows']>) => {
+      lists.push(args[0]);
+      return orig(...args);
+    }) as never);
+    let ordinary: unknown;
+    let core: unknown;
+    try {
+      ordinary = await both('readPageDateFieldsByIds', [[ids.open]], BOUND_TEAM, count);
+      core = await both('readPageDateFieldsByIds', [[ids.core]], BOUND_TEAM, count);
+    } finally { spy.mockRestore(); }
+    expect({ ordinary, core, lists: lists.length }).toEqual({ ordinary: twice('permission_denied:read_out_of_scope'), core: twice(1), lists: 0 });
+  });
+
+  test('the private-slug probe bounds each slug, and its batches by bytes as well as pairs', async () => {
+    const LONG = 4096;
+    const long = (i: number) => `notes/${String(i).padStart(3, '0')}-`.padEnd(LONG, 'x');
+    const bytes: number[] = [];
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      bytes.push(args[0].reduce((n, r) => n + Buffer.byteLength(r.slug, 'utf8'), 0));
+      return orig(...args);
+    }) as never);
+    let tooLong: unknown;
+    let full: unknown;
+    const list = Array.from({ length: 64 }, (_, i) => long(i));
+    try {
+      tooLong = await both('readPrivateOnlySlugs', [['notes/open', `${long(0)}y`], { sourceIds: ['default', ...BULK] }], BULK_CLAIM, sorted);
+      full = await both('readPrivateOnlySlugs', [list, { sourceIds: ['default', ...BULK] }], BULK_CLAIM, sorted);
+    } finally { spy.mockRestore(); }
+    expect({ tooLong, full, batches: bytes.length > 0 && bytes.every(n => n <= 1 << 20) }).toEqual({
+      tooLong: twice('permission_denied:slug_too_long'),
+      full: twice([...list].sort()),
+      batches: true,
     });
   });
 
