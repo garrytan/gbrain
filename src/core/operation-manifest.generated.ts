@@ -127,7 +127,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "facet": {
         "type": "string",
-        "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, other); no entity: your own profile.",
+        "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.",
         "fullSurfaceOnly": true
       }
     },
