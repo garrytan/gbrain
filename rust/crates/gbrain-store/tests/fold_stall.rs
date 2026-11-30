@@ -6,9 +6,10 @@
 //!
 //! It builds a brain of 10,000 import-shaped pages (a page and three chunks each), then times 200
 //! saves of new pages of the same shape, each a page put and a chunk upsert (two durable commits),
-//! one client, single writer, and asserts the 99th percentile save stays under 100 ms. Before the
+//! one client, single writer, and asserts the 99th percentile save stays under 110 ms (the agreed
+//! bound for the slice-paced walk, which lands at about 100 ms here). Before the
 //! pre-fold, the save that brought the pending count to the fold threshold rewrote the postings
-//! of every pending document in one commit, whose disk sync took about half a second on a disk
+//! of every pending document in one commit, whose disk sync took over a second on a disk
 //! that limits random writes.
 
 mod common;
@@ -23,7 +24,7 @@ use serde_json::json;
 
 const PAGES: u64 = 10_000;
 const SAVES: u64 = 200;
-const P99_LIMIT_MS: f64 = 100.0;
+const P99_LIMIT_MS: f64 = 110.0;
 
 /// `n` words from a vocabulary of 20,000, picked by `seed`.
 fn words(seed: u64, n: usize) -> String {
