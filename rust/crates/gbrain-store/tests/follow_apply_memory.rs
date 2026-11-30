@@ -361,6 +361,51 @@ fn many_rows_taking_one_key_keep_each_holder_once() {
     );
 }
 
+/// Many movers onto one key held by many entries: the checks may hold the rows and the distinct
+/// keys, not a position for each pair of mover and holder.
+const MANY_DUPLICATES: u32 = 10_000;
+const MANY_MOVERS: u32 = 1_000;
+/// Under the 80 MB that a position per pair takes (1,000 x 10,000 x 8 bytes), over what the holders
+/// themselves need (about 750 bytes each).
+const PAIR_BUDGET: usize = 24 * 1024 * 1024;
+
+#[test]
+fn many_movers_onto_many_holders_keep_no_entry_per_pair() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new("follow-apply-pairs");
+    let s = store_with_links(&dir, MANY_MOVERS);
+    let rows: Vec<SeedRow> = (0..MANY_DUPLICATES)
+        .map(|_| link_row("900000", "100", "101", "shared"))
+        .collect();
+    let digests: Vec<DigestInput> = (0..MANY_DUPLICATES)
+        .map(|j| digest(0x4000_0000 + j))
+        .collect();
+    s.import_relation_with_digests(SEED, "links", rows, &digests)
+        .unwrap();
+    let moved: Vec<_> = (0..MANY_MOVERS)
+        .map(|n| {
+            (
+                KeyInput {
+                    sort: sort_of(n),
+                    key: [("id".to_owned(), (1_000 + n).to_string())].into(),
+                },
+                link_row(&(1_000 + n).to_string(), "100", "101", "shared"),
+                digest(n),
+            )
+        })
+        .collect();
+    let keys: Vec<_> = moved.iter().map(|m| m.0.clone()).collect();
+    let rows: Vec<_> = moved.iter().map(|m| m.1.clone()).collect();
+    let digests: Vec<_> = moved.iter().map(|m| m.2.clone()).collect();
+    let (growth, result) =
+        heap_growth(|| s.replace_relation_rows(SEED, "links", 1, &keys, &rows, &digests));
+    drop(result);
+    assert!(
+        growth < PAIR_BUDGET,
+        "{MANY_MOVERS} rows taking one key held by {MANY_DUPLICATES} entries grew the heap by {growth} bytes"
+    );
+}
+
 /// Peak heap growth and time of one page delete over `GBRAIN_FOLLOW_BENCH_LINKS` link entries, in the
 /// process that built the store. Its read cache is already warm, so this shows what the scan itself
 /// holds; the fresh-process bench below shows the peak memory with the cache filling as well.
