@@ -111,12 +111,11 @@ if [ -f "$runbook" ]; then
 fi
 
 # ── Rule 4: plugin marketplace refs pin a sanctioned ref ─────────────────────
-# `codex plugin marketplace add garrytan/gbrain@<ref>` in docs must use the
-# stable channel (@stable) or the slim dist branch (@codex-plugin).
-# The @-less form (`plugin marketplace add garrytan/gbrain`) is deliberately
-# OUT of scope: Claude Code marketplace adds have no ref pin syntax, so the
-# Claude lane documents the bare form and installs the repo default branch —
-# a recorded decision, not a gate hole. Codex docs headline the pinned form.
+# `codex plugin marketplace add garrytan/gbrain@<ref>` and the Claude Code
+# `/plugin marketplace add garrytan/gbrain@<ref>` in docs must use the stable
+# channel (@stable) or the slim dist branch (@codex-plugin), which both lanes
+# headline. The @-less form (the from-source install, tracking master) is out
+# of scope.
 while IFS=: read -r file line match; do
   ref="${match##*@}"
   case "$ref" in

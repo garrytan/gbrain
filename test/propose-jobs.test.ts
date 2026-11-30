@@ -260,11 +260,14 @@ describe('gbrain propose (repo-less PGLite)', () => {
       return out.text;
     };
 
-    test('no job line before a Google source has synced', async () => {
+    test('no mail or calendar job line before a Google source has synced; a job from archived conversations still rides', async () => {
       await freshInstall();
       await engine.executeRaw(`UPDATE sources SET last_sync_at = NULL WHERE id = 'mail'`, []);
       expect(await refreshProposalCache(engine, { now: NOW })).toMatchObject({ signal: 'waiting_on_you' });
-      expect(await section('s-nosync')).not.toContain('propose');
+      const text = await section('s-nosync');
+      expect(text).not.toContain('people are waiting on you');
+      expect(text).not.toContain('owe a reply');
+      expect(text).toContain('in more than one agent');
     });
 
     test('session start runs no detector: the section reads only the cached job', async () => {
