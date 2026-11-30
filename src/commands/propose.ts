@@ -27,6 +27,8 @@ export const PROPOSE_HELP = 'Usage:\n'
   + 'MCP: propose_jobs, propose_decide (the owner only).\n'
   + 'Guide: docs/guides/job-proposals.md';
 
+const fillIn = (command: string) => /<[a-z]/.test(command) ? ' (replace each <...> first)' : '';
+
 /** The human listing shared by gbrain propose and gbrain onboard --propose. */
 export function renderProposeResult(r: ProposeResult, listId?: string | null): string[] {
   const out: string[] = [`Jobs your agent could take on (last ${r.days} days, ranked by estimated minutes saved in the next 7 days):`];
@@ -37,7 +39,7 @@ export function renderProposeResult(r: ProposeResult, listId?: string | null): s
     if (j.examples?.length) out.push(`   Examples: ${j.examples.map(e => `${e.title} (${e.slug})`).join('; ')}`);
     const d = j.handled_by.kind === 'skill' ? j.handled_by.declared : undefined;
     if (d?.est_minutes_per_unit !== undefined) out.push(`   The skill's own figure: about ${d.est_minutes_per_unit} minutes each, estimated (not used to rank)`);
-    out.push(j.handled_by.kind === 'skill' ? `   Do it with: skill ${j.handled_by.id} (${j.handled_by.catalog})${d?.job ? `, which says it can ${JSON.stringify(d.job)}` : ''}; or: ${j.fallback_command}` : `   Do it with: ${j.fallback_command}`);
+    out.push(j.handled_by.kind === 'skill' ? `   Do it with: skill ${j.handled_by.id} (${j.handled_by.catalog})${d?.job ? `, which says it can ${JSON.stringify(d.job)}` : ''}; or${fillIn(j.fallback_command)}: ${j.fallback_command}` : `   Do it with${fillIn(j.fallback_command)}: ${j.fallback_command}`);
     out.push(listId ? `   Take it: gbrain propose accept ${j.rank} --expect ${j.signal}@${listId}` : `   Take it: gbrain propose accept ${j.signal}`);
   }
   if (r.more.length) out.push(`Also found: ${r.more.map(m => `${m.rank}. ${m.signal} (${m.count})`).join(', ')}. Take one with gbrain propose accept <signal>.`);
@@ -62,7 +64,7 @@ export function renderBrief(b: FirstUnitBrief): string[] {
     `  ${b.action}`,
     ...(b.items.length ? b.items.map(i => `  - ${i.slug} (source ${i.source_id})`) : ['  (no page is open for this job right now)']),
     ...(b.skill ? [`  Do it with: skill ${b.skill.id} (${b.skill.catalog})${b.skill.job ? `, which says it can ${JSON.stringify(b.skill.job)}` : ''}`] : []),
-    `  Command${/<[a-z]/.test(b.command) ? ' (replace each <...> first)' : ''}: ${b.command}`,
+    `  Command${fillIn(b.command)}: ${b.command}`,
   ];
 }
 
