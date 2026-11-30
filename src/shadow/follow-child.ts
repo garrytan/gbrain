@@ -172,8 +172,10 @@ export class FollowChild {
   private lastWrite = 0;
   private fullAt: number | null = null;
   private readonly dirty = new Map<string, number>();
-  /** Counts every relation marked dirty, ever: a read that sees it move overlapped a dirty spell, even one a pass already repaired. */
-  private dirtyMarkCount = 0;
+  /** Counts every invalidation, ever (a relation marked dirty included): a read that sees it move overlapped one, even one a pass already repaired. */
+  private invalidationCount = 0;
+  /** Counts the owner's invalidations that need a full pass (no relation named): coverage the store may lack until one settles it. */
+  private fullInvalidationCount = 0;
   /** Relation-level marks not yet settled by a pass: the earliest commit time and how many. A pass that settles them adds one lag sample each, measured from that earliest commit (so a deferred write is never faster in the histogram than it was). */
   private readonly deferred = new Map<string, { first: number; n: number }>();
   /** Whether this child owned the store when it last looked: a false-to-true change is a promotion (`owner()`). */
@@ -278,7 +280,7 @@ export class FollowChild {
     this.foreignOffset = size;
     this.continuity = seal.continuity;
     this.fullAt = typeof seal.full_at === 'number' ? seal.full_at : null;
-    for (const [relation, at] of Object.entries(seal.dirty ?? {})) if (typeof at === 'number') { this.dirty.set(relation, at); this.dirtyMarkCount++; }
+    for (const [relation, at] of Object.entries(seal.dirty ?? {})) if (typeof at === 'number') { this.dirty.set(relation, at); this.invalidationCount++; }
     this.pendingSeal = { db_at: seal.db_at ?? null, watermark: { ...seal.watermark } };
     this.provisionalAt = this.now();
     this.changes++;
@@ -392,8 +394,18 @@ export class FollowChild {
   /** True while a relation is dirty: the store differs from the primary on it until a pass repairs it (evidence for a `stale` comparison, reason `relation_dirty`). */
   dirtyNow(): boolean { return this.dirty.size > 0; }
 
-  /** How many relation dirty marks this follower has made so far (dirtyMarkCount). */
-  dirtyMarks(): number { return this.dirtyMarkCount; }
+  /** How many invalidations this follower has taken so far (relation dirty marks included). */
+  invalidations(): number { return this.invalidationCount; }
+
+  /** How many owner invalidations that need a full pass this follower has taken so far. */
+  fullInvalidations(): number { return this.fullInvalidationCount; }
+
+  /**
+   * Whether the store's coverage is as sound as at the session start: the watermark is valid, or no invalidation that
+   * needs a full pass came after `atStart` (`fullInvalidations()` when the session started). A failed apply, a sequence
+   * gap or a foreign write the session saw leaves it unsound until a full pass restores the watermark.
+   */
+  coverageSound(atStart: number): boolean { return this.file?.watermark.valid === true || this.fullInvalidationCount === atStart; }
 
   /**
    * The barrier's answer, handed out by the `barrier` call: the child has applied every apply line before it and the
@@ -505,16 +517,16 @@ export class FollowChild {
     const w = this.file?.watermark;
     if (!w) return;
     this.changes++;
+    this.invalidationCount++;
     this.revokeSeal();
     if (!this.owner()) { this.noteForeign(reason); return; }
     if (relation) {
       this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
-      this.dirtyMarkCount++;
       const at = Math.min(committed ?? until, until);
       const mark = this.deferred.get(relation);
       if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
       if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
-    } else this.fullAt = Math.max(this.fullAt ?? 0, until);
+    } else { this.fullAt = Math.max(this.fullAt ?? 0, until); this.fullInvalidationCount++; }
     // The first reason is kept, except a confirmation waiting for its commit: what invalidated it is the reason then.
     if (!w.valid && w.invalidated_reason !== SEAL_CONFIRM_PENDING) return;
     w.valid = false; w.through = null; w.invalidated_reason = reason;

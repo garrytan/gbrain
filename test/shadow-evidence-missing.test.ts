@@ -75,8 +75,8 @@ const blockEvidence = (dir: string): (() => void) => {
   return () => { rmSync(path, { force: true }); if (existsSync(aside)) renameSync(aside, path); };
 };
 
-/** A shadow child in its own process, reading the read lines the test writes to its stdin. `signals` installs the CLI's termination handlers. */
-function childProcess(dir: string, o: { flushMs?: number; signals?: boolean } = {}): { proc: ChildProcess; exited: Promise<number | null>; send: (line: string) => void; end: () => void } {
+/** A shadow child in its own process, reading the read lines the test writes to its stdin. `signals` installs the CLI's termination handlers; with `hang`, the Rust read of slug `hang` never returns. */
+function childProcess(dir: string, o: { flushMs?: number; signals?: boolean; hang?: boolean } = {}): { proc: ChildProcess; exited: Promise<number | null>; send: (line: string) => void; end: () => void } {
   const file = join(tmp(), 'child.ts');
   const src = (p: string) => JSON.stringify(join(import.meta.dir, '..', 'src', 'shadow', p));
   const cleanup = JSON.stringify(join(import.meta.dir, '..', 'src', 'core', 'process-cleanup.ts'));
@@ -86,7 +86,7 @@ const n = await runShadowChild(dir!, {
   input: process.stdin, writeControl: () => {}, flushMs: ${o.flushMs ?? 20}, heartbeatMs: 60000, childId: 'k1',
   loadAddon: async () => ({ ok: true, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } }) as never,
   addonSha256: () => 'a'.repeat(64), capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1',
-  openEngine: () => ({ async connect() {}, async disconnect() {}, getPage: async (slug: string) => ({ slug }) }) as never,
+  openEngine: () => ({ async connect() {}, async disconnect() {}, getPage: (slug: string) => (${o.hang ? "slug === 'hang' ? new Promise(() => {}) : " : ''}Promise.resolve({ slug })) }) as never,
   exit: (code: number) => process.exit(code),
 });
 process.exit(n >= 0 ? 0 : 2);
@@ -157,6 +157,17 @@ describe('a child that dies before it signs out', () => {
     expect(s.reads?.ops).toEqual([{ op: 'getPage', successful: 1, minimum: expect.any(Number) }]);
   }, 30_000);
 
+  test('a service stop (SIGTERM) while a comparison is still in flight records the epoch as missing (comparison_interrupted)', async () => {
+    const dir = seeded();
+    const c = childProcess(dir, { flushMs: 600_000, signals: true, hang: true });
+    c.send(read('hang', DAY1)); // the Rust read never returns: its row, and any privacy question it would open, is never written
+    await until(() => writerRecords(dir).length === 1);
+    await new Promise((r) => setTimeout(r, 200));
+    c.proc.kill('SIGTERM');
+    expect(await c.exited).toBe(143);
+    expect(status(dir).evidence?.evidence_missing).toEqual({ reason: 'comparison_interrupted', durable: true }); // before the fix: absent, the writer record removed and the epoch read whole
+  }, 30_000);
+
   test('when neither the writer record nor the loss record can be written, the child exits before it compares anything', async () => {
     const dir = seeded();
     const fail = () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); }; // a full disk: the epoch was written, nothing after it can be
@@ -191,8 +202,16 @@ describe('the writer record identifies its process', () => {
     const fields = ['S', ...Array.from({ length: 18 }, (_, i) => String(i)), '987654', '0'];
     const stat = `4242 (a (b) c) ${fields.join(' ')}`;
     const read = (path: string) => (path.endsWith('boot_id') ? 'f00dfeed-0000-4000-8000-000000000001\n' : path === '/proc/4242/stat' ? stat : null);
-    expect(processIdentity(4242, read)).toEqual({ boot_id: 'f00dfeed-0000-4000-8000-000000000001', start: '987654' });
+    expect(processIdentity(4242, read)).toEqual({ boot_id: 'f00dfeed-0000-4000-8000-000000000001', start: '987654', state: 'S' });
     expect(processIdentity(4242, () => null)).toEqual({});
+  });
+
+  test('a writer that has exited but was not yet reaped (a zombie) reads as an interrupted writer', () => {
+    expect(writerAlive(process.pid, {}, () => ({ state: 'Z' }))).toBe(false); // before the fix: true, the zombie keeps its process id and start time
+    expect(writerAlive(process.pid, {}, () => ({ state: 'X' }))).toBe(false);
+    expect(writerAlive(process.pid, {}, () => ({ state: 'S' }))).toBe(true);
+    const stat = `4242 (sh) Z ${Array.from({ length: 19 }, (_, i) => String(i)).join(' ')}`;
+    expect(processIdentity(4242, (path) => (path === '/proc/4242/stat' ? stat : null)).state).toBe('Z');
   });
 });
 
@@ -297,6 +316,41 @@ describe('the integrity records', () => {
     expect(writerRecords(dir)).toEqual([]);
     expect(order).toContain('ledger:1'); // before the fix: the new day file's folder entry was never synced while the record stood
     expect(order).toContain('shadow:1');
+  });
+
+  test('a day file that is gone at the clean end records the epoch as missing (ledger_file_missing), never removes its writer record', () => {
+    const dir = seeded();
+    const w = createEvidenceWriter({ dir, now: () => DAY1 });
+    w.push(row('e1'));
+    w.flush(true);
+    const day = join(dir, 'ledger', readdirSync(join(dir, 'ledger'))[0]!);
+    rmSync(day); // removed (or renamed) by something else after the append: its rows are gone
+    w.finish();
+    expect(readEvidenceIntegrity(dir, 'e1')).toEqual({ intact: false, reason: 'ledger_file_missing' }); // before the fix: whole, the file skipped and the writer record removed
+  });
+
+  test('a comparison still running at the end records its epoch as missing (comparison_interrupted); one that finished does not', () => {
+    const dir = seeded();
+    const w = createEvidenceWriter({ dir, now: () => DAY1 });
+    const done = w.begin('e1');
+    expect(done).not.toBeNull();
+    done!();
+    done!(); // idempotent
+    w.push(row('e1'));
+    w.finish();
+    expect(readEvidenceIntegrity(dir, 'e1')).toEqual({ intact: true });
+    const w2 = createEvidenceWriter({ dir, now: () => DAY1 });
+    expect(w2.begin('e2')).not.toBeNull(); // never ends: a service stop came first
+    w2.finish();
+    expect(readEvidenceIntegrity(dir, 'e2')).toEqual({ intact: false, reason: 'comparison_interrupted' });
+  });
+
+  test('a writer record removed between the folder listing and its read is a writer that signed out, not an unreadable record', () => {
+    const dir = tmp();
+    const a = openWriter(dir, 'e1', 4242);
+    const b = openWriter(dir, 'e1', 4343);
+    const signOut = (pid: number) => { rmSync(pid === 4242 ? b : a, { force: true }); return true; }; // the first record read: the other writer signs out at that moment
+    expect(readEvidenceIntegrity(dir, 'e1', signOut)).toEqual({ intact: true }); // before the fix: integrity_record_unreadable
   });
 
   test('the records are never written into a shadow directory that is gone, and a late append there writes nothing', () => {

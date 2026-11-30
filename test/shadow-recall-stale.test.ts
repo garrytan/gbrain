@@ -1,5 +1,6 @@
 /**
- * A vector read compared while the follow store was behind, or while a relation was dirty, is no recall sample.
+ * A vector read compared while the follow store was behind, while a relation was dirty, or while coverage was lost after the
+ * session started (a failed apply, a sequence gap), is no recall sample.
  *
  * Authoring gate (docs/TESTING.md): (1) protects the recall evidence (criterion 4's recall floor) from samples where the
  * two stores held different data: the reference is the primary's own exact top ten, and a Rust store that had not applied
@@ -51,7 +52,7 @@ async function run(lines: string[], rust: unknown[], during?: (send: (line: stri
     if (!input.writableEnded) input.write(JSON.stringify({ t: 'answer', id: msg.id, session: msg.session, ok: false, error: { code: 'busy' } }) + '\n');
   };
   const done = runShadowChild(dir, { input, writeControl, ...BASE, openEngine: () => ({ async connect() {}, async disconnect() {}, storeFor: async () => ({}), searchVector: async () => { await during?.((l) => input.write(l)); return rust; } }) as never }); // the follow store answers the reconcile pass's watermark call, which needs no store method
-  for (const l of lines) input.write(l);
+  for (const l of lines) { input.write(l); for (let i = 0; i < 20; i++) await tick(); } // each line is taken in (the follower's chain included) before the next arrives
   for (let i = 0; i < 500 && ledger(dir).filter((r) => r.op === 'searchVector').length === 0; i++) await tick();
   for (let i = 0; i < 50; i++) await tick(); // the recall ask, when there is one, is sent right after the comparison
   input.end();
@@ -91,5 +92,24 @@ describe('recall scoring of stale vector reads', () => {
     });
     expect(r.rows).toHaveLength(1);
     expect(r.recallAsks).toBe(0); // before the fix: 1, the relation read clean again by the time the answers were compared
+  });
+
+  test('a read while the coverage watermark is invalid with no dirty relation (a failed apply, a sequence gap) is no recall sample', async () => {
+    for (const reason of ['apply_failed:busy', 'sequence_gap']) {
+      const before = await run([JSON.stringify({ t: 'watermark', valid: false, reason }) + '\n', vectorRead()], hits(['a', 'b', 'c']));
+      expect(before.rows).toHaveLength(1);
+      expect(before.recallAsks).toBe(0); // before the fix: 1, the store may lack writes the primary saw
+      const during = await run([vectorRead()], hits(['a', 'b', 'c']), async (send) => {
+        send(JSON.stringify({ t: 'watermark', valid: false, reason }) + '\n');
+        for (let i = 0; i < 20; i++) await tick();
+      });
+      expect(during.recallAsks).toBe(0); // before the fix: 1
+    }
+  });
+
+  test('control: after a full pass restores coverage, a fresh vector read asks again', async () => {
+    const pass = JSON.stringify({ t: 'rpc', id: 7, method: 'watermark', args: { valid: true, since: Date.now() + 1_000 } }) + '\n';
+    const r = await run([JSON.stringify({ t: 'watermark', valid: false, reason: 'apply_failed:busy' }) + '\n', pass, vectorRead()], hits(['a', 'b', 'c']));
+    expect(r.recallAsks).toBe(1);
   });
 });

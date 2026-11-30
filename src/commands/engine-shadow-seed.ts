@@ -545,7 +545,7 @@ class SeedRun {
           return false;
         }
         begin();
-        retireDamagedLedger(dir, to);
+        if (!retireLedgerOrSay(dir, to, (line) => this.err(line))) return false;
         // seed.json first: a stop between the two moves leaves a store with no completion record, and the marker above says so.
         if (existsSync(seedRecordPath(dir))) renameSync(seedRecordPath(dir), join(to, 'seed.json'));
         renameSync(this.storePath, join(to, 'store'));
@@ -554,7 +554,7 @@ class SeedRun {
       }
     } else if (existsSync(seedRecordPath(dir))) {
       begin();
-      retireDamagedLedger(dir, to);
+      if (!retireLedgerOrSay(dir, to, (line) => this.err(line))) return false;
       renameSync(seedRecordPath(dir), join(to, 'seed.json'));
     }
     // A crash after seed.json became durable can leave the generation's progress file beside it; it belongs to the
@@ -562,30 +562,55 @@ class SeedRun {
     for (const leftover of [seedProgressPath(dir), seedIncompletePath(dir)]) {
       if (existsSync(leftover)) renameSync(leftover, join(to, basename(leftover)));
     }
-    this.err(`engine shadow: --reseed moved the finished store, seed.json, any progress file or marker left beside them and any ledger day file that could not be read whole to ${to}/ and deleted nothing. To free that space later: ${shellQuote(['rm', '-r', to])}`);
+    this.err(`engine shadow: --reseed moved the finished store, seed.json, any progress file or marker left beside them and any ledger day file that could not be read whole (or whatever else stood at the ledger path) to ${to}/ and deleted nothing. To free that space later: ${shellQuote(['rm', '-r', to])}`);
     return true;
   }
+}
+
+/**
+ * Moves the ledger day files a new epoch could not count aside (`retireDamagedLedger`). False, with the message written,
+ * when the ledger path cannot be read: the reseed then refuses, and the marker `begin` wrote lets a rerun resume.
+ */
+function retireLedgerOrSay(dir: string, to: string, err: (line: string) => void): boolean {
+  const blocked = retireDamagedLedger(dir, to);
+  if (blocked === null) return true;
+  err(`engine shadow: --reseed stopped before the store moved: the ledger folder could not be read (${blocked}). Fix ${ledgerDir(dir)} (its permissions, or what stands at that path), then run gbrain engine shadow seed --reseed --yes again.`);
+  return false;
 }
 
 /**
  * Moves every ledger day file that cannot be read whole (a cut-off last line, or a line that is not JSON) into
  * `<to>/ledger/`. The new epoch reads the day files from the day before it starts, and one damaged line in a file it
  * shares with the retired generation would keep its reads, search and privacy evidence missing: a reseed must recover.
- * Whole files stay (their rows name the epoch they belong to). Called with no shadow child running (shadow mode off, the
- * store's lock held, or no store at all); a rerun after a stop moves what is still there.
+ * Whole files stay (their rows name the epoch they belong to). Anything else standing at the ledger path (a plain file or
+ * a link to nothing, which would fail every append of the new epoch) is moved aside whole. Called with no shadow child running (shadow mode
+ * off, the store's lock held, or no store at all); a rerun after a stop moves what is still there. Returns null, or the
+ * error code when the ledger path exists and cannot be read: nothing is moved then.
  */
-function retireDamagedLedger(dir: string, to: string): void {
+function retireDamagedLedger(dir: string, to: string): string | null {
   const from = ledgerDir(dir);
-  let names: string[];
-  try { names = readdirSync(from).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n)); } catch { return; } // silent-read-ok: no ledger folder, nothing to move
-  for (const name of names) {
-    const rows = readLedgerDay(join(from, name));
-    if (Array.isArray(rows)) continue;
+  const aside = (path: string, name: string): void => {
     mkdirSync(join(to, 'ledger'), { recursive: true, mode: 0o700 });
     let target = join(to, 'ledger', name);
     for (let n = 1; existsSync(target); n++) target = join(to, 'ledger', `${name}.${n}`); // never over an earlier copy
-    renameSync(join(from, name), target);
+    renameSync(path, target);
+  };
+  let names: string[];
+  try { names = readdirSync(from).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n)); } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' && !lstatSync(from, { throwIfNoEntry: false })) return null; // no ledger folder: nothing to move
+    if (code !== 'ENOTDIR' && code !== 'ENOENT') return typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unreadable';
+    let target = join(to, 'ledger');
+    for (let n = 1; existsSync(target); n++) target = join(to, `ledger.${n}`); // never over an earlier copy
+    renameSync(from, target);
+    return null;
   }
+  for (const name of names) {
+    const rows = readLedgerDay(join(from, name));
+    if (Array.isArray(rows)) continue;
+    aside(join(from, name), name);
+  }
+  return null;
 }
 
 /** The addon refusal by reason, never the loader's text (it can carry an override path or a loader message). */

@@ -13,7 +13,7 @@
  * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error). Postgres: test/e2e/shadow-seed.test.ts.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -366,6 +366,26 @@ describe('gbrain engine shadow seed', () => {
       expect(readdirSync(join(dir, 'retired', retired[0]!, 'ledger')).sort()).toEqual(['2026-11-29.jsonl', '2026-11-30.jsonl']);
       expect(readFileSync(join(dir, 'retired', retired[0]!, 'ledger', '2026-11-29.jsonl'), 'utf8')).toBe(`${row('old')}\n${row('old').slice(0, 20)}`); // moved, never changed
       expect(reseed.err.join('\n')).toContain('any ledger day file that could not be read whole');
+    });
+  });
+
+  withAddon('--reseed --yes moves a plain file standing where the ledger folder goes aside, and refuses on a ledger path it cannot read', async () => {
+    await fill();
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      writeFileSync(join(dir, 'ledger'), 'not a folder'); // every ledger append of the new epoch would fail (ENOTDIR)
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0);
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(existsSync(join(dir, 'ledger'))).toBe(false); // before the fix: the file stayed, read as no ledger folder
+      expect(readFileSync(join(dir, 'retired', retired[0]!, 'ledger'), 'utf8')).toBe('not a folder'); // moved, never changed
+    });
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      symlinkSync(join(dir, 'ledger'), join(dir, 'ledger')); // a link to itself: reading it fails (ELOOP)
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).not.toBe(0); // before the fix: 0, read as no ledger folder
+      expect(reseed.err.join('\n')).toContain('the ledger folder could not be read (ELOOP)');
     });
   });
 

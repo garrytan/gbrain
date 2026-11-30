@@ -44,6 +44,10 @@ export const SHADOW_CHILD_QUEUE_BOUND = 1024;
 export const SHADOW_HEARTBEAT_MS = 5_000;
 /** After input ends the child drains, writes its evidence and exits; past this it flushes what it has and exits anyway (the parent's own kill timer dies with the parent). */
 export const SHADOW_CHILD_EXIT_DEADLINE_MS = 30_000;
+/** At a termination signal, how long running comparisons get to write their rows (under the cleanup pass's own deadline, process-cleanup.ts). */
+export const SHADOW_SIGNAL_SETTLE_MS = 1_000;
+/** A timer that never keeps the process alive on its own. */
+const unrefTimer = <T>(timer: T): T => { (timer as { unref?: () => void }).unref?.(); return timer; };
 /** Timed-out calls that may still be running at once; past it new reads are shed and the heartbeat stops, so the supervisor restarts the child. */
 export const SHADOW_CHILD_STALL_LIMIT = 4;
 /** Private relation_dirty rows a child keeps for the next flush after their append failed (evidence-writer.ts). */
@@ -369,6 +373,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     onRustError: recordRustError,
     epochId: () => epochNow()?.epoch_id ?? null,
   });
+  const coverageAtStart = follow.fullInvalidations(); // the session start's own coverage doubt: a recall sample may still be taken under it
   const stalled = new Set<Promise<unknown>>();
   const wedged = createWedgeWatch(() => follow.pending(), (chain) => trackStall(chain));
   const heartbeat = setInterval(() => {
@@ -384,8 +389,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   // Finished comparisons reach disk within a couple of seconds even when no more reads arrive; a kill loses at most that window, and the writer record it leaves makes the epoch read missing (evidence-writer.ts).
   const ledger = createEvidenceWriter({ dir: shadowDir, now, flushMs: deps.flushMs, exit: deps.exit, afterFlush: () => { summary.updated_at = new Date(now()).toISOString(); writeSummaryFile(shadowDir, summary); } });
   const flush = ledger.flush;
-  // A termination signal (a service stop signals the whole process group) runs the cleanup pass, then exits: the rows held so far are appended and the writer records go, as at the exit deadline below. A read still in flight is not compared.
-  const releaseSignalEnd = registerCleanup('shadow-evidence', async () => { ledger.finish(); });
+  // A termination signal (a service stop signals the whole process group) runs the cleanup pass, then exits: asks end unanswered (an open privacy check is written open), comparisons get SHADOW_SIGNAL_SETTLE_MS to write their rows, then the held rows are appended and the writer records go; a comparison still running records its epoch as lost (evidence-writer.ts).
+  const releaseSignalEnd = registerCleanup('shadow-evidence', async () => { ask.closeAll(); await ledger.idle(SHADOW_SIGNAL_SETTLE_MS); ledger.finish(); });
 
   const record = (event: ReadEvent, c: Classification, rustMs: number | null, rustRows: number | null, rerun?: string, privacyOpen = false): void => {
     const ts = new Date(event.at || now()).toISOString();
@@ -421,12 +426,10 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const writes = createWriteComparer({ dir: shadowDir, load, tally: new WriteTally(shadowDir, curEpoch, () => !deleted(), process.pid, session, now, (save) => { setImmediate(save); }), alive: () => !deleted(), openEngine: deps.openEngine, onError: recordRustError, adapterVersion: deps.adapterVersion });
   const ask = createAsker(deps.writeControl, session);
   // A client child's (or a retired one's) lost lines are written on the same 2 s beat, never one durable write per verdict.
-  const lineFlusher = setInterval(() => { try { writes.flush(); } catch { /* the lines stay held; the next beat tries again */ } }, deps.flushMs ?? 2_000);
-  (lineFlusher as { unref?: () => void }).unref?.();
+  const lineFlusher = unrefTimer(setInterval(() => { try { writes.flush(); } catch { /* the lines stay held; the next beat tries again */ } }, deps.flushMs ?? 2_000));
   // Every 10 s: one more save of what could not be saved, the lines held, and the obligations of sessions that are gone (an owner child settles them). A save that keeps failing for a minute with outcomes held ends this child: the
   // supervisor restarts it, and the next owner books what it never settled, so the session is not held open for good by one child's failing save.
-  const obligationPass = setInterval(() => { try { if (writes.pass()) { ledger.finish(); deps.exit?.(1); } } catch { /* a failed pass is retried at the next one */ } }, deps.passMs ?? 10_000);
-  (obligationPass as { unref?: () => void }).unref?.();
+  const obligationPass = unrefTimer(setInterval(() => { try { if (writes.pass()) { ledger.finish(); deps.exit?.(1); } } catch { /* a failed pass is retried at the next one */ } }, deps.passMs ?? 10_000));
 
   /** A call that never returns keeps its slot: that is what bounds the pile. */
   const trackStall = (call: Promise<unknown>): void => { stalled.add(call); const settled = (): void => { stalled.delete(call); }; call.then(settled, settled); };
@@ -538,14 +541,17 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     if (typeof fn !== 'function') { record(event, { outcome: 'capability_missing', reason: 'not_a_member' }, null, null); return; }
     if (stalled.size >= SHADOW_CHILD_STALL_LIMIT) { record(event, { outcome: 'timeout', reason: 'stalled' }, null, null); return; }
     // The epoch's writer record (or its loss record) is durable before anything is compared: a comparison whose row could be lost with neither record on disk is never made.
-    if (!ledger.open(curEpoch())) return;
+    const done = ledger.begin(curEpoch()); if (!done) return;
+    try { await compare(event); } finally { done(); } // counted until its row is held: a comparison cut off by a stop or the exit deadline records its epoch as lost
+  };
+  const compare = async (event: ReadEvent): Promise<void> => {
     const started = performance.now();
     // Stale needs evidence: committed work older than this read that the follower had not applied, when the read
     // started or when it was compared, or that the serving process had not yet sent (`behind`).
     const capturedAt = event.at || now();
     let lagged = event.behind === true || follow.pendingBefore(capturedAt);
-    // A relation dirty when the read starts, or marked dirty while it runs (even when a pass repairs it before the answer returns), makes the read no recall sample.
-    const dirtyAtStart = follow.dirtyNow(); const marksAtStart = follow.dirtyMarks();
+    // A relation dirty when the read starts, any invalidation while it runs (even one a pass repairs before the answer returns), or coverage lost since the session started and not restored by a full pass (a failed apply, a sequence gap) makes the read no recall sample.
+    const dirtyAtStart = follow.dirtyNow(); const marksAtStart = follow.invalidations();
     try {
       const args = decodeValue(event.args) as unknown[]; // inside the try: one malformed event is recorded, never a wedged loop
       let call!: Promise<unknown>;
@@ -561,7 +567,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       // A relation dirty when the answers are compared: the store differs on it until a pass repairs it, so a mismatch is stale and never compared (a rerun could not settle it: its barrier refuses while the watermark is invalid). It wins over lag: a lagged stale row counts as compared.
       const first = { open: false }; const dirty = follow.dirtyNow();
       const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, dirty ? 'relation_dirty' : lagged, first);
-      if (!lagged && !dirty && !dirtyAtStart && !follow.dirtyNow() && follow.dirtyMarks() === marksAtStart) scoreRecallLater(event, args, encoded); // a lagged or dirty read is no recall sample: the stores differed
+      if (!lagged && !dirty && !dirtyAtStart && !follow.dirtyNow() && follow.invalidations() === marksAtStart && follow.coverageSound(coverageAtStart)) scoreRecallLater(event, args, encoded); // a lagged or dirty read is no recall sample: the stores differed
       const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded), first: { open: first.open, rust: encoded, at: capturedAt } };
       if (c.outcome !== 'inconclusive') record(event, c, rustMs, task.rows);
       else if (!curEpoch()) record(event, c, rustMs, task.rows, 'skipped:no_epoch');
@@ -599,10 +605,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     pending.push(event as ReadEvent);
     void drain();
   }
-  if (deps.exit) {
-    const timer = setTimeout(() => { summary.child_shed += pending.length; writes.abandon(); ledger.finish(); deps.exit!(0); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS);
-    (timer as { unref?: () => void }).unref?.();
-  }
+  if (deps.exit) unrefTimer(setTimeout(() => { summary.child_shed += pending.length; writes.abandon(); ledger.finish(); deps.exit!(0); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS));
   // The serving process wrote down, durably and before any line reached the pipe, how many write samples it owes this session (`write-owed.<session>.json`). What it owed and this child never read was dropped in its pipe at its exit: it is
   // booked as `pipe_unflushed`, settled in this child's own saves. A file that is there and cannot be read stays, and status reads it as no evidence.
   const owedRecord = readOwed(shadowDir, session);

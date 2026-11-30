@@ -7,6 +7,9 @@
  *   - An append that fails or stops short writes the loss record of every epoch whose rows it held (they are lost). When
  *     that write fails, the child exits at once and leaves its writer records, so the epoch still reads missing.
  *   - At a clean end, after the final append succeeded, each day file written is synced and the writer records are removed.
+ *     A comparison still running then (a service stop, the exit deadline) records its epoch as lost
+ *     (`comparison_interrupted`): its row, and any privacy question it would have left open, is never written. A day file
+ *     written that is gone by then records the epochs of its rows as lost (`ledger_file_missing`).
  *
  * A private read set aside as relation_dirty is the only row that holds its privacy check open (no rerun says it again),
  * so a failed append keeps such rows for the next flush (at most SHADOW_PRIVATE_DIRTY_HOLD_ROWS). Written twice, a kept row
@@ -38,6 +41,13 @@ export interface EvidenceWriter {
    * that could be lost unrecorded. True for no epoch (its rows count nowhere) and for a shadow directory that is gone.
    */
   open(epoch: string | null): boolean;
+  /**
+   * `open`, then counts one running comparison of `epoch` until the returned function is called (more than once is
+   * harmless). Null when `open` is false: nothing may be compared. A comparison still counted at `finish` is lost.
+   */
+  begin(epoch: string | null): (() => void) | null;
+  /** Resolves once no comparison is running, or after `ms`, whichever comes first. */
+  idle(ms: number): Promise<void>;
   /** Holds a row for the next flush. Its epoch's writer record is made durable first. */
   push(row: ShadowLedgerRow): void;
   /** Appends the held rows: always when `force`, else once 50 are held or 2 s passed since the last flush. */
@@ -50,7 +60,9 @@ export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
   const rows: ShadowLedgerRow[] = [];
   let held: ShadowLedgerRow[] = [];
   const writers = new Map<string, string>(); // epoch id -> writer record path
-  const written = new Set<string>(); // day files appended since the start
+  const written = new Map<string, Set<string>>(); // day files appended since the start -> the epochs of their rows
+  const active = new Map<string, number>(); // epoch id -> comparisons running
+  let idleWaiters: Array<() => void> = [];
   let lost = false; // an epoch's rows were lost, and its loss record could not be written: no record may be closed
   let lastFlush = o.now();
 
@@ -75,7 +87,8 @@ export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
       try {
         const paths = appendLedgerRows(o.dir, dayRows);
         if (paths === null) return; // removed between the check and the append, as above
-        for (const p of paths) written.add(p);
+        const epochs = dayRows.flatMap((r) => (r.epoch_id ? [r.epoch_id] : []));
+        for (const p of paths) { const set = written.get(p) ?? new Set<string>(); for (const e of epochs) set.add(e); written.set(p, set); }
       } catch (error) {
         held.push(...dayRows.filter((r) => r.private_read === true && r.reason === 'relation_dirty'));
         lose(new Set(dayRows.flatMap((r) => (r.epoch_id ? [r.epoch_id] : []))), appendFailure(error));
@@ -97,8 +110,30 @@ export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
     return !lost;
   };
 
+  const begin = (epoch: string | null): (() => void) | null => {
+    if (!open(epoch)) return null;
+    if (!epoch) return () => {};
+    active.set(epoch, (active.get(epoch) ?? 0) + 1);
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      const n = (active.get(epoch) ?? 1) - 1;
+      if (n > 0) active.set(epoch, n); else active.delete(epoch);
+      if (active.size === 0) { const waiters = idleWaiters; idleWaiters = []; for (const w of waiters) w(); }
+    };
+  };
+
+  const idle = (ms: number): Promise<void> => (active.size === 0 ? Promise.resolve() : new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    (t as { unref?: () => void }).unref?.();
+    idleWaiters.push(() => { clearTimeout(t); resolve(); });
+  }));
+
   return {
     open,
+    begin,
+    idle,
     push(row) {
       open(row.epoch_id);
       rows.push(row);
@@ -108,8 +143,12 @@ export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
       clearInterval(timer);
       flush(true);
       if (lost || rows.length > 0 || held.length > 0 || !existsSync(o.dir)) return; // an unclean end: the records stay and the epoch reads missing
+      if (active.size > 0) { lose([...active.keys()], 'comparison_interrupted'); if (lost) return; } // a comparison never finished: its row is lost
+      const gone = new Set<string>();
+      for (const [p, epochs] of written) if (!existsSync(p)) for (const e of epochs) gone.add(e);
+      if (gone.size > 0) { lose(gone, 'ledger_file_missing'); if (lost) return; } // rows that reached a file no longer there are lost
       try {
-        for (const p of written) if (existsSync(p)) flushFile(p);
+        for (const p of written.keys()) if (existsSync(p)) flushFile(p);
         // A day file this child created is durable only once its folder is: the folder entries (and the ledger folder's own entry, when this child made it) are synced before any writer record goes.
         if (written.size > 0) { flushDirectory(ledgerDir(o.dir)); flushDirectory(o.dir); }
         for (const p of writers.values()) if (p) closeWriter(o.dir, p);

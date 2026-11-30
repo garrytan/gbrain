@@ -39,18 +39,23 @@ export const lossRecordPath = (dir: string, epoch: string): string => join(evide
 /** Process liveness, as the write comparisons read it: EPERM is a live process of another user. */
 const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
 
-/** The identity of a process beyond its id: this boot, and the process's start time in clock ticks since boot. Fields the system does not show are absent. */
-export interface ProcessIdentity { boot_id?: string; start?: string }
+/**
+ * The identity of a process beyond its id: this boot, the process's start time in clock ticks since boot, and its state
+ * (`Z` is a process that exited and was not yet reaped). Fields the system does not show are absent. The state is read,
+ * never written into a record.
+ */
+export interface ProcessIdentity { boot_id?: string; start?: string; state?: string }
 
 const readProc = (path: string): string | null => { try { return readFileSync(path, 'utf8'); } catch { return null; } }; // silent-read-ok: no /proc (macOS, Windows) leaves the field absent; the process id alone then decides
 
-/** Reads `pid`'s identity (Linux /proc). Field 22 of /proc/<pid>/stat is the start time; the command name before it can hold spaces and brackets. */
+/** Reads `pid`'s identity (Linux /proc). Field 3 of /proc/<pid>/stat is the state and field 22 the start time; the command name before them can hold spaces and brackets. */
 export function processIdentity(pid: number, read: (path: string) => string | null = readProc): ProcessIdentity {
   const out: ProcessIdentity = {};
   const boot = read('/proc/sys/kernel/random/boot_id')?.trim();
   if (boot && /^[0-9a-f-]{8,64}$/i.test(boot)) out.boot_id = boot;
   const stat = read(`/proc/${pid}/stat`);
   const fields = stat ? stat.slice(stat.lastIndexOf(')') + 2).split(' ') : [];
+  if (fields.length > 0 && /^[A-Za-z]$/.test(fields[0]!)) out.state = fields[0];
   if (fields.length > 19 && /^\d+$/.test(fields[19]!)) out.start = fields[19];
   return out;
 }
@@ -58,10 +63,12 @@ export function processIdentity(pid: number, read: (path: string) => string | nu
 /**
  * Whether the writer of a record is alive: its process id is in use, and the record's boot id and start time, where it
  * has them and the system shows them now, are the running process's. Another boot, or another start time, is another process.
+ * A process that exited and was not yet reaped (state `Z` or `X`) keeps its id and start time, and is dead.
  */
 export const writerAlive = (pid: number, rec: Record<string, unknown> = {}, identity: (pid: number) => ProcessIdentity = processIdentity): boolean => {
   if (!pidAlive(pid)) return false;
   const now = identity(pid);
+  if (now.state === 'Z' || now.state === 'X') return false;
   if (typeof rec.boot_id === 'string' && now.boot_id !== undefined && rec.boot_id !== now.boot_id) return false;
   if (typeof rec.start === 'string' && now.start !== undefined && rec.start !== now.start) return false;
   return true;
@@ -102,7 +109,8 @@ function publish(dir: string, path: string, body: Record<string, unknown>): void
 export function openWriter(dir: string, epoch: string, pid: number = process.pid, now: number = Date.now()): string {
   if (!SAFE.test(epoch)) throw coded('epoch_id_invalid');
   const path = join(evidenceDir(dir), `writer.${epoch}.${pid}.${randomBytes(4).toString('hex')}.json`);
-  publish(dir, path, { version: 1, epoch_id: epoch, pid, opened_at: new Date(now).toISOString(), ...processIdentity(pid) });
+  const { boot_id, start } = processIdentity(pid);
+  publish(dir, path, { version: 1, epoch_id: epoch, pid, opened_at: new Date(now).toISOString(), ...(boot_id ? { boot_id } : {}), ...(start ? { start } : {}) });
   return path;
 }
 
@@ -145,6 +153,7 @@ export function readEvidenceIntegrity(dir: string, epoch: string, alive: (pid: n
     if (!name.startsWith(prefix) || name.endsWith('.tmp')) continue; // a temp file is a writer record that was never published: no row followed it
     const m = /^(\d+)\.[0-9a-f]+\.json$/.exec(name.slice(prefix.length));
     const rec = m ? readRecord(join(root, name)) : null;
+    if (m && !rec && !existsSync(join(root, name))) continue; // removed after the listing: its writer signed out at a clean end
     if (!m || !rec || rec.epoch_id !== epoch || rec.pid !== Number(m[1])) return { intact: false, reason: 'integrity_record_unreadable' };
     if (!alive(Number(m[1]), rec)) return { intact: false, reason: 'writer_interrupted' };
   }
