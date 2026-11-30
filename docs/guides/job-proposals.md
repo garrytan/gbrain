@@ -153,7 +153,7 @@ First unit (a preview: only your acceptance was saved; no work has started):
   - email/offsite-dates (source mail)
   - email/hiring-loop (source mail)
   - email/intro-acme-example (source mail)
-  Do it with: skill inbox-helper (claude-user), which says it can "Draft replies to threads you owe"
+  Do it with: skill reply-drafter (claude-code-user)
   Command: gbrain loops list --type unanswered_inbound
 Track it: gbrain propose status
 ```
