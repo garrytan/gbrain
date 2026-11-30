@@ -63,6 +63,7 @@ import { claudeUserSettingsPath, type ClaudeHookEvent } from '../core/bootstrap/
 import { readHarnessReceiptState } from '../core/bootstrap/format.ts';
 import { smokeStdioRegistration } from './doctor/checks/harness-wiring.ts';
 import { finishFreshSetupMigrations } from './setup-migrations.ts';
+import { memoryLine, type MemoryCheck } from './init-first-value.ts';
 import { parseTeamRoster, teamBlocked, teamPreflight, teamRules } from './access-team.ts';
 import { hostBrainChosen, runTeamServerSetup } from './setup-team-server.ts';
 import { loginOwnerId, readServesStatus, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
@@ -786,8 +787,9 @@ function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId): No
   process.stderr.write(finishFreshSetupMigrations(initArgv[0]!, initErr));
   const hosted = hostedOptionNotice('setup', hostedOptionMuted());
   try {
-    const doc = JSON.parse(initOut) as { path?: string; notices?: unknown[] };
+    const doc = JSON.parse(initOut) as { path?: string; notices?: unknown[]; first_value?: { memory_check?: MemoryCheck } };
     if (doc.path) say(out, `Brain ready at ${doc.path}`);
+    if (doc.first_value?.memory_check) say(out, `Memory check: ${memoryLine(doc.first_value.memory_check)}.`);
     return [...setupFirstRunNotices(doc.notices ?? [], HARNESS_LABEL[harness], { reportBack: wakeshiftPublished() }), ...(hosted ? [hosted] : [])];
   } catch { process.stderr.write(initOut); return hosted ? [hosted] : []; }
 }
