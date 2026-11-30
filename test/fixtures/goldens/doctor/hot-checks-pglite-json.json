@@ -3795,6 +3795,7 @@
             "elapsed_ms": "<volatile>",
             "message": "Nothing is enforced, so no harness needs gbrain's policy hook.",
             "name": "policy_hook_missing",
+            "priority": "p0",
             "status": "ok"
           },
           {
@@ -9886,6 +9887,7 @@
             "elapsed_ms": "<volatile>",
             "message": "Nothing is enforced, so no harness needs gbrain's policy hook.",
             "name": "policy_hook_missing",
+            "priority": "p0",
             "status": "ok"
           },
           {
