@@ -10,7 +10,10 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { planEngineSwap, type SwapPlanInputs } from '../src/core/engine-swap/plan.ts';
 import { SHARED_SKILL_TOKEN_LOSS, type GapEvidenceReader } from '../src/core/engine-swap/seed-gap-recheck.ts';
 import { renderPlanText } from '../src/commands/engine-swap.ts';
-import { noSeedGaps, readinessReadyFor } from './helpers/swap-ready-status.ts';
+import { noSeedGaps, readinessReadyFor as readyStatus } from './helpers/swap-ready-status.ts';
+
+/** The ready status with a clean full pass 12 h before this file's clock (readiness now needs one under 24 h old). */
+const readinessReadyFor = () => { const s = readyStatus(); return { ...s, reconcile: { ...s.reconcile, last_clean_full_pass_at: '2026-11-30T12:00:00Z' } }; };
 
 let engine: PGLiteEngine;
 beforeAll(async () => {
@@ -20,7 +23,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await engine.disconnect(); });
 
-/** The inputs the before-fixture was made with (test/fixtures/engine-swap/plan-before-seed-block.json, at c98d7f8f80). */
+/** The inputs the before-fixture was made with (test/fixtures/engine-swap/plan-before-seed-block.json, made on rust-engine/main bef5f01ba2). */
 const inputs = (read?: GapEvidenceReader): SwapPlanInputs => ({
   readShadowStatus: async () => readinessReadyFor(), now: new Date('2026-12-01T00:00:00Z'),
   envNames: ['GBRAIN_HOME'], services: [{ name: 'gbrain.plist', kind: 'launchd', sets: [] }],
