@@ -208,3 +208,48 @@ export function sqlGroupPublishStore(exec: RawSql): GroupPublishStore {
 
 /** The statements `sqlGroupPublishStore` sends whose text a test pins against the callers' fragments. */
 export const GROUP_PUBLISH_STORE_STATEMENTS = { RECORD_RECOVERIES_SQL, CLEAR_RECOVERIES_SQL, FOLLOWER_CANDIDATES_SQL, RENEW_CLAIMS_SQL, MARK_DISPATCHED_SQL, COMPLETE_GROUP_SQL } as const;
+
+/**
+ * Every statement the SQL store can send, or null when that cannot be told: on a managed brain the shadow write sampler judges
+ * the `groupPublishStore` member by them (shadow/managed-members.ts), since the store's own calls run on the transaction unseen
+ * by the shadow wrapper. Each method is driven once against an executor that only records (a `postgres` kind, so a pipelined
+ * step sends all its statements at once): the statements a method sends before its first await are recorded synchronously.
+ * `claimFollowers` sends its claim only after its candidate read answers, so that one statement is added by name. `settings`:
+ * the statements a caller passes to `setMemberSettings` (the store sends the caller's text). A method this list does not drive,
+ * or one that sends no statement here, makes it null, and the member then stays an ordinary write (fails closed).
+ */
+export function groupPublishStoreStatements(settings: readonly string[]): readonly string[] | null {
+  if (!settings.length) return null;
+  const sent: string[] = [];
+  const store = sqlGroupPublishStore({ kind: 'postgres', executeRaw: ((sql: string) => { sent.push(sql); return Promise.resolve([]); }) } as never);
+  const id = '00000000-0000-4000-8000-000000000000';
+  const member = { id, token: id, stamp: null };
+  const drive: { [K in keyof GroupPublishStore]: Array<(s: GroupPublishStore) => Promise<unknown>> } = {
+    claimFollowers: [(s) => s.claimFollowers({ worktree_id: id, sequence: 0 }, 'x', 1, 1, {})],
+    renewClaims: [(s) => s.renewClaims([member], 1)],
+    markDispatched: [(s) => s.markDispatched([member])],
+    recoveryBlocked: [(s) => s.recoveryBlocked(id, [])],
+    startPublication: [(s) => s.startPublication([member])],
+    completeGroup: [(s) => s.completeGroup([{ id, token: id, outcome: 'x', need: 0, principalKey: 'x', retained: 0 }], ['x'], 'x', null)],
+    hostBinding: [(s) => s.hostBinding(id)],
+    requestState: [(s) => s.requestState('x', 'x', id)],
+    sourceTrustConfig: [(s) => s.sourceTrustConfig('default')],
+    setMemberSettings: settings.map((sql) => (s: GroupPublishStore) => s.setMemberSettings(sql, [], [])),
+    importRoots: [(s) => s.importRoots(id)],
+    recordRecoveries: [(s) => s.recordRecoveries([], 0, [])],
+    clearRecoveries: [(s) => s.clearRecoveries([], [], null)],
+    readImportCheckpoints: [(s) => s.readImportCheckpoints('x', [])],
+    insertImportCheckpoints: [(s) => s.insertImportCheckpoints('x', [], [])],
+    deleteImportCheckpoints: [(s) => s.deleteImportCheckpoints('x', [], [])],
+  };
+  for (const name of Object.keys(store)) {
+    const calls = (drive as Record<string, Array<(s: GroupPublishStore) => Promise<unknown>>>)[name];
+    if (!calls?.length) return null;
+    for (const call of calls) {
+      const before = sent.length;
+      try { void call(store).catch(() => undefined); } catch { return null; }
+      if (sent.length === before) return null;
+    }
+  }
+  return [...new Set([...sent, CLAIM_FOLLOWERS_SQL])];
+}

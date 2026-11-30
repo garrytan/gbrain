@@ -25,6 +25,8 @@ export interface EpochInputs {
   adapter_version: string;
   capability_set_hash: string | null;
   readiness_policy_hash: string;
+  /** A managed brain's write comparison rules (shadow/managed-members.ts `managedCompareRules`); absent on a brain that is not managed, whose inputs and epoch id stay as they were. */
+  managed_compare_rules?: string;
 }
 
 /** The build that opened the epoch. Recorded once and never an epoch input: an update that changes no input keeps it. */
@@ -58,7 +60,8 @@ const historyPath = (dir: string): string => join(dir, 'evidence', 'epochs.jsonl
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 /** The inputs in one fixed key order, as text. */
-const canonical = (i: EpochInputs): string => JSON.stringify([i.seed_id, i.rust_addon_sha256, i.comparator_version, i.adapter_version, i.capability_set_hash, i.readiness_policy_hash]);
+const canonical = (i: EpochInputs): string => JSON.stringify([i.seed_id, i.rust_addon_sha256, i.comparator_version, i.adapter_version, i.capability_set_hash, i.readiness_policy_hash,
+  ...(i.managed_compare_rules !== undefined ? [i.managed_compare_rules] : [])]);
 
 /** A stable hash of the capability names the Rust engine reports. */
 export function capabilitySetHash(capabilities: Iterable<string>): string {
