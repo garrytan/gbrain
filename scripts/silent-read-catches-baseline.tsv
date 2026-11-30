@@ -1727,7 +1727,7 @@ src/core/repo-visibility.ts#readCachedPrivateVerdict	catch_empty	1
 src/core/repo-visibility.ts#writeVisibilityCache	catch_empty	1
 src/core/runtime-build.ts#installedVersion	catch_empty	1
 src/core/runtime-build.ts#runtimeInstallRoot	catch_empty	1
-src/core/rust-engine.ts#RustEngine._open	promise_catch_empty	1
+src/core/rust-engine.ts#RustEngine._openAdmitted	promise_catch_empty	1
 src/core/rust-engine/addon-loader.ts#readCachedManifest	catch_empty	1
 src/core/rust-engine/chunk-input.ts#defaultModel	catch_empty	1
 src/core/rust-engine/store-members/chunks.ts#writeChunks	promise_catch_empty	1

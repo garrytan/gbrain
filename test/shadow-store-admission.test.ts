@@ -42,6 +42,10 @@ const seedRecord = (id: string): SeedRecord => ({
   version: SEED_RECORD_VERSION, seed_id: id, started_at: '2026-11-01T00:00:00.000Z', finished_at: '2026-11-01T00:05:00.000Z', primary_engine: 'pglite',
   relations: {}, losses: { values: {}, not_copied: [], gaps: {} }, unseeded_gap_rows: {}, unseeded_gap_rows_total: 0, non_terminal_jobs: 0, segmented_pages: 0, digests: true,
 });
+async function waitUntil(done: () => boolean, ms = 3_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!done() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10));
+}
 const codeOf = (fn: () => unknown): string => { try { fn(); return 'none'; } catch (e) { return (e as { code?: string }).code ?? 'unknown'; } };
 
 describe('admitStoreOpen: an admission, never a creation', () => {
@@ -109,8 +113,9 @@ describe('the shadow child opens the store only through admission', () => {
     const counts = { opened: 0, disconnected: 0 };
     const input = new PassThrough();
     const done = runShadowChild(dir, {
-      input, writeControl: () => {}, ...BASE, admitStore: true,
-      openEngine: () => { counts.opened++; return { async connect() {}, async disconnect() { counts.disconnected++; } } as never; },
+      input, writeControl: () => {}, ...BASE,
+      // A real engine runs the admission hook before each election; this one runs it in its connect, as `_open` does.
+      openEngine: (_addon, _path, admit) => ({ async connect() { const release = await admit(); counts.opened++; release(); }, async disconnect() { counts.disconnected++; } }) as never,
       ...extra,
     });
     input.end();
@@ -132,9 +137,48 @@ describe('the shadow child opens the store only through admission', () => {
     mkdirSync(join(dir, 'store'));
     writeSeedRecord(dir, seedRecord('old'));
     const held = takeStoreAdmission(dir)!;
-    expect((await openOnce(dir)).opened).toBe(0);
+    expect((await openOnce(dir, { admissionWaitMs: 60, admissionPollMs: 10 })).opened).toBe(0);
     held();
     expect((await openOnce(dir)).opened).toBe(1);
+  });
+
+  test('a lock that is let go within the wait is waited for: the open goes ahead and the child keeps heartbeating', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    const held = takeStoreAdmission(dir)!;
+    setTimeout(held, 80);
+    const counts = { opened: 0, disconnected: 0 };
+    let heartbeats = 0;
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, writeControl: () => { heartbeats++; }, ...BASE, heartbeatMs: 20, admissionWaitMs: 2_000, admissionPollMs: 10,
+      openEngine: (_addon, _path, admit) => ({ async connect() { const release = await admit(); counts.opened++; release(); }, async disconnect() {} }) as never,
+    });
+    await waitUntil(() => counts.opened === 1);
+    await waitUntil(() => heartbeats > 1);
+    expect(counts.opened).toBe(1);
+    input.end();
+    await done;
+  });
+
+  test('a lock that stays held strands nothing: with input still open the child goes quiet (no heartbeat) so its watchdog restarts it, and the restarted child opens', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    const held = takeStoreAdmission(dir)!;
+    let heartbeats = 0;
+    const input = new PassThrough(); // left open: this is a child that is still running
+    const done = runShadowChild(dir, {
+      input, writeControl: () => { heartbeats++; }, ...BASE, heartbeatMs: 20, admissionWaitMs: 80, admissionPollMs: 10,
+      openEngine: (_addon, _path, admit) => ({ async connect() { (await admit())(); }, async disconnect() {} }) as never,
+    });
+    await new Promise(resolve => setTimeout(resolve, 400)); // gstack-timing-ok: the contract is silence for several heartbeat periods after a 80 ms wait, input still open
+    expect(heartbeats).toBe(0);
+    held();
+    expect((await openOnce(dir)).opened).toBe(1); // the restart the supervisor makes once it stops hearing the first child
+    input.end();
+    await done;
   });
 
   test('a seed that changes while the store opens closes what was opened, before any input ends', async () => {
@@ -144,9 +188,9 @@ describe('the shadow child opens the store only through admission', () => {
     let disconnected = 0;
     const input = new PassThrough(); // left open: only the child's own refusal can close the engine now
     const done = runShadowChild(dir, {
-      input, writeControl: () => {}, ...BASE, admitStore: true,
-      openEngine: () => ({
-        async connect() { writeSeedRecord(dir, seedRecord('new')); },
+      input, writeControl: () => {}, ...BASE,
+      openEngine: (_addon, _path, admit) => ({
+        async connect() { const release = await admit(); writeSeedRecord(dir, seedRecord('new')); release(); },
         async disconnect() { disconnected++; },
       }) as never,
     });

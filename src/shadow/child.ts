@@ -26,7 +26,7 @@ import { servedCapabilities } from '../core/rust-engine/store-capabilities.ts';
 import { loadRustEngineAddonOffline, type RustEngineAddonLoaderFn } from './addon.ts';
 import { RERUN_DEADLINE_MS } from './checks.ts';
 import { createAsker, createSerialQueue, createWaiter, membersDigest, policyApplies, privacyVerdict, RERUN_QUEUE_BOUND, resultDigest, safeCode } from './child-checks.ts';
-import { admitStoreOpen, type StoreAdmission } from './store-admission.ts';
+import { storeGuard } from './store-admission.ts';
 import { classifyError, classifyResult, type Classification } from './classify.ts';
 import { decodeValue, encodeValue } from './codec.ts';
 import { adapterIdentity, capabilitySetHash, currentBuild, ensureEpoch, internalErrorRecorder, readEpoch, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
@@ -69,9 +69,11 @@ export interface ShadowChildDeps {
   writeControl: (line: string) => void;
   /** Default: the offline loader (addon.ts); the child never fetches. */
   loadAddon?: RustEngineAddonLoaderFn;
-  openEngine?: (addon: RustEngineAddonHandle, storePath: string) => ShadowEngine;
-  /** The store admission check (store-admission.ts) runs for the real open; a fake `openEngine` creates nothing, so it skips it unless this is true. */
-  admitStore?: boolean;
+  /** `admit` is the store admission hook (store-admission.ts): a real engine runs it before every election; a fake engine may call it to take part. */
+  openEngine?: (addon: RustEngineAddonHandle, storePath: string, admit: () => Promise<() => void>) => ShadowEngine;
+  /** How long an open waits for the store admission lock before the child gives up and goes quiet to be restarted (default 2 s), and how often it asks. */
+  admissionWaitMs?: number;
+  admissionPollMs?: number;
   timeoutMs?: number;
   heartbeatMs?: number;
   /** Set by the process entry: called with 0 at the exit deadline. In-process callers leave it unset and get no deadline. */
@@ -229,13 +231,13 @@ async function openRustStore(
   if (!load.ok) return { engine: null, unavailable: { outcome: 'addon_unavailable', reason: `${load.code}:${load.reason}` }, openTimedOut: false };
   if (deleted()) return { engine: null, unavailable: { outcome: 'error', reason: 'shadow_dir_deleted' }, openTimedOut: false };
   let engine: ShadowEngine | null = null;
-  let admission: StoreAdmission | null = null;
   let openTimedOut = false;
+  // Every open that can take ownership, this first one and a takeover later, runs under the store admission lock and the seed check.
+  const guard = storeGuard(shadowDir, { waitMs: deps.admissionWaitMs, pollMs: deps.admissionPollMs });
   try {
-    const open = deps.openEngine ?? ((addon, store) => openRustEngine({ addon, databasePath: store }) as unknown as ShadowEngine);
+    const open = deps.openEngine ?? ((addon, store, admit) => openRustEngine({ addon, databasePath: store, admit }) as unknown as ShadowEngine);
     const storePath = join(shadowDir, 'store');
-    if (!deps.openEngine || deps.admitStore) admission = admitStoreOpen(shadowDir); // admission, never creation: the store and its seed must exist (store-admission.ts)
-    engine = open(load.addon, storePath);
+    engine = open(load.addon, storePath, guard.admit);
     // A connect that never returns would keep the exit deadline (armed after input ends) from ever starting; a child with a deadline gives up on it.
     const connecting = engine.connect({ database_path: storePath });
     if (deps.exit && (await withTimeout(connecting, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS)).timedOut) {
@@ -246,7 +248,7 @@ async function openRustStore(
       throw Object.assign(new Error('opening the Rust store timed out'), { code: 'open_timeout' });
     }
     await connecting;
-    if (admission && !admission.same()) { // a reseed replaced the seed while this child opened: what it opened belongs to no seed it knows
+    if (!guard.same()) { // a reseed replaced the seed while this child opened: what it opened belongs to no seed it knows
       await engine.disconnect().catch(() => {});
       throw Object.assign(new Error('the seed changed while the store opened'), { code: 'seed_changed' });
     }
@@ -258,9 +260,9 @@ async function openRustStore(
     return { engine, unavailable: null, openTimedOut };
   } catch (error) {
     recordRustError('open', error);
+    // A lock that stayed held is not a verdict on the store: the child goes quiet (no heartbeat) so its watchdog restarts it, rather than serving with no engine for good.
+    if ((error as { code?: unknown } | null)?.code === 'store_admission_busy') openTimedOut = true;
     return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut };
-  } finally {
-    admission?.release();
   }
 }
 
@@ -420,7 +422,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   // Write comparisons (write-compare.ts): sampled page and link writes replayed on a scratch store, counted under the current epoch.
   const session = deps.session ?? process.env.GBRAIN_SHADOW_SESSION ?? '';
   // The tally saves once per event-loop turn, not once per sample, so the child keeps up with a burst of write samples.
-  const writes = createWriteComparer({ dir: shadowDir, load, tally: new WriteTally(shadowDir, curEpoch, () => !deleted(), process.pid, session, now, (save) => { setImmediate(save); }), alive: () => !deleted(), openEngine: deps.openEngine, onError: recordRustError });
+  // The scratch store is a copy, not the shadow store: its opens need no admission, so the hook it is handed lets everything through.
+  const writes = createWriteComparer({ dir: shadowDir, load, tally: new WriteTally(shadowDir, curEpoch, () => !deleted(), process.pid, session, now, (save) => { setImmediate(save); }), alive: () => !deleted(), openEngine: deps.openEngine && ((addon, path) => deps.openEngine!(addon, path, async () => () => {})), onError: recordRustError });
   const ask = createAsker(deps.writeControl, session);
   // A client child's (or a retired one's) lost lines are written on the same 2 s beat, never one durable write per verdict.
   const lineFlusher = setInterval(() => { try { writes.flush(); } catch { /* the lines stay held; the next beat tries again */ } }, deps.flushMs ?? 2_000);

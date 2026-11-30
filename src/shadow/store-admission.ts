@@ -11,8 +11,12 @@
  *   notices the new seed and closes what it opened.
  *
  * The addon has no open-without-create mode, so the existence and identity checks, made while the lock is held, are what
- * keep a child from making an empty store at a path a reseed vacated. A lock held by anyone else refuses at once: the
- * child fails closed (its supervisor restarts it with backoff) and the reseed waits a few seconds.
+ * keep a child from making an empty store at a path a reseed vacated. EVERY open that can take ownership is admitted, not
+ * only the first: a client whose owner exits later runs the election again and would otherwise open (and create) the store
+ * with no check, so `storeGuard` is handed to the engine as its admission hook, which runs before each election.
+ * A lock held by anyone else is waited for briefly (`storeGuard`); still held, the open is refused (`store_admission_busy`).
+ * The first open then makes the child go quiet, so the parent's watchdog restarts it; a later takeover fails that call, and
+ * the next call asks again. The reseed waits a few seconds for the lock the same way.
  * The lock is held for the length of one open, never for a drill; a drill does not take it.
  */
 import { existsSync } from 'node:fs';
@@ -57,4 +61,47 @@ export function admitStoreOpen(dir: string, now: number = Date.now()): StoreAdmi
     release();
     throw e;
   }
+}
+
+export interface StoreGuard {
+  /** The engine's admission hook (`OpenRustEngineOptions.admit`): waits briefly for the lock, admits, and checks the seed is the one first admitted. */
+  admit(): Promise<() => void>;
+  /** True while `seed.json` names the seed this guard first admitted (and before any admission). */
+  same(): boolean;
+}
+
+/**
+ * The admission of one child, for all of its opens. The first admission fixes the seed id; a later one (a takeover after the owner
+ * went away) that finds another seed releases the lock and refuses with `seed_changed`, so a child never opens a store under a seed
+ * it did not start with. A busy lock is retried every `pollMs` for up to `waitMs`, then refused (`store_admission_busy`).
+ */
+export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; now?: () => number } = {}): StoreGuard {
+  const now = o.now ?? Date.now;
+  let seedId: string | null = null;
+  /** One try: the admission, or null while the lock is held by someone else. Any other refusal is thrown. */
+  const attempt = (): StoreAdmission | null => {
+    try { return admitStoreOpen(dir, now()); } catch (e) {
+      if ((e as { code?: unknown } | null)?.code === 'store_admission_busy') return null;
+      throw e;
+    }
+  };
+  return {
+    async admit(): Promise<() => void> {
+      const deadline = now() + (o.waitMs ?? 2_000);
+      for (;;) {
+        const admitted = attempt();
+        if (admitted) {
+          if (seedId !== null && admitted.seedId !== seedId) {
+            admitted.release();
+            throw refused('seed_changed', 'the seed changed since this child opened its store');
+          }
+          seedId = admitted.seedId;
+          return admitted.release;
+        }
+        if (now() >= deadline) throw refused('store_admission_busy', 'the Rust store is being moved or opened by another process');
+        await new Promise<void>(resolve => setTimeout(resolve, o.pollMs ?? 50));
+      }
+    },
+    same: () => seedId === null || readSeedRecord(dir)?.seed_id === seedId,
+  };
 }

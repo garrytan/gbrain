@@ -6567,7 +6567,11 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   a lock it cannot get is `store_admission_busy`, with nothing moved). A shadow child, reconcile and a serving process's follow chain all
   open the store through the child, and that open is an admission, never a creation: under the lock it needs `store/` and a `seed.json`
   to exist, and it closes what it opened if `seed.json` names another seed afterwards. It opens nothing at a vacant path, so it cannot
-  leave an empty store beside the retired one. The restore drill does not take this lock (the shadow keeps following while a drill runs).
+  leave an empty store beside the retired one. Every open that can take ownership is admitted, not only the first: a client whose owner
+  exits later runs the election again, and that takeover goes through the same admission (the engine's `admit` hook, same seed id as the
+  first open). The open waits up to about 2 s for the lock; the first open that stays busy makes the child go quiet, so the parent's
+  watchdog restarts it with its backoff. A takeover refused as busy, `store_absent` or `seed_changed` fails that call, creates nothing,
+  and the next call asks again. The restore drill does not take this lock (the shadow keeps following while a drill runs).
   A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
   file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
   sides still stops the run (`retire_blocked`).
