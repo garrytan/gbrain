@@ -101,10 +101,25 @@ describe('merge gate', () => {
     expect(gateNeeds).toEqual(expect.arrayContaining(['brainbench', 'person-isolation-postgres']));
   });
 
+  const steps = () => [...workflow.matchAll(/\n( +)- name: ([^\n]*)\n((?:\1  [^\n]*\n)*)/g)].map(m => ({ name: m[2]!, body: m[3]! }));
+
   test('every apt step has its own timeout, so a stalled mirror fails the step instead of the job', () => {
-    const apt = [...workflow.matchAll(/\n( +)- name: [^\n]*\n((?:\1  [^\n]*\n)*)/g)].map(m => m[2]!).filter(s => /apt-get/.test(s));
-    expect(apt.length).toBeGreaterThan(0);
-    for (const step of apt) expect(step).toMatch(/timeout-minutes: \d+/);
+    expect(steps().some(s => s.name === 'Install ripgrep (pinned release binary)')).toBe(true);
+    for (const step of steps().filter(s => /apt(-get)?\b/.test(s.body))) expect(step.body).toMatch(/timeout-minutes: \d+/);
+  });
+
+  test('ripgrep comes from its pinned GitHub release, checked by sha256, never from apt', () => {
+    for (const line of workflow.split('\n').filter(l => !/^\s*#/.test(l))) expect(line).not.toMatch(/apt(-get)?.*\bripgrep\b/);
+    const rg = steps().filter(s => /ripgrep/i.test(s.name));
+    expect(rg).toHaveLength(1);
+    const step = rg[0]!.body;
+    expect(step).not.toMatch(/\bapt/);
+    expect(step).toMatch(/timeout-minutes: \d+/);
+    expect(step).toMatch(/\n +RG_VERSION: \d+\.\d+\.\d+\n/);
+    expect(step).toMatch(/\n +RG_SHA256: [0-9a-f]{64}\n/);
+    expect(step).toContain('curl -fsSL --retry 3 -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION/');
+    expect(step).toContain('&& sha256sum --check --strict "$RUNNER_TEMP/rg.sha256" && tar -xzf');
+    expect(step).not.toContain('||');
   });
 
   test('no job is path-filtered, so every pull request reports the gate', () => {

@@ -236,9 +236,19 @@ jobs:
         run: bun install --frozen-lockfile
 
       # The file-agent baseline's grep runs ripgrep (eval/runner/systems/file-agent.ts).
-      - name: Install ripgrep
+      # It comes from ripgrep's GitHub release, pinned by version and sha256, and
+      # never from apt: on 2026-11-30 runners could not reach archive.ubuntu.com
+      # and every test job failed at this step. A failed download or a hash
+      # mismatch fails the step; there is no apt fallback. The hash is the one
+      # the release publishes beside the archive. 14.1.1 stays on the 14.1 line
+      # the eval hosts install from apt (receipts record ripgrep 14.1.0), so CI
+      # tests the file agent's grep on the ripgrep counted runs use.
+      - name: Install ripgrep (pinned release binary)
         timeout-minutes: 3
-        run: sudo apt-get update -q && sudo apt-get install -y ripgrep
+        env:
+          RG_VERSION: 14.1.1
+          RG_SHA256: 4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e
+        run: curl -fsSL --retry 3 -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION/ripgrep-$RG_VERSION-x86_64-unknown-linux-musl.tar.gz" && echo "$RG_SHA256  $RUNNER_TEMP/rg.tar.gz" > "$RUNNER_TEMP/rg.sha256" && sha256sum --check --strict "$RUNNER_TEMP/rg.sha256" && tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP" && sudo install -m 0755 "$RUNNER_TEMP/ripgrep-$RG_VERSION-x86_64-unknown-linux-musl/rg" /usr/local/bin/rg && rg --version
 
       # test/eval/ plus the unit tests colocated under eval/. Each job runs
       # four ordinary bun test --shard processes at once on its 8 vCPUs, as
