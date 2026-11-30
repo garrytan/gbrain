@@ -2,8 +2,10 @@
  * The agent_action page (L2): one private page per outside action an agent took or proposes, at
  * actions/YYYY/MM/<id>. Its frontmatter is a fixed shape, validated strictly: an unknown key, a bad
  * status or an impossible transition is refused, never stored. Money is per action and never
- * annualized; minutes_saved is an estimate that is recorded but never totalled. claim_basis is
- * server-owned (store.ts computes it), so no writer sets "evidenced" or "user_confirmed" itself.
+ * annualized. minutes_saved counts as an estimate until the owner confirms that exact number
+ * (gbrain ledger confirm --minutes sets minutes_confirmed); confirming the amounts alone never
+ * confirms the minutes. claim_basis and minutes_confirmed are server-owned (store.ts computes
+ * them), so no writer sets "evidenced", "user_confirmed" or minutes_confirmed itself.
  */
 import { createHash } from 'node:crypto';
 import { AGENT_VERBS, SPEND_PURPOSES, isAgentVerb, type AgentVerb, type SpendPurpose } from '../agent-verbs.ts';
@@ -37,6 +39,7 @@ export interface ActionRecord {
   action: { verb: AgentVerb; purpose?: SpendPurpose; status: ActionStatus; at: string; summary: string; counterparty?: string; harness?: string; actor: string };
   money?: ActionMoney;
   minutes_saved?: number;
+  minutes_confirmed?: boolean;
   evidence: ActionEvidence[];
   approval: { by: Approver; rule?: string; policy_revision?: string };
   cost?: { measured_usd?: number; reported?: number };
@@ -46,11 +49,12 @@ export interface ActionRecord {
   request_id?: string;
   request_hash?: string;
   last_request?: { id: string; hash: string };
+  readable_by?: string[];
 }
 
 /** Keys the write path stamps on every page (trust tier and provenance); never part of the action. */
 export const SERVER_STAMPED_KEYS = ['trust_tier', 'source_kind', 'ingested_via', 'ingested_at'];
-const TOP_KEYS = ['type', 'title', 'visibility', 'readable_by', 'action', 'money', 'minutes_saved', 'evidence', 'approval', 'cost', 'supersedes', 'claim_basis', 'hold', 'request_id', 'request_hash', 'last_request', ...SERVER_STAMPED_KEYS];
+const TOP_KEYS = ['type', 'title', 'visibility', 'readable_by', 'action', 'money', 'minutes_saved', 'minutes_confirmed', 'evidence', 'approval', 'cost', 'supersedes', 'claim_basis', 'hold', 'request_id', 'request_hash', 'last_request', ...SERVER_STAMPED_KEYS];
 const NESTED: Record<string, readonly string[]> = {
   action: ['verb', 'purpose', 'status', 'at', 'summary', 'counterparty', 'harness', 'actor'],
   money: ['currency', 'spent', 'saved', 'saved_period', 'estimated'],
@@ -103,6 +107,8 @@ export function validateActionFrontmatter(fm: Record<string, unknown>, opts: { r
     if (m.estimated !== undefined && typeof m.estimated !== 'boolean') return fail('money.estimated', 'money.estimated must be true or false');
   }
   if (fm.minutes_saved !== undefined && !(typeof fm.minutes_saved === 'number' && Number.isFinite(fm.minutes_saved) && fm.minutes_saved >= 0 && fm.minutes_saved <= 100_000)) return fail('minutes_saved', 'minutes_saved must be a number of minutes');
+  if (fm.minutes_confirmed !== undefined && typeof fm.minutes_confirmed !== 'boolean') return fail('minutes_confirmed', 'minutes_confirmed must be true or false (gbrain ledger confirm --minutes sets it)');
+  if (fm.minutes_confirmed === true && fm.minutes_saved === undefined) return fail('minutes_confirmed', 'minutes_confirmed goes with minutes_saved');
   const evidence = fm.evidence ?? [];
   if (!Array.isArray(evidence) || evidence.length > MAX_EVIDENCE) return fail('evidence', `evidence must be a list of at most ${MAX_EVIDENCE} refs`);
   for (const [i, e] of evidence.entries()) {
