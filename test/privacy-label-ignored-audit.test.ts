@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { privacyLabelIgnoredCheck } from '../src/commands/doctor/checks/privacy-label-ignored.ts';
+import { CLASSIFY_ROWS, privacyLabelIgnoredCheck } from '../src/commands/doctor/checks/privacy-label-ignored.ts';
 import { plainlyPrivate } from '../src/core/search/ignored-privacy-labels.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 
@@ -31,7 +31,7 @@ beforeEach(async () => {
   __resetPrivateVisibilityCacheForTests();
 });
 
-async function labelled(slug: string, frontmatter: Record<string, unknown>, type: string | null = 'note'): Promise<void> {
+async function labelled(slug: string, frontmatter: Record<string, unknown>, type = 'note'): Promise<void> {
   await engine.executeRaw(
     `INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, content_hash, created_at, updated_at)
      VALUES ($1, 'default', $3, $1, '', $2::jsonb, $1, now(), now())`, [slug, JSON.stringify(frontmatter), type]);
@@ -82,7 +82,7 @@ describe('privacy_label_ignored check', () => {
     expect(withRepo.details?.git).toBe(true);
   });
 
-  test('an event page with no captured_via and a typeless page are counted (null-safe exclusions)', async () => {
+  test('an event page with no captured_via is counted (null-safe exclusion)', async () => {
     await labelled('events/offsite', { confidentiality: 'secret plans' }, 'event');
     const ev = await privacyLabelIgnoredCheck(engine);
     expect(ev.status).toBe('warn');
@@ -96,5 +96,14 @@ describe('privacy_label_ignored check', () => {
     expect(c.details?.values_truncated).toBe(true);
     expect(c.status).toBe('warn');
     expect(c.message).toContain('access: "medical"');
+  });
+
+  test('past CLASSIFY_ROWS distinct values with none private, the answer is a bounded unknown, not ok', async () => {
+    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, content_hash, created_at, updated_at)
+      SELECT 'notes/t-' || g, 'default', 'note', 'notes/t-' || g, '', jsonb_build_object('access', 'team-' || g), 'h' || g, now(), now()
+      FROM generate_series(0, $1::int) AS g`, [CLASSIFY_ROWS]);
+    const c = await privacyLabelIgnoredCheck(engine);
+    expect(c.status).toBe('warn');
+    expect([c.details?.health, c.details?.reason, c.details?.bound]).toEqual(['unknown', 'bound', 'classify_cap']);
   });
 });

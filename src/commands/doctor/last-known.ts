@@ -163,8 +163,8 @@ export async function queueRefresh(engine: BrainEngine, now = Date.now()): Promi
 }
 
 /** Whether this run reads or writes the last known results (only a brain-wide local run, never `--only`). */
-export function lastKnownMode(ctx: Pick<DoctorContext, 'only' | 'sourceIds' | 'orphanRatioSourceId' | 'doFix' | 'tier' | 'lastKnown'>): LastKnownMode | null {
-  if (!ctx.lastKnown || ctx.only || ctx.sourceIds || ctx.orphanRatioSourceId || ctx.doFix || ctx.tier === 'ops') return null;
+export function lastKnownMode(ctx: Pick<DoctorContext, 'only' | 'sourceIds' | 'orphanRatioSourceId' | 'doFix' | 'tier' | 'lastKnown' | 'priority'>): LastKnownMode | null {
+  if (!ctx.lastKnown || ctx.only || (ctx.priority ?? 'all') !== 'all' || ctx.sourceIds || ctx.orphanRatioSourceId || ctx.doFix || ctx.tier === 'ops') return null;
   return { serve: true, record: ctx.tier === 'standard' || ctx.tier === 'deep', refresh: ctx.lastKnown === 'cli' };
 }
 

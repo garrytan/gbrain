@@ -15,7 +15,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAIN_CHECK_NAMES, META_CHECK_NAMES, OPS_CHECK_NAMES, PAGE_CHECK_NAMES, SKILL_CHECK_NAMES } from '../src/core/doctor-categories.ts';
 import { HYGIENE_CHECK_NAMES, P0_CHECK_NAMES } from '../src/core/doctor-priority.ts';
-import { DOCTOR_CHECK_REGISTRY, LOST_WRITE_CHECKS, doctorCheckNames, runDoctorRegistry } from '../src/commands/doctor/registry.ts';
+import { DOCTOR_CHECK_REGISTRY, LOST_WRITE_CHECKS, doctorCheckNames, parseOnlyChecks, runDoctorRegistry } from '../src/commands/doctor/registry.ts';
+import { lastKnownMode } from '../src/commands/doctor/last-known.ts';
 import { parseDoctorPriority, startDoctorDeadline } from '../src/commands/doctor/budget.ts';
 import { assertOnlyMatchesPriority, checkPriority, checksAtPriority, entryRunsAtPriority, priorityCounts, priorityLine, priorityRunNames } from '../src/commands/doctor/priority.ts';
 import { alertRanChecks } from '../src/commands/doctor/alert.ts';
@@ -227,5 +228,20 @@ describe('GST-4426 review fixes: unknowns and the last-known aggregate', () => {
     expect(() => assertOnlyMatchesPriority(new Set(['orphan_ratio']), 'p0')).toThrow(/priority/);
     expect(() => assertOnlyMatchesPriority(new Set(['orphan_ratio', 'rls']), 'p0')).not.toThrow();
     expect(() => assertOnlyMatchesPriority(null, 'p0')).not.toThrow();
+    expect(assertOnlyMatchesPriority(parseOnlyChecks(['--only', 'orphan_ratio', '--only', 'rls']), 'p0')).toBe('p0');
+  });
+
+  test('a --priority run records no last-known results, so it never replaces a full run\'s cache entry', () => {
+    expect(lastKnownMode({ lastKnown: 'cli', tier: 'standard', priority: 'hygiene', only: null, doFix: false } as Parameters<typeof lastKnownMode>[0])).toBeNull();
+    expect(lastKnownMode({ lastKnown: 'cli', tier: 'standard', priority: 'p0', only: null, doFix: false } as Parameters<typeof lastKnownMode>[0])).toBeNull();
+    expect(lastKnownMode({ lastKnown: 'cli', tier: 'standard', priority: 'all', only: null, doFix: false } as Parameters<typeof lastKnownMode>[0])?.record).toBe(true);
+  });
+
+  test('an unread count and a remote host action in an unknown state count as unknown', () => {
+    const counts = priorityCounts([
+      { name: 'sync_rows_behind_checkpoint', status: 'warn', message: 'permission denied', details: { count: 'unknown' } },
+      { name: 'privacy_label_ignored', status: 'warn', message: 'host action', details: { host_action: { check_id: 'privacy_label_ignored', state: 'unknown' } } },
+    ]);
+    expect([counts.p0_unknown, counts.p0_warnings]).toEqual([2, 0]);
   });
 });

@@ -495,7 +495,7 @@ export async function buildChecks(
     connectionFailed: false,
     only: parseOnlyChecks(args),
     tier: parseDoctorTier(args),
-    priority: parseDoctorPriority(args),
+    priority: assertOnlyMatchesPriority(parseOnlyChecks(args), parseDoctorPriority(args)),
     deadline,
     ...(remoteScope.sourceIds ? { sourceIds: remoteScope.sourceIds } : {}), ...(remoteScope.remote ? { remote: true } : {}),
     ...(remoteScope.lastKnown ? { lastKnown: remoteScope.lastKnown } : {}),

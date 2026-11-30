@@ -35,7 +35,8 @@ export function checkPriority(name: string): CheckPriority {
 }
 
 /** Health not established: over budget or errored, an errored probe, or an info row whose readiness is unknown (it could not look). */
-const isUnknown = (c: Check): boolean => c.details?.health === 'unknown' || c.fix_unavailable_reason === 'check_errored'
+const isUnknown = (c: Check): boolean => c.details?.health === 'unknown' || c.details?.count === 'unknown' || c.fix_unavailable_reason === 'check_errored'
+  || (c.details?.host_action as { state?: unknown } | undefined)?.state === 'unknown'
   || (c.readiness_state === 'unknown' && c.status !== 'fail');
 /** What a priority count or the P0 block shows: a failure, a warning that is not advisory (the opt-in autopilot suggestion), or an unknown. */
 const counted = (c: Check): boolean => isUnknown(c) || c.status === 'fail' || (c.status === 'warn' && c.details?.advisory !== true);
@@ -75,8 +76,8 @@ export function priorityRunNames(only: ReadonlySet<string> | null | undefined, p
 }
 
 /** `--only` naming no check of the selected priority would run nothing and read as healthy: refused as invalid_params. */
-export function assertOnlyMatchesPriority(only: ReadonlySet<string> | null | undefined, priority: DoctorPriority): void {
-  if (!only || priority === 'all' || [...only].some((n) => checkPriority(n) === priority)) return;
+export function assertOnlyMatchesPriority(only: ReadonlySet<string> | null | undefined, priority: DoctorPriority): DoctorPriority {
+  if (!only || priority === 'all' || [...only].some((n) => checkPriority(n) === priority)) return priority;
   throw opError('invalid_params', `--only names no check of priority ${priority}: ${[...only].join(', ')}`, `Drop --priority, or name at least one ${priority} check in --only.`,
     { fix: { argv: ['gbrain', 'doctor', '--only', [...only].join(','), '--json'], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Runs the named checks without a priority filter.' } });

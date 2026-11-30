@@ -8273,9 +8273,10 @@ warnings, and an advisory warning such as the optional autopilot install is
 not counted), and the
 text report lists the p0 checks that did not pass under `P0 alerts` before
 the full list. The flag combines with `--tier`, for example `gbrain doctor
---tier ops --priority p0 --json`. On a cheap tier, the `doctor_last_known`
+--tier quick --priority p0 --json`. On the quick tier, the `doctor_last_known`
 row lists the checks of that priority that have no recent result and counts as
-one unknown. `--only` naming no check of the chosen priority is refused
+one unknown; `--tier ops` reports only the ops checks. A `--priority` run
+records no last-known results, so it never replaces a full run's. `--only` naming no check of the chosen priority is refused
 (`invalid_params`). A monitor pages on `p0_failures` and
 `p0_warnings` and reruns the named checks on a `p0_unknown`; `--alert`
 stays the narrower page-class verdict with its own exit codes. A thin client
