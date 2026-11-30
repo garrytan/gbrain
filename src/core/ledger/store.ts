@@ -602,8 +602,9 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     }
     await settleLedgerWrites(ctx.engine, Date.now() + RESERVE_WAIT_MS);
     await pruneDispatchedIndex(ctx.engine);
-    // Read the clock again under the lock: a request that waited behind a newer one must still see that one's hold.
-    now = clock ? new Date(Math.max(clock.getTime(), Date.now())) : new Date();
+    // Read the clock again under the lock: a live request that waited behind a newer one must still see that one's hold. A
+    // clock more than ten minutes old is no live request (a replay or a test), so it stays as given.
+    now = clock && Date.now() - clock.getTime() > 10 * 60_000 ? clock : new Date(Math.max(clock?.getTime() ?? 0, Date.now()));
     const answer = await checkPolicy(ctx.engine, { verb: input.verb, amount: input.amount, merchant: input.merchant, to: input.to }, callerScopes(remote),
       { usage: usageLookup(ctx.engine, reader, now), now });
     if (answer.exhausted && answer.enforcement === 'enforced') throw budgetExhausted('the reservation', answer.exhausted);
