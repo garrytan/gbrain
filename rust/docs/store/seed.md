@@ -106,6 +106,35 @@ backups, and a PGLite brain another process holds is not opened either (`pglite_
 `could not open the brain (<code>)` before it creates anything. What the seed does write is under the shadow directory:
 the Rust store and `seed.json`.
 
+## Refusals
+
+The seed refuses, and says why, before it can leave a seed that shows less than the primary holds.
+
+### `seed_reads_limited`
+
+The seed copies and counts what its login can read. A table whose reads row-level security limits, or that the login cannot
+`SELECT`, shows the seed fewer rows than the primary holds: a hidden `derivation_inputs` row counts as a gap of zero, and
+the store then serves pages derived from rows the primary hides. So the seed asks the migration v328 reads-complete test of
+every base table of the current schema, and refuses with `seed_reads_limited` when any answers no. `owner_only_marks` keeps
+its own refusal, `owner_only_marks_unreadable`.
+
+The check runs before the first row and again after the last. Every table the login can select is locked `ACCESS SHARE` (in
+sorted order, with a bounded `lock_timeout`) before the snapshot, so a policy change on it waits for the seed instead of landing
+between the check and the reads; a table without `SELECT` is refused without a lock attempt. The refusal carries:
+
+| Field | Value |
+| --- | --- |
+| `code` | `seed_reads_limited` |
+| `tables` | the schema-qualified names, sorted |
+| `role`, `schema` | the login's current role and schema (no credentials, no URL) |
+| `requirement` | the seed login must `SELECT` every row of each listed table |
+| `outcome` | `none`: refused before any row reached the Rust store. `partial`: rows had reached it, so `gbrain engine shadow seed --restart` replaces it |
+| `doc` | this section |
+
+`gbrain engine shadow seed --json` prints these fields to stdout and the message to stderr; the last line of the message is the
+way out: ask the primary database operator for an authorized complete-read login for the listed tables, then retry once. The
+refusal never suggests a role attribute, a grant or a weaker policy, and the seed never modifies the primary.
+
 ## Rows
 
 A row is `{ <column>: <text> | null }`: each column is the Postgres text of its value (`::text`, with the session

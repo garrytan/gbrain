@@ -18,12 +18,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { DIGEST_SESSION_SETTINGS } from '../../src/core/persistence/graduation-digest.ts';
+import { runEngineShadow } from '../../src/commands/engine-shadow.ts';
+import { shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
+import { withEnv } from '../helpers/with-env.ts';
 import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import type { RustStore, SeedPlan, SeedRow } from '../../src/core/rust-engine/store.ts';
+import { v322 } from '../../src/core/schema-migrations/v322-owner-only-marks.ts';
+import { buildFollowStatus } from '../../src/shadow/follow-status.ts';
 import { openReadSource, type ReadSource } from '../../src/shadow/read-pool.ts';
 import { Reconciler } from '../../src/shadow/reconcile.ts';
 import { runSeed, type SeedTarget } from '../../src/shadow/seed.ts';
+import type { ShadowState } from '../../src/shadow/state.ts';
 import { openFollowRig } from '../helpers/follow-rig.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 
@@ -46,6 +53,7 @@ const RACE_MS = 500;
   let close: () => Promise<void>;
   let databaseUrl = '';
   let reader: PostgresEngine;
+  let readerUrl = '';
   const dirs: string[] = [];
 
   /**
@@ -72,6 +80,7 @@ const RACE_MS = 500;
       await admin.executeRaw(`CREATE POLICY ${table === 'owner_only_marks' ? POLICY : `${READER}_read`} ON ${table} FOR SELECT TO ${READER} USING (true)`);
     }
     const url = new URL(databaseUrl); url.username = READER; url.password = 'shadow-example';
+    readerUrl = url.toString();
     reader = new PostgresEngine();
     await reader.connect({ engine: 'postgres', database_url: url.toString(), poolSize: 2 } as never);
   }, 240_000);
@@ -90,6 +99,9 @@ const RACE_MS = 500;
 
   beforeEach(async () => {
     await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+    await admin.executeRaw(`ALTER POLICY ${READER}_read ON derivation_inputs USING (true)`);
+    await admin.executeRaw(`GRANT SELECT ON derivation_inputs TO ${READER}`);
+    await admin.executeRaw(`DELETE FROM derivation_inputs`);
     await admin.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded') ON CONFLICT DO NOTHING`);
     expect((await reader.executeRaw<{ denied: boolean }>(`SELECT gbrain_owner_only_marks_denied('r') AS denied`))[0]!.denied).toBe(false);
   });
@@ -162,5 +174,190 @@ const RACE_MS = 500;
       await base.close();
       await r.close();
     }
+  }, 120_000);
+
+  /** Runs a reconcile pass over the marks as the limited login, on a Rust store seeded while the marks held one global mark. */
+  async function marksPassAsReader(arm?: () => Promise<void>): Promise<{ error: string | undefined; closed: () => Promise<boolean>; watermark: () => unknown; close: () => Promise<void> }> {
+    const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-read-'));
+    dirs.push(dir);
+    const r = await openFollowRig(admin, addon, dir, 'postgres');
+    const reads = openReadSource(reader, { pauseMs: 0 });
+    const closed = async () => (await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).closed;
+    expect(await closed()).toBe(true);
+    if (arm) {
+      // A full pass as the owner first, so the coverage watermark is valid and the reason the marks pass gives is the one it keeps.
+      const owner = openReadSource(admin, { pauseMs: 0 });
+      try { expect((await new Reconciler({ dir, reads: owner, rpc: r.rpc, follower: r.follower }).run('full')).error).toBeUndefined(); } finally { await owner.close(); }
+      r.child.tick();
+      await arm();
+    }
+    const pass = await new Reconciler({ dir, reads, rpc: r.rpc, follower: r.follower }).run('dirty', ['owner_only_marks']);
+    r.child.tick();
+    const watermark = () => buildFollowStatus(dir, { enabled: true, sample_rate: 0.1 } as unknown as ShadowState).follower.coverage_watermark;
+    return { error: pass.error, closed, watermark, close: async () => { await reads.close(); await r.close(); } };
+  }
+
+  // Fails on the old code: a v322 schema counts any permissive policy as a complete read of the marks, so the pass
+  // reads the marks through USING (row_table <> '*'), sees the global mark as gone and erases it from the store.
+  test('a filtered marks policy on a v322 schema leaves the marks unreadable', async () => {
+    const [{ def }] = await admin.executeRaw<{ def: string }>("SELECT pg_get_functiondef('gbrain_owner_only_marks_denied(text)'::regprocedure) AS def");
+    const v322Body = /CREATE OR REPLACE FUNCTION gbrain_owner_only_marks_denied\(p_cmd TEXT\)[\s\S]*?\$fn\$;/.exec(v322.sql)?.[0];
+    expect(v322Body).toBeDefined();
+    let run: Awaited<ReturnType<typeof marksPassAsReader>> | undefined;
+    try {
+      await admin.executeRaw(v322Body!);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (row_table <> '*')`);
+      // The v322 function is fooled by the filtered policy: this is the schema the fix must not trust.
+      expect((await reader.executeRaw<{ denied: boolean }>(`SELECT gbrain_owner_only_marks_denied('r') AS denied`))[0]!.denied).toBe(false);
+      run = await marksPassAsReader();
+      expect(run.error).toBe('owner_only_marks_unreadable');
+      expect(await run.closed()).toBe(true);
+    } finally {
+      await run?.close();
+      await admin.executeRaw(def);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+    }
+  }, 120_000);
+
+  // Fails on the old code: LOCK TABLE needs a privilege the login lost, so every read died with 42501 and the pass
+  // never recorded the marks as unreadable; the watermark stayed valid over marks nobody read.
+  test('a revoked SELECT on the marks records them unreadable', async () => {
+    let run: Awaited<ReturnType<typeof marksPassAsReader>> | undefined;
+    try {
+      run = await marksPassAsReader(async () => { await admin.executeRaw(`REVOKE SELECT ON owner_only_marks FROM ${READER}`); });
+      expect(run.error).toBe('owner_only_marks_unreadable');
+      expect(run.watermark()).toMatchObject({ valid: false, invalidated_reason: 'owner_only_marks_unreadable' });
+      expect(await run.closed()).toBe(true);
+    } finally {
+      await run?.close();
+      await admin.executeRaw(`GRANT SELECT ON owner_only_marks TO ${READER}`);
+    }
+  }, 120_000);
+
+  /** The seed's plan and a store that records what it was sent, for tests that need no addon. */
+  function recordingTarget(): SeedTarget & { sent: Record<string, SeedRow[]>; calls: string[]; close(): Promise<void> } {
+    const sent: Record<string, SeedRow[]> = {};
+    const calls: string[] = [];
+    return {
+      sent, calls,
+      async seedPlan() { return MARKS_ONLY; },
+      async holdOwnerOnly() { calls.push('holdOwnerOnly'); return true; },
+      async importRelation(_seedId, relation, rows) {
+        calls.push(`importRelation:${relation}`);
+        (sent[relation] ??= []).push(...rows);
+        return { imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} } as never;
+      },
+      async close() {},
+    };
+  }
+
+  /** The login's engine with a hook after each statement of its seed transaction (`after`), and every statement logged. */
+  function hooked(after: (sql: string) => Promise<void>, log: string[] = []): BrainEngine {
+    const wrap = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
+        return async (sql: string, params?: unknown[]) => {
+          log.push(sql);
+          const rows = await target.executeRaw(sql, params ?? []);
+          await after(sql);
+          return rows;
+        };
+      },
+    });
+    return new Proxy(reader as unknown as BrainEngine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction((tx) => fn(wrap(tx)));
+        const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+  }
+
+  const addInput = () => admin.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('pages', '1', 'pages', '2')`);
+
+  // Fails on the old code: derivation_inputs is not copied, so the gap count reads it as the login; a filtered policy
+  // makes that 0 and the swap check passes while the store shows derived pages the primary hides.
+  test('a filtered derivation_inputs policy refuses the seed', async () => {
+    await addInput();
+    await admin.executeRaw(`ALTER POLICY ${READER}_read ON derivation_inputs USING (false)`);
+    expect((await reader.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM derivation_inputs`))[0]!.n).toBe('0');
+    const target = recordingTarget();
+    const error = await runSeed(reader as unknown as BrainEngine, target, { primaryEngine: 'postgres', seedId: 'seed-filtered' } as never).then(() => 'the seed finished', (e) => e);
+    expect(error).toMatchObject({ code: 'seed_reads_limited', tables: ['public.derivation_inputs'], role: READER, schema: 'public', outcome: 'none' });
+    expect(target.calls).toEqual([]);
+  }, 120_000);
+
+  // Fails on the old code: no SELECT on a table the seed counts ended in a raw 42501 from the middle of the gap count.
+  test('a table the login cannot select is refused without a lock attempt on it', async () => {
+    await addInput();
+    await admin.executeRaw(`REVOKE SELECT ON derivation_inputs FROM ${READER}`);
+    const log: string[] = [];
+    const target = recordingTarget();
+    const error = await runSeed(hooked(async () => undefined, log), target, { primaryEngine: 'postgres', seedId: 'seed-no-select' } as never).then(() => 'the seed finished', (e) => e);
+    expect(error).toMatchObject({ code: 'seed_reads_limited', tables: ['public.derivation_inputs'], outcome: 'none' });
+    expect(log.filter((sql) => /^LOCK TABLE /.test(sql)).some((sql) => sql.includes('derivation_inputs'))).toBe(false);
+    expect(target.calls).toEqual([]);
+  }, 120_000);
+
+  // Fails on the old code: only the marks are locked before the snapshot, so the owner's ALTER POLICY on derivation_inputs
+  // commits while the seed runs and the seed's gap count reads 0 under the new policy. Every wait here is bounded.
+  test('a policy change on a table the seed reads waits for the seed and never yields a zero gap', async () => {
+    await addInput();
+    const log: string[] = [];
+    let attempt: Promise<unknown> | null = null;
+    // Pause right after the snapshot: the first statement that fixes it has just run. A second connection then asks to
+    // tighten the policy, with a short lock timeout so a wait the seed causes ends in an error instead of a hang.
+    const login = hooked(async (sql) => {
+      if (sql !== DIGEST_SESSION_SETTINGS || attempt) return;
+      attempt = admin.transaction(async (tx) => {
+        await tx.executeRaw(`SET LOCAL lock_timeout = '300ms'`);
+        await tx.executeRaw(`ALTER POLICY ${READER}_read ON derivation_inputs USING (false)`);
+      });
+      attempt.catch(() => undefined);
+      await Promise.race([attempt.catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    }, log);
+    const record = await runSeed(login, recordingTarget(), { primaryEngine: 'postgres', seedId: 'seed-barrier' } as never);
+    expect(attempt).not.toBeNull();
+    const outcome = await Promise.race([
+      attempt!.then(() => 'committed', (e: { code?: string }) => `refused:${e.code}`),
+      new Promise<string>((resolve) => setTimeout(() => resolve('hung'), 10_000)),
+    ]);
+    // The change waited for the seed's locks and gave up; it never committed under the seed.
+    expect(outcome).toBe('refused:55P03');
+    expect(record.unseeded_gap_rows.derivation_inputs).toBe(1);
+    expect(record.unseeded_gap_rows_total).toBeGreaterThan(0);
+    // With the seed done, the same change goes through.
+    await admin.executeRaw(`ALTER POLICY ${READER}_read ON derivation_inputs USING (false)`);
+  }, 120_000);
+
+  test('gbrain engine shadow seed --json refuses a filtered derivation_inputs policy and names the way out', async () => {
+    await addInput();
+    await admin.executeRaw(`ALTER POLICY ${READER}_read ON derivation_inputs USING (false)`);
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-shadow-seed-cli-'));
+    dirs.push(home);
+    const out: string[] = [];
+    const err: string[] = [];
+    const keep = Object.create(reader, { disconnect: { value: async () => {} } }) as BrainEngine;
+    const store = recordingTarget();
+    const config = { engine: 'postgres' as const, database_url: readerUrl };
+    const code = await withEnv({ GBRAIN_HOME: home }, async () => {
+      expect(shadowDirFor(shadowBrainKey(config)!)).toContain(home);
+      return runEngineShadow(['seed', '--json'], {
+        config: () => config, out: (l) => out.push(l), err: (l) => err.push(l),
+        loadAddon: async () => ({ ok: true as const, addon: {} as never }), openPrimary: async () => keep, openStore: async () => store,
+      });
+    });
+    expect(code).not.toBe(0);
+    expect(JSON.parse(out.join('\n'))).toMatchObject({
+      code: 'seed_reads_limited', tables: ['public.derivation_inputs'], role: READER, schema: 'public', outcome: 'none',
+      requirement: 'the seed login must SELECT every row of each listed table', doc: 'rust/docs/store/seed.md#seed_reads_limited',
+    });
+    expect(err.at(-1)).toBe('Ask the primary database operator for an authorized complete-read login for the listed tables; after that is supplied, retry once, using gbrain engine shadow seed --restart only to replace a partial shadow store. This does not modify the primary.');
+    for (const text of [out.join('\n'), err.join('\n')]) {
+      expect(text).not.toContain(readerUrl);
+      expect(text).not.toContain('shadow-example');
+      expect(text).not.toMatch(/postgres(ql)?:\/\//);
+    }
+    expect(store.calls).toEqual([]);
   }, 120_000);
 });

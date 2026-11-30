@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OWNER_ONLY_HELD } from '../core/access/owner-only.ts';
+import { ownerOnlyReadsCompleteExpr } from '../core/schema-migrations/v328-owner-only-reads-complete.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
 import {
@@ -22,8 +23,13 @@ import {
 import type { SeedDigest, SeedImportResult, SeedPlan, SeedRow } from '../core/rust-engine/store.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
-import { lockOwnerOnlyMarks, ownerOnlyMarksPresent } from './read-pool.ts';
+import { outsideQuery } from './read-pool.ts';
+import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, retryOnce, type MarksState } from './marks-probe.ts';
 import { countSeedGaps, primaryTables, type SeedQuery } from './seed-gaps.ts';
+import {
+  checkTablesInSnapshot, DEFAULT_SEED_LOCK_TIMEOUT_MS, discoverSeedTables, lockNames, refuseLimitedReads, SeedReadsLimitedError, unselectable,
+  type SeedTables,
+} from './seed-reads.ts';
 
 export const SEED_RECORD_VERSION = 1;
 export const DEFAULT_SEED_BATCH_ROWS = 500;
@@ -110,6 +116,8 @@ export interface SeedOptions {
   batchRows?: number;
   /** The wall-clock budget in milliseconds; null means no limit, undefined the default (30 minutes). */
   budgetMs?: number | null;
+  /** How long the seed waits for its table locks (default 15 seconds). */
+  lockTimeoutMs?: number;
   now?: () => Date;
   seedId?: string;
   /** Called after each batch, for progress on stderr; the seed waits for a returned promise. */
@@ -144,20 +152,26 @@ export async function primaryOwnerOnlyHeld(query: SeedQuery): Promise<boolean> {
 }
 
 /**
- * Whether this login's reads of `owner_only_marks` are incomplete (row-level security limits them; v322
- * `gbrain_owner_only_marks_denied('r')`), so a mark missing from what it reads may still exist. False on a primary that
- * has no such check.
+ * Whether this login's reads of `owner_only_marks` are incomplete (row-level security limits them, or it cannot select
+ * them), so a mark missing from what it reads may still exist. False on a primary that has no such check. A primary
+ * whose `gbrain_owner_only_marks_denied('r')` is the v322 one counts any permissive policy as complete, so the v328 test
+ * runs here too, in the same statement, whatever version the primary's function is at.
  */
 export async function ownerOnlyMarksUnreadable(query: SeedQuery): Promise<boolean> {
   const [check] = await query("SELECT (pg_catalog.to_regprocedure('public.gbrain_owner_only_marks_denied(text)') IS NOT NULL)::text AS present");
   if (check?.present !== 'true') return false;
-  return (await query("SELECT public.gbrain_owner_only_marks_denied('r')::text AS denied"))[0]?.denied === 'true';
+  const rel = `'${MARKS_TABLE}'::pg_catalog.regclass`;
+  return (await query(`SELECT (public.gbrain_owner_only_marks_denied('r') OR NOT (${ownerOnlyReadsCompleteExpr(rel, "'r'")}))::text AS denied`))[0]?.denied === 'true';
 }
 
 /** Throws `owner_only_marks_unreadable` when this login cannot read every owner-only mark (`ownerOnlyMarksUnreadable`). */
 async function refuseUnreadableMarks(query: SeedQuery): Promise<void> {
   if (!await ownerOnlyMarksUnreadable(query)) return;
-  throw Object.assign(new Error('shadow seed: row-level security limits what this login reads of owner_only_marks; seed with a login that reads every mark'), { code: 'owner_only_marks_unreadable' });
+  throw marksUnreadableError();
+}
+
+function marksUnreadableError(): Error {
+  return Object.assign(new Error('shadow seed: row-level security limits what this login reads of owner_only_marks; seed with a login that reads every mark'), { code: 'owner_only_marks_unreadable' });
 }
 
 const TERMINAL_JOB_STATUSES = ['completed', 'failed', 'dead', 'cancelled'];
@@ -209,19 +223,64 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
   const started = now();
   const seedId = opts.seedId ?? `seed-${started.toISOString().replace(/[-:.]/g, '')}-${randomUUID().slice(0, 8)}`;
   const plan = await target.seedPlan();
-  const marks = await ownerOnlyMarksPresent(primary);
+  const lockTimeoutMs = opts.lockTimeoutMs ?? DEFAULT_SEED_LOCK_TIMEOUT_MS;
+  // Set by the first store call: a refusal after it leaves a partial store (`outcome: 'partial'`).
+  let touched = false;
+  const store: SeedTarget = {
+    seedPlan: () => target.seedPlan(),
+    holdOwnerOnly: id => { touched = true; return target.holdOwnerOnly(id); },
+    importRelation: (id, relation, rows, digests) => { touched = true; return target.importRelation(id, relation, rows, digests); },
+  };
 
+  // Each attempt probes the marks and the tables outside the transaction (a probe inside it would be its first query and
+  // fix the snapshot too early); a change the snapshot finds rolls the attempt back before any store call, once.
+  return retryOnce(async () => {
+    touched = false;
+    const run = outsideQuery(primary);
+    const marks = await probeOwnerOnlyMarks(run);
+    const found = await discoverSeedTables(run);
+    // A table this login cannot select is refused without a lock attempt on it.
+    if (unselectable(found).length) throw new SeedReadsLimitedError(unselectable(found), found.role, found.schema, 'none');
+    return seedAttempt(primary, store, opts, { plan, seedId, started, now, batchRows, budgetMs, lockTimeoutMs, marks, found, touched: () => touched });
+  });
+}
+
+interface SeedAttempt {
+  plan: SeedPlan;
+  seedId: string;
+  started: Date;
+  now: () => Date;
+  batchRows: number;
+  budgetMs: number | null;
+  lockTimeoutMs: number;
+  marks: MarksState;
+  found: SeedTables;
+  touched: () => boolean;
+}
+
+async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedOptions, a: SeedAttempt): Promise<SeedRecord> {
+  const { plan, seedId, started, now, batchRows, budgetMs, marks, found } = a;
   return primary.transaction(async tx => {
     const query = digestQuery(tx);
-    // The first non-utility statement of the transaction fixes its snapshot for every later read: the marks lock comes
-    // before it, so a row-level security policy on the marks cannot change between the snapshot and their read.
+    // The first non-utility statement of the transaction fixes its snapshot for every later read: the locks come before
+    // it, so a row-level security policy on a table the seed reads cannot change between the snapshot and the read.
     await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-    if (marks) await lockOwnerOnlyMarks(query);
+    // A marks table this login cannot read ends the attempt below (a refusal, or a restart once it is readable): no lock then.
+    const names = marks === 'present_unreadable' ? [] : lockNames(found, marks === 'present_lockable');
+    if (names.length) {
+      await query(`SET LOCAL lock_timeout = '${Math.max(1, Math.round(a.lockTimeoutMs))}ms'`);
+      await lockTables(query, names);
+    }
     await query(DIGEST_SESSION_SETTINGS);
+    const inSnapshot = await checkMarksInSnapshot(query, marks);
+    await checkTablesInSnapshot(query, found);
+    // A marks table this login cannot read: refused, with no lock taken and no function consulted.
+    if (inSnapshot === 'present_unreadable') throw marksUnreadableError();
     const tables = new Set(await primaryTables(query));
-    // A login whose reads of the marks row-level security limits would copy only some of them: a store seeded so reads
+    // A login whose reads of a table row-level security limits would copy only some of its rows: a store seeded so reads
     // rows the primary hides. The seed refuses, before any row and again after the last, so a policy that takes effect
-    // while it copies is seen too.
+    // while it copies is seen too. The marks are checked by `refuseUnreadableMarks`, under their own code.
+    await refuseLimitedReads(query, found, a.touched() ? 'partial' : 'none');
     await refuseUnreadableMarks(query);
     // The held flag is a catalog comment no row shows: a mark or owner-only source that set it may be gone. Copied before
     // any row, so an addon that cannot hold refuses before the store is half seeded.
@@ -257,6 +316,7 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
       rec.unmapped_columns = [...unmapped].sort();
     }
 
+    await refuseLimitedReads(query, found, a.touched() ? 'partial' : 'none');
     await refuseUnreadableMarks(query);
     const gaps = await countSeedGaps(plan, query);
     const notCopied: SeedRecord['losses']['not_copied'] = [];

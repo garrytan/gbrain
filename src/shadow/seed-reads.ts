@@ -1,0 +1,114 @@
+/**
+ * The seed's complete-read check (rust/docs/store/seed.md#seed_reads_limited). The seed copies and counts what its
+ * login can read. A table whose reads row-level security limits (or that the login cannot select at all) shows the seed
+ * fewer rows than the primary holds: a hidden `derivation_inputs` row gives a gap of zero, and the store then serves
+ * pages derived from rows the primary hides. So the seed asks the v328 reads-complete test of every table it reads, and
+ * refuses with `SeedReadsLimitedError` when any answers no.
+ *
+ * Discovery runs outside the transaction. Inside it, every selectable table is locked ACCESS SHARE before the first
+ * snapshot statement, in sorted order, with a bounded `lock_timeout`: a policy change needs ACCESS EXCLUSIVE, so it waits
+ * for the seed instead of landing between the check and the reads. A table without SELECT is refused without a lock
+ * attempt. A table the snapshot sees that discovery did not lock rolls the attempt back before any store call.
+ */
+import { ownerOnlyReadsCompleteExpr } from '../core/schema-migrations/v328-owner-only-reads-complete.ts';
+import { quoteIdent } from '../core/persistence/graduation-digest.ts';
+import { MARKS_TABLE, SnapshotRetry, type MarksQuery } from './marks-probe.ts';
+
+export const SEED_READS_DOC = 'rust/docs/store/seed.md#seed_reads_limited';
+export const SEED_READS_REQUIREMENT = 'the seed login must SELECT every row of each listed table';
+/** The last line of the refusal: what to do next. It never names a way to widen the login's reads. */
+export const SEED_READS_FIX = 'Ask the primary database operator for an authorized complete-read login for the listed tables; after that is supplied, retry once, using gbrain engine shadow seed --restart only to replace a partial shadow store. This does not modify the primary.';
+/** How long the seed waits for the table locks before it gives up. */
+export const DEFAULT_SEED_LOCK_TIMEOUT_MS = 15_000;
+
+export class SeedReadsLimitedError extends Error {
+  readonly code = 'seed_reads_limited';
+  readonly requirement = SEED_READS_REQUIREMENT;
+  readonly doc = SEED_READS_DOC;
+  /** `none`: refused before the first store call. `partial`: rows had reached the store, which must be replaced. */
+  constructor(readonly tables: string[], readonly role: string, readonly schema: string, readonly outcome: 'none' | 'partial') {
+    super([
+      `shadow seed: this login's reads of ${tables.length === 1 ? 'a table' : 'some tables'} are limited, so a seed from it would copy fewer rows than the primary holds.`,
+      `Tables: ${tables.join(', ')}`,
+      `Role: ${role}; schema: ${schema}`,
+      `Requirement: ${SEED_READS_REQUIREMENT}.`,
+      outcome === 'none' ? 'The Rust store was not written.' : 'The Rust store holds a partial seed and no seed.json was written.',
+      `See ${SEED_READS_DOC}.`,
+      SEED_READS_FIX,
+    ].join('\n'));
+  }
+
+  /** What `--json` prints: no credentials and no URL. */
+  toJSON(): Record<string, unknown> {
+    return { code: this.code, tables: this.tables, role: this.role, schema: this.schema, outcome: this.outcome, requirement: this.requirement, doc: this.doc, fix: SEED_READS_FIX };
+  }
+}
+
+export interface SeedTable {
+  /** `schema.name`, quoted where the name needs it: usable in LOCK TABLE and as a regclass. */
+  name: string;
+  selectable: boolean;
+}
+
+export interface SeedTables {
+  role: string;
+  schema: string;
+  tables: SeedTable[];
+}
+
+const SIMPLE = /^[a-z_][a-z0-9_]*$/;
+const qualified = (schema: string, name: string): string => [schema, name].map(p => (SIMPLE.test(p) ? p : quoteIdent(p))).join('.');
+
+const TABLES_SQL = `SELECT n.nspname::text AS schema, c.relname::text AS name, pg_catalog.has_table_privilege(c.oid, 'SELECT')::text AS selectable
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
+    AND (n.nspname = current_schema() OR (n.nspname = 'public' AND c.relname = 'owner_only_marks'))
+  ORDER BY 1, 2`;
+
+/** The base tables of the current schema, plus the marks table, with whether this login may select each (the marks are probed apart). */
+export async function discoverSeedTables(run: MarksQuery): Promise<SeedTables> {
+  const [who] = await run('SELECT current_user::text AS role, current_schema()::text AS schema');
+  const rows = await run(TABLES_SQL);
+  const tables = rows
+    .map(r => ({ name: qualified(String(r.schema), String(r.name)), selectable: r.selectable === 'true' }))
+    .filter(t => t.name !== MARKS_TABLE)
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return { role: String(who?.role ?? ''), schema: String(who?.schema ?? ''), tables };
+}
+
+/** The tables to lock: every selectable one, plus the marks when the login may lock them, in sorted order. */
+export function lockNames(found: SeedTables, marksLockable: boolean): string[] {
+  const names = found.tables.filter(t => t.selectable).map(t => t.name);
+  if (marksLockable) names.push(MARKS_TABLE);
+  return names.sort();
+}
+
+/** The tables this login cannot select, as the refusal names them. */
+export function unselectable(found: SeedTables): string[] {
+  return found.tables.filter(t => !t.selectable).map(t => t.name).sort();
+}
+
+/** The snapshot sees the same tables, with the same privileges, as discovery locked; else the attempt starts over. */
+export async function checkTablesInSnapshot(query: MarksQuery, before: SeedTables): Promise<void> {
+  const now = await discoverSeedTables(query);
+  const key = (t: SeedTables): string => JSON.stringify(t.tables.map(x => [x.name, x.selectable]));
+  if (key(now) !== key(before)) throw new SnapshotRetry('the primary\'s tables changed after discovery');
+}
+
+/** Tables among `names` whose reads are not complete for this login (v328 reads-complete test), sorted. The marks have their own refusal. */
+export async function incompleteTables(query: MarksQuery, names: readonly string[]): Promise<string[]> {
+  if (!names.length) return [];
+  const rows = await query(
+    `/* seed_reads_complete */ SELECT t.name::text AS name FROM pg_catalog.unnest($1::text[]) AS t(name)
+      WHERE NOT (${ownerOnlyReadsCompleteExpr('t.name::pg_catalog.regclass', "'r'")}) ORDER BY 1`,
+    [names],
+  );
+  return rows.map(r => String(r.name));
+}
+
+/** Throws `SeedReadsLimitedError` when any table in `found` is incomplete for this login: unselectable, or limited by row-level security. */
+export async function refuseLimitedReads(query: MarksQuery, found: SeedTables, outcome: 'none' | 'partial'): Promise<void> {
+  const selectable = found.tables.filter(t => t.selectable).map(t => t.name);
+  const limited = [...unselectable(found), ...await incompleteTables(query, selectable)].sort();
+  if (limited.length) throw new SeedReadsLimitedError(limited, found.role, found.schema, outcome);
+}

@@ -30,6 +30,7 @@ import {
   DEFAULT_SEED_BATCH_ROWS, DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, RESEED_STEPS, runSeed, SEED_BUDGET_ENV, seedRecordPath,
   SeedBudgetError, writeSeedRecord, type SeedRecord, type SeedTarget,
 } from '../shadow/seed.ts';
+import { SeedReadsLimitedError } from '../shadow/seed-reads.ts';
 import { seedStatus, shadowStatusDocument } from '../shadow/status-document.ts';
 import { installWriterHooks, primaryTakesWriterHooks, removeWriterHooks } from '../shadow/writer-hooks.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown, writeProvisionalReport } from '../shadow/report.ts';
@@ -672,6 +673,12 @@ async function seedFrom(
   } catch (e) {
     if (e instanceof SeedBudgetError) {
       err(`engine shadow: ${e.message}.`);
+      return 1;
+    }
+    if (e instanceof SeedReadsLimitedError) {
+      // One line per err() call, so the last line stderr carries is the way out. No URL or credential is in the error.
+      if (json) out(JSON.stringify(e.toJSON(), null, 2));
+      for (const line of e.message.split('\n')) err(line);
       return 1;
     }
     if (e instanceof Error && /^shadow_seed: the store (holds seed|is not empty)/.test(e.message)) {
