@@ -37,6 +37,7 @@ import { Reconciler } from '../../src/shadow/reconcile.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState, shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
 import { coverageFromStatus, type Coverage } from './shadow-seed-coverage-gate.ts';
+import { claimRunOwner } from './shadow-seed-run-dir.ts';
 import { fixtureDbName, urlForDatabase } from './shadow-seed-synthetic-fixture.ts';
 
 const BENCH_VERSION = 1;
@@ -271,6 +272,7 @@ async function createRunDatabase(r: Run): Promise<{ url: string; name: string }>
   try {
     // The drop is registered only once this run created the database: a name that already exists belongs to another run.
     await admin.unsafe(`CREATE DATABASE "${name}" TEMPLATE "${fixture}"`);
+    r.cleanups.unshift(claimRunOwner(r.a.workDir, name)); // released after every other cleanup
     r.cleanups.push(async () => {
       const a = postgres(r.a.adminUrl, { max: 1 });
       try {
@@ -462,6 +464,8 @@ async function runCoverage(r: Run): Promise<Record<string, unknown>> {
   const t0 = performance.now();
   const secs = (): number => r1((performance.now() - t0) / 1000);
   r.stage = 'setup';
+  // A resumed database is owned before anything destructive is registered: a run another run owns changes nothing.
+  if (r.a.resumeDatabase) r.cleanups.unshift(claimRunOwner(r.a.workDir, r.a.resumeDatabase));
   // A resumed home is checked before anything destructive is registered: a refusal must leave the resume database in place.
   const resumed = r.a.resumeHome && r.a.resumeDatabase ? resumeHome(r, r.a.resumeHome, urlForDatabase(r.a.adminUrl, r.a.resumeDatabase)) : null;
   const db = r.a.resumeDatabase ? resumeRunDatabase(r, r.a.resumeDatabase) : await createRunDatabase(r);

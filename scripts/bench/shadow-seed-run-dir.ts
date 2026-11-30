@@ -3,7 +3,8 @@
  * holding the Rust store and the shadow directory.
  */
 import { mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { takeLifecycleLock } from '../../src/shadow/lifecycle-lock.ts';
 
 /**
  * Creates the run directory, and its `store` and `shadow` subdirectories, as this run's own. An existing directory (a
@@ -21,4 +22,15 @@ export function claimRunDir(runDir: string): boolean {
   mkdirSync(join(runDir, 'store'), { mode: 0o700 });
   mkdirSync(join(runDir, 'shadow'), { mode: 0o700 });
   return true;
+}
+
+/**
+ * Makes this process the one owner of a coverage run database (and the home bound to it) under `workDir`, or throws
+ * `run_busy` and changes nothing. A run takes it before it registers any cleanup that drops the database or removes the
+ * home, so a second run on the same database never removes the first one's. A dead owner's lock is taken over.
+ */
+export function claimRunOwner(workDir: string, database: string): () => Promise<void> {
+  const lock = takeLifecycleLock(join(resolve(workDir), '.owners', database), 'bench');
+  if (!lock.ok) throw Object.assign(new Error(`another benchmark run (pid ${lock.holder?.pid ?? 'unknown'}) owns ${database}; nothing was changed or removed`), { code: 'run_busy' });
+  return async () => { lock.release(); };
 }
