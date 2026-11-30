@@ -381,6 +381,23 @@ export async function abortedHeldExecutorStatementIsNotSent(engine: BrainEngine)
 }
 
 /**
+ * Silent loss 2: an insert made right after an un-awaited rollback() on the top-level PGLite handle. Without the fix it
+ * runs after the ROLLBACK, outside the transaction, and commits, while the rollback, the insert and the transaction all
+ * report success. With it the insert is refused, and the write made before the rollback is still undone.
+ */
+export async function insertAfterUnawaitedRollbackIsRefused(engine: BrainEngine): Promise<{ insert: unknown; rollback: unknown; ended: unknown; before: string | null; after: string | null }> {
+  let insert: unknown; let rollback: unknown;
+  const ended = await engine.transaction(async (tx) => {
+    const db = (tx as unknown as { db: PGlite & { rollback(): Promise<void> } }).db;
+    await db.query("INSERT INTO config(key, value) VALUES ('before.k', 'x')");
+    const rolling = db.rollback().then(() => 'rolled back', (error: unknown) => error);
+    insert = await db.query("INSERT INTO config(key, value) VALUES ('after.k', 'x')").then(() => 'sent', (error: unknown) => error);
+    rollback = await rolling;
+  }).then(() => null, (error: unknown) => error);
+  return { insert, rollback, ended, before: await engine.getConfig('before.k'), after: await engine.getConfig('after.k') };
+}
+
+/**
  * An explicit rollback() on the top-level handle while a nested transaction is open and a statement is held for it.
  * `captured`: the rollback function is read from the handle while nothing is open yet, and called later.
  */
