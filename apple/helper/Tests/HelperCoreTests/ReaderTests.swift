@@ -135,6 +135,41 @@ import Testing
         #expect(active == listed)
     }
 
+    @Test func indexedTimeAndRowidCursorsSeekPastLongHistory() throws {
+        let fixture = Fixture()
+        fixture.chat(1, guid: "work", identifier: "work", handles: [])
+        fixture.exec("""
+            CREATE INDEX fixture_message_date ON message(date);
+            WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 5000)
+            INSERT INTO message(ROWID, guid, text, date) SELECT n, 'old-' || n, 'old', \(minutes(0)) FROM ids;
+            INSERT INTO chat_message_join(chat_id, message_id, message_date) SELECT 1, ROWID, date FROM message;
+            """)
+        fixture.message(5001, chat: 1, text: "late date", date: minutes(20))
+        fixture.message(5002, chat: 1, text: "old date at a new rowid", date: minutes(0))
+        fixture.message(5003, chat: 1, text: "earlier date in seconds", date: minutes(11) / 1_000_000_000)
+        let r = try reader(fixture)
+        let since = AppleTime.date(fromRaw: minutes(10))
+        var maxSteps: Int32 = 0
+        try withUnsafeMutablePointer(to: &maxSteps) { counter in
+            sqlite3_trace_v2(r.db.handle, UInt32(SQLITE_TRACE_PROFILE), { _, context, statement, _ in
+                guard let context, let statement else { return 0 }
+                let count = sqlite3_stmt_status(OpaquePointer(statement), SQLITE_STMTSTATUS_VM_STEP, 0)
+                let observed = context.assumingMemoryBound(to: Int32.self)
+                observed.pointee = max(observed.pointee, count)
+                return 0
+            }, counter)
+            defer { sqlite3_trace_v2(r.db.handle, 0, nil, nil) }
+            let first = try #require(try r.getThread(.identifier("work"), sinceRowid: nil, since: since, limit: 1, includeReactions: false))
+            #expect(first.data.messages.map(\.rowid) == [5001])
+            #expect(first.meta.hasMore)
+            let second = try #require(try r.getThread(.identifier("work"), sinceRowid: first.meta.nextSinceRowid, since: since, limit: 1, includeReactions: false))
+            #expect(second.data.messages.map(\.rowid) == [5003])
+            #expect(!second.meta.hasMore)
+        }
+        // Assert query work, not host timing: scanning this chat's history must cost at least one step per row.
+        #expect(maxSteps < 5_000)
+    }
+
     @Test func messageInTwoMergedChatsTakesOneSlot() throws {
         let fixture = Fixture.standard()
         fixture.exec("INSERT INTO chat_message_join (chat_id, message_id) VALUES (2, 2)")

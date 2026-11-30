@@ -253,12 +253,18 @@ public final class Reader {
 
     func messages(in chats: [ChatInfo], sinceRowid: Int64?, since: Date?, limit: Int, includeReactions: Bool) throws -> (messages: [Message], hasMore: Bool) {
         let cursor = sinceRowid != nil || since != nil
+        let rawSince = since.map(AppleTime.raw(from:))
+        let indexedSince = rawSince != nil && sinceRowid == nil ? try hasMessageDateIndex() : false
         var binds: [SQLValue] = chats.map { .int($0.rowid) }
         if let sinceRowid { binds.append(.int(sinceRowid)) }
-        if let since { binds.append(.int(AppleTime.raw(from: since))) }
+        if let rawSince {
+            if indexedSince { binds += dateRangeBinds(rawSince) }
+            binds.append(.int(rawSince))
+        }
         binds.append(.int(Int64(limit + 1)))
         var messages: [Message] = []
-        let sql = messageSQL(chatCount: chats.count, sinceRowid: sinceRowid != nil, sinceDate: since != nil, includeReactions: includeReactions)
+        let sql = messageSQL(chatCount: chats.count, sinceRowid: sinceRowid != nil, sinceDate: since != nil,
+                             includeReactions: includeReactions, indexedSince: indexedSince)
         try db.query(sql, binds) { row in
             messages.append(Self.message(from: row))
         }
@@ -356,17 +362,33 @@ public final class Reader {
         """
     }
 
-    func messageSQL(chatCount: Int, sinceRowid: Bool, sinceDate: Bool, includeReactions: Bool) -> String {
+    private func hasMessageDateIndex() throws -> Bool {
+        var exists = false
+        try db.query("""
+            SELECT 1 FROM pragma_index_list('message') i JOIN pragma_index_info(i.name) c
+            WHERE i.partial = 0 AND c.seqno = 0 AND c.name = 'date' LIMIT 1
+            """, []) { _ in exists = true }
+        return exists
+    }
+
+    func messageSQL(chatCount: Int, sinceRowid: Bool, sinceDate: Bool, includeReactions: Bool, indexedSince: Bool = false) -> String {
         let date = AppleTime.normalizedSQL("m.date")
+        var joinFilter = "cmj.chat_id IN (\(placeholders(chatCount)))"
+        if sinceRowid { joinFilter += " AND cmj.message_id > ?" }
+        // Find a safe rowid floor from covering date ranges, without trusting join dates or rowid order.
+        // Keep the ranges separate: MIN(rowid) over an OR can make SQLite scan in rowid order.
+        if indexedSince {
+            let candidates = dateRanges("date").map { "SELECT ROWID AS candidate FROM message WHERE \($0)" }
+            joinFilter += " AND cmj.message_id >= (SELECT MIN(candidate) FROM (\(candidates.joined(separator: " UNION ALL "))))"
+        }
         var sql = """
         SELECT m.ROWID, m.guid, m.text, \(column("message", "attributedBody", "m", fallback: "NULL")), m.date, m.is_from_me, h.id,
                \(column("message", "cache_has_attachments", "m", fallback: "0")), \(column("message", "date_edited", "m", fallback: "0")),
                \(column("message", "date_retracted", "m", fallback: "0"))
         FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
-        WHERE m.ROWID IN (SELECT cmj.message_id FROM chat_message_join cmj WHERE cmj.chat_id IN (\(placeholders(chatCount))))
+        WHERE m.ROWID IN (SELECT cmj.message_id FROM chat_message_join cmj WHERE \(joinFilter))
         """
         if !includeReactions { sql += reactionFilter() }
-        if sinceRowid { sql += " AND m.ROWID > ?" }
         if sinceDate { sql += " AND \(date) > ?" }
         if sinceRowid || sinceDate {
             sql += " ORDER BY m.ROWID ASC"
