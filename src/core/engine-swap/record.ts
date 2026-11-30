@@ -30,6 +30,8 @@ export interface SwapRecord {
   state: SwapState;
   started_at: string;
   updated_at: string;
+  /** The digest of the seed plan the plan's gap count used (seed-gap-recheck.ts seedPlanDigest). The fence step refuses when the store's differs; absent on older records. */
+  seed_plan_digest?: string;
   /** PGLite: a data-directory dump (no `format`). Postgres: `format: 'pg_dump_custom'`. Path, size and hash only. */
   checkpoint?: { format?: 'pg_dump_custom'; path: string; sha256: string; bytes: number; tables: Record<string, number> };
   fence?: { tables: number; drained: number; at: string };
@@ -38,6 +40,8 @@ export interface SwapRecord {
     digests: Array<{ relation: string; rows: number; primary: string; rust: string }>;
     allocators: Array<{ relation: string; counter: string; floor: string | null; ok: boolean }>;
     probe: string;
+    /** The count behind the fence of rows the Rust store has no home for (seed-gap-recheck.ts); always 0 on a verified run. */
+    gaps?: { total: number; observed_at: string };
     at: string;
   };
   switch?: { previous: PreviousAuthority; at: string };

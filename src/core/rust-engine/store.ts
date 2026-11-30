@@ -372,3 +372,19 @@ export async function verifyStoreDir(addon: object, dir: string, expected?: Stor
     await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
   }
 }
+
+/**
+ * The seed plan of this addon build, read without opening a store (`Pool#seedPlan`): no store, lock or writer, so it
+ * answers while the shadow child holds the store. Advisory: the swap's fence step reads the store's own plan
+ * (`seedPlan` RPC) and refuses when the two differ.
+ */
+export async function readSeedPlanWithoutStore(addon: object): Promise<SeedPlan> {
+  const { Pool } = addon as { Pool: new (threads: number) => StorePool & { seedPlan?: () => unknown } };
+  const pool = new Pool(1);
+  try {
+    if (typeof pool.seedPlan !== 'function') throw new Error('this addon has no Pool#seedPlan');
+    return pool.seedPlan() as SeedPlan;
+  } finally {
+    await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
+  }
+}

@@ -470,6 +470,21 @@ function followerBehind(doc: ShadowStatus | null): boolean {
   return (num(f.lag_ms) && f.lag_ms > 0) || (num(f.queue_depth) && f.queue_depth > 0) || f.coverage_watermark?.valid === false;
 }
 
+/**
+ * The plan's own gap count (engine-swap/seed-gap-recheck.ts), which replaces the seed's number: `fresh` counted on the
+ * primary now; `unknown` when that count failed, which is missing evidence, never the stale seed number.
+ */
+export type GapEvidence = { source: 'fresh'; total: number; summary: string; observed_at: string } | { source: 'unknown'; error: string };
+
+/** Criterion 1 under the plan's gap count: a fail or a missing row, or null when the fresh count found no gap. */
+function freshGapCheck(r: Reader, gaps: GapEvidence): Check | null {
+  if (gaps.source === 'unknown') {
+    if (!r.missing.includes('seed_gaps.fresh')) r.missing.push('seed_gaps.fresh');
+    return { state: 'missing', detail: `no evidence: seed_gaps.fresh (the gap count on the primary failed: ${gaps.error})` };
+  }
+  return gaps.total > 0 ? { state: 'fail', detail: `${gaps.total} unseeded gap rows (counted on the primary at ${gaps.observed_at}: ${gaps.summary})` } : null;
+}
+
 export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [
   { n: 1, name: 'shadow duration, follower lag and clean reconciles' },
   { n: 2, name: 'read comparison coverage' },
@@ -488,7 +503,7 @@ export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [
  * Evaluates every criterion against the shadow status. `doc` null means no shadow runs for this brain: every gating
  * criterion is `missing` and the verdict is NOT READY (`no_shadow`).
  */
-export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy: ReadinessPolicy = READINESS_POLICY): ReadinessVerdict {
+export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy: ReadinessPolicy = READINESS_POLICY, gaps?: GapEvidence): ReadinessVerdict {
   const r = new Reader(doc);
   const elig = eligibility(r);
   const checks: Check[] = [
@@ -508,6 +523,7 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
   const gap = r.n('seed.unseeded_gap_rows_total');
   if (checks[0]!.state === 'pass') {
     if (gap === undefined) checks[0] = missingCheck(['seed.unseeded_gap_rows_total']);
+    else if (gaps) checks[0] = freshGapCheck(r, gaps) ?? checks[0]!;
     else if (gap > 0) checks[0] = { state: 'fail', detail: `${gap} unseeded gap rows` };
   }
   // Caught-up following can never be waived: a lagging follower fails criterion 1 whatever its p99 says (S3 rule).

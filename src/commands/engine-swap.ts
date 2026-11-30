@@ -35,6 +35,7 @@ import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber } from '../cor
 import { recordedPrevious, runSwapStates, startRecord, type RustSide, type SwapRunDeps } from '../core/engine-swap/run.ts';
 import { registerGraduationRunInProcess } from '../core/persistence/graduation-custody.ts';
 import { readConfiguredShadowStatus } from '../shadow/status-document.ts';
+import { freshGapEvidence, type GapEvidenceReader } from '../core/engine-swap/seed-gap-recheck.ts';
 import type { ShadowStatus } from '../core/engine-swap/readiness.ts';
 import { shadowBrainKey, shadowDirFor } from '../shadow/state.ts';
 import { ENGINE_SELECTING_ENV, planEngineSwap, type ServiceDefinition, type SwapPlan, type SwapPlanInputs } from '../core/engine-swap/plan.ts';
@@ -100,6 +101,10 @@ export function renderPlanText(p: SwapPlan): string {
     `Readiness policy: ${p.policy.text} (policy ${p.policy.hash})`,
     ...(p.policy.brain_ref ? [`Brain reference (binds a dated override): ${p.policy.brain_ref}`] : []),
     `Capability report: Rust serves ${p.capability_report.served.length} capabilities; ${p.capability_report.lost.length ? `not served: ${p.capability_report.lost.map(l => `${l.capability} (${l.members.length} member(s))`).join(', ')}` : 'nothing this brain uses is lost'}`,
+    p.seed.gaps.source === 'fresh'
+      ? `Seed gaps: ${p.seed.gaps.total} row(s) with no home in the Rust store, counted on the primary at ${p.seed.gaps.observed_at}${p.seed.gaps.total ? ` (${Object.entries(p.seed.gaps.by_gap).map(([g, n]) => `${g} ${n}`).join(', ')})` : ''}`
+      : `Seed gaps: the count on the primary failed (${p.seed.gaps.fresh_error}); the seed counted ${p.seed.gaps.total ?? 'unknown'} at ${p.seed.gaps.observed_at ?? 'an unknown time'}, so criterion 1 has no evidence`,
+    ...p.seed.named_losses,
     `Expected write pause: about ${p.write_pause.seconds} s (${p.write_pause.basis})`,
     ...(p.managed_known_losses ?? []).map(loss => `Managed mode on a Rust brain, known loss: ${loss}`),
     ...p.blockers.map(b => `Blocked: ${b.reason} (${b.detail}): ${SWAP_RECOVERY[b.reason].blocker}`),
@@ -150,7 +155,7 @@ function freeBytes(path: string): number | null {
   try { const s = statfsSync(path); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
 }
 
-export interface EngineSwapCliDeps extends Pick<SwapPlanInputs, 'readShadowStatus' | 'now' | 'policy' | 'rustServes' | 'clock' | 'sleep'> {
+export interface EngineSwapCliDeps extends Pick<SwapPlanInputs, 'readShadowStatus' | 'now' | 'policy' | 'rustServes' | 'clock' | 'sleep' | 'readGapEvidence'> {
   env?: Readonly<Record<string, string | undefined>>;
   home?: string;
   /** Directory whose file system the plan reports free space for (default: home). */
@@ -293,6 +298,14 @@ export function defaultStoreFence(
   };
 }
 
+/** The plan's fresh gap count: the addon's seed plan, read without a store, counted on the primary. */
+async function defaultGapEvidence(engine: BrainEngine): ReturnType<GapEvidenceReader> {
+  const [{ loadRustEngineAddon }, { readSeedPlanWithoutStore }] = await Promise.all([import('../core/rust-engine/addon-loader.ts'), import('../core/rust-engine/store.ts')]);
+  const load = await loadRustEngineAddon();
+  if (!load.ok) throw Object.assign(new Error(load.message), { code: load.code });
+  return freshGapEvidence(engine, () => readSeedPlanWithoutStore(load.addon));
+}
+
 /** Production Rust side of state 3: the shadow child owns the store, the read source reads the primary. */
 function defaultOpenRust(primary: BrainEngine, dir: string): () => Promise<RustSide> {
   return async () => {
@@ -424,6 +437,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       envNames, services,
       disk: { path: dataDir, free_bytes: dataDir ? freeBytes(dataDir) : null },
       remoteMcpConfigured: !!configured?.remote_mcp,
+      readGapEvidence: deps.readGapEvidence ?? defaultGapEvidence,
     });
     if (!running && parsed.plan && plan) {
       out(parsed.json ? JSON.stringify(plan, null, 2) : renderPlanText(plan));
@@ -477,7 +491,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
         const short = await postgresCheckpointUnavailable(engine, swapRunDir(brainKey), { tools: deps.run?.pgTools, freeBytes: deps.run?.checkpointFreeBytes });
         if (short) throw short;
       }
-      record = startRecord(runDeps, plan.plan_hash, plan.policy.hash);
+      record = startRecord(runDeps, plan.plan_hash, plan.policy.hash, plan.seed.gaps.plan_digest);
     }
     const done = await runSwapStates(record, runDeps);
     out(parsed.json ? JSON.stringify({ schema_version: 1, run: done }, null, 2) : `${renderStatus(done)}\nThe brain now runs on the Rust engine; the old engine stays fenced as the way back.`);
