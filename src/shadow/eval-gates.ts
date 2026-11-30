@@ -113,11 +113,11 @@ export function parseEvalGatesFile(raw: string): EvalGatesFile | null {
   const out: Partial<Record<GateName, EvalGate>> = {};
   for (const name of GATE_NAMES) {
     const g = gates[name];
-    if (!isObject(g) || !isGateVerdict(g.verdict) || typeof g.threshold !== 'string') return null;
+    if (!isObject(g) || !isGateVerdict(g.verdict) || typeof g.threshold !== 'string' || !Object.hasOwn(g, 'measured')) return null; // measured may hold any JSON value, but the key must be there
     if (!Array.isArray(g.rows) || !g.rows.every(gateRow) || !Array.isArray(g.losses) || !g.losses.every(gateLoss)) return null;
     out[name] = { verdict: g.verdict, threshold: g.threshold, measured: g.measured, rows: g.rows as EvalGateRow[], losses: g.losses as EvalGateLoss[] };
   }
-  const ok = HEX40.test(String(v.gbrain_commit)) && (v.gbrain_tag === undefined || v.gbrain_tag === null || text(v.gbrain_tag)) && HEX64.test(String(v.rust_addon_sha256))
+  const ok = typeof v.gbrain_commit === 'string' && HEX40.test(v.gbrain_commit) && (v.gbrain_tag === undefined || v.gbrain_tag === null || text(v.gbrain_tag)) && typeof v.rust_addon_sha256 === 'string' && HEX64.test(v.rust_addon_sha256)
     && (v.engine_format_version === null || (typeof v.engine_format_version === 'string' && DECIMAL.test(v.engine_format_version))) && text(v.evals_commit)
     && text(v.generated_at) && text(v.target) && (v.status === 'FINAL' || v.status === 'PROVISIONAL')
     && Array.isArray(v.receipt_links) && v.receipt_links.every(receiptLink);

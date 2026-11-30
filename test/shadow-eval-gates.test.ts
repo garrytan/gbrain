@@ -540,6 +540,20 @@ describe('the eval-gates file gbrain-evals emits', () => {
     }
   });
 
+  test.each(['E1', 'E2', 'E3'])('a gate with no measured key at all is unreadable, even when every gate passes (%s)', name => {
+    const allPass = (f: Record<string, any>): void => { for (const g of ['E1', 'E2', 'E3']) f.gates[g].verdict = 'PASS'; };
+    expect(judgeReal(allPass, { format: REAL_FORMAT }).verdict).toEqual({ passed: true, reason: null });
+    expect(judgeReal(f => { allPass(f); delete f.gates[name].measured; }, { format: REAL_FORMAT }).verdict).toEqual({ passed: false, reason: 'eval_gates_unreadable' });
+    expect(judgeReal(f => { allPass(f); f.gates[name].measured = null; }, { format: REAL_FORMAT }).verdict).toEqual({ passed: true, reason: null });
+  });
+
+  test.each(['gbrain_commit', 'rust_addon_sha256'])('a %s that is not text is unreadable, and reading it never throws', field => {
+    for (const value of [{ toString: null }, {}, [], [1], 7, true]) {
+      expect(() => judgeReal(f => { f[field] = value; })).not.toThrow();
+      expect(judgeReal(f => { f[field] = value; }).verdict).toEqual({ passed: false, reason: 'eval_gates_unreadable' });
+    }
+  });
+
   test.each([
     ['a number', 470],
     ['null', null],
