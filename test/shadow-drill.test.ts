@@ -491,6 +491,21 @@ describe('review round 1: the lock, the probe, persistence, the addon and the di
     } finally { release(false); }
   });
 
+  test('a delete whose cleanup of the drills directory fails still releases the drill lock', async () => {
+    const { dir } = shadow();
+    const stuck = join(dir, 'drills', 'stuck');
+    mkdirSync(stuck, { recursive: true });
+    writeFileSync(join(stuck, 'leftover'), 'x');
+    const done = takeDrillLockForDelete(dir)!;
+    chmodSync(stuck, 0o500); // its entry cannot be removed, so the cleanup throws
+    try {
+      expect(() => done(true)).toThrow();
+    } finally { chmodSync(stuck, 0o700); }
+    const again = takeDrillLockForDelete(dir);
+    expect(again).not.toBeNull();
+    again!(false);
+  });
+
   test('stop --delete keeps the drill lock until the shadow is gone, and removes the drills directory with it', async () => {
     const { dir } = shadow();
     expect(await __stopForTests({ key: 'pglite-abc', dir, engine: 'pglite' }, true, () => {})).toBe(0);

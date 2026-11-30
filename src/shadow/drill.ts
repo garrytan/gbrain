@@ -169,8 +169,9 @@ export function takeDrillLockForDelete(dir: string, now: number = Date.now()): (
   }
   if (!release) return null;
   return deleted => {
-    if (deleted) clearDrillsExceptLocks(dir);
-    release!();
+    try {
+      if (deleted) clearDrillsExceptLocks(dir);
+    } finally { release!(); } // a cleanup that throws still frees the lock; its error goes to the caller
     if (!deleted) return;
     try { rmdirSync(drillsDir(dir)); } catch { /* a new taker's lock appeared: the directory stays */ } // silent-read-ok: a directory that is not empty is not ours to remove
     try { rmdirSync(dir); } catch { /* a new run's files appeared: they stay */ }
