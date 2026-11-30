@@ -395,6 +395,39 @@ describe('stale and inconclusive mismatches', () => {
     expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(1);
   });
 
+  test('a privacy-filtered read whose options hold a codec tag key (sent escaped as $obj) is still marked private when it is set aside as relation_dirty, so criterion 6 stays open', async () => {
+    // judge reads the decoded options; the ledger marker must too, or the row carries neither the marker nor a privacy_check_ reason and settles nothing it should hold open.
+    const dir = seeded();
+    const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';
+    const args = [[1], { excludePrivate: true, $date: 'kept' }];
+    expect(JSON.stringify(encodeValue(args))).toContain('"$obj"');
+    await runChild(dir, [dirty, ...privateRead('searchVector', args, [{ slug: 'x' }, { title: 't', rank: 1 }])(Date.parse('2026-11-23T00:00:20Z'))], { openEngine: () => engineOf({ searchVector: async () => [{ title: 't', rank: 2 }, { slug: 'x' }] }) as never });
+    expect(ledgerRows(dir).map((r) => [r.outcome, r.reason, r.private_read])).toEqual([['stale', 'relation_dirty', true]]);
+    const evidence = buildEvidenceStatus({ dir, now: new Date('2026-11-24T00:00:00Z'), epoch: { ...manifest(dir), started_at: '2026-11-23T00:00:00.000Z' } as never });
+    expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(1);
+  });
+
+  test('a ledger append that fails keeps its rows for the next flush: a passing write error cannot lose the relation_dirty row that holds criterion 6 open', async () => {
+    const dir = seeded();
+    const blocked = join(dir, 'ledger', '2026-11-23.jsonl');
+    mkdirSync(blocked, { recursive: true }); // the day file is a directory, so the append fails (EISDIR)
+    const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';
+    const input = new PassThrough();
+    let recorded!: () => void;
+    const seen = new Promise<void>((r) => { recorded = r; });
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs: 600_000, onRow: () => { recorded(); }, openEngine: () => engineOf({ searchVector: async () => [{ title: 't', rank: 2 }, { slug: 'x' }] }) as never });
+    input.write(dirty);
+    for (const l of privateRead('searchVector', [[1], { excludePrivate: true }], [{ slug: 'x' }, { title: 't', rank: 1 }])(Date.parse('2026-11-23T00:00:20Z'))) input.write(l);
+    await seen;
+    await tick(); // the immediate flush ran and failed
+    rmSync(blocked, { recursive: true }); // the disk recovers
+    input.end();
+    await done; // the closing flush writes the kept row
+    expect(ledgerRows(dir).map((r) => [r.outcome, r.reason, r.private_read])).toEqual([['stale', 'relation_dirty', true]]);
+    const evidence = buildEvidenceStatus({ dir, now: new Date('2026-11-24T00:00:00Z'), epoch: { ...manifest(dir), started_at: '2026-11-23T00:00:00.000Z' } as never });
+    expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(1);
+  });
+
   test('a privacy-filtered read set aside as relation_dirty is on disk at once, not after the flush window: a crash cannot lose the only row that holds criterion 6 open', async () => {
     const dir = seeded();
     const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';

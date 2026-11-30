@@ -44,6 +44,8 @@ export const SHADOW_HEARTBEAT_MS = 5_000;
 export const SHADOW_CHILD_EXIT_DEADLINE_MS = 30_000;
 /** Timed-out calls that may still be running at once; past it new reads are shed and the heartbeat stops, so the supervisor restarts the child. */
 export const SHADOW_CHILD_STALL_LIMIT = 4;
+/** Ledger rows a child keeps in memory for the next flush while appends fail; past it the oldest are dropped. */
+export const SHADOW_LEDGER_RETRY_ROWS = 5_000;
 /** What a wait for the follow lock that ran out of time answers (child.ts `rerunOne`, `scoreWithReruns`): a timeout whose stall is the lock's chain, not a Rust call. */
 const LOCK_WAIT_TIMEOUT = Object.freeze({ timedOut: true as const });
 /** Runs of one sample (the first check, then reruns from a new freshness token) before one that keeps moving stays unresolved. */
@@ -295,6 +297,40 @@ function bookPipeLoss(writes: Pick<WriteTally, 'missing'>, owedRecord: OwedRecor
   writes.missing(lost, nonqualifying, owedRecord.v === 2 ? 1 : 0); // a marker (v:2) the serving process never closed: one of the missing page and link writes is a lost window
 }
 
+/**
+ * The verdict of a read under the read policy whose check did not judge every extra Rust row (`q` is its qualified
+ * mismatch, `mismatch` the raw one). A mismatch while a relation is dirty is `stale` with reason `relation_dirty`:
+ * evidence.ts never counts it as compared, so it settles nothing and needs no rerun (the barrier refuses one while the
+ * relation stays dirty). That includes a ranked read whose rows only moved: qualifyMismatch passes the `order_diff` of a
+ * membership or private_ranked read through before its dirty-relation rule. Otherwise `stale`, `diff` and `order_diff`
+ * would settle the privacy question (evidence.ts PRIVACY_SETTLING_OUTCOMES): the read stays open, gets its rerun
+ * (whatever write was pending), and a rerun that still differs closes `skipped:privacy_check_incomplete`.
+ */
+function holdIncompletePrivate(q: Classification, mismatch: 'diff' | 'order_diff', lagged: boolean | 'relation_dirty' | null): Classification {
+  if (lagged === 'relation_dirty' && (q.outcome === 'stale' || q.outcome === 'order_diff')) return { outcome: 'stale', reason: 'relation_dirty', mismatch };
+  return q.outcome === 'stale' || q.outcome === 'diff' || q.outcome === 'order_diff' ? { outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch } : q;
+}
+
+/** A read made under the read policy, judged on the decoded options as `judge` does (an options object holding a codec tag key arrives escaped as `$obj`). */
+function privateRead(args: unknown): boolean {
+  if (policyApplies(args as unknown[])) return true;
+  try { return policyApplies(decodeValue(args) as unknown[]); } catch { return false; }
+}
+
+/**
+ * Appends rows one day file at a time and returns the rows of each day whose append failed (the newest
+ * SHADOW_LEDGER_RETRY_ROWS), for the next flush: a passing write error cannot lose the only row that holds a privacy
+ * check open (a relation_dirty read gets no rerun to say it again). A disk that stays full loses the oldest evidence, never the child.
+ */
+function appendKeepingUnwritten(shadowDir: string, rows: readonly ShadowLedgerRow[]): ShadowLedgerRow[] {
+  const unwritten: ShadowLedgerRow[] = [];
+  for (const day of new Set(rows.map((r) => r.ts.slice(0, 10)))) {
+    const batch = rows.filter((r) => r.ts.slice(0, 10) === day);
+    try { appendLedgerRows(shadowDir, batch); } catch { unwritten.push(...batch); }
+  }
+  return unwritten.slice(-SHADOW_LEDGER_RETRY_ROWS);
+}
+
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
 export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): Promise<number> {
   const now = deps.now ?? Date.now;
@@ -353,8 +389,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const flush = (force: boolean): void => {
     if (!force && rows.length < 50 && now() - lastFlush < 2_000) return;
     lastFlush = now();
+    rows.splice(0, rows.length, ...appendKeepingUnwritten(shadowDir, rows));
     try {
-      appendLedgerRows(shadowDir, rows.splice(0));
       summary.updated_at = new Date(now()).toISOString();
       writeSummaryFile(shadowDir, summary);
     } catch { /* a full disk loses evidence, never the child */ }
@@ -374,7 +410,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     }
     const row: ShadowLedgerRow = {
       ts, op: event.op, outcome: c.outcome, ...(c.reason ? { reason: c.reason } : {}), ...(c.mismatch ? { mismatch: c.mismatch } : {}),
-      ...(epochNow() ? { epoch_id: epochNow()!.epoch_id } : {}), ...(rerun ? { rerun, sid: sidOf(event) } : {}), ...(policyApplies(event.args as unknown[]) ? { private_read: true } : {}),
+      ...(epochNow() ? { epoch_id: epochNow()!.epoch_id } : {}), ...(rerun ? { rerun, sid: sidOf(event) } : {}), ...(privateRead(event.args) ? { private_read: true } : {}),
       primary_ms: Math.round(event.primary_ms * 1000) / 1000,
       rust_ms: rustMs === null ? null : Math.round(rustMs * 1000) / 1000,
       primary_rows: rowCount(event.result), rust_rows: rustRows,
@@ -382,8 +418,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     rows.push(row);
     try { deps.onRow?.(row); } catch { /* a test seam */ }
     if (rerun !== 'pending') handled++;
-    // The unresolved row is on disk before anything else can happen to this child, and so is a private read set aside while a relation is dirty: its privacy question stays open, and a crash must not lose the only row that says so.
-    if (rerun === 'pending' || (row.private_read === true && c.reason === 'relation_dirty')) flush(true);
+    if (rerun === 'pending' || (row.private_read === true && c.reason === 'relation_dirty')) flush(true); // the unresolved row is on disk before anything else can happen to this child, and so is a private read set aside while a relation is dirty: its privacy question stays open, and a crash must not lose the only row that says so
     if (c.outcome === 'privacy_diverged' && !paused) {
       paused = true;
       try { appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(curEpoch() ? { epoch_id: curEpoch()! } : {}) }); } catch { /* disk */ }
@@ -452,12 +487,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       if (complete) return c.outcome === 'diff' ? { ...c, reason: 'extra_rows_cleared' } : c;
     }
     const q = lagged === null ? c : qualifyMismatch(op, c, lagged, { args: encodedArgs, primary, rust });
-    if (!policyApplies(args) || complete) return q;
-    // A read under the read policy whose check did not judge every extra Rust row. A mismatch while a relation is dirty is `stale` with reason `relation_dirty`: evidence.ts never counts it as compared, so it settles nothing and needs no rerun (the barrier refuses one while the relation stays dirty).
-    // That includes a ranked read whose rows only moved: qualifyMismatch passes the `order_diff` of a membership or private_ranked read through before its dirty-relation rule.
-    if (lagged === 'relation_dirty' && (q.outcome === 'stale' || q.outcome === 'order_diff')) return { outcome: 'stale', reason: 'relation_dirty', mismatch: c.outcome as 'diff' | 'order_diff' };
-    // Otherwise `stale`, `diff` and `order_diff` would settle the privacy question (evidence.ts PRIVACY_SETTLING_OUTCOMES): the read stays open, gets its rerun (whatever write was pending), and a rerun that still differs closes `skipped:privacy_check_incomplete`.
-    return q.outcome === 'stale' || q.outcome === 'diff' || q.outcome === 'order_diff' ? { outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: c.outcome as 'diff' | 'order_diff' } : q;
+    return !policyApplies(args) || complete ? q : holdIncompletePrivate(q, c.outcome as 'diff' | 'order_diff', lagged);
   };
 
   /**
