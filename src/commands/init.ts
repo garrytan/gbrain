@@ -17,7 +17,7 @@ import { resolveSourceId } from '../core/source-resolver.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
-import { deferredEmbeddingHint, firstRunBundle, firstRunJson, harnessRegistrationCommand } from './init-first-run.ts';
+import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
 import { keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
@@ -30,6 +30,7 @@ import type { McpSurface } from '../mcp/surface.ts';
 export async function runInit(args: string[]) {
   const fresh = !existsSync(configPath());
   await runInitBranches(args);
+  await (await import('./init-first-value.ts')).finishFirstRun(args.includes('--json'));
   if (fresh && existsSync(configPath())) (await import('../core/funnel.ts')).recordFunnelEvent('clean_install');
   if (args.includes('--json')) await flushInitJsonResult();
 }
@@ -1334,7 +1335,7 @@ export async function initPGLite(opts: {
       writeCliNotices(await firstRunBundle(engine, searchMode, registrationSurface));
 
       // The single primary action, last-on-screen.
-      printMemoryVerbsQuickstart({ emptyBrain: stats.page_count === 0, onPglite: true, keyless: config.embedding_disabled === true });
+      (await import('./init-first-value.ts')).deferQuickstart({ emptyBrain: stats.page_count === 0, onPglite: true, keyless: config.embedding_disabled === true, surface: registrationSurface });
     }
   } finally {
     try { await engine.disconnect(); } catch { /* best-effort */ }
@@ -1343,40 +1344,8 @@ export async function initPGLite(opts: {
 
 const INIT_EMBEDDING_HINT = 'Pick an embedding model whose dimensions match (`gbrain init --help`), or pass --no-embedding for a keyless brain.';
 
-/**
- * MEMORY_VERBS v1 quickstart funnel (E3 + D4B + T1 consent). Printed LAST in
- * both init epilogues as the ONE primary action. The copy-next block is
- * three commands (codex DX 9): wire the harness (the readiness
- * `harness_wiring` fix: absolute binary, `--surface full` or init's `--surface`), save an
- * install-check marker (never a made-up fact about the user), and recall it.
- * The demo uses the facts arm only, so it works with NO embedding key [F-B]. Secondary paths (import, migrate) ride a single terse
- * "More:" footer so they never compete with the primary action.
- */
 let registrationSurface: McpSurface | undefined;
 let searchModeChoice: import('./init-mode-picker.ts').SearchModeChoice = {};
-function printMemoryVerbsQuickstart(opts: { emptyBrain?: boolean; onPglite?: boolean; keyless?: boolean } = {}): void {
-  const register = harnessRegistrationCommand(registrationSurface);
-  console.log('');
-  console.log(`→ Do this next — give your agent memory (copy these ${register ? 'three' : 'two'} commands):`);
-  if (register) console.log(`  ${register}`);
-  else console.log('  (register gbrain with your agent app first: install gbrain globally so the registration can use its absolute path, then follow docs/protocol/MEMORY_VERBS_v1.md)');
-  console.log('  gbrain remember "gbrain install check" --provenance install-check');
-  console.log('  gbrain recall --query "gbrain install check"');
-  console.log('Then ask your agent in a NEW session to recall "gbrain install check" — it remembers. Ask it to forget that fact afterwards.');
-  console.log('');
-  console.log('Note: memories agents save are readable by every agent connected to');
-  console.log('this brain; use visibility:"private" for local-only facts.');
-  console.log('Other harnesses (Codex, OpenClaw): docs/protocol/MEMORY_VERBS_v1.md');
-  console.log('If `claude` is not found: install Claude Code first, or use the per-harness blocks in that doc.');
-  // Secondary paths, one line, clearly subordinate to the action above.
-  console.log('');
-  console.log(
-    'More: ' +
-      (opts.emptyBrain ? `bulk-load notes \`gbrain import <dir>${opts.keyless ? ' --no-embed' : ''}\` · ` : '') +
-      (opts.onPglite ? 'scale up `gbrain migrate --to postgres --plan` · ' : '') +
-      'health `gbrain doctor`',
-  );
-}
 
 /**
  * db-availability loop (5a): typed failure for initPostgresCore. The ladder
@@ -1663,7 +1632,7 @@ export async function initPostgresCore(opts: {
       writeCliNotices(await firstRunBundle(engine, searchMode, registrationSurface));
 
       // The single primary action, last-on-screen.
-      printMemoryVerbsQuickstart({ emptyBrain: stats.page_count === 0 });
+      (await import('./init-first-value.ts')).deferQuickstart({ emptyBrain: stats.page_count === 0, surface: registrationSurface });
     }
   } finally {
     try { await engine.disconnect(); } catch { /* best-effort */ }

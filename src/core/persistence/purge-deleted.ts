@@ -112,7 +112,7 @@ export interface DeletedPagePurge {
  * approved command is always the gated `pages purge-deleted --yes`. The
  * autopilot purge phase calls `purgeDeletedPagesCoordinated` directly, with `automatic` (#7130).
  */
-export function purgeConsentRequest(count: number, olderThanHours: number, json: boolean, args: readonly string[], retryParked = false, parked = 0, syncUnreviewed = 0): ConsentRequest {
+export function purgeConsentRequest(count: number, olderThanHours: number, json: boolean, args: readonly string[], retryParked = false, parked = 0, syncUnreviewed = 0, approvalArgv: readonly string[] = []): ConsentRequest {
   const retry = retryParked ? ['--retry-parked'] : [];
   const retried = retryParked && parked > 0 ? `, including ${parked} parked page(s) retried once more` : '';
   const sync = syncUnreviewed > 0 ? `; ${syncUnreviewed} of them were deleted by a managed sync, not a person, and no live page has their content` : '';
@@ -122,20 +122,47 @@ export function purgeConsentRequest(count: number, olderThanHours: number, json:
     why: 'A hard purge removes soft-deleted pages, their chunks and links, from every source of this brain.',
     risk: 'Purged pages cannot be restored with `gbrain restore`; they can only come back from a backup.',
     user_message: `Permanently delete ${count} page(s) soft-deleted more than ${olderThanHours}h ago${retried}, across every source in this brain${sync}? They cannot be restored afterwards; only a backup brings them back.`,
-    argv: ['gbrain', 'pages', 'purge-deleted', '--older-than', `${olderThanHours}h`, ...retry, ...(json ? ['--json'] : []), '--yes'],
+    argv: ['gbrain', 'pages', 'purge-deleted', '--older-than', `${olderThanHours}h`, ...retry, ...(json ? ['--json'] : []), ...approvalArgv, '--yes'],
     preview_argv: ['gbrain', 'pages', 'purge-deleted', '--older-than', `${olderThanHours}h`, ...retry, '--dry-run', '--json'],
     args,
   };
 }
 
 /** The `purge_deleted_pages` op (`gbrain call`): the D6 consent first (`yes` is `--yes`); an empty purge set needs none. */
-export async function consentedPurgeDeletedPages(engine: BrainEngine, olderThanHours: number, yes: boolean) {
+export async function consentedPurgeDeletedPages(engine: BrainEngine, olderThanHours: number, yes: boolean, guard?: { ctx: OperationContext; params: Record<string, unknown> }) {
   const forecast = await (await import('../repair/origin-carry.ts')).forecastCarry(engine, olderThanHours);
   const preview = await selectPurgeCandidates(engine, olderThanHours, { forecast });
   if (preview.count === 0) return { status: 'purged', count: 0, slugs: [] };
   await requireConsent(purgeConsentRequest(preview.count, olderThanHours, false, yes ? ['--yes'] : [], false, 0, preview.sync_unreviewed));
-  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { release: forecast.release.map(origin => origin.id), only: notHeld(forecast) });
-  return { status: result.failed ? 'partial' : 'purged', count: result.count, slugs: result.slugs, ...(result.blocked.length ? { blocked: result.blocked } : {}) };
+  const approved = guard ? await guardPurgeSet(guard.ctx, guard.params, preview) : { needs_approval: [] };
+  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only) });
+  return { status: result.failed ? 'partial' : 'purged', count: result.count, slugs: result.slugs, ...(result.blocked.length ? { blocked: result.blocked } : {}),
+    ...(approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {}) };
+}
+
+/** A purge's exact pages, as an approval binds them: source/slug and the soft-delete time. */
+export function purgeTargets(selection: Pick<PurgeSelection, 'pages' | 'candidates'>): string[] {
+  return [...(selection.pages ?? []).map(p => `${p.source_id}/${p.slug}@${p.deleted_at.toISOString()}`),
+    ...selection.candidates.map(c => `${c.source_id}/${c.slug}@${c.deleted_us}`)].sort();
+}
+
+/**
+ * GST-4183: an agent session's purge asks the enforced policy (policy/dispatch-guard.ts) with its exact page set, after
+ * consent, so a refused consent spends no approval. Under a claimed approval it purges only the pages the owner approved
+ * and names the rest (soft-deleted since the request), which need a new approval.
+ */
+export async function guardPurgeSet(ctx: OperationContext, params: Record<string, unknown>, selection: Pick<PurgeSelection, 'pages' | 'candidates'>): Promise<{ only?: PurgeFilter; needs_approval: string[] }> {
+  if (!(await import('../interaction.ts')).ownerWriteAgentMarker()) return { needs_approval: [] };
+  const current = purgeTargets(selection);
+  const approved = await (await import('../policy/dispatch-guard.ts')).guardPolicyEffect(ctx, 'purge_deleted_pages', params, false, new Date(), current);
+  if (!approved) return { needs_approval: [] };
+  const page = (t: string) => t.replace(/@[^@]*$/, '');
+  const allowed = new Set(current.filter(t => approved.includes(t)).map(page));
+  return { only: p => allowed.has(`${p.source_id}/${p.slug}`), needs_approval: current.filter(t => !approved.includes(t)).map(page) };
+}
+
+export function withApproved(only: PurgeFilter, approved?: PurgeFilter): PurgeFilter {
+  return approved ? p => only(p) && approved(p) : only;
 }
 
 /** GST-2689: the run purges no origin its preview left out as held, even when the blocker clears in between. */

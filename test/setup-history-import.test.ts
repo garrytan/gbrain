@@ -128,6 +128,8 @@ for (const kind of testBackends()) {
         writeClaudeSession(join(dir, 'claude-code'), { sessionId: 'sess-after-preview', project: 'acme-example-web', turns: [['user', daysAgo(NOW, 0, 11), 'a session started after the preview']] });
         const first = await inHome(() => runSetupHistory(engine, { harness: 'claude-code', decisionId: decision.id, deadlineAtMs: soon(), now: NOW }));
         expect(first).toMatchObject({ stage: 'latest', status: 'imported', exit: 0, sessions_imported: 1, preview_id: preview.preview_id });
+        expect(first.slugs.length).toBe(1);
+        expect((await archivedPages(engine)).map(p => p.slug)).toContain(first.slugs[0]!);
         const bodies = (await archivedPages(engine)).map(p => p.body).join('\n');
         expect(bodies).toContain('regression test for the login bug');
         expect(bodies).not.toContain('plum-harbor-42');

@@ -21,6 +21,17 @@ describe('gbrain setup: setup migrations on the brain it creates (Cat 41 run 4)'
     return JSON.parse(r.stdout).plan.pending_fresh_install;
   };
 
+  test('init finishes them on the brain setup creates (GST-4182 A5b): one [init] line, no [setup] line, and the memory check passed', async () => {
+    const b = box();
+    const r = await setup(b, ['claude-code'], { GBRAIN_INIT_SKIP_FIRST_RUN: undefined });
+    expect(r.exitCode).toBe(0);
+    expect(r.stderr).toMatch(/\[init\] Migrations: \d+ recorded as not needed on a new brain; \d+ setup migration\(s\) applied by init without installing services \([^)]+\); none pending\./);
+    expect(r.stderr).not.toContain('[setup] Migrations:');
+    expect(r.stdout).toMatch(/Memory check: passed: a throwaway check brain saved a note and recalled it/);
+    expect(await pendingSetupMigrations(b)).toEqual([]);
+  }, 180_000);
+
+  /** The test preload's GBRAIN_INIT_SKIP_FIRST_RUN leaves init's setup migrations pending, as an init from before A5b does; setup finishes them. */
   test('a fresh setup applies them itself: 0 pending, doctor shows none, no hand-off line', async () => {
     const b = box();
     const r = await setup(b, ['claude-code']);

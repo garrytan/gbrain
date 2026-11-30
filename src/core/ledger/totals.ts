@@ -27,6 +27,15 @@ export function windowStart(window: BudgetWindow, now: Date): Date {
   return d;
 }
 
+/** When the window holding `now` ends and the next one starts (UTC), the time a spent budget resets. */
+export function windowEnd(window: BudgetWindow, now: Date): Date {
+  const d = windowStart(window, now);
+  if (window === 'day') d.setUTCDate(d.getUTCDate() + 1);
+  if (window === 'week') d.setUTCDate(d.getUTCDate() + 7);
+  if (window === 'month') d.setUTCMonth(d.getUTCMonth() + 1);
+  return d;
+}
+
 export function holdLive(a: ActionRecord, now: Date): boolean {
   return !!a.hold && (a.action.status === 'proposed' || a.action.status === 'approved') && Date.parse(a.hold.expires_at) > now.getTime();
 }

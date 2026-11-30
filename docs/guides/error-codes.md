@@ -3953,6 +3953,16 @@ More: [docs/guides/action-ledger.md#ledger_confirm_required](../../docs/guides/a
 
 More: [docs/guides/action-ledger.md#ledger_log_action_only](../../docs/guides/action-ledger.md#ledger_log_action_only)
 
+### ledger_owner_member_missing
+
+<a id="ledger_owner_member_missing"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| An owner-only ledger entry (owner_only: true, or ledger.owner_only on) was asked for, but the brain names no owner member to label it for, so nothing was recorded. | An owner-only entry is labelled readable_by the owner member; with no owner member configured there is no one to label it for, and recording it unlabelled would leave it readable by members with private grants. | Record it without owner_only, or ask the brain owner to name their member on the brain host (gbrain access owner set <member>). Run: gbrain access serves | host_admin | `gbrain doctor --json` | 3 | no |
+
+More: [docs/guides/action-ledger.md#ledger_owner_member_missing](../../docs/guides/action-ledger.md#ledger_owner_member_missing)
+
 ### ledger_scan_too_large
 
 <a id="ledger_scan_too_large"></a>
@@ -4531,6 +4541,70 @@ More: [docs/guides/write-refusals.md#on_behalf_of_not_permitted](../../docs/guid
 
 More: [docs/guides/write-refusals.md#on_behalf_of_unknown_member](../../docs/guides/write-refusals.md#on_behalf_of_unknown_member)
 
+### onboard_import_decision_expired
+
+<a id="onboard_import_decision_expired"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The session import decision expired before it was answered, so nothing was imported. | An old preview no longer describes what is on disk, so it is never applied late; gbrain onboard --propose offers a new preview in its place. | Run gbrain onboard --propose to preview the import again. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_import_decision_unavailable
+
+<a id="onboard_import_decision_unavailable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No pending session import decision with that id can be used on this brain, so nothing was imported. | A decision imports exactly the sessions one preview showed; a newer preview replaces it and a changed archive source refuses it. | Run gbrain onboard --propose to preview the import and get a new decision. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_import_failed
+
+<a id="onboard_import_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The session import gbrain onboard --propose ran wrote nothing: every reader or day it tried failed. | The import reads the previewed session files and writes through the conversation archive; a reader or write error is reported per harness and day. | Run gbrain transcripts archive status for each reader's error, then run gbrain onboard --propose --import-history again. Run: gbrain transcripts archive status --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_import_ineligible
+
+<a id="onboard_import_ineligible"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain onboard --propose imports this machine's agent sessions only into a personal brain with the conversation archive on, and this brain is not one, so nothing was read or written. | A shared, team or member-bound brain would show the owner's sessions to other people, and with the archive off there is nowhere to write them. | Propose from what the brain already holds with gbrain propose, or turn the archive on with gbrain transcripts archive on. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `shared_brain`, `audience_unproven`, `archive_off`, `member_bound`, `team_brain`.
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_ingest_google_failed
+
+<a id="onboard_ingest_google_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The Google sync gbrain onboard --propose ran failed for every connected Google source, so no new mail or calendar came in. | The run syncs each Google source the brain already has; a revoked sign-in, a Google quota, the time budget or another sync error stops it, and the stage reports which. | Run gbrain sync --source <id> to see the error in full; gbrain google setup signs in again. Then run gbrain onboard --propose again. | agent | `repeat the read that failed` | 1 | yes |
+
+Reasons: `auth`, `quota`, `aborted`, `error`.
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_propose_ingest_failed
+
+<a id="onboard_propose_ingest_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Every ingest stage gbrain onboard --propose tried failed, and the brain holds no job to propose yet. | Jobs are ranked from mail, calendar, open loops and agent sessions already in the brain; with nothing brought in and nothing there, there is nothing to rank. | Run the next command each failed stage names, then gbrain onboard --propose again. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
 ### onboarding_owner_only
 
 <a id="onboarding_owner_only"></a>
@@ -5073,6 +5147,28 @@ More: [docs/ENGINES.md#pglite-vector-index-ceiling](../../docs/ENGINES.md#pglite
 |---|---|---|---|---|---|---|
 | The saved plan has no valid repository identity. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
+### policy_approval_invalid
+
+<a id="policy_approval_invalid"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The approval_id on the call could not be used: no such request, the owner has not approved it, it expired, it was already used, or it was approved for a different call; nothing ran. | An owner approval covers one exact call (brain, operation, caller, effect, parameters and request_id) once, within 10 minutes of the approval; anything else needs a new approval. | For not_approved, ask the owner to run gbrain policy approve <id>; otherwise retry the call without approval_id to get a new request. | user | `repeat the read that failed` | 3 | no |
+
+Reasons: `unknown`, `not_approved`, `expired`, `used`, `mismatch`.
+
+More: [docs/guides/agent-policy.md#policy_approval_invalid](../../docs/guides/agent-policy.md#policy_approval_invalid)
+
+### policy_approval_required
+
+<a id="policy_approval_required"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on and the agent policy needs the owner's approval for this outside action, so it did not run; the error names an approval request id. | Only the owner approves an action (their own terminal or the owner session), once, for that exact call, within 10 minutes; no caller flag counts as approval. With no policy set, send, publish and delete ask first too, except in host mode. | Ask the user to run gbrain policy approve <id>, then retry the same call with approval_id <id>. Do not retry before they approve. | user | `repeat the read that failed` | 3 | no |
+
+More: [docs/guides/agent-policy.md#policy_approval_required](../../docs/guides/agent-policy.md#policy_approval_required)
+
 ### policy_approval_reserved
 
 <a id="policy_approval_reserved"></a>
@@ -5082,6 +5178,16 @@ More: [docs/ENGINES.md#pglite-vector-index-ceiling](../../docs/ENGINES.md#pglite
 | A write to a reserved agent-policy setting (policy.approved.<scope>, or brain_first.policy_line from an agent session) was refused, so nothing was changed. | The approved agent policy is what policy_check serves, so only an owner-confirmed gbrain policy command may write it; a plain config set, an agent session or a remote caller cannot approve a policy for itself. | Change the policy with gbrain policy allow\|ask\|deny\|edit, or approve a pending revision with gbrain policy accept <revision>, in your own terminal. | user | `gbrain doctor --json` | 1 | no |
 
 More: [docs/guides/agent-policy.md#policy_approval_reserved](../../docs/guides/agent-policy.md#policy_approval_reserved)
+
+### policy_budget_exhausted
+
+<a id="policy_budget_exhausted"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on and the amount would pass a day, week or month budget, so nothing ran and nothing was held; the error names the rule and when the window resets. | In enforced mode a spent budget refuses before any hold, whatever a fallback rule allows, so two agents cannot spend past the cap. | Retry after window_resets_at (in detail), or tell the user the budget is spent. | agent | `repeat the read that failed` | 3 | yes |
+
+More: [docs/guides/agent-policy.md#policy_budget_exhausted](../../docs/guides/agent-policy.md#policy_budget_exhausted)
 
 ### policy_confirm_required
 
@@ -5094,6 +5200,16 @@ More: [docs/guides/agent-policy.md#policy_approval_reserved](../../docs/guides/a
 Reasons: `agent_marker`, `no_terminal`, `declined`.
 
 More: [docs/guides/agent-policy.md#policy_confirm_required](../../docs/guides/agent-policy.md#policy_confirm_required)
+
+### policy_denied
+
+<a id="policy_denied"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on and the agent policy denies this outside action (a purge counts as delete), so it did not run; the error names the rule and policy revision. | With gbrain policy enforce enforced, gbrain refuses its own outside actions the owner-approved policy denies. A deny is not approvable; only the owner can change the rule. | Do not retry. Tell the user; they can change the rule with gbrain policy in their own terminal. Run: gbrain policy show | user | `repeat the read that failed` | 3 | no |
+
+More: [docs/guides/agent-policy.md#policy_denied](../../docs/guides/agent-policy.md#policy_denied)
 
 ### policy_malformed
 
@@ -5124,6 +5240,16 @@ More: [docs/guides/agent-policy.md#policy_owner_only](../../docs/guides/agent-po
 | The revision named for approval is not the policy page's current revision, so nothing was approved. | Approval binds one exact revision; approving an older one would serve rules the owner did not see. | Run gbrain policy status to see the pending revision, then approve that one. Run: gbrain policy status | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/agent-policy.md#policy_revision_stale](../../docs/guides/agent-policy.md#policy_revision_stale)
+
+### policy_upgrade_reapproval
+
+<a id="policy_upgrade_reapproval"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The agent policy's approval no longer verifies after an upgrade or rollback, so every outside action answers ask until the owner accepts the revision again. | An approval is bound to a digest of the exact rules; a record whose form a gbrain version cannot verify is never served, and it is reported instead of silently reading as unapproved. | Ask the owner to review gbrain policy show and run the gbrain policy accept <revision> it names in their own terminal. Run: gbrain policy show | user | `repeat the read that failed` | 3 | no |
+
+More: [docs/guides/agent-policy.md#policy_upgrade_reapproval](../../docs/guides/agent-policy.md#policy_upgrade_reapproval)
 
 ### pool_inflight_over_budget
 
