@@ -25,7 +25,7 @@
 - A remote read on a served Rust brain now reads the sources the caller named that are in its grant, instead of the whole grant. An empty source list reads nothing.
 - A remote read by page id on a served Rust brain is refused for a page outside the caller's sources, even when the page itself is readable.
 - A remote caller bound to one source reads only the core pages of the default source by page id, as in process, and no other default-source page. The check reads only the pages the call names, so it stays cheap on a large brain.
-- The private-slug check behind a remote page lookup on a served Rust brain now refuses a list of more than 64 slugs or a slug longer than 4096 bytes, and checks pages in batches bounded by count and size, so one call cannot make the brain host build a very large list at once.
+- The private-slug check behind a remote page lookup on a served Rust brain now refuses a list of more than 64 slugs or a slug longer than 4096 bytes, and checks pages in batches bounded by count and size, reads a repeated source once, refuses a check that is too large in all, and stops when the call is cancelled, so one call cannot make the brain host build a very large list or keep it busy.
 - On a served Rust brain whose operator lets remote callers read private pages, remote reads now show those pages as they do in process.
 
 ### Changed

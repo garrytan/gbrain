@@ -61,6 +61,7 @@ import { phrasePattern } from '../../search/exact-scan.ts';
 import { isScopeSourceConfig } from '../../sources-load.ts';
 import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../../access/owner-only.ts';
 import { opError } from '../../ops/contract.ts';
+import { throwIfRequestAborted } from '../../request-signal.ts';
 import type { BrainEngine } from '../../engine.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
@@ -125,15 +126,15 @@ const run = (...args: unknown[]): Verdict => ({ args });
 const empty = (answer: unknown): Verdict => ({ empty: answer });
 
 /**
- * The `sourceId` / `sourceIds` of `opts` narrowed to the grant (the argument ∩ the grant), or null when no granted
- * source is left. A non-empty `sourceIds` wins and drops `sourceId`; a lone `sourceId` stays when granted; an empty
+ * The `sourceId` / `sourceIds` of `opts` narrowed to the grant (the argument ∩ the grant, each source once), or null
+ * when no granted source is left. A non-empty `sourceIds` wins and drops `sourceId`; a lone `sourceId` stays when granted; an empty
  * `sourceIds` with no `sourceId` names no source (null); a scope with neither (or a null list) reads every source, so it
  * is given the grant.
  */
 function narrowSources(opts: Raw, grant: Grant): Raw | null {
   const { sourceId, sourceIds, ...rest } = opts;
   if (Array.isArray(sourceIds) && sourceIds.length > 0) {
-    const kept = (sourceIds as unknown[]).filter((id): id is string => typeof id === 'string' && grant.has(id));
+    const kept = [...new Set((sourceIds as unknown[]).filter((id): id is string => typeof id === 'string' && grant.has(id)))];
     return kept.length > 0 ? { ...rest, sourceIds: kept } : null;
   }
   if (typeof sourceId === 'string') return grant.has(sourceId) ? { ...rest, sourceId } : null;
@@ -176,17 +177,18 @@ type Ref = { source_id: string; slug: string };
 const refKey = (r: Ref) => `${r.source_id}\u0000${r.slug}`;
 
 /**
- * At most this many slugs in one private-slug probe, each of at most this many bytes (UTF-8), and at most this many
- * (source, slug) pairs and slug bytes in one page access read.
+ * At most this many slugs in one private-slug probe, each of at most this many bytes (UTF-8), at most this many slug
+ * bytes over all its (source, slug) pairs, and at most this many pairs and slug bytes in one page access read.
  */
 const MAX_PRIVATE_SLUGS = 64;
 const MAX_SLUG_BYTES = 4096;
+const MAX_PROBE_BYTES = 64 << 20;
 const PAIR_BATCH = 1024;
 const BATCH_BYTES = 1 << 20;
 
 /**
  * The slugs among `slugs` with a page row in one of `sources`, read a batch of pairs at a time (at most PAIR_BATCH pairs
- * and BATCH_BYTES slug bytes); a found slug is not read again.
+ * and BATCH_BYTES slug bytes); a found slug is not read again, and a cancelled call stops before its next batch.
  */
 async function slugsWithPages(engine: BrainEngine, sources: readonly string[], slugs: readonly string[]): Promise<Set<string>> {
   const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
@@ -194,6 +196,7 @@ async function slugsWithPages(engine: BrainEngine, sources: readonly string[], s
   let batch: Ref[] = [];
   let bytes = 0;
   const flush = async () => {
+    throwIfRequestAborted();
     const { known } = await remotePageAccess(engine, batch);
     for (const r of batch) if (known.has(refKey(r))) found.add(r.slug);
     batch = [];
@@ -590,6 +593,9 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const s = narrowSources(obj(scope), grant);
     if (!s) return empty(list);
     const sources = Array.isArray(s.sourceIds) ? (s.sourceIds as string[]) : [s.sourceId as string];
+    if (sources.length * list.reduce((n, slug) => n + Buffer.byteLength(slug, 'utf8'), 0) > MAX_PROBE_BYTES) {
+      throw refusedForm('readPrivateOnlySlugs', 'The private-slug probe', 'probe_too_large', `its source and slug pairs pass ${MAX_PROBE_BYTES} bytes`);
+    }
     return { args: [list, s, ...rest], mapAnswer: async (hidden: unknown) => {
       const known = await slugsWithPages(engine, sources, list);
       const named = new Set(strings(hidden));
