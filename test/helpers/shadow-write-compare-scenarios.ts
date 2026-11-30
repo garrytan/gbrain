@@ -81,10 +81,10 @@ export function tallyOn(dir: string, pid: number = process.pid) {
 
 const UNWRITTEN = { slug: 'people/before-the-write-example', title: 'Before the write' };
 /** A comparer over fake scratch engines: `imported` shapes the import result, `put` stands for the Rust write and `connect` for the store open (it gets the store path). `counts()` is what its tally holds; `tally` replaces the real one; `pid` is the child the tally stands for. */
-export function fakeComparer(dir: string, over: { imported?: (rows: number) => Record<string, unknown>; put?: () => Promise<void>; page?: unknown; connect?: (path: string) => Promise<void>; scratchRoot?: string; alive?: () => boolean; tally?: WriteTally; pid?: number } = {}) {
+export function fakeComparer(dir: string, over: { imported?: (rows: number) => Record<string, unknown>; put?: () => Promise<void>; page?: unknown; connect?: (path: string) => Promise<void>; scratchRoot?: string; alive?: () => boolean; tally?: WriteTally; pid?: number; adapterVersion?: number | string } = {}) {
   const on = tallyOn(dir, over.pid);
   const comparer = createWriteComparer({
-    dir, tally: over.tally ?? on.tally, alive: over.alive ?? (() => true), load: { ok: true, addon: {} } as never, scratchRoot: over.scratchRoot,
+    dir, tally: over.tally ?? on.tally, alive: over.alive ?? (() => true), load: { ok: true, addon: {} } as never, scratchRoot: over.scratchRoot, adapterVersion: over.adapterVersion,
     // Each replay opens a fresh scratch store, so whether the Rust write ran is per store (outside-voice p16 finding 5).
     openEngine: (_addon, path) => { let wrote = false; return {
       connect: async () => { await over.connect?.(path); }, disconnect: async () => {},

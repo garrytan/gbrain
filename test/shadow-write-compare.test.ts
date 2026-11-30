@@ -502,13 +502,22 @@ describe('write comparison rules (review findings)', () => {
     const mine = { producer_adapter_version: shadowAdapterVersion() } as Partial<WriteEvent>;
     const bare = sample(mine); delete (bare as { producer_adapter_version?: number }).producer_adapter_version;
     await settle(comparer, [sample(mine), sample({ producer_adapter_version: 27 } as Partial<WriteEvent>), /* pregate-literal: SHADOW_ADAPTER_VERSION=27 an older producer's adapter version, named on purpose */ sample({ producer_adapter_version: 55 } as Partial<WriteEvent>), /* pregate-literal: SHADOW_ADAPTER_VERSION=55 a newer hand number, named on purpose */ sample({ producer_adapter_version: '-0123456789abcdef.rules-01234567' } as Partial<WriteEvent>), bare]);
-    expect(shadowAdapterVersion()).toBe('54');
+    // The live version moves with any adapter file or rule tag, so only its difference from the four other producers is asserted here (the legacy 54 mapping is pinned in shadow-adapter-identity.test.ts).
+    for (const other of [27, 55, '-0123456789abcdef.rules-01234567']) expect(shadowAdapterVersion()).not.toBe(String(other)); // pregate-literal: SHADOW_ADAPTER_VERSION=27 SHADOW_ADAPTER_VERSION=55 the other producers above, named on purpose
     expect(comparer.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 4, uncomparable_by_reason: { producer_version: 4 } });
+  });
+
+  test('a producer version that is neither a number nor a string is uncomparable (producer_version), and it never stops the child', async () => {
+    // A string in an array would read as the same text, and an object whose toString is not a function makes String() throw: neither names a producer.
+    const comparer = fakeComparer(tmp(), { adapterVersion: '54' }); // pregate-literal: SHADOW_ADAPTER_VERSION=54 the legacy-mapped text, injected so a rule-tag change cannot move it
+    await settle(comparer, [sample({ producer_adapter_version: ['54'] } as unknown as Partial<WriteEvent>), sample({ producer_adapter_version: { toString: 1 } } as unknown as Partial<WriteEvent>), sample({ producer_adapter_version: null } as unknown as Partial<WriteEvent>), sample({ producer_adapter_version: '54' } as Partial<WriteEvent>)]); // pregate-literal: SHADOW_ADAPTER_VERSION=54 named on purpose
+    expect(comparer.counts()).toMatchObject({ comparable: 1, uncomparable: 3, uncomparable_by_reason: { producer_version: 3 } });
   });
 
   test('a sample from a serving process of the last hand-numbered build (the number 54) is this build\'s adapter (the text 54): comparable, not producer_version', async () => {
     // The two builds have the same adapter files and rule tags, so they share one evidence epoch (adapter54); a server that outlived that upgrade sends the same rules' samples.
-    const comparer = fakeComparer(tmp());
+    // The child is given the text '54' (what the legacy mapping yields on this tree), so a later rule-tag change cannot move this test.
+    const comparer = fakeComparer(tmp(), { adapterVersion: '54' }); // pregate-literal: SHADOW_ADAPTER_VERSION=54 the legacy-mapped text, named on purpose
     await settle(comparer, [sample({ producer_adapter_version: 54 } as Partial<WriteEvent>)]); // pregate-literal: SHADOW_ADAPTER_VERSION=54 the last hand number, named on purpose
     expect(comparer.counts()).toMatchObject({ comparable: 1, uncomparable: 0 });
   });

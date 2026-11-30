@@ -168,7 +168,9 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       if (event.v !== WRITE_SAMPLE_FORMAT) { d.tally.note('uncomparable', 'sample_format', 1, false, 1, ownQ); return; }
       // A serving process that outlived an upgrade samples with its old build while this child (of the upgraded install) compares: its read-back is not this build's, so it is no evidence for this epoch. A line that names no producer is an older one's.
       // Compared as text: a build of the last hand-numbered adapter sent the number (54), this build names the same adapter as the text '54'.
-      if (event.producer_adapter_version === undefined || String(event.producer_adapter_version) !== String(d.adapterVersion ?? shadowAdapterVersion())) { d.tally.note('uncomparable', 'producer_version', 1, false, 1, ownQ); return; }
+      // Only a number or a string names a producer: any other value (an array, an object) is a malformed line, never converted to text (`String` can throw on it).
+      const producer: unknown = event.producer_adapter_version;
+      if ((typeof producer !== 'number' && typeof producer !== 'string') || String(producer) !== String(d.adapterVersion ?? shadowAdapterVersion())) { d.tally.note('uncomparable', 'producer_version', 1, false, 1, ownQ); return; }
       if (queued >= WRITE_QUEUE_BOUND || queuedBytes + bytes > WRITE_QUEUE_BYTES) { d.tally.note('uncomparable', 'queue_full', 1, false, 1, ownQ); return; }
       ownQualifying.set(event, ownQ);
       queued++; queuedBytes += bytes; waiting.add(event);
