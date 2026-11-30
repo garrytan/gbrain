@@ -419,17 +419,18 @@ class PieceRunner {
       const seen: { backend: { pid: number; xs: string } | null } = { backend: null };
       try {
         const value = await this.primary.transaction(async tx => {
+          // A piece of the marks locks them as its first statement (read-pool.ts lockOwnerOnlyMarks): under a repeatable
+          // read login default the first read fixes the snapshot, and a policy committed after it filters the marks read
+          // while the check below still reads the old policy. The lock waits under the deadline signal.
+          const marks = relation === 'owner_only_marks' && this.pre?.tables.has('owner_only_marks');
+          if (marks) await lockOwnerOnlyMarks(digestQuery(pg ? fencedTx(tx, signal) : tx));
           const settings = [`set_config('statement_timeout', '${deadline}', true)`, `set_config('idle_in_transaction_session_timeout', '${SEED_IDLE_TIMEOUT_MS}', true)`];
           if (pg && this.pre?.serverVersion >= 170000) settings.push(`set_config('transaction_timeout', '${SEED_PIECE_SERVER_TIMEOUT_MS}', true)`);
           const [row] = await tx.executeRaw<{ pid?: number | string; xs?: string }>(`SELECT ${settings.join(', ')}${pg ? `, pg_backend_pid() AS pid, ${SEED_XACT_START_SQL} AS xs` : ''}`);
           if (pg && row?.pid !== undefined && row.xs) seen.backend = { pid: Number(row.pid), xs: row.xs };
           await tx.executeRaw(DIGEST_SESSION_SETTINGS);
-          // A piece of the marks locks them before its read (read-pool.ts lockOwnerOnlyMarks: a row-level security policy
-          // cannot change under the read) and refuses a login that cannot read every mark.
-          if (relation === 'owner_only_marks' && this.pre?.tables.has('owner_only_marks')) {
-            await lockOwnerOnlyMarks(digestQuery(tx));
-            if (await ownerOnlyMarksUnreadable(digestQuery(tx))) throw this.marksUnreadable(phase);
-          }
+          // A piece of the marks refuses a login that cannot read every mark.
+          if (marks && await ownerOnlyMarksUnreadable(digestQuery(tx))) throw this.marksUnreadable(phase);
           // On Postgres every statement of the piece carries the deadline signal, so the driver fences it and a deadline
           // cancel is confirmed (the shrink path) instead of ending as an unconfirmed cancel.
           const piece = pg ? fencedTx(tx, signal) : tx;
