@@ -27,8 +27,8 @@ export interface EpochInputDeps {
   capabilities?: () => Iterable<string>;
   /** The approved readiness policy's hash; default `policyHash(READINESS_POLICY)`. */
   readinessPolicyHash?: () => string;
-  /** The TS adapter version; default `SHADOW_ADAPTER_VERSION`. */
-  adapterVersion?: number;
+  /** The TS adapter version; default `shadowAdapterVersion()` (adapter-identity.ts). */
+  adapterVersion?: number | string;
 }
 
 /**

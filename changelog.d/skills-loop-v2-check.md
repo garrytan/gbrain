@@ -8,4 +8,4 @@
 - `gbrain skills activate <draft> --skills-dir <folder>` checks the draft again (a receipt in the draft folder is never trusted), refuses a failing one, and copies only the checked files into place through a staging folder. It refuses a name that is already live, and never writes into plugin, marketplace or unwritable folders.
 
 ### Changed
-- `gbrain skills evolve`, `diff`, `undo`, `versions`, `retire`, `candidates`, `follow-dir`, `personal-source` and `share` (coming in later releases) now exit 2 with `skills_subcommand_unavailable` instead of printing the skill list. Plain `gbrain skills` and `gbrain skills list` still list skills.
+- `gbrain skills retire`, `candidates`, `follow-dir`, `personal-source` and `share` (coming in later releases) now exit 2 with `skills_subcommand_unavailable` instead of printing the skill list. Plain `gbrain skills` and `gbrain skills list` still list skills.
