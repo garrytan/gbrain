@@ -142,17 +142,13 @@ impl WriteContextSlot {
     }
 
     /// What a write run reads when it starts: the scope settings and the recorded fences.
-    pub(crate) fn scope(
-        &self,
-        committed: std::sync::Arc<dyn crate::kv::Kv>,
-        now: impl FnOnce() -> i64,
-    ) -> write_scope::WriteScope {
+    pub(crate) fn scope(&self, now: impl FnOnce() -> i64) -> write_scope::WriteScope {
         let fences: Vec<_> = self.fences().iter().cloned().collect();
         // The clock is read only when a fence must be read again: a run with none takes no tick.
         let now = if fences.is_empty() { 0 } else { now() };
         let slot = self.lock();
         let text = |name: &str| slot.get(name).map(String::as_str);
-        write_scope::WriteScope::new(WRITE_SCOPE_SETTINGS.map(text), fences, committed, now)
+        write_scope::WriteScope::new(WRITE_SCOPE_SETTINGS.map(text), fences, now)
     }
 }
 

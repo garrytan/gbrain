@@ -377,9 +377,7 @@ fn write_sources_that_is_not_json_is_refused_when_set() {
 
 #[test]
 fn an_object_or_string_scope_reads_as_jsonb_containment() {
-    let committed = crate::test_support::mem_kv();
-    let scope =
-        |text: &str| WriteScope::new([Some(text), None, None], vec![], committed.clone(), 0);
+    let scope = |text: &str| WriteScope::new([Some(text), None, None], vec![], 0);
     assert!(scope(r#"{"default": 1}"#).allows("default"));
     assert!(scope(r#""default""#).allows("default"));
     assert!(!scope(r#"[1, "wiki"]"#).allows("default"));
@@ -395,16 +393,11 @@ fn a_fence_the_transaction_passed_holds_while_the_lock_is_live() {
         .sync_store_rows("lease_fence", &[json!(LOCK), json!(TOKEN)])
         .unwrap();
     assert_eq!(rows, json!([{ "?column?": 1 }]));
-    assert_eq!(tx.write_context.scope(tx.kv.clone(), || 0).fences.len(), 1);
+    assert_eq!(tx.write_context.scope(|| 0).fences.len(), 1);
     set(&tx, &[(WRITE_SOURCES, r#"["default"]"#)]);
     put(&tx, "a", "default", "A").unwrap();
     tx.clear_write_trust();
-    assert!(
-        tx.write_context
-            .scope(tx.kv.clone(), || 0)
-            .fences
-            .is_empty()
-    );
+    assert!(tx.write_context.scope(|| 0).fences.is_empty());
     tx.commit_transaction().unwrap();
     assert!(page_record(&s, "default", "a").is_some());
 }
@@ -421,12 +414,7 @@ fn a_fence_that_does_not_match_records_nothing() {
         )
         .unwrap();
     assert_eq!(rows, json!([]));
-    assert!(
-        tx.write_context
-            .scope(tx.kv.clone(), || 0)
-            .fences
-            .is_empty()
-    );
+    assert!(tx.write_context.scope(|| 0).fences.is_empty());
     tx.commit_transaction().unwrap();
 }
 
@@ -549,4 +537,124 @@ fn keys_classify_as_their_tables() {
     for (key, row) in cases {
         assert_eq!(classify(&key), row, "{key:?}");
     }
+}
+
+#[test]
+fn a_same_content_upsert_is_refused_as_the_upserts_insert_and_keeps_the_origin() {
+    let s = managed(store());
+    set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    put(&s, "a", "default", "A").unwrap();
+    let before = page_record(&s, "default", "a").unwrap();
+    s.clear_write_trust();
+    // Only the origin changes: no field the UPDATE exemption compares.
+    let moved = PageInput {
+        source_path: Some("moved.md".into()),
+        ..page("A")
+    };
+    let body = refused(
+        s.put_page("a", &moved, &PutPageOptions::default())
+            .unwrap_err(),
+    );
+    assert_eq!(body["table"], json!("pages"));
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .contains(r#""op": "INSERT""#)
+    );
+    // The same input again is refused too: Postgres checks the INSERT attempt first.
+    assert_eq!(
+        put(&s, "a", "default", "A").unwrap_err().code,
+        MANAGED_WRITER_GUARD
+    );
+    assert_eq!(page_record(&s, "default", "a").unwrap(), before);
+    set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    s.put_page("a", &moved, &PutPageOptions::default()).unwrap();
+}
+
+#[test]
+fn a_fence_sees_its_transactions_own_acquisition() {
+    let s = managed(store());
+    let tx = s.begin_transaction(false).unwrap();
+    acquire(&tx);
+    let rows = tx
+        .sync_store_rows("lease_fence", &[json!(LOCK), json!(TOKEN)])
+        .unwrap();
+    assert_eq!(rows, json!([{ "?column?": 1 }]));
+    set(&tx, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    put(&tx, "a", "default", "A").unwrap();
+    tx.clear_write_trust();
+    tx.commit_transaction().unwrap();
+    assert!(page_record(&s, "default", "a").is_some());
+}
+
+#[test]
+fn a_lock_released_while_the_run_is_open_fails_its_commit_and_the_retry_refuses() {
+    let s = managed(occ_store());
+    set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    acquire(&s);
+    s.write_context.record_fence(LOCK, TOKEN);
+    // The run reads no key the release writes, except the fence's own read of the lock.
+    let untouched = keys::text(keys::CONFIG, &["untouched"]);
+    let (out, attempts) = retried_put(&s, &untouched, || release(&s));
+    assert_eq!(attempts, 2);
+    assert_eq!(out.unwrap_err().code, LEASE_LOST);
+    assert!(page_record(&s, "default", "r").is_none());
+}
+
+#[test]
+fn a_manifest_is_checked_by_its_own_source() {
+    let s = store();
+    s.upsert_source(&SourceInput {
+        id: "other".into(),
+        ..SourceInput::default()
+    })
+    .unwrap();
+    let s = managed(s);
+    set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    let id = put(&s, "a", "default", "A").unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let key = [&[keys::PAGE_BODY, 0x02][..], &id.to_be_bytes(), b"m"].concat();
+    let row = |source: &str| json!({ "pageId": id, "sourceId": source }).to_string();
+    // The page is in scope; the manifest row's source is not.
+    let body = refused(
+        s.write(|tx| tx.put(&key, row("other").as_bytes()))
+            .unwrap_err(),
+    );
+    assert_eq!(body["table"], json!("page_body_manifest"));
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .contains(r#""target_source": "other""#)
+    );
+    let body = refused(
+        s.write(|tx| tx.put(&key, row("gitsrc").as_bytes()))
+            .unwrap_err(),
+    );
+    assert_eq!(body["table"], json!("page_body_manifest"));
+    set(&s, &[(WRITE_SOURCES, r#"["default", "gitsrc"]"#)]);
+    let body = refused(
+        s.write(|tx| tx.put(&key, row("gitsrc").as_bytes()))
+            .unwrap_err(),
+    );
+    assert_eq!(body["constraint"], json!("git_canonical_fence:mutation"));
+    // An update that moves a row out of a source outside the scope is refused by the old source.
+    set(&s, &[(WRITE_SOURCES, r#"["default", "other"]"#)]);
+    s.write(|tx| tx.put(&key, row("other").as_bytes())).unwrap();
+    set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    let body = refused(
+        s.write(|tx| tx.put(&key, row("default").as_bytes()))
+            .unwrap_err(),
+    );
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .contains(r#""relationship": "old_source_outside""#)
+    );
+    set(&s, &[(WRITE_SOURCES, r#"["default", "other"]"#)]);
+    s.write(|tx| tx.put(&key, row("default").as_bytes()))
+        .unwrap();
 }

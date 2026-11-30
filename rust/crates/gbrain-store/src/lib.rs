@@ -732,9 +732,7 @@ impl Store {
             let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
             return tx.statement(|w| {
                 // Each statement reads the scope and the lease fences again.
-                let scope = self
-                    .write_context
-                    .scope(self.kv.clone(), || self.env.now_micros());
+                let scope = self.write_context.scope(|| self.env.now_micros());
                 write_chain(w, &scope, &mut f)
             });
         }
@@ -751,9 +749,7 @@ impl Store {
                 let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
                 let body = std::time::Instant::now();
                 // Each attempt reads the scope and the lease fences again.
-                let scope = self
-                    .write_context
-                    .scope(self.kv.clone(), || self.env.now_micros());
+                let scope = self.write_context.scope(|| self.env.now_micros());
                 match write_chain(&mut *tx, &scope, &mut f) {
                     Ok(value) => {
                         commit_profile::note_write_body(body);

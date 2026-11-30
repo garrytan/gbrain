@@ -13,11 +13,14 @@
 //!    `gbrain.topology_change = on`. The settings live in the write context with the trust settings
 //!    (`write_trust.rs`); the run takes a [`WriteScope`] of them when it starts.
 //! 2. Lease. Each drain lease fence the transaction passed (`syncStoreRows('lease_fence')` with a
-//!    row) is recorded in its write context. Every guarded write then reads the lock again in the
-//!    committed store at the run's clock: a lock that expired, was released or was taken by another
-//!    holder refuses `lease_lost` and the run writes nothing. On Postgres the fence's
-//!    `FOR KEY SHARE` row lock keeps the lock in place until the transaction ends, so the re-check
-//!    never refuses there; here it is what a run that lost the lock between attempts meets.
+//!    row) is recorded in its write context. Every guarded write then reads the lock again through
+//!    the run's own write handle at the run's clock, so a lock the transaction itself acquired or
+//!    renewed counts, as on Postgres: a lock that expired, was released or was taken by another
+//!    holder refuses `lease_lost` and the run writes nothing. The read joins the run's read set, so
+//!    a lock change another writer commits meanwhile fails the run's commit (`write_conflict`) and
+//!    the retry reads the lock again. On Postgres the fence's `FOR KEY SHARE` row lock keeps the
+//!    lock in place until the transaction ends, so the re-check never refuses there; here it is
+//!    what a run that lost the lock between attempts meets.
 //!
 //! The guarded rows, by key:
 //!
@@ -33,7 +36,7 @@
 //! | `timeline_entries` | `E page_id ...` | the page's |
 //! | `sources` | `S id` | the record's `id` |
 //! | `page_segment_texts` | `b 0x01 source NUL sha256` | the key's |
-//! | `page_body_manifest` | `b 0x02 page_id ...` | the page's |
+//! | `page_body_manifest` | `b 0x02 page_id ...` | the record's `sourceId` (it can differ from the page's) |
 //!
 //! The rules follow the trigger in its order: a page update that changes none of the compared
 //! fields, a fact or take update that changes only embedding, attribution or write-origin fields,
@@ -62,13 +65,12 @@
 //! Keys: none of its own. It reads the brain mode record, the page, source and lock records.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use crate::cli_reads::pg_text::jsonb_text;
 use crate::error::{LEASE_LOST, MANAGED_WRITER_GUARD, Result, StoreError};
-use crate::kv::{Kv, KvRead, KvWrite};
+use crate::kv::{KvRead, KvWrite};
 use crate::{keys, pages};
 
 /// `gbrain.write_sources`: the JSON list of the sources the writer publishes.
@@ -97,19 +99,17 @@ pub(crate) struct WriteScope {
     allowed: Value,
     git_protocol: bool,
     topology_change: bool,
-    /// The drain lease fences the transaction passed, and where to read them again.
+    /// The drain lease fences the transaction passed.
     fences: Vec<(String, String)>,
-    committed: Option<Arc<dyn Kv>>,
     now: i64,
 }
 
 impl WriteScope {
-    /// The scope of a run: the three settings' text (`None` when never set), the recorded fences,
-    /// the store to read the fences in and the run's clock.
+    /// The scope of a run: the three settings' text (`None` when never set), the recorded fences
+    /// and the run's clock.
     pub(crate) fn new(
         settings: [Option<&str>; 3],
         fences: Vec<(String, String)>,
-        committed: Arc<dyn Kv>,
         now: i64,
     ) -> Self {
         let [sources, git, topology] = settings;
@@ -123,7 +123,6 @@ impl WriteScope {
             git_protocol: git == Some("1"),
             topology_change: topology == Some("on"),
             fences,
-            committed: Some(committed),
             now,
         }
     }
@@ -142,18 +141,12 @@ impl WriteScope {
         self.topology_change || grant::topology()
     }
 
-    /// Reads every recorded fence again in the committed store: `lease_lost` for the first lock
-    /// whose live token is not the recorded one.
-    fn check_fences(&self) -> Result<()> {
-        let Some(kv) = &self.committed else {
-            return Ok(());
-        };
-        if self.fences.is_empty() {
-            return Ok(());
-        }
-        let read = kv.snapshot()?;
+    /// Reads every recorded fence again through `run`, the run's own write handle (its own lock
+    /// writes included; the reads join its read set): `lease_lost` for the first lock whose live
+    /// token is not the recorded one.
+    fn check_fences(&self, run: &dyn KvRead) -> Result<()> {
         for (lock, token) in &self.fences {
-            let live = crate::jobs::live_lock_token(&*read, lock, self.now)?;
+            let live = crate::jobs::live_lock_token(run, lock, self.now)?;
             if !live.is_some_and(|t| t.eq_ignore_ascii_case(token)) {
                 return Err(StoreError::new(LEASE_LOST, lock.clone()));
             }
@@ -350,11 +343,13 @@ impl<'a> ScopeGuardWriter<'a> {
         old: Option<&[u8]>,
         new: Option<&[u8]>,
     ) -> Result<()> {
-        if old == new {
+        // The page upsert's INSERT attempt is checked even when it rewrites the same bytes.
+        let upsert = row == Row::Page && grant::upsert(key);
+        if old == new && !upsert {
             return Ok(());
         }
         if !self.fenced {
-            self.scope.check_fences()?;
+            self.scope.check_fences(&*self.inner)?;
             self.fenced = true;
         }
         if !self.managed()? {
@@ -385,6 +380,14 @@ impl<'a> ScopeGuardWriter<'a> {
         let mut op = op;
         let (target, old_source): (Option<String>, Option<String>);
         match row {
+            // `INSERT ... ON CONFLICT DO UPDATE`: Postgres runs the BEFORE INSERT trigger first, so
+            // the page's own upsert is an INSERT with no old source and no UPDATE exemption, also
+            // when only unguarded fields (the origin, dates, chunks) change.
+            Row::Page if upsert => {
+                op = "INSERT";
+                target = text_field(row_data, "source_id");
+                old_source = None;
+            }
             Row::Page => {
                 let tags_changed = !same(&old_row, &new_row, &TAG_FIELDS);
                 if op == "UPDATE" && same(&old_row, &new_row, &PAGE_FIELDS) && !tags_changed {
@@ -401,10 +404,6 @@ impl<'a> ScopeGuardWriter<'a> {
                     old_source = None;
                 } else {
                     target = text_field(row_data, "source_id");
-                    // An upsert keeps its conflict key, so the old source is the new one.
-                    if op == "UPDATE" && grant::upsert() {
-                        op = "INSERT";
-                    }
                     old_source = if op == "UPDATE" {
                         text_field(&old_row, "source_id")
                     } else {
@@ -457,10 +456,19 @@ impl<'a> ScopeGuardWriter<'a> {
                     None
                 };
             }
-            Row::Timeline | Row::BodyManifest => {
-                let at = if row == Row::Timeline { 1 } else { 2 };
-                target = self.page_source(be_id(&key[at..]))?;
+            Row::Timeline => {
+                target = self.page_source(be_id(&key[1..]))?;
                 old_source = if op == "UPDATE" { target.clone() } else { None };
+            }
+            // The trigger reads the manifest row's own `source_id`, which `stageManifestRows`
+            // does not tie to the page's source.
+            Row::BodyManifest => {
+                target = text_field(row_data, "sourceId");
+                old_source = if op == "UPDATE" {
+                    text_field(&old_row, "sourceId")
+                } else {
+                    None
+                };
             }
             Row::SlugAlias | Row::PageAlias | Row::SegmentText => {
                 target = text_part(&key[2..]);
@@ -639,12 +647,12 @@ impl KvWrite for ScopeGuardWriter<'_> {
 /// setting it sets itself (`set_config(..., true)` inside the member's SQL). It lasts until the
 /// returned [`grant::Scope`] drops, on this thread only.
 pub(crate) mod grant {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::thread::LocalKey;
 
     thread_local! {
         static TOPOLOGY: Cell<bool> = const { Cell::new(false) };
-        static UPSERT: Cell<bool> = const { Cell::new(false) };
+        static UPSERT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     }
 
     /// Restores the enclosing grant when dropped.
@@ -670,14 +678,25 @@ pub(crate) mod grant {
         TOPOLOGY.with(Cell::get)
     }
 
-    /// The page write is `INSERT ... ON CONFLICT (source_id, slug) DO UPDATE` (`engine-sql/pages.ts`):
-    /// the trigger sees the INSERT first, so a refusal names an INSERT with no old source.
-    pub(crate) fn page_upsert() -> Scope {
-        enter(&UPSERT)
+    /// Restores the enclosing page upsert when dropped.
+    pub(crate) struct UpsertScope(Option<Vec<u8>>);
+
+    impl Drop for UpsertScope {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            UPSERT.with(|g| *g.borrow_mut() = outer);
+        }
     }
 
-    pub(super) fn upsert() -> bool {
-        UPSERT.with(Cell::get)
+    /// The page write is `INSERT ... ON CONFLICT (source_id, slug) DO UPDATE` (`engine-sql/pages.ts`):
+    /// the trigger sees the INSERT first, so a write of the page record at `key` until the scope
+    /// drops is checked as an INSERT with no old source. Other page records keep their own rules.
+    pub(crate) fn page_upsert(key: Vec<u8>) -> UpsertScope {
+        UpsertScope(UPSERT.with(|g| g.borrow_mut().replace(key)))
+    }
+
+    pub(super) fn upsert(key: &[u8]) -> bool {
+        UPSERT.with(|g| g.borrow().as_deref() == Some(key))
     }
 }
 

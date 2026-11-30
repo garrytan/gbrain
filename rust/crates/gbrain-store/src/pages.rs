@@ -1248,12 +1248,12 @@ pub(crate) fn put_page_in(
     input: &PageInput,
     options: &PutPageOptions,
 ) -> Result<PageRecord> {
-    let _upsert = crate::write_scope::grant::page_upsert();
     let slug = validate_slug(slug)?;
     let source_id = options
         .source_id
         .clone()
         .unwrap_or_else(|| DEFAULT_SOURCE.into());
+    let _upsert = crate::write_scope::grant::page_upsert(page_key(&source_id, &slug));
     require_source(&*tx, &source_id)?;
     let existing = read_page(&*tx, &source_id, &slug)?;
     if options.expected_revision.is_some() || options.force.is_some() {
