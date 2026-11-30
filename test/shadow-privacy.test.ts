@@ -88,6 +88,7 @@ describe('page candidates', () => {
     const link = { from_slug: 'a', to_slug: 'b', link_type: 'mention' };
     expect(extraRows([link, { ...link, to_slug: 'c' }], [link])).toEqual({ rows: [], unidentified: 0 });
     expect(extraRows([link], [{ ...link, to_slug: 'secret' }])).toEqual({ rows: [], unidentified: 1 });
+    expect(extraRows([link], [{ ...link, rank: 'secret' }])).toEqual({ rows: [], unidentified: 1 }); // every field counts on such a row, a ranking name included
     expect(extraRows([{ page_id: 1, source_id: 's', slug: 'a', title: 'T' }], [{ title: 'T' }]).unidentified).toBe(1); // a page row's fields without its identity are not that row
   });
 

@@ -67,7 +67,10 @@ export interface RowIdentity { id?: number; key?: string; chunk?: ChunkIdentity;
 export interface ExtraRow { id?: number; key?: string; chunk?: { id: number; sum: string | null }; /** The digest of every field but the ranking ones (see `RowIdentity`). */ payload: string }
 
 export function rowIdentities(encoded: unknown): RowIdentity[] {
-  return rowsOf(encoded).map((r) => ({ ...pageOf(r), ...(chunkOf(r) === undefined ? {} : { chunk: chunkOf(r) }), payload: sha(canonicalJson(stripScores(r))) }));
+  return rowsOf(encoded).map((r) => {
+    const page = pageOf(r), chunk = chunkOf(r); // a row with neither (a link) is held by payload alone, so its payload is every field: a ranking name on it is no ranking
+    return { ...page, ...(chunk === undefined ? {} : { chunk }), payload: sha(canonicalJson(pageSigs(page).length === 0 && chunk === undefined ? r : stripScores(r))) };
+  });
 }
 
 const pageSigs = (r: { id?: number; key?: string }): string[] => [...(r.id === undefined ? [] : [`i${r.id}`]), ...(r.key === undefined ? [] : [`k${r.key}`])];
@@ -84,7 +87,7 @@ export function extraIds(primary: RowIdentity[], rust: RowIdentity[]): { rows: E
   const chunky = primary.some((r) => typeof r.chunk === 'object');
   const full = new Set(primary.flatMap((r) => pageSigs(r).map((p) => `${p}|${chunkSig(r.chunk)}|${r.payload}`)));
   const ident = new Set(primary.flatMap((r) => pageSigs(r).map((p) => `${p}|${chunkSig(r.chunk)}`)));
-  const bare = new Set(primary.filter((r) => pageSigs(r).length === 0 && r.chunk === undefined).map((r) => r.payload)); // rows with no page identity (a tag, a link), held by payload alone
+  const bare = new Set(primary.filter((r) => pageSigs(r).length === 0 && r.chunk === undefined).map((r) => r.payload)); // rows with no page identity (a link), held by the digest of every field
   const out: { rows: ExtraRow[]; unidentified: number } = { rows: [], unidentified: 0 };
   for (const r of rust) {
     const pages = pageSigs(r);
