@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 334/580
+# covered: 334/581
 # mention_pass: 0/1
 # belief_purge: 0/2
 # connect_gate: 0/2
@@ -69,7 +69,7 @@
 # belief_reads: 0/1
 # search_vector: 0/1
 # open_loops: 5/7
-# write_misc: 0/32
+# write_misc: 0/33
 # entity_reads: 2/2
 # owner_only: 1/1
 # wanted_links: 2/2
@@ -626,6 +626,7 @@ publicationJournalStore	write_misc	no	0	no	-	-	-
 hasExtractedEvents	write_misc	no	0	no	-	-	-
 listActiveAccessMembers	write_misc	no	0	no	-	-	-
 hasLabelledOnlyMember	write_misc	no	0	no	-	-	-
+hasNonOwnerAccessHolder	write_misc	no	0	no	-	-	-
 listAccessTokens	write_misc	no	0	no	-	-	-
 readOpCheckpointKeys	write_misc	no	0	no	-	-	-
 deleteOpCheckpoint	write_misc	no	0	no	-	-	-

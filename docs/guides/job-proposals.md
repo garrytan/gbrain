@@ -40,8 +40,11 @@ and count conversations, not day pages: a conversation that runs over several da
 archived into two sources. They read only pages whose speaker marker the archive wrote for you and gbrain trusts, so a
 headless or scripted session the importer could not tie to you is read as nobody's. On those pages they read only your
 messages, skip slash commands and the harness's own bookkeeping, and treat pasted text as paste even when the archive
-split a long message across blocks or pages. A paste cut off before its closing tag never counts as a repeat, and
-nothing is saved. `repeat_task` suggests `gbrain skillify scaffold <name> --description "<what the task does>"
+split a long message across blocks or pages. Pages are read in part order (part 10 after part 9), and a paste carries
+from one page to the next only between consecutive parts of one day; a paste split across pages counts the same as
+the same paste read whole. A paste cut off before its closing tag never counts as a repeat, and
+nothing is saved. When the read stopped at its size limit and a conversation signal found nothing, the listing says
+so (`quiet_capped` in `--json`). `repeat_task` suggests `gbrain skillify scaffold <name> --description "<what the task does>"
 --dry-run`, a preview that writes nothing. Accepting
 `repasted_context` returns pages to read, not a command that saves the paste. A page saved from it must have readers no
 broader than those of every conversation the brief cites, up to three (`readable_by` is set per page, so the same source
@@ -82,7 +85,27 @@ the key.
 
 ## Which skill does the job
 
-For each job, gbrain asks the [skill resolver](skill-resolver.md) which installed skill fits, using the same word match
+An installed skill can say which jobs it does, in its SKILL.md front matter (gskills' registry uses the same shape):
+
+```yaml
+gbrain_jobs:
+  - signal: owe_reply                 # one of the signals above
+    job: Draft replies to threads you owe   # one line, at most 80 characters
+    requires: [gmail]                 # any of gmail, calendar, transcripts
+    est_minutes_per_unit: 2           # optional: the skill's own estimate
+    install: <how to install it>      # optional; never shown, never run
+```
+
+The field is optional. A skill that declares a job, and whose `requires` this brain meets (a synced Google source that
+reads mail or calendar, or one of your archived conversations), does that job ahead of the word match below; when several
+qualify, the first in catalog order wins. Its job line shows beside the skill, and its `est_minutes_per_unit` as "the
+skill's own figure: about N minutes each, estimated" under gbrain's own estimate. gbrain never ranks on that figure and
+never shows `install`. gbrain reads only skills already in a built skill index (rebuild it with
+`gbrain skills index build` after adding the field), never a deprecated, ineligible or hidden skill, and never one from a
+catalog that shows names only (a cloned repository's skills), whose author it does not trust to claim one of your jobs. An entry naming a signal this gbrain does not know is ignored with a `propose_skill_jobs_ignored` notice;
+`gbrain skills check <skill folder>` lists it, and any entry it had to leave out, as a row.
+
+Otherwise, for each job, gbrain asks the [skill resolver](skill-resolver.md) which installed skill fits, using the same word match
 as `gbrain skills resolve --text`. It sends a fixed description of the job (for example "reply to email threads I
 owe an answer"), never the job's own text, and it runs with skill vectors and the model picker off, whatever your
 resolver settings say. When no skill matches, or no skill index is built, the job names the gbrain command that does

@@ -14,8 +14,9 @@
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve as resolvePath } from 'node:path';
-import { parseSkillDoc, yamlFields } from './resolver/frontmatter.ts';
+import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path';
+import { parseSkillDoc, parseSkillJobs, yamlFields } from './resolver/frontmatter.ts';
+import { PROPOSE_SIGNALS } from '../onboard/propose-signals.ts';
 import { scanText } from '../secret-scan.ts';
 import { loadWorkspaceAllowlist } from '../secret-scan.ts';
 import { buildSkillIndex, resolveSkills, type TurnOutput } from './resolver/index.ts';
@@ -68,19 +69,22 @@ export class SkillCheckError extends Error {
 
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 
-/** Every regular file under dir (dot entries and node_modules skipped), bounded; a symlink or an oversize tree is a lint error, never followed. */
+/** Every regular file under dir (dot entries and node_modules skipped; with live, the optimizer's own top-level skillopt/ too, any case, checked only for symlinks), bounded; a symlink or an oversize tree is a lint error, never followed. */
 /** Reads each file once; contents holds those exact bytes, so lint, the secret scan and the copy all see what was hashed. */
-export function skillInventory(dir: string): { files: InventoryFile[]; lint: LintFinding[]; contents: Map<string, Buffer> } {
+export function skillInventory(dir: string, opts: { live?: boolean } = {}): { files: InventoryFile[]; lint: LintFinding[]; contents: Map<string, Buffer> } {
   const files: InventoryFile[] = [];
   const contents = new Map<string, Buffer>();
   const lint: LintFinding[] = [];
   let total = 0;
+  const symlink = (p: string) => lint.push({ code: 'skill_file_symlink', level: 'error', message: relative(dir, p) + ' is a symlink; a skill folder holds regular files only.' });
+  const links = (d: string) => { for (const ent of readdirSync(d, { withFileTypes: true })) { const p = join(d, ent.name); if (ent.isSymbolicLink()) symlink(p); else if (ent.isDirectory()) links(p); } };
   const walk = (d: string, depth: number) => {
     for (const ent of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (ent.name.startsWith('.') || ent.name === 'node_modules') continue;
       const p = join(d, ent.name);
       const rel = relative(dir, p);
-      if (ent.isSymbolicLink()) { lint.push({ code: 'skill_file_symlink', level: 'error', message: rel + ' is a symlink; a skill folder holds regular files only.' }); continue; }
+      if (opts.live && depth === 0 && isOptimizerPath(ent.name) && ent.isDirectory()) { links(p); continue; }
+      if (ent.isSymbolicLink()) { symlink(p); continue; }
       if (ent.isDirectory()) {
         if (depth >= INVENTORY_MAX_DEPTH) { lint.push({ code: 'skill_tree_too_deep', level: 'error', message: rel + ' is nested deeper than ' + INVENTORY_MAX_DEPTH + ' folders.' }); continue; }
         walk(p, depth + 1);
@@ -102,6 +106,9 @@ export function skillInventory(dir: string): { files: InventoryFile[]; lint: Lin
 }
 
 export const inventoryHash = (files: readonly InventoryFile[]) => sha256(files.map(f => f.path + '\0' + f.sha256).join('\n'));
+/** skillopt/ holds the optimizer's own history: activate and undo never write it, so a live skill's version leaves it out. */
+export const isOptimizerPath = (p: string) => p.split(sep)[0].toLowerCase() === 'skillopt';
+export const versionHash = (files: readonly InventoryFile[]) => inventoryHash(files.filter(f => !isOptimizerPath(f.path)));
 
 function lintSkill(dir: string, files: readonly InventoryFile[], contents: Map<string, Buffer>): { lint: LintFinding[]; name: string | null; triggers: string[]; text: string } {
   const lint: LintFinding[] = [];
@@ -120,6 +127,9 @@ function lintSkill(dir: string, files: readonly InventoryFile[], contents: Map<s
   const triggers = parseSkillDoc(text).triggers;
   if (triggers.length === 0) lint.push({ code: 'skill_triggers_missing', level: 'warn', message: 'No triggers; the skill can only be found by its description.' });
   if (/\bTODO\b/.test(description) || triggers.some(t => /\bTODO\b/.test(t))) lint.push({ code: 'skill_placeholder_left', level: 'error', message: 'A TODO placeholder is left in the description or triggers.' });
+  const declared = parseSkillJobs(fm.gbrain_jobs);
+  for (const p of declared.problems) lint.push({ code: 'skill_jobs_invalid', level: 'warn', message: p + ' gbrain propose ignores that entry.' });
+  for (const j of declared.jobs) if (!(PROPOSE_SIGNALS as readonly string[]).includes(j.signal)) lint.push({ code: 'skill_jobs_unknown_signal', level: 'warn', message: 'gbrain_jobs names the signal "' + j.signal + '", which this gbrain does not know (it knows ' + PROPOSE_SIGNALS.join(', ') + '); gbrain propose ignores it.' });
   return { lint, name, triggers, text };
 }
 
@@ -182,7 +192,7 @@ export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promi
   const lint = [...inv.lint, ...base.lint, ...ex.lint];
   for (const f of inv.files) if (f.path !== 'SKILL.md' && basename(f.path) === 'SKILL.md') lint.push({ code: 'skill_nested_manifest', level: 'error', message: f.path + ' is a second SKILL.md; the harness would load it as its own skill without this check. Keep one SKILL.md at the top of the folder.' });
 
-  const allow = loadWorkspaceAllowlist(dir);
+  const allow = loadWorkspaceAllowlist(home);
   const secrets = [
     ...inv.files.flatMap(f => scanText(inv.contents.get(f.path)!.toString('utf8'), { allowlist: allow, workspaceRoot: dir }).map(s => ({ file: f.path, line: s.line, pattern: s.pattern }))),
     ...scanText([ex.raw, ...(opts.examples ?? [])].join('\n'), { allowlist: allow, workspaceRoot: dir }).map(s => ({ file: EXAMPLES_FILE, line: s.line, pattern: s.pattern })),
@@ -203,17 +213,17 @@ export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promi
       await buildSkillIndex({ catalog: 'check', dirs: [join(tmp, 'draft'), ...hd.dirs] }, { home: rhome, env: opts.env });
       const top = async (message: string): Promise<TurnOutput> => (await resolveSkills({ message }, { home: rhome, catalogs: ['check'], offline: true, env: opts.env })).output;
       const hits = async (message: string) => { const o = await top(message); return o.block !== '' && o.suggestions.some(s => s.id === base.name); };
-      for (const t of base.triggers.slice(0, 20)) { if (await hits(t)) routing.routed++; else routing.misses.push(t); }
-      for (const e of ex.examples) { if (await hits(e)) routing.examples_routed++; else routing.misses.push(e); }
+      for (const [i, t] of base.triggers.slice(0, 20).entries()) { if (await hits(t)) routing.routed++; else routing.misses.push('trigger ' + (i + 1)); }
+      for (const [i, e] of ex.examples.entries()) { if (await hits(e)) routing.examples_routed++; else routing.misses.push('example ' + (i + 1)); }
       const others = readDirSources(hd.dirs).skills.filter(s => s.id !== base.name);
       const mine = tokens([base.name, ...base.triggers, base.text.slice(0, 2000)].join(' '));
       const nearest = others.map(s => ({ s, j: jaccard(mine, skillWords(s)) })).filter(x => x.j > 0).sort((a, b) => b.j - a.j).slice(0, NEAREST_MAX);
       for (const { s, j } of nearest) {
         const phrases = s.triggers.slice(0, PHRASES_PER_SKILL);
         const stolen: string[] = [];
-        for (const p of phrases) {
+        for (const [k, p] of phrases.entries()) {
           const o = await top(p);
-          if (o.suggestions[0]?.id === base.name) stolen.push(p);
+          if (o.suggestions[0]?.id === base.name) stolen.push('trigger ' + (k + 1));
         }
         const share = phrases.length ? stolen.length / phrases.length : 0;
         overlap.push({ skill: s.id, dir: s.path ? dirname(s.path) : null, score: Math.round(Math.max(j, share) * 100) / 100, stolen, tested: phrases.length });

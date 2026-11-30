@@ -4,8 +4,9 @@
 //!
 //! Members: readCredentialBindingForUpdate, writeCredentialBinding and writeCredentialReadsUnscoped (the binding
 //! `gbrain access member bind` and `gbrain auth` write); the token and client reads of readLiveMember and readMayActFor
-//! (read_live_credential); readAccessCredentials; and the write re-check reads readOAuthClientWriteGrant and
-//! readAccessTokenWriteGrant.
+//! (read_live_credential); readAccessCredentials; the write re-check reads readOAuthClientWriteGrant and
+//! readAccessTokenWriteGrant; and hasNonOwnerAccessHolder, whoami's `shared` read (`engine-sql/write-misc.ts`), which
+//! also reads the member records of `access_members.rs`.
 //!
 //! No keys of its own: it reads and writes the token records of `access_tokens.rs` (`m 0x2B id`) and the client records
 //! of `oauth_clients.rs` (`m 0x2A client_id`); a client write goes through `put_client`, which holds the row to the
@@ -13,10 +14,12 @@
 //! which compares a UUID (`id = $1`, so any case). The `FOR UPDATE` and `FOR SHARE` locks have nothing to wait for
 //! here: the store runs one write transaction at a time.
 
-use super::access_tokens::{TokenRecord, all_tokens, token_key};
-use super::oauth_clients::{all_clients, load_client, put_client};
+use super::access_tokens::{TokenRecord, all_tokens, any_token, token_key};
+use super::oauth_clients::{all_clients, any_client, load_client, put_client};
 use super::*;
+use crate::access_members::any_member;
 use crate::env::transaction_clock;
+use crate::error::INVALID_STATE;
 
 /// Which credential a binding names: an access token (by id text) or an OAuth client (by client_id).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -274,5 +277,32 @@ impl Store {
                 })
             }),
         )
+    }
+
+    /// `hasNonOwnerAccessHolder(ownerMemberId)`: whether anyone besides the owner holds access, that is a member
+    /// neither disabled nor removed whose id is not `owner`, an unrevoked token bound to a member other than `owner`,
+    /// or an undeleted OAuth client bound to a member other than `owner`. An empty `owner` counts every enabled member.
+    /// Token expiry plays no part, as in the statement. One read snapshot answers all three, and each scan stops at
+    /// its first match (the statement's `LIMIT 1`).
+    ///
+    /// A holder the store does hold answers `true` on any store. A seeded store (it holds the seed manifest) that finds
+    /// none refuses with `invalid_state`, and whoami then reports `shared` as unknown (null): the seed does not copy
+    /// `access_members` (a gap), and a store seeded by an older build lost each app's `member_id`, so finding no holder
+    /// there does not show the brain is unshared.
+    pub fn has_non_owner_access_holder(&self, owner: &str) -> Result<bool> {
+        let read = self.read()?;
+        let other = |m: &Option<String>| m.as_deref().is_some_and(|m| m != owner);
+        let found = any_member(&*read, |m| {
+            m.disabled_at_us.is_none() && m.tombstoned_at_us.is_none() && m.id != owner
+        })? || any_token(&*read, |t| t.revoked_at.is_none() && other(&t.member_id))?
+            || any_client(&*read, |c| c.deleted_at.is_none() && other(&c.member_id))?;
+        if !found && read.get(&keys::meta(crate::seed::MANIFEST))?.is_some() {
+            return Err(StoreError::new(
+                INVALID_STATE,
+                "this store was seeded from another engine and the seed does not copy access members, so it cannot \
+                 say whether anyone besides the owner holds access",
+            ));
+        }
+        Ok(found)
     }
 }
