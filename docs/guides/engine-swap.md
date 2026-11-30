@@ -198,8 +198,10 @@ and flushes it to disk. If it can write neither that record nor a loss record, i
 clean end appends the last rows, syncs the day files and the ledger folder, and removes the record; a service stop
 (SIGTERM) does the same, after it gives a comparison still running up to 1 s to write its row. A comparison still
 running after that, or at the child's exit deadline, writes a loss record (`comparison_interrupted`): its row, and any
-privacy question it would have left open, is lost. A day file the child wrote that is gone at the clean end writes a
-loss record too (`ledger_file_missing`). If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
+privacy question it would have left open, is lost. A day file the child wrote that is gone at the clean end or at its
+next append, that another file has replaced, or that is shorter than the child left it, writes a loss record too
+(`ledger_file_missing`). A read the child began while it was a client of another process's store is recorded under
+no epoch, even when the child becomes the owner before the answer returns. If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
 names a process that is gone. An append that fails or stops short writes a loss record,
 `evidence/evidence-missing.<epoch>.json`; if that record cannot be written either, the child exits at once and leaves
 its writer record. A ledger file whose last line is cut off counts as a loss too.
@@ -213,7 +215,7 @@ epoch is missing rows (<reason>); a reseed starts a new epoch". Reasons: `writer
 then `gbrain engine shadow start`), which opens a new epoch, so the shadow days start again. The reseed also moves
 every ledger day file that cannot be read whole into its `retired/` folder, so a damaged file the new epoch would read
 does not keep it missing, and moves aside anything else that stands where the ledger folder goes (a plain file, or a
-link to nothing). When the ledger path is there and cannot be read, the reseed stops before it moves the store and names
+link to nothing). A dated ledger entry that is not a plain file (a link or a named pipe) is moved aside unread. When the ledger path is there and cannot be read, the reseed stops before it moves the store and names
 the error; fix the path, then run it again. A cut-off last line is the one reason that is not on disk as a record; it goes away when the
 day file is whole again. A record from another epoch
 does not count.
@@ -251,7 +253,9 @@ readiness criterion. Fix: `gbrain sources refresh <source> --resume` for each li
 ### `evidence_epoch_changed`
 
 A new shadow evidence epoch opened while the plan was read, or a record now says the epoch lost ledger rows (see
-[Lost evidence rows](#lost-evidence-rows)); the plan then reads the epoch as `<epoch id>:evidence_missing`. The plan
+[Lost evidence rows](#lost-evidence-rows)); the plan then reads the epoch as `<epoch id>:evidence_missing`. A ledger
+day file of the epoch whose last line was cut off since the status was read (a client child that died mid-append
+writes no loss record) reads as `<epoch id>:ledger_not_whole`. The plan
 reads the shadow status, checks the storage mode again, then reads the epoch id and its loss records from the shadow's
 evidence files: the status is a file and the storage mode is a database
 row, so no single snapshot covers both. That last read is synchronous, so the plan awaits nothing between the check
@@ -342,7 +346,8 @@ shows, so check 6 waits as for any unsettled privacy check. A rerun answers a ne
 first one. A violation found on that second ask is `privacy_diverged`.
 A vector read taken while the follower was behind, while a table was dirty, or while the follower turned dirty during
 the read is not a recall@10 sample. Nor is one taken after the follower lost coverage during its session (a failed
-apply, a gap in the change sequence, a write by another process) and before a full pass restored it. The doubt of the
+apply, a gap in the change sequence, a write by another process) and before a full pass restored it, even when that
+pass lands while the read runs. The doubt of the
 session start itself (writes made while no follower ran) does not stop recall samples.
 A read that starts while the same process still holds a committed write it has not yet handed to the Rust copy is
 marked as behind, and a difference on it is `stale` (no reason), the same as other measured lag.
