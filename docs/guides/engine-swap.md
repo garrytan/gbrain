@@ -293,7 +293,10 @@ A ranked read whose rows only changed order (`order_diff` on `searchVector`, `se
 set aside and stays `order_diff`, except on a read made under `excludePrivate` whose privacy check could not judge every
 extra Rust row: that read is `stale` with reason `relation_dirty` too.
 On a read made under `excludePrivate`, such a row also leaves the privacy question open, so check 6 waits as for any
-unsettled privacy check.
+unsettled privacy check. The shadow child writes such a row to the ledger at once. If that write fails, it keeps up to
+1,000 of these rows in memory (the oldest are dropped past that) and retries them on its flush timer, one day file at a
+time; any other row of a failed write is lost, as before. A read whose options also hold a key that looks like an
+internal codec tag (for example `$date`) is still marked private, so its open privacy check is not lost.
 A read that starts while the same process still holds a committed write it has not yet handed to the Rust copy is
 marked as behind, and a difference on it is `stale` (no reason), the same as other measured lag.
 
