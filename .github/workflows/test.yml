@@ -227,7 +227,8 @@ jobs:
       # cheap tier never runs them. A master push runs them unless it reuses a full run whose macOS cells all passed;
       # the merge queue and the nightly Test schedule always run them. A full-ci dispatch is judged by the macos-scope
       # job below (its own gate job, so a dispatch's skip depends only on the few files that job reads); this step
-      # says run for a dispatch, so a failed macos-scope job runs the cells.
+      # says run for a dispatch. A failed macos-scope job starts no job that waits on it, so the run fails instead
+      # of passing on a narrowed set.
       - id: macos
         env:
           GH_TOKEN: ${{ github.token }}
@@ -484,7 +485,7 @@ jobs:
   # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   security-regressions:
     needs: [changes, dynamic-ci, macos-scope]
-    if: ${{ !cancelled() && needs.dynamic-ci.outputs.security-regressions != 'false' && needs.changes.result == 'success' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base)) }}
+    if: ${{ !cancelled() && needs.dynamic-ci.outputs.security-regressions != 'false' && needs.changes.result == 'success' && (github.event_name != 'workflow_dispatch' || needs.macos-scope.result == 'success') && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base)) }}
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubicloud-standard-2-ubuntu-2404' || matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -1457,7 +1458,7 @@ jobs:
   # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   native-locks:
     needs: [changes, dynamic-ci, macos-scope]
-    if: ${{ !cancelled() && needs.dynamic-ci.outputs.native-locks != 'false' && needs.changes.result == 'success' && (needs.changes.outputs.reuse != 'true' || needs.changes.outputs.macos == 'run') && ((github.event_name != 'pull_request' || needs.changes.outputs.native-scope != 'smoke') && (github.event_name != 'workflow_dispatch' || (inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    if: ${{ !cancelled() && needs.dynamic-ci.outputs.native-locks != 'false' && needs.changes.result == 'success' && (github.event_name != 'workflow_dispatch' || needs.macos-scope.result == 'success') && (needs.changes.outputs.reuse != 'true' || needs.changes.outputs.macos == 'run') && ((github.event_name != 'pull_request' || needs.changes.outputs.native-scope != 'smoke') && (github.event_name != 'workflow_dispatch' || (inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     uses: ./.github/workflows/native-locks.yml
     # statuses: the darwin-x64 cells' diag/native-heartbeat/<cell> commit statuses (native-locks.yml); actions: read for its
     # heartbeat-finalize job, which reads the run's job conclusions.

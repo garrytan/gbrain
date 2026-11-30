@@ -83,10 +83,10 @@ describe('macOS jobs by event (GST-2926, GST-4289)', () => {
     for (const job of ['openclaw', 'windows-backup-console', 'windows-backup-dotnet', 'musl']) expect(run[job], job).toBeDefined();
   });
 
-  test('a full-ci dispatch whose macos-scope job failed runs every macOS cell: an unknown decision never narrows validation', () => {
+  test('a full-ci dispatch whose macos-scope job failed starts neither job that waits on it, so the run fails instead of passing on a narrowed set', () => {
     const e = { event_name: 'workflow_dispatch', macos: 'skip', scopeFailed: true };
-    expect(security(e)).toEqual(['ubuntu-latest', 'macos-26', 'windows-latest']);
-    expect(darwin({ scope: 'full', ...e })).toEqual(['darwin-arm64', 'darwin-x64']);
+    expect(security(e)).toEqual([]);
+    expect(nativeRun({ scope: 'full', ...e })).toEqual({});
   });
 
   test('the dispatch decision comes from the macos-scope job, which the macOS consumers wait for and which runs only on a dispatch', () => {
