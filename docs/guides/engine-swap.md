@@ -258,6 +258,12 @@ never a pass. With no shadow running, every criterion is `missing`.
    `write_bar_unreachable` when none was compared. When the brain's call history counts fewer qualifying writes than
    were compared (no write-usage file yet, or one that began late), `write_bar_not_reached` says the call history is
    missing writes and gives no day estimate. The bar is never lowered and an uncompared write never counts.
+   W counts the writes of the warm single-write transaction too (on Postgres, a writer claim sends most page writes
+   there), with or without a write sampler. Call counts saved by an earlier gbrain could miss those writes and read low,
+   so W reads only count lines this version marks, and the call history starts at the first marked line. While the
+   window still holds a line from the earlier counter written after that point (an older gbrain process still serving
+   the brain), or holds only earlier lines, criterion 5 is `missing` (no evidence); restart every gbrain process on the
+   brain onto this version, and the check opens once those lines are older than the window.
    **A criterion 5 pass covers the pilot page and link writes only.** For a sampled
    `putPage`, `deletePage`, `addLink`, `addLinksBatch` or `removeLink`, shadow mode copies the rows the write touches from
    your brain, applies the same write to a throwaway Rust store built from that copy (never the live shadow store, never
