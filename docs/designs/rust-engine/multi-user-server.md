@@ -576,6 +576,9 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   (served/session-calls.ts), which a cancel frame, the call's deadline and the connection's close abort, as on an
   ordinary call frame. The signal is registered before the server resolves the call's store, so a cancel that arrives
   meanwhile ends the call before it runs, and its deadline timer keeps a delay past 2^31 - 1 ms (owner-ipc/timer.ts).
+  A deadline that passed while the store resolved is caught on the clock before the call starts. A call, in a held
+  transaction or on an ordinary frame, that reuses the id of a running held-transaction call is refused
+  (`duplicate_id`), so the running call keeps its cancel and its abort.
   `readWriteVisibilityProbe` refuses a source outside the grant (`source_not_granted`) and answers its two brain-wide
   bits (`any_labelled`, `owner_only_any`) as true, so the write path runs its full page check. Residuals: the identity
   candidates still tell a write whether a hidden page holds the identity, as a write refusal does in process; and the
