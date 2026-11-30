@@ -143,6 +143,25 @@ describe('a fingerprint mismatch is on disk before it is acknowledged', () => {
   });
 });
 
+describe('a fact check whose durable record is refused', () => {
+  test('still takes coverage away: the live watermark is invalid, and a restore from before the failure cannot give it back', async () => {
+    const dir = brain();
+    const s = session(dir);
+    await s.ask('watermark', { valid: true, since: 1_500 });
+    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation(() => { throw Object.assign(new Error('no space'), { code: 'ENOSPC' }); });
+    try {
+      const refused = await s.send('factCheck', factCheck(SAME));
+      expect(refused.ok).toBe(false);
+      expect(refused.error?.code).toBe('fingerprint_unrecorded');
+      // Read through the request channel with no close in between: a close would write the file and change what is on disk.
+      expect((await s.send('state')).value).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+      // The clock stands at 1_000: a pass that started before the failure cannot settle it, one that started after can.
+      expect((await s.send('watermark', { since: 900 })).value).toMatchObject({ valid: false });
+      expect((await s.send('state')).value).toMatchObject({ valid: false });
+    } finally { spy.mockRestore(); }
+  });
+});
+
 describe('a client promoted to store owner', () => {
   /** An owner that verified the allocators, passed the probe and fingerprinted one matching fact row, and a client started then (its copy says the same). */
   async function ownerAndClient(): Promise<{ dir: string; a: Session; b: Session; promote: () => void }> {
