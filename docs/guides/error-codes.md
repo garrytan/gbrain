@@ -6849,7 +6849,7 @@ More: [docs/guides/shared-brain-skills.md#migrate-an-existing-brain](../../docs/
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The destination already holds that skill, or the live skill changed after the draft was made, so nothing was replaced. | The request itself was wrong or no longer matches the brain; nothing was changed. | Save the draft under another name (change name: in its SKILL.md); replacing a live skill comes with gbrain skills evolve in a later release. | agent | `repeat the read that failed` | 1 | no |
+| The destination already holds that skill, or the live skill changed after the draft was made, so nothing was replaced. | The request itself was wrong or no longer matches the brain; nothing was changed. | To change a live skill, draft from it with gbrain skills evolve <name>; or save the draft under another name (change name: in its SKILL.md). | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-development.md#skill_activate_conflict](../../docs/guides/skill-development.md#skill_activate_conflict)
 
@@ -7356,6 +7356,16 @@ More: [docs/guides/skill-resolver.md#skill_source_unreadable](../../docs/guides/
 | The qualified shared skill is not in this installation's current authorized view. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/shared-brain-skills.md#troubleshoot-leave-and-recover](../../docs/guides/shared-brain-skills.md#troubleshoot-leave-and-recover)
+
+### skill_version_not_found
+
+<a id="skill_version_not_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| There is no live skill by that name in the folder, or no kept version to restore (gbrain keeps one each time it activates or restores a skill); nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | List the kept versions with gbrain skills versions <name>, or pass the folder that holds the skill with --skills-dir. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_version_not_found](../../docs/guides/skill-development.md#skill_version_not_found)
 
 ### skillpack_backup_corrupt
 

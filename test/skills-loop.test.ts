@@ -19,6 +19,8 @@ import { join, resolve } from 'node:path';
 import { routeCommand } from '../src/cli/command-route.ts';
 import { checkSkill, inventoryHash, skillInventory } from '../src/core/skills/check.ts';
 import { activateDraft, createDraft, placeNewSkillFolder } from '../src/core/skills/drafts.ts';
+import { pruneVersions, VERSIONS_KEEP, type VersionEntry } from '../src/core/skills/versions.ts';
+import { readSaves } from '../src/commands/skill-save-log.ts';
 import { createHash } from 'node:crypto';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -33,8 +35,8 @@ function sandbox() {
   mkdirSync(join(env.HOME, '.claude', 'skills'), { recursive: true });
   return { root, env, userSkills: join(env.HOME, '.claude', 'skills') };
 }
-function cli(env: NodeJS.ProcessEnv, args: string[]) {
-  const r = Bun.spawnSync([process.execPath, 'src/cli.ts', ...args], { cwd: ROOT, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+function cli(env: NodeJS.ProcessEnv, args: string[], cwd = ROOT) {
+  const r = Bun.spawnSync([process.execPath, join(ROOT, 'src/cli.ts'), ...args], { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
 function skill(dir: string, name: string, description: string, triggers: string[], body = 'Do the thing.', examples?: string[]) {
@@ -68,7 +70,7 @@ describe('routing', () => {
 
   test('a planned verb exits 2 with skills_subcommand_unavailable', () => {
     const { env } = sandbox();
-    const r = cli(env, ['skills', 'undo', 'x', '--json']);
+    const r = cli(env, ['skills', 'retire', 'x', '--json']);
     expect(r.code).toBe(2);
     expect(JSON.parse(r.out).code).toBe('skills_subcommand_unavailable');
   });
@@ -360,7 +362,7 @@ describe('activate', () => {
     expect(existsSync(join(checkout, 'skills'))).toBe(false);
     const r = cli(env, ['skills', 'activate', draft, '--skills-dir', join(checkout, 'skills'), '--json']);
     expect(r.code).not.toBe(0);
-    expect(r.out + r.err).toContain('writer_coordinator_required');
+    expect(JSON.parse(r.out || r.err).code).toBe('skill_save_dir_managed');
     expect(existsSync(join(checkout, 'skills'))).toBe(false);
   });
 
@@ -406,11 +408,101 @@ describe('activate', () => {
     expect(r.lint.map(l => l.code)).not.toContain('skill_name_invalid');
   });
 
-  test('the CLI refuses activate without an absolute folder (usage error, exit 2)', () => {
+  test('the CLI refuses a relative --skills-dir (usage error, exit 2) and writes nothing', () => {
     const { root, env } = sandbox();
     skill(join(root, 'drafts'), 'z-skill', 'Does z', ['do z']);
-    const r = cli(env, ['skills', 'activate', join(root, 'drafts', 'z-skill'), '--json']);
+    const r = cli(env, ['skills', 'activate', join(root, 'drafts', 'z-skill'), '--skills-dir', 'skills', '--json'], root);
     expect(r.code).toBe(2);
     expect(r.out + r.err).toContain('--skills-dir');
+    expect(existsSync(join(root, 'skills'))).toBe(false);
+  });
+
+  test('without --skills-dir the CLI activates into the folder save-dir resolves, and with none it refuses naming every place checked', () => {
+    const { root, env, userSkills } = sandbox();
+    skill(join(root, 'drafts'), 'z-skill', 'Does z', ['do z'], 'ok', ['a', 'b', 'c']);
+    const none = cli(env, ['skills', 'activate', join(root, 'drafts', 'z-skill'), '--json'], root);
+    expect(none.code).not.toBe(0);
+    expect(JSON.parse(none.out || none.err).code).toBe('skill_save_dir_unresolved');
+    const r = cli(env, ['skills', 'activate', join(root, 'drafts', 'z-skill'), '--harness', 'claude-code', '--json'], root);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out).live_dir).toBe(join(userSkills, 'z-skill'));
+  });
+});
+
+describe('evolve, diff, undo and versions', () => {
+  const j = (r: { out: string; err: string }) => JSON.parse(r.out || r.err);
+  test('evolve drafts from the live skill, diff shows the change, activate replaces it and logs the save, undo puts the old bytes back', () => {
+    const { root, env, userSkills } = sandbox();
+    const draft = skill(join(root, 'drafts'), 'weekly-report', 'Write the weekly status report from the team updates', ['weekly report', 'write the status update'], 'Collect the updates.', ['draft this week\'s status', 'summarise what the team shipped', 'friday report please']);
+    const dir = ['--skills-dir', userSkills, '--json'];
+    expect(cli(env, ['skills', 'activate', draft, ...dir], root).code).toBe(0);
+    const live = join(userSkills, 'weekly-report');
+    const original = readFileSync(join(live, 'SKILL.md'));
+    expect(j(cli(env, ['skills', 'versions', 'weekly-report', ...dir], root)).versions.map((v: { event: string; live: boolean }) => [v.event, v.live])).toEqual([['activated', true]]);
+    const ev = j(cli(env, ['skills', 'evolve', 'weekly-report', ...dir], root));
+    expect(readFileSync(join(ev.draft, 'SKILL.md'))).toEqual(original);
+    writeFileSync(join(ev.draft, 'SKILL.md'), original.toString('utf8').replace('Collect the updates.', 'Collect the updates, then list the blockers first.'));
+    writeFileSync(join(ev.draft, '.gbrain-examples.json'), JSON.stringify({ examples: ['draft this week\'s status', 'summarise what the team shipped', 'friday report please'] }));
+    const diff = j(cli(env, ['skills', 'diff', 'weekly-report', ...dir], root));
+    expect(diff.files.map((f: { path: string; status: string }) => [f.path, f.status])).toEqual([['SKILL.md', 'changed']]);
+    expect(diff.files[0].diff).toContain('+Collect the updates, then list the blockers first.');
+    const act = cli(env, ['skills', 'activate', 'weekly-report', ...dir], root);
+    expect(act.code).toBe(0);
+    expect(j(act)).toMatchObject({ event: 'updated', recorded: true, prev_skill_md_sha256: createHash('sha256').update(original).digest('hex') });
+    expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('blockers first');
+    const undo = cli(env, ['skills', 'undo', 'weekly-report', ...dir], root);
+    expect(undo.code).toBe(0);
+    expect(readFileSync(join(live, 'SKILL.md'))).toEqual(original);
+    const saves = readSaves({ env }).saves.filter(s => s.skill === 'weekly-report').map(s => [s.event, s.saver]);
+    expect(saves).toEqual([['created', 'gbrain-activate'], ['updated', 'gbrain-activate'], ['restored', 'gbrain-undo']]);
+    expect(readSaves({ env }).saves.at(-1)!.restored_from).toBe(inventoryHash(skillInventory(ev.draft).files));
+    expect(j(cli(env, ['skills', 'versions', 'weekly-report', ...dir], root)).versions.map((v: { event: string }) => v.event)).toEqual(['restored', 'activated', 'evolve-base', 'activated']);
+  });
+
+  test('undo refuses a hand-edited live skill; --force keeps the hand edit as a version and restores', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const draft = skill(join(root, 'drafts'), 'trip-plan', 'Plan a trip itinerary with flights and hotels', ['plan my trip'], 'Version one.', ['book me a weekend away', 'sort out travel for the offsite', 'itinerary for next week']);
+    cli(env, ['skills', 'activate', draft, ...dir], root);
+    const ev = j(cli(env, ['skills', 'evolve', 'trip-plan', ...dir], root));
+    writeFileSync(join(ev.draft, 'SKILL.md'), readFileSync(join(ev.draft, 'SKILL.md'), 'utf8').replace('Version one.', 'Version two.'));
+    expect(cli(env, ['skills', 'activate', 'trip-plan', ...dir], root).code).toBe(0);
+    const live = join(userSkills, 'trip-plan', 'SKILL.md');
+    writeFileSync(live, readFileSync(live, 'utf8').replace('Version two.', 'Hand edit.'));
+    const refused = cli(env, ['skills', 'undo', 'trip-plan', ...dir], root);
+    expect(refused.code).not.toBe(0);
+    expect(j(refused).code).toBe('skill_activate_conflict');
+    expect(readFileSync(live, 'utf8')).toContain('Hand edit.');
+    expect(cli(env, ['skills', 'undo', 'trip-plan', '--force', ...dir], root).code).toBe(0);
+    expect(readFileSync(live, 'utf8')).toContain('Version two.');
+    const kept = j(cli(env, ['skills', 'versions', 'trip-plan', ...dir], root)).versions as { event: string; version: string }[];
+    const hand = kept.find(v => v.event === 'hand-edit')!;
+    const back = cli(env, ['skills', 'undo', 'trip-plan', '--to', hand.version.slice(0, 12), ...dir], root);
+    expect(back.code).toBe(0);
+    expect(j(back).restored).toBe(hand.version);
+    expect(readFileSync(live, 'utf8')).toContain('Hand edit.');
+  });
+
+  test('activate refuses an evolve draft when the live skill changed after evolve, and undo with no kept version refuses', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const draft = skill(join(root, 'drafts'), 'gift-ideas', 'Suggest gift ideas for a person and occasion', ['gift ideas for'], 'One.', ['what should I get my sister', 'present for a colleague leaving', 'birthday gift suggestions']);
+    const none = cli(env, ['skills', 'undo', 'gift-ideas', ...dir], root);
+    expect(j(none).code).toBe('skill_version_not_found');
+    cli(env, ['skills', 'activate', draft, ...dir], root);
+    cli(env, ['skills', 'evolve', 'gift-ideas', ...dir], root);
+    writeFileSync(join(userSkills, 'gift-ideas', 'SKILL.md'), readFileSync(join(userSkills, 'gift-ideas', 'SKILL.md'), 'utf8') + '\nA hand edit.\n');
+    const r = cli(env, ['skills', 'activate', 'gift-ideas', ...dir], root);
+    expect(j(r).code).toBe('skill_activate_conflict');
+    expect(readFileSync(join(userSkills, 'gift-ideas', 'SKILL.md'), 'utf8')).toContain('A hand edit.');
+  });
+
+  test('the ring keeps the newest ' + VERSIONS_KEEP + ' versions and drops ones older than 90 days, except the newest', () => {
+    const now = new Date('2026-12-01T00:00:00Z');
+    const e = (i: number, daysAgo: number): VersionEntry => ({ at: new Date(now.getTime() - daysAgo * 86_400_000).toISOString(), event: 'activated', dir: '/x', inventory_sha256: 'v' + i, skill_md_sha256: null, files: [] });
+    const many = Array.from({ length: 25 }, (_, i) => e(i, 25 - i));
+    expect(pruneVersions(many, now).map(v => v.inventory_sha256)).toEqual(many.slice(5).map(v => v.inventory_sha256));
+    expect(pruneVersions([e(1, 200), e(2, 100), e(3, 95)], now).map(v => v.inventory_sha256)).toEqual(['v3']);
+    expect(pruneVersions([e(1, 200), e(2, 10)], now).map(v => v.inventory_sha256)).toEqual(['v2']);
   });
 });

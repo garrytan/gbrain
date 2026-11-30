@@ -53,9 +53,8 @@ export interface ActivateResult {
   event: 'created' | 'updated';
   linked: boolean;
   check: { verdict: CheckResult['verdict']; receipt_sha256: string };
+  prev_skill_md_sha256: string | null;
   advisories: string[];
-  recorded: false;
-  record_note: string;
 }
 
 function nearestRealAncestor(p: string): string {
@@ -135,28 +134,48 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
  * check refuses. expectLive pins the live folder's inventory hash the caller saw (evolve
  * passes it); a new skill expects no live folder.
  */
-export async function activateDraft(draftArg: string, opts: { skillsDir: string; harness?: CheckHarness | null; expectLive?: string | null; writeThrough?: boolean; env: NodeJS.ProcessEnv }): Promise<ActivateResult> {
+export async function activateDraft(draftArg: string, opts: { skillsDir: string; harness?: CheckHarness | null; expectLive?: string | null; expectLiveFor?: (name: string) => string | null; writeThrough?: boolean; env: NodeJS.ProcessEnv }): Promise<ActivateResult> {
   const draft = resolveDraft(draftArg, opts.env);
   if (!existsSync(draft)) throw new SkillCheckError('skill_check_failed', 'No draft at ' + draft + '.', 'Create one with gbrain skills draft <name>, or pass the draft folder.');
   const { result: receipt, contents: bytes } = await checkSkillBytes(draft, { harness: opts.harness ?? null, env: opts.env, extraDirs: [resolvePath(opts.skillsDir)] });
   if (receipt.verdict === 'fail' || !receipt.name || !NAME_RE.test(receipt.name)) throw new SkillCheckError('skill_check_failed', 'The check failed: ' + [...receipt.lint.filter(l => l.level === 'error').map(l => l.code), ...(receipt.privacy.secrets.length ? ['secret_found'] : [])].join(', ') + '.', 'Fix the draft and run gbrain skills check ' + draft + ' --json.');
-  const name = receipt.name;
-  const root = assertWritableSkillsDir(opts.skillsDir);
+  const files = receipt.inventory.map(f => ({ path: f.path, data: bytes.get(f.path)!, mode: (statSync(join(draft, f.path)).mode & 0o755) | 0o644 }));
+  const placed = placeSkill(receipt.name, opts.skillsDir, files, receipt.inventory_sha256, { expectLive: opts.expectLive ?? opts.expectLiveFor?.(receipt.name), writeThrough: opts.writeThrough });
+  const advisories = [
+    ...receipt.overlap.filter(o => o.score >= 0.75 || o.stolen.length).map(o => 'overlaps ' + o.skill + ' (' + o.score + (o.stolen.length ? ', takes ' + o.stolen.length + ' of its phrases' : '') + ')'),
+    ...(receipt.routing.misses.length ? ['did not route: ' + receipt.routing.misses.slice(0, 5).join(', ')] : []),
+  ];
+  return { schema_version: 1, name: receipt.name, live_dir: placed.dest, event: placed.event, linked: placed.linked, prev_skill_md_sha256: placed.prev_skill_md_sha256, check: { verdict: receipt.verdict, receipt_sha256: receipt.receipt_sha256 }, advisories };
+}
+
+export interface StagedFile { path: string; data: Buffer; mode: number }
+
+/**
+ * Write files as skillsDir/<name>: a dot staging folder inside the destination
+ * folder (same volume), then one rename for a new skill, or a per-file swap of
+ * the live skill whose inventory hash the caller pinned (expectLive). Refuses a
+ * symlinked skill folder unless writeThrough, and a live folder holding a
+ * symlink. Activate and undo both write through here.
+ */
+export function placeSkill(name: string, skillsDir: string, files: readonly StagedFile[], inventorySha: string, opts: { expectLive?: string | null; writeThrough?: boolean }): { dest: string; linked: boolean; event: 'created' | 'updated'; prev_skill_md_sha256: string | null } {
+  const root = assertWritableSkillsDir(skillsDir);
   const dest = join(root, name);
   let linked = false;
   let target = dest;
+  let prev: string | null = null;
   const exists = existsSync(dest) || (() => { try { lstatSync(dest); return true; } catch { return false; } })();
   if (exists) {
     if (lstatSync(dest).isSymbolicLink()) {
-      if (!opts.writeThrough) throw new SkillCheckError('skill_activate_conflict', dest + ' is a symlink (often a skill another tool installed); gbrain does not replace it by default.', 'Save the draft under another name (change name: in its SKILL.md); replacing a live skill comes with gbrain skills evolve in a later release.');
+      if (!opts.writeThrough) throw new SkillCheckError('skill_activate_conflict', dest + ' is a symlink (often a skill another tool installed); gbrain does not replace it by default.', 'Save the draft under another name (change name: in its SKILL.md).');
       linked = true; target = realpathSync(dest); assertWritableSkillsDir(dirname(target));
     }
     if (!statSync(target).isDirectory()) throw new SkillCheckError('skill_activate_conflict', dest + ' exists and is not a skill folder.', 'Move it aside, then activate again.');
     const liveInv = skillInventory(target);
     if (liveInv.lint.some(l => l.code === 'skill_file_symlink')) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' at ' + dest + ' holds a symlink, so replacing its files could write outside the folder.', 'Replace the symlink in ' + dest + ' with a real folder or file, then activate again.');
     const liveHash = inventoryHash(liveInv.files);
-    if (opts.expectLive === undefined || opts.expectLive === null) throw new SkillCheckError('skill_activate_conflict', 'A skill named ' + name + ' is already live at ' + dest + '.', 'Save the draft under another name (change name: in its SKILL.md); replacing a live skill comes with gbrain skills evolve in a later release.');
-    if (opts.expectLive !== liveHash) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' changed after the draft was made (someone edited ' + dest + ').', 'Re-draft from the current live copy at ' + dest + ', then activate again.');
+    if (opts.expectLive === undefined || opts.expectLive === null) throw new SkillCheckError('skill_activate_conflict', 'A skill named ' + name + ' is already live at ' + dest + '.', 'To change it, start from the live copy: gbrain skills evolve ' + name + '; or save the draft under another name (change name: in its SKILL.md).');
+    if (opts.expectLive !== liveHash) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' changed after the draft was made (someone edited ' + dest + ').', 'Re-draft from the current live copy (gbrain skills evolve ' + name + '), then activate again.');
+    prev = liveInv.files.find(f => f.path === 'SKILL.md')?.sha256 ?? null;
   } else if (opts.expectLive) {
     throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' is gone from ' + dest + '.', 'Activate it as a new skill (no expected live copy).');
   }
@@ -165,21 +184,16 @@ export async function activateDraft(draftArg: string, opts: { skillsDir: string;
   const staging = join(parent, '.' + name + '.gbrain-staging-' + rnd);
   mkdirSync(staging, { mode: 0o755 });
   try {
-    for (const f of receipt.inventory) {
+    for (const f of files) {
       mkdirSync(dirname(join(staging, f.path)), { recursive: true });
-      const mode = (statSync(join(draft, f.path)).mode & 0o755) | 0o644;
-      writeFileSync(join(staging, f.path), bytes.get(f.path)!, { mode });
-      chmodSync(join(staging, f.path), mode);
+      writeFileSync(join(staging, f.path), f.data, { mode: f.mode });
+      chmodSync(join(staging, f.path), f.mode);
     }
-    if (inventoryHash(skillInventory(staging).files) !== receipt.inventory_sha256) throw new SkillCheckError('skill_activate_conflict', 'The draft changed while it was being copied.', 'Run gbrain skills activate again.');
-    if (exists) replaceInPlace(staging, target, receipt.inventory.map(f => f.path), rnd);
+    if (inventoryHash(skillInventory(staging).files) !== inventorySha) throw new SkillCheckError('skill_activate_conflict', 'The files changed while they were being copied.', 'Run the command again.');
+    if (exists) replaceInPlace(staging, target, files.map(f => f.path), rnd);
     else placeNewSkillFolder(staging, target);
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
-  const advisories = [
-    ...receipt.overlap.filter(o => o.score >= 0.75 || o.stolen.length).map(o => 'overlaps ' + o.skill + ' (' + o.score + (o.stolen.length ? ', takes ' + o.stolen.length + ' of its phrases' : '') + ')'),
-    ...(receipt.routing.misses.length ? ['did not route: ' + receipt.routing.misses.slice(0, 5).join(' | ')] : []),
-  ];
-  return { schema_version: 1, name, live_dir: dest, event: exists ? 'updated' : 'created', linked, check: { verdict: receipt.verdict, receipt_sha256: receipt.receipt_sha256 }, advisories, recorded: false, record_note: 'The save log arrives with gskills G5 (gbrain skills saves); this activation is not logged yet.' };
+  return { dest, linked, event: exists ? 'updated' : 'created', prev_skill_md_sha256: prev };
 }

@@ -758,6 +758,7 @@
     "skill_source_invalid",
     "skill_source_unreadable",
     "skill_unavailable",
+    "skill_version_not_found",
     "skillpack_backup_corrupt",
     "skillpack_journal_not_found",
     "skillpack_restore_conflict",
