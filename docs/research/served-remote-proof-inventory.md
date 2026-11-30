@@ -41,8 +41,45 @@ it by hand: `scripts/served-remote-proof-inventory.ts` writes it.
   `loadGuestMarks` swallows (`src/core/guests/marker.ts:129-130`). The case is committed unchanged once both fixes are on
   multiuser. Both rows are in the overrides file.
 - 19 unproven TYPED reads have no row in `a1-hand-reads.tsv` or `a1-arg-guards.tsv` (the `a1_status` column says
-  `none`).
+  `none`). [TYPED reads with no A1 row](#typed-reads-with-no-a1-row) gives each one a reason or a proposed guard row.
 - On both routes, no remote read was refused, and no answered remote read came from a hook or a plain `test()`.
+
+## TYPED reads with no A1 row
+
+Ruling B (2026-11-29): each of the 19 TYPED reads whose `a1_status` is `none` gets a reason it needs no A1 row, or a
+proposed row for `test/fixtures/served-member-lists/a1-arg-guards.tsv`. The rows are proposals for L3; this lane does
+not edit that file. Each verdict comes from the member's SQL (`src/core/engine-sql/`) and the server policy
+(`src/core/rust-engine/served/remote-member-policy.ts`). The brain server runs a typed read under the caller's record
+with the remote mark, so the only narrowing the SQL gets is what the arguments and `privatePagesFilterForCaller` apply.
+
+Reasons (3):
+
+| Member | Reason |
+|---|---|
+| `readGuestMarks` | The server guards it: `PAGE_ID_GUARDS` refuses the call unless every page id names a page the caller may read. The out-of-scope case is a named difference, and the guard change for a soft-deleted page is L3 g1. |
+| `readJournalLimitRows` | It takes no arguments. It answers the `persistence.limits.*` and page-body config keys and one brain-wide number, the largest segmented body size (`src/core/persistence/limits.ts:64`). That number counts private pages too; L3 can rule it a hazard. |
+| `sharedSkillPackTablePresent` | It takes no arguments and answers one boolean: the shared skill pack table exists. |
+
+Proposed `a1-arg-guards.tsv` rows (16), `member<TAB>hazard`:
+
+| Member | Hazard |
+|---|---|
+| `getWorktreeBinding` | answers the worktree binding (host checkout path, coordination path, owner host) of any source the client names; the source grant is not checked |
+| `listExactIdentityCandidates` | the source ids come from the client, and privacy applies only when the client sends `remote.excludePrivate` |
+| `listNameVariantCardCandidates` | the source id comes from the client, and privacy applies only when the client sends `excludePrivate` true |
+| `listReferrerTargetSources` | tells which client-named sources hold a live page at a client-named slug, with no page-policy check, so a private page is confirmed |
+| `listSharedSkillPackRoots` | lists every shared skill pack with its source root and worktree path for a client-named host, across all sources; the source grant is not checked |
+| `listVersionReasonWriters` | answers the type and trust tier of the page behind any client-named version id; version ids are not checked against the caller's page scope |
+| `readAccessTokenWriteGrant` | answers the scopes, source grant and revocation of any client-named legacy token, not only the caller's own |
+| `readAdmissionSource` | answers the local path, kind, role and guest settings of any source the client names; the source grant is not checked |
+| `readOAuthClientWriteGrant` | answers the scopes, source and deletion of any client-named OAuth client, not only the caller's own |
+| `readOwnerOnlySourceConfig` | answers the full config of any source the client names, an owner-only source included; the source grant is not checked |
+| `readPrivateOnlySlugs` | tells which client-named slugs exist only as pages the caller may not read, so a private slug is confirmed; the source scope comes from the client |
+| `readSourceMembership` | tells whether any client-named source exists, its incarnation and whether it is archived; the source grant is not checked |
+| `readSourcesNotReadable` | the readable set and `excludePrivate` come from the client; the answer tells whether pages exist outside that set |
+| `readWriteRequestsByRequestIds` | the principal comes from the client, so a caller reads the write requests of another principal whose request ids it holds |
+| `readWriteVisibilityProbe` | tells whether a restricted page exists at a client-named slug in a client-named source, and whether that source is owner-only |
+| `readWriterSlugFence` | the principal comes from the client, so a caller reads another OAuth client's or local writer's slug fence |
 
 ## Method
 
