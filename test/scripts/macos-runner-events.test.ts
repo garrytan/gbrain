@@ -175,3 +175,32 @@ describe('advisory native cells (GST-3494)', () => {
     for (const [name, job] of Object.entries(native.jobs)) if (name !== 'native' && name !== 'openclaw') expect(job['continue-on-error']).toBeUndefined();
   });
 });
+
+describe('scripts/ci-macos-scope.sh', () => {
+  const scope = (files: string[]) => {
+    const result = spawnSync('bash', [join(root, 'scripts/ci-macos-scope.sh')], { input: files.map(f => `${f}\n`).join(''), encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim();
+  };
+
+  test('skips a diff that cannot change macOS behavior', () => {
+    expect(scope(['docs/README.md'])).toBe('skip');
+    expect(scope(['src/core/search/hybrid.ts', 'test/facts-queue.test.ts', 'src/core/cycle/extract-atoms.ts'])).toBe('skip');
+  });
+
+  test('runs for the native scope, the installer, platform paths and the workflows that wire the cells', () => {
+    expect(scope(['src/core/persistence/fsync.ts'])).toBe('run');
+    expect(scope(['install.sh'])).toBe('run');
+    expect(scope(['src/commands/upgrade.ts'])).toBe('run');
+    expect(scope(['test/security-regressions/url-safety.test.ts'])).toBe('run');
+    expect(scope(['.github/workflows/native-locks.yml'])).toBe('run');
+    expect(scope(['scripts/ci-macos-scope.sh'])).toBe('run');
+    expect(scope(['docs/README.md', 'src/core/ipc/socket.ts'])).toBe('run');
+  });
+
+  test('an empty list runs, and an early match in a long list still runs', () => {
+    expect(scope([])).toBe('run');
+    expect(scope(['install.sh', ...Array.from({ length: 5000 }, (_, i) => `docs/page-${i}.md`)])).toBe('run');
+  });
+});
+
