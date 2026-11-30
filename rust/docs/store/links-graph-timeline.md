@@ -97,11 +97,11 @@ Where this engine differs from PGLite:
   serves `getTimeline` only when `ownerOnlyMarkState` says the brain holds no owner-only data, and
   otherwise refuses (named refusal `owner_only_lineage`): the store keeps no timeline-row
   `derivation_inputs` or row marks, so it cannot run `ownerOnlyTimelineAllowedSql`. A mark the seed
-  dropped still turns the held state on (owner_only_marks.rs). On a brain with an owner-only source,
+  dropped still turns the held state on, and the held state stays on once set (owner_only_marks.rs). On a brain with an owner-only source,
   `get_timeline` stays `capability_missing` until the lineage port.
 - Under the lineage form, every page, link, timeline and keyword-count member refuses (named refusal
-  `owner_only_closed`) while `ownerOnlyMarkState` reports a global `unguarded` or `row_security`
-  mark: the SQL then reads every derived row and synthesized concept or question as owner-only,
+  `owner_only_closed`) while `ownerOnlyMarkState` reports a global mark (`unguarded`, `row_security` or any other
+  name; a store seeded by older code reports one until it is reseeded): the SQL then reads every derived row and synthesized concept or question as owner-only,
   which the store does not.
 
 `crates/gbrain-store/tests/graph_parity.rs` replays PGLite's own results for links, the graph

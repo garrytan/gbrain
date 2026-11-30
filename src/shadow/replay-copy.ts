@@ -87,6 +87,12 @@ export class SqlSeedTarget implements SeedTarget {
     return { imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: unmapped, losses: {} };
   }
 
+  /** The copy skips its triggers while it loads, so it sets the held flag the way a mark write does. */
+  async holdOwnerOnly(_seedId: string): Promise<boolean> {
+    await this.engine.executeRaw('SELECT gbrain_owner_only_hold()');
+    return true;
+  }
+
   /** Rebuilds tsvector columns through the triggers that write them, then sets sequences from the primary. */
   async finish(primary: BrainEngine): Promise<void> {
     const tsv = await this.engine.executeRaw<{ rel: string; col: string }>(`SELECT c.relname AS rel, a.attname AS col FROM pg_attribute a
@@ -137,6 +143,12 @@ export class FanOutSeedTarget implements SeedTarget {
     for (const [name, target] of Object.entries(this.sql)) this.add(name, rows.length, await target.importRelation(seedId, relation, rows));
     this.cut.after ??= Date.now();
     return result;
+  }
+
+  async holdOwnerOnly(seedId: string): Promise<boolean> {
+    const wrote = await this.rust.holdOwnerOnly(seedId);
+    for (const target of Object.values(this.sql)) await target.holdOwnerOnly(seedId);
+    return wrote;
   }
 
   private add(arm: string, n: number, r: SeedImportResult): void {

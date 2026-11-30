@@ -130,8 +130,8 @@ d('engine shadow seed on a Postgres brain', () => {
     // Only the first persistence_brain SELECT (the mode read) fails; the seed's other reads (version, sizing, pieces) go through.
     let failed = false;
     const failing = async () => Object.create(engine, {
-      executeRaw: { value: (...a: unknown[]) => {
-        if (failed || !/persistence_brain/.test(String(a[0]))) return (engine.executeRaw as (...x: unknown[]) => unknown).apply(engine, a);
+      executeRaw: { value: function (this: BrainEngine, ...a: unknown[]) {
+        if (failed || !/persistence_brain/.test(String(a[0]))) return (Object.getPrototypeOf(engine).executeRaw as (...x: unknown[]) => unknown).apply(this, a);
         failed = true;
         throw Object.assign(new Error('terminating connection'), { code: 'connection_failure' });
       } },
