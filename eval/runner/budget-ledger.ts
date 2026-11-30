@@ -1586,8 +1586,22 @@ export interface PaidRequestGuard {
  */
 const baseFetch = globalThis.fetch;
 let active: { handle: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> } | null = null;
+/**
+ * The request a guard is sending right now. A fetch wrapper installed after this module (a timing clock, say) wraps
+ * the delegate, so a guard installed later sends through that wrapper and the wrapper calls the delegate again; the
+ * request the guard priced goes straight out once instead of looping back into the guard, and any second send of it
+ * (a wrapper's retry) goes through the guard again. Such a wrapper sits inside the guard: it sees a request only
+ * after the guard priced and reserved it, and never sees a refusal, so refusal watchers and host filters are
+ * installed after the guard.
+ */
+const forwarding = new AsyncLocalStorage<{ init: RequestInit; sent: boolean }>();
 const delegatingFetch = Object.assign(
-  (input: RequestInfo | URL, init?: RequestInit) => (active ? active.handle(input, init) : baseFetch(input, init)),
+  (input: RequestInfo | URL, init?: RequestInit) => {
+    const sending = forwarding.getStore();
+    if (active && !(init && sending?.init === init && !sending.sent)) return active.handle(input, init);
+    if (sending) sending.sent = true;
+    return baseFetch(input, init);
+  },
   { preconnect: baseFetch.preconnect?.bind(baseFetch) },
 ) as typeof fetch;
 globalThis.fetch = delegatingFetch;
@@ -1628,6 +1642,7 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
   if (active) throw new Error('a paid-request guard is already installed in this process');
   const previous = globalThis.fetch;
   const send = options.fetchImpl ?? (previous === delegatingFetch ? baseFetch : previous);
+  const forward = (input: RequestInfo | URL, init: RequestInit) => forwarding.run({ init, sent: false }, () => send(input, init));
   const state: { exhausted: boolean; unpriced: string | null } = { exhausted: false, unpriced: null };
   const refuseAfterUnpriced = () => { if (state.unpriced) throw new BudgetExceededError(`refused before sending: an earlier response in this run reported usage the ledger cannot price (${state.unpriced})`); };
   /** Usage the ledger cannot price: every later paid request here is refused, and the run is closed so no process reserves against it again. */
@@ -1658,11 +1673,11 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
   const handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = input instanceof Request ? input.url : String(input);
     const batchKind = batchRequestKind(url, init?.method ?? (input instanceof Request ? input.method : 'GET'));
-    if (batchKind === 'free') return send(input, init);
+    if (batchKind === 'free') return forward(input, { ...init });
     const direct: RequestInit = { ...init, redirect: 'error' };
     if (batchKind === 'submission') {
       refuseAfterUnpriced();
-      if (batchLaneScope.getStore()) return send(input, direct);
+      if (batchLaneScope.getStore()) return forward(input, direct);
       state.exhausted = true;
       throw new BudgetExceededError(`batch submission to ${url} did not come through the batch lane; submit batches with eval/runner/batch/ so the ledger reserves their worst case first`);
     }
@@ -1681,7 +1696,7 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
           throw new BudgetExceededError(`${protocol}//${hostname} is not a host the ledger can price, so a request to it during a paid run could spend outside the cap and leave no record; `
             + 'register its provider in PAID_HOSTS and its list prices in CHAT_PRICE_OVERRIDES in eval/runner/budget-ledger.ts, or reach it through loopback: a metering proxy for a provider, a port forward for a memory-system shim');
         }
-        return send(input, direct);
+        return forward(input, direct);
       }
       refuseAfterUnpriced();
       const allowance = allowanceScope.getStore();
@@ -1690,7 +1705,7 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
         const held = reservationUsd(price);
         allowance.hold(held, `${price.provider}:${price.model} ${price.kind}`);
         let res: Response;
-        try { res = await send(input, direct); }
+        try { res = await forward(input, direct); }
         catch (error) { allowance.charge(held, null); throw error; }
         let cost: Awaited<ReturnType<typeof measure>>;
         try { cost = await measure(price, res); }
@@ -1704,7 +1719,7 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
       throw error;
     }
     let response: Response;
-    try { response = await send(input, direct); }
+    try { response = await forward(input, direct); }
     catch (error) { run.settle(id, null); throw error; }
     let cost: Awaited<ReturnType<typeof measure>>;
     try { cost = await measure(price, response); }

@@ -560,8 +560,8 @@ interface RunFile {
 /** One extension past a cap stop: the cap it lifted, the new cap, GBEV-3's extension id and the cap stop it supersedes. */
 interface CapExtension { from_usd: number; to_usd: number; window_note: string; at: string; cap_stop: Record<string, unknown> }
 
-const paths = (dir: string) => ({ run: join(dir, 'run.json'), records: join(dir, 'records.local.jsonl'), capStop: join(dir, 'cap-stop.json'), auditKey: join(dir, 'audit-key.local.json'), auditRows: join(dir, 'audit-rows.local.jsonl'), judgeCheck: join(dir, 'judge-check.json') });
-const readRun = (dir: string): RunFile => JSON.parse(readFileSync(paths(dir).run, 'utf8'));
+export const paths = (dir: string) => ({ run: join(dir, 'run.json'), records: join(dir, 'records.local.jsonl'), capStop: join(dir, 'cap-stop.json'), auditKey: join(dir, 'audit-key.local.json'), auditRows: join(dir, 'audit-rows.local.jsonl'), judgeCheck: join(dir, 'judge-check.json') });
+export const readRun = (dir: string): RunFile => JSON.parse(readFileSync(paths(dir).run, 'utf8'));
 const writeJson = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
 
 function git(args: string[]): string {
@@ -790,7 +790,7 @@ export async function runTaskSet(o: RunOptions, say: (line: string) => void): Pr
 
 // ─── judge, audit, score ───────────────────────────────────────────────────────────────────────────────────────────
 
-function runTasksOf(run: RunFile): Task[] {
+export function runTasksOf(run: RunFile): Task[] {
   const source = readFileSync(run.tasks_path, 'utf8');
   if (sha256(source) !== run.tasks_sha256) throw new LiveRecallAbort('LR_FREEZE_MISMATCH', 'the task file changed since the run');
   const byId = new Map(parseTasks(source).map(t => [t.task.id, t.task]));

@@ -456,6 +456,53 @@ describe('runner flags', () => {
   });
 });
 
+describe('a fetch wrapper installed before the guard', () => {
+  test('the guard sends through it without looping back: loopback goes out, a paid request reserves once, and a new request the wrapper makes is still guarded', async () => {
+    const path = ledgerPath();
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ ok: true }) });
+    const prev = globalThis.fetch;
+    let paidSends = 0;
+    let side: unknown = null;
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.startsWith('https://api.anthropic.com/')) { paidSends++; return Response.json({ usage: { input_tokens: 100, output_tokens: 10 } }); }
+      if (url.endsWith('/side')) side = await prev('https://unpriced.example/v1/x', { method: 'POST', body: '{}' }).then(() => 'sent', (error: unknown) => error);
+      return prev(input, init);
+    }, { preconnect: prev.preconnect }) as typeof fetch;
+    const run = BudgetRun.open({ runner: 'test', budgetUsd: 1, ledgerPath: path });
+    const guard = installPaidRequestGuard(run);
+    try {
+      expect(await (await send(`http://127.0.0.1:${server.port}/v1/messages`, anthropicBody)).json()).toEqual({ ok: true });
+      expect(await (await fetch(`http://127.0.0.1:${server.port}/health`)).json()).toEqual({ ok: true });
+      await send('https://api.anthropic.com/v1/messages', anthropicBody);
+      await fetch(`http://127.0.0.1:${server.port}/side`);
+    } finally { guard.uninstall(); globalThis.fetch = prev; server.stop(true); }
+    expect(paidSends).toBe(1);
+    expect(read(path).entries.map(e => e.status)).toEqual(['reconciled']);
+    expect(side).toBeInstanceOf(BudgetExceededError);
+  });
+
+  test('a second send of the same request through the wrapper, such as a retry, goes through the guard again', async () => {
+    const path = ledgerPath();
+    let hits = 0;
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => (++hits === 1 ? new Response('busy', { status: 503 }) : Response.json({ ok: true })) });
+    const prev = globalThis.fetch;
+    const inits: unknown[] = [];
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      inits.push(init);
+      const first = await prev(input, init);
+      return first.status === 503 ? prev(input, init) : first;
+    }, { preconnect: prev.preconnect }) as typeof fetch;
+    const run = BudgetRun.open({ runner: 'test', budgetUsd: 1, ledgerPath: path });
+    const guard = installPaidRequestGuard(run);
+    try { expect(await (await fetch(`http://127.0.0.1:${server.port}/v1/x`)).json()).toEqual({ ok: true }); }
+    finally { guard.uninstall(); globalThis.fetch = prev; server.stop(true); }
+    expect(hits).toBe(2);
+    expect(inits).toHaveLength(2);
+    expect(inits[1]).not.toBe(inits[0]);
+  });
+});
+
 describe('provider SDKs that capture fetch', () => {
   test('an Anthropic client built before the guard is installed still reserves every request', async () => {
     const path = ledgerPath();

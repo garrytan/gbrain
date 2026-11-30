@@ -1,0 +1,54 @@
+{
+ "preregistration": "docs/benchmarks/2026-11-30-r131-live-recall-panel-check-preregistration.md",
+ "attestation": {
+  "preregistration": "docs/benchmarks/2026-11-30-r131-live-recall-panel-check-preregistration.md",
+  "preregistration_commit": "98d18c64952a6184f14f5bd666fe209fec225b1a",
+  "runner_commit": "98d18c64952a6184f14f5bd666fe209fec225b1a",
+  "worktree_clean_for_preregistration": true,
+  "on_origin": true,
+  "attested_at": "2026-11-30T05:45:08.635Z"
+ },
+ "window": {
+  "unit": "GST-4259-live-recall"
+ },
+ "keyless": false,
+ "judge": "openai:gpt-6-astra",
+ "voters": [
+  "gemini:gemini-4-neon",
+  "gemini:gemini-4-carbon",
+  "anthropic:claude-opus-5-5"
+ ],
+ "seed": 4259,
+ "eligible": {
+  "claude-opus-5-5": 785,
+  "particle-1": 766
+ },
+ "items": 10,
+ "failed_votes": {
+  "gemini:gemini-4-neon": 0,
+  "gemini:gemini-4-carbon": 0,
+  "anthropic:claude-opus-5-5": 0
+ },
+ "votes_sent_this_run": 30,
+ "usage": {
+  "anthropic:claude-opus-5-5": {
+   "votes": 10,
+   "input_tokens": 6538,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "output_tokens": 1062
+  },
+  "gemini:gemini-4-carbon": {
+   "votes": 10,
+   "completion_tokens": 468,
+   "prompt_tokens": 4927,
+   "total_tokens": 5395
+  },
+  "gemini:gemini-4-neon": {
+   "votes": 10,
+   "completion_tokens": 428,
+   "prompt_tokens": 4957,
+   "total_tokens": 7722
+  }
+ }
+}

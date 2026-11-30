@@ -213,7 +213,11 @@ the run, claude-opus-5-5 also graded particle-1's paraphrase answers in B, C and
   page to a short civic page summarising Garry's posts on one theme.
 - **The judges check themselves.** Each counted judge is also one of its own labellers, so its perfect agreement with the
   labels partly measures agreement with itself at higher effort. The labellers' cross-family agreement (kappa 0.92 to 1)
-  and the second judge are the stronger checks. Nobody on our side read a judged answer.
+  and the second judge are the stronger checks. Nobody on our side read a judged answer. 2026-11-30: a blind panel of
+  Gemini 4 Neon, Gemini 4 Carbon and Claude Opus 5.5, outside the GPT-6 Astra judge's family, labelled 100 of its
+  Opus 5.5 and particle-1 answers and agreed with it on 94 of the 96 it decided (kappa 0.958), but the
+  [check](2026-11-30-r131-live-recall-panel-check.md) can't settle: it needed 100 decided answers. So these numbers
+  stay checked only against labels the judge helped make.
 - **The live brain moves.** The run read the live database; brain HEAD moved between the freeze and the run, and four
   gold pages that opened at the first freeze turned private the same morning. No kept task lost a gold page by the run.
 - **One trial per task.** Model randomness sits inside the comparisons. From each primary's own spread, its test had

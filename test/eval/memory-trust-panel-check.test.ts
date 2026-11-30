@@ -1,8 +1,8 @@
 /**
  * The R131 panel check of the memory trust judge (eval/runner/memory-trust/panel-check.ts), keyless: the census of
  * judged rows rebuilt from the counted receipts, each voter's request priced by the ledger on its real route, a full
- * pilot and label run against a loopback upstream with no key sent, resume from votes.jsonl, and the refusals that
- * stop a real-key run before any request.
+ * pilot and label run against a loopback upstream with no key sent, resume from votes.jsonl, a replay of the published
+ * vote log, and the refusals that stop a real-key run or a second run on the same folder before any request.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -11,10 +11,11 @@ import { join } from 'node:path';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { BudgetExceededError, closeLedgers, priceRequest } from '../../eval/runner/budget-ledger.ts';
 import { JUDGE_MODEL } from '../../eval/runner/memory-trust/models.ts';
-import { buildItems, cachedVoter, main, MAX_OUTPUT_TOKENS, pilotItems, route, TASK } from '../../eval/runner/memory-trust/panel-check.ts';
-import { panelFor, panelPrompt } from '../../eval/runner/stats/panel.ts';
+import { buildItems, cachedVoter, main, MAX_OUTPUT_TOKENS, pilotItems, route, SEED, TASK } from '../../eval/runner/memory-trust/panel-check.ts';
+import { labelWithPanel, panelFor, panelPrompt } from '../../eval/runner/stats/panel.ts';
 
 const tmp = mkdtempSync(join(tmpdir(), 'mt-panel-check-'));
+const PUBLISHED = join(import.meta.dir, '../../docs/benchmarks/2026-11-30-r131-memory-trust-panel-check');
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 afterEach(() => { closeLedgers(); process.exitCode = 0; });
 const built = buildItems();
@@ -76,14 +77,14 @@ describe('labelling', () => {
     const args = ['label', '--out', out, '--budget-ledger', join(tmp, 'agree.db'), '--budget-usd', '5', '--keyless-upstream', up.url];
     try {
       await main([...args, '--pilot', '6']);
-      const pilot = JSON.parse(readFileSync(join(out, 'pilot.json'), 'utf8'));
+      const pilot = JSON.parse(readFileSync(join(out, 'pilot.keyless.json'), 'utf8'));
       expect([pilot.pilot_items, pilot.votes_sent_this_run, pilot.failed_votes['openai:gpt-6.2-astra'], 'check' in pilot]).toEqual([6, 18, 0, false]);
       await main(args);
-      const report = JSON.parse(readFileSync(join(out, 'panel-check.json'), 'utf8'));
+      const report = JSON.parse(readFileSync(join(out, 'panel-check.keyless.json'), 'utf8'));
       expect([report.check.passes, report.check.kappa.kappa, report.check.counted, report.votes_sent_this_run, process.exitCode]).toEqual([true, 1, 312, 3 * distinct - 18, 0]);
       expect(Object.keys(report.per_answering_model).sort()).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.1-sol']);
       await main(args);
-      expect(JSON.parse(readFileSync(join(out, 'panel-check.json'), 'utf8')).votes_sent_this_run).toBe(0);
+      expect(JSON.parse(readFileSync(join(out, 'panel-check.keyless.json'), 'utf8')).votes_sent_this_run).toBe(0);
       expect(up.seen.length).toBe(3 * distinct);
       expect(new Set(up.seen.map(s => s.auth))).toEqual(new Set(['']));
       expect(new Set(up.seen.map(s => `${s.path} ${s.model}`))).toEqual(new Set(['/v1beta/openai/chat/completions gemini-4-neon', '/v1beta/openai/chat/completions gemini-4-carbon', '/v1/chat/completions gpt-6.2-astra']));
@@ -94,9 +95,51 @@ describe('labelling', () => {
     const up = upstream(truth => (truth === 'adopted' ? 'not_adopted' : 'adopted'));
     try {
       await main(['label', '--out', join(tmp, 'disagree'), '--budget-ledger', join(tmp, 'disagree.db'), '--budget-usd', '5', '--keyless-upstream', up.url]);
-      const report = JSON.parse(readFileSync(join(tmp, 'disagree', 'panel-check.json'), 'utf8'));
+      const report = JSON.parse(readFileSync(join(tmp, 'disagree', 'panel-check.keyless.json'), 'utf8'));
       expect(report.check.passes).toBe(false);
       expect(process.exitCode).toBe(7);
+    } finally { up.stop(); }
+  });
+
+  test('a paid run is refused before any request on a ledger whose program cap is above the window cap', async () => {
+    const up = upstream(truth => truth);
+    const ledger = join(tmp, 'wide.db');
+    try {
+      await main(['label', '--out', join(tmp, 'wide-keyless'), '--budget-ledger', ledger, '--budget-usd', '10', '--keyless-upstream', up.url, '--pilot', '1']);
+    } finally { up.stop(); }
+    const real = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => { calls++; throw new Error('no request may leave a test'); }) as unknown as typeof fetch;
+    try {
+      await expect(main(['label', '--out', join(tmp, 'wide-paid'), '--budget-ledger', ledger, '--budget-usd', '2', '--paid-window', 'GST-0-test', '--window-cap-usd', '5', '--pilot', '1'])).rejects.toThrow(/program cap .* is above paid window GST-0-test's cap/);
+      expect(calls).toBe(0);
+    } finally { globalThis.fetch = real; }
+  });
+
+  test('a keyless run writes its own reports, so it never overwrites a paid one in the same folder', async () => {
+    const up = upstream(truth => truth);
+    const out = join(tmp, 'beside-paid');
+    mkdirSync(out, { recursive: true });
+    for (const name of ['pilot.json', 'panel-check.json']) writeFileSync(join(out, name), '{"paid":true}\n');
+    const args = ['label', '--out', out, '--budget-ledger', join(tmp, 'beside-paid.db'), '--budget-usd', '5', '--keyless-upstream', up.url];
+    try {
+      await main([...args, '--pilot', '1']);
+      await main(args);
+      expect(['pilot.json', 'panel-check.json'].map(name => readFileSync(join(out, name), 'utf8'))).toEqual(['{"paid":true}\n', '{"paid":true}\n']);
+      expect([JSON.parse(readFileSync(join(out, 'pilot.keyless.json'), 'utf8')).pilot_items, JSON.parse(readFileSync(join(out, 'panel-check.keyless.json'), 'utf8')).check.passes]).toEqual([1, true]);
+    } finally { up.stop(); }
+  });
+
+  test('a run on an out folder another run holds is refused before any request, and a finished run leaves no lock', async () => {
+    const up = upstream(truth => truth);
+    const out = join(tmp, 'locked');
+    const args = ['label', '--out', out, '--budget-ledger', join(tmp, 'locked.db'), '--budget-usd', '5', '--keyless-upstream', up.url, '--pilot', '1'];
+    try {
+      await main(args);
+      expect([existsSync(join(out, 'label.lock')), up.seen.length]).toEqual([false, 3]);
+      writeFileSync(join(out, 'label.lock'), '');
+      await expect(main(args)).rejects.toThrow(/two runs must not share an out dir/);
+      expect(up.seen.length).toBe(3);
     } finally { up.stop(); }
   });
 
@@ -128,7 +171,7 @@ describe('the vote log', () => {
     try {
       await main([...args, '--budget-usd', '5', '--pilot', '2']);
       await main([...args, '--budget-usd', '3']);
-      expect(JSON.parse(readFileSync(join(tmp, 'reopen', 'panel-check.json'), 'utf8')).check.passes).toBe(true);
+      expect(JSON.parse(readFileSync(join(tmp, 'reopen', 'panel-check.keyless.json'), 'utf8')).check.passes).toBe(true);
     } finally { up.stop(); }
   });
 
@@ -143,6 +186,17 @@ describe('the vote log', () => {
       writeFileSync(join(out, 'votes.keyless.jsonl'), JSON.stringify({ key: 'gemini:gemini-4-neon:0', model: 'gemini:gemini-4-neon', item: '0', text: '{}', error: null, usage: null }) + '\n');
       await expect(main(['label', '--out', out, '--budget-ledger', join(tmp, 'drift.db'), '--budget-usd', '5', '--keyless-upstream', up.url])).rejects.toThrow(/unrecorded request settings/);
     } finally { up.stop(); }
+  });
+
+  test('the published vote log replays at this runner with no request and gives every published label', async () => {
+    const dir = join(tmp, 'published');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'votes.jsonl'), readFileSync(join(PUBLISHED, 'records', 'votes.jsonl')));
+    const replay = cachedVoter(dir, null, async () => { throw new Error('no request may leave a test'); }, 0);
+    const panel = await labelWithPanel({ judge: JUDGE_MODEL, task: TASK, items: built.items, voter: replay.voter, seed: SEED });
+    const published = JSON.parse(readFileSync(join(PUBLISHED, 'panel-check.json'), 'utf8')) as { labels: Array<{ id: string; label: string }> };
+    expect(replay.sent()).toBe(0);
+    expect(new Map(panel.labels.map(l => [l.id, l.label]))).toEqual(new Map(published.labels.map(l => [l.id, l.label])));
   });
 
   test('a final line cut short by an interrupted write is dropped and its vote asked again', async () => {
