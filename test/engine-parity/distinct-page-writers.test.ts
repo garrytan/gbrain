@@ -62,10 +62,10 @@ async function writeTogether(engine: BrainEngine, backend: ParityBackend, writer
   if (together) {
     const txns = writers.map((_, i) => one(i));
     try {
-      await within(30_000, 'two transactions on different pages', Promise.all(txns));
+      await within(20_000, 'two transactions on different pages', Promise.all(txns));
     } catch (e) {
       allWritten.reject(e);
-      await within(30_000, 'the other transactions to roll back', Promise.allSettled(txns)).catch(() => {});
+      await within(10_000, 'the other transactions to roll back', Promise.allSettled(txns)).catch(() => {});
       throw e;
     }
   } else for (let i = 0; i < writers.length; i++) await one(i);
@@ -83,6 +83,8 @@ const body = async (engine: BrainEngine, slug: string) => (await engine.getPage(
 describe('engine parity: writers of different pages', () => {
   parityTest('two transactions writing new pages with vectors each run once and both commit', {
     methods: ['transaction', 'putPage', 'sealChunks', 'getPage', 'getChunks'],
+    // Every arm, its resets and a failed writer's bounded rollback (writeTogether: 20 s, then 10 s) fit in it.
+    timeout: 120_000,
   }, async (engine, backend) => {
     const slugs = ['notes/writer-a', 'notes/writer-b'];
     const runs = await writeTogether(engine, backend, slugs.map((slug, i) => async (tx) => {
@@ -101,6 +103,8 @@ describe('engine parity: writers of different pages', () => {
 
   parityTest('two transactions editing different pages each run once and both commit', {
     methods: ['transaction', 'putPage', 'getPage'],
+    // Every arm, its resets and a failed writer's bounded rollback (writeTogether: 20 s, then 10 s) fit in it.
+    timeout: 120_000,
   }, async (engine, backend) => {
     // An edit reaches the Rust store's pending-count drop only when the page has folded postings and a pending record:
     // 64 writes fold every pending record into the postings (keyword/pending.rs FOLD_AT), then a write that only adds
