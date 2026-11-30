@@ -72,8 +72,8 @@ describe('an evidence epoch an older build opened is no evidence for this build'
     expect(writeBar(doc).state).toBe('pass');
   });
 
-  test('a version-27 manifest with 1,000 comparable write samples does not pass criterion 5 at version 53', async () => {
-    expect(SHADOW_ADAPTER_VERSION).toBe(53);
+  test('a version-27 manifest with 1,000 comparable write samples does not pass criterion 5 at version 54', async () => {
+    expect(SHADOW_ADAPTER_VERSION).toBe(54);
     const { dir } = shadowWith({ ...RUNNING, adapter_version: V27 }, MIN_WRITE_COMPARISONS);
     const doc = await statusOf(dir);
     expect(writeBar(doc).state).not.toBe('pass');
