@@ -275,7 +275,7 @@ jobs:
       # tree id of rust/ names it exactly: a run whose rust/ tree matches an earlier run's reuses that .node file and
       # skips the toolchain, the Cargo cache and the build. Any change under rust/ (sources, Cargo.lock,
       # rust-toolchain.toml, build.rs, the napi crate, rust/scripts/build.ts) is a new tree id and a new build. The key
-      # also holds the two build inputs outside rust/: the `rust:build` command in package.json, and this workflow
+      # also holds the two build inputs outside rust/: the `rust:build` scripts in package.json, and this workflow
       # file (the Bun version, the toolchain step, any build environment), so an edit to either builds again.
       # Pull requests read caches saved on master and on their own earlier runs.
       - name: Name the built addon from the rust/ tree
@@ -284,11 +284,12 @@ jobs:
         run: |
           set -euo pipefail
           tree="$(git rev-parse HEAD:rust)"
-          build="$(bun -e 'console.log(require("./package.json").scripts["rust:build"] ?? "")')"
-          test -n "$build"
+          # Bun runs prerust:build and postrust:build around rust:build, so all three are build inputs.
+          build="$(bun -e 'const s = require("./package.json").scripts; if (!s["rust:build"]) process.exit(1);
+            console.log(JSON.stringify(["prerust:build", "rust:build", "postrust:build"].map((k) => s[k] ?? null)))')"
           recipe="$(printf '%s' "$build" | git hash-object --stdin | cut -c1-12)"
           workflow="$(git rev-parse HEAD:.github/workflows/rust-engine.yml | cut -c1-12)"
-          echo "rust/ tree: $tree; rust:build is \"$build\" ($recipe); workflow file: $workflow"
+          echo "rust/ tree: $tree; build scripts (pre, main, post): $build ($recipe); workflow file: $workflow"
           echo "value=rust-addon-node-v1-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$workflow" >> "$GITHUB_OUTPUT"
       - name: Reuse the addon built from the same rust/ tree
         id: addoncache
@@ -399,10 +400,16 @@ jobs:
             export GBRAIN_PGLITE_SNAPSHOT=test/fixtures/pglite-snapshot.tar
           fi
           arm='GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1'
-          req="GBRAIN_TEST_RECEIPT_DIR=$receipts"
+          req="GBRAIN_TEST_RECEIPT_DIR=$(printf '%q' "$receipts")"
           t='bun test --timeout=60000'
           : > "$pool/order.txt"
-          lane() { printf '%s\n' "$2" > "$pool/$1.cmd"; echo "$1" >> "$pool/order.txt"; }
+          # A lane is a numbered pair of files, <id>.name and <id>.cmd; only the digit ids pass through xargs and the
+          # result loop, so no lane name (taken from a filename for parity lanes) is parsed by either.
+          lanes=0
+          lane() {
+            lanes=$((lanes + 1)); id="$(printf '%03d' "$lanes")"
+            printf '%s\n' "$1" > "$pool/$id.name"; printf '%s\n' "$2" > "$pool/$id.cmd"; echo "$id" >> "$pool/order.txt"
+          }
           # The longest files first (measured), then the parity files by size, then the short files.
           lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"
           lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"
@@ -413,12 +420,14 @@ jobs:
           # Each path is quoted for the lane's command line. A discovery that finds no parity file fails the step
           # (the loop alone would run no parity lane and stay green). The lifecycle file checks that initSchema on an
           # existing brain keeps its data, which a PGLite brain restored from the snapshot skips, so it runs cold.
+          parity=0
           while IFS= read -r file; do
+            parity=$((parity + 1))
             cold=''
             [ "$(basename "$file")" = lifecycle.test.ts ] && cold='GBRAIN_NO_SNAPSHOT=1'
             lane "parity-$(basename "$file" .test.ts)" "env $cold $arm $t $(printf '%q' "$file")"
           done < <(ls -S test/engine-parity/*.test.ts)
-          if ! grep -q '^parity-' "$pool/order.txt"; then
+          if [ "$parity" -eq 0 ]; then
             echo "::error::No test/engine-parity/*.test.ts file was found, so the parity suite's Rust arm would not run."
             exit 1
           fi
@@ -430,36 +439,37 @@ jobs:
           lane addon-install "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/rust-engine-addon-install.test.ts"
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
           cat > "$pool/run-lane.sh" <<'LANE'
-          name="$1"; pool="$2"; started=$(date +%s)
-          bash "$pool/$name.cmd" > "$pool/$name.log" 2>&1
+          id="$1"; pool="$2"; started=$(date +%s)
+          bash "$pool/$id.cmd" > "$pool/$id.log" 2>&1
           rc=$?
           secs=$(( $(date +%s) - started ))
-          echo "$rc $secs" > "$pool/$name.rc"
-          echo "finished $name: exit $rc, ${secs}s"
+          echo "$rc $secs" > "$pool/$id.rc"
+          echo "finished $(cat "$pool/$id.name"): exit $rc, ${secs}s"
           exit 0
           LANE
           cpus="$(getconf _NPROCESSORS_ONLN)"
           echo "pool: $(wc -l < "$pool/order.txt" | tr -d ' ') lanes, $cpus at once, snapshot ${GBRAIN_PGLITE_SNAPSHOT:-off}"
           started=$(date +%s)
-          # NUL-separated so xargs reads each lane name as is (no quote or backslash processing).
-          tr '\n' '\0' < "$pool/order.txt" | xargs -0 -P "$cpus" -I '{}' bash "$pool/run-lane.sh" '{}' "$pool"
+          xargs -P "$cpus" -I '{}' bash "$pool/run-lane.sh" '{}' "$pool" < "$pool/order.txt"
           echo "pool wall time: $(( $(date +%s) - started ))s"
           failed=0
-          while read -r name; do
-            if [ ! -f "$pool/$name.rc" ]; then
+          while read -r id; do
+            name="$(cat "$pool/$id.name")"
+            if [ ! -f "$pool/$id.rc" ]; then
               echo "::error::$name did not finish"; failed=1; continue
             fi
-            read -r rc secs < "$pool/$name.rc"
+            read -r rc secs < "$pool/$id.rc"
             if [ "$rc" = 0 ]; then
-              echo "::group::$name (${secs}s, exit 0)"; cat "$pool/$name.log"; echo "::endgroup::"
+              echo "::group::$name (${secs}s, exit 0)"; cat "$pool/$id.log"; echo "::endgroup::"
             else
-              echo "::error::$name failed (exit $rc, ${secs}s): $(cat "$pool/$name.cmd")"; cat "$pool/$name.log"; failed=1
+              echo "::error::$name failed (exit $rc, ${secs}s): $(cat "$pool/$id.cmd")"; cat "$pool/$id.log"; failed=1
             fi
           done < "$pool/order.txt"
           exit "$failed"
-      # A lane that hangs until the step's timeout never reaches the log printout above, so keep every lane's log.
+      # A lane that hangs until the step's or the job's timeout never reaches the log printout above, so keep every
+      # lane's log (<id>.name names the lane of <id>.log). A job timeout cancels the job, hence cancelled().
       - name: Keep the engine test logs when the pool fails or times out
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: engine-test-logs-${{ matrix.target }}
