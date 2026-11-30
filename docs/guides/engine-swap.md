@@ -201,23 +201,25 @@ running after that, or at the child's exit deadline, writes a loss record (`comp
 privacy question it would have left open, is lost. A day file the child wrote that is gone at the clean end or at its
 next append, that another file has replaced, or that is shorter than the child left it, writes a loss record too
 (`ledger_file_missing`). A read the child began while it was a client of another process's store is recorded under
-no epoch, even when the child becomes the owner before the answer returns. If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
+no epoch, even when the child becomes the owner before the answer returns; a privacy pause such a read causes stops
+mirroring at once but counts toward no epoch. If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
 names a process that is gone. An append that fails or stops short writes a loss record,
 `evidence/evidence-missing.<epoch>.json`; if that record cannot be written either, the child exits at once and leaves
-its writer record. A ledger file whose last line is cut off counts as a loss too.
+its writer record. A ledger file whose last line is cut off counts as a loss too, and so does a ledger day file or
+folder that cannot be read (not a plain file, a garbled line, a folder that cannot be listed).
 
 When any of these says the epoch lost rows, `gbrain engine shadow status` reads `evidence missing (<reason>)` and
 leaves reads, search and privacy out, and the swap plan reads criteria 2 to 6 as `missing`: "no evidence: the evidence
 epoch is missing rows (<reason>); a reseed starts a new epoch". Reasons: `writer_interrupted`, `writer_open_failed`,
 `append_failed:<code>` (for example `append_failed:enospc` or `append_failed:short_write`), `comparison_interrupted`,
-`ledger_file_missing`, `ledger_tail_cut`,
+`ledger_file_missing`, `ledger_tail_cut`, `ledger_unreadable`,
 `integrity_record_unreadable` and `integrity_unreadable`. The fix is a reseed (stop shadow mode, `gbrain engine shadow seed --reseed`,
 then `gbrain engine shadow start`), which opens a new epoch, so the shadow days start again. The reseed also moves
 every ledger day file that cannot be read whole into its `retired/` folder, so a damaged file the new epoch would read
 does not keep it missing, and moves aside anything else that stands where the ledger folder goes (a plain file, or a
 link to nothing). A dated ledger entry that is not a plain file (a link or a named pipe) is moved aside unread. When the ledger path is there and cannot be read, the reseed stops before it moves the store and names
-the error; fix the path, then run it again. A cut-off last line is the one reason that is not on disk as a record; it goes away when the
-day file is whole again. A record from another epoch
+the error; fix the path, then run it again. A cut-off last line and an unreadable ledger are the two reasons that are not on disk as a record; each goes away
+when the ledger reads whole again. A record from another epoch
 does not count.
 
 Named limits: a child that dies before its first comparison writes no record and loses nothing. The record names its
@@ -255,7 +257,9 @@ readiness criterion. Fix: `gbrain sources refresh <source> --resume` for each li
 A new shadow evidence epoch opened while the plan was read, or a record now says the epoch lost ledger rows (see
 [Lost evidence rows](#lost-evidence-rows)); the plan then reads the epoch as `<epoch id>:evidence_missing`. A ledger
 day file of the epoch whose last line was cut off since the status was read (a client child that died mid-append
-writes no loss record) reads as `<epoch id>:ledger_not_whole`. The plan
+writes no loss record) reads as `<epoch id>:ledger_not_whole`, and a day file or the ledger folder that turned
+unreadable since (not a plain file, a garbled line, a folder that cannot be listed) reads as
+`<epoch id>:ledger_unreadable`. The plan
 reads the shadow status, checks the storage mode again, then reads the epoch id and its loss records from the shadow's
 evidence files: the status is a file and the storage mode is a database
 row, so no single snapshot covers both. That last read is synchronous, so the plan awaits nothing between the check
