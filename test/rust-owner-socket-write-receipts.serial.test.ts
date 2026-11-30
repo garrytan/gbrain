@@ -15,7 +15,7 @@
  *    - with the claim `local`, readWriteRequestsByRequestIds for `local_stdio` and a live stdio registration of the brain
  *      answers that writer's requests only;
  *    - it stays refused for a `local_cli` principal, for a `local_stdio` principal whose id is not a live stdio
- *      registration (the cli writer's id, an unknown id), for a claim that names a credential, and with no claim;
+ *      registration (the cli writer's id, an unknown id, a revoked stdio registration), for a claim that names a credential, and with no claim;
  *    - readWriterSlugFence for the stdio writer stays refused (only the receipt read is admitted);
  *    - a local caller's call still runs with the arguments it sent.
  *    The served wire keeps refusing a local principal: test/rust-served-a1-hazards.serial.test.ts.
@@ -46,6 +46,8 @@ const STDIO_REQUEST = 'd0000000-0000-4000-8000-0000000000c1';
 const CLI_REQUEST = 'd0000000-0000-4000-8000-0000000000c2';
 const BOB_REQUEST = 'd0000000-0000-4000-8000-0000000000c3';
 const UNKNOWN_WRITER = 'e0000000-0000-4000-8000-0000000000ff';
+const REVOKED_WRITER = 'e0000000-0000-4000-8000-0000000000fe';
+const REVOKED_REQUEST = 'd0000000-0000-4000-8000-0000000000c4';
 let dir = '';
 let owner: RustEngine;
 let server: { socketPath: string; close(): Promise<void> } | null = null;
@@ -88,6 +90,11 @@ describeAddon('a stdio caller\'s own write receipts over the owner socket (multi
     await seedRequest(owner, { kind: 'local_stdio', id: stdioId }, STDIO_REQUEST, 'stdio/x');
     await seedRequest(owner, { kind: 'local_cli', id: cliId }, CLI_REQUEST, 'cli/x');
     await seedRequest(owner, { kind: 'oauth_client', id: 'bob-client' }, BOB_REQUEST, 'bob/x');
+    // A second stdio registration, revoked: its requests stay in the journal.
+    const grant = (await owner.readLocalWriterRow(stdioId))!.grant_ceiling;
+    await owner.insertLocalWriterRow({ id: REVOKED_WRITER, lane: 'stdio', credentialHash: 'f'.repeat(64), grant });
+    await seedRequest(owner, { kind: 'local_stdio', id: REVOKED_WRITER }, REVOKED_REQUEST, 'revoked/x');
+    await owner.revokeLocalWriterRow(REVOKED_WRITER);
     server = await serveOwnerEngine(owner, join(dir, 'owner.sock'));
     if (!server) throw new Error('no owner socket');
     conn = await connectOwner(server.socketPath);
@@ -102,13 +109,14 @@ describeAddon('a stdio caller\'s own write receipts over the owner socket (multi
   });
 
   test('the stdio writer reads its own write requests with the claim local; nothing else crosses', async () => {
-    const all = [STDIO_REQUEST, CLI_REQUEST, BOB_REQUEST];
+    const all = [STDIO_REQUEST, CLI_REQUEST, BOB_REQUEST, REVOKED_REQUEST];
     const reqs = (kind: string, id: string, claim: MemberClaim | null) => remote('readWriteRequestsByRequestIds', [kind, id, all], claim).then(o => view(o, slugs));
     const got = {
       own: await reqs('local_stdio', stdioId, LOCAL),
       cliKind: await reqs('local_cli', cliId, LOCAL),
       cliIdAsStdio: await reqs('local_stdio', cliId, LOCAL),
       unknownWriter: await reqs('local_stdio', UNKNOWN_WRITER, LOCAL),
+      revokedWriter: await reqs('local_stdio', REVOKED_WRITER, LOCAL),
       credentialClaim: await reqs('local_stdio', stdioId, TOKEN_CLAIM),
       noClaim: await reqs('local_stdio', stdioId, null),
       fence: view(await remote('readWriterSlugFence', [{ kind: 'local_stdio', id: stdioId }], LOCAL)),
@@ -118,6 +126,7 @@ describeAddon('a stdio caller\'s own write receipts over the owner socket (multi
       cliKind: 'permission_denied',
       cliIdAsStdio: 'permission_denied',
       unknownWriter: 'permission_denied',
+      revokedWriter: 'permission_denied',
       credentialClaim: 'permission_denied',
       noClaim: 'permission_denied',
       fence: 'permission_denied',
