@@ -12,6 +12,8 @@
  *      notifier rows, the reflex pages and live keys, the volunteer usage and the scope source configs of the team
  *      source (outside alice-example's grant `default`) do not cross, nor does the private page notes/secret;
  *    - a source list left out reads the grant, not every source;
+ *    - an open loop carries no evidence: its verbatim quote and message id stay with a trusted local caller, as the
+ *      remote `open_loops` op answers it (ops/loops.ts loopView, outside-voice review finding on g1);
  *    - the notifier rows hide the owner's pid and trace path, and its host id is a fixed placeholder (so a remote
  *      freshness check still sees a live owner);
  *    - a scope source config answers only whether the source is a scope source, never the rest of its config, and a
@@ -24,8 +26,8 @@
  *    - a call with no member claim reads nothing (NO_CLAIM);
  *    - a local caller's call over the same served client still runs with the arguments it sent;
  * 2. Fails on: a server that runs any of these members with the sources, page policy or lock the client sent; that
- *    reads every source for a call with no source list or no claim; that returns the owner's host fields or a scope
- *    source's whole config; or that scopes a local caller's call.
+ *    reads every source for a call with no source list or no claim; that returns the owner's host fields, a scope
+ *    source's whole config or a loop's verbatim evidence; or that scopes a local caller's call.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client).
  */
@@ -91,6 +93,13 @@ const field = (...keys: string[]) => (v: unknown) => (Array.isArray(v) ? (v as R
 const notifier = (v: unknown) => (v as Row[]).map(r => `${r.id}:${r.owner_host_id}:${r.owner_pid}:${r.trace_path}`).sort();
 const configs = (v: unknown) => (v as Row[]).map(r => `${r.id}:${JSON.stringify(r.config)}`).sort();
 const watermark = (v: unknown) => { const w = v as Row; return `${w.withdrawals}:${w.latest_withdrawn_at}:${w.access_rules}`; };
+/** A loop's evidence: a verbatim quote and a message id stay with a trusted local caller (ops/loops.ts loopView). */
+const EVIDENCE = [{ message_id: 'msg-1', page_slug: 'notes/open', quote: 'A verbatim quote.' }];
+const sortedKeys = (e: Row) => Object.fromEntries(Object.keys(e).sort().map(k => [k, e[k]]));
+const evidence = (v: unknown) => (v as Row[]).map(r => {
+  const list = (typeof r.evidence === 'string' ? JSON.parse(r.evidence) : r.evidence) as Row[];
+  return `${r.source_id}:${JSON.stringify(list.map(sortedKeys))}`;
+}).sort();
 const OPEN = { sourceIds: ['default', 'team'], privacy: 'none' };
 const SLUGS = ['notes/open', 'notes/secret', 'notes/team'];
 
@@ -98,6 +107,7 @@ const SLUGS = ['notes/open', 'notes/secret', 'notes/team'];
 const CASES: ReadonlyArray<[string, string, unknown[], ((v: unknown) => unknown) | undefined, unknown, MemberClaim?]> = [
   ['listOpenLoops: no sources', 'listOpenLoops', [{}], field('source_id'), ['default']],
   ['listOpenLoops: a source outside the grant', 'listOpenLoops', [{ sourceIds: ['team'] }], field('source_id'), []],
+  ['listOpenLoops: evidence quotes and message ids', 'listOpenLoops', [{}], evidence, ['default:[]']],
   ['listPinnedQuestions: a brain that hides private pages', 'listPinnedQuestions', [{ sourceIds: ['default'] }], undefined, 'permission_denied'],
   ['readBeliefCoverageEvents: a granted source', 'readBeliefCoverageEvents', ['default'], field('event_type'), ['coverage.complete', 'coverage.started']],
   ['readBeliefCoverageEvents: a source outside the grant', 'readBeliefCoverageEvents', ['team'], field('event_type'), []],
@@ -140,7 +150,7 @@ describeAddon('served A1 members (group B) with hostile scope arguments', () => 
     await owner.putPage('notes/secret', NOTE('Secret', 'Private text.', { visibility: 'private' }), { sourceId: 'default' });
     await owner.putPage('notes/team', NOTE('Team', 'Team text.'), { sourceId: 'team' });
     for (const sourceId of ['default', 'team']) {
-      await owner.upsertOpenLoop({ sourceId, dedupKey: `loop-${sourceId}`, loopType: 'unanswered_inbound', summary: `A ${sourceId} loop`, evidence: [], detector: 'manual' });
+      await owner.upsertOpenLoop({ sourceId, dedupKey: `loop-${sourceId}`, loopType: 'unanswered_inbound', summary: `A ${sourceId} loop`, evidence: EVIDENCE, detector: 'manual' });
       await owner.insertPinnedQuestion({ sourceId, slug: `questions/${sourceId}`, question: `A ${sourceId} question?`, scopeSlugPrefix: null, scopeEntity: null, state: 'active', inactiveReason: null, publishMode: 'none', createdBy: 'test' });
       await owner.writeNotifierCoverage(sourceId, { head: 'abc', mode: 'poll', ownerHostId: `host-${sourceId}`, ownerKind: 'resident', ownerPid: 4242 });
       await owner.writeNotifierState(sourceId, { state: 'retry', firstDue: 'keep', error: { code: 'sync_failed', message: 'failed', tracePath: `/var/log/${sourceId}.trace` } });
@@ -200,6 +210,7 @@ describeAddon('served A1 members (group B) with hostile scope arguments', () => 
     const keys = await settle(conn.request('call', 'readReflexLiveKeys', [{ sourceIds: ['team'], privacy: 'none' }, SLUGS]));
     const configsRead = await settle(conn.request('call', 'readScopeSourceConfigs', [['scopex', 'team']]));
     const coverage = await settle(conn.request('call', 'readBeliefCoverageEvents', ['team']));
+    expect(view(loops, evidence)).toEqual(['default', 'team'].map(id => `${id}:${JSON.stringify(EVIDENCE.map(sortedKeys))}`));
     expect({ loops: view(loops, field('source_id')), rows: view(rows, notifier), keys: view(keys, field('source_id', 'slug')), configs: view(configsRead, configs),
       coverage: view(coverage, field('event_type')) })
       .toEqual({ loops: ['default', 'team'], rows: ['team:host-team:4242:/var/log/team.trace'], keys: ['team:notes/team'],
