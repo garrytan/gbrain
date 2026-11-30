@@ -16,6 +16,7 @@ import { PassThrough } from 'node:stream';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { attachShadowParts } from '../src/shadow/attach.ts';
 import { encodeValue } from '../src/shadow/codec.ts';
+import * as shadowChild from '../src/shadow/child.ts';
 import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
 import { createWaiter } from '../src/shadow/child-checks.ts';
 import { SHADOW_COMPARATOR_VERSION } from '../src/shadow/exactness.ts';
@@ -821,5 +822,107 @@ describe('the rerun waiter', () => {
     await waiter.pause(5_000);
     expect(Date.now() - started).toBeLessThan(100);
     expect(waiter.closed()).toBe(true);
+  });
+});
+
+describe('the store open: heartbeats and its own deadline', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  const beats = (): { lines: string[]; write: (l: string) => void } => { const lines: string[] = []; return { lines, write: (l) => { lines.push(l); } }; };
+  const hb = (lines: string[]): number => lines.filter((l) => l.includes('"hb"')).length;
+  const OPEN_TIMEOUT = shadowChild.SHADOW_CHILD_EXIT_OPEN_TIMEOUT;
+
+  test('a slow open keeps sending heartbeats, past the exit-drain deadline, and the child then serves normally', async () => {
+    const dir = seeded();
+    const b = beats();
+    const exits: number[] = [];
+    let opened = false; let beatsBeforeOpen = -1;
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, writeControl: b.write, ...BASE, heartbeatMs: 20, exitDeadlineMs: 60, exit: (c) => { exits.push(c); },
+      openEngine: () => ({
+        connect: async () => { await sleep(300); beatsBeforeOpen = hb(b.lines); opened = true; }, // 300 ms: five times the exit-drain deadline above
+        disconnect: async () => {}, getPage: async () => ({ slug: 'a' }),
+      }) as never,
+    });
+    input.write(read('getPage', ['a'], { slug: 'a' }));
+    input.end();
+    await done;
+    expect(opened).toBe(true);
+    expect(beatsBeforeOpen).toBeGreaterThanOrEqual(3);
+    expect(exits).toEqual([]);
+    expect(ledgerRows(dir).map((r) => r.outcome)).toEqual(['match']);
+  });
+
+  test('an open that never ends: heartbeats flow until the open deadline, then the child exits with the reserved status and goes silent', async () => {
+    const dir = seeded();
+    const b = beats();
+    const exits: number[] = [];
+    let disconnected = 0; let finishOpen = (): void => {};
+    const done = runShadowChild(dir, {
+      input: new PassThrough(), writeControl: b.write, ...BASE, heartbeatMs: 20, openDeadlineMs: 150, exitDeadlineMs: 30, exit: (c) => { exits.push(c); },
+      openEngine: () => ({ connect: () => new Promise<void>((r) => { finishOpen = r; }), disconnect: async () => { disconnected++; } }) as never,
+    });
+    await done; // the child gives up and returns; the process entry's exit(code) ends the real process
+    expect(exits).toEqual([OPEN_TIMEOUT]);
+    expect(OPEN_TIMEOUT).not.toBe(0);
+    const atExit = hb(b.lines);
+    expect(atExit).toBeGreaterThanOrEqual(4); // 150 ms of 20 ms beats, not 30 ms (the exit-drain deadline) worth
+    await sleep(100);
+    expect(hb(b.lines)).toBe(atExit); // no beat after it gave up
+    finishOpen(); // a late completion closes the store it no longer uses
+    await sleep(20);
+    expect(disconnected).toBe(1);
+    expect(exits).toEqual([OPEN_TIMEOUT]);
+  });
+
+  test('the signal does not need the fault file: an unwritable shadow directory still ends the child with the reserved status', async () => {
+    const dir = seeded();
+    rmSync(join(dir, 'faults.jsonl'), { force: true });
+    mkdirSync(join(dir, 'faults.jsonl')); // a directory where the file would be: any fault append fails
+    const exits: number[] = [];
+    await runShadowChild(dir, {
+      input: new PassThrough(), writeControl: () => { throw new Error('pipe closed'); }, ...BASE, heartbeatMs: 20, openDeadlineMs: 60, exit: (c) => { exits.push(c); },
+      openEngine: () => ({ connect: () => new Promise<void>(() => {}), disconnect: async () => {} }) as never,
+    });
+    expect(exits).toEqual([OPEN_TIMEOUT]); // a closed control pipe (stdout) and an unwritable fault file change nothing
+  });
+
+  test('input that ends during a slow open: the open finishes, the child drains and returns, no timer is left beating', async () => {
+    const dir = seeded();
+    const b = beats();
+    const exits: number[] = [];
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, writeControl: b.write, ...BASE, heartbeatMs: 20, openDeadlineMs: 5_000, exit: (c) => { exits.push(c); },
+      openEngine: () => ({ connect: async () => { await sleep(100); }, disconnect: async () => {}, getPage: async () => ({ slug: 'a' }) }) as never,
+    });
+    input.write(read('getPage', ['a'], { slug: 'a' }));
+    input.end(); // the parent stopped while the store was still opening
+    await done;
+    const atReturn = hb(b.lines);
+    expect(atReturn).toBeGreaterThanOrEqual(2);
+    expect(ledgerRows(dir).map((r) => r.outcome)).toEqual(['match']); // what was queued is still compared
+    await sleep(80);
+    expect(hb(b.lines)).toBe(atReturn);
+    expect(exits).toEqual([]);
+  });
+
+  test('an open that fails ends its heartbeat at once, records the failure and does not exit', async () => {
+    const dir = seeded();
+    const b = beats();
+    const exits: number[] = [];
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, writeControl: b.write, ...BASE, heartbeatMs: 20, exit: (c) => { exits.push(c); },
+      openEngine: () => ({ connect: async () => { await sleep(80); throw Object.assign(new Error('boom'), { code: 'store_io' }); }, disconnect: async () => {} }) as never,
+    });
+    input.write(read('getPage', ['a'], { slug: 'a' }));
+    input.end();
+    await done;
+    const atReturn = hb(b.lines);
+    await sleep(80);
+    expect(hb(b.lines)).toBe(atReturn);
+    expect(exits).toEqual([]);
+    expect(ledgerRows(dir).map((r) => r.outcome)).toEqual(['error']);
   });
 });

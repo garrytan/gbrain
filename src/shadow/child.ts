@@ -21,6 +21,7 @@ import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.
 import type { RustAddon } from '../core/rust-engine/addon-loader.ts';
 import { loadRustEngineAddonOffline, type RustEngineAddonLoaderFn } from './addon.ts';
 import { RERUN_DEADLINE_MS } from './checks.ts';
+import { SHADOW_CHILD_EXIT_OPEN_TIMEOUT, SHADOW_CHILD_OPEN_DEADLINE_MS } from './child-exit.ts';
 import { createAsker, createSerialQueue, createWaiter, membersDigest, policyApplies, privacyVerdict, RERUN_QUEUE_BOUND, resultDigest, safeCode } from './child-checks.ts';
 import { classifyError, classifyResult, type Classification } from './classify.ts';
 import { decodeValue, encodeValue } from './codec.ts';
@@ -42,6 +43,7 @@ export const SHADOW_CHILD_QUEUE_BOUND = 1024;
 export const SHADOW_HEARTBEAT_MS = 5_000;
 /** After input ends the child drains, writes its evidence and exits; past this it flushes what it has and exits anyway (the parent's own kill timer dies with the parent). */
 export const SHADOW_CHILD_EXIT_DEADLINE_MS = 30_000;
+export { SHADOW_CHILD_EXIT_OPEN_TIMEOUT, SHADOW_CHILD_OPEN_DEADLINE_MS } from './child-exit.ts';
 /** Timed-out calls that may still be running at once; past it new reads are shed and the heartbeat stops, so the supervisor restarts the child. */
 export const SHADOW_CHILD_STALL_LIMIT = 4;
 /** Private relation_dirty rows a child keeps for the next flush after their append failed; past it the oldest are dropped. */
@@ -73,6 +75,8 @@ export interface ShadowChildDeps {
   /** Set by the process entry: called with 0 at the exit deadline. In-process callers leave it unset and get no deadline. */
   exit?: (code: number) => void;
   exitDeadlineMs?: number;
+  /** How long the Rust store may take to open (default `SHADOW_CHILD_OPEN_DEADLINE_MS`, hours: a repair of a large store is slow) before the child exits with `SHADOW_CHILD_EXIT_OPEN_TIMEOUT`. Needs `exit`. */
+  openDeadlineMs?: number;
   flushMs?: number;
   /** The obligation pass (default 10 s): a seam for tests. */
   passMs?: number;
@@ -225,10 +229,10 @@ async function openRustStore(
     const open = deps.openEngine ?? ((addon, store) => openRustEngine({ addon, databasePath: store }) as unknown as ShadowEngine);
     const storePath = join(shadowDir, 'store');
     engine = open(load.addon, storePath);
-    // A connect that never returns would keep the exit deadline (armed after input ends) from ever starting; a child with a deadline gives up on it.
+    // A connect that never returns would keep the exit deadline (armed after input ends) from ever starting; a child with a deadline gives up on it, at its own open deadline (a slow repair is not a stall).
     const connecting = engine.connect({ database_path: storePath });
-    if (deps.exit && (await withTimeout(connecting, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS)).timedOut) {
-      // The child gives up on this store: it closes it if the open ever finishes, and goes quiet so the parent's watchdog restarts the child.
+    if (deps.exit && (await withTimeout(connecting, deps.openDeadlineMs ?? SHADOW_CHILD_OPEN_DEADLINE_MS)).timedOut) {
+      // The child gives up on this store: it closes it if the open ever finishes, and the caller exits with the reserved status (the supervisor does not restart it).
       const abandoned = engine;
       void connecting.then(() => abandoned.disconnect(), () => undefined).catch(() => undefined);
       openTimedOut = true;
@@ -344,7 +348,6 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
 
   let engine: ShadowEngine | null = null;
   let unavailable: Classification | null = null;
-  let openTimedOut = false;
   let load: Awaited<ReturnType<RustEngineAddonLoaderFn>>;
   try {
     load = await (deps.loadAddon ?? loadRustEngineAddonOffline)();
@@ -358,10 +361,13 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const epochNow = childEpoch(shadowDir, deps, load, deleted, isClient, now);
   const curEpoch = (): string | null => epochNow()?.epoch_id ?? null;
   const recordRustError = internalErrorRecorder(shadowDir, () => epochNow()?.epoch_id ?? null, now);
-  const opened = await openRustStore(shadowDir, deps, load, deleted, recordRustError);
+  // The open can run for a long time on the addon's own threads while this loop is free: say so, so the supervisor's watchdog sees a live child. This proves the loop is alive, not that the repair advances.
+  const openBeat = setInterval(() => { try { deps.writeControl('{"t":"hb"}\n'); } catch { /* parent gone */ } }, deps.heartbeatMs ?? SHADOW_HEARTBEAT_MS);
+  let opened: OpenedStore;
+  try { opened = await openRustStore(shadowDir, deps, load, deleted, recordRustError); } finally { clearInterval(openBeat); }
+  if (opened.openTimedOut) { deps.exit?.(SHADOW_CHILD_EXIT_OPEN_TIMEOUT); return 0; } // the exit status is the signal: it needs no pipe and no file
   engine = opened.engine;
   unavailable = opened.unavailable;
-  openTimedOut = opened.openTimedOut;
 
   epochNow(); // the role is known now: an owner (or a child with no engine) opens its epoch before the first row
 
@@ -377,12 +383,12 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const stalled = new Set<Promise<unknown>>();
   const wedged = createWedgeWatch(() => follow.pending(), (chain) => trackStall(chain));
   const heartbeat = setInterval(() => {
-    if (openTimedOut || stalled.size >= SHADOW_CHILD_STALL_LIMIT) return; // wedged in native work: go quiet so the watchdog restarts this child
+    if (stalled.size >= SHADOW_CHILD_STALL_LIMIT) return; // wedged in native work: go quiet so the watchdog restarts this child
     follow.tick();
     if (wedged.open()) return; // the follow chain is stuck: no heartbeat until it recovers
     try { deps.writeControl('{"t":"hb"}\n'); } catch { /* parent gone */ }
   }, deps.heartbeatMs ?? SHADOW_HEARTBEAT_MS);
-  if (!openTimedOut) try { deps.writeControl('{"t":"hb"}\n'); } catch { /* parent gone */ }
+  try { deps.writeControl('{"t":"hb"}\n'); } catch { /* parent gone */ }
 
   const pending: ReadEvent[] = []; const rows: ShadowLedgerRow[] = [];
   let handled = 0; let paused = false; let lastFlush = now();

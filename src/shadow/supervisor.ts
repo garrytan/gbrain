@@ -23,6 +23,7 @@ import { flushDirectory } from '../core/fs-durable.ts';
 import { withoutReadDeadline } from '../core/read-deadline.ts';
 import { withRequestSignal } from '../core/request-signal.ts';
 import { spawn as defaultSpawn } from '../core/spawn.ts';
+import { SHADOW_CHILD_EXIT_OPEN_TIMEOUT, SHADOW_CHILD_OPEN_DEADLINE_MS } from './child-exit.ts';
 import { readEpochRaw } from './evidence-epoch.ts';
 import { appendFault, type ShadowFault } from './ledger.ts';
 import type { MirrorTransport } from './mirror.ts';
@@ -111,6 +112,7 @@ export class ShadowSupervisor implements MirrorTransport {
   private backoffMs: number;
   private nextSpawnAt = 0;
   private lastHeartbeat = 0;
+  private spawnedAt = 0;
   private lastStateCheck = 0;
   private watchdog: ReturnType<typeof setInterval> | null = null;
   private controlBuffer = '';
@@ -523,7 +525,7 @@ export class ShadowSupervisor implements MirrorTransport {
       this.dropStaged(); this.oweDirty = false; this.markerStray = false; this.session = session; this.acceptedWeight = 0; this.acceptedQualifying = 0; this.owedWritten = ''; this.childExited = false; this.closedRecord = false;
       liveSupervisors.add(this); watchProcessExit();
       this.controlBuffer = '';
-      this.lastHeartbeat = this.o.now();
+      this.lastHeartbeat = this.spawnedAt = this.o.now();
       child.unref();
       const stdin = child.stdin as (NodeJS.WritableStream & { unref?: () => void }) | null;
       stdin?.on('error', () => { /* EPIPE: the exit handler restarts */ });
@@ -590,6 +592,10 @@ export class ShadowSupervisor implements MirrorTransport {
     this.rejectRequests('child_unavailable');
     if (this.disabledReason) return;
     const now = this.o.now();
+    if (code === SHADOW_CHILD_EXIT_OPEN_TIMEOUT) { // the child gave up on opening its store: another child would repeat the same open, so mirroring stops (the store is kept)
+      this.disable('store_open_timeout', `the child's store open had not finished ${now - this.spawnedAt} ms after it started (deadline ${SHADOW_CHILD_OPEN_DEADLINE_MS} ms)`);
+      return;
+    }
     this.fault('child_exit', `code=${code ?? 'none'} signal=${signal ?? 'none'}`);
     this.exits = [...this.exits.filter((t) => now - t < this.o.restartWindowMs), now];
     if (this.exits.length >= this.o.maxRestarts) {

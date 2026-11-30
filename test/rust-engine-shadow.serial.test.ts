@@ -18,7 +18,7 @@ import { rustEngineAddonCheck } from '../src/commands/doctor/checks/rust-engine-
 import { readShadowSummary } from '../src/shadow/ledger.ts';
 import { readShadowState, shadowBrainKey, shadowDirFor, writeSampleRate } from '../src/shadow/state.ts';
 import { ShadowSupervisor } from '../src/shadow/supervisor.ts';
-import { runShadowChild } from '../src/shadow/child.ts';
+import { runShadowChild, SHADOW_CHILD_EXIT_OPEN_TIMEOUT } from '../src/shadow/child.ts';
 import { Readable } from 'node:stream';
 import { encodeValue } from '../src/shadow/codec.ts';
 import type { EngineConfig } from '../src/core/types.ts';
@@ -324,7 +324,7 @@ process.exit(0);
     });
   }, 60_000);
 
-  test('a child whose Rust store never finishes opening still exits at the deadline, recording its reads as unavailable', async () => {
+  test('a child whose Rust store never finishes opening exits at the open deadline with the reserved status, not at the exit-drain deadline', async () => {
     await inHome(async (_home, config) => {
       await startShadow(config);
       const dir = shadowDirFor(shadowBrainKey(config)!);
@@ -334,18 +334,18 @@ process.exit(0);
         writeControl: () => {},
         loadAddon: async () => ({ ok: true as const, addon: {} as never }),
         openEngine: () => ({ connect: () => new Promise<void>(() => {}), disconnect: async () => {} }) as never,
-        exitDeadlineMs: 300,
+        openDeadlineMs: 300,
+        exitDeadlineMs: 10,
         exit: (code) => { exitCode = code; },
       });
       const until = Date.now() + 10_000;
       while (exitCode === null && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
-      expect(exitCode).toBe(0);
-      expect(ledgerRows(dir)).toBe(1);
-      void done;
+      expect(exitCode).toBe(SHADOW_CHILD_EXIT_OPEN_TIMEOUT);
+      await done;
     });
   }, 60_000);
 
-  test('a child that gave up on opening its store closes the store if the open finishes later, and sends no heartbeat so it is restarted', async () => {
+  test('a child that gave up on opening its store keeps its heartbeat until the open deadline, exits with the reserved status, and closes the store if the open finishes later', async () => {
     await inHome(async (_home, config) => {
       await startShadow(config);
       const dir = shadowDirFor(shadowBrainKey(config)!);
@@ -359,21 +359,22 @@ process.exit(0);
         writeControl: () => { heartbeats++; },
         loadAddon: async () => ({ ok: true as const, addon: {} as never }),
         openEngine: () => ({ connect: () => new Promise<void>((r) => { finishOpen = r; }), disconnect: async () => { disconnected++; } }) as never,
-        exitDeadlineMs: 200,
+        openDeadlineMs: 300,
+        exitDeadlineMs: 20,
         heartbeatMs: 25,
         exit: (code) => { exitCode = code; },
       });
-      // gstack-timing-ok: the contract is the 200 ms open deadline, so the test must wait past it (3x) with input still open
-      await new Promise((r) => setTimeout(r, 600)); // past the open deadline, input still open
-      expect(heartbeats).toBe(0);
+      const until = Date.now() + 10_000;
+      while (exitCode === null && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+      expect(exitCode).toBe(SHADOW_CHILD_EXIT_OPEN_TIMEOUT);
+      expect(heartbeats).toBeGreaterThanOrEqual(5); // past the 20 ms exit-drain deadline the beats kept coming
+      const atExit = heartbeats;
       finishOpen(); // the open completes after the child gave up on it
-      const until = Date.now() + 5_000;
-      while (disconnected === 0 && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+      const waitUntil = Date.now() + 5_000;
+      while (disconnected === 0 && Date.now() < waitUntil) await new Promise((r) => setTimeout(r, 25));
       expect(disconnected).toBe(1);
-      expect(heartbeats).toBe(0);
-      input.push(null);
+      expect(heartbeats).toBe(atExit);
       await done;
-      expect(exitCode === null || exitCode === 0).toBe(true);
     });
   }, 60_000);
 

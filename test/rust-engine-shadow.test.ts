@@ -13,7 +13,7 @@ import { PassThrough } from 'node:stream';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { classifyError, classifyResult } from '../src/shadow/classify.ts';
 import { CAPTURE_BUDGET_BYTES, CaptureTooLargeError, canonicalJson, decodeValue, encodeArgs, encodeValue } from '../src/shadow/codec.ts';
-import { runShadowChild, SHADOW_CHILD_STALL_LIMIT } from '../src/shadow/child.ts';
+import { runShadowChild, SHADOW_CHILD_EXIT_OPEN_TIMEOUT, SHADOW_CHILD_OPEN_DEADLINE_MS, SHADOW_CHILD_STALL_LIMIT } from '../src/shadow/child.ts';
 import { appendFault, appendLedgerRows, readFaults, readShadowSummary, writeSummaryFile, type ShadowFault } from '../src/shadow/ledger.ts';
 import { readShadowState, shadowBrainKey, SHADOW_STATE_VERSION, writeShadowState } from '../src/shadow/state.ts';
 import { runBrainBench } from '../src/eval/brainbench/harness.ts';
@@ -415,6 +415,74 @@ describe('supervisor', () => {
     expect(h.faults.filter((f) => f.kind === 'child_exit')).toHaveLength(5);
     expect(h.faults.at(-1)!.kind).toBe('mirroring_disabled');
     rmSync(h.dir, { recursive: true, force: true });
+  });
+
+  describe('a child that gave up on opening its store', () => {
+    test('exit status 75 disables mirroring with store_open_timeout, starts no replacement child and records the open time and the deadline', () => {
+      const h = harness();
+      expect(h.sup.send('x\n')).toBe(true);
+      h.advance(4 * 3_600_000);
+      h.children[0].emit('exit', SHADOW_CHILD_EXIT_OPEN_TIMEOUT, null);
+      expect(h.sup.disabled).toBe('store_open_timeout');
+      h.advance(10 * 60_000);
+      expect(h.sup.send('x\n')).toBe(false);
+      expect(h.children).toHaveLength(1);
+      expect(h.faults).toHaveLength(1);
+      expect(h.faults[0]).toMatchObject({ kind: 'mirroring_disabled' });
+      expect(h.faults[0]!.detail).toContain('store_open_timeout');
+      expect(h.faults[0]!.detail).toContain(`${4 * 3_600_000} ms after it started`);
+      expect(h.faults[0]!.detail).toContain(`deadline ${SHADOW_CHILD_OPEN_DEADLINE_MS} ms`);
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('a fault sink that throws does not change the signal', () => {
+      const h = harness({ recordFault: () => { throw new Error('disk full'); } });
+      h.sup.send('x\n');
+      h.children[0].emit('exit', SHADOW_CHILD_EXIT_OPEN_TIMEOUT, null);
+      expect(h.sup.disabled).toBe('store_open_timeout');
+      expect(h.sup.send('x\n')).toBe(false);
+      expect(h.children).toHaveLength(1);
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('any other exit status still restarts after the backoff', () => {
+      const h = harness();
+      h.sup.send('x\n');
+      h.children[0].emit('exit', SHADOW_CHILD_EXIT_OPEN_TIMEOUT + 1, null);
+      expect(h.sup.disabled).toBeNull();
+      h.advance(61_000);
+      expect(h.sup.send('x\n')).toBe(true);
+      expect(h.children).toHaveLength(2);
+      h.sup.stop();
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('a stop while the child is still opening records no open timeout when the child dies later', () => {
+      const h = harness();
+      h.sup.send('x\n');
+      h.sup.stop();
+      h.children[0].emit('exit', SHADOW_CHILD_EXIT_OPEN_TIMEOUT, null);
+      expect(h.sup.disabled).toBe('stopped');
+      expect(h.faults).toEqual([]);
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('a real child process that gives up exits with the reserved status; the supervisor stops, nothing replaces it, an unwritable fault file changes nothing', async () => {
+      const dir = tmp();
+      mkdirSync(join(dir, 'faults.jsonl')); // appending a fault fails: the exit status is the only signal
+      const pidLog = join(dir, 'pids.log');
+      const sup = new ShadowSupervisor({
+        dir, argv: [process.execPath, join(import.meta.dir, 'helpers', 'shadow-open-hang-child.ts'), dir, '300', pidLog], stillEnabled: () => true, hangMs: 60_000, minBackoffMs: 10,
+      });
+      expect(sup.send('x\n')).toBe(true);
+      const until = Date.now() + 30_000;
+      while (sup.disabled === null && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+      expect(sup.disabled).toBe('store_open_timeout');
+      await new Promise((r) => setTimeout(r, 300)); // a replacement, if there were one, would start at the next send after its backoff
+      expect(sup.send('x\n')).toBe(false);
+      expect(readFileSync(pidLog, 'utf8').trim().split('\n')).toHaveLength(1);
+      rmSync(dir, { recursive: true, force: true });
+    }, 60_000);
   });
 
   test('kills a child that stops sending heartbeats', () => {
