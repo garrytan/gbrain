@@ -337,7 +337,7 @@ export async function installCaptureHooks(engine: BrainEngine, dir: string, o: {
   return relations;
 }
 
-/** Drops the capture's own triggers (whatever the manifest says) and function, and the three tables (only those that carry the capture's own comment), all in the brain's schema, then the manifest. Idempotent. */
+/** Drops the capture's own triggers (whatever the manifest says) and function, and the three tables and the sequence (only those that carry the capture's own comment), all in the brain's schema, then the manifest. Idempotent. */
 export async function removeCaptureHooks(engine: BrainEngine, dir: string): Promise<number> {
   const prior = readCaptureManifest(dir);
   if (existsSync(captureManifestPath(dir))) writeManifest(dir, { version: 1, state: 'removing', at: new Date().toISOString(), relations: prior?.relations ?? [] });

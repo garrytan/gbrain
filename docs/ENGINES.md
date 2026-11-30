@@ -2077,11 +2077,13 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   4.00 ms, about 10% fewer per second). The cost applies only while shadow mode is on.
 - **Write capture (Postgres brains).** `start --yes` also installs the write capture (`src/shadow/capture-hooks.ts`):
   four statement-level triggers (`gbrain_shadow_capture_ins`, `_upd`, `_del`, `_trunc`) on `pages`, `links`, `sources`,
-  `page_projection_jobs`, `fact_withdrawals` and `fact_purges`, one function `gbrain_shadow_capture`, and three tables:
+  `page_projection_jobs`, `fact_withdrawals` and `fact_purges`, one function `gbrain_shadow_capture`, three tables and one sequence:
   `engine_shadow_row_images` (UNLOGGED: each changed row's whole old row as jsonb, without `search_vector`, plus its
-  writer's transaction id), `engine_shadow_capture_state` (the capture generation) and `engine_shadow_capture_gaps`.
-  There is no schema migration: the capture exists only while a shadow runs, and `stop` drops the triggers, the
-  function and all three tables. The install is one transaction under the writer hooks' lock; a role that may not
+  writer's transaction id), `engine_shadow_capture_state` (the capture generation), `engine_shadow_capture_gaps` and the sequence
+  `engine_shadow_capture_lost`, all in the brain's schema (`current_schema()`).
+  There is no schema migration: the capture exists only while a shadow runs, and `stop` drops the capture's own
+  triggers and function (those that only share its names are left), the three tables and the sequence; `start`
+  refuses to install over an application trigger or function that holds a capture name. The install is one transaction under the writer hooks' lock; a role that may not
   create the triggers or tables (it does not own the brain tables, or the server is older than PostgreSQL 13) gets
   nothing installed, `start` prints `capture_unavailable` and keeps shadow mode on, and every write sample of that
   brain is `uncomparable` (`capture_unavailable`). The function runs with the writer's own rights (no SECURITY
@@ -2091,7 +2093,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   rows, and a writer can set its own `gbrain.shadow_capture_n` to skip its capture with no marker: both are in the
   forging class, named, not fixed. While some role can write a captured table but has no way to record a gap, every
   sample is `capture_uncovered`. Each insert takes its table's lock with NOWAIT (`lock_timeout` 50 ms): a lock it
-  cannot take is a gap row, and when the gap insert fails too only a WARNING is left. Every capture insert runs in a plpgsql exception block, so the capture
+  cannot take is a gap row, and when the gap insert fails too the capture bumps `engine_shadow_capture_lost` (never
+  rolled back) and leaves a WARNING: every window across the bump, or that a transaction open at the bump could fall
+  in, is `capture_gap`. Any role can bump that sequence, so a role can deny comparisons that way, never make one pass. Every capture insert runs in a plpgsql exception block, so the capture
   never fails a write; an error becomes a gap row. Each block takes a subtransaction, so the function stops after 32
   captures per transaction and writes one budget marker: the capture adds at most 33 subtransactions to a transaction,
   never more than 64, and a transaction past the budget is booked `capture_gap`, never failed.
@@ -2104,25 +2108,28 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   (file and directory flushed; 5.7 ms at p50 on this VM).
   **Side table size, named.** A captured save adds about 5.3 KB (4 KiB body), 48 KB (100 KiB) or 442 KB (1 MiB) to
   `engine_shadow_row_images` (the old row is TOAST-compressed). The capture reader deletes rows older than 10 minutes
-  once a minute, so the worst case is peak saves per minute × 11 minutes × the largest row: one writer saving back to
+  once a minute (2,000 rows per transaction; a run that leaves rows behind runs again at the next tick), so the worst case is peak saves per minute × 11 minutes × the largest row: one writer saving back to
   back holds at most about 1.1 GiB (4 KiB pages, 331 saves/s), 3.1 GiB (100 KiB) or 4.2 GiB (1 MiB, 15.5 saves/s);
   ordinary traffic holds far less. Deleted rows are reused after autovacuum; the table's disk size stays near its peak
   until `stop` drops it. Being UNLOGGED, the table writes no WAL and is emptied by a database crash; the reader then
   starts a new generation by itself (within 30 seconds), and every window of the old one is `capture_off`. A purge
   deletes the purged pages' images (old bodies included) in its own transaction and writes a `purged` gap; a role that
   neither owns the image table nor bypasses row-level security deletes none (those copies go with the 10-minute trim
-  or at `stop`), a role refused DELETE on the images or INSERT on the gaps skips the sweep, and a `stop` that drops the
+  or at `stop`), a role refused SELECT or DELETE on the images or INSERT on the gaps skips the sweep, a fact purge that rewrites
+  page bodies deletes those pages' images the same way, and a `stop` that drops the
   tables while a purge waits on them fails that purge once (run it again). Every page purge, shadow mode on or off, costs
   one catalog read to look for the capture.
   The trim runs only while some gbrain process with shadow mode on and a write sample rate above 0 is attached (it
-  trims on its first read, then once a minute): writes from other programs grow the table until one runs. At a write
-  sample rate of 0 the capture is not installed, and a start at rate 0 removes one that is.
+  trims on its first read, then once a minute): writes from other programs grow the table until one runs. The capture is
+  installed only at a write sample rate above 0 on a seeded store; any other `start` removes a capture the database has
+  (whatever the hooks file says) and exits 3 if it cannot.
   **Reading the capture.** Each serving process has one more connection (pool size 1), the capture reader, which reads
   `pg_current_snapshot()`, the capture generation and the triggers' catalog rows four times a second (every 5 seconds
   while no capture is installed). The process holds at most 256 Postgres samples or 64 MiB of their arguments before
   the reader takes them; past that a sample is `capture_queue_full`, and a sample whose reservation fails is booked
-  lost (`unreserved`) at once. A comparison past its deadline sends no more statements, and its slot is freed only
-  when its last statement ends. A sampled write
+  lost (`unreserved`) at once. A comparison past its deadline sends no more statements, and its slot is freed when its
+  last statement ends or 2 seconds later. Closing the reader ends the running comparison, books queued ones
+  `capture_unbounded`, waits at most 4 seconds and disconnects. A sampled write
   takes the latest read as its mark and runs at once: nothing is read before it and nothing is held, so the order of
   saves is the order with sampling off. After the write (or its transaction) commits, the reader finds the writer's
   transaction from the rows the triggers captured and
