@@ -400,41 +400,6 @@ Every SKILL.md gbrain installs for OpenClaw is at most 32,000 bytes
 and when the window is unknown; on smaller models the 16,000-character cap
 applies and the larger skills do not load.
 
-### Install Retrieval Reflex when the workspace is inside a Git checkout
-
-`gbrain integrations install` needs `--target` to be the root of a Git
-checkout (it must hold `.git`). When your OpenClaw workspace and its
-`AGENTS.md` sit in a subdirectory of that checkout, passing the workspace
-fails with `target has no .git`. Target the checkout root instead, and
-preview first:
-
-```bash
-workspace="$HOME/.openclaw/workspace"  # your OpenClaw workspace
-host_repo="$(git -C "$workspace" rev-parse --show-toplevel)"
-gbrain integrations install retrieval-reflex --target "$host_repo" --dry-run
-```
-
-If the preview names the checkout you meant, run the same command without
-`--dry-run`. The skill lands at `skills/retrieval-reflex/SKILL.md` under the
-checkout root.
-
-The installer adds its resolver row to the first of `RESOLVER.md`,
-`AGENTS.md`, `skills/RESOLVER.md` or `skills/AGENTS.md` it finds at the
-checkout root, and never looks inside the nested workspace. So after the
-install, check the workspace's `AGENTS.md`: if it has no Retrieval Reflex
-row, copy the block the installer appended to the root file, or, when it
-printed `add these rows manually`, paste the row it printed into the
-workspace `AGENTS.md` like this:
-
-```markdown
-<!-- gbrain:retrieval-reflex:resolver-rows -->
-- <the row the installer printed>
-<!-- /gbrain:retrieval-reflex:resolver-rows -->
-```
-
-Then confirm the wiring with
-`gbrain doctor --only retrieval_reflex_health --json`.
-
 ## Scheduled jobs and workspace scripts
 
 OpenClaw cron jobs, workspace scripts and hooks run with another `HOME` and

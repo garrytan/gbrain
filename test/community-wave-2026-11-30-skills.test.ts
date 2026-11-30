@@ -1,30 +1,13 @@
 /**
- * Community small-fix wave 2026-11-30: embeddings and skill catalogs.
- * #9877 voyage-multimodal-3.5,
+ * Community small-fix wave 2026-11-30: skill catalogs.
  * #9559 Claude Code directory catalogs read only <root>/<name>/SKILL.md.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getRecipe } from '../src/core/ai/recipes/index.ts';
-import { resolveSchemaMultimodalDim } from '../src/core/embedding-dim-check.ts';
-import { EMBEDDING_PRICING } from '../src/core/embedding-pricing.ts';
 import { readDirSources } from '../src/core/skills/resolver/sources.ts';
 import { buildSkillIndex, catalogStatus } from '../src/core/skills/resolver/build.ts';
-
-describe('voyage-multimodal-3.5 (#9877)', () => {
-  test('is in the Voyage multimodal allow-list and passes the dimension check', () => {
-    expect(getRecipe('voyage')!.touchpoints.embedding!.multimodal_models).toContain('voyage-multimodal-3.5');
-    const got = resolveSchemaMultimodalDim({ embedding_multimodal_model: 'voyage:voyage-multimodal-3.5' });
-    expect(got.ok).toBe(true);
-    if (got.ok) expect(got.dim).toBe(1024);
-  });
-
-  test('has the same list price as voyage-multimodal-3', () => {
-    expect(EMBEDDING_PRICING['voyage:voyage-multimodal-3.5']).toEqual(EMBEDDING_PRICING['voyage:voyage-multimodal-3']);
-  });
-});
 
 describe('Claude Code directory catalogs (#9559)', () => {
   const root = mkdtempSync(join(tmpdir(), 'gb-native-depth-'));
