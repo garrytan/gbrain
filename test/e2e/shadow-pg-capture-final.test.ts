@@ -24,7 +24,7 @@ import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../../src/shadow/write-capture.ts';
-import { CAPTURE_FUNCTION, CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_STATE, CAPTURE_TRIGGERS, captureIntact, installCaptureHooks, removeCaptureHooks, scrubCapturedPages } from '../../src/shadow/capture-hooks.ts';
+import { CAPTURE_FUNCTION, CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_LOST, CAPTURE_STATE, CAPTURE_TRIGGERS, captureIntact, installCaptureHooks, removeCaptureHooks, scrubCapturedPages } from '../../src/shadow/capture-hooks.ts';
 import { captureReader, closeCaptureReader, closeCaptureReaders, type CaptureJob, type CaptureReads } from '../../src/shadow/pg-capture.ts';
 import { runEngineShadow } from '../../src/commands/engine-shadow.ts';
 import { operations } from '../../src/core/operations.ts';
@@ -316,6 +316,53 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
     } finally {
       gate.resolve();
       await other.end({ timeout: 5 }); await writer.end({ timeout: 5 });
+      await closeCaptureReaders();
+      await removeCaptureHooks(e, d);
+    }
+  }, 120_000);
+  test('a loss a transaction records between the tick\'s snapshot and its read of the loss count still breaks windows while that transaction is open (p4 targeted#1)', async () => {
+    // Stand-in for the in-statement race: the tick that first sees the new loss count reports a snapshot taken just before the losing transaction
+    // took its xid, which is what one tick statement returns when that transaction starts between its snapshot and its read of the sequence.
+    const e = clone!.engine;
+    await e.putPage(SLUG, page('initial'));
+    await closeCaptureReaders();
+    const d = dir();
+    await installCaptureHooks(e, d);
+    const events: Ev[] = [];
+    const sampler = createWriteSampler({ rate: 1, active: () => true, send: (line) => { events.push(JSON.parse(line)); return true; }, reserve: () => 1, release: () => {}, lost: () => true });
+    await sampler.prepare(e);
+    const wrapped = wrapShadowEngine(e, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as PostgresEngine;
+    const proto = PostgresEngine.prototype as unknown as { executeRaw: (sql: string, params?: unknown[]) => Promise<Array<Record<string, unknown>>> };
+    const real = proto.executeRaw;
+    let early: string | undefined; let swapped = false;
+    proto.executeRaw = async function (this: unknown, sql: string, params?: unknown[]) {
+      const rows = await real.call(this, sql, params);
+      if (early && !swapped && sql.includes('/* shadow capture tick */') && sql.includes(' AS lost') && rows[0] && String(rows[0].lost).endsWith(':true')) { swapped = true; rows[0] = { ...rows[0], snap: early }; }
+      return rows;
+    };
+    const other = postgres(urlOf(e), { max: 1, onnotice: () => undefined });
+    const reader = captureReader(e);
+    const original = reader.run.bind(reader);
+    const gate = Promise.withResolvers<void>();
+    (reader as { run: unknown }).run = async (...a: Parameters<typeof original>) => { await gate.promise; return original(...a); };
+    try {
+      await sleep(600); // ticks: the reader has seen the capture and the unused loss count
+      early = String((await e.executeRaw<{ s: string }>('SELECT pg_current_snapshot()::text AS s'))[0]!.s);
+      const release = Promise.withResolvers<void>(); const bumped = Promise.withResolvers<void>();
+      // The losing transaction: it takes its xid after `early`, records a loss, and stays open.
+      const losing = other.begin(async (t) => { await t.unsafe('SELECT pg_current_xact_id()'); await t.unsafe(`SELECT nextval('${CAPTURE_LOST}')`); bumped.resolve(); await release.promise; });
+      await bumped.promise;
+      await sleep(600); // the swapped tick, then later marks taken while the losing transaction is open
+      expect(swapped).toBe(true);
+      await wrapped.putPage(SLUG, page('sampled'));
+      release.resolve(); await losing;
+      gate.resolve();
+      await sampler.settle(15_000);
+      expect(events.map(reason)).toEqual(['capture_gap']);
+    } finally {
+      proto.executeRaw = real;
+      gate.resolve();
+      await other.end({ timeout: 5 });
       await closeCaptureReaders();
       await removeCaptureHooks(e, d);
     }
