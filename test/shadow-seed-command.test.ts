@@ -391,6 +391,52 @@ describe('--restart', () => {
   });
 });
 
+describe('--restart when the marks transaction fails after the store was renamed away', () => {
+  /**
+   * The primary whose transaction commits its work, then loses the connection when that work renamed the store away
+   * (the sizing reads use transactions too; they are left alone).
+   */
+  const commitLost = (storePath: string): BrainEngine => Object.create(view(primary), {
+    transaction: { value: async (fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => {
+      const had = existsSync(storePath);
+      const result = await primary.transaction(fn, opts as never);
+      if (!had || existsSync(storePath)) return result;
+      throw Object.assign(new Error('connection terminated'), { code: 'CONNECTION_CLOSED' });
+    } },
+  }) as BrainEngine;
+
+  withAddon('--json reports the removal as the effect and the plain seed as the next step, not another --restart', async () => {
+    let storePath: string | null = null;
+    await inHome(async (dir, run) => {
+      let fire: (() => void) | null = null;
+      const first = await run(['seed'], { seed: { onSignal: h => { fire = h; return () => { fire = null; }; }, exit: () => undefined, pieceOptions: { faults: { afterImport: () => { fire?.(); } } } } });
+      expect(first.code).toBe(130);
+      expect(existsSync(join(dir, 'store'))).toBe(true);
+      storePath = join(dir, 'store');
+      const r = await run(['seed', '--restart', '--json']);
+      expect(r.code).toBe(1);
+      // The partial store and its progress are really gone.
+      expect(existsSync(join(dir, 'store'))).toBe(false);
+      expect(existsSync(join(dir, 'seed-progress.json'))).toBe(false);
+      expect(readdirSync(dir).filter(f => f.includes('.deleting-'))).toEqual([]);
+      const doc = JSON.parse(r.out) as { ok: boolean; error: { code: string; suggestion: string }; seed: { fix: string; detail?: unknown; effects: { confirmed: string[]; unknown: string[] } } };
+      expect(doc.ok).toBe(false);
+      expect(doc.error.code).toBe('seed_refused');
+      const effects = doc.seed.effects.confirmed.join('\n');
+      expect(effects).not.toContain('nothing was changed');
+      expect(effects).toContain('partial Rust store');
+      expect(effects).toContain('removed');
+      for (const next of [doc.error.suggestion, doc.seed.fix]) {
+        expect(next).toContain('gbrain engine shadow seed');
+        expect(next).not.toContain('--restart');
+      }
+      storePath = null;
+      const again = await run(['seed']);
+      expect(again.code).toBe(0);
+    }, () => (storePath ? commitLost(storePath) : view(primary)));
+  });
+});
+
 describe('--restart while marks access changes', () => {
   /** The primary with the marks check answering denied once `denied()` is true, for the top-level read and for transactions. */
   const flipping = (denied: () => boolean): BrainEngine => {
@@ -453,7 +499,7 @@ describe('clearPartialStore when the marks guard fails after the rename', () => 
     const { dir, closed, open } = partial();
     const lines: string[] = [];
     const commitLost = async (commit: () => void): Promise<void> => { commit(); throw Object.assign(new Error('connection terminated'), { code: 'CONNECTION_CLOSED' }); };
-    expect(await clearPartialStore(dir, {}, open, l => lines.push(l), commitLost)).toBe(false);
+    expect(await clearPartialStore(dir, {}, open, l => lines.push(l), commitLost)).toBe('removed_then_failed');
     expect(closed()).toBe(true);
     expect(readdirSync(dir).filter(f => f.includes('.deleting-'))).toEqual([]); // no stranded store
     expect(existsSync(join(dir, 'store'))).toBe(false);

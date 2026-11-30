@@ -152,10 +152,10 @@ class SeedRun {
    * A refusal that already printed its one stderr line: in `--json` it also writes the same envelope a typed stop does, so
    * automation reads the reason and the next step instead of an empty stdout. Exit code 1.
    */
-  private refuse(reason: SeedRefusalReason, fix: string, detail: Record<string, unknown> = {}): number {
+  private refuse(reason: SeedRefusalReason, fix: string, detail: Record<string, unknown> = {}, confirmed: string[] = ['nothing was changed']): number {
     if (this.a.json) {
       const message = this.lastErr.replace(/^engine shadow: /, '').replace(/ Nothing was written\.$/, '');
-      this.deps.out(JSON.stringify({ ok: false, error: { code: 'seed_refused', reason, message, suggestion: fix }, seed: this.envelope({ code: 'seed_refused', reason, message, fix, detail, effects: { confirmed: ['nothing was changed'], unknown: [] } }) }, null, 2));
+      this.deps.out(JSON.stringify({ ok: false, error: { code: 'seed_refused', reason, message, suggestion: fix }, seed: this.envelope({ code: 'seed_refused', reason, message, fix, detail, effects: { confirmed, unknown: [] } }) }, null, 2));
     }
     return 1;
   }
@@ -348,7 +348,11 @@ class SeedRun {
           commit();
         }, { readOnly: true });
       };
-      if (!(await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, l => this.err(l), underMarksLock))) return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
+      const cleared = await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, l => this.err(l), underMarksLock);
+      // The deletion stood but a later step failed: say what was really removed, and send the caller to the plain seed (a
+      // second --restart would find no store to restart).
+      if (cleared === 'removed_then_failed') return this.refuse('restart_refused', 'Run gbrain engine shadow seed to start the seed again from the beginning.', { store_removed: true }, ['the partial Rust store was removed', 'the seed progress file was removed']);
+      if (cleared === 'refused') return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
       removeSeedProgress(this.brain.dir);
       removeSeedIncomplete(this.brain.dir);
     }
@@ -658,22 +662,27 @@ function restartMarksUnreadable(): SeedStop {
     { phase: 'restart', relation: 'owner_only_marks' }, 'owner_only_marks_unreadable');
 }
 
+/** What `clearPartialStore` did to the partial store. */
+export type ClearPartialResult = 'cleared' | 'refused' | 'removed_then_failed';
+
 /**
  * Deletes the partial Rust store a stopped seed left (`--restart`). It opens the store first, so it holds the store's
  * lock: a store another process holds, or one this build cannot read, is refused and left alone. Holding the lock it
  * checks again that no seed.json exists and that shadow mode is off, then renames the store away (the lock moves with it)
- * and deletes the renamed copy. Returns false after printing a refusal; nothing is deleted then.
+ * and deletes the renamed copy. Returns 'cleared' when the partial store is gone (or there was none). Returns 'refused'
+ * after printing a refusal when nothing was deleted. Returns 'removed_then_failed' when the store was already renamed
+ * away and removed before a later step failed, so the caller does not report that nothing changed.
  */
 export async function clearPartialStore(
   dir: string, addon: object, openStore: (addon: object, storePath: string) => Promise<{ close(): Promise<void> }>, err: (l: string) => void,
   /** Runs `commit` (the rename and the progress removal) while it holds what keeps the primary's marks policy still; it may refuse by throwing. */
   guarded: (commit: () => void) => Promise<void> = async commit => commit(),
-): Promise<boolean> {
+): Promise<ClearPartialResult> {
   const storePath = join(dir, 'store');
-  if (!existsSync(storePath)) return true;
+  if (!existsSync(storePath)) return 'cleared';
   if (lstatSync(storePath).isSymbolicLink()) {
     err('engine shadow: --restart deleted nothing: the Rust store path is a symbolic link, and a restart would leave the data it points to. Move the link aside yourself, then run --restart again.');
-    return false;
+    return 'refused';
   }
   let probe: { close(): Promise<void> };
   try {
@@ -683,17 +692,17 @@ export async function clearPartialStore(
     err(code === 'rust_store_locked'
       ? 'engine shadow: --restart deleted nothing: another process holds the Rust store (stop shadow mode with gbrain engine shadow stop and wait 30 seconds, or let a running seed, reconcile or drill finish, then run --restart again).'
       : `engine shadow: --restart deleted nothing: the Rust store did not open (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed'}). To delete every shadow file instead, run gbrain engine shadow stop --delete.`);
-    return false;
+    return 'refused';
   }
   let removed: string | null = null;
   try {
     if (existsSync(seedRecordPath(dir))) {
       err('engine shadow: --restart deleted nothing: a seed finished while it waited (seed.json exists). To replace it, run gbrain engine shadow seed --reseed (a preview).');
-      return false;
+      return 'refused';
     }
     if (readShadowState(dir)?.enabled) {
       err('engine shadow: --restart deleted nothing: shadow mode was turned on while it waited. Stop it first (gbrain engine shadow stop).');
-      return false;
+      return 'refused';
     }
     const gone = `${storePath}.deleting-${process.pid}-${Date.now()}`;
     try {
@@ -706,14 +715,14 @@ export async function clearPartialStore(
       rmSync(removed, { recursive: true, force: true });
       const code = (e as { code?: unknown } | null)?.code;
       err(`engine shadow: --restart removed the partial Rust store and its progress, then failed (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'restart_failed'}); nothing is left to resume. The next seed starts from the beginning: run gbrain engine shadow seed again.`);
-      return false;
+      return 'removed_then_failed';
     }
   } finally {
     await probe.close().catch(() => undefined);
   }
   if (removed) rmSync(removed, { recursive: true, force: true });
   err('engine shadow: --restart deleted the partial Rust store that a stopped seed left; the seed starts again from the beginning.');
-  return true;
+  return 'cleared';
 }
 
 /** `start`'s check: a seed that did not finish refuses, with the reason and the next step. Null when start may go on. */
