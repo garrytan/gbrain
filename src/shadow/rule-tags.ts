@@ -14,6 +14,9 @@
  * - Keep each tag on its own line with the comment line above it, so two branches that change different areas merge with
  *   no conflict (test/shadow-adapter-identity.test.ts checks that).
  * - A new area gets its own commented line at the end, with the tag of the change that adds it (never 'base').
+ * - Code the adapter calls but that is not an adapter file does not move the identity by itself. The main case is
+ *   `rowToSearchResult` in src/core/utils.ts, which shapes every keyword search row (score and fields) the shadow compares.
+ *   When you change what such a shared mapper returns for a shadow read, change the tag of the area it feeds ('search' for it).
  */
 export const SHADOW_RULE_TAGS: Readonly<Record<string, string>> = {
   // Read compares: which reads are compared, and when a read counts as comparable.

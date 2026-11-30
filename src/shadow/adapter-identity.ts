@@ -63,6 +63,10 @@ export function runtimeAdapterDigests(): ReadonlyArray<readonly [string, string]
 }
 
 let memo: string | undefined;
+/** True once this process has fixed its adapter version (the shadow child does that when it starts). */
+export function adapterVersionPinned(): boolean {
+  return memo !== undefined;
+}
 /** This process's adapter version, computed once (on first use, not at startup) from {@link runtimeAdapterDigests} and the rule tags. */
 export function shadowAdapterVersion(): string {
   memo ??= computeAdapterVersion(runtimeAdapterDigests());

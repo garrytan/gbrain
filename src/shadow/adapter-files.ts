@@ -13,11 +13,18 @@ const lf = (text: string): string => text.replace(/\r\n/g, '\n');
 /** The rust-engine directory of this source tree (`src/core/rust-engine`). Inside a compiled binary it is not on disk. */
 export const RUST_ENGINE_DIR = join(import.meta.dir, '..', 'core', 'rust-engine');
 
+/**
+ * The adapter source files in `dir`: regular files named `*.ts`, not hidden. An editor's lock or swap entry (a dangling
+ * `.#pages.ts` symlink, `.pages.ts.swp`) is not source, and reading it would fail the whole identity.
+ */
+const sourceNames = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith('.ts') && !e.name.startsWith('.')).map((e) => e.name);
+
 /** The adapter file paths under `dir`, relative to it, in path order. */
 export function adapterFilePaths(dir: string = RUST_ENGINE_DIR): string[] {
-  const members = readdirSync(join(dir, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`);
+  const members = sourceNames(join(dir, 'store-members')).map((n) => `store-members/${n}`);
   // members/*.ts are the capability maps members.ts is built from (which member refuses with which capability).
-  const memberMaps = readdirSync(join(dir, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`);
+  const memberMaps = sourceNames(join(dir, 'members')).map((n) => `members/${n}`);
   // chunk-input.ts picks the embedding model written with each chunk; store-errors.ts maps native rejections to engine
   // errors; store.ts holds the follower and reconcile calls into the addon (what the shadow store holds and follows).
   return [...members, ...memberMaps, 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts'].sort();
