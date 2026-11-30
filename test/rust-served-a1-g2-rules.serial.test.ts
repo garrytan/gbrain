@@ -27,7 +27,7 @@
  *      cancelled, or past its deadline, while the server still resolves its store never runs; a call that reuses the id
  *      of a running held-transaction call (a held-transaction call, an ordinary call, a replay of a stored request, or a
  *      transaction frame) is refused (`duplicate_id`), and the running call still stops on a cancel frame or a closed
- *      connection;
+ *      connection; a call in a held transaction that reuses the id of a running ordinary call is refused the same way;
  *    - the backlinks target check refuses a slug of more than 4096 bytes, reads a repeated source once, and reads its
  *      pages at most 1024 refs and 1 MiB of slugs at a time, stopping when the call is cancelled;
  *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
@@ -41,7 +41,8 @@
  *    a repeated source once per repeat; that keeps reading batches for a cancelled call, in a held transaction too; that
  *    answers a private page in the trash as a readable one; that sends a backlinks target check unbounded; that ends a
  *    held-transaction call with a far deadline at once; that runs a held-transaction call cancelled, or past its deadline,
- *    before it started; or that lets a reused call id take a running held-transaction call's cancel.
+ *    before it started; or that lets a reused call id (a call, a replay or a transaction frame) answer for a running
+ *    held-transaction call or take its cancel, or a held-transaction call reuse a running ordinary call's id.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client); the local answers are the owner's own calls.
  */
@@ -497,6 +498,41 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     const dup = 'owner_ipc_protocol:duplicate_id';
     const refused = { dup, plain: dup, replay: dup, control: dup, calls: 1 };
     expect(seen).toEqual({ cancel: refused, close: refused });
+  });
+
+  test('a call in a held transaction that reuses the id of a running ordinary call is refused', async () => {
+    const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    let entered!: () => void;
+    const first = new Promise<void>(r => { entered = r; });
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      calls += 1;
+      const answer = await orig(...args);
+      if (calls === 1) { entered(); await gate; }
+      return answer;
+    }) as never);
+    const p = await rawPeer();
+    try {
+      p.send({ t: 'hello', v: 3, version: 3, caps: ['txn'], auth: { scheme: 'bearer', token: TOKEN } });
+      expect((await p.next()).t).toBe('hello');
+      p.send({ t: 'txn', id: 1, op: 'begin' });
+      const ref = (await p.next()).value as string;
+      const frame = { t: 'call', id: 9, member: 'readPrivateOnlySlugs', args: encodeValue([long, { sourceIds: ['default', ...BULK] }]),
+        remote: true, access: encodeValue(WORLD), claim: BULK_CLAIM };
+      p.send(frame);
+      await first;
+      p.send({ ...frame, txn: ref });
+      const got = await withTimeout(p.next(), 2000);
+      const error: { code?: string; reason?: string } = typeof got === 'string' ? { code: got } : got.ok === false ? errorOf(got) : { code: 'ok' };
+      expect(`${error.code}:${error.reason}`).toBe('owner_ipc_protocol:duplicate_id');
+    } finally {
+      release();
+      spy.mockRestore();
+      p.socket.destroy();
+    }
   });
 
   test('a call in a transaction the caller holds whose deadline passes while its store opens never runs', async () => {
