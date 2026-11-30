@@ -624,7 +624,7 @@ fn rows_store(primary_held: bool) -> Rows {
         .map(|(n, name)| {
             de(json!({
                 "page_id": page_id, "row_num": n + 1, "claim": format!("heron {name}"),
-                "kind": "take", "holder": "garry", "weight": 0.5, "active": true,
+                "kind": "take", "holder": "alice-example", "weight": 0.5, "active": true,
             }))
         })
         .collect();

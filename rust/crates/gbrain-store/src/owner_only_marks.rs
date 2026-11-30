@@ -106,7 +106,7 @@ const ROW_SECURITY: &str = "row_security";
 /// held record and the marks of facts, takes and timeline entries. A store seeded by older code holds `1` (global marks and
 /// the held record, but it dropped the marks of rows) or nothing (it dropped all of them), so its mark state cannot be
 /// trusted open. Not under the mark prefix, so `any_marked` does not see it.
-pub(crate) const MIRROR_STAMP: &str = "owner_only_mirror";
+pub(crate) const MIRROR_MARKER: &str = "owner_only_mirror";
 
 /// The marker value a seed of this build writes.
 pub(crate) const MIRROR_VERSION: &[u8] = b"2";
@@ -121,7 +121,7 @@ pub(crate) fn mirror_gap(read: &dyn KvRead) -> Result<Option<String>> {
     if read.get(&keys::meta(crate::seed::MANIFEST))?.is_none() {
         return Ok(None);
     }
-    Ok(match read.get(&keys::meta(MIRROR_STAMP))? {
+    Ok(match read.get(&keys::meta(MIRROR_MARKER))? {
         None => Some("absent".to_owned()),
         Some(v) if v == MIRROR_VERSION => None,
         Some(v) => Some(format!("{:?}", String::from_utf8_lossy(&v))),

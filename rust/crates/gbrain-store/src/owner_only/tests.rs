@@ -5,7 +5,7 @@ use crate::Store;
 use crate::error::SHADOW_RESEED_REQUIRED;
 use crate::keys;
 use crate::keyword::KeywordOptions;
-use crate::owner_only_marks::MIRROR_STAMP;
+use crate::owner_only_marks::MIRROR_MARKER;
 use serde_json::{Value, json};
 
 const SEED: &str = "seed-1";
@@ -33,7 +33,7 @@ fn seeded_store() -> Store {
 
 /// Sets the mirror marker: `None` removes it, as a seed of the oldest code left it.
 fn set_marker(s: &Store, value: Option<&[u8]>) {
-    let key = keys::meta(MIRROR_STAMP);
+    let key = keys::meta(MIRROR_MARKER);
     s.write(|tx| match value {
         Some(v) => tx.put(&key, v),
         None => tx.delete(&key),

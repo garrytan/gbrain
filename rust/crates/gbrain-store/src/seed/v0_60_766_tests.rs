@@ -320,7 +320,7 @@ fn dump(read: &dyn KvRead) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// with different ids: the brain id, the clocks, the record file's own counters, and the shared
 /// skill catalog's random token secret (`x 0x04`), which a fresh store writes and an older store
 /// gets the first time it is read (`Store::shared_skill_token_secret`), and the stamp a new seed writes
-/// (`owner_only_marks::MIRROR_STAMP`), which an old seed never wrote.
+/// (`owner_only_marks::MIRROR_MARKER`), which an old seed never wrote.
 fn volatile(key: &[u8]) -> bool {
     [
         b"Mformat".as_slice(),
