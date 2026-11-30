@@ -116,6 +116,8 @@ def test_a_reader_refusal_keeps_the_prompt_it_was_sent(tmp_path, stub_models, sh
     rows = _answers(d).values()
     assert rows and all(r["error"].startswith("reader refusal") for r in rows)
     assert all(r["final_prompt"] for r in rows)
+    assert all(r["inserted_kind"] == "rendered" and r["inserted_context"] == r["rendered_context"] for r in rows)
+    assert all(r["inserted_tokens_cl100k"] > 0 for r in rows)
 
 
 def _fail_rows(source, keep_prompt=False):

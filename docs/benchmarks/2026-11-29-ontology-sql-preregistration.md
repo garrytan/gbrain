@@ -385,6 +385,12 @@ build, then stopped on setup failures (R111). No counted cell has run. Its findi
    database and question text, so these refused, and C1 and AO ran nothing on FDABench. A row that matches several
    questions now narrows to the one with the same question id (NVIDIA's `fdabench-FDA0805` is our
    `fdabench-lite-FDA0805`). Anything still ambiguous refuses, as before.
+6. **A reader refusal counts the context it was sent.** In the BEAM pilot, Opus refused (Anthropic `stop_reason:
+   refusal`) 9, 7 and 11 of 40 answers in the AO-graph, AO-vector and gbrain cells. These refusals are scored as answers
+   and reported as their own outcome. The harness had recorded their delivered context as 0 tokens, even though the
+   context was sent, and that dragged the delivered-context gate's mean below its band. Each refusal now records the
+   context its prompt carried. Recounted from the pilot's receipts, the AO-graph and AO-vector cells pass the gate
+   (means 7,951 and 7,929, p95 7,997 and 7,993 against 8,000 ± 10%).
 
 The pilot continues at the commit that carries this amendment, under the same pilot window.
 
