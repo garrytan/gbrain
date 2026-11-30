@@ -44,6 +44,8 @@ export interface ShadowSink {
   active(): boolean;
   /** Notes one call of a qualifying write member (write-bar.ts): criterion 5's bar counts every call, compared or not. */
   noteWrite?(op: string, inTransaction?: boolean): void;
+  /** Whether `noteWrite` counts now; a sink without it counts while `active()`. A quiet sink (the warm lane's) turns its reads off but keeps counting writes. */
+  writesActive?(): boolean;
 }
 
 export interface ShadowWrapperOptions {
@@ -286,6 +288,9 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
   return view;
 }
 
+/** Whether the sink's write meter counts now (`ShadowSink.writesActive`, else `active`). */
+const writesOn = (sink: ShadowSink): boolean => (sink.writesActive ? sink.writesActive() : sink.active());
+
 function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: ShadowWrapperOptions, inTransaction: boolean, frame: Frame | null, txWrites: TxWrites | null): E {
   const random = opts.random ?? Math.random;
   const now = opts.now ?? (() => performance.now());
@@ -480,17 +485,26 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
 
   /**
    * The warm single-write lane (`withReservedConnection`'s connection, whose `transaction` the persistence consumer lends to its writers): the transaction it
-   * opens is handed the sampler's scope exactly like `transaction`, so a page write in it is compared on the same fail-closed rules. Only the sampler: reads, follow and
-   * the writer observer stay as they were for it (the inactive sink passes reads through). The caller's options, `pipelineFirst` included, go through untouched and nothing
-   * is sent before the first statement, so the preimage reads can only follow it.
+   * opens is handed the sampler's scope exactly like `transaction`, so a page write in it is compared on the same fail-closed rules. Reads, follow and the writer
+   * observer stay as they were for it (the quiet sink passes reads through); the write meter still counts each qualifying write (`countWrite`), with or without a
+   * sampler, so criterion 5's bar sees every call. The caller's options, `pipelineFirst` included, go through untouched and nothing is sent before the first statement,
+   * so the preimage reads can only follow it.
    */
   const laneConnection = (conn: any): unknown => {
-    if (!opts.writes || !conn || typeof conn.transaction !== 'function') return conn;
+    if (!conn || typeof conn.transaction !== 'function') return conn;
     const quiet = { ...opts, follow: undefined, onCommittedWrite: undefined };
-    const quietSink: ShadowSink = { ...sink, active: () => false };
+    // Every other member reads through to the sink itself, its own receiver kept (a class sink's `noteWrite` counts on the sink, not on a copy).
+    // The proxy's target is an empty object, never the sink: a frozen sink's own methods could not be replaced by bound copies (a proxy invariant).
+    const quietSink = new Proxy({} as ShadowSink, { get: (_, prop) => {
+      if (prop === 'active') return () => false;
+      if (prop === 'writesActive') return () => writesOn(sink);
+      const value = Reflect.get(sink, prop, sink);
+      return typeof value === 'function' ? value.bind(sink) : value;
+    } });
     return new Proxy(conn, { get: (target, prop) => (prop !== 'transaction' ? Reflect.get(target, prop, target) : function laneTransaction(callback: unknown, ...rest: unknown[]) {
       if (typeof callback !== 'function') return target.transaction(callback, ...rest);
-      const scope = opts.writes!.scope(engine, { followed: false }); // the lane's writes are not published to the follower: they do not move the write counter
+      // Not published to the follower (`followed: false`): the follower's generation counter does not move for the lane. With no sampler there is no scope to compare.
+      const scope = opts.writes?.scope(engine, { followed: false });
       const writes: TxWrites = { wrote: false, scope, nested: false, path: [] };
       return committed(target.transaction((tx: BrainEngine) => beforeCommit(drained(() => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, quietSink, quiet, true, null, writes) : tx), scope, undefined, true), tx, scope), ...rest), scope);
     }) });
@@ -507,7 +521,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
 
   /** Counts each call of a qualifying write (outside or inside a transaction) on the write meter; never fails the call. */
   const countWrite = (name: string, fn: Function): Function => function shadowCountedWrite(this: unknown, ...args: unknown[]) {
-    try { if (sink.active()) sink.noteWrite?.(name, inTransaction); } catch { /* the shadow never fails a call */ }
+    try { if (writesOn(sink)) sink.noteWrite?.(name, inTransaction); } catch { /* the shadow never fails a call */ }
     return fn.apply(this, args);
   };
 
@@ -523,7 +537,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     if (opts.writes && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = opts.writes.wrap(prop, wrapped, { engine, inTransaction, mayWrite, scope, nested: txWrites?.nested });
     if (opts.onCommittedWrite && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = wrapObserved(prop, wrapped);
     if (scope || txWrites?.lane) wrapped = held(prop, wrapped, scope, txWrites?.lane);
-    if (prop === 'withReservedConnection' && opts.writes && !inTransaction) { const reserved = wrapped; wrapped = function laneReserved(this: unknown, callback: unknown, ...rest: unknown[]) { return reserved.call(this, typeof callback === 'function' ? (conn: unknown) => (callback as (conn: unknown) => unknown)(laneConnection(conn)) : callback, ...rest); }; }
+    if (prop === 'withReservedConnection' && (opts.writes || sink.noteWrite) && !inTransaction) { const reserved = wrapped; wrapped = function laneReserved(this: unknown, callback: unknown, ...rest: unknown[]) { return reserved.call(this, typeof callback === 'function' ? (conn: unknown) => (callback as (conn: unknown) => unknown)(laneConnection(conn)) : callback, ...rest); }; }
     if (sink.noteWrite && typeof prop === 'string' && QUALIFYING_WRITE_OPS.has(prop)) wrapped = countWrite(prop, wrapped);
     return wrapped;
   };

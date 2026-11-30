@@ -304,7 +304,7 @@ never a pass. With no shadow running, every criterion is `missing`.
    least equal to PGLite and Postgres under the default ranker); vector recall@10 at least 0.98 and at least the
    primary's.
 5. Zero unexplained differences on at least the brain's own write bar of compared writes:
-   `min(1000, max(100, window x W))`. The window is criterion 1's shadow minimum in force (5 days while the opt-in
+   `min(1000, max(100, window x W, K))`. The window is criterion 1's shadow minimum in force (5 days while the opt-in
    override applies, until the end of Tue 2026-12-08 PST; 14 days after). W is the brain's qualifying writes a day
    (`putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`), from the shadow's own call counts with
    sampled-out calls included, over the window (a shorter call history is scaled to a per-day rate). The plan names
@@ -322,6 +322,24 @@ never a pass. With no shadow running, every criterion is `missing`.
    `write_bar_unreachable` when none was compared. When the brain's call history counts fewer qualifying writes than
    were compared (no write-usage file yet, or one that began late), `write_bar_not_reached` says the call history is
    missing writes and gives no day estimate. The bar is never lowered and an uncompared write never counts.
+   W counts the writes of the warm single-write transaction too (on Postgres, a writer claim sends most page writes
+   there), with or without a write sampler. Call counts saved by an earlier gbrain could miss those writes and read low,
+   so W reads only count lines this version marks, and the call history starts at the first marked line. K is every
+   qualifying write the window's lines count, the earlier counter's lines from before the first marked line included,
+   scaled to the window over the days since the first line of any kind (as the earlier counter scaled its history):
+   those lines may read low, so they never feed W, but the writes they do count are known, and the bar is never below
+   them (up to the cap). While the
+   window still holds a line from the earlier counter written after that point (an older gbrain process still serving
+   the brain), or holds only earlier lines, criterion 5 is `missing` (no evidence). An older process that writes only in
+   the warm transaction leaves no line at all, so the writer evidence covers it too: when a writer whose row has no
+   `write_protocol`, or one below 3, was seen writing inside the window (or less than 10 minutes before it) and not more than 10 minutes before the first
+   marked line (a writer's row refreshes at most every 10 minutes, so its last writes can follow its last time seen; on
+   Postgres, the trigger's session record counts as seen), criterion 5 is `missing` the same way. A writing session that
+   no row of this version claimed and no older row names, or a writer trigger coverage gap, names no build, so its writes
+   may be uncounted: it keeps criterion 5 `missing` while it is inside the window (a session with the 10-minute slack, a
+   gap at the time it was recorded), before the first marked line too. Restart every gbrain
+   process on the brain onto this version; the check opens once those lines and that time are older than the window.
+   A known unexplained difference still fails criterion 5 while the bar cannot be trusted.
    **A criterion 5 pass covers the pilot page and link writes only.** For a sampled
    `putPage`, `deletePage`, `addLink`, `addLinksBatch` or `removeLink`, shadow mode copies the rows the write touches from
    your brain, applies the same write to a throwaway Rust store built from that copy (never the live shadow store, never
@@ -427,7 +445,7 @@ never a pass. With no shadow running, every criterion is `missing`.
 11. Eligibility: exactly one observed writer host in the last 7 days with no unknown write path (zero observed hosts
     is no evidence, `writer_coverage_unknown`, never "one host"), a personal brain (not a mounted team brain), and a
     shadow host on a preview target. An observed writer since the current evidence epoch began (less the 10 minute refresh slack; the 7-day window does not cut it off, however long the epoch runs; an epoch manifest that is there and cannot be read counts as an unknown write path too, while no manifest at all means no epoch yet)
-    whose row has no `write_protocol`, or one below this build's (2), was written by an older build that keeps no
+    whose row has no `write_protocol`, or one below 2, was written by an older build that keeps no
     per-session record of write samples, so its lost samples cannot be shown to be recorded: it counts as an unknown
     write path (`legacy_write_writers`). The column is added by an additive migration (nullable, no default, no
     backfill); a brain where it has not run yet cannot read the evidence, so the swap refuses until it has.
