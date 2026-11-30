@@ -204,15 +204,15 @@ export async function importFiles(engine: BrainEngine, opts: ImportFilesOpts): P
     if (d.status === 'written' || d.status === 'unchanged' || d.status === 'accepted' || d.status === 'kept') imported.add(d.harness + SEP + d.conversation_key_hash);
     if (d.status === 'held') held.push({ harness: d.harness, day: d.day, code: d.code ?? 'held' });
   }
-  const withRow = new Set(run.days.filter(d => d.harness !== 'index' && SETTLED.has(d.status)).map(d => d.harness + SEP + d.conversation_key_hash));
+  const settled = new Set(run.days.filter(d => d.harness !== 'index' && SETTLED.has(d.status)).map(d => d.harness + SEP + d.conversation_key_hash + SEP + d.day));
   const deferredDays = new Set(run.deferred_days);
   const ledger = new Map((await readArchiveLedger(engine, run.source_id)).map(e => [e.harness + SEP + e.conversation_key_hash + SEP + e.day, e]));
   let deferred = opts.files.filter(f => !seen.parsed.has(f.path)).length;
   for (const [k, days] of seen.days) {
     const key = conversationKey(k);
-    const inWindow = days.filter(d => d >= run.from && d <= run.to);
-    if (!inWindow.length || withRow.has(key)) continue;
-    const archived = !inWindow.some(d => deferredDays.has(d)) && inWindow.every(d => { const e = ledger.get(key + SEP + d); return !!e?.hash && e.complete && !e.held; });
+    const rest = days.filter(d => d >= run.from && d <= run.to && !settled.has(key + SEP + d));
+    if (!rest.length) continue;
+    const archived = !rest.some(d => deferredDays.has(d)) && rest.every(d => { const e = ledger.get(key + SEP + d); return !!e?.hash && e.complete && !e.held; });
     if (archived) imported.add(key);
     else deferred++;
   }
@@ -264,15 +264,17 @@ async function linksEffect(engine: BrainEngine, run: ArchiveRunResult, opts: Imp
 // The onboarding door: its own preview identity and decision record.
 
 export const ONBOARD_IMPORT_KEY = 'onboarding.propose_import';
-export interface OnboardDecision { id: string; preview_id: string; days: number; from: string; to: string; source_id: string; files: HistoryFileRef[]; created_at: string; expires_at: string; consumed_at?: string }
+export interface OnboardDecision { id: string; preview_id: string; days: number; from: string; to: string; source_id: string; files: HistoryFileRef[]; created_at: string; expires_at: string; consumed_at?: string; dir?: string }
 export interface OnboardImportRecord { version: 1; pending?: OnboardDecision; last?: { decision_id?: string; at: string; status: string; sessions_imported: number; from: string; to: string } }
 export interface OnboardPreview {
-  days: number; from: string; to: string; source_id: string; preview_id: string; sessions: number; bytes: number;
+  days: number; from: string; to: string; source_id: string; preview_id: string; sessions: number; bytes: number; dir?: string;
   found: { sessions: number; oversized: number; capped: number }; harnesses: Discovery['per']; files: HistoryFileRef[]; model_calls: 0;
 }
 export type OnboardImportStatus = 'imported' | 'partial' | 'accepted' | 'nothing_found' | 'consumed' | 'running';
 export interface OnboardImportResult extends Omit<ImportOutcome, 'projects' | 'links' | 'write_mode'> {
   status: OnboardImportStatus; exit: 0 | 10; source_id: string; from: string; to: string; decision_id?: string; links: LinksEffect | null; write_mode?: ArchiveRunResult['write_mode'];
+  /** The window and history folder the owner agreed to, for a retry that reads the same sessions. */
+  days?: number; dir?: string;
 }
 
 const BLOCKER_TEXT: Record<OnboardBlocker, string> = {
@@ -334,6 +336,7 @@ export async function previewOnboardImport(engine: BrainEngine, opts: { days: nu
   return {
     days, from, to, source_id: sourceId, preview_id: sha(JSON.stringify(['onboard', sourceId, from, to, files.map(f => f.harness + SEP + f.path)])).slice(0, 16),
     sessions: files.length, bytes: found.bytes, found: { sessions: found.admitted.length, oversized: found.oversized, capped: found.capped }, harnesses: found.per, files, model_calls: 0,
+    ...(opts.dir ? { dir: opts.dir } : {}),
   };
 }
 
@@ -342,6 +345,7 @@ export async function offerOnboardImport(engine: BrainEngine, preview: OnboardPr
   const decision: OnboardDecision = {
     id: randomUUID().slice(0, 13), preview_id: preview.preview_id, days: preview.days, from: preview.from, to: preview.to, source_id: preview.source_id,
     files: preview.files, created_at: now.toISOString(), expires_at: new Date(now.getTime() + HISTORY_DECISION_TTL_MS).toISOString(),
+    ...(preview.dir ? { dir: preview.dir } : {}),
   };
   await updateRecord(engine, r => ({ ...r, pending: decision }));
   return decision;
@@ -383,6 +387,7 @@ export async function runOnboardImport(engine: BrainEngine, opts: {
   const sourceId = await configuredSource(engine);
   let files: HistoryFileRef[];
   let window: { from: string; to: string };
+  let agreed: { days: number; dir?: string };
   let decisionId: string | undefined;
   if (opts.decisionId) {
     const c = await claim(engine, opts.decisionId, now, sourceId);
@@ -394,12 +399,14 @@ export async function runOnboardImport(engine: BrainEngine, opts: {
       throw opError('onboard_import_decision_unavailable', 'The ' + c.decision.files.length + ' session file(s) decision ' + c.decision.id + ' previewed are no longer on disk; nothing was imported.', 'Run gbrain onboard --propose to preview the import again.');
     }
     window = { from: c.decision.from, to: c.decision.to };
+    agreed = { days: c.decision.days, ...(c.decision.dir ? { dir: c.decision.dir } : {}) };
     decisionId = c.decision.id;
   } else {
     files = opts.preview!.files;
     window = { from: opts.preview!.from, to: opts.preview!.to };
+    agreed = { days: opts.preview!.days, ...(opts.preview!.dir ? { dir: opts.preview!.dir } : {}) };
   }
-  const base = { exit: 0 as const, source_id: sourceId, ...window, ...(decisionId ? { decision_id: decisionId } : {}) };
+  const base = { exit: 0 as const, source_id: sourceId, ...window, ...agreed, ...(decisionId ? { decision_id: decisionId } : {}) };
   if (!files.length) return finish({ ...emptyOutcome(), ...base, status: 'nothing_found', links: null });
   try {
     const r = await importFiles(engine, {
