@@ -26,7 +26,7 @@ import { MANAGED_MODE_RELATIONS, managedRunGate, type ManagedRunGate } from '../
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
 import { dropGraduationFence, readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { resolveSyncPersistenceMode } from '../src/core/persistence/sync-authority.ts';
-import { runEngineSwap } from '../src/commands/engine-swap.ts';
+import { defaultStoreFence, runEngineSwap } from '../src/commands/engine-swap.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -501,7 +501,10 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
       const code = await withEnv({ GBRAIN_HOME: w.home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, async () => runEngineSwap(['--to', 'rust', '--resume', ...extra, '--json'], {
         openEngine: async () => Object.assign(Object.create(w.primary), { disconnect: async () => undefined }) as BrainEngine,
         readShadowStatus: async () => null, resolveBrain: () => 'host', env: { GBRAIN_SWAP_MANAGED: '1' }, home: '',
+        // The store fence (run.ts `verified`) opens the run's store with the addon this file built, as openRust does;
+        // the production default would look for an installed addon under the test's scratch GBRAIN_HOME.
         run: { brainInUse: () => false, addonCheck: async () => null, openRust,
+          storeFence: defaultStoreFence(w.deps.rustStore, { env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }),
           prober: async () => ({ effective_engine: 'rust', database_path: join(shadowDirFor(brainKey), 'store'), ok: true }) },
         out: t => { text += t; },
         writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); text = r.stdout ?? ''; return r.exitCode; },
