@@ -11,7 +11,7 @@
 import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 11;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 12;
 
 export interface LoaderConstants { home: string; libDir: string; statePath: string; logDir: string; gbrainBin: string; gbrainHomeEnv: string | null }
 

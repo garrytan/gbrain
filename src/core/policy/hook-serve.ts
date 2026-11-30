@@ -70,6 +70,24 @@ async function answerHook(engine: BrainEngine, config: GBrainConfig | null, req:
   return req.phase === 'pre' ? preTool(ctx, req, m, enforcement, now) : postTool(ctx, req, m, now);
 }
 
+/**
+ * gbrain policy test: what the pre hook would answer for this call now, read-only (no hold, no approval request). null
+ * when the call is unmapped or nothing is enforced, which the hook answers with no opinion.
+ */
+export async function previewPreTool(engine: BrainEngine, req: Pick<PolicyHookRequest, 'harness' | 'tool' | 'input'>, now = new Date()): Promise<{ mapped: MappedCall | null; enforced: boolean; answer: PolicyHookResponse }> {
+  const enforcement = await readEnforcement(engine);
+  const mapped = matchToolCall((await readToolMap(engine)).entries, req.tool, req.input);
+  if (!mapped || enforcement.mode !== 'enforced') return { mapped, enforced: enforcement.mode === 'enforced', answer: answer('none') };
+  const verb = mapped.effect.verb;
+  const a = await checkPolicy(engine, mapped.effect, ['owner', 'company'], { usage: usageLookup(engine, ledgerReader(false), now), enforcement, now });
+  const what = describeEffect(mapped.effect);
+  const result = a.exhausted ? answer('deny', { code: 'policy_budget_exhausted', verb, reason: 'policy_budget_exhausted: ' + budgetExhausted(req.tool, a.exhausted).message })
+    : a.decision === 'deny' ? answer('deny', { code: 'policy_denied', verb, reason: 'policy_denied: the ' + a.scope + ' agent policy denies ' + what + ' (rule ' + (a.rule_id ?? 'none') + ', revision ' + (a.policy_revision ?? 'none') + ').' })
+    : a.requires_approval || a.decision !== 'allow' ? answer('ask', { code: 'policy_ask', verb, reason: 'policy_ask: ' + a.reason + ' (' + what + ')' + (req.harness === 'codex' ? '; Codex blocks it with a one-time approval request the owner can approve, then the same call retried once runs' : '') + '.' })
+    : answer('none', { verb, ...(verb === 'spend' && mapped.effect.amount ? { reason: 'allowed; the hook holds ' + what + ' until the post hook settles it' } : {}) });
+  return { mapped, enforced: true, answer: result };
+}
+
 async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedCall, enforcement: Awaited<ReturnType<typeof readEnforcement>>, now: Date): Promise<PolicyHookResponse> {
   const verb = m.effect.verb;
   const a = await checkPolicy(ctx.engine, m.effect, ['owner', 'company'], { usage: usageLookup(ctx.engine, ledgerReader(false), now), enforcement, now });

@@ -15,8 +15,8 @@
  * when the marker was dropped, and identifies Codex groups. Nothing else in either file is touched. A harness reads its
  * hooks when a session starts, so a write takes effect in the next session (`restart`).
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { join, win32 } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, win32 } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { codexHookTrustHash } from '../bootstrap/codex-hooks.ts';
 import { appendCodexTomlTable, readCodexTomlTable, removeCodexTomlTable } from '../bootstrap/codex-toml.ts';
@@ -78,6 +78,9 @@ export function prefilterScript(): string {
     '# a first line #silent-until<tab><epoch second> until that second (then the map below it gates: the copy is stale).',
     'map=$1',
     'shift',
+    '# The liveness mark gbrain doctor reads: the harness ran this hook (policy_hook_silent after 7 days without one).',
+    'for last; do :; done',
+    'case "$last" in claude-code|codex) : > "${map%/*}/seen-$last" 2>/dev/null ;; esac',
     'input=$(cat) || exit 0',
     'if [ -f "$map" ]; then',
     '  table=$(cat "$map") || exit 0',
@@ -220,6 +223,30 @@ export function inspectPolicyHook(harness: PolicyHookHarness, paths: PolicyHookP
     if (stale.length) return { state: 'needs_retrust', path, detail: `Codex does not trust gbrain's ${stale.map(f => f.event).join(' and ')} hook; trust it in Codex's /hooks` };
   }
   return { state: 'active', path, detail: `policy hooks active in ${path}` };
+}
+
+export interface PolicyHookHealth {
+  harness: PolicyHookHarness;
+  /** The harness's own settings are on this machine, so it may run tool calls here. */
+  present: boolean;
+  state: PolicyHookState;
+  detail: string;
+  /** When the harness last ran the policy hook (the prefilter's liveness mark), or null. */
+  last_seen: string | null;
+  /** When gbrain policy setup last wrote the prefilter, or null. */
+  wired_at: string | null;
+}
+
+const mtimeIso = (path: string): string | null => { try { return statSync(path).mtime.toISOString(); } catch { return null; } }; // silent-read-ok: a missing mark reads as never, which doctor reports
+
+/** Each hook harness on this machine: whether it is there, what its hook state is and when it last ran the hook. */
+export function policyHookHealth(paths: PolicyHookPaths = {}): PolicyHookHealth[] {
+  return (['claude-code', 'codex'] as const).map(harness => {
+    const file = fileOf(harness, paths);
+    const present = existsSync(file) || existsSync(harness === 'codex' ? dirname(configOf(paths)) : dirname(file));
+    const seen = inspectPolicyHook(harness, paths);
+    return { harness, present, state: seen.state, detail: seen.detail, last_seen: mtimeIso(join(dirOf(paths), `seen-${harness}`)), wired_at: mtimeIso(prefilterScriptPath(dirOf(paths))) };
+  });
 }
 
 /** Remove both hooks and their Codex trust entries. The prefilter script stays (harmless without a hook). Never throws. */

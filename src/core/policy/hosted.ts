@@ -11,7 +11,7 @@
  * mapped call until a fetch succeeds.
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isThinClient, type GBrainConfig } from '../config.ts';
 import { policyDir, readServedFile, servedShapeProblem, writeServedSnapshot, type ServedSnapshot } from './served.ts';
@@ -63,6 +63,7 @@ export function refreshHostedPolicySoon(cfg: GBrainConfig | null, opts: { home?:
     try { if (now - statSync(stamp).mtimeMs < SPAWN_GAP_MS) return false; } catch { /* never started here */ }
     mkdirSync(policyDir(opts.home), { recursive: true, mode: 0o700 });
     writeFileSync(stamp, '', { mode: 0o600 });
+    utimesSync(stamp, now / 1000, now / 1000);
     (opts.spawnFn ?? spawnDetached)(selfArgv(['hook', 'policy-fetch']));
     return true;
   } catch {
