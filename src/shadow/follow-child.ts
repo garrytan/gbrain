@@ -145,11 +145,14 @@ export interface FollowChildOptions {
 
 /**
  * The rpc methods a queued call may be dropped for when the parent gave up on it: reads, whose answer only the
- * caller wanted. Every other method changes what the child records (a dirty relation, a revoked seal, a reset or replaced probe, a failed
- * check, rows written) and must still run after its caller timed out, or a veto the serving process already decided on
- * would be lost: a relationDirty queued behind a slow apply would leave a valid coverage watermark in place.
+ * caller wanted, and the interval rewrite. A timed-out replaceInterval fails its pass (nothing is restored and
+ * nothing is counted), so running it later would repair a row without any pass counting it; dropped, the next pass
+ * sees the same mismatch, repairs it and counts it. Every other method changes what the child records (a dirty
+ * relation, a revoked seal, a reset or replaced probe, a failed check, rows written) and must still run after its
+ * caller timed out, or a veto the serving process already decided on would be lost: a relationDirty queued behind
+ * a slow apply would leave a valid coverage watermark in place.
  */
-const CANCELLABLE_RPC: ReadonlySet<string> = new Set(['state', 'barrier', 'seedPlan', 'relationDigest', 'relationEntries']);
+const CANCELLABLE_RPC: ReadonlySet<string> = new Set(['state', 'barrier', 'seedPlan', 'relationDigest', 'relationEntries', 'replaceInterval']);
 
 /** A call waiting in the queue: when it was queued (wall clock for the record, monotonic for its wait), and whether the parent gave up on it (`cancel`). */
 interface Queued { wall: number; mono: number; cancelled: boolean }

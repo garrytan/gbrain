@@ -1316,6 +1316,24 @@ describe('a timed-out call that is still queued is cancelled, and every call lea
     expect(readFollowerFile(dir)!.probe.state).toBe('fail'); // never the earlier pass
   });
 
+  test('A4: a queued replaceInterval whose caller timed out is dropped, so the pass fails and the next pass repairs and counts the row again', async () => {
+    const hold = gate();
+    let intervals = 0;
+    const { child, lines, dir } = make({
+      replaceRelationRows: async () => { await hold.wait; return RESULT; },
+      replaceInterval: async () => { intervals += 1; return RESULT; },
+    });
+    child.handle(apply(1)); // a slow apply holds the queue
+    child.handle(rpc(2, 'replaceInterval', { relation: 'pages', generation: 1, rows: [], digests: [] }));
+    expect(child.queuedRpcCount()).toBe(1);
+    child.cancel(2); // the caller timed out waiting behind the apply, so its pass already failed and counted nothing
+    hold.open();
+    await child.close();
+    expect(intervals).toBe(0); // the rewrite did not run behind the failed pass's back
+    expect(resp(lines, 2)).toEqual([]);
+    expect(records(dir).filter((r) => r.kind === 'rpc').map((r) => [r.id, r.outcome])).toEqual([[2, 'cancelled']]);
+  });
+
   test('cancel of a call that is running, one that finished, an unknown id and a non-number: all ignored, and nothing is kept', async () => {
     const hold = gate();
     let started = false;
