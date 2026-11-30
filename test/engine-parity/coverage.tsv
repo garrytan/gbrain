@@ -1267,7 +1267,7 @@ readLiveSlugs	entity_reads	yes	2	no	yes	yes	serves
 readLivePageTypes	entity_reads	yes	1	no	yes	yes	serves
 readTrigramCandidates	entity_reads	yes	2	no	yes	yes	serves
 readPrefixCandidates	entity_reads	yes	3	no	yes	yes	serves
-readPrefixDirs	entity_reads	yes	2	no	yes	yes	serves
+readPrefixDirs	entity_reads	yes	3	no	yes	yes	serves
 readPrefixTitleMatches	entity_reads	yes	2	no	yes	yes	serves
 readNamedEntitySlugs	entity_reads	yes	2	no	yes	yes	serves
 findFuzzyEntityCandidates	entity_reads	yes	3	no	yes	yes	serves
