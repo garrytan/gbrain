@@ -201,7 +201,7 @@ describe('workersOfHome scans a /proc it can trust', () => {
     // Real /proc stat lines: the state follows the closing parenthesis of the name, and the flags field has PF_KTHREAD (0x200000) set for a kernel thread.
     const { proc, home } = fakeProc([
       { pid: 2, environ: 'unreadable', stat: '2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 1\n' },
-      { pid: 77, environ: 'unreadable', stat: '77 (a (b) c) Z 1 77 77 0 -1 4227084 0 0 0 0 0 0 0 0 20 0 1 0 1\n' },
+      { pid: 77, environ: 'unreadable', stat: '77 (a (b) c) Z 1 77 77 0 -1 4194316 0 0 0 0 0 0 0 0 20 0 1 0 1\n' },
       { pid: 300, environ: 'unreadable', stat: '300 (bun) S 1 300 300 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1\n' },
     ]);
     expect(workersOfHome(home, proc, opts)).toEqual([300]);
