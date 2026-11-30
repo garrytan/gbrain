@@ -323,3 +323,65 @@ fn a_status_write_with_a_count_time_that_is_not_a_time_is_refused() {
             .is_err()
     );
 }
+
+/// Inside a transaction the store's `now_micros` is the transaction's start, but the count's reading is the
+/// time of its statement (Postgres's `statement_timestamp()`), so the saved `counted_at` and the coverage
+/// total agree with the SQL engines. A transaction that opened `LONG_OPEN` before its count would otherwise
+/// save a `counted_at` that old, and count every page it wrote as due twice.
+#[test]
+fn a_count_inside_a_transaction_takes_the_statement_time_not_the_transaction_start() {
+    const LONG_OPEN: i64 = 20 * SECOND;
+    let b = brain("mention-gap-bound");
+    b.at(T0);
+    let tx = b.store.begin_transaction(false).unwrap();
+    b.at(T0 + LONG_OPEN);
+
+    // The transaction writes a note: its `updated_at` is the transaction's start, `T0`.
+    let input: PageInput = serde_json::from_value(json!({
+        "type": "note", "title": "Late", "compiled_truth": "body", "frontmatter": {}
+    }))
+    .unwrap();
+    let opts: PutPageOptions = serde_json::from_value(json!({"sourceId": "default"})).unwrap();
+    tx.put_page("notes/late", &input, &opts).unwrap();
+
+    let counted = tx
+        .count_pages_due_for_mentions_at(&MentionDueQuery {
+            source_id: Some("default".into()),
+            mention_version: 0,
+            aliases: None,
+            exclude_private: None,
+        })
+        .unwrap();
+    assert_eq!(counted.n, 1, "the note is due");
+    assert_eq!(
+        counted.counted_at, "2027-01-15T08:00:20.000000Z",
+        "the reading is the statement's time, 20 s after the transaction started"
+    );
+
+    let patch: MentionStatusPatch = serde_json::from_value(
+        json!({"state": "pending", "pending": counted.n, "countedAt": counted.counted_at}),
+    )
+    .unwrap();
+    tx.write_mention_index_status("default", &patch).unwrap();
+    let rows = tx
+        .read_mention_index_status(&MentionIndexStatusQuery {
+            source_ids: vec!["default".into()],
+        })
+        .unwrap();
+    // 20 s after the start less the 5 s margin: the note (written at the start, 15 s earlier) is in the
+    // saved count and is not added again, which is what PGLite and Postgres report.
+    assert_eq!(
+        rows[0].counted_at.as_deref(),
+        Some("2027-01-15T08:00:15.000000Z")
+    );
+    let since = tx
+        .count_mention_due_since(&MentionDueSinceQuery {
+            source_id: "default".into(),
+            since: rows[0].counted_at.clone().unwrap(),
+            mention_version: 0,
+            exclude_private: None,
+        })
+        .unwrap() as i64;
+    assert_eq!(rows[0].pending + since, 1, "pending_pages");
+    tx.commit_transaction().unwrap();
+}
