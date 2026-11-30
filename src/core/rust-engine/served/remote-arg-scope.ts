@@ -398,7 +398,8 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // A guest stamp asks which referenced pages, live or soft-deleted, the caller may read (guests/stamp-readable.ts
   // readableGuestRefs). An id whose page is outside the grant and a key outside the grant are left out; the page policy
   // is the caller's remote read policy, as get_page include_deleted reads (never the flag the client sent); and each row
-  // passes the caller's own page check after the read, as in process.
+  // passes the caller's own page check after the read, as in process. A page awaiting re-derivation (a purge hid it, or
+  // marked it) is left out, as get_page answers it as missing even with include_deleted (ops/get-page-projection.ts).
   readGuestRefPages: async (engine, grant, [ids, keys]) => {
     const list = (Array.isArray(ids) ? ids : []).filter((v): v is number => typeof v === 'number' && Number.isSafeInteger(v));
     const inGrant = list.length === 0 ? new Set<number>()
@@ -407,7 +408,12 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const keptKeys = grantedRefs(keys, grant).filter(r => typeof r.slug === 'string').map(r => ({ source_id: r.source_id, slug: r.slug }));
     if (keptIds.length === 0 && keptKeys.length === 0) return empty([]);
     const excludePrivate = await resolveExcludePrivatePages(engine, true);
-    return { args: [keptIds, keptKeys, excludePrivate], ...(excludePrivate ? { keep: (row: Raw) => !isPrivatePageForCaller(row) } : {}) };
+    return { args: [keptIds, keptKeys, excludePrivate], ...(excludePrivate ? { keep: (row: Raw) => !isPrivatePageForCaller(row) } : {}),
+      mapAnswer: async (rows: unknown) => {
+        if (!Array.isArray(rows)) return rows;
+        const hidden = await Promise.all(rows.map(row => engine.pageAwaitsRederive(Number((row as Raw).id))));
+        return rows.filter((_row, at) => !hidden[at]);
+      } };
   },
   getWorktreeBinding: oneSource,
   readAdmissionSource: oneSource,
