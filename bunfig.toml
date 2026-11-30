@@ -64,4 +64,9 @@ timeout = 60_000
 # telemetry-block-preload: GBRAIN_TEST_BLOCK_LIVE_TELEMETRY=1, so no test can
 # reach the live opt-in telemetry endpoint. See
 # test/helpers/telemetry-block-preload.ts.
-preload = ["./test/helpers/database-url-guard-preload.ts", "./test/helpers/operator-env-preload.ts", "./test/helpers/provider-keys-preload.ts", "./test/helpers/real-home-guard-preload.ts", "./test/helpers/legacy-embedding-preload.ts", "./test/helpers/audit-dir-preload.ts", "./test/helpers/sync-failures-preload.ts", "./test/helpers/gbrain-home-preload.ts", "./test/helpers/git-hermetic-preload.ts", "./test/helpers/telemetry-block-preload.ts"]
+#
+# first-run-preload: GBRAIN_INIT_SKIP_FIRST_RUN=1, so the many tests that
+# create a brain skip init's first-run step (setup migrations and the
+# throwaway-brain memory check); the tests of that step unset it. See
+# test/helpers/first-run-preload.ts.
+preload = ["./test/helpers/database-url-guard-preload.ts", "./test/helpers/operator-env-preload.ts", "./test/helpers/provider-keys-preload.ts", "./test/helpers/real-home-guard-preload.ts", "./test/helpers/legacy-embedding-preload.ts", "./test/helpers/audit-dir-preload.ts", "./test/helpers/sync-failures-preload.ts", "./test/helpers/gbrain-home-preload.ts", "./test/helpers/git-hermetic-preload.ts", "./test/helpers/telemetry-block-preload.ts", "./test/helpers/first-run-preload.ts"]
