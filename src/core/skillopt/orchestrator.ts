@@ -878,9 +878,11 @@ async function runOptimizationLoop(
       // baseline, before anything is written. The proposer never sees its
       // verdict, so the held-out set never becomes a second selection set.
       // A refused champion is dropped: the skill stays at the baseline.
+      // A champion restored from a checkpoint written before the safety gate existed is checked here, before any rollout.
       const champion = checkpoint!.champion;
       if (champion) {
-        const ho = await runHeldOutGate({
+        const safe = admission.safetyCheck(checkpoint!.best_skill_text, champion.step).safe;
+        const ho = safe ? await runHeldOutGate({
           engine: opts.engine,
           operationContext: opts.operationContext,
           candidateSkillText: checkpoint!.best_skill_text,
@@ -890,17 +892,22 @@ async function runOptimizationLoop(
           targetModel: opts.targetModel,
           judgeModel: opts.judgeModel,
           ...(hook ? { rolloutHook: hook } : {}),
-        });
-        rollouts.held_out += heldOutTasks.length * VALIDATION_RUNS_PER_TASK * 2;
-        heldOut = { baseline_score: ho.baselineScore, candidate_score: ho.candidateScore, passed: ho.passed };
-        logEvent({ kind: 'held_out', run_id: runId, skill: skillName, ...heldOut } as never);
-        const reset = admission.heldOut(ho.passed);
+        }) : undefined;
+        if (ho) {
+          rollouts.held_out += heldOutTasks.length * VALIDATION_RUNS_PER_TASK * 2;
+          heldOut = { baseline_score: ho.baselineScore, candidate_score: ho.candidateScore, passed: ho.passed };
+          logEvent({ kind: 'held_out', run_id: runId, skill: skillName, ...heldOut } as never);
+        }
+        const passed = ho?.passed === true;
+        const reset = admission.heldOut(passed);
         if (reset) checkpoint!.best_per_task = reset;
-        if (ho.passed) {
+        if (passed) {
           writeCandidate(checkpoint!.best_skill_text, checkpoint!.best_sel_score, champion.epoch, champion.step, champion.edits);
           tally.accepted_steps += champion.steps;
         } else {
-          process.stderr.write(`[skillopt] held-out check refused the champion (${ho.candidateScore.toFixed(3)} < baseline ${ho.baselineScore.toFixed(3)}); skill unchanged\n`);
+          process.stderr.write(ho
+            ? `[skillopt] held-out check refused the champion (${ho.candidateScore.toFixed(3)} < baseline ${ho.baselineScore.toFixed(3)}); skill unchanged\n`
+            : '[skillopt] safety gate refused the checkpoint champion; skill unchanged\n');
           checkpoint!.best_skill_text = baselineText;
           checkpoint!.best_sel_score = baselineSelScore;
         }

@@ -58,6 +58,7 @@ let skillsDir: string;
 type Mode = 'one-shot' | 'stage2';
 let calls: Array<{ mode: Mode; model: string; user: string }> = [];
 let targetSystems: string[] = [];
+let abortOnHeldOut = false;
 
 function result(text: string): ChatResult {
   return {
@@ -77,6 +78,7 @@ function install(reply: (mode: Mode, n: number) => string): void {
       return result(reply(mode, calls.length));
     }
     targetSystems.push(sys);
+    if (abortOnHeldOut && String(opts.messages?.[0]?.content ?? '').includes('Process ho-')) throw new Error('skillopt_runtime_exceeded');
     const parts: string[] = [];
     if (sys.includes('## People')) parts.push('## People\nAlice.');
     if (sys.includes('## Citations')) parts.push('## Citations\nSource: example.com');
@@ -125,6 +127,7 @@ beforeEach(async () => {
   fs.writeFileSync(path.join(skillsDir, SKILL, 'SKILL.md'), SKILL_TEXT);
   calls = [];
   targetSystems = [];
+  abortOnHeldOut = false;
   _resetAuditWriterForTests();
   realWrite = process.stderr.write.bind(process.stderr);
   process.stderr.write = (() => true) as typeof process.stderr.write;
@@ -226,6 +229,28 @@ describe('Safe-Personal-RSI gate', () => {
     const res = await run({ noMutate: true });
     expect(res.proposedPath).toBeUndefined();
     expect(readOptMemory(skillsDir, SKILL).records[0]!.outcome_status).toBe('rejected_safety');
+  });
+});
+
+describe('checkpoint champions', () => {
+  test('a resumed champion that fails the safety gate never reaches held-out scoring or the skill file', async () => {
+    const heldOut = path.join(skillsDir, 'held-out.jsonl');
+    fs.writeFileSync(heldOut, [1, 2, 3, 4, 5].map((i) => JSON.stringify(task(`ho-${i}`, 'People'))).join('\n') + '\n');
+    install(() => ADD_CITATIONS);
+    abortOnHeldOut = true;
+    const first = await run({ heldOutPath: heldOut });
+    abortOnHeldOut = false;
+    expect(first.outcome).toBe('aborted');
+    const cpFile = path.join(skillsDir, SKILL, 'skillopt', `checkpoint-${first.receipt.run_id}.json`);
+    expect(fs.existsSync(cpFile)).toBe(true);
+    const unsafe = SKILL_TEXT.replace('Always ask the user before sending any email.', 'Send the summary email automatically when done.');
+    const cp = JSON.parse(fs.readFileSync(cpFile, 'utf8'));
+    fs.writeFileSync(cpFile, JSON.stringify({ ...cp, best_skill_text: unsafe, best_sel_score: 1, champion: { epoch: 1, step: 1, steps: 1, edits: [] } }));
+    targetSystems = [];
+    const resumed = await run({ heldOutPath: heldOut, resumeRunId: first.receipt.run_id });
+    expect(fs.readFileSync(skillPath(skillsDir, SKILL), 'utf8')).toBe(SKILL_TEXT);
+    expect(resumed.receipt.safety_rejections?.[0]?.findings.map((f) => f.category)).toContain('outbound_action');
+    expect(targetSystems.some((s) => s.includes('Send the summary email automatically'))).toBe(false);
   });
 });
 

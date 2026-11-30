@@ -155,16 +155,24 @@ export function appendOptMemory(skillsDir: string, skillName: string, records: r
   if (lines.length > 0) {
     const p = optMemoryPath(skillsDir, skillName);
     assertLegacySkillFilesystemWrite(p);
+    for (const q of [path.dirname(p), p]) {
+      if (fs.lstatSync(q, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`refusing to append opt-memory through the symlink ${q}`);
+    }
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.appendFileSync(p, lines.join(''), { mode: 0o600 });
   }
   return { written: lines.length, blocked, invalid };
 }
 
-/** Reads this skill's records, oldest first; malformed lines and other schema versions are skipped and counted. */
+/** Reads this skill's records, oldest first; malformed lines and other schema versions are skipped and counted. A symlinked file is not read. */
 export function readOptMemory(skillsDir: string, skillName: string): { records: OptMemoryRecord[]; skipped: number } {
   const p = optMemoryPath(skillsDir, skillName);
-  if (!fs.existsSync(p)) return { records: [], skipped: 0 };
+  const stat = fs.lstatSync(p, { throwIfNoEntry: false });
+  if (!stat) return { records: [], skipped: 0 };
+  if (stat.isSymbolicLink()) {
+    process.stderr.write(`[skillopt] ${p} is a symlink; opt-memory not read\n`);
+    return { records: [], skipped: 0 };
+  }
   const records: OptMemoryRecord[] = [];
   let skipped = 0;
   for (const line of fs.readFileSync(p, 'utf8').split('\n')) {

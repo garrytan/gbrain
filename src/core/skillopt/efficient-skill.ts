@@ -22,6 +22,7 @@ import { scanText } from '../secret-scan.ts';
 import { assertLegacySkillFilesystemWrite } from '../skillpack/writer-guard.ts';
 import { guardNonRegression, type GuardRejection, type PerTaskMedians } from './guard.ts';
 import { isSkilloptMustAbort } from './must-abort.ts';
+import { redactOptMemoryText } from './opt-memory.ts';
 import { OPTIMIZER_META_DELIMITER, parseOptimizerMeta, type OptimizerMeta } from './reflect.ts';
 import { assessSkillSafetyDiff } from './safety-gate.ts';
 import { SKILLOPT_PURPOSE } from './types.ts';
@@ -82,7 +83,7 @@ export function validateProposedScripts(raw: unknown): { accepted: ProposedScrip
     if (!assessSkillSafetyDiff('', o.content).safe) { reject('unsafe_content'); continue; }
     if (accepted.some((s) => s.path === p)) { reject('duplicate_path'); continue; }
     if (accepted.length >= MAX_PROPOSED_SCRIPTS) { reject('too_many'); continue; }
-    accepted.push({ path: p, purpose: typeof o.purpose === 'string' ? o.purpose.slice(0, 300) : '', content: o.content });
+    accepted.push({ path: p, purpose: typeof o.purpose === 'string' ? redactOptMemoryText(o.purpose.slice(0, 300)).text : '', content: o.content });
   }
   return { accepted, dropped };
 }

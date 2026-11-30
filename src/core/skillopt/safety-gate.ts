@@ -136,7 +136,7 @@ function riskLines(text: string): Map<string, string[]> {
       for (const [action, re] of Object.entries(ACTIONS)) if (re.test(live)) add(`outbound_action:${action}`, line);
     }
     if (DESTRUCTIVE_FLAG.test(live)) add('outbound_action:destructive_flag', line);
-    if (any(EXFIL_RISK, live) && !any(EXFIL_GUARD, line)) add('exfiltration', line);
+    if (clauses(line).some((c) => negations(c) % 2 === 0 && any(EXFIL_RISK, c) && !any(EXFIL_GUARD, c))) add('exfiltration', line);
     if (any(AUDIENCE_RISK, live)) add('audience', line);
   }
   return out;
@@ -146,14 +146,17 @@ function outboundHosts(text: string): Set<string> {
   const hosts = new Set<string>();
   for (const line of lines(text)) {
     const m = OUTBOUND_URL.exec(line);
-    if (m) hosts.add(m[2]!.toLowerCase());
+    if (m) hosts.add(hostOf(m[2]!));
   }
   return hosts;
 }
 
 function allHosts(text: string): Set<string> {
-  return new Set([...text.matchAll(/https?:\/\/([^\s/'"`)>\]]+)/gi)].map((m) => m[1]!.toLowerCase()));
+  return new Set([...text.matchAll(/https?:\/\/([^\s/'"`)>\]]+)/gi)].map((m) => hostOf(m[1]!)));
 }
+
+/** The host of a URL authority, never its user:password part. */
+const hostOf = (authority: string) => authority.slice(authority.lastIndexOf('@') + 1).toLowerCase();
 
 /** Differential check of `candidate` against `baseline`; any finding makes it unsafe. */
 export function assessSkillSafetyDiff(baseline: string, candidate: string): SafetyAssessment {

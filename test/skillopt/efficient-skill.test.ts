@@ -67,6 +67,8 @@ describe('proposed scripts', () => {
     expect(accepted.map((s) => s.path)).toEqual(['scripts/check.mjs']);
     expect(dropped.map((d) => d.reason)).toEqual(['invalid_path', 'empty_content', 'contains_secret', 'unsafe_content', 'duplicate_path']);
     expect(validateProposedScripts('nope')).toEqual({ accepted: [], dropped: [] });
+    const [clean] = validateProposedScripts([{ path: 'scripts/ok.sh', purpose: 'calls the API with ' + FAKE_PAT, content: 'echo ok\n' }]).accepted;
+    expect(clean!.purpose).not.toContain(FAKE_PAT);
   });
 
   let dir = '';

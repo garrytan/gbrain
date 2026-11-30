@@ -96,6 +96,24 @@ describe('file round trip', () => {
   });
 });
 
+describe('symlinks', () => {
+  test('a symlinked memory file is neither appended to nor read', () => {
+    const outside = path.join(dir, 'outside.txt');
+    fs.writeFileSync(outside, JSON.stringify(record()) + '\n');
+    fs.mkdirSync(path.dirname(optMemoryPath(dir, SKILL)), { recursive: true });
+    fs.symlinkSync(outside, optMemoryPath(dir, SKILL));
+    expect(() => appendOptMemory(dir, SKILL, [record()])).toThrow(/symlink/);
+    expect(fs.readFileSync(outside, 'utf8').trim().split('\n')).toHaveLength(1);
+    const realWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      expect(readOptMemory(dir, SKILL).records).toEqual([]);
+    } finally {
+      process.stderr.write = realWrite;
+    }
+  });
+});
+
 describe('cross-model replay prompt', () => {
   test('newest first, carries model, outcome and rationale, and is marked as data', () => {
     const text = renderOptMemoryForPrompt([

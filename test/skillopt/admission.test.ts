@@ -17,8 +17,8 @@ beforeEach(() => {
 });
 afterEach(() => { fs.rmSync(skillsDir, { recursive: true, force: true }); });
 
-const admission = (over: { deferWrites?: boolean; incumbentPerTask?: Array<{ task_id: string; median: number }> } = {}) => createRunAdmission({
-  skillsDir, skillName: SKILL, baselineText: TEXT, optimizerModel: 'anthropic:claude-opus-4-7', benchmarkId: 'bench', deferWrites: over.deferWrites ?? true, disableGuard: false,
+const admission = (over: { deferWrites?: boolean; benchmarkId?: string; incumbentPerTask?: Array<{ task_id: string; median: number }> } = {}) => createRunAdmission({
+  skillsDir, skillName: SKILL, baselineText: TEXT, optimizerModel: 'anthropic:claude-opus-4-7', benchmarkId: over.benchmarkId ?? 'bench', deferWrites: over.deferWrites ?? true, disableGuard: false,
   ...(over.incumbentPerTask ? { incumbentPerTask: over.incumbentPerTask } : {}),
 });
 const gate = (medians: number[], accepted = true): GateResult => ({
@@ -59,6 +59,9 @@ describe('deferred champion records', () => {
     rememberChampion(resumed);
     expect(resumed.finish().opt_memory).toMatchObject({ prior_records: 1, written: 0 });
     expect(readOptMemory(skillsDir, SKILL).records).toHaveLength(1);
+    const other = admission({ benchmarkId: 'other-bench' });
+    rememberChampion(other);
+    expect(other.finish().opt_memory).toMatchObject({ written: 1 });
   });
 
   test('without a held-out set the champion is written as improved', () => {
