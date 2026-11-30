@@ -519,7 +519,7 @@ pub(crate) fn pages_titled_within(
 /// its title. Every entry in the merged range starts with some lead of `min_chars` characters,
 /// so a title that begins one of those rests also begins with that rest's lead and lies in its
 /// range: exactly what one range read per starting character finds (`keyed_index/tests.rs`
-/// checks the two agree). A range that merged with no other tests one rest, as before.
+/// checks the two agree). `matches_from` says how each entry is tested.
 fn title_ids_within(
     read: &dyn KvRead,
     query: &str,
@@ -562,12 +562,11 @@ fn title_ids_within(
     }
     let bytes = query.as_bytes();
     let mut ids = BTreeSet::new();
-    for (from, to, starts) in merged {
+    for (from, to, mut starts) in merged {
+        starts.sort_by(|&a, &b| bytes[a..].cmp(&bytes[b..]));
         read.scan(&from, &to, false, &mut |k, _| {
             if let Some((title, id)) = raw_title_of(k)
-                && starts
-                    .iter()
-                    .any(|&start| bytes[start..].starts_with(title))
+                && matches_from(bytes, &starts, title)
             {
                 ids.insert(id);
             }
@@ -575,6 +574,17 @@ fn title_ids_within(
         })?;
     }
     Ok(Some(ids))
+}
+
+/// True when the query from one of `starts` begins with `title`. `starts` is sorted by the rest
+/// of the query from each start, so the rests that begin with `title` sit together, the first
+/// at the first rest not below `title`: one binary search and one prefix check per entry, however
+/// many ranges merged. A range that merged with no other makes the one prefix check it always made.
+fn matches_from(bytes: &[u8], starts: &[usize], title: &[u8]) -> bool {
+    let at = starts.partition_point(|&start| &bytes[start..] < title);
+    starts
+        .get(at)
+        .is_some_and(|&start| bytes[start..].starts_with(title))
 }
 
 /// Candidates for `findDuplicatePage` in `source_id`: every page (soft-deleted included) that

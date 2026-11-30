@@ -891,6 +891,8 @@ fn the_substring_title_reader_finds_what_one_range_per_character_finds() {
         "a".repeat(40),
         "ab".repeat(20),
         "é".repeat(30),
+        format!("{}z", "a".repeat(60)),
+        format!("{}ẞ", "a".repeat(45)),
         String::new(),
     ]);
     for query in &queries {
