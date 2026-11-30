@@ -15,6 +15,7 @@
 import type { Action, Actor, Effect, ErrorClass } from './agent-output.ts';
 import { FENCE_REASON_CODES } from './fence-repair/reasons.ts';
 import { ENGINE_CAPABILITIES } from './engine-capabilities.ts';
+import { SHADOW_SEED_CODES } from './error-registry-shadow-seed.ts';
 
 export interface CodeEntry {
   class: ErrorClass;
@@ -901,7 +902,7 @@ export const CODES = {
   policy_upgrade_reapproval: { class: 'consent', actor: 'user', exit: 3, retryable: false, summary: "The agent policy's approval no longer verifies after an upgrade or rollback, so every outside action answers ask until the owner accepts the revision again.",
     why: 'An approval is bound to a digest of the exact rules; a record whose form a gbrain version cannot verify is never served, and it is reported instead of silently reading as unapproved.',
     docs: 'docs/guides/agent-policy.md#policy_upgrade_reapproval',
-    suggestion: 'Ask the owner to review gbrain policy show and run the gbrain policy accept <revision> it names in their own terminal.',
+    suggestion: 'Ask the owner to review gbrain policy show and run the gbrain policy accept <revision> it names in their own terminal; for a stored enforcement mode, the gbrain policy enforce <mode> line the answer names.',
     fix: { argv: ['gbrain', 'policy', 'show'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the policy state and the revision to accept; changes nothing.' } },
   policy_revision_stale: { class: 'caller', retryable: false, summary: "The revision named for approval is not the policy page's current revision, so nothing was approved.",
     why: 'Approval binds one exact revision; approving an older one would serve rules the owner did not see.',
@@ -1471,6 +1472,7 @@ export const CODES = {
   setup_household_unbound: { class: 'caller', summary: 'gbrain setup --shape household was refused because the household template would set the brain to serve several people while this harness\'s connection stays bound to nobody (a shared stdio harness such as OpenClaw or Hermes is installed, or --no-stdio-member was given), so nothing was written.', why: 'On a brain that serves several people an unbound connection reads none of the household records, so the owner\'s own agent could not answer what needs doing at home, and every later setup run would refuse that connection.', docs: 'docs/tutorials/household-brain.md#if-a-run-stops', suggestion: 'Give the owner a key over HTTP (gbrain auth create <name> --member <owner>); or drop --no-stdio-member; or set up the owner alone with --household-members none.' },
   setup_receipt_target_mismatch: { class: 'caller', summary: 'A setup template status or resume named a receipt written for another brain, source or harness than the command names, so nothing was read or written.', why: 'A receipt names its target so a resume never changes a brain or source the person did not name, and a status never proves another target\'s keys.', docs: 'docs/tutorials/household-brain.md#if-a-run-stops', suggestion: 'Run the command with the receipt\'s own harness and source, or name a receipt of this target.' },
   account_number_key: { class: 'caller', summary: 'A household write was refused because a field looks like a full account or card number; the value is never echoed, and nothing was written.', why: 'Household records are read by every connected agent at the caller\'s scope and some are shared with helpers; a full account or card number has no reason to be there and would spread with them.', docs: 'docs/guides/household.md#account_number_key', suggestion: 'Leave the number out (the last four digits in the title are fine) and submit again.' },
+  ...SHADOW_SEED_CODES,
 } as const satisfies Record<string, CodeEntry>;
 
 export type RegistryCode = keyof typeof CODES;

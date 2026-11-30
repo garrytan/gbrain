@@ -12,7 +12,7 @@ import { currentReadMode } from '../access/scope-read.ts';
 import { evaluatePolicy, MICROS, toMicros, type PolicyQuery, type PolicyVerdict, type WindowUsage } from './evaluate.ts';
 import { formatLimit, type PolicyLimit, type PolicyRule } from './fence.ts';
 import { CHANGE_NOTICE_MS, resolvePolicy, type PolicyScope, type PolicyState, type ServedPolicy } from './store.ts';
-import { enforcementMode, type EnforcementMode } from './enforcement.ts';
+import { readEnforcement, unverifiedFix, type EnforcementMode, type EnforcementRead } from './enforcement.ts';
 import { requiresApproval, strictness } from './table.ts';
 import { windowEnd, type BudgetWindow } from '../ledger/totals.ts';
 
@@ -116,14 +116,21 @@ export interface PolicyCheckAnswer {
   budgets?: BudgetView[];
   /** Set when the amount would pass a day, week or month cap. */
   exhausted?: ExhaustedBudget;
+  /** The stored enforcement mode no longer verifies: in enforced mode every verb asks until the owner sets it again. */
+  enforcement_unverified?: EnforcementRead['unverified'];
   fix?: Action;
+}
+
+/** A windowed allow or ask rule whose budget this amount draws on: same currency, merchant and recipient class. */
+function budgetCovers(rule: PolicyRule, q: PolicyCheckInput): boolean {
+  return rule.decision !== 'deny' && !!q.amount && q.amount.currency === rule.limit!.currency
+    && (rule.merchant === undefined || rule.merchant.toLowerCase() === q.merchant?.trim().toLowerCase())
+    && (rule.when === undefined || rule.when === q.to);
 }
 
 function exhaustedBy(p: ServedPolicy, rule: PolicyRule, q: PolicyCheckInput, used: WindowUsage | null | undefined, now: Date): ExhaustedBudget | null {
   const limit = rule.limit!;
-  if (rule.decision === 'deny' || !used || !q.amount || q.amount.currency !== limit.currency) return null;
-  if (rule.merchant !== undefined && rule.merchant.toLowerCase() !== q.merchant?.trim().toLowerCase()) return null;
-  if (rule.when !== undefined && rule.when !== q.to) return null;
+  if (!used || !budgetCovers(rule, q) || !q.amount) return null;
   const usedMicros = toMicros(used.spent) + toMicros(used.held);
   if (usedMicros + toMicros(q.amount.amount) <= toMicros(limit.amount)) return null;
   return { scope: p.scope, rule_id: rule.id, policy_revision: p.served_revision, window: rule.window as BudgetWindow, limit: formatLimit(limit),
@@ -138,25 +145,44 @@ export function budgetExhausted(what: string, e: ExhaustedBudget): OperationErro
       fix: { argv: ['gbrain', 'policy', 'check', 'spend', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the budgets and what is left, read-only.' } });
 }
 
-export async function checkPolicy(engine: BrainEngine, q: PolicyCheckInput, scopes: PolicyScope[], opts: { usage?: UsageLookup; mode?: EnforcementMode; now?: Date } = {}): Promise<PolicyCheckAnswer> {
-  const [served, mode] = await Promise.all([Promise.all(scopes.map(s => resolvePolicy(engine, s))), opts.mode ?? enforcementMode(engine)]);
+/**
+ * The enforced-mode overrides on one answer: a stored mode that no longer verifies asks for every verb, and a budget the
+ * ledger could not read never counts as room (a merchant allow in an earlier tier would otherwise skip the cap).
+ */
+function failClosed(a: PolicyCheckAnswer, enforcement: EnforcementRead, unreadable: { scope: PolicyScope; revision: string | null; rule: PolicyRule } | null): PolicyCheckAnswer {
+  if (enforcement.mode !== 'enforced' || a.decision === 'deny') return a;
+  if (enforcement.unverified) return { ...a, decision: 'ask', requires_approval: true, reason: `the stored enforcement mode no longer verifies (policy_upgrade_reapproval), so every outside action asks; ${a.reason}` };
+  if (unreadable && strictness(a.decision, a.requires_approval) < strictness('ask', true)) {
+    return { ...a, decision: 'ask', requires_approval: true, rule_id: unreadable.rule.id, scope: unreadable.scope, policy_revision: unreadable.revision,
+      reason: `the ${unreadable.rule.window} budget of rule ${unreadable.rule.id} could not be read from the action ledger, so the agent asks` };
+  }
+  return a;
+}
+
+export async function checkPolicy(engine: BrainEngine, q: PolicyCheckInput, scopes: PolicyScope[], opts: { usage?: UsageLookup; enforcement?: EnforcementRead; now?: Date } = {}): Promise<PolicyCheckAnswer> {
+  const [served, enforcement] = await Promise.all([Promise.all(scopes.map(s => resolvePolicy(engine, s))), opts.enforcement ?? readEnforcement(engine)]);
+  const mode = enforcement.mode;
   const live = served.filter(p => p.state !== 'none');
   const worst = served.reduce<ServedPolicy | null>((a, b) => (!a || STATE_RANK[b.state] > STATE_RANK[a.state] ? b : a), null);
-  const fix = worst ? stateFix(worst) : null;
-  const common = { enforcement: mode, authority: AUTHORITY[mode], note: MODE_NOTES[mode], scopes: served.map(scopeView), policy_state: worst?.state ?? 'none' as PolicyState, ...(fix ? { fix } : {}) };
+  const fix = unverifiedFix(enforcement) ?? (worst ? stateFix(worst) : null);
+  const common = { enforcement: mode, authority: AUTHORITY[mode], note: MODE_NOTES[mode], scopes: served.map(scopeView), policy_state: worst?.state ?? 'none' as PolicyState,
+    ...(enforcement.unverified ? { enforcement_unverified: enforcement.unverified } : {}), ...(fix ? { fix } : {}) };
   if (!live.length) {
-    return { decision: 'none', rule_id: null, scope: null, policy_revision: null, requires_approval: requiresApproval({ decision: 'none', verb: q.verb, mode }), ...common,
-      reason: mode === 'host' ? 'No agent policy is set and your host decides: follow its approvals.' : 'No agent policy is set: follow your harness\'s own approvals, and ask the user first when requires_approval is true.' };
+    return failClosed({ decision: 'none', rule_id: null, scope: null, policy_revision: null, requires_approval: requiresApproval({ decision: 'none', verb: q.verb, mode }), ...common,
+      reason: mode === 'host' ? 'No agent policy is set and your host decides: follow its approvals.' : 'No agent policy is set: follow your harness\'s own approvals, and ask the user first when requires_approval is true.' }, enforcement, null);
   }
   const now = opts.now ?? new Date();
   let best: (PolicyVerdict & { scope: PolicyScope; revision: string | null; rule: PolicyRule | null; approval: boolean }) | null = null;
   let exhausted: ExhaustedBudget | null = null;
+  let unreadable: { scope: PolicyScope; revision: string | null; rule: PolicyRule } | null = null;
   const budgets: BudgetView[] = [];
   for (const p of live) {
     const windowed = p.authoritative ? p.rules.filter(r => r.verb === q.verb && r.limit && r.window && r.window !== 'per_action') : [];
     const usage = windowed.length && opts.usage ? await opts.usage(windowed, q) : new Map<string, WindowUsage | null>();
     budgets.push(...windowed.map(r => budgetView(p.scope, r, usage.get(r.id))));
     exhausted ??= windowed.map(r => exhaustedBy(p, r, q, usage.get(r.id), now)).find(e => e !== null) ?? null;
+    const blind = windowed.find(r => budgetCovers(r, q) && !usage.get(r.id));
+    if (blind) unreadable ??= { scope: p.scope, revision: p.served_revision, rule: blind };
     const verdict: PolicyVerdict = p.authoritative
       ? evaluatePolicy(p.rules, q as PolicyQuery, usage)
       : { decision: 'ask', rule_id: null, reason: p.state === 'malformed' ? `the ${p.scope} policy is malformed, so every outside action asks` : `the ${p.scope} policy has no owner approval, so every outside action asks` };
@@ -165,9 +191,9 @@ export async function checkPolicy(engine: BrainEngine, q: PolicyCheckInput, scop
     // The stricter scope wins, approval included: an owner allow that waives approval never cancels a company allow that requires it.
     if (!best || strictness(scoped.decision, scoped.approval) > strictness(best.decision, best.approval)) best = scoped;
   }
-  return { decision: best!.decision, rule_id: best!.rule_id, scope: best!.scope, policy_revision: best!.revision, reason: best!.reason,
+  return failClosed({ decision: best!.decision, rule_id: best!.rule_id, scope: best!.scope, policy_revision: best!.revision, reason: best!.reason,
     requires_approval: best!.approval,
-    ...(budgets.length ? { budgets } : {}), ...(exhausted ? { exhausted } : {}), ...common };
+    ...(budgets.length ? { budgets } : {}), ...(exhausted ? { exhausted } : {}), ...common }, enforcement, unreadable);
 }
 
 export interface RuleRow { scope: PolicyScope; id: string; verb: string; decision: string; when: string | null; limit: string | null; window: string | null; merchant: string | null; note: string | null }
@@ -180,11 +206,13 @@ function ruleRow(scope: PolicyScope, r: PolicyRule): RuleRow {
 export async function describePolicy(engine: BrainEngine, scopes: PolicyScope[]) {
   const served = await Promise.all(scopes.map(s => resolvePolicy(engine, s)));
   const worst = served.reduce<ServedPolicy | null>((a, b) => (!a || STATE_RANK[b.state] > STATE_RANK[a.state] ? b : a), null);
-  const fix = worst ? stateFix(worst) : null;
-  const mode = await enforcementMode(engine);
+  const enforcement = await readEnforcement(engine);
+  const fix = unverifiedFix(enforcement) ?? (worst ? stateFix(worst) : null);
+  const mode = enforcement.mode;
   return {
     policy_state: worst?.state ?? 'none',
     enforcement: mode,
+    ...(enforcement.unverified ? { enforcement_unverified: enforcement.unverified } : {}),
     authority: AUTHORITY[mode],
     note: served.some(p => p.state !== 'none') ? MODE_NOTES[mode] : mode === 'host' ? MODE_NOTES.host : 'No agent policy is set: follow your harness\'s own approvals, and ask the user before an outside send, publish, delete or money action.',
     scopes: served.map(scopeView),
@@ -212,5 +240,6 @@ export async function policyStateForPack(engine: BrainEngine, remote: boolean, n
     ? `Your agent policy changed: ${changed.approval!.change} by ${changed.approval!.proof.by} (${how(changed.approval!.proof.method)}, ${changed.approval!.proof.at.slice(0, 10)}).`
     : null;
   const fix = stateFix(worst);
-  return { policy_state: { state: worst.state, enforcement: await enforcementMode(engine), scopes: live.map(scopeView), ...(notice ? { notice } : {}), ...(fix ? { fix: fix.why } : {}) } };
+  const enforcement = await readEnforcement(engine);
+  return { policy_state: { state: worst.state, enforcement: enforcement.mode, ...(enforcement.unverified ? { enforcement_code: enforcement.unverified.code } : {}), scopes: live.map(scopeView), ...(notice ? { notice } : {}), ...(fix ? { fix: fix.why } : {}) } };
 }

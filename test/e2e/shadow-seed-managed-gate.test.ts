@@ -2,7 +2,7 @@
  * Postgres twin of test/shadow-seed-managed-gate.test.ts: `gbrain engine shadow seed` on a managed-storage Postgres brain.
  *
  * Protects: a Postgres brain with persistence_brain.enabled = true is seeded by `seed` and `seed --json` (exit 0) through
- * the REPEATABLE READ snapshot, prints "this brain cannot swap while it uses managed storage" and records
+ * capped read-only pieces, prints "this brain cannot swap while it uses managed storage" and records
  * `storage: { managed: true, checked_at }` in seed.json; an unmanaged brain records `false`; a mode that cannot be read
  * records `null` with a reason code and does not block the seed. The seed leaves the primary untouched: every
  * `persistence_*` row and the content root are byte-identical before and after. Nothing emits `engine_swap_refused`.
@@ -27,6 +27,7 @@ import { snapshotPersistence, snapshotTree } from '../helpers/primary-snapshot.t
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { hasDatabase } from './helpers.ts';
+import { describeWithDatabase } from '../helpers/seed-evidence.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -34,7 +35,7 @@ const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
   throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
 }
-const d = hasDatabase() ? describe : describe.skip;
+const d = describeWithDatabase(hasDatabase());
 const withAddon = test.skipIf(!HAVE_ADDON);
 
 const LINE = 'this brain cannot swap while it uses managed storage';
@@ -126,10 +127,12 @@ d('engine shadow seed on a Postgres brain', () => {
 
   withAddon('a mode that cannot be read does not block the seed and records null with a reason code', async () => {
     await fillSeedFixture(engine);
-    let calls = 0; // only the first raw query (the mode read before the snapshot) fails
+    // Only the first persistence_brain SELECT (the mode read) fails; the seed's other reads (version, sizing, pieces) go through.
+    let failed = false;
     const failing = async () => Object.create(engine, {
       executeRaw: { value: function (this: BrainEngine, ...a: unknown[]) {
-        if (calls++ > 0) return (Object.getPrototypeOf(engine).executeRaw as (...x: unknown[]) => unknown).apply(this, a);
+        if (failed || !/persistence_brain/.test(String(a[0]))) return (Object.getPrototypeOf(engine).executeRaw as (...x: unknown[]) => unknown).apply(this, a);
+        failed = true;
         throw Object.assign(new Error('terminating connection'), { code: 'connection_failure' });
       } },
       disconnect: { value: async () => undefined },

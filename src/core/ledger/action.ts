@@ -34,7 +34,8 @@ export type Approver = (typeof APPROVERS)[number];
 
 export interface ActionMoney { currency: string; spent?: number; saved?: number; saved_period?: SavedPeriod; estimated?: boolean }
 export interface ActionEvidence { ref: string; note?: string }
-export interface ActionHold { amount: number; currency: string; expires_at: string }
+/** dispatched_at: the action was let through right after the hold (a harness hook), so its outcome may be unknown; it counts until settled. */
+export interface ActionHold { amount: number; currency: string; expires_at: string; dispatched_at?: string }
 export interface ActionRecord {
   action: { verb: AgentVerb; purpose?: SpendPurpose; status: ActionStatus; at: string; summary: string; counterparty?: string; harness?: string; actor: string };
   money?: ActionMoney;
@@ -60,7 +61,7 @@ const NESTED: Record<string, readonly string[]> = {
   money: ['currency', 'spent', 'saved', 'saved_period', 'estimated'],
   approval: ['by', 'rule', 'policy_revision'],
   cost: ['measured_usd', 'reported'],
-  hold: ['amount', 'currency', 'expires_at'],
+  hold: ['amount', 'currency', 'expires_at', 'dispatched_at'],
   last_request: ['id', 'hash'],
 };
 export const MAX_SUMMARY = 200;
@@ -124,7 +125,7 @@ export function validateActionFrontmatter(fm: Record<string, unknown>, opts: { r
   const h = fm.hold as Record<string, unknown> | undefined;
   if (h) {
     if (a.status !== 'proposed' && a.status !== 'approved') return fail('hold', 'a hold belongs to a proposed or approved action');
-    if (!amount(h.amount) || typeof h.currency !== 'string' || !/^[A-Z]{3}$/.test(h.currency) || !isoTime(h.expires_at)) return fail('hold', 'hold is {amount, currency, expires_at}');
+    if (!amount(h.amount) || typeof h.currency !== 'string' || !/^[A-Z]{3}$/.test(h.currency) || !isoTime(h.expires_at) || (h.dispatched_at !== undefined && !isoTime(h.dispatched_at))) return fail('hold', 'hold is {amount, currency, expires_at, dispatched_at?}');
   }
   if (fm.request_id !== undefined && !text(fm.request_id, 128)) return fail('request_id', 'request_id must be text of at most 128 characters');
   if (fm.request_hash !== undefined && !(typeof fm.request_hash === 'string' && /^[0-9a-f]{64}$/.test(fm.request_hash))) return fail('request_hash', 'request_hash is a sha256 hex digest (gbrain stamps it)');
