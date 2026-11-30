@@ -373,6 +373,94 @@ fn a_store_reopened_for_every_save_goes_on_where_the_last_step_left_the_walk() {
     assert_fresh(&store);
 }
 
+/// A pending record whose retirement costs more than the whole budget (a forward record over
+/// 1 MB, which a store with concurrent writers stages without the one-writer width check): the
+/// step that finds it complete retires it alone, and the walk then goes on with the other
+/// documents. Before, every step reserved its whole cost, so no step put a posting again.
+#[test]
+fn a_retirement_that_costs_more_than_the_budget_runs_alone() {
+    let store = indexed(open(&mem_kv(), 0));
+    with_fold_at(1, || page(&store, "notes/huge", "seed words"));
+    let (forward, id) = {
+        let read = store.read().unwrap();
+        let mut found = Vec::new();
+        scan_prefix(
+            &*read,
+            &[keys::TRIGRAM, keys::KW_PAGE_FORWARD],
+            false,
+            &mut |k, v| {
+                found.push((k.to_vec(), v.to_vec()));
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(found.len(), 1, "setup: one page");
+        let id = u64::from_be_bytes(found[0].0[2..10].try_into().unwrap());
+        (found[0].1.clone(), id)
+    };
+    for i in 0..4u64 {
+        page(&store, &format!("notes/s{i}"), &words(i, 300));
+    }
+    // The page's own postings, then 520 terms of 2,000 bytes: its retirement puts a forward
+    // record of about 1 MB.
+    let read = store.read().unwrap();
+    let mut postings: Vec<super::Posting> = super::decode_forward(&forward)
+        .into_iter()
+        .map(|(kind, term)| {
+            let value = read
+                .get(&super::posting_key(kind, &term, &id.to_be_bytes()))
+                .unwrap()
+                .unwrap();
+            super::Posting { kind, term, value }
+        })
+        .collect();
+    drop(read);
+    for i in 0..520u32 {
+        let mut term = format!("z{i:06}").into_bytes();
+        term.resize(2_000, b'z');
+        postings.push(super::Posting {
+            kind: keys::KW_PAGE_POSTING,
+            term,
+            value: vec![0, 1],
+        });
+    }
+    let cost = super::forward_put_cost(super::encode_forward(&postings).len()) + super::DROP_COST;
+    assert!(cost > PREFOLD_BUDGET, "setup: the retirement costs {cost}");
+    let huge = keys::page_pending(id);
+    store
+        .write(|w| {
+            w.put(&huge, &super::super::pending::encode(&postings))?;
+            w.add_i64(&keys::keyword_pending_count(), 1)?;
+            Ok(())
+        })
+        .unwrap();
+    let staged = pending(&store);
+    assert!(staged > 1, "setup: {staged} pending");
+    let steps_until_empty = || {
+        with_slices(1, || {
+            for _ in 0..64 {
+                if pending(&store) == 0 {
+                    break;
+                }
+                step_alone(&store);
+            }
+        })
+    };
+    steps_until_empty();
+    // A page staged after the wide record waited: the walk still puts its keys.
+    page(&store, "notes/late", &words(9, 300));
+    steps_until_empty();
+    let read = store.read().unwrap();
+    assert!(
+        read.get(&huge).unwrap().is_none(),
+        "the wide record is still pending ({} of {staged} records pending)",
+        pending(&store)
+    );
+    drop(read);
+    assert_eq!(pending(&store), 0, "the other documents did not retire");
+    assert_eq!(stale_keys(&store), 0);
+}
+
 #[test]
 fn a_rebuild_of_a_partly_pre_folded_index_answers_the_same() {
     let store = indexed(open(&mem_kv(), 0));
