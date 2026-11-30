@@ -167,9 +167,9 @@ build's output is in `logs/local-typecheck.log`. Items run through the `ci:local
 unit, serial and slow lanes run with database URLs unset. The `pg-arms` lane
 runs every file in `test/postgres-unit-arms.txt` the way persistence-validation's
 `unit-postgres-arms` step does (`bun --no-env-file test --timeout=120000`,
-`GBRAIN_TEST_ALLOW_DATABASE_URL=1`, `GBRAIN_TEST_BACKEND=postgres`, no timeout multiplier) against the slot's
+`GBRAIN_TEST_ALLOW_DATABASE_URL=1`, no timeout multiplier) against the slot's
 own empty `gbrain_arms_test` database. The summary takes the two-worker makespan of its
-measured durations over that job's `ARM_SHARDS` partition (24 shards, `ARM_WORKERS` = 2
+measured durations over that job's `ARM_SHARDS` partition (32 shards, `ARM_WORKERS` = 2
 files at a time), and a shard over the step's 20-minute timeout
 fails the run, since GitHub would cut that shard off mid-list. The committed
 weights must also fit each shard twice over with a minute to spare

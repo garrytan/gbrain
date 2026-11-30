@@ -52,7 +52,7 @@ run_item() {
     slow) bash scripts/run-slow-tests.sh "$1" ;;
     pg-arms)
       env -u GBRAIN_TEST_TIMEOUT_MULTIPLIER -u GBRAIN_TEST_EXPORT_SCALE_PAGES \
-        DATABASE_URL="$pg/gbrain_arms_test" GBRAIN_TEST_ALLOW_DATABASE_URL=1 GBRAIN_TEST_BACKEND=postgres \
+        DATABASE_URL="$pg/gbrain_arms_test" GBRAIN_TEST_ALLOW_DATABASE_URL=1 \
         bun --no-env-file test --timeout=120000 "$1"
       ;;
     e2e)

@@ -251,9 +251,10 @@ jobs:
               && pr=$(gh api "repos/$REPO/pulls/$number" --jq '"\(.head.sha) \(.changed_files)"'); then
               read -r head changed <<< "$pr"
               if [ "$head" = "$GITHUB_SHA" ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
-                && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[].filename') \
+                && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
                 && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ]; then
-                macos=$(printf '%s' "$files" | bash scripts/ci-macos-scope.sh) || macos=run
+                # A renamed file is judged by its old path too.
+                macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || macos=run
                 echo "pull request #$number at $head: $changed changed files"
               fi
             fi

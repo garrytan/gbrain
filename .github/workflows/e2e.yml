@@ -232,7 +232,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-e2e.outputs.matrix) }}
-    # 2 vCPUs, up to 24 shards (C1; 14 since GBRA-135 L2, 24 since GST-4289: fourteen shards ran 10.6 to 18.3
+    # 2 vCPUs, up to 20 shards (C1; 14 since GBRA-135 L2, 20 since GST-4289: fourteen shards ran 10.6 to 18.3
     # minutes on full run 46329013433, the longest job of a full CI run): run-e2e.sh runs one bun process at a
     # time, and a 25-file sample took 442s on 2 cores vs 455s on 4. Weights re-mined from the newest three
     # master runs (scripts/mine-shard-weights.ts --lane e2e --latest 3).

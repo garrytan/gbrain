@@ -18,18 +18,17 @@
  * order inside a `::group::` block that ends with an `ARM_FILE` line carrying
  * its measured duration. With GBRAIN_TEST_RECEIPT_DIR set, each file writes its
  * own executed-test receipt (scripts/lib/test-env.sh describes the format).
- * `--postgres-only` (the CI job's mode) sets GBRAIN_TEST_BACKEND=postgres, so
+ * `--postgres-only` sets GBRAIN_TEST_BACKEND=postgres, so
  * testBackends() suites run only their PostgreSQL side; their PGLite side runs
- * in CI's unit matrix (scripts/test-shard.sh, which includes *.slow.test.ts) or
- * the serial lane, and files that read DATABASE_URL directly keep both arms.
+ * in the unit and serial lanes, and files that read DATABASE_URL directly keep
+ * both arms.
  *
  * Weights are milliseconds per file mined from the `ARM_FILE` lines, so they
  * time each file beside another one, as the job runs it (a file ran 1.2-1.5x
  * its solo time on a 4-vCPU runner); older logs time each `::group::<file>`
- * timestamp to the next group or endgroup. A both-arms run reads ARM_WEIGHTS;
- * a --postgres-only run (CI) reads ARM_WEIGHTS_POSTGRES_ONLY and, for a file
- * it lacks, the file's both-arms weight (an upper bound). A file without
- * either gets the p75 (scripts/sharding.ts).
+ * timestamp to the next group or endgroup. The both-arms run (CI) reads
+ * ARM_WEIGHTS, a --postgres-only run ARM_WEIGHTS_POSTGRES_ONLY. A file
+ * without a weight gets the p75 (scripts/sharding.ts).
  * test/scripts/postgres-unit-arms.test.ts fails when a shard's two-worker
  * makespan passes ARM_SHARD_BUDGET_MS, and ci:ubicloud's pg-arms lane fails
  * when a shard's measured makespan passes the step timeout
@@ -45,7 +44,7 @@ export const ARMS_LIST = 'test/postgres-unit-arms.txt';
 export const ARM_WEIGHTS = 'scripts/postgres-arm-weights.json';
 export const ARM_WEIGHTS_POSTGRES_ONLY = 'scripts/postgres-arm-weights-postgres-only.json';
 /** persistence-validation's unit-postgres-arms matrix size; test/scripts/postgres-unit-arms.test.ts pins the workflow to it. */
-export const ARM_SHARDS = 24;
+export const ARM_SHARDS = 32;
 /** Files run at once per job, each against its own PostgreSQL service; the workflow lists one URL per worker. */
 export const ARM_WORKERS = 2;
 /** The workflow step's `timeout-minutes: 20`: a shard whose files run longer is cut off mid-list. */
@@ -122,11 +121,10 @@ export function mineArmWeights(logs: string[]): Map<string, number> {
   }));
 }
 
-/** The cell's weights: a PostgreSQL-only file without its own mined weight takes its both-arms weight. */
+/** The cell's weights: the PostgreSQL-only cell falls back to the both-arms weights until its own are mined. */
 export function armWeights(root: string, postgresOnly: boolean): WeightMap {
-  const both = loadWeights(join(root, ARM_WEIGHTS));
   const own = join(root, ARM_WEIGHTS_POSTGRES_ONLY);
-  return postgresOnly && existsSync(own) ? new Map([...both, ...loadWeights(own)]) : both;
+  return loadWeights(postgresOnly && existsSync(own) ? own : join(root, ARM_WEIGHTS));
 }
 
 /** Shard n of m (1-based), as persistence-validation's unit-postgres-arms matrix runs it and ci:ubicloud's pg-arms lane reports it. */

@@ -23,10 +23,10 @@ function worker(root: string, row: unknown) {
   });
 }
 describe('frozen E2E matrix', () => {
-  test('partitions the exact selection once, with deterministic weights and at most twenty-four workers', () => {
+  test('partitions the exact selection once, with deterministic weights and at most twenty workers', () => {
     const matrix = prepareMatrix(paths, weights);
-    expect(MAX_E2E_WORKERS).toBe(24);
-    expect(matrix.include).toHaveLength(24);
+    expect(MAX_E2E_WORKERS).toBe(20);
+    expect(matrix.include).toHaveLength(20);
     expect(matrix.include.flatMap(r => r.files).sort()).toEqual(paths);
     expect(prepareMatrix(paths, weights)).toEqual(matrix);
     expect(prepareMatrix(paths.slice(0, 2), weights).include).toHaveLength(2);

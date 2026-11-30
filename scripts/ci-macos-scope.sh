@@ -6,14 +6,16 @@
 # lock, IPC, publication, backup, export, sync), the security-regression and
 # platform suites those cells run and every src/ file they import directly
 # (test/scripts/macos-runner-events.test.ts fails when one is missing), the
-# installer and self-update, and the workflows that wire the cells. Otherwise prints `skip`.
+# installer and self-update, the CLI entry the darwin binary build compiles, the
+# install and bounded-run helpers the macOS jobs run, and the workflows that
+# wire the cells. Otherwise prints `skip`.
 # An empty or unreadable list prints `run`: an unknown diff never narrows
 # validation. Pushes, schedules, the merge queue and a dispatch with
 # `macos: true` never call this; they run the macOS cells (a master push that
 # reuses a run whose macOS cells passed skips them, test.yml `changes`).
 set -euo pipefail
 
-MACOS_PATHS='^(install\.sh$|scripts/install[^/]*$|scripts/(ci-macos-scope|ci-native-scope)\.sh$|\.github/workflows/(test|native-locks|full-ci|macos-validation)\.yml$|apple/)|^src/commands/(init|setup|upgrade|self-update|install|auth)[^/]*\.ts$|^src/core/backup/|^src/core/minions/(child-worker-supervisor|detached-stderr|job-isolation|tools/brain-allowlist)\.ts$|^src/core/(db|operations|capture-content|runtime-version|agent-output|workspace-push|ssrf-validate|ops/contract|agent-install/state|bootstrap/verify)\.ts$|^src/mcp/(dispatch|server)\.ts$|^src/cli/main\.ts$|^src/commands/sync/perform\.ts$|^test/(cross-lane-5081-5032|backup-[^/]*)\.test\.ts$|darwin|macos|apple|windows|win32|platform|posix|signal|spawn|durable|fsync|socket|ipc|tls|proxy|guarded-http|url-safety|authoriz|frontmatter|bundle-files|colon-slug|console|local-writer|self-update|binary|postgres-disconnect|security'
+MACOS_PATHS='^(install\.sh$|scripts/install[^/]*$|src/cli\.ts$|scripts/ci-(bun-install|bounded-run)\.ts$|scripts/(ci-macos-scope|ci-native-scope)\.sh$|\.github/workflows/(test|native-locks|full-ci|macos-validation)\.yml$|apple/)|^src/commands/(init|setup|upgrade|self-update|install|auth)[^/]*\.ts$|^src/core/backup/|^src/core/minions/(child-worker-supervisor|detached-stderr|job-isolation|tools/brain-allowlist)\.ts$|^src/core/(db|operations|capture-content|runtime-version|agent-output|workspace-push|ssrf-validate|ops/contract|agent-install/state|bootstrap/verify)\.ts$|^src/mcp/(dispatch|server)\.ts$|^src/cli/main\.ts$|^src/commands/sync/perform\.ts$|^test/(cross-lane-5081-5032|backup-[^/]*)\.test\.ts$|darwin|macos|apple|windows|win32|platform|posix|signal|spawn|durable|fsync|socket|ipc|tls|proxy|guarded-http|url-safety|authoriz|frontmatter|bundle-files|colon-slug|console|local-writer|self-update|binary|postgres-disconnect|security'
 
 dir=$(cd "$(dirname "$0")" && pwd)
 files=$(cat) || { echo run; exit 0; }

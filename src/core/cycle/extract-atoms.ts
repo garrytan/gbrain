@@ -462,7 +462,7 @@ export async function discoverExtractablePages(
       source_incarnation: string;
       slug: string;
       content_hash: string;
-    }>(sql, params, { jitOff: true });
+    }>(sql, params);
     return await canonicalPageInputs(engine, sourceId, rows, opts);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -544,7 +544,7 @@ export async function countExtractAtomsBacklog(
     const params = scoped
       ? [sourceId, extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds]
       : [extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds];
-    const rows = await engine.executeRaw<{ cnt: string | number }>(sql, params, { signal: opts.signal, jitOff: true });
+    const rows = await engine.executeRaw<{ cnt: string | number }>(sql, params, { signal: opts.signal });
     return Number(rows[0]?.cnt ?? 0);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
