@@ -80,7 +80,8 @@ never moves your ranks), for 3 days:
 - `propose_list_changed`: a newer listing replaced the one you read (even with the same job at that rank, its window,
   rate or estimate can differ), or the job changed since the listing: its count (new mail, a closed loop, a meeting that
   passed), or its pages with the same count (one reply closed and another arrived), so the estimate would no longer fit
-  the pages kept with it. A job turned off with `propose.signals.off` after the listing says so instead. Nothing was
+  the pages kept with it. `gbrain propose accept <signal> --expect <signal>@<list id>` is refused the same way when
+  that list does not include the signal. A job turned off with `propose.signals.off` after the listing says so instead. Nothing was
   recorded; run `gbrain propose` and choose again. `--expect <signal>` without the list id checks only the job at that
   rank; anything after the list id is refused.
 
