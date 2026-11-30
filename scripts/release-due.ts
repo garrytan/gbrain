@@ -3,9 +3,12 @@
  * Say whether a release is due under CLAUDE.md's batched releases ("Versions and the changelog"): one is due when
  * changelog.d on the base holds three or more fragments, or when one has waited a day since the first-parent commit
  * that added it there: its pull request's squash merge, or the merge commit of a results pull request merged by hand.
- * It refuses a shallow clone, which would date every fragment at its shallow root. Fetch the base first, then:
+ * A fragment renamed or moved into changelog.d counts from that commit, so a rename can only restart its wait, never
+ * make a release due early. A pull request that lands by fast-forward, which this repository doesn't do, would date its
+ * fragment by its own commit instead of the land. It refuses a shallow
+ * clone, which would date every fragment at its shallow root. Fetch the base first, then:
  *
- *   bun scripts/release-due.ts [--base origin/main]
+ *   bun scripts/release-due.ts [--base <ref>]   (default origin/main; --base=<ref> works too)
  *
  * Prints RELEASE_DUE: yes or no with the count and the oldest fragment's wait, and exits 0 either way.
  */
@@ -31,12 +34,22 @@ export function fragmentsOn(base: string, cwd = process.cwd()): Fragment[] {
   return git('ls-tree', '--name-only', base, 'changelog.d/')
     .split('\n')
     .filter(f => f.endsWith('.md') && f !== 'changelog.d/README.md')
-    .map(file => ({ file, mergedAt: new Date(git('log', '-1', '--first-parent', '--diff-filter=A', '--format=%cI', base, '--', file)) }));
+    .map(file => {
+      const added = git('log', '-1', '--no-show-signature', '--first-parent', '--diff-filter=A', '--format=%cI', base, '--', file);
+      const mergedAt = new Date(added);
+      if (Number.isNaN(mergedAt.getTime())) throw new Error(`release-due: git log gave no date for ${file} (${JSON.stringify(added)})`);
+      return { file, mergedAt };
+    });
+}
+
+export function baseArg(args: string[]): string | null {
+  if (!args.length) return 'origin/main';
+  const value = args.length === 1 && args[0]!.startsWith('--base=') ? args[0]!.slice(7) : args.length === 2 && args[0] === '--base' ? args[1]! : '';
+  return value && !value.startsWith('-') ? value : null;
 }
 
 if (import.meta.main) {
-  const i = process.argv.indexOf('--base');
-  const base = i > 0 ? process.argv[i + 1] : 'origin/main';
+  const base = baseArg(process.argv.slice(2));
   if (!base) {
     console.error('usage: bun scripts/release-due.ts [--base <ref>]');
     process.exit(2);
