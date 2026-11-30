@@ -12,11 +12,12 @@ import { resolveServeGbrainCommand } from '../core/serve-service.ts';
 import type { FollowOptions } from './follow.ts';
 import { ShadowFollower } from './follower.ts';
 import { openReadSource, type ReadSource } from './read-pool.ts';
-import { Reconciler } from './reconcile.ts';
+import { DRAIN_AT_CLOSE_MS, Reconciler } from './reconcile.ts';
 import { LOST_WRITE_UNRECORDED, lostWriteRecorder } from './follow-child.ts';
 import { confirmSeal, readBasis, sealMark, type SealConfirmOutcome, type SealDeps } from './seal.ts';
 import { createLsnWatch, makeAskHandler, type LsnWatch } from './checks.ts';
 import { epochWatch, readEpochRaw } from './evidence-epoch.ts';
+import { pgliteCloseTimeoutMs } from '../core/background-work.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
 import { readSeedRecord } from './seed.ts';
 import { MirrorQueue, zeroUsage } from './mirror.ts';
@@ -35,8 +36,10 @@ import { VERSION } from '../version.ts';
 
 /** How often a long-running process appends its per-operation counts (and once more when its engine disconnects). */
 export const USAGE_FLUSH_MS = 60_000;
-/** The longest a closing process spends repairing dirty relations; what is left stays owed (the close refuses its seal). */
+/** The cap of PR 10623's exit step (`Reconciler.drainDirty`). The close no longer reads it: its one drain is `drainThenStop`, bounded by `DRAIN_AT_CLOSE_MS` (same 2 s). */
 export const EXIT_RECONCILE_CAP_MS = 2_000;
+/** What a PGLite close still needs after the drain: the pipe flush (supervisor `drainMs`, 2 s) and the database's own close. */
+const CLOSE_AFTER_DRAIN_MS = 2_500;
 
 export interface AttachShadowDeps {
   /** argv of the gbrain CLI to spawn; default the running gbrain, never a different one on PATH. */
@@ -128,7 +131,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   watch = createLsnWatch(askReads);
   void watch.ready(); // the first freshness token, so a sample captured a moment later has one to be held to
   const asks = makeAskHandler({ engine, reads: askReads, dir, rpc, samples, watch, get follower() { return follower; } });
-  if (reads) sealDeps = { dir, reads, postgres: primaryTakesWriterHooks(state.primary_engine), primary: engine, rpc, revoking: (reason) => { revoking = reason; } };
+  if (reads) sealDeps = { dir, reads, postgres: primaryTakesWriterHooks(state.primary_engine), primary: engine, rpc, revoking: (reason) => { revoking = reason; }, settle: () => Promise.race([follower?.settle(), new Promise<void>((resolve) => { setTimeout(resolve, 2_000).unref?.(); })]).then(() => undefined) };
   const askConfirm = (): Promise<SealConfirmOutcome | void> => {
     if (!sealDeps) return Promise.resolve();
     if (!confirm) {
@@ -167,22 +170,29 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   });
   let closing = false;
   engine.registerBeforeDisconnect(async () => {
+    const closeStarted = Date.now();
     closing = true; // from here a followed write is captured even after the supervisor stops (a later callback's write): the closed follower records it as lost
     observer.stop();
     let settled = false;
+    let drain = false; // whether the exit step runs: only while shadow mode is still on
     try {
       queue.stop(); // delivers the reads still queued, so the child sees them and the counters add up
       if (supervisor.active() && supervisor.childPid !== null) queue.flushStats();
       // Let the follower finish reading what was just committed; a slow read is shed rather than waited on.
       if (follower) settled = await Promise.race([follower.settle().then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), 2_000).unref?.(); })]);
       await writes?.settle(2_000); // a read-back still running then is recorded as lost (`readback_abandoned`), not dropped
-      // The exit step, only while shadow mode is still on: repair the relations still marked dirty, bounded (reconcile.ts drainDirty).
-      if (reconciler && readShadowState(dir)?.enabled === true) await reconciler.drainDirty(EXIT_RECONCILE_CAP_MS);
+      // The exit step, only while shadow mode is still on (below): repair the relations still marked dirty, bounded (reconcile.ts drainThenStop).
+      drain = readShadowState(dir)?.enabled === true;
     } finally {
       clearInterval(usageTimer);
       flushUsage();
-      reconciler?.stop();
-      if (reconciler) await reconciler.idle(1_000); // a pass in flight stops at its next read and keeps its progress
+      // The repairs still owed get one bounded wait (they are not lost: a relation left owed is the next session's full pass), then stop.
+      // A drain that ended on its bound leaves its pass blocked on a store call, which waiting cannot end (the supervisor stop below does), so the close does not wait for it again: the added wait is the bound, once.
+      // PGLite gives the whole close one budget (pgliteCloseTimeoutMs) that the waits above and the pipe flush below also use, so the drain gets what is left of it after them, never more than its own bound.
+      const drainMs = state.primary_engine === 'pglite' ? Math.max(0, Math.min(DRAIN_AT_CLOSE_MS, pgliteCloseTimeoutMs() - (Date.now() - closeStarted) - CLOSE_AFTER_DRAIN_MS)) : DRAIN_AT_CLOSE_MS;
+      const capped = reconciler && drain ? await reconciler.drainThenStop(drainMs).catch(() => false) : false;
+      if (reconciler && !drain) reconciler.stop(); // shadow mode went off: no repair, just the stop
+      if (reconciler && !capped) await reconciler.idle(1_000); // a pass in flight stops at its next read and keeps its progress
       follower?.close(); // from here a write is only recorded as lost
       // Seal: tell the child its store holds every write this process committed, so the next session can carry the
       // watermark on (follow-child.ts, seal.ts). Only when the follower finished, holds nothing, and no other writer may
@@ -190,7 +200,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       // A close that does not seal tells the child why, so status names the reason.
       try {
         if (follower && sealDeps && supervisor.active() && supervisor.childPid !== null) {
-          let refused: string | null = !settled ? 'follower_not_settled' : !follower.idle() ? 'follower_not_idle' : !lost.flush() ? LOST_WRITE_UNRECORDED : null;
+          // A capped drain leaves a relation owed, which no seal is written over; the child's confirmation would queue behind the same stuck repair, so it is not asked.
+          let refused: string | null = capped ? 'drain_capped' : !settled ? 'follower_not_settled' : !follower.idle() ? 'follower_not_idle' : !lost.flush() ? LOST_WRITE_UNRECORDED : null;
           let token: string | null = null;
           if (!refused) {
             const pending = Symbol('pending');

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 345870,
-    "stdoutSha256": "3f17f9bc26b99502f5633310a83aba5bc7c13d178fdb319152459ba4102df0fa",
+    "stdoutBytes": 345919,
+    "stdoutSha256": "068947f8dce1385f3082f83e9c609e3e932b83e58e98fdbc924c852e73e30252",
     "toolNames": [
       "remember",
       "entity",
@@ -4897,7 +4897,7 @@
         "scope": "read"
       },
       {
-        "description": "Only when the user corrects a wrong fact or asks for a standing rule: saves the rule and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Anything else to save: call remember. Branch on state and next.",
+        "description": "Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -4983,7 +4983,7 @@
               "type": "boolean"
             },
             "rule": {
-              "description": "The rule, in the user's words.",
+              "description": "Required; the user's words.",
               "type": "string"
             },
             "scope": {
@@ -10768,7 +10768,9 @@
                 "owe_reply",
                 "meeting_prep",
                 "repeat_question",
-                "bulk_senders"
+                "bulk_senders",
+                "repeat_task",
+                "repasted_context"
               ],
               "type": "string"
             }
