@@ -1295,7 +1295,7 @@ export class PGLiteEngine implements BrainEngine {
     if (this._pageTransaction) return untilSettled({ held: true }, async <R,>(sql: string, params?: unknown[]) => (await db.query(sql, params)).rows as R[], fn);
     const work = this._dbWork, statements = this._statements;
     if (!work || !statements) throw new Error('PGLite not connected. Call connect() first.');
-    statements.refuseReentry();
+    statements.refuseReentry(); statements.refuseOutOfOrder();
     const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
     return work.admit(raw => guard.runOutermost(sql => raw.query(sql), () => statements.reserve(fn)));
   }
@@ -1312,7 +1312,7 @@ export class PGLiteEngine implements BrainEngine {
       return fn(txEngine);
     }));
     if (this._pageTransaction || !this._dbWork) return run();
-    this._statements?.refuseReentry(); // the guard below queues behind a held reservation
+    this._statements?.refuseReentry(); this._statements?.refuseOutOfOrder(); // the guard below queues behind a held reservation
     const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
     return this._dbWork.admit(db => guard.runOutermost(sql => db.query(sql), () => run(db)));
   }

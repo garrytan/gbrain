@@ -9,6 +9,7 @@ type ExclusiveDatabase = PGlite & {
   _checkReady(): Promise<void>;
   _runExclusiveQuery<T>(fn: () => Promise<T>): Promise<T>;
   _runExclusiveTransaction<T>(fn: () => Promise<T>): Promise<T>;
+  isInTransaction(): boolean;
 };
 interface Column { name: string; dataTypeID: number; parse: Parser | undefined }
 interface Statement { name: string; paramTypes: number[]; columns: Column[] }
@@ -65,6 +66,26 @@ export class PgliteReservationOpenTransactionError extends Error {
   }
 }
 
+/** Raised when a reservation could not roll back the transaction its callback left open: the connection still holds those writes, so this engine refuses every later statement until it reconnects. */
+export class PgliteReservationCleanupError extends Error {
+  readonly code = 'pglite_reservation_cleanup_failed';
+  constructor(readonly rollbackError: unknown, readonly callbackError?: unknown) {
+    super('PGLite withReservedConnection: the ROLLBACK of the transaction the callback left open failed, so its writes are still open on the connection. '
+      + `This engine refuses every statement until it reconnects (disconnect, then connect). ROLLBACK error: ${String(rollbackError)}`, { cause: rollbackError });
+    this.name = 'PgliteReservationCleanupError';
+  }
+}
+
+/** Raised when a callback that holds a reservation on a later-created PGLite engine reserves an earlier one: two callers reserving two engines in opposite orders would wait for each other forever. */
+export class PgliteReservationOrderError extends Error {
+  readonly code = 'pglite_reservation_order';
+  constructor() {
+    super('PGLite: this reservation or transaction was started inside a reservation on a PGLite engine created after this one. '
+      + 'They nest only from an earlier-created engine to a later one, so two callers can never wait for each other; reserve this engine first.');
+    this.name = 'PgliteReservationOrderError';
+  }
+}
+
 type Execute = <R>(sql: string, params?: unknown[]) => Promise<R[]>;
 
 /**
@@ -87,7 +108,8 @@ export async function untilSettled<T>(lifetime: { held: boolean }, execute: Exec
   }
 }
 
-type Reservation = { cache: PgliteStatementCache; held: boolean };
+/** `cache` is cleared when the reservation ends, so a timer the callback left behind cannot keep the database reachable. */
+type Reservation = { cache: PgliteStatementCache | null; held: boolean };
 /** Every reservation whose callback encloses this async context, outermost first; `held` ends with each callback. */
 const reservations = new AsyncLocalStorage<readonly Reservation[]>();
 /** The handle methods that wait for PGlite's transaction mutex, which a reservation holds. */
@@ -130,6 +152,11 @@ function concat(parts: Uint8Array[]): Uint8Array {
  * shape, which drops the entry. Shape-changing SQL, ANALYZE and VACUUM clear the cache.
  */
 export class PgliteStatementCache {
+  private static created = 0;
+  /** Creation order: the lock order reservations nest in. */
+  private readonly order = ++PgliteStatementCache.created;
+  /** Set when a reservation could not roll back its callback's transaction; every later statement is refused. */
+  private broken: PgliteReservationCleanupError | undefined;
   private statements = new Map<string, Statement>();
   private seen = new Set<string>();
   private retired: string[] = [];
@@ -143,24 +170,40 @@ export class PgliteStatementCache {
     const exec = handle.exec.bind(handle);
     return new Proxy(handle, {
       get: (target, key) => {
-        if (!inTransaction && MUTEX_ENTRY.has(key) && this.reentered()) return () => Promise.reject(new PgliteReservedReentryError());
-        // An instance override (test seams, wrappers) owns the call; the
-        // cache still serves whatever it delegates to through this proxy.
-        if (!inTransaction && (key === 'query' || key === 'exec') && Object.hasOwn(target, key)) {
-          return (Reflect.get(target, key, target) as (...args: unknown[]) => unknown).bind(target);
-        }
-        if (key === 'query') return (sql: string, params?: unknown[], options?: unknown) =>
-          options !== undefined || (inTransaction && (target as Transaction).closed)
-            ? this.observe(sql, () => query(sql, params as never[], options as never))
-            : this.query(sql, params ?? [], inTransaction, () => query(sql, params as never[]));
-        if (key === 'exec') return (sql: string, options?: unknown) => {
-          if (!TRANSACTION_CONTROL.test(sql)) this.clear();
-          return exec(sql, options as never);
+        const value = this.handleMember(target, key, inTransaction, query, exec);
+        if (inTransaction || !MUTEX_ENTRY.has(key) || typeof value !== 'function') return value;
+        // Checked when called, not when read: a method saved before a reservation must not queue behind it.
+        return (...args: unknown[]) => {
+          const refusal = this.refusal();
+          return refusal ? Promise.reject(refusal) : (value as (...a: unknown[]) => unknown)(...args);
         };
-        const value = Reflect.get(target, key, target);
-        return typeof value === 'function' ? value.bind(target) : value;
       },
     }) as T;
+  }
+
+  /** The proxied handle's member: query/exec through the cache, everything else from the handle. */
+  private handleMember(target: PGlite | Transaction, key: string | symbol, inTransaction: boolean,
+    query: (sql: string, params?: never[], options?: never) => Promise<Results>, exec: (sql: string, options?: never) => Promise<Results[]>): unknown {
+    // An instance override (test seams, wrappers) owns the call; the
+    // cache still serves whatever it delegates to through this proxy.
+    if (!inTransaction && (key === 'query' || key === 'exec') && Object.hasOwn(target, key)) {
+      return (Reflect.get(target, key, target) as (...args: unknown[]) => unknown).bind(target);
+    }
+    if (key === 'query') return (sql: string, params?: unknown[], options?: unknown) =>
+      options !== undefined || (inTransaction && (target as Transaction).closed)
+        ? this.observe(sql, () => query(sql, params as never[], options as never))
+        : this.query(sql, params ?? [], inTransaction, () => query(sql, params as never[]));
+    if (key === 'exec') return (sql: string, options?: unknown) => {
+      if (!TRANSACTION_CONTROL.test(sql)) this.clear();
+      return exec(sql, options as never);
+    };
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  }
+
+  /** Why a call that waits for the transaction mutex must not run now: the engine is broken, or the caller's own reservation holds the mutex. */
+  private refusal(): Error | undefined {
+    return this.broken ?? (this.reentered() ? new PgliteReservedReentryError() : undefined);
   }
 
   clear(): void {
@@ -212,10 +255,19 @@ export class PgliteStatementCache {
    * nested in it) would wait for `fn` itself, so it is refused with
    * PgliteReservedReentryError (refuseReentry, attach); `conn` used after
    * `fn` settles is refused (untilSettled), and a transaction `fn` leaves open
-   * is rolled back before release (PgliteReservationOpenTransactionError).
+   * is rolled back before release (PgliteReservationOpenTransactionError); a
+   * transaction already open when `fn` starts (an engine-level BEGIN) belongs
+   * to its caller and is left alone. If that ROLLBACK fails, the engine refuses
+   * every later statement (PgliteReservationCleanupError). Reservations nest
+   * only in engine creation order (PgliteReservationOrderError), so two
+   * callers reserving two engines cannot wait for each other.
    */
   async reserve<T>(fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
     const db = this.db as ExclusiveDatabase;
+    if (this.broken) throw this.broken;
+    // Finished ancestors refuse nothing; dropping them keeps a recurring worker from accumulating every past reservation.
+    const enclosing = (reservations.getStore() ?? []).filter(ancestor => ancestor.held);
+    this.refuseOutOfOrder();
     await db._checkReady();
     const reservation: Reservation = { cache: this, held: true };
     const execute = <R,>(sql: string, params?: unknown[]) => db._runExclusiveQuery(async () => {
@@ -223,31 +275,51 @@ export class PgliteStatementCache {
       await db.syncToFs();
       return result.rows as R[];
     });
-    // Finished ancestors refuse nothing; dropping them keeps a recurring worker from accumulating every past reservation.
-    const enclosing = (reservations.getStore() ?? []).filter(ancestor => ancestor.held);
     try {
       return await db._runExclusiveTransaction(() => reservations.run([...enclosing, reservation], async () => {
+        // A transaction open before fn started is its caller's (an engine-level BEGIN); fn runs inside it, as it always did.
+        const ownsTransactions = !db.isInTransaction();
         const result = await untilSettled(reservation, execute, fn).catch(async (error: unknown) => {
-          await this.rollbackLeftOpen().catch(() => {});
+          // Only a ROLLBACK that left the writes open outranks the callback's own error.
+          if (ownsTransactions) await this.rollbackLeftOpen(error).catch((cleanup: unknown) => { if (cleanup instanceof PgliteReservationCleanupError) throw cleanup; });
           throw error;
         });
-        if (await this.rollbackLeftOpen()) throw new PgliteReservationOpenTransactionError();
+        if (ownsTransactions && await this.rollbackLeftOpen()) throw new PgliteReservationOpenTransactionError();
         return result;
       }));
-    } finally { reservation.held = false; }
+    } finally { reservation.held = false; reservation.cache = null; }
   }
 
-  /** Under a held reservation: rolls back a transaction its callback left open; true when there was one. */
-  private async rollbackLeftOpen(): Promise<boolean> {
+  /**
+   * Under a held reservation: rolls back a transaction its callback left open; true when there was one.
+   * A ROLLBACK that fails with the transaction still open breaks the engine (every later statement is
+   * refused), since releasing the connection would let the next caller run inside, or commit, those writes.
+   */
+  private async rollbackLeftOpen(callbackError?: unknown): Promise<boolean> {
     const db = this.db as ExclusiveDatabase;
     if (!db.isInTransaction()) return false;
-    await db._runExclusiveQuery(async () => { await this.executeUnnamed('ROLLBACK', []); await db.syncToFs(); });
+    try {
+      await db._runExclusiveQuery(async () => { await this.executeUnnamed('ROLLBACK', []); await db.syncToFs(); });
+    } catch (error) {
+      if (!db.isInTransaction()) throw error;
+      throw this.broken = new PgliteReservationCleanupError(error, callbackError);
+    }
     return true;
   }
 
-  /** Throws PgliteReservedReentryError when called from a running reservation's callback (callers that queue before reaching the handle). */
+  /**
+   * Throws PgliteReservationOrderError when the caller holds a reservation on a later-created engine:
+   * reserving this engine (or opening a transaction on it) there could wait on a caller that holds this
+   * engine and waits for that one. Engines check it before their own queues (the checkpoint guard).
+   */
+  refuseOutOfOrder(): void {
+    if (reservations.getStore()?.some(ancestor => ancestor.held && (ancestor.cache?.order ?? 0) > this.order)) throw new PgliteReservationOrderError();
+  }
+
+  /** Throws when a call into the engine must not queue: the engine is broken (PgliteReservationCleanupError), or the caller's own reservation holds the connection (PgliteReservedReentryError). */
   refuseReentry(): void {
-    if (this.reentered()) throw new PgliteReservedReentryError();
+    const refusal = this.refusal();
+    if (refusal) throw refusal;
   }
 
   private reentered(): boolean {
@@ -265,9 +337,11 @@ export class PgliteStatementCache {
     try { return await this.execute(sql, params); }
     catch (error) {
       if (!STALE_STATEMENT.has(String((error as { code?: unknown }).code))) throw error;
-      // Inside the caller's own transaction the error has already aborted it: report it, as a transaction handle does.
       this.forget(sql);
-      throw error;
+      // Inside the caller's own transaction the error has already aborted it: report it, as a transaction handle does.
+      // In autocommit nothing ran, so a fresh Parse retries it, as the root handle does.
+      if ((this.db as ExclusiveDatabase).isInTransaction()) throw error;
+      return this.execute(sql, params);
     }
   }
 

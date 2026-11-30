@@ -19,13 +19,21 @@
  *    page transaction), when a callback returns with a transaction still open
  *    on `conn` (it reports success and the next caller runs inside it), when a
  *    statement sent as the callback settles runs after the caller moved on,
- *    when a reservation started from a finished one keeps it reachable, or when
- *    a checkpoint requested during a batch runs inside it, deadlocks, or loses
- *    its writes.
+ *    when a reservation started from a finished one (or a timer left by one)
+ *    keeps it reachable, when a reservation rolls back a transaction its caller
+ *    opened before it (an engine-level BEGIN), when a callback error leaves its
+ *    own transaction open, when a failed cleanup ROLLBACK lets the next caller
+ *    run inside the open writes, when a stale cached plan fails an autocommit
+ *    read instead of being prepared again, when two engines reserved in opposite
+ *    orders wait for each other, when a query method saved before a reservation
+ *    queues behind it, or when a checkpoint requested during a batch runs inside
+ *    it, deadlocks, or loses its writes.
  * 3. Existing coverage (engine-parity lifecycle, backfill-base) runs one caller
  *    at a time, so it never interleaves a second caller into an open batch.
  * 4. No production seam: plain PGLiteEngine on a file-backed brain; the
- *    retention case uses PgliteStatementCache on a stub database.
+ *    retention cases use PgliteStatementCache on a stub database, and the
+ *    failed-cleanup case injects the ROLLBACK failure into the cache's private
+ *    statement runner on a separate in-memory engine.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -39,6 +47,8 @@ const dataDir = mkdtempSync(join(tmpdir(), 'gbrain-pglite-reserved-lane-'));
 let engine: PGLiteEngine;
 /** A second, in-memory engine for nesting one engine's reservation inside another's. */
 let other: PGLiteEngine;
+/** A third in-memory engine whose ROLLBACK is made to fail, so it is broken on purpose and used by one test only. */
+let lone: PGLiteEngine;
 
 beforeAll(async () => {
   engine = new PGLiteEngine();
@@ -46,10 +56,13 @@ beforeAll(async () => {
   await engine.initSchema();
   other = new PGLiteEngine();
   await other.connect({});
+  lone = new PGLiteEngine();
+  await lone.connect({});
 });
 
 afterAll(async () => {
   // Each cleanup runs even when setup stopped part way or an earlier cleanup failed.
+  await lone?.disconnect().catch(() => {});
   await other?.disconnect().catch(() => {});
   await engine?.disconnect().catch(() => {});
   rmSync(dataDir, { recursive: true, force: true });
@@ -264,6 +277,118 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     });
     // Measured from inside the still-running worker: only runs that have not finished may stay reachable.
     expect(reachable).toBeLessThan(5);
+  });
+
+  test('a callback error rolls back the transaction it opened, and the next transaction commits normally', async () => {
+    await expect(engine.withReservedConnection(async conn => {
+      await conn.executeRaw('BEGIN');
+      await conn.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-batch', 'Changed']);
+      throw new Error('boom');
+    })).rejects.toThrow('boom');
+    expect(await title('lane-batch')).toBe('Old Title');
+    await engine.transaction(tx => tx.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Independent']));
+    expect(await title('lane-other')).toBe('Independent');
+  });
+
+  test("a reservation inside a transaction its caller opened with an engine-level BEGIN leaves that transaction alone, so the caller's COMMIT keeps its write", async () => {
+    await engine.executeRaw('BEGIN');
+    let outcome = '';
+    try {
+      await engine.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Raw Tx Title']);
+      outcome = await bounded(engine.withReservedConnection(conn => conn.executeRaw('SELECT 1')));
+    } finally {
+      await engine.executeRaw('COMMIT');
+    }
+    expect(outcome).toBe('resolved');
+    expect(await title('lane-other')).toBe('Raw Tx Title');
+  });
+
+  test('a cached read on conn is prepared again after DDL that starts with a comment, unless its own transaction is open', async () => {
+    await engine.executeRaw('DROP TABLE IF EXISTS lane_stale');
+    await engine.executeRaw('CREATE TABLE lane_stale (a int)');
+    await engine.executeRaw('INSERT INTO lane_stale VALUES (1)');
+    const sql = 'SELECT * FROM lane_stale';
+    const read = () => engine.withReservedConnection(conn => conn.executeRaw(sql));
+    await read(); await read();
+    // A leading comment hides the DDL from the cache, so the cached plan goes stale.
+    await engine.executeRaw('-- a migration comment\nALTER TABLE lane_stale ADD COLUMN b int');
+    expect(await read()).toEqual([{ a: 1, b: null }]);
+    await read();
+    await engine.executeRaw('-- a migration comment\nALTER TABLE lane_stale ADD COLUMN c int');
+    // Inside the callback's own transaction the stale plan has already aborted it: the error is reported, not retried.
+    expect(await bounded(engine.withReservedConnection(async conn => { await conn.executeRaw('BEGIN'); await conn.executeRaw(sql); }))).toBe('0A000');
+    expect(await read()).toEqual([{ a: 1, b: null, c: null }]);
+  });
+
+  test('a ROLLBACK that fails after a callback error is reported, and the engine refuses the next caller instead of running it inside the open writes', async () => {
+    await lone.executeRaw('CREATE TABLE lane_cleanup (id int)');
+    const statements = (lone as unknown as { _statements: { executeUnnamed(sql: string, params: unknown[]): Promise<unknown> } })._statements;
+    const original = statements.executeUnnamed.bind(statements);
+    statements.executeUnnamed = async (sql, params) => {
+      if (sql === 'ROLLBACK') throw new Error('injected ROLLBACK failure');
+      return original(sql, params);
+    };
+    const error = await lone.withReservedConnection(async conn => {
+      await conn.executeRaw('BEGIN');
+      await conn.executeRaw('INSERT INTO lane_cleanup VALUES (1)');
+      throw new Error('boom');
+    }).then(() => undefined, (failure: { code?: string; cause?: unknown; callbackError?: unknown }) => failure);
+    expect(error?.code).toBe('pglite_reservation_cleanup_failed');
+    expect(String(error?.cause)).toContain('injected ROLLBACK failure');
+    expect(String(error?.callbackError)).toContain('boom');
+    const broken = 'pglite_reservation_cleanup_failed';
+    expect(await bounded(lone.executeRaw('COMMIT'))).toBe(broken);
+    expect(await bounded(lone.executeRaw('SELECT 1'))).toBe(broken);
+    expect(await bounded(lone.transaction(tx => tx.executeRaw('SELECT 1')))).toBe(broken);
+    expect(await bounded(lone.withReservedConnection(conn => conn.executeRaw('SELECT 1')))).toBe(broken);
+  });
+
+  test('two engines reserved in opposite orders never wait for each other: nesting against creation order is refused', async () => {
+    // engine was created before other. Each outer callback waits until both outer reservations are held, then nests.
+    const bothHeld = Promise.withResolvers<void>();
+    let held = 0;
+    const holdThenNest = (outer: PGLiteEngine, inner: PGLiteEngine) => outer.withReservedConnection(async () => {
+      if (++held === 2) bothHeld.resolve();
+      await bothHeld.promise;
+      await inner.withReservedConnection(conn => conn.executeRaw('SELECT 1'));
+    });
+    const [forward, backward] = await Promise.all([bounded(holdThenNest(engine, other), 5_000), bounded(holdThenNest(other, engine), 5_000)]);
+    expect([forward, backward]).toEqual(['resolved', 'pglite_reservation_order']);
+    // A transaction on the earlier engine can hold it while waiting too, so it is refused there as well.
+    let transaction = '';
+    await other.withReservedConnection(async () => { transaction = await bounded(engine.transaction(tx => tx.executeRaw('SELECT 1'))); });
+    expect(transaction).toBe('pglite_reservation_order');
+    expect(await bounded(engine.executeRaw('SELECT 1'))).toBe('resolved');
+    expect(await bounded(other.executeRaw('SELECT 1'))).toBe('resolved');
+  });
+
+  test('a query method saved before a reservation is refused when its callback calls it, never queued behind it', async () => {
+    const saved = (engine as unknown as { db: { query(sql: string): Promise<unknown> } }).db.query;
+    let outcome = '';
+    expect(await bounded(engine.withReservedConnection(async () => { outcome = await bounded(saved('SELECT 1'), 1_000); }), 5_000)).toBe('resolved');
+    expect(outcome).toBe('pglite_reserved_reentry');
+  });
+
+  test('a timer left running by a finished reservation does not keep its database reachable', async () => {
+    const stub = {
+      _checkReady: async () => {},
+      _runExclusiveTransaction: <T,>(fn: () => Promise<T>) => fn(),
+      _runExclusiveQuery: <T,>(fn: () => Promise<T>) => fn(),
+      syncToFs: async () => {},
+      isInTransaction: () => false,
+    };
+    const caches: WeakRef<PgliteStatementCache>[] = [];
+    const timers: ReturnType<typeof setInterval>[] = [];
+    const reserveOnce = async () => {
+      const cache = new PgliteStatementCache(stub as never);
+      caches.push(new WeakRef(cache));
+      await cache.reserve(async () => { timers.push(setInterval(() => {}, 60_000)); });
+    };
+    for (let i = 0; i < 10; i++) await reserveOnce();
+    Bun.gc(true);
+    const reachable = caches.filter(ref => ref.deref() !== undefined).length;
+    for (const timer of timers) clearInterval(timer);
+    expect(reachable).toBeLessThanOrEqual(1);
   });
 
   test('a checkpoint requested while a batch holds the reservation waits for it, both finish, and the batch writes survive a reopen', async () => {
