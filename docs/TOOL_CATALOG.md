@@ -372,6 +372,6 @@ Every non-localOnly operation on the MCP surface: 204 tools across 33 areas. **S
 |---|---|---|---|---|
 | `add_timeline_entry` | Append a dated entry to a page timeline. | write | yes |  |
 | `entity_timeline` | Timeline view of one entity, zero LLM: its timeline entries, entries on other pages that name it, and its dated facts (superseded and ended marked), oldest first, each with a citation (page#paragraph, fact or timeline id). | read |  |  |
-| `find_conflicts` | Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for (e.g. | read |  |  |
+| `find_conflicts` | Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for, such as a city, a role or a metric, each value with its citations (page#paragraph or fact id, event time, quote), newest first. | read |  |  |
 | `get_timeline` | Get timeline entries for a page, optionally filtered by date window. | read |  |  |
 

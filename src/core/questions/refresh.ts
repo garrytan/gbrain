@@ -411,7 +411,7 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
     const owner = page ? ownerClaims(page.compiled_truth) : [];
     const items = await retrieveEvidence(engine, leased);
     await opts.hooks?.afterRetrieve?.();
-    const evaluation = await evaluateAnswer(engine, leased, { readableSources: null });
+    const evaluation = await evaluateAnswer(engine, leased, { readableSources: null, worldFactsOnly: false });
     const previous = leased.answer.filter(s => s.origin === 'model');
     const full = opts.full === true || previous.length === 0 || evaluation.needsFull || NON_MONOTONIC.test(leased.question);
     opts.signal?.throwIfAborted();

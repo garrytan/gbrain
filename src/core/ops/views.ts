@@ -53,7 +53,7 @@ const find_conflicts: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'retrieval',
-  description: 'Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for (e.g. a city, a role, a metric), each value with its citations (page#paragraph or fact id, event time, quote), newest first. Use before stating a disputed fact. Paid judge findings: find_contradictions.',
+  description: 'Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for, such as a city, a role or a metric, each value with its citations (page#paragraph or fact id, event time, quote), newest first. Use before stating a disputed fact. Paid judge findings: find_contradictions.',
   params: {
     slug: { type: 'string', required: true, description: 'Entity page slug, e.g. companies/acme-example.' },
     source_id: { type: 'string', description: 'Read only this source.' },

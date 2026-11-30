@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348605,
-    "stdoutSha256": "b44cbe0f9ad7a494bc1d6b7d8191191a6ddb1b972e064f9dc4eaf816a547d0c7",
+    "stdoutBytes": 348609,
+    "stdoutSha256": "d200994f9f7d4d74eb80ac6511283f1c3b00380874b6d97a9b07abd66adf9feb",
     "toolNames": [
       "remember",
       "entity",
@@ -3075,7 +3075,7 @@
         "scope": "read"
       },
       {
-        "description": "Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for (e.g. a city, a role, a metric), each value with its citations (page#paragraph or fact id, event time, quote), newest first. Use before stating a disputed fact. Paid judge findings: find_contradictions.",
+        "description": "Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for, such as a city, a role or a metric, each value with its citations (page#paragraph or fact id, event time, quote), newest first. Use before stating a disputed fact. Paid judge findings: find_contradictions.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

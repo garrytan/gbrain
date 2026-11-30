@@ -81,10 +81,15 @@ export function registerEntityViewSuite(label: string, getEngine: () => BrainEng
       expect(JSON.stringify(view)).not.toContain('notes/');
       expect(view.conflicts).toEqual([]);
       expect(JSON.stringify(view)).not.toContain('Faro');
+      expect(view.scanned.facts).toBe(0);
       const timeline = await operationsByName.entity_timeline!.handler(fenced(['companies/']), { slug: ENTITY }) as Record<string, any>;
       expect(JSON.stringify(timeline)).not.toContain('notes/');
       expect(JSON.stringify(timeline)).not.toContain('Faro');
       expect(await operationsByName.find_conflicts!.handler(fenced(['notes/']), { slug: ENTITY })).toMatchObject({ found: false });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, source_markdown_slug)
+        VALUES ($1, 'people/zed-example', 'Zed example lives in Faro.', 'fact', 'test', 'world', 1, now(), 'notes/acme-example-board')`, [sourceId]);
+      expect(await operationsByName.find_conflicts!.handler(fenced(['people/']), { slug: 'people/zed-example' })).toMatchObject({ found: false });
+      expect(await operationsByName.find_conflicts!.handler(localCtx(engine, sourceId), { slug: 'people/zed-example' })).toMatchObject({ found: true });
     });
 
     run('facts join the view: a text fact and a typed slot each disagree with the notes', async (engine) => {

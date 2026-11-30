@@ -14,6 +14,8 @@
  */
 import { createHash } from 'node:crypto';
 import { CHANGE_CUE } from './facts/slots.ts';
+import { protectedRegions } from './fence-scan.ts';
+import { PROTECTED_PAIRS } from './remote-body.ts';
 
 export interface Paragraph { id: string; ordinal: number; line_start: number; line_end: number; text: string }
 
@@ -33,9 +35,7 @@ export interface TextClaim {
 export const QUOTE_CHARS = 240;
 
 const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
-const MANAGED_BLOCK = /<!---?\s*gbrain:([\w-]+):begin\s*-->[\s\S]*?<!---?\s*gbrain:\1:end\s*-->/g;
-const MANAGED_OPEN = /<!---?\s*gbrain:[\w-]+:begin/;
-const COMMENT = /<!--[\s\S]*?-->/g;
+const MANAGED_BEGIN = /^<!---?\s*gbrain:([\w-]+):begin\s*-->$/;
 const MAX_CLAIM_CHARS = 8000;
 const HEADING = /^\s{0,3}#{1,6}(\s|$)/;
 const FENCE = /^\s{0,3}(```|~~~)/;
@@ -49,11 +49,35 @@ export function paragraphId(text: string): string {
 
 export const paragraphAnchor = (slug: string, id: string): string => `${slug}#${id}`;
 
+/**
+ * The body a reader may quote, line numbers kept: protected fences as remote reads hide them (an ambiguous tail hidden
+ * whole), then HTML comments and other gbrain managed blocks blanked, an unclosed comment or block hiding the rest.
+ * One forward pass, linear in the body.
+ */
+function quotableBody(body: string): string {
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  let text = '';
+  let cursor = 0;
+  for (const r of regions) { text += body.slice(cursor, r.start) + blankOut(body.slice(r.start, r.end)); cursor = r.end; }
+  text += truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt);
+  let out = '';
+  for (let i = 0; ;) {
+    const at = text.indexOf('<!--', i);
+    if (at < 0) return out + text.slice(i);
+    const close = text.indexOf('-->', at + 4);
+    if (close < 0) return out + text.slice(i, at);
+    const managed = MANAGED_BEGIN.exec(text.slice(at, close + 3));
+    const endMark = managed ? text.indexOf(`gbrain:${managed[1]}:end`, close) : close;
+    const end = endMark < 0 ? -1 : text.indexOf('-->', endMark);
+    if (end < 0) return out + text.slice(i, at);
+    out += text.slice(i, at) + blankOut(text.slice(at, end + 3));
+    i = end + 3;
+  }
+}
+
 /** The paragraphs of a page body, in order; a paragraph repeated verbatim keeps its first position. */
 export function pageParagraphs(body: string): Paragraph[] {
-  const paired = (body ?? '').replace(/\r\n?/g, '\n').replace(FRONTMATTER, blankOut).replace(MANAGED_BLOCK, blankOut);
-  const open = paired.search(MANAGED_OPEN);
-  const lines = (open < 0 ? paired : paired.slice(0, open)).replace(COMMENT, blankOut).split('\n');
+  const lines = quotableBody((body ?? '').replace(/\r\n?/g, '\n').replace(FRONTMATTER, blankOut)).split('\n');
   const out: Paragraph[] = [];
   const seen = new Set<string>();
   let start = -1;

@@ -214,7 +214,7 @@ function citedItem(r: EvidenceJoinRow): CitedItem {
 export async function evaluateAnswer(
   engine: BrainEngine,
   pin: Pick<PinRow, 'id' | 'answer' | 'answer_revision' | 'source_id' | 'scope_slug_prefix' | 'scope_entity' | 'watermark_at' | 'watermark_fact_id'>,
-  opts: { readableSources: string[] | null; ownerRead?: { takesHolders: string[] | undefined }; worldFactsOnly?: boolean },
+  opts: { readableSources: string[] | null; ownerRead?: { takesHolders: string[] | undefined }; worldFactsOnly: boolean },
 ): Promise<AnswerEvaluation> {
   const rows = pin.answer.length === 0 ? [] : await engine.executeRaw<EvidenceJoinRow>(
     `SELECT e.sentence_id, e.kind, e.source_id, e.page_id, e.page_slug, e.page_generation, e.page_revision, e.content_hash,
@@ -260,7 +260,7 @@ export async function evaluateAnswer(
   });
   const checkable = evaluated.filter(s => !s.stale && !s.hidden && s.origin === 'model');
   const conflicts = checkable.length === 0 || (opts.readableSources !== null && !opts.readableSources.includes(pin.source_id)) ? new Map<string, ConflictCitation[]>()
-    : await findContradictions(engine, pin, checkable.map(s => ({ id: s.id, text: s.text, bodies, cited: (bySentence.get(s.id) ?? []).map(citedItem) })), { gated: opts.ownerRead !== undefined, worldFactsOnly: opts.worldFactsOnly === true });
+    : await findContradictions(engine, pin, checkable.map(s => ({ id: s.id, text: s.text, bodies, cited: (bySentence.get(s.id) ?? []).map(citedItem) })), { gated: opts.ownerRead !== undefined, worldFactsOnly: opts.worldFactsOnly });
   const sentences = evaluated.map((s): EvaluatedSentence => {
     const found = conflicts.get(s.id);
     return found ? { ...s, stale: true, reasons: [...s.reasons, 'contradicted'], conflicts: found } : s;

@@ -7,6 +7,7 @@
  * attribute different values disagree while unrelated sentences, other entities and dates yield nothing.
  */
 import { describe, expect, test } from 'bun:test';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
 import { entityNames, mentionsValue, pageParagraphs, paragraphAnchor, paragraphId, textClaims } from '../src/core/paragraphs.ts';
 
 const BODY = '# Acme example\n\nAcme example builds widgets in Lisbon.\n\nThe flagship product of Acme example is the Vexo Mark 3.\n';
@@ -31,6 +32,19 @@ describe('pageParagraphs', () => {
   test('frontmatter, comments and the facts fence never become paragraphs; code blocks stay whole', () => {
     const body = '---\ntitle: x\n---\nKept one.\n\n<!-- a note -->\n\n<!--- gbrain:facts:begin -->\n| fact |\n\n| row |\n<!--- gbrain:facts:end -->\n\n```\na\n\nb\n```\n';
     expect(pageParagraphs(body).map(p => p.text)).toEqual(['Kept one.', '``` a b ```']);
+  });
+
+  test('two facts begin markers before an end hide the rest of the page, as remote reads do', () => {
+    const body = `Kept one.\n\n${FACTS_FENCE_BEGIN}\n| a |\n${FACTS_FENCE_BEGIN}\n| b |\n${FACTS_FENCE_END}\n\nAcme example builds widgets in Braga.\n`;
+    expect(pageParagraphs(body).map(p => p.text)).toEqual(['Kept one.']);
+  });
+
+  test('unclosed comments and managed openers parse in linear time', () => {
+    for (const opener of ['<!-- ', '<!--- gbrain:x:begin -->\n']) {
+      const started = performance.now();
+      pageParagraphs(`Kept one.\n\n${'x\n'.repeat(10)}${opener.repeat(40_000)}`);
+      expect(performance.now() - started).toBeLessThan(1000);
+    }
   });
 
   test('an unclosed managed block hides everything after its opening marker', () => {

@@ -83,10 +83,11 @@ async function resolveEntity(engine: BrainEngine, slug: string, o: ViewReadOpts)
      WHERE p.slug = $1 AND ($2::text[] IS NULL OR p.source_id = ANY($2::text[])) AND ${readablePage('p')} ${pageGate('p', o)}
      ORDER BY COALESCE(array_position($2::text[], p.source_id), 0), p.source_id LIMIT 1`, [slug, o.sourceIds]);
   if (page) return { id: Number(page.id), slug, source_id: page.source_id, title: page.title, names: entityNames(slug, page.title, page.aliases) };
-  const [fact] = await engine.executeRaw<{ source_id: string }>(
-    `SELECT f.source_id FROM facts f WHERE f.entity_slug = $1 AND ($2::text[] IS NULL OR f.source_id = ANY($2::text[])) AND f.expired_at IS NULL
+  const facts = await engine.executeRaw<{ source_id: string; source_markdown_slug: string | null }>(
+    `SELECT f.source_id, f.source_markdown_slug FROM facts f WHERE f.entity_slug = $1 AND ($2::text[] IS NULL OR f.source_id = ANY($2::text[])) AND f.expired_at IS NULL
        AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
-     ORDER BY COALESCE(array_position($2::text[], f.source_id), 0), f.source_id LIMIT 1`, [slug, o.sourceIds]);
+     ORDER BY COALESCE(array_position($2::text[], f.source_id), 0), f.source_id, f.id LIMIT ${VIEWS_MAX_FACTS}`, [slug, o.sourceIds]);
+  const fact = facts.find(f => factAllowed(f, o));
   return fact ? { id: null, slug, source_id: fact.source_id, title: null, names: entityNames(slug) } : null;
 }
 
@@ -135,7 +136,8 @@ export async function entityConflicts(engine: BrainEngine, slug: string, o: View
       }
     }
   }
-  for (const f of facts.filter(f => factAllowed(f, o))) {
+  const visibleFacts = facts.filter(f => factAllowed(f, o));
+  for (const f of visibleFacts) {
     const cite = (quote: string): ViewCitation => ({ source_id: e.source_id, page_slug: f.source_markdown_slug, paragraph_id: null, anchor: null, fact_id: Number(f.id),
       timeline_id: null, event_ts: iso(f.event_ts), quote: quote.slice(0, QUOTE_CHARS) });
     if (f.dimension && f.value) add('dimension', `dimension:${f.dimension}`, f.value.trim().toLowerCase(), f.value.trim(), false, cite(f.fact));
@@ -152,7 +154,7 @@ export async function entityConflicts(engine: BrainEngine, slug: string, o: View
     })
     .sort((a, b) => (b.values[0]!.newest_event_ts ?? '').localeCompare(a.values[0]!.newest_event_ts ?? '') || a.attribute.localeCompare(b.attribute));
   const limit = Math.min(Math.max(1, Math.trunc(o.limit ?? CONFLICTS_DEFAULT_LIMIT)), CONFLICTS_MAX_LIMIT);
-  return { found: true, entity: viewEntity(e), conflicts: conflicts.slice(0, limit), scanned: { pages: pages.length, paragraphs, facts: facts.length },
+  return { found: true, entity: viewEntity(e), conflicts: conflicts.slice(0, limit), scanned: { pages: pages.length, paragraphs, facts: visibleFacts.length },
     truncated: conflicts.length > limit || pages.length >= VIEWS_MAX_PAGES || facts.length >= VIEWS_MAX_FACTS };
 }
 
@@ -161,8 +163,8 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
   if (!e) return { found: false, entity: null, events: [], truncated: false };
   const limit = Math.min(Math.max(1, Math.trunc(o.limit ?? TIMELINE_DEFAULT_LIMIT)), TIMELINE_MAX_LIMIT);
   const pattern = `\\m(${e.names.map(escapeRegex).join('|')})\\M`;
-  const timeline = await engine.executeRaw<{ id: number; date: unknown; summary: string; detail: string | null; slug: string; body: string | null }>(
-    `SELECT t.id, t.date, t.summary, t.detail, p.slug, CASE WHEN p.body_storage = 'inline' THEN p.compiled_truth || E'\\n\\n' || COALESCE(p.timeline, '') END AS body
+  const timeline = await engine.executeRaw<{ id: number; date: unknown; summary: string; detail: string | null; slug: string; page_id: number }>(
+    `SELECT t.id, t.date, t.summary, t.detail, p.slug, p.id AS page_id
      FROM timeline_entries t JOIN pages p ON p.id = t.page_id
      WHERE p.source_id = $1 AND ${readablePage('p')} ${pageGate('p', o)} AND ${projectionEligibleSql('timeline_entries', 't', undefined)}
        ${o.excludePrivate ? `AND ${privateTimelineEventFilterForCaller('t')}` : ''}
@@ -176,10 +178,15 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
        AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
        AND ($3::date IS NULL OR f.valid_from >= $3::date) AND ($4::date IS NULL OR f.valid_from < ($4::date + 1))
      ORDER BY f.valid_from DESC, f.id DESC LIMIT ${limit + 1}`, [e.source_id, e.slug, o.after ?? null, o.before ?? null]);
+  const visible = timeline.filter(t => !o.pageAllowed || o.pageAllowed(t.slug));
+  const pageIds = [...new Set(visible.map(t => Number(t.page_id)))];
+  const paragraphsByPage = new Map((pageIds.length === 0 ? [] : await engine.executeRaw<{ id: number; body: string }>(
+    `SELECT id, compiled_truth || E'\\n\\n' || COALESCE(timeline, '') AS body FROM pages WHERE id = ANY($1::integer[]) AND body_storage = 'inline'`, [pageIds]))
+    .map(p => [Number(p.id), pageParagraphs(p.body ?? '')]));
   const events: TimelineEvent[] = [
-    ...timeline.filter(t => !o.pageAllowed || o.pageAllowed(t.slug)).map((t): TimelineEvent => {
+    ...visible.map((t): TimelineEvent => {
       const summary = normalizeParagraph(t.summary);
-      const para = pageParagraphs(t.body ?? '').find(p => p.text.includes(summary));
+      const para = (paragraphsByPage.get(Number(t.page_id)) ?? []).find(p => p.text.includes(summary));
       return { event_ts: iso(t.date)!, kind: 'timeline', text: t.summary.slice(0, QUOTE_CHARS), status: 'active', citation: { source_id: e.source_id, page_slug: t.slug,
         paragraph_id: para?.id ?? null, anchor: para ? paragraphAnchor(t.slug, para.id) : null, fact_id: null, timeline_id: Number(t.id), event_ts: iso(t.date), quote: t.summary.slice(0, QUOTE_CHARS) } };
     }),
