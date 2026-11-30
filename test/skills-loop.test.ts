@@ -721,6 +721,22 @@ describe('evolve, diff, undo and versions', () => {
     expect(undoTarget(reactivate, 'v3')?.inventory_sha256).toBe('v1');
   });
 
+  test('a live skill whose skillopt is a symlink is still refused, and nothing is written through it', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'study-plan', 'Plan study sessions for an exam', ['study plan'], 'One.', ['help me revise for the exam', 'make a revision timetable', 'what should I study tonight']), ...dir], root);
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    symlinkSync(outside, join(userSkills, 'study-plan', 'skillopt'));
+    expect(cli(env, ['skills', 'evolve', 'study-plan', ...dir], root).code).not.toBe(0);
+    const draft = join(root, 'drafts2');
+    mkdirSync(join(draft, 'study-plan', 'SkillOpt'), { recursive: true });
+    writeFileSync(join(draft, 'study-plan', 'SkillOpt', 'x.md'), 'planted');
+    cli(env, ['skills', 'activate', skill(draft, 'study-plan', 'Plan study sessions for an exam', ['study plan'], 'Two.', ['help me revise for the exam', 'make a revision timetable', 'what should I study tonight']), ...dir], root);
+    expect(readFileSync(join(userSkills, 'study-plan', 'SKILL.md'), 'utf8')).toContain('One.');
+    expect(existsSync(join(outside, 'x.md'))).toBe(false);
+  });
+
   test('a live skill with a large skillopt/ history can still be evolved, activated and undone', () => {
     const { root, env, userSkills } = sandbox();
     const dir = ['--skills-dir', userSkills, '--json'];

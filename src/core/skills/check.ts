@@ -77,7 +77,7 @@ export function skillInventory(dir: string, opts: { live?: boolean } = {}): { fi
   let total = 0;
   const walk = (d: string, depth: number) => {
     for (const ent of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (ent.name.startsWith('.') || ent.name === 'node_modules' || (opts.live && depth === 0 && ent.name === 'skillopt')) continue;
+      if (ent.name.startsWith('.') || ent.name === 'node_modules' || (opts.live && depth === 0 && ent.name === 'skillopt' && ent.isDirectory())) continue;
       const p = join(d, ent.name);
       const rel = relative(dir, p);
       if (ent.isSymbolicLink()) { lint.push({ code: 'skill_file_symlink', level: 'error', message: rel + ' is a symlink; a skill folder holds regular files only.' }); continue; }
