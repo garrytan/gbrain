@@ -43,22 +43,32 @@ async function within<T>(ms: number, what: string, work: Promise<T>): Promise<T>
 
 /**
  * Runs one transaction per writer. Where the arm overlaps them, each callback waits after its writes until every
- * callback has written, so every commit overlaps the others; a rerun finds the barrier open. Returns each writer's
- * callback run count.
+ * callback has written, so every commit overlaps the others; a rerun finds the barrier open. When a writer fails or
+ * the wait times out, the barrier fails too, so every other callback ends and its transaction rolls back before the
+ * case fails. Returns each writer's callback run count.
  */
 async function writeTogether(engine: BrainEngine, backend: ParityBackend, writers: Array<(tx: BrainEngine) => Promise<void>>): Promise<number[]> {
   const runs = writers.map(() => 0);
   const together = overlaps(engine, backend);
   let written = 0;
   const allWritten = Promise.withResolvers<void>();
+  allWritten.promise.catch(() => {});
   const one = (i: number) => engine.transaction(async (tx) => {
     runs[i]! += 1;
     await writers[i]!(tx);
     if (runs[i] === 1 && ++written === writers.length) allWritten.resolve();
     if (together) await allWritten.promise;
   });
-  if (together) await within(30_000, 'two transactions on different pages', Promise.all(writers.map((_, i) => one(i))));
-  else for (let i = 0; i < writers.length; i++) await one(i);
+  if (together) {
+    const txns = writers.map((_, i) => one(i));
+    try {
+      await within(30_000, 'two transactions on different pages', Promise.all(txns));
+    } catch (e) {
+      allWritten.reject(e);
+      await within(30_000, 'the other transactions to roll back', Promise.allSettled(txns)).catch(() => {});
+      throw e;
+    }
+  } else for (let i = 0; i < writers.length; i++) await one(i);
   return runs;
 }
 
