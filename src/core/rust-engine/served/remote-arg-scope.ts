@@ -240,6 +240,7 @@ function ownPrincipal(member: string, what: string, kind: unknown, id: unknown):
  * True for a stdio MCP process's own write receipts on the owner socket: the claim names no credential (client id
  * `local`, member-claim.ts memberClaimOf), the principal is `local_stdio`, and its id is a live stdio registration of
  * this brain (put_pages reads its batch and polls its receipts as that writer: persistence/page-batch.ts readBatch).
+ * The caller checks it before and after the read, so a registration revoked during the read gets no answer.
  * The served wire never admits a local principal.
  */
 async function ownStdioReceipts(engine: BrainEngine, route: CallRoute | undefined, kind: unknown, id: unknown): Promise<boolean> {
@@ -432,8 +433,15 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     return run(principal, ...rest);
   },
   readWriteRequestsByRequestIds: async (e, _grant, [kind, id, ...rest], route) => {
-    if (!(await ownStdioReceipts(e, route, kind, id))) ownPrincipal('readWriteRequestsByRequestIds', 'write request', kind, id);
-    return run(kind, id, ...rest);
+    if (!(await ownStdioReceipts(e, route, kind, id))) {
+      ownPrincipal('readWriteRequestsByRequestIds', 'write request', kind, id);
+      return run(kind, id, ...rest);
+    }
+    // The registration is checked again after the read: a revocation that commits between the two refuses the answer.
+    return { args: [kind, id, ...rest], mapAnswer: async (answer: unknown) => {
+      if (!(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readWriteRequestsByRequestIds', 'write request');
+      return answer;
+    } };
   },
   scanExactBatch: (_e, grant, [opts, ...rest]) => {
     const o = obj(opts);
