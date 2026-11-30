@@ -900,7 +900,7 @@
           "elapsed_ms": "<volatile>",
           "message": "pages has the UNIQUE(source_id, slug) upsert arbiter",
           "name": "pages_upsert_arbiter",
-          "priority": "hygiene",
+          "priority": "p0",
           "status": "ok"
         },
         {
@@ -978,7 +978,7 @@
           "elapsed_ms": "<volatile>",
           "message": "Guarded tables carry only the columns gbrain creates.",
           "name": "managed_guard_schema_drift",
-          "priority": "hygiene",
+          "priority": "p0",
           "status": "ok"
         },
         {
@@ -1208,7 +1208,7 @@
           "elapsed_ms": "<volatile>",
           "message": "Not applicable: this brain serves one person, so its own keys read its own pages.",
           "name": "open_shared_pages",
-          "priority": "hygiene",
+          "priority": "p0",
           "readiness_state": "not_applicable",
           "severity": "info",
           "status": "ok"
@@ -3246,7 +3246,7 @@
           "elapsed_ms": "<volatile>",
           "message": "No served.json yet; nothing is enforced, so the policy hooks stay silent.",
           "name": "policy_served_mismatch",
-          "priority": "hygiene",
+          "priority": "p0",
           "status": "ok"
         },
         {

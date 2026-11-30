@@ -28,11 +28,11 @@ export const DOCTOR_PRIORITIES: readonly DoctorPriority[] = ['p0', 'hygiene', 'a
 export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   // Security: a secret or credential is exposed, or an access or database guard that keeps callers apart is missing.
   'access_disabled_member_credentials', 'access_may_act_for_wildcard', 'function_search_path', 'google_oauth',
-  'guard_ledger_checks', 'legacy_token_null_scope', 'npm_squat', 'owner_only_marks_triggers', 'postgres_tls', 'rls',
+  'guard_ledger_checks', 'legacy_token_null_scope', 'npm_squat', 'owner_only_marks_triggers', 'policy_served_mismatch', 'postgres_tls', 'rls',
   'rls_event_trigger', 'secret_store', 'shared_stdio_binding', 'transcript_secret_exposure',
   'unscoped_multi_user_token', 'unscoped_shared_reads',
   // Privacy: private content is readable by someone it should not be, or a privacy label, purge or withdrawal did not take.
-  'atom_fence_rows', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'privacy_label_ignored', 'purge_mirror',
+  'atom_fence_rows', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'open_shared_pages', 'privacy_label_ignored', 'purge_mirror',
   'purge_parked_pages', 'purged_page_facts', 'unlabeled_people_folders',
   // Data loss or corruption: a write was lost, overwritten or never committed, a deletion Git never held, or a stored row is corrupt.
   'db_ahead_of_git', 'dream_write_deferred', 'git_index_lag', 'jsonb_integrity', 'lost_caller_writes',
@@ -41,7 +41,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'uncommitted_sync_deletions',
   // Hard outage: the brain cannot connect, migrate, serve, write, sync or run its workers until someone acts.
   'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'global_maintenance_stalled',
-  'legacy_job_authority', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration',
+  'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',
   'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'wedged_queue', 'worker_oom_loop',
   // Money: a paid loop that keeps spending until it is stopped.
   'dream_paid_loop',
@@ -88,17 +88,17 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'ipc_socket_path', 'junk_entity_hubs', 'keyword_plan', 'learning_note', 'legacy_slug_spellings',
   'legacy_token_grant_drift', 'legacy_token_grant_shape', 'link_resolution_opportunity', 'links_extraction_lag',
   'links_link_source_check', 'local_edit_adoptions', 'loop_facts_drift', 'maintenance_write_drift',
-  'malformed_path_pages', 'managed_guard_schema_drift', 'managed_sync_backlog', 'managed_sync_convergence',
+  'malformed_path_pages', 'managed_sync_backlog', 'managed_sync_convergence',
   'managed_sync_latency', 'markdown_body_completeness', 'mcp_request_log_retention', 'memorable_relay_health',
   'memory_proposals_pending', 'memory_verbs_usage', 'memory_writeback', 'model_batches_stuck', 'multi_source_drift',
   'nightly_quality_probe_health', 'oauth_client_scope_health', 'oauth_confidential_client_health', 'ocr_health',
-  'ontology_facts_fenced', 'open_shared_pages', 'origin_twins', 'orphan_clones', 'orphan_persistence_bindings',
+  'ontology_facts_fenced', 'origin_twins', 'orphan_clones', 'orphan_persistence_bindings',
   'orphan_ratio', 'orphaned_private_queue', 'outside_content_fences', 'oversized_pages', 'owner_identity',
-  'pack_upgrade_available', 'pages_upsert_arbiter', 'parked_effects', 'partial_embedding',
+  'pack_upgrade_available', 'parked_effects', 'partial_embedding',
   'people_promotions_pending', 'persistence_capacity', 'persistence_compaction', 'persistence_counter_drift',
   'persistence_request_growth', 'persistence_request_indexes', 'persistence_session_timeouts',
   'person_title_duplicates', 'pgbouncer_prepare', 'pglite_data_dir', 'pglite_leftovers', 'pglite_scale',
-  'pglite_scratch_probe', 'pgvector', 'planner_stats_stale', 'plugin_lane_collision', 'policy_served_mismatch',
+  'pglite_scratch_probe', 'pgvector', 'planner_stats_stale', 'plugin_lane_collision',
   'policy_valid', 'pool_budget', 'pool_reap_health', 'postgres_cancellation_driver',
   'progressive_batch_audit_health', 'provenance_stamp_drift', 'provider_consent', 'quarantined_changes',
   'quarantined_pages', 'queue_health', 'raw_provenance', 'rename_identity_downgrades', 'reranker_health',

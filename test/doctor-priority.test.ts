@@ -174,6 +174,14 @@ describe('gbrain doctor --priority (subprocess, PGLite)', () => {
         expect(report.checks.filter((c) => c.priority !== priority && !(c.name === 'connection' && c.status !== 'ok'))).toEqual([]);
         expect(Object.keys(report.priority_counts).sort()).toEqual(['hygiene_failures', 'hygiene_unknown', 'hygiene_warnings', 'p0_failures', 'p0_unknown', 'p0_warnings']);
       }
+
+      const quick = await runCli(['doctor', '--tier', 'quick', '--priority', 'p0', '--json'], env, 120_000);
+      const q = JSON.parse(quick.stdout) as { complete: boolean; priority_counts: Record<string, number>; checks: Array<{ name: string; priority: string; details?: { unknown_checks?: string[] } }> };
+      expect(q.priority_counts.p0_unknown).toBeGreaterThanOrEqual(1);
+      expect(q.complete).toBe(false);
+      const lk = q.checks.find((c) => c.name === 'doctor_last_known');
+      expect(lk?.priority).toBe('p0');
+      expect(lk?.details?.unknown_checks).toContain('privacy_label_ignored');
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -208,8 +216,9 @@ describe('GST-4426 review fixes: unknowns and the last-known aggregate', () => {
     expect(counts).toEqual({ p0_failures: 0, p0_warnings: 0, p0_unknown: 2, hygiene_failures: 0, hygiene_warnings: 0, hygiene_unknown: 0 });
   });
 
-  test('exposed Google exports and untiled page bodies are p0', () => {
-    expect([checkPriority('google_file_modes'), checkPriority('segmented_tiling')]).toEqual(['p0', 'p0']);
+  test('exposed Google exports, untiled page bodies, page-write outages, open shared pages and a tampered policy file are p0', () => {
+    expect(['google_file_modes', 'segmented_tiling', 'pages_upsert_arbiter', 'managed_guard_schema_drift', 'open_shared_pages', 'policy_served_mismatch'].map(checkPriority))
+      .toEqual(['p0', 'p0', 'p0', 'p0', 'p0', 'p0']);
   });
 
   test('a mixed entry runs only the names at the selected priority', () => {
@@ -231,9 +240,9 @@ describe('GST-4426 review fixes: unknowns and the last-known aggregate', () => {
     expect(assertOnlyMatchesPriority(parseOnlyChecks(['--only', 'orphan_ratio', '--only', 'rls']), 'p0')).toBe('p0');
   });
 
-  test('a --priority run records no last-known results, so it never replaces a full run\'s cache entry', () => {
-    expect(lastKnownMode({ lastKnown: 'cli', tier: 'standard', priority: 'hygiene', only: null, doFix: false } as Parameters<typeof lastKnownMode>[0])).toBeNull();
-    expect(lastKnownMode({ lastKnown: 'cli', tier: 'standard', priority: 'p0', only: null, doFix: false } as Parameters<typeof lastKnownMode>[0])).toBeNull();
+  test('a --priority run serves last-known results but records none, so it never replaces a full run\'s cache entry', () => {
+    expect(lastKnownMode({ lastKnown: 'cli', tier: 'standard', priority: 'hygiene', only: null, doFix: false } as Parameters<typeof lastKnownMode>[0])).toEqual({ serve: true, record: false, refresh: true });
+    expect(lastKnownMode({ lastKnown: 'cli', tier: 'quick', priority: 'p0', only: null, doFix: false } as Parameters<typeof lastKnownMode>[0])).toEqual({ serve: true, record: false, refresh: true });
     expect(lastKnownMode({ lastKnown: 'cli', tier: 'standard', priority: 'all', only: null, doFix: false } as Parameters<typeof lastKnownMode>[0])?.record).toBe(true);
   });
 
