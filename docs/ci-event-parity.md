@@ -152,7 +152,10 @@ and `full-suite` (job-level `continue-on-error`): the darwin-arm64 and
 darwin-x64 cells, whose runners wedge or wait a long time for a slot, and the
 OpenClaw context-engine startup cell, which flaps (#6143, GST-3494). A red
 advisory cell still shows on the run, so read it before landing a change to
-native, lock or OpenClaw code. Every other native cell still gates.
+native, lock or OpenClaw code. Every other native cell still gates. For /ship's
+pregate the darwin cells are not advisory: the `native-locks.yml/native` profile
+refuses a darwin cell that ran and failed (a darwin-x64 wedge gets its one
+rerun) and accepts one only when it passed or `changes` skipped it.
 `test/scripts/macos-runner-events.test.ts` checks which cells are advisory.
 
 ## Unit suite gate

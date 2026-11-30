@@ -212,6 +212,14 @@ describe('scripts/ci-macos-scope.sh', () => {
     return result.stdout.trim();
   };
 
+  test('runs for every file the planning job reads: a skip it prints is one the native pregate profile can accept', () => {
+    const profile = (JSON.parse(readFileSync(join(root, '.gstack/pregate.json'), 'utf8')) as { run_profiles: Record<string, { skippable: { scripts: string[] } }> }).run_profiles['native-locks.yml/native']!;
+    const checkout = ((test_.jobs.changes!.steps as Array<{ id?: string; with?: { 'sparse-checkout'?: string } }>).find(step => step.id === 'checkout')!.with!['sparse-checkout'] ?? '').split('\n').map(line => line.trim()).filter(Boolean);
+    expect(checkout.length).toBeGreaterThan(5);
+    for (const file of checkout) expect(profile.skippable.scripts, file).toContain(file);
+    expect([...profile.skippable.scripts, '.gstack/pregate.json'].filter(file => scope([file]) !== 'run')).toEqual([]);
+  });
+
   test('skips a diff that cannot change macOS behavior', () => {
     expect(scope(['docs/README.md'])).toBe('skip');
     expect(scope(['src/core/search/hybrid.ts', 'test/facts-queue.test.ts', 'src/core/cycle/extract-atoms.ts'])).toBe('skip');
