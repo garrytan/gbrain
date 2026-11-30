@@ -24,8 +24,8 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { createEngine } from '../../src/core/engine-factory.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -341,11 +341,18 @@ function resumeRunDatabase(r: Run, name: string): { url: string; name: string } 
 }
 
 function resumeHome(r: Run, home: string, url: string): { home: string; config: EngineConfig; dir: string } {
-  // The cleanup below removes `home` recursively, so it must be a home this benchmark made for this database.
-  const inWorkDir = resolve(home).startsWith(`${resolve(r.a.workDir)}${sep}`) && basename(home).startsWith('cov-');
+  // The cleanup below removes `home` recursively, so it must be a home this benchmark made for this database, directly
+  // inside the work directory whose owner locks this run takes: through an ancestor work directory the lock of the run
+  // that owns the home would not be seen. Both sides are compared by real path.
+  const refuse = (code: string): never => { throw Object.assign(new Error(`--resume-home ${home} is not a home this benchmark made for ${r.a.resumeDatabase ?? 'this database'} (a cov-* directory directly inside the work directory whose config names the database); nothing was changed or removed`), { code }); };
+  let real = home;
+  let direct = false;
+  try { real = realpathSync(home); direct = realpathSync(dirname(real)) === realpathSync(r.a.workDir) && basename(real).startsWith('cov-'); } catch { /* a home or work directory that is not there is not this run's */ }
+  if (!direct) refuse('resume_home_not_in_work_dir');
   let bound = false;
-  try { bound = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8'))?.database_url === url; } catch { /* not a benchmark home */ }
-  if (!inWorkDir || !bound) throw new Error(`--resume-home ${home} is not a home this benchmark made for ${r.a.resumeDatabase ?? 'this database'} (a cov-* directory under the work directory whose config names the database); nothing was changed or removed`);
+  try { bound = JSON.parse(readFileSync(join(real, '.gbrain', 'config.json'), 'utf8'))?.database_url === url; } catch { /* not a benchmark home */ }
+  if (!bound) refuse('resume_home_not_bound');
+  home = real;
   r.cleanups.push(async () => { if (r.a.keep) r.retained.push({ kind: 'directory', name: home, note: 'home, store and shadow files, kept by --keep' }); else rmSync(home, { recursive: true, force: true }); });
   const config: EngineConfig = { engine: 'postgres', database_url: url };
   process.env.GBRAIN_HOME = home;

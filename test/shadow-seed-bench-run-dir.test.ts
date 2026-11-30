@@ -9,7 +9,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claimRunDir, writeTrace } from '../scripts/bench/shadow-seed-run-dir.ts';
@@ -104,6 +104,78 @@ describe('coverage run owner', () => {
       expect(res.stdout).not.toContain(work);
       expect(res.stdout).not.toContain('postgresql://');
       expect(readdirSync(work).filter(n => n.startsWith('trace-'))).toEqual([]);
+    } finally {
+      if (owner.ok) owner.release();
+    }
+  });
+});
+
+describe('coverage run resume through a nested work directory', () => {
+  const SCRIPT = join(import.meta.dir, '..', 'scripts', 'bench', 'shadow-seed-coverage.ts');
+  const db = 'gbrain_seedbench_cov_nest1';
+  // Port 1 refuses at once: a run that got past the home check fails at its first query and runs its cleanups.
+  const admin = 'postgresql://postgres@127.0.0.1:1/postgres';
+
+  function homeIn(parent: string, name: string): string {
+    const home = join(parent, name);
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: `postgresql://postgres@127.0.0.1:1/${db}` }));
+    writeFileSync(join(home, 'store-and-progress'), 'the owning run\'s files');
+    return home;
+  }
+
+  function resume(work: string, home: string, out: string): ReturnType<typeof spawnSync> {
+    return spawnSync(process.execPath, [SCRIPT, '--database-url', admin, '--work-dir', work, '--resume-database', db, '--resume-home', home, '--run-id', 'nest2', '--out', out],
+      { encoding: 'utf8', timeout: 60_000, env: { ...process.env, DATABASE_URL: '' } });
+  }
+
+  test('a resume of another run\'s home through an ancestor work directory is refused, and the home and the database stay', () => {
+    const root = workDir();
+    const workA = join(root, 'a-work');
+    const home = homeIn(workA, 'cov-nest1-abc123');
+    // Run A owns the database under its own work directory; run B names the parent directory, so it looks for the lock elsewhere.
+    const owner = takeLifecycleLock(join(workA, '.owners', db), 'bench');
+    expect(owner.ok).toBe(true);
+    try {
+      const out = join(root, 'out.json');
+      const res = resume(root, home, out);
+      expect(res.status).toBe(1);
+      expect(existsSync(join(home, 'store-and-progress'))).toBe(true);
+      expect(existsSync(join(home, '.gbrain', 'config.json'))).toBe(true);
+      const doc = JSON.parse(readFileSync(out, 'utf8'));
+      expect(doc.cause).toBe('resume_home_not_in_work_dir');
+      expect(doc.retained).toEqual([]);
+    } finally {
+      if (owner.ok) owner.release();
+    }
+  });
+
+  test('a home that is a link to a directory outside the work directory is refused, and the target stays', () => {
+    const root = workDir();
+    const work = join(root, 'work');
+    const elsewhere = homeIn(join(root, 'elsewhere'), 'cov-nest1-target');
+    mkdirSync(work, { recursive: true });
+    symlinkSync(elsewhere, join(work, 'cov-nest1-link'));
+    const out = join(root, 'out.json');
+    const res = resume(work, join(work, 'cov-nest1-link'), out);
+    expect(res.status).toBe(1);
+    expect(existsSync(join(elsewhere, 'store-and-progress'))).toBe(true);
+    expect(JSON.parse(readFileSync(out, 'utf8')).cause).toBe('resume_home_not_in_work_dir');
+  });
+
+  test('the owner lock is the same through a link to the work directory', () => {
+    const root = workDir();
+    const real = join(root, 'real-work');
+    const home = homeIn(real, 'cov-nest1-linked');
+    symlinkSync(real, join(root, 'link-work'));
+    const owner = takeLifecycleLock(join(real, '.owners', db), 'bench');
+    expect(owner.ok).toBe(true);
+    try {
+      const out = join(root, 'out.json');
+      const res = resume(join(root, 'link-work'), home, out);
+      expect(res.status).toBe(1);
+      expect(existsSync(join(home, 'store-and-progress'))).toBe(true);
+      expect(JSON.parse(readFileSync(out, 'utf8')).cause).toBe('run_busy');
     } finally {
       if (owner.ok) owner.release();
     }
