@@ -6527,6 +6527,22 @@ More: [docs/tutorials/household-brain.md#if-a-run-stops](../../docs/tutorials/ho
 
 Reasons: `no_seed`, `no_epoch`, `no_store`, `addon_unavailable`, `disk_space`, `drill_running`, `cleanup_pending`, `snapshot_busy`, `snapshot_cancelled`, `snapshot_disk_pressure`, `snapshot_age_budget`, `snapshot_failed`, `copy_mismatch`, `copy_integrity`, `copy_unreadable`, `open_failed`, `cleanup_failed`, `drill_error`, `addon_mismatch`, `no_probe_term`, `shadow_gone`.
 
+### shadow_reseed_refused
+
+<a id="shadow_reseed_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| `gbrain engine shadow reseed` was refused before it changed anything; `reason` says why, and the shadow directory, the old store and shadow mode are as they were. | The reseed stops shadow mode, moves the old Rust store aside under `retired/<date-time>/` and seeds a new one, so it first checks what would make that unsafe or unconfirmed: the brain's Rust store is authoritative (`authoritative_store`: it never deletes or replaces an authoritative Rust brain), the plan hash is not the one the plan printed (`plan_changed`), there is no finished seed (`no_seed`), a store with no seed.json is a partial one (`partial_store`), another process holds the store (`store_held`), free disk is under twice the old store's size on disk (`disk_space`), the brain or the addon cannot be opened (`brain_unopenable`, `addon_unavailable`), or the reseed's own progress file cannot be written (`state_unwritable`). | Read the reason, fix it (confirm an authoritative primary first, free disk space, stop the process that holds the store, seed first) and run `gbrain engine shadow reseed --plan` again; the refusal changed nothing. Run: gbrain engine shadow reseed --plan --json | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `authoritative_store`, `plan_changed`, `no_seed`, `partial_store`, `store_held`, `disk_space`, `brain_unopenable`, `addon_unavailable`, `state_unwritable`.
+
+Override: reason `authoritative_store`: consent, exit 3, not retryable.
+
+Override: reason `plan_changed`: consent, exit 3, not retryable.
+
+More: [docs/ENGINES.md#shadow-reseed](../../docs/ENGINES.md#shadow-reseed)
+
 ### shared_skills_unavailable
 
 <a id="shared_skills_unavailable"></a>

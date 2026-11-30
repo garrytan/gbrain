@@ -675,6 +675,7 @@
     "setup_serves_several",
     "setup_serves_unreadable",
     "shadow_drill_failed",
+    "shadow_reseed_refused",
     "shared_skills_unavailable",
     "shared_skills_unmanifested",
     "shared_skills_unsupported",
