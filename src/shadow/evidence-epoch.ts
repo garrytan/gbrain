@@ -218,10 +218,10 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * under the held-write rules moves to a new epoch again. 40: write sampling is off on Postgres (write-capture.ts POSTGRES_SAMPLING_OFF), so no Postgres write
  * an adapter-37 build compared counts in this build's epoch, and an adapter-37 producer's samples are uncomparable (producer_version). 53: the same rules as 40 on top of master's adapter 47.
  * It is also bumped when the follower's coverage rules change, so evidence an older follower collected stops counting (45: a followed write is sent at once, and
- * a write that deletes rows names them by its selector, not by rows it read first; 51: the same follower rules on top of master's adapter 53, and a
- * followed write counts once, at its commit; the value differs from 53, so no epoch an adapter-53 build opened is reused; other values from 47 to 58 are taken or held by other branches).
+ * a write that deletes rows names them by its selector, not by rows it read first; 60: 10690's follower rules on top of master's adapter 53, and a
+ * followed write counts once, at its commit; the value is higher than 53, so no epoch an adapter-53 build opened is reused; values 54 to 59 are taken or reserved by other branches).
  */
-export const SHADOW_ADAPTER_VERSION = 51;
+export const SHADOW_ADAPTER_VERSION = 60;
 
 /** The adapter identity an epoch records: the adapter version, the engine ABI and the addon's catalog version. */
 export function adapterIdentity(abi: number, catalog: string, adapterVersion: number = SHADOW_ADAPTER_VERSION): string {
