@@ -1278,7 +1278,7 @@ describe('a timed-out call that is still queued is cancelled, and every call lea
     expect(records(dir).filter((r) => r.kind === 'rpc').map((r) => [r.id, r.outcome])).toEqual([[1, 'ok'], [9, 'ok']]);
   });
 
-  test('a monotonic veto or a recorded check is never cancelled in the queue, while a read or a probe is', async () => {
+  test('a monotonic veto or a recorded check is never cancelled in the queue, while a read is (a probe replaces the recorded probe, so it is not a read)', async () => {
     const hold = gate();
     const ran: string[] = [];
     const { child, lines } = make({
@@ -1296,8 +1296,24 @@ describe('a timed-out call that is still queued is cancelled, and every call lea
     calls.forEach(([method, args], i) => { child.handle(rpc(i + 1, method, args)); child.cancel(i + 1); });
     hold.open();
     await child.close();
-    expect(calls.map((_, i) => resp(lines, i + 1).length)).toEqual([1, 1, 1, 1, 1, 0, 0]);
-    expect(ran).toEqual(['holdOwnerOnly', 'allocatorCheck', 'factFingerprints']);
+    expect(calls.map((_, i) => resp(lines, i + 1).length)).toEqual([1, 1, 1, 1, 1, 0, 1]);
+    expect(ran).toEqual(['holdOwnerOnly', 'allocatorCheck', 'factFingerprints', 'factFingerprints']); // the factCheck's and the probe's own store calls
+  });
+
+  test('A3: a probe is never cancelled in the queue: a cancelled failing probe cannot leave an earlier passing probe standing as criterion 7 evidence', async () => {
+    const hold = gate();
+    const sql = PROBE_CORPUS.map((): [string, string] => ['a', 'b']);
+    const { child, lines, dir } = make({ replaceRelationRows: async () => { await hold.wait; return RESULT; } });
+    child.handle(rpc(1, 'probe', { sql }));
+    await child.close();
+    expect(resp(lines, 1)).toHaveLength(1);
+    expect(readFollowerFile(dir)!.probe.state).toBe('pass'); // an earlier probe passed and is on disk
+    child.handle(apply(1)); // a slow apply holds the queue
+    child.handle(rpc(2, 'probe', { sql, differing_code_points: ['U+1680'], differing_code_points_total: 1, facts_with_differing_code_points: 1 })); // a probe the primary's own metadata fails
+    child.cancel(2); // the caller timed out waiting behind the apply
+    hold.open();
+    await child.close();
+    expect(readFollowerFile(dir)!.probe.state).toBe('fail'); // never the earlier pass
   });
 
   test('cancel of a call that is running, one that finished, an unknown id and a non-number: all ignored, and nothing is kept', async () => {
