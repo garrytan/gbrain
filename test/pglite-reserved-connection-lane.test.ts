@@ -43,7 +43,8 @@
  *    followed by a WAL probe that aborts the caller's transaction while its
  *    COMMIT reports success, when a reservation requested behind an unawaited
  *    COMMIT skips its probe (the open-transaction check ran before the
- *    connection was held).
+ *    connection was held), or when disconnect() from a reservation inside
+ *    engine.transaction() waits out the close deadline.
  * 3. Existing coverage (engine-parity lifecycle, backfill-base) runs one caller
  *    at a time, so it never interleaves a second caller into an open batch.
  * 4. No production seam: plain PGLiteEngine on a file-backed brain; the
@@ -746,6 +747,26 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     } finally {
       inner._checkpointGuard = undefined;
       await engine.executeRaw('ROLLBACK').catch(() => {});
+    }
+  });
+
+  test('disconnect() called from a reservation inside engine.transaction() is refused at once with the reentry error', async () => {
+    const lonely = new PGLiteEngine();
+    await lonely.connect({});
+    try {
+      let outcome = '';
+      let elapsed = Infinity;
+      expect(await bounded(lonely.transaction(tx => tx.withReservedConnection(async conn => {
+        const started = performance.now();
+        outcome = await bounded(lonely.disconnect(), 9_000);
+        elapsed = performance.now() - started;
+        await conn.executeRaw('SELECT 1');
+      })), 15_000)).toBe('resolved');
+      expect(outcome).toBe('pglite_reserved_reentry');
+      expect(elapsed).toBeLessThan(1_000);
+      expect(await bounded(lonely.executeRaw('SELECT 1'))).toBe('resolved');
+    } finally {
+      await lonely.disconnect().catch(() => {});
     }
   });
 });

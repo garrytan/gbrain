@@ -278,6 +278,18 @@ export async function untilSettled<T>(lifetime: { held: boolean }, execute: Exec
 type Reservation = { cache: PgliteStatementCache | null; held: boolean };
 /** Every reservation whose callback encloses this async context, outermost first; `held` ends with each callback. */
 const reservations = new AsyncLocalStorage<readonly Reservation[]>();
+/**
+ * A reservation inside engine.transaction(): the transaction already holds the connection, so this only runs `fn`
+ * (as untilSettled does) and marks it as a held reservation of `cache`, so a call into the root engine from `fn`
+ * (disconnect() included) is refused at once with PgliteReservedReentryError instead of waiting for `fn` to end.
+ */
+export async function reserveInTransaction<T>(cache: PgliteStatementCache | null, execute: Execute, fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
+  const reservation: Reservation = { cache, held: true };
+  const enclosing = (reservations.getStore() ?? []).filter(ancestor => ancestor.held);
+  try { return await reservations.run([...enclosing, reservation], () => untilSettled(reservation, execute, fn)); }
+  finally { reservation.held = false; reservation.cache = null; }
+}
+
 /** The handle methods that wait for PGlite's transaction mutex, which a reservation holds. */
 const MUTEX_ENTRY = new Set<string | symbol>(['query', 'exec', 'transaction', 'runExclusive']);
 
