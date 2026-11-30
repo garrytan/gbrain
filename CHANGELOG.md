@@ -10,6 +10,22 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.789.0] - 2026-11-30
+
+**`gbrain export` no longer copies expiring signed storage links, and the credentials inside them, into exported files; it writes stable storage references instead.**
+
+<!-- behavior-change: export_stable_storage_refs_gst4224 -->
+
+### Fixed
+- `gbrain export` wrote page bodies, frontmatter, timelines and `.raw` sidecars exactly as stored, so a signed storage link an agent had saved into a page (a Supabase `/object/sign/` or image-transform link with its `token=`, an S3, R2 or B2 presigned URL, a native B2 `?Authorization=` link, a Google Cloud Storage, Azure SAS or CDN signed URL) landed in the exported Markdown with its credential, and anything that later printed the export's links printed the credential too. Export now writes each such link as the object's stable reference (`supabase://<bucket>/<path>`, `s3://<bucket>/<key>` or `gs://<bucket>/<key>`, the form `gbrain files upload` records), or as the link without its query string when no bucket can be read from it, and says how many it replaced. Table cells and trailing punctuation stay outside the link. Where a link has no clean end (a relative link, a parenthesis or backslash escape inside it, a JSON-escaped `&`), each credential value is replaced with `REDACTED` and the rest stays as written. Tags and `.raw` sidecar values and keys are covered too. Ordinary links, including ones with their own `token=` or `sig=` parameter, are unchanged. `gbrain profile export` does the same. A fresh link still comes from `gbrain files signed-url <path>`. (GST-4224)
+
+**The macOS Rust engine CI job now runs in about half the time: it reuses an addon already built from the same Rust sources and runs the engine test files side by side.**
+
+### Changed
+- The "Addon and Bun smoke" job keeps each built addon in the Actions cache under the git tree id of `rust/`, the `rust:build` scripts (with their `pre` and `post` hooks) and this workflow file. A run whose inputs match a cached build skips the Rust toolchain, the Cargo cache and the build, and tests that addon. A miss builds as before (with the Cargo cache keyed on `Cargo.lock` and the toolchain) and saves the addon after its smoke test passes.
+- The engine test files (store, the Rust arm of every parity file, install, shadow, transactions, private reads, CLI parity) run in one pool of Bun processes, one per file (the four store files share one, as before), as many at once as the runner has CPUs, longest first, with the PGLite schema snapshot (except the lifecycle parity file, which checks a cold schema setup on PGLite). Each file keeps the environment, receipt lane and zero-executed-tests check it had; each lane's log prints in its own group, any failed lane fails the step, and a failed or timed-out pool keeps every lane's log as a workflow artifact. A run that finds no parity file fails instead of passing with none.
+- The macOS cell also runs on pull requests that change `.github/workflows/rust-engine.yml`, so a change to this job is tested on macOS before it merges.
+
 ## [0.60.788.0] - 2026-11-30
 
 **A clean `gbrain serve` restart no longer hands its writes to autopilot or another resident process, a paused autopilot never takes them over, and a consumer that collides with an upgrade's schema migration waits instead of reporting deadlocks.**
