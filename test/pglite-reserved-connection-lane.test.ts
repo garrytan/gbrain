@@ -320,6 +320,31 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     expect(await read()).toEqual([{ a: 1, b: null, c: null }]);
   });
 
+  test('a batch COMMIT that fails is reported, not sent again, so a rolled-back batch never reads as saved', async () => {
+    await engine.executeRaw('CREATE TABLE lane_commit (id int)');
+    await engine.executeRaw(`CREATE FUNCTION lane_commit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = 99 THEN RAISE EXCEPTION 'cached plan must not change result type' USING ERRCODE = '0A000'; END IF; RETURN NEW; END $$`);
+    await engine.executeRaw('CREATE CONSTRAINT TRIGGER lane_commit_fail AFTER INSERT ON lane_commit DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION lane_commit_fail()');
+    const batch = (id: number) => engine.withReservedConnection(async conn => {
+      await conn.executeRaw('BEGIN');
+      await conn.executeRaw('INSERT INTO lane_commit VALUES ($1)', [id]);
+      await conn.executeRaw('COMMIT');
+    });
+    // COMMIT is cached after it is seen twice; the third batch's COMMIT fails at commit time and rolls the batch back.
+    await batch(1); await batch(2);
+    expect(await bounded(batch(99))).toBe('0A000');
+    expect(await engine.executeRaw('SELECT id FROM lane_commit ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
+  });
+
+  test('control: a stale cached SELECT on conn with no transaction open is still prepared again', async () => {
+    await engine.executeRaw('CREATE TABLE lane_control (a int)');
+    await engine.executeRaw('INSERT INTO lane_control VALUES (1)');
+    const read = () => engine.withReservedConnection(conn => conn.executeRaw('SELECT * FROM lane_control'));
+    await read(); await read();
+    await engine.executeRaw('-- a migration comment\nALTER TABLE lane_control ADD COLUMN b int');
+    expect(await bounded(read())).toBe('resolved');
+    expect(await read()).toEqual([{ a: 1, b: null }]);
+  });
+
   test('a ROLLBACK that fails after a callback error is reported, and the engine refuses the next caller instead of running it inside the open writes', async () => {
     await lone.executeRaw('CREATE TABLE lane_cleanup (id int)');
     const statements = (lone as unknown as { _statements: { executeUnnamed(sql: string, params: unknown[]): Promise<unknown> } })._statements;

@@ -33,6 +33,8 @@ const defaultParsers = types.parsers as unknown as Record<number, Parser>;
  */
 const SHAPE_CHANGING = /^\s*(?:ALTER|CREATE|DROP|DO|DISCARD|DEALLOCATE|ANALYZE|VACUUM)\b/i;
 const TRANSACTION_CONTROL = /^\s*(?:BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i;
+/** Statements that end a transaction: a stale-plan failure here has already ended it, so it is never retried. */
+const TRANSACTION_END = /^\s*(?:COMMIT|END|ROLLBACK|PREPARE\s+TRANSACTION)\b/i;
 /** Plan-cache errors that a fresh Parse resolves: changed result type, missing statement. */
 const STALE_STATEMENT = new Set(['0A000', '26000']);
 
@@ -339,8 +341,9 @@ export class PgliteStatementCache {
       if (!STALE_STATEMENT.has(String((error as { code?: unknown }).code))) throw error;
       this.forget(sql);
       // Inside the caller's own transaction the error has already aborted it: report it, as a transaction handle does.
-      // In autocommit nothing ran, so a fresh Parse retries it, as the root handle does.
-      if ((this.db as ExclusiveDatabase).isInTransaction()) throw error;
+      // In autocommit nothing ran, so a fresh Parse retries it, as the root handle does. A failed COMMIT has already
+      // rolled its transaction back, so it is reported, never sent again on the idle connection.
+      if (TRANSACTION_END.test(sql) || (this.db as ExclusiveDatabase).isInTransaction()) throw error;
       return this.execute(sql, params);
     }
   }
