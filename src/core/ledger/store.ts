@@ -12,6 +12,7 @@
  * nothing and is listed in the digest as unconfirmed.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { withReservedConfigWrite } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
@@ -144,6 +145,32 @@ export interface ScanResult { rows: StoredAction[]; partial: boolean; scanned: n
  * the Rust engine serves listPages without omitBodies and the ledger must read the same on every engine.
  */
 export async function scanActions(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max = LEDGER_SCAN_MAX, liveHoldsAt?: Date): Promise<ScanResult> {
+  const walked = await scanBySlug(engine, reader, since, until, max, liveHoldsAt);
+  if (!liveHoldsAt || walked.partial) return walked;
+  const seen = new Set(walked.rows.map(r => r.slug));
+  const open = (await openDispatchedHolds(engine, reader, liveHoldsAt)).filter(r => !seen.has(r.slug));
+  const scanned = walked.scanned + open.length;
+  return scanned > max ? { rows: walked.rows, partial: true, scanned } : { rows: [...walked.rows, ...open], partial: false, scanned };
+}
+
+/**
+ * Open dispatched holds (R2-G): one reserved config key per hold that was let through and not settled yet, so a budget
+ * read finds it however long ago it was made (the slug walk above reaches back only HOLD_TTL_MS before the window).
+ */
+const DISPATCHED_PREFIX = 'ledger.dispatched.';
+const dispatchedKey = (slug: string) => DISPATCHED_PREFIX + createHash('sha256').update(slug).digest('hex').slice(0, 32);
+
+async function openDispatchedHolds(engine: BrainEngine, reader: LedgerReader, at: Date): Promise<StoredAction[]> {
+  const slugs = (await Promise.all((await engine.listConfigKeys(DISPATCHED_PREFIX)).map(k => engine.getConfig(k)))).filter((s): s is string => isActionSlug(s));
+  const pages = (await Promise.all(slugs.map(slug => withoutCallerAccess(() => engine.getPage(slug, { sourceId: ACTION_SOURCE }))))).filter(p => !!p && p.type === AGENT_ACTION_TYPE);
+  const visible = await readableSlugs(engine, reader, pages.map(p => ({ slug: p!.slug, frontmatter: p!.frontmatter })));
+  return pages.flatMap(p => {
+    const checked = visible.has(p!.slug) ? validateActionFrontmatter(p!.frontmatter ?? {}, { read: true }) : null;
+    return checked?.ok && holdLive(checked.record, at) ? [{ slug: p!.slug, record: checked.record }] : [];
+  });
+}
+
+async function scanBySlug(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max: number, liveHoldsAt?: Date): Promise<ScanResult> {
   const rows: StoredAction[] = [];
   if (reader.kind === 'none') return { rows, partial: false, scanned: 0 };
   const from = new Date(since.getTime() - HOLD_TTL_MS);
@@ -423,6 +450,7 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   }
   const slug = input.action_id ?? actionSlug(new Date(at), actor, requestId);
   await writeAction(ctx, slug, fm, summary, requestId, wid, existing?.revision);
+  if (prior?.hold?.dispatched_at && !keepHold) await withReservedConfigWrite(() => ctx.engine.unsetConfig(dispatchedKey(slug)), [DISPATCHED_PREFIX]);
   return { action_id: slug, status, claim_basis: claim, evidence: checks, replayed: false, ...(prior?.hold && !keepHold ? { settled_hold: true } : {}) };
 }
 
@@ -500,6 +528,7 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     if (!checked.ok) throw invalid(checked.field, checked.message);
     const slug = actionSlug(now, actor, requestId);
     await writeAction(ctx, slug, fm, summary, requestId, writeRequestId(actor, requestId));
+    if (hold.dispatched_at) await withReservedConfigWrite(() => ctx.engine.setConfig(dispatchedKey(slug), slug), [DISPATCHED_PREFIX]);
     return { ...answer, reservation: { action_id: slug, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } };
   });
 }

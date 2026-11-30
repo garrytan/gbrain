@@ -17,27 +17,20 @@ export async function runPolicyValidDoctor(ctx: DoctorContext): Promise<Check[]>
   const { readEnforcement, unverifiedFix } = await import('../../../core/policy/enforcement.ts');
   const enforcement = await readEnforcement(engine);
   const reset = unverifiedFix(enforcement);
-  if (reset) {
-    checks.push({ name: 'policy_valid', status: 'warn', message: reset.why, details: { enforcement: enforcement.mode, stored_mode: enforcement.unverified!.stored_mode },
-      fix: { ...reset, verify: doctorVerify('policy_valid') } });
-    return checks;
-  }
+  const resetRow = reset ? { name: 'policy_valid', status: 'warn' as const, message: reset.why, details: { enforcement: enforcement.mode, stored_mode: enforcement.unverified!.stored_mode },
+    fix: { ...reset, verify: doctorVerify('policy_valid') } } : null;
   const served = (await Promise.all(POLICY_SCOPES.map(s => resolvePolicy(engine, s)))).filter(p => p.state !== 'none');
-  if (!served.length) {
-    checks.push({ name: 'policy_valid', status: 'ok', message: 'No agent policy is set; policy_check answers none (gbrain policy init sets one).' });
-    return checks;
-  }
   const bad = served.filter(p => p.state !== 'ok');
   const details = { scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision, page_revision: p.page_revision })) };
   if (!bad.length) {
-    checks.push({ name: 'policy_valid', status: 'ok', message: `Agent policy approved and valid (${served.map(p => p.scope).join(', ')}).`, details });
+    checks.push(resetRow ?? { name: 'policy_valid', status: 'ok', message: served.length ? `Agent policy approved and valid (${served.map(p => p.scope).join(', ')}).` : 'No agent policy is set; policy_check answers none (gbrain policy init sets one).', ...(served.length ? { details } : {}) });
     return checks;
   }
   const fix = stateFix(bad[0]);
-  checks.push({ name: 'policy_valid', status: 'warn',
-    message: bad.map(p => `${p.scope} policy: ${p.state.replace(/_/g, ' ')}`).join('; ') + (fix ? `. ${fix.why}` : ''),
-    details,
-    ...(fix ? { fix: { ...fix, verify: doctorVerify('policy_valid') } } : {}) });
+  const pages = bad.map(p => `${p.scope} policy: ${p.state.replace(/_/g, ' ')}`).join('; ') + (fix ? `. ${fix.why}` : '');
+  // Both problems in one run: the stored mode first (its fix), then every page state.
+  checks.push(resetRow ? { ...resetRow, message: `${resetRow.message} Also: ${pages}`, details: { ...resetRow.details, ...details } }
+    : { name: 'policy_valid', status: 'warn', message: pages, details, ...(fix ? { fix: { ...fix, verify: doctorVerify('policy_valid') } } : {}) });
   return checks;
 }
 

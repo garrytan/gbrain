@@ -216,4 +216,22 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
       expect(await usage('toner-example', t1)).toEqual({ spent: 0, held: 0 });
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); await setRules([]); }
   });
+
+  test('R2-G: a dispatched hold older than a day still counts in a day window two days later, until it settles', async () => {
+    const day: PolicyRule = { id: 'ribbon-day', verb: 'spend', decision: 'allow', merchant: 'ribbon-example', limit: { amount: 100, currency: 'USD' }, window: 'day' };
+    await setRules([day]);
+    const t0 = new Date('2026-11-24T10:00:00Z');
+    const t2 = new Date('2026-11-26T12:00:00Z');
+    const reserve = (merchant: string, amount: number, at: Date) => policyReserve(localCtx(engine),
+      { verb: 'spend', amount: { amount, currency: 'USD' }, merchant, summary: 'Buy from ' + merchant, request_id: randomUUID(), dispatch: true }, at);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      const ink = await reserve('ribbon-example', 60, t0);
+      expect(ink.reservation!.dispatched_at).toBe(t0.toISOString());
+      expect((await usageLookup(engine, ledgerReader(false), t2)([day], { verb: 'spend' })).get('ribbon-day')).toEqual({ spent: 0, held: 60 });
+      expect(code(await caught(() => reserve('ribbon-example', 60, t2)))).toBe('policy_budget_exhausted');
+      await logAction(localCtx(engine), { verb: 'spend', action_id: ink.reservation!.action_id, status: 'failed', request_id: randomUUID() }, t2);
+      expect((await usageLookup(engine, ledgerReader(false), t2)([day], { verb: 'spend' })).get('ribbon-day')).toEqual({ spent: 0, held: 0 });
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); await setRules([]); }
+  });
 });
