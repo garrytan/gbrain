@@ -45,7 +45,7 @@ const store = (): FollowStore => ({
   relationEntries: async () => [], allocatorCheck: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
   seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never,
   // A store that holds no settings: the commit compares them with the digest the serving process's check read (`NO_HELD`).
-  brain: { listConfigKeys: async () => [], getConfigValues: async () => [] } as never,
+  brain: { listConfigKeys: async () => [], getConfigValues: async () => [], getAllConfig: async () => ({}) } as never,
 });
 /** The settings digest of a store that holds none: what a commit over the stand-in store hands back. */
 const NO_HELD = heldConfig([]);
@@ -1144,6 +1144,7 @@ describe('the settings check compares the settings the store holds', () => {
     return {
       listConfigKeys: async (prefix: string) => pairs.map(([key]) => key).filter((key) => key.startsWith(prefix)),
       getConfigValues: async (keys: string[]) => pairs.filter(([key]) => keys.includes(key)).map(([key, value]) => ({ key, value })),
+      getAllConfig: async () => Object.fromEntries(pairs.filter(([key]) => key !== '__proto__')), // the object form drops __proto__
     };
   }
   const check = async (db: Setting[], held: Record<string, string> | RustStore | null, was: Setting[] = db) => {
@@ -1164,6 +1165,21 @@ describe('the settings check compares the settings the store holds', () => {
   test('a value the store holds that differs from the database\'s refuses (config_differs)', async () => {
     expect(await check(DB, { 'access.owner_member': 'mallory', embedding_model: 'model-a' }))
       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  /**
+   * Regression it catches: a close refused for another reason (a write since the verified point) never compared the
+   * settings, and the follow child keeps its watermark for any refusal but a settings one, so settings that differed
+   * stayed behind a valid watermark.
+   */
+  test('a close refused for a write since the verified point still compares the settings: differing settings refuse as config_differs, equal ones keep the first refusal', async () => {
+    const moved = [rel('pages', { ins: '6' }), RELS[1]!];
+    const closeOver = async (held: Record<string, string>) => {
+      const dir = hooked();
+      return sealMarkWith({ dir, reads: fakeReads({ config: DB, rels: moved }), postgres: true, rpc: childOver(dir, DB, held) } as never, mark);
+    };
+    expect(await closeOver({ 'access.owner_member': 'mallory', embedding_model: 'model-a' })).toEqual({ refused: 'config_differs' });
+    expect(await closeOver({ 'access.owner_member': 'alice', embedding_model: 'model-a' })).toEqual({ refused: 'writes_since_verified' });
   });
 
   test('a setting the store dropped refuses (config_differs)', async () => {
@@ -1191,7 +1207,7 @@ describe('the settings check compares the settings the store holds', () => {
     async function pendingOver(settings: Record<string, string>) {
       const { dir } = await sealed();
       // Listed live, so a write after the check read is seen by the commit (`listed` lists the settings it was given).
-      const live = { listConfigKeys: async () => Object.keys(settings).sort(), getConfigValues: async (keys: string[]) => keys.map((key) => ({ key, value: settings[key]! })) };
+      const live = { listConfigKeys: async () => Object.keys(settings).sort(), getConfigValues: async (keys: string[]) => keys.map((key) => ({ key, value: settings[key]! })), getAllConfig: async () => ({ ...settings }) };
       const s = session(dir, { clock: () => 5_000, store: { ...store(), brain: live as never } });
       const held = await s.ask('configHeld');
       expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
@@ -1218,7 +1234,7 @@ describe('the settings check compares the settings the store holds', () => {
       const { dir } = await sealed();
       let fail = false;
       const seen: string[] = [];
-      const live = { listConfigKeys: async () => { if (fail) throw Object.assign(new Error('panic'), { code: 'internal_error' }); return Object.keys(settings).sort(); }, getConfigValues: async (keys: string[]) => keys.map((key) => ({ key, value: settings[key]! })) };
+      const live = { listConfigKeys: async () => { if (fail) throw Object.assign(new Error('panic'), { code: 'internal_error' }); return Object.keys(settings).sort(); }, getConfigValues: async (keys: string[]) => keys.map((key) => ({ key, value: settings[key]! })), getAllConfig: async () => ({ ...settings }) };
       const s = session(dir, { clock: () => 5_000, store: { ...store(), brain: live as never }, onRustError: (_b, e) => seen.push(String((e as { code?: unknown }).code)) });
       const held = await s.ask('configHeld');
       expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
@@ -1313,6 +1329,7 @@ describe('the settings check compares the settings the store holds', () => {
       return {
         listConfigKeys: async () => { const keys = Object.keys(now).sort(); if (listings++ === 0) now = then; return keys; },
         getConfigValues: async (keys: string[]) => keys.filter((key) => key in now).map((key) => ({ key, value: now[key]! })),
+        getAllConfig: async () => ({ ...now }),
       };
     }
     async function heldAnswer(brain: unknown): Promise<{ ok: boolean; value?: unknown; error?: { code?: string } }> {
@@ -1331,6 +1348,48 @@ describe('the settings check compares the settings the store holds', () => {
     test('a key deleted refuses (config_unreadable)', async () => {
       const answer = await heldAnswer(moving({ 'access.owner_member': 'alice', embedding_model: 'model-a' }, { embedding_model: 'model-a' }));
       expect(answer).toMatchObject({ ok: false, error: { code: 'config_unreadable' } });
+    });
+
+    /**
+     * Regression it catches: a store transaction that commits after the first listing and another that undoes its keys
+     * before the second listing leave two equal lists around a read of other values. The digest then mixed snapshots and
+     * could match the database's settings though the store never held them together.
+     */
+    test('values that change between the listings while the lists stay equal refuse (config_unreadable)', async () => {
+      const now: Record<string, string> = { 'access.owner_member': 'alice', embedding_model: 'model-a' };
+      let reads = 0;
+      const brain = {
+        listConfigKeys: async () => Object.keys(now).sort(),
+        // The read sees a value a transaction wrote and the next transaction restored before the second listing.
+        getConfigValues: async (keys: string[]) => {
+          const at = reads++ === 0 ? { ...now, 'access.owner_member': 'mallory' } : now;
+          return keys.filter((key) => key in at).map((key) => ({ key, value: at[key]! }));
+        },
+        getAllConfig: async () => ({ ...now }),
+      };
+      expect(await heldAnswer(brain)).toMatchObject({ ok: false, error: { code: 'config_unreadable' } });
+      // A key that exists only at the read: the lists agree, the rows the store holds as one do not.
+      const extra = {
+        ...brain,
+        getConfigValues: async (keys: string[]) => [...keys.map((key) => ({ key, value: now[key]! })), { key: 'access.owner_reads_restricted', value: 'true' }],
+      };
+      expect(await heldAnswer(extra)).toMatchObject({ ok: false, error: { code: 'config_unreadable' } });
+      // A store without the whole-settings read cannot show one snapshot: it refuses too.
+      const { getAllConfig: _dropped, ...partial } = brain;
+      expect(await heldAnswer(partial)).toMatchObject({ ok: false, error: { code: 'config_unreadable' } });
+    });
+
+    test('a __proto__ setting, which the whole-settings read drops, is read again by key: a value that moved refuses, a steady one is held', async () => {
+      const keys = ['__proto__', 'access.owner_member'];
+      let byKey = 0;
+      const brainWith = (second: string) => ({
+        listConfigKeys: async () => keys,
+        getConfigValues: async (ks: string[]) => ks.map((key) => ({ key, value: key === '__proto__' ? (byKey++ === 0 ? 'x' : second) : 'alice' })),
+        getAllConfig: async () => ({ 'access.owner_member': 'alice' }),
+      });
+      expect(await heldAnswer(brainWith('y'))).toMatchObject({ ok: false, error: { code: 'config_unreadable' } });
+      byKey = 0;
+      expect(await heldAnswer(brainWith('x'))).toMatchObject({ ok: true, value: heldConfig([['__proto__', 'x'], ['access.owner_member', 'alice']]) });
     });
 
     // A native read that fails (a corrupt or unreadable settings record) is a store that cannot list its settings: it

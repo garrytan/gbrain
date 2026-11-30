@@ -508,8 +508,20 @@ export async function sealMark(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 
     if (await uncoveredWriterRoles(tx)) return { refused: 'uncovered_writer_role' };
     if (!await hooksIntact(tx)) return { refused: 'hook_missing' };
     return { token: basis };
-  }).then(async (v): Promise<SealMarkResult> => ('token' in v && await configDiffersAfter(d, copy) ? { refused: CONFIG_DIFFERS } : v))).catch((error: unknown): SealMarkResult => ({ refused: failedReason(error) })); // silent-read-ok: a refusal is "no seal", so a failed read fails closed and the next session needs a full pass
+  }).then((v): Promise<SealMarkResult> => settingsVerdict(d, copy, v))).catch((error: unknown): SealMarkResult => ({ refused: failedReason(error) })); // silent-read-ok: a refusal is "no seal", so a failed read fails closed and the next session needs a full pass
   return bounded(read, { refused: 'read_timeout' });
+}
+
+/**
+ * The close check's answer once the settings are compared too: `config_differs` when the copy's settings differ from the
+ * database's, else the check's own answer. Compared whatever that answer is: a refusal for another reason (a write since
+ * the verified point, a writer gap) keeps the watermark the session had (follow-child.ts `sealNow`), so settings that
+ * already differ would otherwise stay behind a valid watermark until a later full pass. A settings read that fails
+ * after a token fails the check (`read_failed`); after a refusal the refusal stands, as it does for any other failed read.
+ */
+async function settingsVerdict(d: Pick<SealDeps, 'reads'>, copy: CopyConfig, v: SealMarkResult): Promise<SealMarkResult> {
+  if ('token' in v) return await configDiffersAfter(d, copy) ? { refused: CONFIG_DIFFERS } : v;
+  return configDiffersAfter(d, copy).then((differs) => (differs ? { refused: CONFIG_DIFFERS } : v), (): SealMarkResult => v); // silent-read-ok: the check already refused; only a difference shown changes that
 }
 
 /** Whether the database shows what the mark recorded (nobody wrote, nobody is about to be seen writing, no gap), with every hook still working. */

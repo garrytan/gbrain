@@ -110,27 +110,50 @@ export function lostWriteRecorder(o: { dir: string; now?: () => number; retryMs?
 
 /**
  * The settings the store holds, as digests (config-held.ts): the seal compares them with the database's. Listed by key,
- * never through the store's object form (`getAllConfig`), which drops a key named `__proto__`. The listing and the
+ * then read by key, because the store's object form (`getAllConfig`) drops a key named `__proto__`. The listing and the
  * read are two store reads: the keys are listed again after the read, and a list that moved in between (a store
- * transaction that added or deleted a key) refuses as `config_unreadable`, so the digest is never of a map the store
- * did not hold. Each read is one store snapshot. A read the store rejects (a corrupt or unreadable settings record)
+ * transaction that added or deleted a key) refuses as `config_unreadable`. Equal lists do not prove one snapshot: a key
+ * added and deleted between them, or a value changed, can be in the read and in neither list. So the rows read must then
+ * equal the store's whole settings in one more read, `getAllConfig` (one store snapshot): every key and value, and a
+ * `__proto__` row (which that form drops) read again by key. Anything else refuses as `config_unreadable`, so the digest
+ * is of settings the store held at that last read. A read the store rejects (a corrupt or unreadable settings record)
  * refuses as `config_unreadable` too, so the close invalidates the watermark rather than keep it as for `read_failed`;
  * the original error goes to `report` first, so a Rust panic there is still recorded.
  */
 async function configHeld(store: FollowStore, report: (error: unknown) => void): Promise<HeldConfig> {
   const unreadable = (): Error => Object.assign(new Error('the store cannot list its settings'), { code: 'config_unreadable' });
   const brain = store.brain;
-  if (typeof brain?.listConfigKeys !== 'function' || typeof brain.getConfigValues !== 'function') throw unreadable();
+  if (typeof brain?.listConfigKeys !== 'function' || typeof brain.getConfigValues !== 'function' || typeof brain.getAllConfig !== 'function') throw unreadable();
   const read = async (call: () => Promise<unknown>): Promise<unknown> => { try { return await call(); } catch (error) { report(error); throw unreadable(); } };
   const keys: unknown = await read(() => brain.listConfigKeys(''));
   const rows: unknown = Array.isArray(keys) ? await read(() => brain.getConfigValues(keys)) : null;
   if (!Array.isArray(rows)) throw unreadable();
   const again: unknown = await read(() => brain.listConfigKeys(''));
   const same = Array.isArray(again) && again.length === (keys as unknown[]).length && again.every((key, i) => key === (keys as unknown[])[i]);
-  if (!same || rows.length !== again.length) throw Object.assign(new Error('the store settings changed while they were read'), { code: 'config_unreadable' });
+  const moved = (): Error => Object.assign(new Error('the store settings changed while they were read'), { code: 'config_unreadable' });
+  if (!same || rows.length !== again.length) throw moved();
+  if (!await heldAsOne(rows as Array<{ key: string; value: string }>, read, brain)) throw moved();
   const held = heldConfigBuilder();
   for (const row of rows as Array<{ key: string; value: string }>) held.add(row.key, row.value);
   return held.done();
+}
+
+/**
+ * Whether `rows`, read by key, are the store's whole settings as one more read shows them: `getAllConfig`'s keys and
+ * values exactly, apart from a `__proto__` row, which that form drops and which is read again by key instead.
+ */
+async function heldAsOne(rows: Array<{ key: string; value: string }>, read: (call: () => Promise<unknown>) => Promise<unknown>, brain: NonNullable<FollowStore['brain']>): Promise<boolean> {
+  const all: unknown = await read(() => brain.getAllConfig());
+  if (typeof all !== 'object' || all === null || Array.isArray(all)) return false;
+  const whole = all as Record<string, unknown>;
+  const own = Object.keys(whole).filter((key) => key !== '__proto__');
+  const named = rows.filter((row) => row.key !== '__proto__');
+  if (own.length !== named.length || !named.every((row) => Object.hasOwn(whole, row.key) && whole[row.key] === row.value)) return false;
+  const proto = rows.find((row) => row.key === '__proto__');
+  if (Object.hasOwn(whole, '__proto__')) return proto !== undefined && whole.__proto__ === proto.value; // a form that keeps the key
+  if (proto === undefined) return true;
+  const again: unknown = await read(() => brain.getConfigValues(['__proto__']));
+  return Array.isArray(again) && again.length === 1 && again[0]?.key === '__proto__' && again[0]?.value === proto.value;
 }
 
 /** Size of the invalidation file: 0 when there is none, null when it cannot be read. */
