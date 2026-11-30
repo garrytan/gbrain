@@ -59,13 +59,23 @@ const bareWord = (w: string): string => w.replace(/^['"(]+|['")]+$/g, '').replac
 
 /**
  * Whether one shell segment of `value` holds one of `lists` as words in order (not necessarily adjacent). Linear. A
- * backslash line continuation joins its lines first. The commands split at | ; & and newlines, and each is read twice:
- * whole (so `gbrain delete "$(cat f)" --purge` is a purge) and cut again at a command substitution, subshell or group
- * (so `echo $(gbrain delete x --purge)` is one too).
+ * backslash line continuation joins its lines first. The commands split at | ; & and newlines (once outside quotes, so
+ * `gbrain delete "a;b" --purge` stays one command, and once anywhere), and each is read twice: whole (so
+ * `gbrain delete "$(cat f)" --purge` is a purge) and cut again at a command substitution, subshell or group (so
+ * `echo $(gbrain delete x --purge)` is one too). Every reading only adds matches.
  */
 function segmentHasWords(value: string, lists: readonly (readonly string[])[]): boolean {
   const joined = value.replace(/\\\r?\n/g, ' ');
-  for (const segment of [...joined.split(/[|;&\n]/), ...joined.split(/[|;&\n`(){}]/)]) {
+  const unquoted: string[] = [];
+  let current = '';
+  let quote = '';
+  for (const c of joined) {
+    if (quote) quote = c === quote ? '' : quote;
+    else if (c === '"' || c === "'") quote = c;
+    else if ('|;&\n'.includes(c)) { unquoted.push(current); current = ''; continue; }
+    current += c;
+  }
+  for (const segment of [...unquoted, current, ...joined.split(/[|;&\n]/), ...joined.split(/[|;&\n`(){}]/)]) {
     const progress = lists.map(() => 0);
     for (const raw of segment.split(/\s+/)) {
       const word = bareWord(raw);

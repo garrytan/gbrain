@@ -193,6 +193,7 @@ export async function releaseClaim(engine: BrainEngine, id: string, claimedAt: s
     if (!record || record.state !== 'claimed' || record.claimed_at !== claimedAt) return false;
     const { claimed_at: _c, claimed_request_id: _r, ...rest } = record;
     await save(engine, { ...rest, state: 'approved' });
+    await withReservedConfigWrite(() => engine.setConfig(bindingKey(record), id), [ACTION_APPROVAL_PREFIX]);
     return true;
   });
 }

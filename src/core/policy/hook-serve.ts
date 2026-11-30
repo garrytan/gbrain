@@ -100,6 +100,7 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
   const first = refused(a);
   if (first) return first;
   if (a.decision === 'deny') return denied();
+  if (verb === 'spend' && req.truncated && !m.effect.amount) return asks('the tool input was too large to read the amount from, so no budget can count it');
   const asked = a.requires_approval || a.decision !== 'allow';
   if (asked && req.harness === 'codex' && req.truncated) return answer('ask', { code: 'policy_ask', verb, reason: 'policy_ask: ' + a.reason + ' (' + describeEffect(m.effect)
     + '). The tool input was too large to bind a one-time approval to, so Codex cannot run this call through gbrain. Fix: ask the user to run it, or change the rule with gbrain policy in their own terminal.' });

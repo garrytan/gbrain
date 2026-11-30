@@ -31,7 +31,7 @@ import { ASK_HOLD_MS, hookRequestId, policyHookOnServe } from '../src/core/polic
 import { DEFAULT_TOOL_MAP, matchToolCall } from '../src/core/policy/tool-map.ts';
 import { decideFromFile } from '../src/core/policy/hook.ts';
 import { buildServedSnapshot, prefilterPath, publishServedPolicy, readServedFile, servedPath, writeServedSnapshot } from '../src/core/policy/served.ts';
-import { approveAction, createApprovalRequest, pruneApprovalRecords, readApprovalRequest, APPROVAL_PENDING_MS, APPROVAL_RETENTION_MS } from '../src/core/policy/approvals.ts';
+import { approveAction, claimApproval, createApprovalRequest, findApprovedRequest, pruneApprovalRecords, releaseClaim, readApprovalRequest, APPROVAL_PENDING_MS, APPROVAL_RETENTION_MS } from '../src/core/policy/approvals.ts';
 import { readBrainRef } from '../src/core/brain-ref.ts';
 import { replayPostSpool } from '../src/core/policy/post-spool.ts';
 import { fetchHostedPolicy, HOSTED_FETCH_INTERVAL_MS, refreshHostedPolicySoon } from '../src/core/policy/hosted.ts';
@@ -72,7 +72,7 @@ function prefilter(dir: string, input: unknown, mapFile: string): string {
 
 describe('the purge matcher and the input bound', () => {
   test('a purge split by a line continuation or wrapped in a subshell, a command substitution or a group is still a purge', () => {
-    for (const command of ['gbrain delete ${SLUG} --purge', 'gbrain delete "$(cat slug.txt)" --purge', 'gbrain delete "${SLUG}" --purge', 'gbrain delete `cat slug.txt` --purge', 'gbrain delete x \\\n  --purge', 'echo $(gbrain delete x --purge)', 'echo `gbrain delete x --purge`', '{ gbrain delete x --purge; }', '(gbrain delete x --purge)']) {
+    for (const command of ['gbrain delete ${SLUG} --purge', 'gbrain delete "$(cat slug.txt)" --purge', 'gbrain delete "${SLUG}" --purge', 'gbrain delete `cat slug.txt` --purge', 'gbrain delete "a;b" --purge', "gbrain delete 'x|y' --purge", 'gbrain delete x \\\n  --purge', 'echo $(gbrain delete x --purge)', 'echo `gbrain delete x --purge`', '{ gbrain delete x --purge; }', '(gbrain delete x --purge)']) {
       expect(matchToolCall(DEFAULT_TOOL_MAP, 'Bash', { command })?.entry.id).toBe('shell-gbrain-purge');
     }
     expect(matchToolCall(DEFAULT_TOOL_MAP, 'Bash', { command: '(gbrain delete x) ; ls --purge' })).toBeNull();
@@ -115,6 +115,7 @@ for (const kind of testBackends()) describe('policy hooks part 2 on serve (' + k
       { id: 'no-purge', verb: 'delete', decision: 'deny' },
       { id: 'send-ask', verb: 'send', decision: 'ask' },
       { id: 'm-ask', verb: 'spend', decision: 'ask', merchant: 'm-ask', limit: { amount: 8, currency: 'USD' }, window: 'day' } as PolicyRule,
+      { id: 'm-open', verb: 'spend', decision: 'allow', merchant: 'm-open', approval: 'none' } as PolicyRule,
       { id: 'm-cx', verb: 'spend', decision: 'ask', merchant: 'm-cx', limit: { amount: 8, currency: 'USD' }, window: 'day' } as PolicyRule,
       ...['m-pad', 'm-spool', 'm-late'].map(m => ({ id: m, verb: 'spend', decision: 'allow', merchant: m, limit: { amount: 8, currency: 'USD' }, window: 'day', approval: 'none' }) as PolicyRule),
     ] });
@@ -220,6 +221,14 @@ for (const kind of testBackends()) describe('policy hooks part 2 on serve (' + k
     expect(refused.reason).toContain('too large');
   });
 
+  test('a truncated spend whose amount was cut away asks instead of running unheld', async () => {
+    const id = randomUUID();
+    const r = await policyHookOnServe(engine, null, req('pre', BUY, { merchant: 'm-open' }, { tool_use_id: id, truncated: true }));
+    expect(r).toMatchObject({ decision: 'ask', code: 'policy_ask' });
+    expect(r.reason).toContain('too large');
+    expect(await policyHookOnServe(engine, null, req('pre', BUY, { merchant: 'm-open' }, { tool_use_id: randomUUID() }))).toMatchObject({ decision: 'none' });
+  });
+
   test('a thin client keeps no post spool (nothing would replay it) and dates a fetched copy by its own clock', async () => {
     const home = tmp();
     const thin = { remote_mcp: { issuer_url: 'https://brain.example.com', mcp_url: 'https://brain.example.com/mcp', oauth_client_id: 'c' } } as never;
@@ -242,6 +251,17 @@ for (const kind of testBackends()) describe('policy hooks part 2 on serve (' + k
     expect((await getLedgerAction(localCtx(engine), { request_id: hookRequestId('spool-1') })).status).toBe('done');
     expect(await exhausted('m-spool', 3)).toBe(false);
     expect(await exhausted('m-spool', 4)).toBe(true);
+  });
+
+  test('a claim given back is the one a retry finds, even after an identical call made a new request meanwhile', async () => {
+    const binding = { brain: await readBrainRef(engine), op: 'hook:' + BUY, principal: 'harness:codex|s11', effect: { verb: 'spend' as const }, params_digest: 'd-' + randomUUID(), request_id: null };
+    const first = await createApprovalRequest(engine, binding);
+    await approveAction(engine, first.id, { probe: owner });
+    const claimed = await claimApproval(engine, first.id, binding);
+    const meanwhile = await createApprovalRequest(engine, binding);
+    expect(meanwhile.id).not.toBe(first.id);
+    expect(await releaseClaim(engine, first.id, claimed.claimed_at!)).toBe(true);
+    expect((await findApprovedRequest(engine, binding))?.id).toBe(first.id);
   });
 
   test('old approval records are pruned; recent ones stay', async () => {
