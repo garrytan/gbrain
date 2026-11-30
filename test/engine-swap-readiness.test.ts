@@ -246,6 +246,16 @@ describe('swap readiness', () => {
     expect(row(v, 2)).toMatchObject({ state: 'missing', detail: 'no evidence: reads.ops has 1 malformed row(s)' });
   });
 
+  test.each([
+    ['a fractional checked_rows', (d: ShadowStatus) => { d.fingerprints!.checked_rows = 0.5; }],
+    ['a negative relation_level_fact_writes', (d: ShadowStatus) => { d.fingerprints!.relation_level_fact_writes = -1; }],
+    ['a fractional relation_level_fact_writes', (d: ShadowStatus) => { d.fingerprints!.relation_level_fact_writes = 1.5; }],
+  ] as Array<[string, (d: ShadowStatus) => void]>)('criterion 7 with %s is missing evidence, never a pass', (_name, patch) => {
+    const v = evaluateReadiness(edit(patch), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 7).state).toBe('missing');
+  });
+
   test('the edges stay valid: zero counts, recall of exactly 0 and 1, and a fractional lag pass', () => {
     expect(evaluateReadiness(edit(d => { d.search!.vector_recall_at_10 = 1; d.search!.primary_recall_at_10 = 1; d.follower!.lag_ms_p99_epoch = 1200.5; }), NOW).verdict).toBe('READY');
     expect(row(evaluateReadiness(edit(d => { d.search!.primary_recall_at_10 = 0; }), NOW), 4).state).toBe('pass');

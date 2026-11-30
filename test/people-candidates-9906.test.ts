@@ -599,6 +599,23 @@ describe('brain without managed persistence whose owner page has a file in a che
     expect(file).toMatch(/- A\. E\./);
   }), 180_000);
 
+  test('undo of a page made private since the promote removes the alias in the database only and leaves the file alone', () => checkoutBrain(async (path) => {
+    const preview = await promote(ctx(), { ...opts(), dryRun: true });
+    const done = await quiet(() => promote(ctx(), { ...opts(), expect: preview.digest }));
+    const merged = readFileSync(path, 'utf8');
+    expect(merged).toMatch(/- Alice Example/);
+    await engine.transaction(tx => withCoordinatedWrite(tx, [SRC], () => withTrustBackfill(tx, async () => {
+      await tx.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = $2`, [SRC, OWNER_PAGE]);
+      await tx.executeRaw("UPDATE pages SET trust_tier = 'operator_curated' WHERE source_id = $1 AND slug = $2", [SRC, OWNER_PAGE]);
+    }), TEST_WRITE_ATTRIBUTION));
+    expect((await ownerPageState()).tier).toBe('operator_curated');
+    const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+    expect(undone.page).toBe('aliases_removed');
+    expect(readFileSync(path, 'utf8')).toBe(merged);
+    const state = await ownerPageState();
+    expect([state.tier, state.frontmatter.aliases, state.frontmatter.visibility, state.lowerings]).toEqual(['operator_curated', ['A. E.'], 'private', []]);
+  }), 180_000);
+
   test('a page file edited by hand after the preview refuses preview_changed, and neither the file nor the page changes', () => checkoutBrain(async (path) => {
     const before = await ownerPageState();
     const preview = await promote(ctx(), { ...opts(), dryRun: true });

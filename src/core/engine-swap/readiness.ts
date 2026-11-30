@@ -394,9 +394,9 @@ function fingerprintsAndAllocators(r: Reader): Check {
     // it wrote its counts, or an epoch whose fact writes were rechecked only table-level, shows zero checked rows.
     const tableLevel = r.peek<unknown>('fingerprints.relation_level_fact_writes');
     const checked = r.peek<unknown>('fingerprints.checked_rows');
-    if (tableLevel !== undefined && !num(tableLevel)) return { state: 'missing', detail: 'no evidence: fingerprints.relation_level_fact_writes is not a count' };
-    if (!(num(checked) && checked > 0)) {
-      if (num(tableLevel) && tableLevel > 0) return { state: 'missing', detail: `no evidence: ${tableLevel} fact writes this epoch were rechecked table-level and no fact row was fingerprinted` };
+    if (tableLevel !== undefined && !count(tableLevel)) return { state: 'missing', detail: 'no evidence: fingerprints.relation_level_fact_writes is not a count' };
+    if (!(count(checked) && checked > 0)) {
+      if (count(tableLevel) && tableLevel > 0) return { state: 'missing', detail: `no evidence: ${tableLevel} fact writes this epoch were rechecked table-level and no fact row was fingerprinted` };
       return { state: 'missing', detail: 'no evidence: zero fact rows were fingerprinted this epoch' };
     }
     return { state: 'pass', detail: 'zero fingerprint mismatches, probe passed, allocators verified' };
