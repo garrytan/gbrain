@@ -2256,10 +2256,17 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   pass also runs on its own 5 seconds after a serving process starts (once its seal is confirmed or refused) if the
   watermark is still invalid, no full pass ran yet, the last one is 24 hours old or one was left half done; every 24
   hours while the follower runs; and again when the watermark is invalid and the last pass is over an hour old. A full
-  pass saves its progress (`reconcile/progress.json`) after each interval. A process that closes during a pass records
+  pass that ended with an error in its record, whose watermark restore failed or was refused, or that skipped its restore
+  because a write invalidated the watermark while it ran, is also tried again by a serving process as a fresh pass after 1
+  minute, then 2, 4 and 8 minutes, and every 15 minutes after that (`FULL_RETRY_MS` in `src/shadow/reconcile.ts`). A
+  stopped pass, a pass that only moved rows aside, one that skipped its restore because a sort key cannot be verified, and
+  a one-shot `reconcile` do not start a retry. A full pass
+  saves its progress (`reconcile/progress.json`) after each interval. A process that closes during a pass records
   no pass (closing is not a failed pass, so the count of trailing clean full passes is kept) and the next session with
-  the same continuity, seed and evidence epoch finishes that pass instead of starting over. The exception is a stopped
-  part that repaired rows or found follower misses: it is recorded at once as a full pass with error `stopped`, so the
+  the same continuity, seed and evidence epoch finishes that pass instead of starting over; a resume point an older build
+  wrote, without the flag that records displaced rows, is not continued, and that pass starts again from the beginning.
+  A close that arrives while the final watermark restore is pending counts the same way, and the progress then says the walk is complete (`walk_complete`), and the next session walks no relation again; it runs the closing checks (the allocator check and the probe) once more and asks for the restore of that pass's own start.
+  The exception is a stopped part that repaired rows or found follower misses, and it is recorded at once as a full pass with error `stopped`, so the
   repair is on record even if the next pass starts fresh, and the next full pass is then due. If that record cannot be
   written, the progress keeps the counts: status and writer coverage count them as that stopped pass, and the next full
   pass that does not continue it records them before removing the progress, or fails with `pending_repair_unrecorded`
@@ -2271,7 +2278,11 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   also needs the newest clean full pass to have finished under 24 hours ago (`reconcile.last_clean_full_pass_at`), so a
   brain that ran its three clean passes and then stopped reconciling is not ready. A pass that
   displaced rows does not restore the watermark; the relation gets another pass and the full restore waits for the
-  next full pass. A `facts` interval the pass repairs is fingerprint-checked before it is rewritten (the counts go
+  next full pass. A full pass that displaced rows (including rows displaced before a restart that it resumed), or whose
+  watermark restore failed or was refused, or that skipped its restore because a write invalidated the watermark, ends with
+  the error `restore_displaced`, `restore_failed`, `restore_invalid` or `restore_invalidated`: `reconcile.state` is `error`,
+  it does not count as a clean pass, and a one-shot `reconcile` exits 1.
+  A `facts` interval the pass repairs is fingerprint-checked before it is rewritten (the counts go
   into `fingerprints`); if that check fails, the pass reports `fact_fingerprint:<code>`, leaves the interval unrewritten
   for the next pass, and restores no coverage, and a dirty pass that failed this way runs again by itself after 2
   seconds, then after a doubling delay of at most 15 minutes. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
