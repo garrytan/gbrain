@@ -61,6 +61,28 @@ export function registerEntityViewSuite(label: string, getEngine: () => BrainEng
       expect(await local(engine, sourceId, 'find_conflicts', { slug: 'companies/nobody-example' })).toMatchObject({ found: false, conflicts: [] });
     });
 
+    run('a value restated with more words joins the value it restates', async (engine) => {
+      const sourceId = await seed(engine);
+      await putPage(engine, sourceId, 'notes/acme-example-recap', page('note', 'Recap', 'A recap says Acme example builds widgets in Lisbon, Portugal.'));
+      const view = await local(engine, sourceId, 'find_conflicts', { slug: ENTITY });
+      const city = view.conflicts.find((c: { attribute: string }) => c.attribute === 'builds widgets in');
+      expect(city.values).toHaveLength(2);
+      const lisbon = city.values.find((v: { value: string }) => v.value !== 'Porto');
+      expect(lisbon.citations.map((c: { page_slug: string }) => c.page_slug).sort()).toEqual([ENTITY, 'notes/acme-example-recap']);
+    });
+
+    run('a slug-fenced caller sees no entity or citation outside its prefixes', async (engine) => {
+      const sourceId = await seed(engine);
+      const fenced = (prefixes: string[]) => ({ ...localCtx(engine, sourceId), auth: { boundSlugPrefixes: prefixes } }) as never;
+      const view = await operationsByName.find_conflicts!.handler(fenced(['companies/']), { slug: ENTITY }) as Record<string, any>;
+      expect(view.found).toBe(true);
+      expect(JSON.stringify(view)).not.toContain('notes/');
+      expect(view.conflicts).toEqual([]);
+      const timeline = await operationsByName.entity_timeline!.handler(fenced(['companies/']), { slug: ENTITY }) as Record<string, any>;
+      expect(JSON.stringify(timeline)).not.toContain('notes/');
+      expect(await operationsByName.find_conflicts!.handler(fenced(['notes/']), { slug: ENTITY })).toMatchObject({ found: false });
+    });
+
     run('facts join the view: a text fact and a typed slot each disagree with the notes', async (engine) => {
       const sourceId = await seed(engine);
       const id = await fact(engine, sourceId, 'Acme example builds widgets in Faro.');

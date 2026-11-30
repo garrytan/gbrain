@@ -92,6 +92,17 @@ export function registerContradictionSuite(label: string, getEngine: () => Brain
       expect(said(after, 'flagship product')).toMatchObject({ stale: true, reasons: ['page_changed'] });
     });
 
+    run('a frontmatter-only change to a cited page stales its paragraph citations', async (engine) => {
+      const sourceId = await seed(engine);
+      const first = await pin(engine, sourceId);
+      await putPage(engine, sourceId, C_ENTITY, page('company', 'Acme example',
+        'Acme example builds widgets in Lisbon.\n\nThe flagship product of Acme example is the Vexo Mark 3.\n\nAcme example employs 120 people.', 'rating: 5\n'),
+        await revisionOf(engine, sourceId, C_ENTITY));
+      const after = await status(engine, sourceId, first.id);
+      expect(said(after, 'builds widgets in Lisbon')).toMatchObject({ stale: true, reasons: ['page_changed'] });
+      expect(said(after, 'employs 120 people')).toMatchObject({ stale: true, reasons: ['page_changed'] });
+    });
+
     run('a page citation stores its paragraph id and the page shell hash', async (engine) => {
       const sourceId = await seed(engine);
       await pin(engine, sourceId);
@@ -161,6 +172,27 @@ export function registerContradictionSuite(label: string, getEngine: () => Brain
       const after = await status(engine, sourceId, first.id);
       expect(after.freshness).toBe('fresh');
       expect(after.sentences).toMatchObject({ stale: 0, contradicted: 0 });
+    });
+
+    run('restating the cited value with more words flags nothing', async (engine) => {
+      const sourceId = await seed(engine);
+      const first = await pin(engine, sourceId);
+      await putPage(engine, sourceId, 'notes/acme-example-recap', page('note', 'Acme example recap',
+        'A recap says Acme example builds widgets in Lisbon, Portugal.'));
+      const after = await status(engine, sourceId, first.id);
+      expect(said(after, 'builds widgets in Lisbon')).toMatchObject({ stale: false });
+      expect(after.sentences).toMatchObject({ contradicted: 0 });
+    });
+
+    run('a contradicting page written while the model call runs is flagged after publish', async (engine) => {
+      const sourceId = await seed(engine);
+      const receipt = (await pinQuestion(localCtx(engine, sourceId), { question: QUESTION, scope: { entity: C_ENTITY } }, {
+        chat: stubChat().fn,
+        hooks: { afterRetrieve: async () => { await putPage(engine, sourceId, 'notes/acme-example-press', page('note', 'Acme example press note', 'A press note says Acme example builds widgets in Porto from this month.')); } },
+      })).receipt as QuestionReceipt;
+      const lisbon = said(await status(engine, sourceId, receipt.id), 'builds widgets in Lisbon');
+      expect(lisbon).toMatchObject({ stale: true, reasons: ['contradicted'] });
+      expect(lisbon.conflicts![0]).toMatchObject({ page_slug: 'notes/acme-example-press', value: 'Porto' });
     });
 
     run('a page that contradicts another entity leaves this answer alone', async (engine) => {

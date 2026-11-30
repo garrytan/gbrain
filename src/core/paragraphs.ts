@@ -161,6 +161,17 @@ export function textClaims(text: string, names: readonly string[]): TextClaim[] 
   return out;
 }
 
+/**
+ * True when two claim values (lowercase word runs) name the same thing: equal once digit groups are joined (`1 200` is
+ * `1200`), or one run inside the other (`paris france` restates `paris`).
+ */
+export function valuesAgree(a: string, b: string): boolean {
+  const join = (v: string) => ` ${v.replace(/(\d) (?=\d{3}(?!\d))/g, '$1')} `;
+  const x = join(a);
+  const y = join(b);
+  return x.includes(y) || y.includes(x);
+}
+
 /** True when `text` names `value` as a word run (used to skip a claim the answer already states). */
 export function mentionsValue(text: string, value: string): boolean {
   const hay = words(stripMarkdown(text)).join(' ');

@@ -404,8 +404,8 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
   let spend = 0;
   let stage: 'retrieve' | 'model' | 'parse' | 'publish' = 'retrieve';
   try {
-    const [clock] = await engine.executeRaw<{ generation: string | number; fact_id: string | number }>(
-      `SELECT (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
+    const [clock] = await engine.executeRaw<{ generation: string | number; fact_id: string | number; at: Date | string }>(
+      `SELECT now() AS at, (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
               (SELECT COALESCE(MAX(id), 0) FROM facts WHERE source_id = $1) AS fact_id`, [pin.source_id]);
     const page = await readQuestionPage(engine, pin);
     const owner = page ? ownerClaims(page.compiled_truth) : [];
@@ -461,10 +461,10 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
       if (mismatch) return mismatch;
       await tx.executeRaw(
         `UPDATE pinned_questions SET answer = $2, answer_revision = answer_revision + 1, revision = revision + 1, answer_model = $3,
-           last_refresh_at = now(), last_error = NULL, watermark_generation = $4, watermark_fact_id = $5, watermark_at = now(),
+           last_refresh_at = now(), last_error = NULL, watermark_generation = $4, watermark_fact_id = $5, watermark_at = $7::timestamptz,
            lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL, spend_usd = spend_usd + $6, updated_at = now()
          WHERE id = $1`,
-        [pin.id, JSON.stringify([...ownerSentences, ...modelSentences]), response.model || model, Number(clock!.generation), Number(clock!.fact_id), spend]);
+        [pin.id, JSON.stringify([...ownerSentences, ...modelSentences]), response.model || model, Number(clock!.generation), Number(clock!.fact_id), spend, new Date(clock!.at).toISOString()]);
       await opts.hooks?.betweenPublicationStages?.();
       await tx.executeRaw('DELETE FROM question_evidence WHERE question_id = $1', [pin.id]);
       const revision = leased.answer_revision + 1;

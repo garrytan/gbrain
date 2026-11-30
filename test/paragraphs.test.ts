@@ -7,7 +7,7 @@
  * attribute different values disagree while unrelated sentences, other entities and dates yield nothing.
  */
 import { describe, expect, test } from 'bun:test';
-import { entityNames, mentionsValue, pageParagraphs, paragraphAnchor, paragraphId, textClaims } from '../src/core/paragraphs.ts';
+import { entityNames, mentionsValue, pageParagraphs, paragraphAnchor, paragraphId, textClaims, valuesAgree } from '../src/core/paragraphs.ts';
 
 const BODY = '# Acme example\n\nAcme example builds widgets in Lisbon.\n\nThe flagship product of Acme example is the Vexo Mark 3.\n';
 
@@ -59,5 +59,14 @@ describe('textClaims', () => {
     expect(entityNames('people/alice-example', 'Alice Example', ['Al Ex'])).toEqual(['Alice Example', 'alice-example', 'alice example', 'Al Ex']);
     expect(mentionsValue('It builds widgets in Porto now.', 'Porto')).toBe(true);
     expect(mentionsValue('It builds widgets in Portogruaro.', 'Porto')).toBe(false);
+  });
+
+  test('valuesAgree joins digit groups and accepts a value restated with more words', () => {
+    expect(valuesAgree('1 200', '1200')).toBe(true);
+    expect(valuesAgree('lisbon portugal', 'lisbon')).toBe(true);
+    expect(valuesAgree('lisbon', 'lisbon portugal')).toBe(true);
+    expect(valuesAgree('120', '1 200')).toBe(false);
+    expect(valuesAgree('porto', 'portogruaro')).toBe(false);
+    expect(valuesAgree('porto', 'lisbon')).toBe(false);
   });
 });
