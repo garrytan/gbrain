@@ -612,7 +612,7 @@ export class ShadowSupervisor implements MirrorTransport {
       this.disable('restart_budget_spent', `${this.exits.length} child exits within ${Math.round(this.o.restartWindowMs / 60_000)} minutes`);
       return;
     }
-    if (now - this.spawnedAt >= this.o.healthyMs) this.backoffMs = this.o.minBackoffMs; // it ran long enough: one crash after days is not a crash loop
+    if (child && now - this.spawnedAt >= this.o.healthyMs) this.backoffMs = this.o.minBackoffMs; // a real child ran long enough: one crash after days is not a crash loop (a launch that failed has no child and no run time)
     this.nextSpawnAt = now + this.backoffMs;
     this.backoffMs = Math.min(this.o.maxBackoffMs, this.backoffMs * 2);
   }

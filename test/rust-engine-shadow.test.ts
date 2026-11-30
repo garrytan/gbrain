@@ -443,6 +443,37 @@ describe('supervisor', () => {
       rmSync(h.dir, { recursive: true, force: true });
     });
 
+    test('a launch that fails before any child exists is not a healthy run: the waits still grow 1, 2, 4 seconds', () => {
+      let attempts = 0;
+      // The clock starts a day in, so a spawn time that was never set (0) would look like a five-minute run.
+      const h = harness({ maxRestarts: 20, spawn: (() => { attempts++; throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' }); }) as never });
+      expect(h.sup.send('x\n')).toBe(false); // failure 1: the wait is 1 s
+      expect(attempts).toBe(1);
+      h.advance(999); h.sup.send('x\n'); expect(attempts).toBe(1);
+      h.advance(2); h.sup.send('x\n'); expect(attempts).toBe(2); // failure 2: the wait is 2 s
+      h.advance(1_999); h.sup.send('x\n'); expect(attempts).toBe(2);
+      h.advance(2); h.sup.send('x\n'); expect(attempts).toBe(3); // failure 3: the wait is 4 s
+      h.advance(3_999); h.sup.send('x\n'); expect(attempts).toBe(3);
+      h.advance(2); h.sup.send('x\n'); expect(attempts).toBe(4);
+      expect(h.faults.map((f) => f.kind)).toContain('spawn_failed');
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('a launch that fails right after a long healthy run does not inherit that run\'s time', () => {
+      let fail = false;
+      let attempts = 0;
+      const children: FakeChild[] = [];
+      const h = harness({ maxRestarts: 20, spawn: (() => { attempts++; if (fail) throw new Error('EACCES'); const c = new FakeChild(); children.push(c); return c; }) as never });
+      expect(h.sup.send('x\n')).toBe(true);
+      h.advance(10 * 60_000);
+      children[0].emit('exit', 1, null); // a healthy run: the wait is the minimum, 1 s; the next one is 2 s
+      fail = true;
+      h.advance(1_001); h.sup.send('x\n'); expect(attempts).toBe(2); // the launch fails: its own wait is 2 s, not 1 s
+      h.advance(1_001); h.sup.send('x\n'); expect(attempts).toBe(2);
+      h.advance(1_000); h.sup.send('x\n'); expect(attempts).toBe(3);
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
     test('a run one millisecond short of the healthy time does not reset; one that reaches it does, and the wait doubles again after it', () => {
       const h = harness({ healthyMs: 60_000, maxRestarts: 20 });
       const quick = (waitMs: number): boolean => cycle(h, 0, waitMs);
