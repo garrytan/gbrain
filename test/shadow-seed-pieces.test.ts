@@ -13,7 +13,7 @@
  * error). Postgres (the hard cap, pgbouncer): test/e2e/shadow-seed-pieces.test.ts.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -21,6 +21,7 @@ import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loa
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
+import { appendCallRecord, CALL_LOG_DAY_BYTES, CALL_LOG_KEEP_DAYS, type CallRecord } from '../src/shadow/call-log.ts';
 import { readPiece, RowTooLarge, runPieceSeed, SeedStop, type PieceSeedOptions, type PieceTarget } from '../src/shadow/seed-pieces.ts';
 import { progressShapeError, readSeedIncomplete, readSeedProgress, seedPartialView, seedProgressPath } from '../src/shadow/seed-progress.ts';
 import { readSeedRecord } from '../src/shadow/seed.ts';
@@ -669,5 +670,47 @@ describe('preflight probes and read-only progress reads', () => {
     };
     expect(progressShapeError(progress, arity)).toBeNull();
     expect(progressShapeError(progress, null)).toBeNull();
+  });
+});
+
+describe('the call log of the shadow child stays bounded', () => {
+  const rec = (day: string, id: number): CallRecord => ({ ts: `${day}T12:00:00.000Z`, kind: 'rpc', method: 'state', id, pid: 1, wait_ms: 0, run_ms: 1, outcome: 'ok' });
+  const lines = (file: string) => readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+  const CAP = 1_000;
+
+  test('a day file stops at its byte cap with one marker, and the next day starts a new file', () => {
+    const dir = tempDir();
+    for (let i = 0; i < 200; i++) appendCallRecord(dir, rec('2026-11-30', i), CAP);
+    const file = join(dir, 'calls', '2026-11-30.jsonl');
+    const size = statSync(file).size;
+    expect(size).toBeLessThan(CAP + 400); // the record that crossed the cap, plus the marker
+    const got = lines(file);
+    expect(got.filter(r => r.kind === 'capped')).toEqual([expect.objectContaining({ kind: 'capped', cap_bytes: CAP })]);
+    expect(got[got.length - 1]!.kind).toBe('capped');
+    appendCallRecord(dir, rec('2026-11-30', 999), CAP);
+    expect(statSync(file).size).toBe(size); // a capped file takes nothing more
+    appendCallRecord(dir, rec('2026-12-01', 1), CAP);
+    expect(lines(join(dir, 'calls', '2026-12-01.jsonl'))).toHaveLength(1);
+  });
+
+  test('the default cap is generous enough for a normal day and a record never fails the call it describes', () => {
+    expect(CALL_LOG_DAY_BYTES).toBeGreaterThanOrEqual(16 * 1024 * 1024);
+    const dir = tempDir();
+    appendCallRecord(dir, rec('2026-11-30', 1));
+    appendCallRecord(dir, rec('2026-11-30', 2));
+    expect(lines(join(dir, 'calls', '2026-11-30.jsonl')).map(r => r.id)).toEqual([1, 2]);
+    // A path that cannot be sized as a file: the append is skipped and nothing throws.
+    mkdirSync(join(dir, 'calls', '2026-11-29.jsonl'));
+    expect(() => appendCallRecord(dir, rec('2026-11-29', 1), CAP)).not.toThrow();
+  });
+
+  test('starting a new day file removes the oldest day files beyond the retention', () => {
+    const dir = tempDir();
+    const day = (n: number) => `2026-10-${String(n).padStart(2, '0')}`;
+    for (let n = 1; n <= CALL_LOG_KEEP_DAYS + 3; n++) appendCallRecord(dir, rec(day(n), n));
+    const kept = readdirSync(join(dir, 'calls')).sort();
+    expect(kept).toHaveLength(CALL_LOG_KEEP_DAYS);
+    expect(kept[0]).toBe(`${day(4)}.jsonl`);
+    expect(kept[kept.length - 1]).toBe(`${day(CALL_LOG_KEEP_DAYS + 3)}.jsonl`);
   });
 });
