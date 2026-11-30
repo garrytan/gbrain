@@ -472,8 +472,10 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
   let reads = 0;
   const tables = o.tables ?? ['pages', 'tags'];
   const tx = {
-    executeRaw: async (_q: string, params: unknown[]) => params?.length === 5
-      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0 }]
+    // The writer evidence read is the one statement that names uncovered_roles (writer-observations.ts EVIDENCE_SQL).
+    executeRaw: async (q: string, params: unknown[]) => q.includes('AS uncovered_roles')
+      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0,
+        old_counter_last_seen: null, unclaimed_writer_last_seen: null, coverage_gap_last_seen: null }]
       : (params?.[0] === WRITER_HOOK_TRIGGER ? (o.hooked ?? tables) : tables).map((name) => ({ name })),
   };
   const answer = (q: string, p: unknown[] = []): Rows[] => {
