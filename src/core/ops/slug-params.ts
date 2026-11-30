@@ -23,6 +23,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { normalizeSlug, withStoredSlug } from '../utils.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { namedRefusalOf } from '../rust-engine/errors.ts';
 import { storedWriteSlug } from '../persistence/legacy-slug-put.ts';
 import { SCAN_KEY_SQL, SPELLING_KEY_SQL, spellingKeys } from '../slug-spelling-key.ts';
 import type { Page } from '../types.ts';
@@ -234,7 +235,16 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
       return held.length > 0 ? { slug: held[0]!, slugs: held } : { slug: normalized, slugs: [normalized] };
     }
     const includeDeleted = params.include_deleted === true;
-    const pages = new Map(await Promise.all(order.map(async slug => [slug, await ctx.engine.getPage(slug, { ...scope, excludePrivate, includeDeleted: true })] as const)));
+    // The page row by its exact spelling (on PGLite and Postgres getPage is the snapshot's page). A Rust getPage under
+    // excludePrivate refuses any page whose source has a `*` purge (withdrawal_overlay): it cannot overlay the text, which
+    // this probe never reads. That one refusal is asked again through readPageSnapshot, the read get_page itself makes;
+    // every other refusal (a capital spelling, a visibility rule the store does not judge) stays final.
+    const opts = { ...scope, excludePrivate, includeDeleted: true };
+    const probe = (slug: string) => ctx.engine.getPage(slug, opts).catch(async (err: unknown) => {
+      if (namedRefusalOf(err) !== 'withdrawal_overlay') throw err;
+      return (await ctx.engine.readPageSnapshot(slug, opts))?.page ?? null;
+    });
+    const pages = new Map(await Promise.all(order.map(async slug => [slug, await probe(slug)] as const)));
     const readable = (page: Page | null | undefined) => page !== null && page !== undefined && !(excludePrivate && isPrivatePageForCaller(page));
     const visible = (slug: string) => readable(pages.get(slug));
     // get_page also answers a former slug of a page (an alias), which no row of this name holds.
@@ -251,7 +261,7 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
     const liveOthers: string[] = [];
     try {
       for (const slug of await storedSpellings(ctx, normalized, scope, order)) {
-        const page = await ctx.engine.getPage(slug, { ...scope, excludePrivate, includeDeleted: true });
+        const page = await probe(slug);
         if (readable(page) && (includeDeleted || !page!.deleted_at)) liveOthers.push(slug);
         if (liveOthers.length > 1) break;
       }
