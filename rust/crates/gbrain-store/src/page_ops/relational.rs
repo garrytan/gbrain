@@ -12,7 +12,7 @@ use crate::Store;
 use crate::cli_reads::pg_text::pg_lower;
 use crate::cli_reads::reads::retired;
 use crate::error::Result;
-use crate::facts::OwnerOnlyCache;
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
 use crate::pages::{PageRecord, all_pages, read_page};
 use crate::trust::TrustPolicy;
 use serde_json::{Value, json};
@@ -174,32 +174,43 @@ impl Store {
         Ok(out)
     }
 
-    /// `readSeedTitleSlugs(sourceId, types, title)`: at most two slugs of live pages of `source_id`
-    /// whose type is one of `types`, whose lowered title equals the lowered `title`, and which are
-    /// not retired (`retiredPageSql`). The SQL statement sets no order; this answers in page-key
-    /// order.
+    /// `readSeedTitleSlugs(sourceId, types, title, policy)`: at most two slugs of live pages of
+    /// `source_id` whose type is one of `types`, whose lowered title equals the lowered `title`,
+    /// which are not retired (`retiredPageSql`) and that the page policy (when given) does not
+    /// hide. The SQL statement sets no order; this answers in page-key order. A hidden page never
+    /// takes one of the two places.
     pub fn read_seed_title_slugs(
         &self,
         source_id: &str,
         types: &[String],
         title: &str,
+        policy: Option<&PrivacyPolicy>,
     ) -> Result<Vec<String>> {
         if types.is_empty() {
             return Ok(Vec::new());
         }
         let read = self.read()?;
+        let mut owner_only = OwnerOnlyCache::default();
         let wanted = pg_lower(title);
-        Ok(all_pages(&*read)?
-            .into_iter()
-            .filter(|p| {
-                p.source_id == source_id
-                    && p.deleted_at_us.is_none()
-                    && types.contains(&p.page_type)
-                    && pg_lower(&p.title) == wanted
-                    && !retired(&p.frontmatter)
-            })
-            .take(2)
-            .map(|p| p.slug)
-            .collect())
+        let mut slugs = Vec::new();
+        for p in all_pages(&*read)? {
+            if p.source_id == source_id
+                && p.deleted_at_us.is_none()
+                && types.contains(&p.page_type)
+                && pg_lower(&p.title) == wanted
+                && !retired(&p.frontmatter)
+            {
+                if let Some(policy) = policy
+                    && owner_only.page_hidden(&*read, &p, policy)?
+                {
+                    continue;
+                }
+                slugs.push(p.slug);
+                if slugs.len() == 2 {
+                    break;
+                }
+            }
+        }
+        Ok(slugs)
     }
 }

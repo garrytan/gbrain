@@ -317,7 +317,8 @@ impl Brain {
         })
     }
 
-    /// `readSeedTitleSlugs(sourceId, types, title)`: at most two slugs.
+    /// `readSeedTitleSlugs(sourceId, types, title, policy)`: at most two slugs of pages the policy
+    /// admits; a `null` policy reads every page.
     #[napi]
     pub fn read_seed_title_slugs<'env>(
         &self,
@@ -325,9 +326,15 @@ impl Brain {
         source_id: String,
         types: Vec<String>,
         title: String,
+        policy: Option<Value>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_seed_title_slugs(&source_id, &types, &title)
+            let policy = policy
+                .map(|v| {
+                    required::<gbrain_store::facts::PrivacyPolicy>(v, "readSeedTitleSlugs policy")
+                })
+                .transpose()?;
+            s.read_seed_title_slugs(&source_id, &types, &title, policy.as_ref())
         })
     }
 

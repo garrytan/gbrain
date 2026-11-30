@@ -46,15 +46,22 @@ impl Brain {
         })
     }
 
-    /// `readPageTitle(sourceId, slug)`: resolves the page's title, or null with no page.
+    /// `readPageTitle(sourceId, slug, policy)`: resolves the page's title, or null with no page
+    /// (under a non-null policy, with no live page the policy admits).
     #[napi]
     pub fn read_page_title<'env>(
         &self,
         env: &'env Env,
         source_id: String,
         slug: String,
+        policy: Option<Value>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.read_page_title(&source_id, &slug))
+        self.run(env, move |s| {
+            let policy = policy
+                .map(|v| required::<gbrain_store::facts::PrivacyPolicy>(v, "readPageTitle policy"))
+                .transpose()?;
+            s.read_page_title(&source_id, &slug, policy.as_ref())
+        })
     }
 
     /// `readPageAliasRows(sourceIds, slugs)`: resolves `{ slug, source_id, alias_norm, alias_text,

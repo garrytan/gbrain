@@ -48,21 +48,29 @@
  * visibility probe refuses a source outside the grant and answers its two brain-wide bits as true.
  * Slice g3 adds the sixteen reads of group D, which answer by a slug, a prefix, a title or a page list the client named:
  * a read of a source outside the grant answers nothing, and every other answers only pages the caller may read (the
- * page check of the grant's sources, as get_page does). The two limited slug reads (`findExactBasenameCandidates`,
- * `readLiveSlugs`) check their slugs first, so a private page never takes one of their two places, and take at most 64
- * slugs of at most 4096 bytes; `readPageTitle`, `readPageReferenceDate` and the entity anchored pages read check their one
- * page and answer null (or no entity) for a page the caller may not read, a soft-deleted private page included; the title,
- * alias, identity, text-mention, prefix, prefix-title and seed reads drop the rows of unreadable pages after the read, so a
- * limited one of them (a prefix read, the anchored pages) may answer fewer rows than its limit; `readPrefixDirs` runs under
- * the caller's page policy (`caller`, or `floor` when the client sent it); `listNameVariantCandidates` is answered by the
- * caller-scoped `listVisibleNameVariantCandidates` under the page policy of the call; and a belief history row the
- * caller may not read crosses as its id alone (the caller pages on the rows it was sent), by the rule the caller's own
- * reader applies (belief/history.ts remoteVisibleBeliefRows, with the take holder `world`). Two losses fail closed: on a
- * brain whose operator relaxed privacy for remote reads, `readPrefixDirs` (and the take rows of a caller whose takes
- * allow-list is wider than `world`) answer less than get_page does, and a limited read filtered by its output can
- * answer fewer rows than its limit.
- * The page check and the member's own read are two reads: a page whose readers change between them is answered as the
- * check saw it.
+ * page check of the grant's sources, as get_page does). Six of them take the caller's page policy inside the read, so
+ * the policy applies before their ranking and their limit and in the one snapshot that reads the page: the prefix
+ * candidates (whose `connection_count` also counts a link only when its other page is live, in a granted source and
+ * readable), the prefix titles (limit 3), the seed titles (limit 2), the entity anchored pages (limit 10; an entity the
+ * caller may not read answers as a missing one), the page title and the page reference date. These run under `caller`
+ * whatever the client sent, as does `readPrefixDirs`; `listNameVariantCandidates` is answered by the caller-scoped
+ * `listVisibleNameVariantCandidates` under the page policy of the call. The two limited slug reads
+ * (`findExactBasenameCandidates`, `readLiveSlugs`) check their slugs first (`slugProbe`) and take at most 64 slugs of at
+ * most 4096 bytes. The title, alias, identity and text-mention list reads (`listLivePageTitles`, `listPageAliasNames`,
+ * `readPageAliasRows`, `readTextMentionPages`, `readEntityIdentityIdsForPages`) have no limit, so they drop the rows
+ * of unreadable pages after the read and no hidden row displaces a readable one.
+ * A belief history read skips the events the caller may not read inside the read (remote-belief-history.ts, by the
+ * rule the caller's own reader applies, belief/history.ts remoteVisibleBeliefRows, with the take holder `world`): no
+ * row, id or stub of one crosses, and a slug or subject key of a page the caller may not read answers exactly like a
+ * missing page. What stays disclosed: the gaps in the ids of the readable rows, a single trailing marker `{ id,
+ * continuation: true }` that carries only the last raw id scanned (sent after at least 500 raw rows, or one batch if
+ * larger, with fewer than `limit` readable rows), and the time the read takes. A soft-deleted page answers `[]`.
+ * Two losses fail closed: on a brain whose operator relaxed privacy for remote reads, the six natively filtered reads,
+ * `readPrefixDirs` and the take rows of a caller whose takes allow-list is wider than `world` answer less than get_page
+ * does; and a connection count under a policy needs the other page of a link to be live.
+ * The snapshot residual (accepted): a member that checks first and reads after (`findExactBasenameCandidates`,
+ * `readLiveSlugs`, the belief history slug check) and the unlimited reads filtered after the read answer a page as the
+ * check saw it, when its readers change between the check and the read.
  * `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`; anything else is `read`): both
  * run under the caller's access record, and the in-process subagent path sends `access`. For a source outside the grant
  * it answers true (hidden) without a read. Within the grant it still tells its caller whether a page it may not read
@@ -373,8 +381,8 @@ const slugOf = (row: unknown): string => (typeof row === 'string' ? row : String
 
 /**
  * A read keyed by one source `(sourceId, ...)` that answers pages by slug (a row, or the slug itself): a source outside
- * the grant answers `answer` and is not read; each page the caller may not read is dropped from the answer. A limited
- * read may then answer fewer rows than its limit (the fail-closed loss of an output-filtered read).
+ * the grant answers `answer` and is not read; each page the caller may not read is dropped from the answer. Only reads
+ * with no limit use it, so a dropped row never displaces a readable one.
  */
 const sourceRows = (answer: unknown): ArgScope => (engine, grant, [sourceId, ...rest]) =>
   (typeof sourceId === 'string' && grant.has(sourceId)
@@ -408,12 +416,14 @@ const slugProbe = (member: string, what: string): ArgScope => async (engine, gra
   return kept.length > 0 ? run(sourceId, kept, ...rest) : empty([]);
 };
 
-/** A read of one page `(sourceId, slug)` that answers null for a page the caller may not read, or in a source outside the grant. */
-const onePage: ArgScope = async (engine, grant, [sourceId, slug, ...rest]) => {
-  if (typeof sourceId !== 'string' || typeof slug !== 'string' || Buffer.byteLength(slug, 'utf8') > MAX_SLUG_BYTES) return empty(null);
-  const ref = { source_id: sourceId, slug };
-  return (await readableRefKeys(engine, grant, [ref])).has(refKey(ref)) ? run(sourceId, slug, ...rest) : empty(null);
-};
+/**
+ * A read of one page `(sourceId, slug)` whose page policy runs in the read itself (the trailing privacy argument is
+ * always `caller`): null for a page the caller may not read, a soft-deleted page, or a source outside the grant.
+ */
+const policyPage: ArgScope = (_e, grant, [sourceId, slug]) =>
+  (typeof sourceId === 'string' && grant.has(sourceId) && typeof slug === 'string' && Buffer.byteLength(slug, 'utf8') <= MAX_SLUG_BYTES
+    ? run(sourceId, slug, 'caller')
+    : empty(null));
 
 /** The principal kinds a remote caller writes as (served/remote-claim.ts claimedPrincipal). */
 const REMOTE_PRINCIPAL_KINDS: readonly string[] = ['oauth_client', 'legacy_token'];
@@ -715,19 +725,29 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     return { args: [sourceId, ...rest], mapAnswer: (answer: unknown) => (answer && typeof answer === 'object' ? { ...(answer as Raw), any_labelled: true, owner_only_any: true } : answer) };
   },
   // Slice g3 (the sixteen reads that were pending rows, group D): a read by a slug, a prefix or a title answers only pages
-  // the caller may read in a granted source. A limited read checks its slugs first (slugProbe); the others drop the rows
-  // of unreadable pages after the read, so a limited one may answer fewer rows than its limit.
+  // the caller may read in a granted source. A limited slug read checks its slugs first (slugProbe); the unlimited list reads
+  // drop the rows of unreadable pages after the read, so none displaces a readable one; six take the policy in the read.
   findExactBasenameCandidates: slugProbe('findExactBasenameCandidates', 'The basename check'),
   readLiveSlugs: slugProbe('readLiveSlugs', 'The live slug check'),
   listLivePageTitles: sourceRows([]),
   listPageAliasNames: sourceRows([]),
-  readPrefixCandidates: sourceRows([]),
-  readPrefixTitleMatches: sourceRows([]),
-  readSeedTitleSlugs: sourceRows([]),
+  // The page policy of these six runs in the read itself (the trailing privacy argument is always `caller`, whatever the
+  // client sent), before the ranking and the limit: a page the caller may not read cannot take a place, move a count or
+  // be named, and the policy check and the data read are one snapshot.
+  readPrefixCandidates: (_e, grant, [sourceId, q]) => {
+    if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
+    const asked = obj(q);
+    const patterns = 'patterns' in asked ? { patterns: asked.patterns } : { pattern: asked.pattern };
+    return run(sourceId, { ...patterns, privacy: 'caller', countSources: [...grant] });
+  },
+  readPrefixTitleMatches: (_e, grant, [sourceId, patterns, title]) =>
+    (typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, patterns, title, 'caller') : empty([])),
+  readSeedTitleSlugs: (_e, grant, [sourceId, types, title]) =>
+    (typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, types, title, 'caller') : empty([])),
   readPageAliasRows: sourcesRows,
   readTextMentionPages: sourcesRows,
-  readPageTitle: onePage,
-  readPageReferenceDate: onePage,
+  readPageTitle: policyPage,
+  readPageReferenceDate: policyPage,
   readEntityIdentityIdsForPages: (engine, grant, [pages, ...rest]) => {
     const kept = (Array.isArray(pages) ? pages : []).filter((p): p is Raw => typeof p === 'object' && p !== null && typeof (p as Raw).sourceId === 'string' && typeof (p as Raw).slug === 'string' && grant.has((p as Raw).sourceId as string));
     return kept.length > 0
@@ -735,23 +755,15 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
       : empty([]);
   },
   // The entity page must be one the caller may read, else its title and the pages that name it stay unsaid; the anchored
-  // pages are then the readable ones (a limited read may answer fewer than its limit).
-  readEntityAnchoredPages: async (engine, grant, [sourceId, entitySlug, ...rest]) => {
-    const none = { entity: null, pages: [] };
-    if (typeof sourceId !== 'string' || typeof entitySlug !== 'string' || Buffer.byteLength(entitySlug, 'utf8') > MAX_SLUG_BYTES) return empty(none);
-    const entity = { source_id: sourceId, slug: entitySlug };
-    if (!(await readableRefKeys(engine, grant, [entity])).has(refKey(entity))) return empty(none);
-    return { args: [sourceId, entitySlug, ...rest], mapAnswer: async (answer: unknown) => {
-      const found = obj(answer);
-      const pages = Array.isArray(found.pages) ? (found.pages as Raw[]) : [];
-      const ok = await readableIds(engine, grant, pages.map(page => page.id));
-      return { ...found, pages: pages.filter(page => ok.has(page.id as number)) };
-    } };
-  },
+  // pages are then the ones it may read, taken before the order and the limit.
+  readEntityAnchoredPages: (_e, grant, [sourceId, entitySlug]) =>
+    (typeof sourceId === 'string' && grant.has(sourceId) && typeof entitySlug === 'string' && Buffer.byteLength(entitySlug, 'utf8') <= MAX_SLUG_BYTES
+      ? run(sourceId, entitySlug, 'caller')
+      : empty({ entity: null, pages: [] })),
   // A prefix directory is named only by a page the caller may read: the page policy runs in the read itself, so the
   // two directories it answers are never taken by private ones.
-  readPrefixDirs: (_e, grant, [sourceId, patterns, privacy, ...rest]) =>
-    (typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, patterns, privacy === 'floor' ? 'floor' : 'caller', ...rest) : empty([])),
+  readPrefixDirs: (_e, grant, [sourceId, patterns]) =>
+    (typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, patterns, 'caller') : empty([])),
   // The caller-scoped form of the same read (excludePrivate: the page policy the call is under).
   listNameVariantCandidates: async (engine, grant, [sourceId, q], { floor }) =>
     (typeof sourceId === 'string' && grant.has(sourceId) ? empty(await engine.listVisibleNameVariantCandidates(sourceId, q as never, { excludePrivate: hidePrivate(undefined, floor) })) : empty([])),

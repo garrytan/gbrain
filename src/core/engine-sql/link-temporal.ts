@@ -15,6 +15,7 @@
  */
 import { executeRawJsonb } from '../sql-query.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { retirementPrivacySql, type ResolverPrivacy } from './entity-reads.ts';
 import {
   privateLinkOriginFilterForCaller, privatePagesFilterForCaller, privatePagesFilterFragment,
 } from '../search/private-visibility.ts';
@@ -479,9 +480,16 @@ export async function readReferrerPageDetails(exec: Exec, ids: readonly number[]
 
 /**
  * The date `referenced_by` reports for a live page, `COALESCE(effective_date, updated_at)`, as UTC text with
- * microseconds (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), or null for a missing or soft-deleted page (the newer-mentions cutoff).
+ * microseconds (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), or null for a missing or soft-deleted page (the newer-mentions cutoff),
+ * or for a page `privacy` hides (default `none`); the check and the read are one statement.
  */
-export async function readPageReferenceDate(exec: Exec, sourceId: string, slug: string): Promise<string | null> {
+export async function readPageReferenceDate(exec: Exec, sourceId: string, slug: string, privacy: ResolverPrivacy = 'none'): Promise<string | null> {
+  if (privacy !== 'none') {
+    const { text, params } = renderFragment(sqlFragment`SELECT to_char(COALESCE(p.effective_date, p.updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS d
+         FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL ${retirementPrivacySql(privacy)}`);
+    const [hit] = await exec.executeRaw<{ d: string | null }>(text, params);
+    return hit?.d ?? null;
+  }
   const [page] = await exec.executeRaw<{ d: string | null }>(
       `SELECT to_char(COALESCE(effective_date, updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS d
          FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [sourceId, slug]);

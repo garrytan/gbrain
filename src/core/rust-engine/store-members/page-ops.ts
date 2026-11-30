@@ -34,7 +34,8 @@ import { toGetPage } from '../store-codec.ts';
 import { overlayStoreSnapshots, storeNormalizer, type StoreSnapshot } from '../snapshot-overlay.ts';
 import { storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { HYBRID_BAG_KEYS, WHOKNOWS_KEYS, storePagePolicy } from './private-provenance.ts';
+import { HYBRID_BAG_KEYS, WHOKNOWS_KEYS, retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
+import type { ResolverPrivacy } from '../../engine-sql/entity-reads.ts';
 import type { MeetingPageRow } from '../../engine-sql/meeting-pages.ts';
 
 /** PGLite's single-batch primitives throw a plain `Error` past `DELETE_BATCH_SIZE`; the caller chunks. */
@@ -361,9 +362,10 @@ export const readPageSynopses: StoreMember<[refs: readonly PageRefRow[], policy?
 };
 
 /** The relational recall arm's title seed (engine-sql/relational-reads.ts): at most two live, unretired typed pages. */
-export const readSeedTitleSlugs: StoreMember<[sourceId: string, types: readonly string[], title: string], string[]> = async (brain, sourceId, types, title) => {
+export const readSeedTitleSlugs: StoreMember<[sourceId: string, types: readonly string[], title: string, privacy?: ResolverPrivacy], string[]> = async (brain, sourceId, types, title, privacy = 'none') => {
   if (!types.length) return [];
-  return storeCall({ member: 'readSeedTitleSlugs' }, () => brain.readSeedTitleSlugs(sourceId, [...types], title));
+  const policy = retirementHopPolicy(privacy, 'readSeedTitleSlugs');
+  return storeCall({ member: 'readSeedTitleSlugs' }, () => brain.readSeedTitleSlugs(sourceId, [...types], title, policy ?? null));
 };
 
 export const revertToVersion: StoreMember<[slug: string, versionId: number, opts?: { sourceId?: string }], void> = async (brain, slug, versionId, opts) => {

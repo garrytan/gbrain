@@ -295,12 +295,13 @@ export async function readEntityCardRows(exec: LegacyUnscopedRead, sourceId: str
 /** One retirement hop: the page, whether it is retired (`retiredPageSql`), and its trimmed redirect target. */
 export interface RetirementHopRow { slug: string; type: string | null; retired: boolean; target: string | null }
 
-function retirementPrivacySql(privacy: RetirementPrivacy): SqlFragment {
+/** The `AND <page policy>` clause of `privacy` on the pages row `alias` names (nothing for `none`). */
+export function retirementPrivacySql(privacy: RetirementPrivacy, alias = 'p'): SqlFragment {
   switch (privacy) {
     case 'none': return sqlFragment``;
-    case 'caller': return sqlFragment`AND ${trustedSql(privatePagesFilterForCaller('p'))}`;
-    case 'floor': return sqlFragment`AND ${trustedSql(remoteReadFloorSql('p'))}`;
-    case 'member_access': return sqlFragment`AND ${trustedSql(callerAccessAllowedSql('p'))}`;
+    case 'caller': return sqlFragment`AND ${trustedSql(privatePagesFilterForCaller(alias))}`;
+    case 'floor': return sqlFragment`AND ${trustedSql(remoteReadFloorSql(alias))}`;
+    case 'member_access': return sqlFragment`AND ${trustedSql(callerAccessAllowedSql(alias))}`;
   }
 }
 
@@ -510,7 +511,8 @@ const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'
  * The pinned-question marker and the ranking link types are written out: the dynamic-SQL guard allows `$4` twice
  * only in a static statement, and the caller raw-SQL pins rebuild both texts from their constants.
  */
-export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: string, entitySlug: string): Promise<EntityAnchoredPages> {
+export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: string, entitySlug: string, privacy: ResolverPrivacy = 'none'): Promise<EntityAnchoredPages> {
+  if (privacy !== 'none') return readPolicyAnchoredPages(exec, sourceId, entitySlug, privacy);
   const [entity] = await exec.executeRaw<{ id: number; title: string | null }>(
     'SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, entitySlug]);
   const names = [...new Set([entitySlug.split('/').pop()!, ...(entity?.title ? [entity.title] : [])].filter(n => n.length >= 3))];
@@ -522,6 +524,26 @@ export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: stri
      ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT 10`,
     [sourceId, entitySlug, pattern, entity?.id ?? null]);
   return { entity: entity ? { id: Number(entity.id), title: entity.title } : null, pages: rows.map(r => ({ id: Number(r.id), slug: r.slug })) };
+}
+
+/**
+ * `readEntityAnchoredPages` under a page policy: the entity page and every anchored page must be one `privacy` admits,
+ * and the policy applies before the order and the limit, so a hidden page never takes one of the places. An entity the
+ * policy hides (or that is missing) is no entity and names no page. The text is built as a fragment (the policy is
+ * rendered text, and the entity id is bound twice by hand where the plain statement writes `$4` twice).
+ */
+async function readPolicyAnchoredPages(exec: TimedRawRead, sourceId: string, entitySlug: string, privacy: ResolverPrivacy): Promise<EntityAnchoredPages> {
+  const entityQuery = renderFragment(sqlFragment`SELECT p.id, p.title FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${entitySlug} AND p.deleted_at IS NULL ${retirementPrivacySql(privacy)}`);
+  const [entity] = await exec.executeRaw<{ id: number; title: string | null }>(entityQuery.text, entityQuery.params);
+  if (!entity) return { entity: null, pages: [] };
+  const names = [...new Set([entitySlug.split('/').pop()!, ...(entity.title ? [entity.title] : [])].filter(n => n.length >= 3))];
+  const pattern = `\\m(${names.map(escapeRegex).join('|')})\\M`;
+  const { text, params } = renderFragment(sqlFragment`SELECT p.id, p.slug FROM pages p WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND p.slug <> ${entitySlug}
+       AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? 'pinned_question') ${retirementPrivacySql(privacy)}
+       AND (p.compiled_truth ~* ${pattern} OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = ${Number(entity.id)}::integer AND l.link_type <> ALL(ARRAY['amends']::text[])))
+     ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT 10`);
+  const rows = await exec.executeRaw<{ id: number; slug: string }>(text, params);
+  return { entity: { id: Number(entity.id), title: entity.title }, pages: rows.map(r => ({ id: Number(r.id), slug: r.slug })) };
 }
 
 /** The title of each page id, deleted or not, in no set order; the anchored rows were authorized by getChunkWindows first. */
@@ -664,41 +686,55 @@ export async function readTrigramCandidates(exec: LegacyUnscopedRead, sourceId: 
 }
 
 /** Which prefix read of the entity resolver: `patterns` (findPrefixCandidates, `LIKE ANY`, ten) or `pattern` (tryPrefixExpansion, one `LIKE`, five). */
-export type PrefixCandidateQuery = { patterns: readonly string[] } | { pattern: string };
+export type PrefixCandidateQuery = ({ patterns: readonly string[] } | { pattern: string }) & {
+  /** The page policy of the candidates and of the other page of each counted link (default `none`: every page). */
+  privacy?: ResolverPrivacy;
+  /** When set, a counted link's other page must sit in one of these sources (a remote caller's granted sources). */
+  countSources?: readonly string[];
+};
 
 /** A prefix candidate with its connection count: inbound plus outbound ranking links plus content chunks. */
 export interface PrefixCandidateRow { slug: string; connection_count: number }
 
 /**
- * The live, non-retired pages of the source whose slug matches the LIKE pattern (or any of the patterns), most connected
- * first (inbound and outbound ranking links, `rankingLinkSql`, plus every content chunk), then by slug.
+ * The live, non-retired pages of the source whose slug matches the LIKE pattern (or any of the patterns) and that
+ * `q.privacy` admits, most connected first (inbound and outbound ranking links, `rankingLinkSql`, plus every content
+ * chunk), then by slug. Under `q.privacy` or `q.countSources`, a link counts only when its other page is live, sits in
+ * `q.countSources` (when set) and is admitted by `q.privacy`: a page the caller may not read, or outside its sources,
+ * moves no count, no order and no place under the limit (the page policy runs before the ranking and the limit).
  */
 export async function readPrefixCandidates(exec: LegacyUnscopedRead, sourceId: string, q: PrefixCandidateQuery): Promise<PrefixCandidateRow[]> {
   const inbound = trustedSql(rankingLinkSql('l'));
   const retired = trustedSql(retiredPageSql('p'));
+  const privacy = q.privacy ?? 'none';
+  const scoped = privacy !== 'none' || q.countSources !== undefined;
+  // The other page of a counted link: live, in the counted sources and admitted by the policy.
+  const other = (end: 'from_page_id' | 'to_page_id'): SqlFragment => scoped
+    ? sqlFragment` AND EXISTS (SELECT 1 FROM pages o WHERE o.id = l.${trustedSql(end)} AND o.deleted_at IS NULL ${q.countSources === undefined ? sqlFragment`` : sqlFragment`AND o.source_id = ANY(${[...q.countSources]}::text[])`} ${retirementPrivacySql(privacy, 'o')})`
+    : sqlFragment``;
   const fragment = 'patterns' in q
     ? sqlFragment`SELECT p.slug,
-              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${inbound})
-               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${inbound})
+              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${inbound}${other('from_page_id')})
+               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${inbound}${other('to_page_id')})
                + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
                 AS connection_count
        FROM pages p
        WHERE p.source_id = ${sourceId}
          AND p.deleted_at IS NULL
          AND NOT ${retired}
-         AND p.slug LIKE ANY(${[...q.patterns]}::text[])
+         AND p.slug LIKE ANY(${[...q.patterns]}::text[]) ${retirementPrivacySql(privacy)}
        ORDER BY connection_count DESC, p.slug COLLATE "C" ASC
        LIMIT 10`
     : sqlFragment`SELECT p.slug,
-                ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${inbound})
-                 + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${inbound})
+                ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${inbound}${other('from_page_id')})
+                 + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${inbound}${other('to_page_id')})
                  + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
                   AS connection_count
          FROM pages p
          WHERE p.source_id = ${sourceId}
            AND p.deleted_at IS NULL
            AND NOT ${retired}
-           AND p.slug LIKE ${q.pattern}
+           AND p.slug LIKE ${q.pattern} ${retirementPrivacySql(privacy)}
          ORDER BY connection_count DESC, p.slug COLLATE "C" ASC
          LIMIT 5`;
   const { text, params } = renderFragment(fragment);
@@ -722,13 +758,14 @@ export async function readPrefixDirs(exec: LegacyUnscopedRead, sourceId: string,
 export interface PrefixTitleRow { slug: string; title: string | null }
 
 /**
- * The live, non-retired pages of the source whose slug matches any LIKE pattern and whose lowered title equals the
- * lowered `title`, at most three and in no set order (tryUnambiguousPrefixExpansion keeps only an exact single match).
+ * The live, non-retired pages of the source whose slug matches any LIKE pattern, whose lowered title equals the
+ * lowered `title` and that `privacy` admits (default `none`), at most three and in no set order (tryUnambiguousPrefixExpansion
+ * keeps only an exact single match). A page `privacy` hides never takes one of the three places.
  */
-export async function readPrefixTitleMatches(exec: LegacyUnscopedRead, sourceId: string, patterns: readonly string[], title: string): Promise<PrefixTitleRow[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT slug, title FROM pages
-        WHERE source_id = ${sourceId} AND deleted_at IS NULL AND NOT ${trustedSql(retiredPageSql('pages'))}
-          AND slug LIKE ANY(${[...patterns]}::text[]) AND lower(title) = lower(${title})
+export async function readPrefixTitleMatches(exec: LegacyUnscopedRead, sourceId: string, patterns: readonly string[], title: string, privacy: ResolverPrivacy = 'none'): Promise<PrefixTitleRow[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.title FROM pages p
+        WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND NOT ${trustedSql(retiredPageSql('p'))}
+          AND p.slug LIKE ANY(${[...patterns]}::text[]) AND lower(p.title) = lower(${title}) ${retirementPrivacySql(privacy)}
         LIMIT 3`);
   return exec.executeRaw<PrefixTitleRow>(text, params);
 }

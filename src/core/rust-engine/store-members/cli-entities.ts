@@ -91,8 +91,10 @@ export const readLivePageTypes: StoreMember<[sourceId: string, slugs: readonly s
   };
 
 /** entities/resolve.ts: the prefix pages titled the bare name, ignoring case, at most three. */
-export const readPrefixTitleMatches: StoreMember<[sourceId: string, patterns: readonly string[], title: string], PrefixTitleRow[]> = (brain, sourceId, patterns, title) =>
-  storeCall({ member: 'readPrefixTitleMatches', sourceId }, () => brain.readPrefixTitleMatches(sourceId, [...patterns], title)) as Promise<PrefixTitleRow[]>;
+export const readPrefixTitleMatches: StoreMember<[sourceId: string, patterns: readonly string[], title: string, privacy?: ResolverPrivacy], PrefixTitleRow[]> = (brain, sourceId, patterns, title, privacy = 'none') => {
+  const policy = retirementHopPolicy(privacy, 'readPrefixTitleMatches');
+  return storeCall({ member: 'readPrefixTitleMatches', sourceId }, () => brain.readPrefixTitleMatches(sourceId, [...patterns], title, policy ?? null)) as Promise<PrefixTitleRow[]>;
+};
 
 /** entities/resolve.ts: the named live, non-retired pages entityReferenceCandidates offers, by slug, at most five. */
 export const readNamedEntitySlugs: StoreMember<[sourceId: string, slugs: readonly string[], privacy: ResolverPrivacy], string[]> =
@@ -109,12 +111,14 @@ export const readPrefixDirs: StoreMember<[sourceId: string, patterns: readonly s
 
 /** entities/resolve.ts: the prefix candidates with their connection counts; one pattern caps at five, a list at ten. */
 export const readPrefixCandidates: StoreMember<[sourceId: string, q: PrefixCandidateQuery], PrefixCandidateRow[]> = (brain, sourceId, q) => {
-  const taken = takeOptions('readPrefixCandidates', q, ['patterns', 'pattern']);
+  const taken = takeOptions('readPrefixCandidates', q, ['patterns', 'pattern', 'privacy', 'countSources']);
   const patterns = 'patterns' in taken ? [...(taken.patterns as readonly string[])] : [taken.pattern as string];
   const limit = 'patterns' in taken ? 10 : 5;
   if (('patterns' in taken) === ('pattern' in taken)) refuseMember('readPrefixCandidates', 'one of pattern or patterns');
+  const policy = retirementHopPolicy((taken.privacy as ResolverPrivacy | undefined) ?? 'none', 'readPrefixCandidates');
+  const countSources = taken.countSources === undefined ? null : [...(taken.countSources as readonly string[])];
   return storeCall({ member: 'readPrefixCandidates', sourceId }, () =>
-    brain.readPrefixCandidates(sourceId, patterns, limit)) as Promise<PrefixCandidateRow[]>;
+    brain.readPrefixCandidates(sourceId, patterns, limit, policy ?? null, countSources)) as Promise<PrefixCandidateRow[]>;
 };
 
 /** entities/resolve.ts: the title-similarity candidates of one resolver arm, under its privacy (retirementHopPolicy). */
@@ -152,9 +156,11 @@ export const readLivePageFrontmatter: StoreMember<[sourceId: string, slug: strin
   };
 
 /** The live entity page and the pages that name or link to it; the store matches the word pattern itself. */
-export const readEntityAnchoredPages: StoreMember<[sourceId: string, entitySlug: string], EntityAnchoredPages> =
-  (brain, sourceId, entitySlug) =>
-    storeCall({ member: 'readEntityAnchoredPages', sourceId }, () => brain.readEntityAnchoredPages(sourceId, entitySlug)) as Promise<EntityAnchoredPages>;
+export const readEntityAnchoredPages: StoreMember<[sourceId: string, entitySlug: string, privacy?: ResolverPrivacy], EntityAnchoredPages> =
+  (brain, sourceId, entitySlug, privacy = 'none') => {
+    const policy = retirementHopPolicy(privacy, 'readEntityAnchoredPages');
+    return storeCall({ member: 'readEntityAnchoredPages', sourceId }, () => brain.readEntityAnchoredPages(sourceId, entitySlug, policy ?? null)) as Promise<EntityAnchoredPages>;
+  };
 
 /** The title of each page id, deleted or not. */
 export const readPageTitlesById: StoreMember<[ids: readonly number[]], Array<{ id: number; title: string }>> =

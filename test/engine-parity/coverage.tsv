@@ -375,7 +375,7 @@ listPageStatusByRef	link_temporal	yes	3	no	yes	yes	serves
 listRecordMetadataRows	link_temporal	yes	5	no	yes	yes	serves
 readReferrerGroupRows	link_temporal	yes	6	no	yes	yes	serves
 readReferrerPageDetails	link_temporal	yes	4	no	yes	yes	serves
-readPageReferenceDate	link_temporal	yes	3	no	yes	yes	serves
+readPageReferenceDate	link_temporal	yes	4	no	yes	yes	serves
 readReferrerTargetCounts	link_temporal	yes	4	no	yes	yes	serves
 listReferrerTargetSources	link_temporal	yes	4	no	yes	yes	serves
 countReferrerRows	link_temporal	yes	7	no	yes	yes	serves
@@ -1266,9 +1266,9 @@ findExactSlug	entity_reads	yes	1	no	yes	yes	serves
 readLiveSlugs	entity_reads	yes	2	no	yes	yes	serves
 readLivePageTypes	entity_reads	yes	1	no	yes	yes	serves
 readTrigramCandidates	entity_reads	yes	2	no	yes	yes	serves
-readPrefixCandidates	entity_reads	yes	3	no	yes	yes	serves
+readPrefixCandidates	entity_reads	yes	4	no	yes	yes	serves
 readPrefixDirs	entity_reads	yes	3	no	yes	yes	serves
-readPrefixTitleMatches	entity_reads	yes	2	no	yes	yes	serves
+readPrefixTitleMatches	entity_reads	yes	3	no	yes	yes	serves
 readNamedEntitySlugs	entity_reads	yes	2	no	yes	yes	serves
 findFuzzyEntityCandidates	entity_reads	yes	3	no	yes	yes	serves
 findExactBasenameCandidates	entity_reads	yes	3	no	yes	yes	serves
@@ -1281,7 +1281,7 @@ readVisibleVariantPages	entity_reads	no	0	no	-	-	-
 listNameVariantCardCandidates	entity_reads	yes	3	no	yes	yes	serves
 countDistinctInboundLinkers	entity_reads	yes	2	no	yes	yes	serves
 readExtractionLagCounts	entity_reads	yes	2	no	yes	yes	serves
-readEntityAnchoredPages	entity_reads	yes	3	no	yes	yes	serves
+readEntityAnchoredPages	entity_reads	yes	4	no	yes	yes	serves
 readPageTitlesById	entity_reads	yes	3	no	yes	yes	serves
 readImageSealProbe	entity_reads	yes	1	no	yes	yes	serves
 readPageChunkerVersion	entity_reads	yes	2	no	yes	yes	serves
@@ -2350,7 +2350,7 @@ readChatUsage	telemetry	yes	2	no	yes	yes	serves
 readFieldUsageSamples	field_usage	yes	3	no	yes	yes	serves
 findPagesByTitles	alias_fanout_reads	yes	8	no	yes	yes	serves
 resolveCaseSensitiveAliases	alias_fanout_reads	yes	5	no	yes	yes	serves
-readPageTitle	alias_fanout_reads	yes	2	no	yes	yes	serves
+readPageTitle	alias_fanout_reads	yes	3	no	yes	yes	serves
 readPageAliasRows	alias_fanout_reads	yes	10	no	yes	yes	serves
 readEntityAliasRows	alias_fanout_reads	yes	2	no	yes	yes	serves
 listSlugAliases	alias_fanout_reads	yes	7	no	yes	yes	serves
@@ -2405,7 +2405,7 @@ readAdmittedPageRefs	relational_reads	yes	4	no	yes	yes	serves
 readAdmittedPageDateFields	relational_reads	yes	3	no	yes	yes	serves
 readPageDateFieldsByIds	relational_reads	yes	2	no	yes	yes	serves
 readPageSynopses	relational_reads	yes	4	no	yes	yes	serves
-readSeedTitleSlugs	relational_reads	yes	2	no	yes	yes	serves
+readSeedTitleSlugs	relational_reads	yes	3	no	yes	yes	serves
 listFenceFactRows	trust_fence	yes	5	no	yes	yes	serves
 restorePageTrust	trust_fence	yes	2	no	yes	yes	serves
 listHeldRows	trust_fence	yes	6	no	yes	yes	serves

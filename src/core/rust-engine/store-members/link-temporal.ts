@@ -25,7 +25,8 @@ import type { VectorBackfillOpts } from '../../search-vector-backfill.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { coverageScope } from './coverage-scope.ts';
-import { plainPageFlags, storePagePolicy } from './private-provenance.ts';
+import { plainPageFlags, retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
+import type { ResolverPrivacy } from '../../engine-sql/entity-reads.ts';
 
 type PageRef = { slug: string; source_id: string };
 
@@ -252,5 +253,7 @@ export const countEmbeddingHeldPages: StoreMember<[scope: ProjectionReadinessSco
   });
 
 /** `readPageReferenceDate`: the live page's reference date as the store prints it, or null. */
-export const readPageReferenceDate: StoreMember<[sourceId: string, slug: string], string | null> = async (brain, sourceId, slug) =>
-  (await storeCall({ member: 'readPageReferenceDate', slug, sourceId }, () => brain.readPageReferenceDate(sourceId, slug))) ?? null;
+export const readPageReferenceDate: StoreMember<[sourceId: string, slug: string, privacy?: ResolverPrivacy], string | null> = async (brain, sourceId, slug, privacy = 'none') => {
+  const policy = retirementHopPolicy(privacy, 'readPageReferenceDate');
+  return (await storeCall({ member: 'readPageReferenceDate', slug, sourceId }, () => brain.readPageReferenceDate(sourceId, slug, policy ?? null))) ?? null;
+};

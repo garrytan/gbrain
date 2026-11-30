@@ -841,21 +841,38 @@ impl Store {
             }))
     }
 
-    /// `readEntityAnchoredPages(sourceId, entitySlug)`: the live entity page at the slug, then up to
-    /// ten other live pages of the source (no question, synthesis or pinned-question page) whose
-    /// compiled truth names the entity as a word (`~* '\m(name|...)\M'`, see [`names_as_word`]) or
-    /// that link to the entity page by a ranking link, by `COALESCE(effective_date, updated_at)`
-    /// newest first, then by id descending.
+    /// `readEntityAnchoredPages(sourceId, entitySlug, policy)`: the live entity page at the slug,
+    /// then up to ten other live pages of the source (no question, synthesis or pinned-question
+    /// page) whose compiled truth names the entity as a word (`~* '\m(name|...)\M'`, see
+    /// [`names_as_word`]) or that link to the entity page by a ranking link, by
+    /// `COALESCE(effective_date, updated_at)` newest first, then by id descending. Under a page
+    /// policy an entity page the policy hides is no entity (no entity, no pages; a missing entity answers the same), and a hidden page
+    /// is dropped before the order and the limit, so it never takes one of the ten places.
     pub fn read_entity_anchored_pages(
         &self,
         source_id: &str,
         entity_slug: &str,
+        policy: Option<&PrivacyPolicy>,
     ) -> Result<EntityAnchoredPages> {
         let read = self.read()?;
+        let mut owner_only = OwnerOnlyCache::default();
         let pages = all_pages(&*read)?;
-        let entity = pages.iter().find(|p| {
+        let mut entity = pages.iter().find(|p| {
             p.source_id == source_id && p.slug == entity_slug && p.deleted_at_us.is_none()
         });
+        if let (Some(e), Some(policy)) = (entity, policy)
+            && owner_only.page_hidden(&*read, e, policy)?
+        {
+            entity = None;
+        }
+        // Under a policy the read names pages only for an entity the policy admits, so a hidden
+        // entity and a missing one answer the same.
+        if policy.is_some() && entity.is_none() {
+            return Ok(EntityAnchoredPages {
+                entity: None,
+                pages: Vec::new(),
+            });
+        }
         let mut names: Vec<Vec<char>> = Vec::new();
         let tail = entity_slug.rsplit('/').next().unwrap_or(entity_slug);
         let title = entity.map(|e| e.title.as_str()).filter(|t| !t.is_empty());
@@ -887,6 +904,11 @@ impl Store {
                 _ => false,
             };
             if named || linked {
+                if let Some(policy) = policy
+                    && owner_only.page_hidden(&*read, p, policy)?
+                {
+                    continue;
+                }
                 hits.push(p);
             }
         }
