@@ -11,7 +11,10 @@ import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { namedSourceIds, refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
 
-type UpsertOpts = { sourceId?: string; expectedRevision?: string; sealChunkerVersion?: number; pageId?: number; deferSeal?: true; embeddingColumn?: unknown; signal?: AbortSignal; auditSite?: unknown };
+type UpsertOpts = {
+  sourceId?: string; expectedRevision?: string; sealChunkerVersion?: number; pageId?: number; deferSeal?: true;
+  embeddingColumn?: unknown; signal?: AbortSignal; auditSite?: unknown;
+};
 
 /** Sends the chunks to the store and maps a revision rejection. `seal` is PGLite's `sealChunks` (replace and seal). */
 async function writeChunks(brain: StoreBrain, slug: string, chunks: ChunkInput[], options: Record<string, unknown>, member: string, columnModel?: string): Promise<void> {
@@ -30,8 +33,9 @@ async function writeChunks(brain: StoreBrain, slug: string, chunks: ChunkInput[]
 }
 
 export const upsertChunks: StoreMember<[slug: string, chunks: ChunkInput[], opts?: UpsertOpts], void> = async (brain, slug, chunks, opts) => {
-  // `sealChunkerVersion` goes as the text PGLite binds (`String(version)`), which the store casts to a smallint as
-  // Postgres does. `pageId` and `deferSeal` only matter to a write with `sealChunkerVersion`; the store ignores them otherwise.
+  // `sealChunkerVersion` (an import's complete replacement: the caller deleted the page's chunks earlier in its
+  // transaction) stamps the page's chunker version, with `pageId` checked against the written page and `deferSeal`
+  // leaving the stamp to the caller, as PGLite does. The store takes the version as the text PGLite binds.
   // `embeddingColumn` (import's resolved write column) is served for the store's one vector column (`textColumnModel`)
   // and stays here: it only picks the model label of a chunk that names none.
   const { embeddingColumn, ...options } = takeOptions('upsertChunks', opts,

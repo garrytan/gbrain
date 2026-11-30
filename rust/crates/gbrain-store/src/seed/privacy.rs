@@ -39,10 +39,20 @@ static OWNER_ONLY_MARKS: Relation = Relation {
     import: import_owner_only_mark,
 };
 
-/// The store marks pages only (`M owner_only_mark/pages/<id>`): a mark of any other table is dropped
-/// as `owner_only_mark_not_a_page`. The mark's time is not kept.
+/// The store keeps the mark of a page (`M owner_only_mark/pages/<id>`) and every global mark
+/// (`M owner_only_mark/global/<row_id>`, `('*', row_id)`); its time is not kept. A mark of any other table is dropped as
+/// `owner_only_mark_not_a_page`, but it still holds the brain (`owner_only_marks::hold`), as SQL holds when it writes one.
+/// Reads that cannot honour a mark the store lacks refuse instead of serving an answer the primary would hide.
 fn import_owner_only_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
-    if row.req("row_table")? != "pages" {
+    let table = row.req("row_table")?;
+    if table == "*" {
+        return Ok(stored(crate::owner_only_marks::seed_global_mark(
+            tx,
+            &row.req("row_id")?,
+        )?));
+    }
+    if table != "pages" {
+        crate::owner_only_marks::hold(tx)?;
         return Ok(Outcome::Dropped("owner_only_mark_not_a_page"));
     }
     let id = row.req_id("row_id")?;

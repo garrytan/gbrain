@@ -1,7 +1,8 @@
 /**
- * The page seal read of the import path (BrainEngine getPageSealState), served by gbrain-store `import_members`.
+ * The page seal read and stamp of the import path (BrainEngine getPageSealState, setChunkerVersion), served by
+ * gbrain-store `import_members`.
  */
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, takeOptions, type StoreMember } from './common.ts';
 import type { ChunkMove } from '../../page-state/chunk-moves.ts';
 import type { ChunkReuseRow } from '../../types.ts';
 
@@ -27,3 +28,12 @@ export const writeTextProjectionSeal: StoreMember<[slug: string, opts: { sourceI
       sourceId: opts.sourceId, revision: opts.revision, timelineText: opts.timelineText,
     }));
   };
+/**
+ * Stamps one page's chunker version, live or soft deleted, in `opts.sourceId` (the default source when unset); a missing
+ * page changes nothing. The store takes the version as the text PGLite binds (`String(version)`) and casts it as
+ * Postgres casts text to smallint, so a fraction or a value outside -32768..32767 is rejected as PGLite rejects it.
+ */
+export const setChunkerVersion: StoreMember<[slug: string, version: number, opts?: { sourceId?: string }], void> = async (brain, slug, version, opts) => {
+  const { sourceId } = takeOptions('setChunkerVersion', opts, ['sourceId']) as { sourceId?: string };
+  await storeCall({ member: 'setChunkerVersion', slug, sourceId }, () => brain.setChunkerVersion(slug, String(version), sourceId));
+};

@@ -24,6 +24,7 @@ export const SWAP_REFUSAL_REASONS = [
   'host_access_unbound',
   'host_access_changed',
   'fingerprint_semantics_differ',
+  'evidence_epoch_changed',
 ] as const;
 export type SwapRefusalReason = typeof SWAP_REFUSAL_REASONS[number];
 
@@ -54,12 +55,13 @@ export const SWAP_RECOVERY: Readonly<Record<SwapRefusalReason, SwapRecoveryRow>>
   multiple_writer_hosts: { class: 'consent', exit: 3, blocker: 'Durable writer observations show writers on more than one machine in the last 7 days.', authority: KEPT, side_effects: NONE, next: 'ask_user', retry: 'Only after the user changes the topology. A brain with writers on more than one machine stays on Postgres until the Rust server phase passes the D17 bar (D19).', anchor: `${SWAP_GUIDE}#multiple_writer_hosts` },
   writer_coverage_unknown: { class: 'consent', exit: 3, blocker: 'A write path has no writer observation, or no observation window exists yet.', authority: KEPT, side_effects: NONE, next: 'ask_user', retry: 'Only after every writer runs a build that records observations and 7 days have passed.', anchor: `${SWAP_GUIDE}#writer_coverage_unknown` },
   team_brain: { class: 'consent', exit: 3, blocker: 'The brain is a mounted team brain, not a personal brain.', authority: KEPT, side_effects: NONE, next: 'ask_user', retry: 'Never: the preview swaps personal brains only.', anchor: `${SWAP_GUIDE}#team_brain` },
-  follower_behind: { class: 'retryable', exit: 1, blocker: 'The shadow follower has lag, a queue, or an invalid coverage watermark.', authority: KEPT, side_effects: NONE, next: 'wait', retry: 'Up to 3 times, 60 s apart, reading the shadow status; then report.', anchor: `${SWAP_GUIDE}#follower_behind` },
+  follower_behind: { class: 'retryable', exit: 1, blocker: 'The shadow follower has lag, a queue, or an invalid coverage watermark; the plan names the watermark\'s reason and the last seal\'s (for example `writes_since_verified`: a session wrote after its last full pass, so its close did not seal).', authority: KEPT, side_effects: NONE, next: 'wait', retry: 'Up to 3 times, 60 s apart, reading the shadow status; then report.', anchor: `${SWAP_GUIDE}#follower_behind` },
   digest_mismatch: { class: 'unavailable', exit: 1, blocker: 'The final relation digests or sequence checks differ between the engines.', authority: 'The old engine keeps authority; diagnostics are kept.', side_effects: 'The run stops before the switch; the fence and diagnostics stay.', next: 'report', retry: 'Never blindly: report the diagnostics first.', anchor: `${SWAP_GUIDE}#digest_mismatch` },
   route_override: { class: 'consent', exit: 3, blocker: 'An environment variable or service definition still selects the current engine.', authority: KEPT, side_effects: NONE, next: 'ask_user', retry: 'Once, after the user removes the named override.', anchor: `${SWAP_GUIDE}#route_override` },
   host_access_unbound: { class: 'consent', exit: 3, blocker: 'An observed writer host has no credential for the shadow host.', authority: KEPT, side_effects: NONE, next: 'ask_user', retry: 'Once per host, after the user binds a credential.', anchor: `${SWAP_GUIDE}#host_access_unbound` },
   host_access_changed: { class: 'consent', exit: 3, blocker: 'A host would read something different through its planned credential.', authority: KEPT, side_effects: NONE, next: 'ask_user', retry: 'Only with the separate access approval (`--accept-access-change --expect <hash>`).', anchor: `${SWAP_GUIDE}#host_access_changed` },
   fingerprint_semantics_differ: { class: 'unavailable', exit: 1, blocker: 'The fingerprint probe failed: collation or server semantics differ between the engines.', authority: KEPT, side_effects: NONE, next: 'report', retry: 'Never until the engine or the source host changes.', anchor: `${SWAP_GUIDE}#fingerprint_semantics_differ` },
+  evidence_epoch_changed: { class: 'retryable', exit: 1, blocker: 'A new shadow evidence epoch opened while the plan was read (between the settled shadow status and the last storage-mode check), so the readiness evidence the plan read is no longer current.', authority: KEPT, side_effects: NONE, next: 'run', retry: 'Up to 3 times, right away: read the plan again; if the epoch keeps changing, report it.', anchor: `${SWAP_GUIDE}#evidence_epoch_changed` },
 };
 
 export function planArgv(): string[] { return ['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json']; }
@@ -112,4 +114,15 @@ export function mountedBrainError(brainId: string): OperationError {
     { reason: 'team_brain', why, docs: row.anchor, detail: row.authority,
       fix: { ask_user: true, argv: ['gbrain', '--brain', 'host', 'engine', 'swap', '--to', 'rust', '--plan', '--json'], consent: [], actor: 'user', requires_exclusive: false, docs: row.anchor, verify: PLAN_VERIFY, why,
         user_message: `${brainId} is a mounted brain, and the Rust engine preview moves only your own brain. Do you want the plan for your own brain instead? Nothing changed.` } });
+}
+
+/** `engine_swap_refused` / `evidence_epoch_changed`: the shadow status is read again after the last storage-mode check,
+ * and a different epoch id means the evidence the plan read is superseded, so the plan refuses instead of judging it. */
+export function evidenceEpochChangedError(before: string | null, after: string | null): OperationError {
+  const row = SWAP_RECOVERY.evidence_epoch_changed;
+  const why = `The shadow evidence epoch changed while the plan was read (${before ?? 'none'} before the last storage-mode check, ${after ?? 'none'} after it). A plan judged on the earlier epoch could report READY on evidence that no longer counts, so it refuses instead.`;
+  return opError('engine_swap_refused', 'The swap plan is refused: a new shadow evidence epoch opened while the plan was read.',
+    'Read the swap plan again (fix); nothing changed.',
+    { reason: 'evidence_epoch_changed', why, docs: row.anchor, detail: `epoch before: ${before ?? 'none'}; epoch after: ${after ?? 'none'}. ${row.authority}`,
+      fix: { argv: planArgv(), consent: [], actor: 'agent', requires_exclusive: false, docs: row.anchor, verify: PLAN_VERIFY, why: 'Reads the plan again against the current evidence epoch; nothing is written.' } });
 }

@@ -19,9 +19,52 @@ import type { Invalidation, InvalidationSink } from './invalidations.ts';
 import { mergeItems, publishItems } from './invalidations.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind, PageRef, WRITE_MAP, type Target, type WriteSpec } from './write-map.ts';
+import { JOURNAL_MEMBER_STATEMENTS } from './write-capture.ts';
+
+/**
+ * Persistence-journal members the follower does not treat as a write it cannot describe (an `invalid` item). Named one by
+ * one: a member is exempt only when it is on this list. Each sends only the statements listed for it in
+ * JOURNAL_MEMBER_STATEMENTS (write-capture.ts), and what those statements write is published as relation items instead:
+ * a table the store copies goes relation-dirty (a dirty pass re-reads it), and a table it does not copy (the journal's
+ * counters, requests and effects) changes nothing. A statement the parser cannot read, or one that writes anything but a
+ * named table, makes the member an ordinary unmapped write again. Every other unmapped member still publishes `invalid`.
+ */
+export const JOURNAL_BOOKKEEPING_MEMBERS: readonly string[] = [
+  'declarePersistence', 'lockPersistenceCounters', 'completeWriteRow', 'insertPublicationEffects',
+  'completeEffectRow', 'setEffectTransactionLimits', 'lockEffectGuard', 'lockEffectClaimRow',
+];
+const JOURNAL_ALLOWED: ReadonlySet<string> = new Set(JOURNAL_BOOKKEEPING_MEMBERS);
+
+/** The relation items for what `statements` write, or null when any cannot be read or writes something unnamed. */
+export function journalWriteItems(statements: readonly string[] | undefined): Invalidation[] | null {
+  if (!statements?.length) return null;
+  const items: Invalidation[] = [];
+  for (const sql of statements) {
+    let writes; try { writes = sqlWrites(sql); } catch { return null; }
+    for (const w of writes) {
+      if (w.kind !== 'relation') return null;
+      items.push({ kind: 'relation', relation: w.relation, reason: 'journal_bookkeeping' });
+    }
+  }
+  return mergeItems(items);
+}
+
+const journalCache = new Map<string, Invalidation[] | null>();
+/** What an allow-listed journal member publishes instead of `invalid`; null for every other member. */
+export function journalItems(name: string): Invalidation[] | null {
+  if (!JOURNAL_ALLOWED.has(name)) return null;
+  if (!journalCache.has(name)) journalCache.set(name, journalWriteItems(JOURNAL_MEMBER_STATEMENTS.get(name)));
+  return journalCache.get(name)!;
+}
 
 export interface FollowOptions {
   sink: InvalidationSink;
+  /**
+   * Whether writes are captured; default the shadow sink's `active()`. attach.ts keeps capture on through the close, after
+   * the supervisor stopped, so a write a later before-disconnect callback makes still reaches the closed follower and is
+   * recorded as lost (no seal is taken over it).
+   */
+  active?: () => boolean;
 }
 
 /** Items collected inside one open transaction (or reserved connection). */
@@ -37,7 +80,7 @@ export interface FollowContext {
   engine: any;
   frame: Frame | null;
   inTransaction: boolean;
-  /** The outermost transaction's call lane (wrapper.ts): a pre-read inside the transaction takes it, so no other statement of the transaction runs while its savepoint is open. */
+  /** The outermost transaction's call lane (wrapper.ts). `plan` no longer takes it: inside a transaction no pre-read runs, so no hold is ever closed on it. */
   lane?: TxLane;
 }
 
@@ -49,16 +92,25 @@ export interface FollowContext {
 export interface TxLane {
   /** Calls started and not yet settled; `callback`: the call took a function (a nested transaction, a bounded read), which may be waiting for a call held behind the gate. */
   running: Set<LaneEntry>;
-  /** Set while a pre-read holds the lane; resolves when it opens. */
+  /** Set while any hold is closed; resolves when one of them opens (a waiter then checks again whether a hold still applies to it). */
   gate: Promise<void> | null;
-  /** Calls held while the gate is closed, in call order; opening it starts them one by one until one closes it again. */
-  waiters: Array<() => void>;
+  /** The closed holds (`holdLane`). */
+  holds: LaneHold[];
+  /** Calls held while a hold applies to them, in call order, each with the lane call it was made from; opening a hold starts, in order, every one no hold applies to any more. */
+  waiters: Array<(() => void) & { entry?: LaneEntry }>;
 }
+
+/**
+ * One closed hold on a lane. A pre-read's own hold (`except` unset) holds every later call while its savepoint is open. A pre-read that first waits for running
+ * nested transactions holds every later call except those made inside one of `except`: those transactions must be able to finish, and the write waiting for them
+ * keeps its place ahead of the transaction's later calls, as the driver's queue kept it.
+ */
+export interface LaneHold { except?: LaneEntry[] }
 
 /** How long a pre-read waits for the calls already running on its transaction before it gives up (the item is then relation-level). */
 export const PRE_READ_WAIT_MS = 2_000;
 
-export const newTxLane = (): TxLane => ({ running: new Set(), gate: null, waiters: [] });
+export const newTxLane = (): TxLane => ({ running: new Set(), gate: null, holds: [], waiters: [] });
 
 /** One member call in a lane. `parent`: the lane call it was started from (a call inside a nested transaction's callback has that transaction's entry). */
 export interface LaneEntry { callback: boolean; done: Promise<void>; parent?: LaneEntry; /** Set while this call's pre-read waits for these running nested transactions: a call started inside one of them never waits for it. */ waitingFor?: LaneEntry[] }
@@ -68,15 +120,36 @@ export const startedWithin = (entry: LaneEntry | undefined, of: LaneEntry): bool
 /** The lane entry of the member call running now (wrapper.ts `laned` runs each call inside it), so a pre-read never counts its own call among the calls ahead of it. */
 export const laneCall = new AsyncLocalStorage<LaneEntry>();
 
-/** Closes the gate of `lane`; the returned function opens it (once) and starts the held calls in order until one closes it again. */
-export function holdLane(lane: TxLane): () => void {
-  let resolve!: () => void;
-  lane.gate = new Promise<void>((r) => { resolve = r; });
+/** True when a closed hold of `lane` applies to a call made from `entry` (the lane call running where it is made; none at the transaction's own level). */
+export const laneHeld = (lane: TxLane, entry: LaneEntry | undefined): boolean => lane.holds.some((h) => !h.except?.some((n) => startedWithin(entry, n)));
+
+const gateSignals = new WeakMap<TxLane, () => void>();
+const resetGate = (lane: TxLane): void => {
+  gateSignals.get(lane)?.();
+  if (!lane.holds.length) { lane.gate = null; gateSignals.delete(lane); return; }
+  lane.gate = new Promise<void>((r) => { gateSignals.set(lane, r); });
+};
+
+/**
+ * Closes a hold on `lane` (every later call, or every later call made outside `except`); the returned function opens it (once) and starts, in call order, each
+ * held call no other hold applies to, so a call one of them starts that closes a hold again keeps the calls after it waiting.
+ */
+export function holdLane(lane: TxLane, except?: LaneEntry[]): () => void {
+  const hold: LaneHold = except ? { except } : {};
+  lane.holds.push(hold);
+  resetGate(lane);
   let opened = false;
   return () => {
     if (opened) return;
-    opened = true; lane.gate = null; resolve();
-    while (!lane.gate && lane.waiters.length) lane.waiters.shift()!();
+    opened = true;
+    lane.holds.splice(lane.holds.indexOf(hold), 1);
+    resetGate(lane);
+    for (let i = 0; i < lane.waiters.length;) {
+      const waiter = lane.waiters[i]!;
+      if (laneHeld(lane, waiter.entry)) { i++; continue; }
+      lane.waiters.splice(i, 1);
+      waiter();
+    }
   };
 }
 
@@ -169,9 +242,8 @@ async function resolveTargets(engine: any, targets: Target[]): Promise<Invalidat
 }
 
 /**
- * Plans a non-late write before its call. Never rejects: any failure is the relation-level answer. Inside a transaction the pre-read runs in a savepoint
- * while it holds the transaction's lane (`hold`, opened by the caller once the write is sent): it waits for the calls already running (at most PRE_READ_WAIT_MS),
- * and a call that runs a callback, or does not settle in time, leaves the write unread (`pre_read_busy`), because the savepoint's rollback would undo its statements.
+ * Plans a non-late write before its call. Never rejects: any failure is the relation-level answer. A write whose rows need a query is read before its call
+ * only outside a transaction; inside one it is relation-level (`pre_read_busy`), so no savepoint read runs and no call of the transaction waits for one.
  */
 function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[], hold: { open?: () => void } = {}): Invalidation[] | Promise<Invalidation[]> {
   const fallback = (reason: string): Invalidation[] => relationItems(spec.tables, reason);
@@ -187,36 +259,9 @@ function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[], hold: { open
         : { kind: 'relation', relation: t.relation, reason: 'relation_level' });
     }
     if (!ctx.inTransaction) return resolveTargets(ctx.engine, targets).catch(() => fallback('pre_read_failed'));
-    // Inside a transaction a failed pre-read would abort it and fail the caller's write: it runs in a nested transaction (a savepoint), alone on the connection.
-    const lane = ctx.lane;
-    const inSavepoint = () => (ctx.engine.transaction((savepoint: unknown) => resolveTargets(savepoint, targets)) as Promise<Invalidation[]>).catch(() => fallback('pre_read_failed'));
-    if (!lane) return inSavepoint(); // a transaction the wrapper did not open (none today): as before
-    const self = laneCall.getStore();
-    // Never the call itself nor a transaction it runs inside: those cannot finish before it does.
-    // ... nor a call whose pre-read is waiting for a nested transaction this call runs inside (they would wait for each other until the bound).
-    const others = () => [...lane.running].filter((c) => !(self && startedWithin(self, c)) && !(self && c.waitingFor?.some((n) => startedWithin(self, n))));
-    // Takes the lane and reads, once no call that runs a callback is ahead (one could be waiting for a call the lane would hold).
-    const take = (): Invalidation[] | Promise<Invalidation[]> => {
-      const ahead = others();
-      if (ahead.some((c) => c.callback)) return fallback('pre_read_busy');
-      hold.open = holdLane(lane);
-      return (async () => {
-        try {
-          if (ahead.length && !await settledWithin(ahead.map((c) => c.done), PRE_READ_WAIT_MS)) return fallback('pre_read_busy');
-          return await inSavepoint();
-        } catch { return fallback('plan_failed'); }
-      })();
-    };
-    const nested = others().filter((c) => c.callback);
-    if (!nested.length) return take();
-    // A nested transaction is running: wait for it first (the lane stays open, so it is never held), as the driver's nested-transaction queue made the
-    // savepoint read wait before. Only one still running after the bound leaves this write relation-level, sent at once.
-    return (async () => {
-      if (self) self.waitingFor = nested;
-      try { const settled = await settledWithin(nested.map((c) => c.done), PRE_READ_WAIT_MS); if (self) self.waitingFor = undefined; return settled ? await take() : fallback('pre_read_busy'); }
-      catch { return fallback('plan_failed'); }
-      finally { if (self) self.waitingFor = undefined; }
-    })();
+    // Inside a transaction there is no pre-read: a savepoint read could roll back a statement sent beside it (a store handle's), and the calls it held
+    // could change their values before they were sent. The written tables get a table-level recheck instead.
+    return fallback('pre_read_busy');
   } catch {
     return fallback('plan_failed');
   }
@@ -249,6 +294,8 @@ export function followWrite(ctx: FollowContext, name: string, fn: Function): Fun
     const call = () => fn.apply(ctx.engine, args);
     if (!collecting(ctx)) return call();
     const kind = memberKind(name);
+    const journal = kind === 'unmapped' ? journalItems(name) : null;
+    if (journal) return track(ctx, call, journal, () => [], journal);
     if (kind !== 'mapped') {
       const item: Invalidation = { kind: 'invalid', reason: `${kind === 'schema' ? 'schema_change' : 'unmapped_write'}:${name}` };
       return track(ctx, call, [item], () => [], [item]);
@@ -286,6 +333,16 @@ export function followRaw(ctx: FollowContext, fn: Function): Function {
 }
 
 /**
+ * A batch with a `pre_read_busy` table goes whole: every row item becomes relation-level too. The follower applies row items at
+ * once and leaves a busy table to a later pass, so a row whose parent row that table holds (a tag of a page the transaction
+ * created) would reach the store before its parent and be refused.
+ */
+function wholeIfBusy(items: Invalidation[]): Invalidation[] {
+  if (!items.some((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')) return items;
+  return items.map((i): Invalidation => (i.kind === 'rows' ? { kind: 'relation', relation: i.relation, reason: 'pre_read_busy' } : i));
+}
+
+/**
  * Runs `run` with a fresh frame under `ctx.frame`. A transaction drops its items when it rejects; a reserved
  * connection keeps them (its statements may have committed on their own). On success the items go to the parent frame
  * or, for the outermost scope, out as one batch.
@@ -296,7 +353,7 @@ export function followScope(ctx: FollowContext, keepOnReject: boolean, run: (fra
   const flush = (): void => {
     try {
       if (frame.parent) frame.parent.items.push(...frame.items);
-      else publishItems(ctx.follow.sink, frame.items);
+      else publishItems(ctx.follow.sink, wholeIfBusy(frame.items));
     } catch { /* fail open */ }
   };
   let out: unknown;

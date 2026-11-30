@@ -12,7 +12,7 @@ members (`src/core/rust-engine/store-members/write-misc.ts`) answer the others f
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.readSourceState(sourceId)` | `{ incarnation, archived, local_path, config }`, or `null` for an unknown id | `readSourceState` |
-| `brain.attachSourcePath(sourceId, localPath, name, federated)` | `true` after it sets `local_path`, replaces the name when `name` is not `null` and sets `config.federated` when `federated` is not `null`; `false`, with no change, for an unknown id | `attachSourcePath` |
+| `brain.attachSourcePath(sourceId, localPath, name, federated)` | `true` after it sets `local_path`, replaces the name when `name` is not `null` and sets `config.federated` when `federated` is not `null`; `false`, with no change, for an unknown id; a `name` that another source has refuses `constraint_violation` and writes nothing; it holds the brain when the source's config is owner-only (`seed.md`) | `attachSourcePath` |
 | `brain.listPagesNamingReader(principal, limit)` | `[{ slug, source_id }]`, by (source, slug), at most `limit` | `listPagesNamingReader` |
 
 The link endpoint read (`listLinkEndpointPages`) is in [link_queries.md](link_queries.md).

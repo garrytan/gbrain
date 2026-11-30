@@ -90,6 +90,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
  */
 export const ENUMERATED_TEMPLATE_PREFIXES: readonly { prefix: string; reason: string }[] = [
   { prefix: 'shared_skills.inventory.', reason: 'inventoryLimitKey(name): the four shared_skills.inventory.* leaves are registered' },
+  { prefix: 'propose.minutes_per_unit.', reason: 'minutesKey(signal): one leaf per PROPOSE_SIGNALS entry is registered in config-runtime-keys.ts' },
 ];
 
 export interface UnresolvedConfigRead {
@@ -105,6 +106,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/commands/autopilot/install-consent.ts', expr: 'k', why: P },
   { file: 'src/commands/config.ts', expr: 'key', why: 'gbrain config get <key>: the operator names the key' },
   { file: 'src/core/heal-audit.ts', expr: 'key', why: P },
+  { file: 'src/core/people/candidates.ts', expr: 'key', why: P },
   { file: 'src/commands/decide/probe-query.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/keyword-plan.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/sync-config-keys.ts', expr: 'key', why: P },

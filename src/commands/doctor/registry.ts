@@ -50,6 +50,7 @@ import { ownerOnlyMarksTriggersEntry } from './checks/owner-only-marks-triggers.
 import { postgresTlsEntry } from './checks/postgres-tls.ts';
 import { databaseEncodingEntry } from './checks/database-encoding.ts';
 import { schemaFunctionBodiesEntry } from './checks/schema-function-bodies.ts';
+import { schemaPackActiveEntry } from './checks/schema-pack-active.ts';
 import {
   pgvectorEntry,
   rlsEntry,
@@ -196,6 +197,7 @@ import { managedSyncConvergenceEntry } from './checks/managed-sync-convergence.t
 import { managedSyncBlockedEntry } from './checks/managed-sync-blocked.ts';
 import { syncAdmissionEntry } from './checks/sync-admission.ts';
 import { atomHeldFailedEntry } from './checks/atom-holds.ts';
+import { modelBatchesStuckEntry } from './checks/model-batches.ts';
 import { extractionInputTruncatedEntry } from './checks/extraction-input.ts';
 import { derivationUnpricedModelEntry } from './checks/derivation-pricing.ts'; // PR 4 (Wave B incremental derivation, transcripts)
 import {
@@ -290,6 +292,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   databaseEncodingEntry,
   schemaVersionEntry,
   schemaFunctionBodiesEntry,
+  schemaPackActiveEntry,
   rlsEventTriggerEntry,
   embeddingsEntry,
   embeddingProviderEntry,
@@ -375,6 +378,8 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   runtimeBuildSkewEntry,
   cliSocketRefusalsEntry,
   atomHeldFailedEntry,
+  // #9820: the opt-in Anthropic batch route's unconfirmed, quarantined, expired or unapplied batches (read-only).
+  modelBatchesStuckEntry,
   extractionInputTruncatedEntry,
   derivationUnpricedModelEntry,
   ghostPagesEntry,

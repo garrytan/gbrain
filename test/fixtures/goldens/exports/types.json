@@ -1460,6 +1460,7 @@
         "members": [
           "chunker_version?: number | null | undefined",
           "compiled_truth: string",
+          "content_author?: string | null | undefined",
           "content_hash?: string | undefined",
           "effective_date?: Date | null | undefined",
           "effective_date_source?: EffectiveDateSource | null | undefined",
@@ -1953,6 +1954,7 @@
           "private applyForwardReferenceBootstrap",
           "private autocommitSql",
           "private batchRetry",
+          "private brainChunkEstimate",
           "private checkoutGauge",
           "private chunkRead",
           "private cliReads",
@@ -3089,6 +3091,13 @@
       },
       {
         "kind": "function",
+        "name": "batchLaneEligibility",
+        "signature": [
+          "(modelStr: string) => { ok: true; apiKey: string; modelId: string; } | { ok: false; reason: string; }"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "capBatchItems",
         "signature": [
           "(texts: string[], maxItems: number) => string[][]"
@@ -3099,6 +3108,13 @@
         "name": "chat",
         "signature": [
           "(opts: ChatOpts) => Promise<ChatResult>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "chatOnBatchLane",
+        "signature": [
+          "(opts: ChatOpts, laneFetch: typeof fetch) => Promise<ChatResult>"
         ]
       },
       {
@@ -3496,12 +3512,15 @@
         "kind": "interface",
         "members": [
           "cacheWriteTtl?: \"5m\" | \"1h\" | undefined",
+          "deferSettle?: boolean | undefined",
           "estimatedInputTokens?: number | undefined",
           "kind: \"embedding\" | \"rerank\" | \"chat\" | \"transcription\" | \"multimodal\" | \"decide\"",
           "maxInputTokens?: number | undefined",
           "maxOutputTokens?: number | undefined",
           "model: string",
-          "operation: string"
+          "onAdmitted?: ((reservationIds: readonly string[]) => void) | undefined",
+          "operation: string",
+          "route?: \"batch\" | undefined"
         ],
         "name": "AIInvocation"
       },
@@ -3534,6 +3553,8 @@
       {
         "kind": "interface",
         "members": [
+          "defer?: ((usage: AIInvocationUsage | null) => Promise<void>) | undefined",
+          "reservationIds?: readonly string[] | undefined",
           "settle: (usage: AIInvocationUsage | null) => Promise<void>"
         ],
         "name": "AIInvocationPermit"
@@ -4034,6 +4055,13 @@
     "./core/model-pricing": [
       {
         "kind": "variable",
+        "name": "ANTHROPIC_BATCH_MULT",
+        "signature": [
+          "0.5"
+        ]
+      },
+      {
+        "kind": "variable",
         "name": "ANTHROPIC_CACHE_READ_MULT",
         "signature": [
           "0.1"
@@ -4090,6 +4118,13 @@
         "name": "ModelPricing"
       },
       {
+        "kind": "type",
+        "name": "PricingRoute",
+        "signature": [
+          "\"sync\" | \"batch\""
+        ]
+      },
+      {
         "kind": "function",
         "name": "canonicalLookup",
         "signature": [
@@ -4101,6 +4136,13 @@
         "name": "priceAtPromptSize",
         "signature": [
           "(pricing: ModelPricing, inputTokens: number | null | undefined) => ModelPricing"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "pricingForRoute",
+        "signature": [
+          "(pricing: ModelPricing, route: PricingRoute) => ModelPricing"
         ]
       }
     ],
@@ -5728,6 +5770,7 @@
         "members": [
           "allowEmptyOverwrite?: boolean | undefined",
           "contextualRetrieval?: { mode: string; corpusGeneration: string | null; } | undefined",
+          "exactContentAuthor?: boolean | undefined",
           "expectedRevision?: string | null | undefined",
           "force?: boolean | undefined",
           "inline?: boolean | undefined",
@@ -6801,21 +6844,21 @@
         "kind": "variable",
         "name": "importFile",
         "signature": [
-          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; }) => Promise<ImportResult>"
         ]
       },
       {
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {
         "kind": "function",
         "name": "importFromFile",
         "signature": [
-          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; }) => Promise<ImportResult>"
         ]
       },
       {
@@ -12303,6 +12346,7 @@
         "members": [
           "chunker_version?: number | null | undefined",
           "compiled_truth: string",
+          "content_author?: string | null | undefined",
           "content_hash?: string | undefined",
           "effective_date?: Date | null | undefined",
           "effective_date_source?: EffectiveDateSource | null | undefined",

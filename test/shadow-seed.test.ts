@@ -17,15 +17,21 @@ import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore, type SeedPlan, type SeedRow } from '../src/core/rust-engine/store.ts';
 import { runEngineShadow } from '../src/commands/engine-shadow.ts';
+import { validateCommandFlags } from '../src/cli/flag-validation.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown } from '../src/shadow/report.ts';
 import {
-  readSeedRecord, runSeed, SeedBudgetError, seedRecordPath, seedSwapCheck, writeSeedRecord, type SeedRecord, type SeedTarget,
+  parseSeedBudgetMs, readSeedRecord, runSeed, SeedBudgetError, seedRecordPath, seedSwapCheck, writeSeedRecord, type SeedRecord, type SeedTarget,
 } from '../src/shadow/seed.ts';
+import {
+  expectBudgetStopNamesTheWayOut, expectDefaultBudgetStop, expectFinishedSeed, expectRestartKeepsAStoreWithASeedRecord, expectRestartRefusesAHeldStore, expectRestartRefusesALinkedStore, inSeedHome, runRestartWatchingTheLockedStore, runSeedCommand,
+  steppingClock, type SeedBudgetCase,
+} from './helpers/shadow-seed-budget.ts';
 import { countSeedGaps } from '../src/shadow/seed-gaps.ts';
 import { shadowBrainKey, shadowDirFor, writeShadowState, SHADOW_STATE_VERSION } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -108,12 +114,105 @@ describe('shadow seed from PGLite', () => {
   });
 });
 
+describe('shadow seed owner-only held flag', () => {
+  /** What the primary's catalog flag says, and what the Rust store reports after the seed. */
+  async function seededMarkState(dir: string): Promise<{ held: boolean; closed: boolean; rowSecurity: boolean }> {
+    addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const store = await openRustStore(addon, join(dir, 'store'));
+    try {
+      await runSeed(primary, store, { primaryEngine: 'pglite', batchRows: 2 });
+      return await store.brain.ownerOnlyMarkState();
+    } finally {
+      await store.close();
+    }
+  }
+
+  withAddon('a primary held by the catalog flag alone seeds a store that reports held', async () => {
+    await fill();
+    // History no row shows: the flag is set, and no mark or owner-only source remains.
+    await primary.executeRaw('SELECT gbrain_owner_only_hold()');
+    expect(await seededMarkState(tempDir())).toMatchObject({ held: true, closed: false, rowSecurity: false });
+  });
+
+  withAddon('a primary that never held owner-only data seeds an open store', async () => {
+    await fill();
+    expect(await seededMarkState(tempDir())).toMatchObject({ held: false, closed: false, rowSecurity: false });
+  });
+
+  test('the seed asks the target to hold only when the catalog flag is set', async () => {
+    await fill();
+    const held: string[] = [];
+    const target = { ...fakeTarget(PAGES_ONLY), async holdOwnerOnly(seedId: string) { held.push(seedId); return true; } };
+    await runSeed(primary, target as never, { primaryEngine: 'pglite', seedId: 'seed-a' });
+    expect(held).toEqual([]);
+    await primary.executeRaw('SELECT gbrain_owner_only_hold()');
+    await runSeed(primary, target as never, { primaryEngine: 'pglite', seedId: 'seed-b' });
+    expect(held).toEqual(['seed-b']);
+  });
+
+  test('an addon built before the held record refuses to seed even a primary that never held', async () => {
+    const calls: string[] = [];
+    const addon = {
+      Pool: class { async shutdown() {} },
+      Brain: class {
+        async open() {}
+        async importRelation() { calls.push('importRelation'); return { imported: 0, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }; }
+      },
+    };
+    const store = await openRustStore(addon, tempDir());
+    await expect(store.importRelation('seed-old', 'pages', [])).rejects.toThrow('seedOwnerOnlyHeld');
+    expect(calls).toEqual([]);
+  });
+
+  test('a target that cannot hold refuses before any row is copied', async () => {
+    await fill();
+    await primary.executeRaw('SELECT gbrain_owner_only_hold()');
+    const base = fakeTarget(PAGES_ONLY);
+    const target = { ...base, async holdOwnerOnly(): Promise<boolean> { throw new Error('this addon has no seedOwnerOnlyHeld'); } };
+    await expect(runSeed(primary, target as never, { primaryEngine: 'pglite', seedId: 'seed-c' })).rejects.toThrow('seedOwnerOnlyHeld');
+    expect(base.sent).toEqual({});
+  });
+});
+
+describe('shadow seed under limited reads of the marks', () => {
+  /** The primary as a login whose reads of `owner_only_marks` row-level security limits: `denied(n)` answers the n-th check. */
+  const limited = (denied: (n: number) => boolean): BrainEngine => {
+    let n = 0;
+    const wrap = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
+        return (sql: string, params?: unknown[]) => /gbrain_owner_only_marks_denied\('r'\)/.test(sql)
+          ? Promise.resolve([{ denied: String(denied(++n)) }]) : target.executeRaw(sql, params ?? []);
+      },
+    });
+    return new Proxy(primary as unknown as BrainEngine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction((tx) => fn(wrap(tx)));
+        const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+  };
+
+  test('a login that cannot read every mark seeds nothing', async () => {
+    await fill();
+    const target = fakeTarget(PAGES_ONLY);
+    await expect(runSeed(limited(() => true), target, { primaryEngine: 'pglite' })).rejects.toMatchObject({ code: 'owner_only_marks_unreadable' });
+    expect(target.sent).toEqual({});
+  });
+
+  test('marks that turn unreadable while the seed copies leave no finished seed', async () => {
+    await fill();
+    await expect(runSeed(limited((n) => n > 1), fakeTarget(PAGES_ONLY), { primaryEngine: 'pglite' })).rejects.toMatchObject({ code: 'owner_only_marks_unreadable' });
+  });
+});
+
 /** A store that records what it was sent, for tests that need no addon. */
 function fakeTarget(plan: SeedPlan): SeedTarget & { sent: Record<string, SeedRow[]>; close(): Promise<void> } {
   const sent: Record<string, SeedRow[]> = {};
   return {
     sent,
     async seedPlan() { return plan; },
+    async holdOwnerOnly() { return true; },
     async importRelation(_seedId, relation, rows) {
       (sent[relation] ??= []).push(...rows);
       return { imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} };
@@ -300,5 +399,147 @@ describe('gbrain engine shadow seed', () => {
     expect(readSeedRecord(dir)).toBeNull();
     const unseeded = buildProvisionalReport(dir, 'b', null, new Date('2026-11-21T00:00:00Z'));
     expect(unseeded.seed).toBeNull();
+  });
+});
+
+// Value: protects=a seed past 30 minutes can be given more time, and a stopped seed has a one-command way back
+// (--restart) instead of a store every rerun refuses; fails_when=the budget flag or env var is ignored, --restart is
+// missing or deletes a store another process holds, or the stop text names no way out; why_new=the older tests only
+// prove runSeed throws past a budget; seam=the command's clock (deps.now), already a production seam;
+// no_claim=a real multi-hour snapshot on a pooler (the Postgres twin and the PR's pooler run cover that).
+describe('gbrain engine shadow seed budget and restart', () => {
+  const kase = async (): Promise<SeedBudgetCase> => {
+    addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const home = tempDir();
+    return { primary, addon, home, config: { engine: 'pglite', database_path: join(home, 'brain.pglite') } };
+  };
+
+  withAddon('a seed past the default budget stops; --restart with a raised budget clears the partial store and finishes', async () => {
+    await fill();
+    const c = await kase();
+    await inSeedHome(c, {}, async dir => {
+      const stopped = await expectDefaultBudgetStop(c, dir);
+      expectBudgetStopNamesTheWayOut(stopped);
+      const restarted = await runSeedCommand(c, ['seed', '--restart', '--budget-minutes', '0'], { now: steppingClock() });
+      expect(restarted.err).toContain('--restart deleted the partial Rust store');
+      await expectFinishedSeed(c, dir, restarted);
+      // A finished seed is never cleared by --restart.
+      const again = await runSeedCommand(c, ['seed', '--restart'], { now: steppingClock() });
+      expect(again.code).toBe(1);
+      expect(again.err).toContain('this seed finished');
+      expect(again.err).toContain('gbrain engine shadow stop --delete');
+      await expectSeedReadParity(primary, addon!, join(dir, 'store'));
+    });
+  });
+
+  withAddon('--budget-minutes and GBRAIN_SHADOW_SEED_BUDGET_MINUTES let the same seed finish', async () => {
+    await fill();
+    for (const [args, env] of [
+      [['seed', '--budget-minutes', 'none'], {}],
+      [['seed', '--budget-minutes', '100000'], {}],
+      [['seed'], { GBRAIN_SHADOW_SEED_BUDGET_MINUTES: '0' }],
+      [['seed', '--budget-minutes', '0'], { GBRAIN_SHADOW_SEED_BUDGET_MINUTES: 'not-a-number' }],
+    ] as Array<[string[], Record<string, string>]>) {
+      const c = await kase();
+      await inSeedHome(c, env, async dir => {
+        await expectFinishedSeed(c, dir, await runSeedCommand(c, args, { now: steppingClock() }));
+      });
+    }
+  });
+
+  withAddon('a too-small budget from the env var still stops the seed and names the restart', async () => {
+    await fill();
+    const c = await kase();
+    await inSeedHome(c, { GBRAIN_SHADOW_SEED_BUDGET_MINUTES: '15' }, async dir => {
+      const stopped = await runSeedCommand(c, ['seed'], { now: steppingClock() });
+      expect(stopped.code).toBe(1);
+      expect(stopped.err).toContain('ran past its 15-minute budget');
+      expectBudgetStopNamesTheWayOut(stopped);
+      expect(readSeedRecord(dir)).toBeNull();
+    });
+  });
+
+  withAddon('--restart refuses a store another process holds and leaves it in place; once free, it reseeds', async () => {
+    await fill();
+    const c = await kase();
+    await inSeedHome(c, {}, async dir => {
+      await expectDefaultBudgetStop(c, dir);
+      await expectRestartRefusesAHeldStore(c, dir);
+      await expectRestartKeepsAStoreWithASeedRecord(c, dir);
+      await expectRestartRefusesALinkedStore(c, dir);
+      await expectFinishedSeed(c, dir, await runRestartWatchingTheLockedStore(c, dir));
+    });
+  });
+
+  withAddon('--restart with no store yet just seeds', async () => {
+    await fill();
+    const c = await kase();
+    await inSeedHome(c, {}, async dir => {
+      await expectFinishedSeed(c, dir, await runSeedCommand(c, ['seed', '--restart']));
+    });
+  });
+
+  test('--batch-rows sets the rows per batch, and the start line names the budget and batch size', async () => {
+    await fill();
+    const home = tempDir();
+    const c: SeedBudgetCase = { primary, addon: {} as RustAddon, home, config: { engine: 'pglite', database_path: join(home, 'brain.pglite') } };
+    await inSeedHome(c, {}, async () => {
+      const run = await runSeedCommand(c, ['seed', '--batch-rows', '1', '--budget-minutes', '90'], { openStore: async () => fakeTarget(PAGES_ONLY) });
+      expect(run.code).toBe(0);
+      expect(run.err).toContain('seeding with a 90-minute budget and 1 rows per batch');
+      expect(run.err).toContain('  seeding pages: 1 rows');
+      expect(run.err).toContain('  seeding pages: 2 rows');
+    });
+  });
+
+  test('a bad --budget-minutes, --batch-rows or env value is a usage error that writes nothing', async () => {
+    const home = tempDir();
+    const c: SeedBudgetCase = { primary, addon: {} as RustAddon, home, config: { engine: 'pglite', database_path: join(home, 'brain.pglite') } };
+    let opened = 0;
+    const openStore = async () => { opened++; return fakeTarget(PAGES_ONLY); };
+    for (const [args, env] of [
+      [['seed', '--budget-minutes', '-5'], {}],
+      [['seed', '--budget-minutes', 'soon'], {}],
+      [['seed', '--budget-minutes'], {}],
+      [['seed', '--batch-rows', '0'], {}],
+      [['seed', '--batch-rows', '1.5'], {}],
+      [['seed', '--batch-rows', '10001'], {}],
+      [['seed'], { GBRAIN_SHADOW_SEED_BUDGET_MINUTES: 'forever' }],
+    ] as Array<[string[], Record<string, string>]>) {
+      await inSeedHome(c, env, async dir => {
+        const run = await runSeedCommand(c, args, { openStore });
+        expect(run.code).toBe(2);
+        expect(run.err).toMatch(/--budget-minutes|--batch-rows|GBRAIN_SHADOW_SEED_BUDGET_MINUTES/);
+        expect(existsSync(dir)).toBe(false);
+      });
+    }
+    expect(opened).toBe(0);
+  });
+
+  test('the gbrain entry point accepts the seed flags (strict unknown-flag check)', () => {
+    for (const flag of [['--restart'], ['--budget-minutes', 'none'], ['--batch-rows', '5']]) {
+      expect(validateCommandFlags('engine', ['shadow', 'seed', ...flag])).toBeNull();
+    }
+  });
+
+  test('help names the seed flags', async () => {
+    const out: string[] = [];
+    expect(await runEngineShadow(['seed', '--help'], { out: l => out.push(l), err: () => undefined })).toBe(0);
+    const help = out.join('\n');
+    expect(help).toContain('gbrain engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--restart]');
+    expect(help).toContain('GBRAIN_SHADOW_SEED_BUDGET_MINUTES');
+  });
+
+  test('runSeed with no budget (null) ignores the clock; the budget text reads in minutes', async () => {
+    await fill();
+    let t = 0;
+    const record = await runSeed(primary, fakeTarget(PAGES_ONLY), { primaryEngine: 'pglite', budgetMs: null, now: () => new Date(t += 3_600_000) });
+    expect(record.relations.pages?.imported).toBe(2);
+    expect(new SeedBudgetError('pages', 90_000).message).toContain('ran past its 1.5-minute budget while copying pages');
+    expect(parseSeedBudgetMs('0')).toBeNull();
+    expect(parseSeedBudgetMs(' None ')).toBeNull();
+    expect(parseSeedBudgetMs('120')).toBe(7_200_000);
+    expect(parseSeedBudgetMs('0.5')).toBe(30_000);
+    for (const bad of ['', '-1', '1e3', 'Infinity', '12m', '0x10']) expect(parseSeedBudgetMs(bad)).toBeUndefined();
   });
 });

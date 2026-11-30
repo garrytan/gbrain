@@ -33,7 +33,11 @@ export interface FollowRig {
   close(): Promise<void>;
 }
 
-export async function openFollowRig(primary: BrainEngine, addon: RustAddon, dir: string, kind: 'pglite' | 'postgres', opts: { dirty?: (relation: string) => void } = {}): Promise<FollowRig> {
+/**
+ * `retryMs` is the reconciler's retry delay after a failed fact check. The rig defaults it to a minute, so a test that
+ * does not wait for a retry never has one run under it; a test of the retry passes small values.
+ */
+export async function openFollowRig(primary: BrainEngine, addon: RustAddon, dir: string, kind: 'pglite' | 'postgres', opts: { dirty?: (relation: string) => void; retryMs?: { first: number; max: number } } = {}): Promise<FollowRig> {
   const { record, storePath } = await seedInto(primary, addon, dir, kind);
   writeSeedRecord(dir, record);
   const rust = openRustEngine({ addon, databasePath: storePath });
@@ -56,12 +60,12 @@ export async function openFollowRig(primary: BrainEngine, addon: RustAddon, dir:
     reads, rpc, send: (line) => { child.handle(JSON.parse(line)); return true; },
     onDirty: (relation) => { opts.dirty?.(relation); },
   });
-  const reconciler = new Reconciler({ dir, reads, rpc, follower });
+  const reconciler = new Reconciler({ dir, reads, rpc, follower, retryMs: opts.retryMs ?? { first: 60_000, max: 60_000 } });
   // The store was just seeded from the primary, which proves everything up to now; a session otherwise starts invalid.
   const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, follow: { sink: follower } });
   const settle = async (): Promise<void> => { await follower.settle(); await rpc('state'); };
   return {
     wrapped, follower, child, reconciler, store, seedId: record.seed_id, dir, rust: rust as unknown as BrainEngine, rpc, settle,
-    close: async () => { await settle(); await child.close(); await reads.close(); await rust.disconnect(); },
+    close: async () => { reconciler.stop(); await reconciler.idle(10_000); await settle(); await child.close(); await reads.close(); await rust.disconnect(); },
   };
 }
