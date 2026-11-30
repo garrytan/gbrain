@@ -960,3 +960,75 @@ describe('reseed and a plain `start` never run at the same time', () => {
     });
   });
 });
+
+describe('reseed recovery adopts only the seed it made', () => {
+  const crashAt = async (r: Rig, step: ReseedStep): Promise<string> => {
+    const hash = await r.hash();
+    r.crashAfter = step;
+    await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+    return hash;
+  };
+  /** What a standalone `seed` leaves: a populated store and a seed.json of another seed. */
+  const foreignSeed = (r: Rig): void => {
+    rmSync(join(r.dir, 'store'), { recursive: true, force: true });
+    mkdirSync(join(r.dir, 'store'), { recursive: true });
+    writeFileSync(join(r.dir, 'store', 'records.redb'), Buffer.alloc(2048, 9));
+    writeSeedRecord(r.dir, seedRecord('foreign-seed'));
+  };
+
+  test('the progress file names the new seed and seed.json now names another: refused, nothing copied, nothing started, progress file kept', async () => {
+    await inRig(async r => {
+      const hash = await crashAt(r, 'seeded');
+      expect(journalOf(r)).toMatchObject({ phase: 'seeded', new_seed_id: 'new-seed' });
+      foreignSeed(r);
+      r.out.length = 0; r.err.length = 0; r.events.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+      expect(r.err.join('\n')).toContain('seed_store_missing');
+      expect(r.err.join('\n')).toContain('foreign-seed');
+      expect(r.out.join('\n')).not.toContain('"reseeded": true');
+      expect(r.events).not.toContain('start');
+      expect(r.events).not.toContain('seed');
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('foreign-seed');
+      expect(existsSync(join(r.dir, 'store', 'records.redb'))).toBe(true);
+      // The plan refuses the same way: nothing is changed by asking.
+      r.err.length = 0;
+      expect(await r.run(['--plan'])).toBe(1);
+      expect(r.err.join('\n')).toContain('seed_store_missing');
+    }, { on: true });
+  });
+
+  test('the progress file names no new seed yet and a seed.json of another seed appears: the run cannot prove it made it, so it refuses and keeps the store', async () => {
+    await inRig(async r => {
+      const hash = await crashAt(r, 'seed_json_moved');
+      expect(journalOf(r)).toMatchObject({ phase: 'started', new_seed_id: null });
+      foreignSeed(r);
+      r.out.length = 0; r.err.length = 0; r.events.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+      expect(r.err.join('\n')).toContain('seed_store_missing');
+      expect(r.out.join('\n')).not.toContain('"reseeded": true');
+      for (const event of ['seed', 'clear', 'start', 'stop']) expect(r.events).not.toContain(event);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('foreign-seed');
+      expect(existsSync(join(r.dir, 'store', 'records.redb'))).toBe(true);
+      // Once the user moves the foreign seed aside, the same command seeds again and finishes.
+      mkdirSync(join(r.home, 'kept'));
+      renameSync(join(r.dir, 'store'), join(r.home, 'kept', 'store'));
+      renameSync(join(r.dir, 'seed.json'), join(r.home, 'kept', 'seed.json'));
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(r.events).toContain('seed');
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+    });
+  });
+
+  test('the progress file names the new seed and seed.json still names it: the rerun finishes', async () => {
+    await inRig(async r => {
+      const hash = await crashAt(r, 'seeded');
+      r.err.length = 0; r.events.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(r.events).not.toContain('seed');
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+    }, { on: true });
+  });
+});

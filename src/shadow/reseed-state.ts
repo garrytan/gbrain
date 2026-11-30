@@ -10,9 +10,12 @@
  *   fresh     no journal: seed.json is the old seed, nothing moved (shadow mode may be on)
  *   retiring  a journal and the old seed.json still in place: the moves are not finished (seed.json moves last)
  *   moved     a journal and no seed.json: the old store is retired; the new seed is missing or partial
- *   seeded    a journal, a seed.json of another seed and the store beside it: the new seed is finished; only the restart is left
+ *   seeded    a journal, a seed.json of the seed the journal names (`new_seed_id`) and the store beside it: the new seed is finished;
+ *             only the restart is left
  * A seed.json of another seed with no store beside it is none of these (the new store is gone): the run refuses and the
- * user moves seed.json aside, which makes it `moved`.
+ * user moves seed.json aside, which makes it `moved`. So is a seed.json the run cannot prove it made: one that differs from the
+ * `new_seed_id` the journal names, or one beside a journal that names none yet (a standalone `seed` can run between two attempts,
+ * and the run records its own seed id only after its seed finishes). The run refuses and the user moves store/ and seed.json aside.
  * The journal records the old seed id, whether shadow mode was on and its settings, and (on PostgreSQL) the schema the brain
  * resolved to, so the plan hash of every phase is the one the operator confirmed, and the old store's size, so the disk floor never
  * drops when the store is already moved.
@@ -229,6 +232,17 @@ export function storeMismatchRefusal(key: string, seedId: string): RefusalFound 
   };
 }
 
+/** The seed.json is not provably the seed this reseed made: another seed than the journal names, or a journal that names none to compare with. */
+function foreignSeedRefusal(key: string, seedId: string, named: string | null): RefusalFound {
+  const message = `seed.json in ${shown(key)} names a seed (${seedId}) that this reseed did not record as its own (${named ? `its progress file names ${named}` : 'its progress file names no new seed yet'}), so it may be another seed's and is not used`;
+  return {
+    reason: 'seed_store_missing', message,
+    suggestion: `A ${shellQuote(SEED_ARGV)} run between two attempts of this reseed leaves such a seed. Move both store/ and seed.json out of ${shown(key)} yourself (the store is kept, never deleted), and run the same command again (${RESEED_COMMAND} --yes --expect <plan_hash>; the plan hash does not change): it then reads the old store as moved and seeds again from the start. Nothing is changed until then, and the progress file stays.`,
+    fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, docs: DOCS, why: message,
+      user_message: `The seed record (seed.json) in the shadow directory is not one this reseed can show it made, so it may belong to another seed run. Can you move both store/ and seed.json out of the shadow directory yourself (the store is kept) and run the same reseed command again? It then seeds again from the start. Nothing was changed.` },
+  };
+}
+
 /** The new store is a directory with something in it: a regular file, a missing path or an empty directory holds no seed. */
 function storeHoldsFiles(dir: string): boolean {
   try { return statSync(join(dir, 'store')).isDirectory() && readdirSync(join(dir, 'store')).length > 0; } catch { return false; } // silent-read-ok: a store that cannot be read holds no usable seed here; the run refuses
@@ -238,8 +252,9 @@ function storeHoldsFiles(dir: string): boolean {
  * The journal of a run in progress, and the phase the files show; null when there is no journal for this brain or it is stale.
  * `unreadable` is set when seed.json exists and cannot be read: no phase is chosen then, because only a seed.json that is truly
  * absent means the old store moved. `missingStore` is set when seed.json names a new seed and the store beside it is gone or holds nothing.
+ * `foreign` is set when seed.json names a seed this run cannot show it made (see the header).
  */
-function resumeOf(brain: { key: string; dir: string }): { journal: Journal; phase: Phase; newSeedId: string | null; missingStore?: true; unreadable?: true } | null {
+function resumeOf(brain: { key: string; dir: string }): { journal: Journal; phase: Phase; newSeedId: string | null; missingStore?: true; unreadable?: true; foreign?: true } | null {
   const raw = readJournal(brain.dir);
   if (!raw || raw.brain !== brain.key) return null;
   const seed = readSeedRecord(brain.dir);
@@ -248,6 +263,7 @@ function resumeOf(brain: { key: string; dir: string }): { journal: Journal; phas
   if (seed?.seed_id === raw.old_seed_id) return { journal: raw, phase: 'retiring', newSeedId: null };
   if (!aside) return null; // a journal whose retirement directory never existed and whose seed is not the old one: left by something else
   if (!seed) return { journal: raw, phase: 'moved', newSeedId: null };
+  if (seed.seed_id !== raw.new_seed_id) return { journal: raw, phase: 'seeded', newSeedId: seed.seed_id, foreign: true };
   return { journal: raw, phase: 'seeded', newSeedId: seed.seed_id, ...(storeHoldsFiles(brain.dir) ? {} : { missingStore: true as const }) };
 }
 
@@ -257,6 +273,7 @@ export function gather(brain: { key: string; dir: string }): Found {
   if (resume) {
     const { journal, phase, newSeedId } = resume;
     if (resume.unreadable) return { ok: false, ...unreadableRefusal(brain.key) };
+    if (resume.foreign) return { ok: false, ...foreignSeedRefusal(brain.key, newSeedId!, journal.new_seed_id ?? null) };
     if (resume.missingStore) return { ok: false, ...storeMissingRefusal(brain.key, newSeedId!) };
     const link = phase === 'retiring' ? symlinkIn(brain.dir) : null;
     if (link) return { ok: false, ...linkRefusal(brain.key, link) };
