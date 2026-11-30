@@ -296,15 +296,19 @@ marked as behind, and a difference on it is `stale` (no reason), the same as oth
 
 The `config` table's counter is not counted by that check, because every session writes its own notes there; the
 counters of `persistence_consumers`, `sync_notifier_leases`, `engine_writer_sessions` and `engine_writer_observations`
-are not counted either. `config` also holds real settings, so the seal compares every `config` row of the brain with the
-copy's, inside the seal's own snapshot, and any difference refuses with `seal: not_sealed (config_differs)`. The swap
-report reads it as: "The shadow copy's settings differ from the brain's, so the copy cannot seal." The comparison is of
-digests of the copy's recorded rows (SHA-256 over each key and its values, the reconciler's contract), not of raw stored
-values. It fails closed: a settings write the copy has not applied yet refuses a carried seal and costs one full pass, and
-a child that does not answer refuses as `read_failed`.
+are not counted either. `config` also holds real settings, so the seal compares every `config` row of the brain, read
+inside the seal's own snapshot, with the copy's, and any difference refuses: `seal: not_sealed (config_differs)` from a
+close, `seal: refused (config_differs)` from the next start's confirmation. The swap
+report reads it as: "The shadow copy's settings differ from the brain's, so the copy cannot seal." The copy's side is one
+digest (a row count and an interval digest) that the check asks the Rust child for before the read transaction opens, so a
+setting written while the child answers is in the rows the comparison reads and refuses. The digest is of the settings the
+copy was told (SHA-256 over each key and its values, the reconciler's contract); the check does not hash the values the Rust
+store holds. It fails closed: a settings write the copy has not applied yet refuses a carried seal and costs one full pass
+(the confirmation first waits up to 2 s for the follower and reads again before it refuses a config difference), and a child
+that does not answer refuses as `read_failed`.
 
-A serving process closing with unrepaired relations waits up to 2 seconds for one last repair pass before it stops, so a
-close can take up to 2 s longer. On PGLite the drain gets at most the configured close timeout (`GBRAIN_PGLITE_CLOSE_TIMEOUT_MS`, 5 s by default) minus elapsed close time and a 2.5 s reserve for the pipe flush and database close, never less than zero or more than 2 s. This bounds the added repair wait, not the entire disconnect. A pass that does not finish in that time is stopped, and its relations stay owed to the
+A serving process closing with shadow mode still on and unrepaired relations waits up to 2 seconds for one last repair pass
+before it stops, so a close can take up to 2 s longer. On PGLite the drain gets at most the configured close timeout (`GBRAIN_PGLITE_CLOSE_TIMEOUT_MS`, 5 s by default) minus elapsed close time and a 2.5 s reserve for the pipe flush and database close, never less than zero or more than 2 s. This bounds the added repair wait, not the entire disconnect. A pass that does not finish in that time is stopped, and its relations stay owed to the
 next session. If the close coalesced relations still waiting for repair, hitting the bound attempts to append an `exit_cap`
 pass to `reconcile/passes.jsonl` (`error` is `exit_cap`, `unreconciled` lists only those coalesced relations). A dirty pass
 already queued or running with no newly coalesced relations writes no `exit_cap` record; a failed log write also leaves
