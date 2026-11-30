@@ -95,6 +95,20 @@ describe('#10775 hook commands', () => {
   });
 });
 
+describe('#10775 whole Windows entry', () => {
+  const winPlan = { name: 'gbrain', scope: 'user', launcher: 'C:\\Users\\a\\.bun\\bin\\gbrain.exe', brainHome: 'C:\\Users\\a\\.gbrain', sourceId: null, surface: 'starter', advertise: 'verbs', events: [] } as unknown as ClaudeSetupPlan;
+  test('the Claude Code entry runs Git Bash with the launcher first, and doctor reads the launcher back', () => {
+    const entry = desiredMcpEntry(winPlan, 'win32', () => BASH);
+    expect(entry).toEqual({ type: 'stdio', command: BASH, args: ['/c/Users/a/.gbrain/hook-launcher/gbrain-hook', 'C:\\Users\\a\\.bun\\bin\\gbrain.exe', 'serve', '--surface', 'starter', '--advertise', 'verbs'], env: {} });
+    expect(serveEntryLauncher(entry, 'win32')).toEqual({ launcher: 'C:\\Users\\a\\.gbrain\\hook-launcher\\gbrain-hook' });
+  });
+  test('the Codex entry does the same', () => {
+    const entry = desiredCodexMcpEntry(winPlan as unknown as Parameters<typeof desiredCodexMcpEntry>[0], 'win32', () => BASH);
+    expect(entry.command).toBe(BASH);
+    expect(entry.args).toEqual(['/c/Users/a/.gbrain/hook-launcher/gbrain-hook', 'C:\\Users\\a\\.bun\\bin\\gbrain.exe', 'serve', '--surface', 'starter', '--advertise', 'verbs']);
+  });
+});
+
 describe("#10775 doctor's launcher lane", () => {
   test('a win32 entry that runs the launcher through Git Bash starts through the launcher', () => {
     expect(serveEntryLauncher({ type: 'stdio', command: BASH, args: ['/c/Users/a/.gbrain/hook-launcher/gbrain-hook', 'C:\\Users\\a\\.bun\\bin\\gbrain.exe', 'serve'] }, 'win32'))

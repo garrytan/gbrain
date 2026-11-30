@@ -197,13 +197,13 @@ export const CODEX_FORWARDED_PROVIDER_ENV: readonly string[] = [
   'VOYAGE_API_KEY', 'ZHIPUAI_API_KEY',
 ];
 
-export function desiredCodexMcpEntry(plan: Pick<CodexSetupPlan, 'launcher' | 'brainHome' | 'surface' | 'advertise' | 'gbrainHomeEnv' | 'sourceId' | 'brainId' | 'stdioMember'>): Record<string, CodexTomlValue> {
+export function desiredCodexMcpEntry(plan: Pick<CodexSetupPlan, 'launcher' | 'brainHome' | 'surface' | 'advertise' | 'gbrainHomeEnv' | 'sourceId' | 'brainId' | 'stdioMember'>, platform: NodeJS.Platform = process.platform, bash?: () => string | null): Record<string, CodexTomlValue> {
   const env: Record<string, string> = {};
   if (plan.gbrainHomeEnv) env.GBRAIN_HOME = plan.gbrainHomeEnv;
   if (plan.sourceId) env.GBRAIN_SOURCE = plan.sourceId;
   if (plan.brainId) env.GBRAIN_BRAIN_ID = plan.brainId;
   // Codex starts stdio servers in the session's directory, so serve starts through the launcher too (#8426).
-  const start = launcherStdioCommand(hookLauncherPath(plan.brainHome));
+  const start = launcherStdioCommand(hookLauncherPath(plan.brainHome), platform, bash);
   return { command: start.command, args: [...start.args, ...stdioServeArgv(plan.launcher, plan.surface, plan.advertise, plan.stdioMember)], ...(Object.keys(env).length ? { env } : {}),
     env_vars: [...CODEX_FORWARDED_PROVIDER_ENV] };
 }

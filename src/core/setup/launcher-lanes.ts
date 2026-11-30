@@ -20,6 +20,7 @@ import { resolveGbrainHome } from '../gbrain-home.ts';
 import { hookLauncherInCommand, hookLauncherState, isHookLauncherPath, type HookLauncherState } from './hook-launcher.ts';
 import { localSetupRecords } from './local-receipts.ts';
 import { msysToNativePath } from '../path-confine.ts';
+import { absoluteGbrainBin } from '../gbrain-bin.ts';
 import { ownedEntryFingerprint } from '../bootstrap/adopted-connections.ts';
 import { readSetupReceipt, type ClaudeSetupReceipt } from './claude-code.ts';
 import { readCodexSetupReceipt } from './codex.ts';
@@ -80,7 +81,7 @@ function state(launcher: string | null): { reason: LauncherLaneFinding['reason']
 export function setupRerunArgv(harness: 'claude-code' | 'codex', receipt: Pick<ClaudeSetupReceipt, 'name' | 'consent' | 'source_id'> & Partial<Pick<ClaudeSetupReceipt, 'launcher'>>, projectDir?: string): string[] {
   return ['gbrain', 'setup', harness, ...(receipt.name === 'gbrain' ? [] : ['--name', receipt.name]), ...(projectDir ? ['--scope', 'project'] : []),
     ...(receipt.consent.wiring_scope.value.hooks === 'none' ? ['--no-hooks'] : []), ...(receipt.source_id ? ['--source', receipt.source_id] : []),
-    ...(receipt.launcher?.startsWith('/') && existsSync(receipt.launcher) ? ['--gbrain-bin', receipt.launcher] : [])];
+    ...(receipt.launcher && absoluteGbrainBin(receipt.launcher) && existsSync(receipt.launcher) ? ['--gbrain-bin', receipt.launcher] : [])];
 }
 
 function mcpFindings(): LauncherLaneFinding[] {

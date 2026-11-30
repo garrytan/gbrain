@@ -207,13 +207,13 @@ function hookEnv(plan: ClaudeSetupPlan) {
   return { ...(plan.sourceId ? { GBRAIN_SOURCE: plan.sourceId } : {}), ...(plan.gbrainHomeEnv ? { GBRAIN_HOME: plan.gbrainHomeEnv } : {}), GBRAIN_SEAT: '' };
 }
 
-export function desiredMcpEntry(plan: ClaudeSetupPlan): Record<string, unknown> {
+export function desiredMcpEntry(plan: ClaudeSetupPlan, platform: NodeJS.Platform = process.platform, bash?: () => string | null): Record<string, unknown> {
   const env: Record<string, string> = {};
   if (plan.gbrainHomeEnv) env.GBRAIN_HOME = plan.gbrainHomeEnv;
   if (plan.sourceId) env.GBRAIN_SOURCE = plan.sourceId;
   if (plan.brainId) env.GBRAIN_BRAIN_ID = plan.brainId;
   // The harness starts stdio servers in the session's directory, so serve starts through the launcher too (#8426).
-  const start = launcherStdioCommand(hookLauncherPath(plan.brainHome));
+  const start = launcherStdioCommand(hookLauncherPath(plan.brainHome), platform, bash);
   return { type: 'stdio', command: start.command, args: [...start.args, ...stdioServeArgv(plan.launcher, plan.surface, plan.advertise, plan.stdioMember)], env };
 }
 
