@@ -335,9 +335,10 @@ d('gbrain engine shadow reseed on Postgres', () => {
         expect(plan.code, plan.err).toBe(0);
         expect(plan.out).toContain(`PostgreSQL schema ${startUsable ? 'brain_b' : 'public'}`);
         const hash = hashOf(plan.out);
-        // The new store is the one open of the run at a path that is not there (the old store was moved aside): the change lands inside it.
+        // The new store is the open of the run at the store path while nothing is there (the old store was moved aside): the change
+        // lands inside it. The reseed's sizing opens a scratch store under `.seed-plan-*` before anything moves; that open is not it.
         const openStore = async (a: object, path: string): Promise<Awaited<ReturnType<typeof openRustStore>>> => {
-          const fresh = !existsSync(path);
+          const fresh = path === join(dir, 'store') && !existsSync(path);
           const store = await openRustStore(a as RustAddon, path);
           if (fresh) await (change === 'grant' ? grant() : revoke());
           return store;
@@ -497,8 +498,9 @@ d('gbrain engine shadow reseed on Postgres', () => {
       await expectFinishedSeed(c, dir, await runSeedCommand(c, ['seed']));
       const plan = await runSeedCommand(c, ['reseed', '--plan']);
       const hash = hashOf(plan.out);
+      // Reads are limited for the seed's copy, after the old store moved; the reseed's sizing before the move reads only the catalog.
       const limited = new Proxy(engine, {
-        get: (target, prop) => (prop === 'transaction'
+        get: (target, prop) => (prop === 'transaction' && retiredEntries(dir).length > 0
           ? async () => { throw new SeedReadsLimitedError(['public.derivation_inputs'], 'reader', 'public', 'none'); }
           : prop === 'disconnect' ? async () => undefined : Reflect.get(target, prop, target)),
       }) as unknown as BrainEngine;
