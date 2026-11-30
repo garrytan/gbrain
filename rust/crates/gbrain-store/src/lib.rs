@@ -267,7 +267,7 @@ pub struct Store {
     pub(crate) dir: Option<PathBuf>,
     /// The keyword pre-fold's progress hint (`keyword/prefold.rs`): a cache, checked at every
     /// step, that only a store with one writer uses.
-    pub(crate) prefold: keyword::PrefoldHint,
+    pub(crate) prefold: Arc<keyword::PrefoldHint>,
 }
 
 /// The record file of a brain directory, with one writer or many. Only for the storage bake-off:
@@ -545,7 +545,7 @@ impl Store {
             runs_builder: options.keyword_index_builder,
             flag_assumed,
             dir: None,
-            prefold: keyword::PrefoldHint::default(),
+            prefold: Arc::new(keyword::PrefoldHint::default()),
         };
         if index.needs_build && store.runs_builder {
             store.start_keyword_index_builder();
@@ -566,7 +566,7 @@ impl Store {
             runs_builder: false,
             flag_assumed: self.flag_assumed,
             dir: self.dir.clone(),
-            prefold: keyword::PrefoldHint::default(),
+            prefold: Arc::new(keyword::PrefoldHint::default()),
         }
     }
 
@@ -642,7 +642,9 @@ impl Store {
             runs_builder: false,
             flag_assumed: self.flag_assumed,
             dir: self.dir.clone(),
-            prefold: keyword::PrefoldHint::default(),
+            // One hint for the brain's writes, in a transaction or not: the walk goes on where
+            // the last step left it (`keyword/prefold.rs`).
+            prefold: Arc::clone(&self.prefold),
         }
     }
 
@@ -735,12 +737,27 @@ impl Store {
             // A bound store's env is the transaction's clock (`transactions.rs`, "Time").
             let _clock = crate::env::transaction_clock::open(self.env.clone());
             let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
-            let upkeep = if self.kv.occ_stats().is_some() {
-                keyword::Upkeep::Fold
-            } else {
-                keyword::Upkeep::Statement
-            };
-            return tx.statement(|w| write_chain(w, upkeep, &mut f));
+            if self.kv.occ_stats().is_some() {
+                return tx.statement(|w| write_chain(w, keyword::Upkeep::Fold, &mut f));
+            }
+            // A statement stages and steps as a write of its own does, under the hint it shares
+            // with the store that opened the transaction (`keyword/prefold.rs`).
+            let ticket = self.prefold.ticket();
+            let out = tx.statement(|w| {
+                write_chain(
+                    w,
+                    keyword::Upkeep::Prefold {
+                        hint: &self.prefold,
+                        ticket,
+                    },
+                    &mut f,
+                )
+            });
+            match &out {
+                Ok(_) => self.prefold.publish(ticket),
+                Err(_) => self.prefold.reset(),
+            }
+            return out;
         }
         let one_writer = self.kv.occ_stats().is_none();
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();

@@ -37,9 +37,10 @@
 //! and share leaves. While the limit is reached, a document with no pending record writes its
 //! postings at once (`pending::stage`); no write folds everything.
 //!
-//! No step runs in a statement of an explicit transaction (`pending::STATEMENT_LIMIT`): such a
-//! statement writes its documents' postings at once and drops their pending records, so an
-//! import of thousands of pages leaves nothing pending, and a rolled-back import leaves no key.
+//! A statement of an explicit transaction (every save the TypeScript import makes, and a bulk
+//! import) stages and steps as a write of its own does: the transaction's store shares the hint of
+//! the store that opened it. A statement's step is part of the statement's writes, so a rolled-back
+//! statement, savepoint or transaction loses its step with them.
 //!
 //! Why the results never change: while a document has a pending record every reader ignores its
 //! posting keys and takes the pending set (`Overlay`), so a step can write them in any state. A

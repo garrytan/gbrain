@@ -61,15 +61,13 @@ impl Touched {
 /// What a write's flush does with the pending records after staging (`pending.rs`, module docs).
 #[derive(Clone, Copy)]
 pub(crate) enum Upkeep<'h> {
-    /// A store with one writer, a write of its own: stage under the pending limit, then one
-    /// pre-fold step under `hint` for the write attempt `ticket`.
+    /// A store with one writer, a write of its own or a statement of an explicit transaction:
+    /// stage under the pending limit, then one pre-fold step under `hint` for the write attempt
+    /// `ticket`.
     Prefold {
         hint: &'h super::prefold::Hint,
         ticket: u64,
     },
-    /// A store with one writer, a statement of an explicit transaction: stage under the pending
-    /// limit only.
-    Statement,
     /// A store with concurrent writers: stage, then fold every pending record at `FOLD_AT`.
     Fold,
 }
@@ -169,9 +167,6 @@ impl<'a> IndexingWriter<'a> {
         let limit = match upkeep {
             Upkeep::Fold => None,
             Upkeep::Prefold { .. } => Some(super::pending::SW_PENDING_LIMIT),
-            // A statement of an explicit transaction (a bulk import) writes its postings at once,
-            // so the transaction leaves no pending backlog for the saves after it.
-            Upkeep::Statement => Some(super::pending::STATEMENT_LIMIT),
         };
         for &(page_id, index) in &touched.chunks {
             super::index::stage_chunk(self.inner, page_id, index, limit)?;
@@ -184,7 +179,6 @@ impl<'a> IndexingWriter<'a> {
                 super::prefold::step(self.inner, hint, ticket)?;
                 Ok(())
             }
-            Upkeep::Statement => Ok(()),
             Upkeep::Fold => super::pending::maybe_fold(self.inner),
         }
     }

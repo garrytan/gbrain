@@ -28,15 +28,11 @@
 //! entries. A write's flush stages each document it touched ([`stage`]). What moves the pending
 //! records into the postings depends on the store:
 //!
-//! - One writer (`redb_kv`), a write of its own: the write then runs one budgeted pre-fold step
-//!   (`prefold.rs`), which puts the next slice of every pending document's posting keys in key
-//!   order and retires the documents whose keys are all present. No write folds everything.
-//!   While [`SW_PENDING_LIMIT`] records are pending, a document with no pending record writes its
-//!   postings at once instead.
-//! - One writer, a statement of an explicit transaction (a bulk import): every document it
-//!   touches writes its postings at once ([`STATEMENT_LIMIT`]) and its pending record is dropped,
-//!   and no pre-fold runs (many statements share one commit). The transaction's one commit
-//!   writes the postings of many documents together, and the saves after it find no backlog.
+//! - One writer (`redb_kv`), a write of its own or a statement of an explicit transaction: the
+//!   write then runs one budgeted pre-fold step (`prefold.rs`), which puts the next slice of every
+//!   pending document's posting keys in key order and retires the documents whose keys are all
+//!   present. No write folds everything. While [`SW_PENDING_LIMIT`] records are pending, a
+//!   document with no pending record writes its postings at once instead.
 //! - Concurrent writers (`occ_kv`): when the counter reaches [`FOLD_AT`] the write folds every
 //!   pending record ([`fold_all`]). A store that one writer left with up to `SW_PENDING_LIMIT`
 //!   records pending folds them on its first such write.
@@ -60,10 +56,6 @@ pub(crate) const FOLD_AT: i64 = 64;
 /// The most pending records a store with one writer keeps: at this count a document with no
 /// pending record writes its postings at once.
 pub(crate) const SW_PENDING_LIMIT: i64 = 512;
-
-/// The limit a statement of an explicit transaction stages under: every document it touches
-/// writes its postings at once and drops its pending record.
-pub(crate) const STATEMENT_LIMIT: i64 = 0;
 
 /// The most postings a document stages; a larger document writes its postings at once, so every
 /// read decodes at most `SW_PENDING_LIMIT` x this many pending postings.
@@ -140,8 +132,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Posting>> {
 /// (an edit, a purge, a delete) has its postings written at once instead and its pending record
 /// dropped, so a purge leaves none of the removed text in a live record. With a `limit`, a
 /// document that has no pending record while `limit` records are pending, or whose forward
-/// record could not be written within half a pre-fold budget, writes its postings at once too;
-/// under [`STATEMENT_LIMIT`] every document does.
+/// record could not be written within half a pre-fold budget, writes its postings at once too.
 pub(super) fn stage(
     w: &mut dyn KvWrite,
     forward: &[u8],
@@ -161,7 +152,6 @@ pub(super) fn stage(
         && super::index::forward_put_cost(super::index::encode_forward(&new).len())
             > super::prefold::PREFOLD_BUDGET / 2;
     if new.is_empty()
-        || limit == Some(STATEMENT_LIMIT)
         || new.len() > STAGE_MAX_POSTINGS
         || too_wide
         || folded.iter().any(|(k, t)| !kept.contains(&(*k, &t[..])))
