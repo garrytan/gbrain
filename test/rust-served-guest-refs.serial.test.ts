@@ -13,10 +13,12 @@
  *    - `readGuestRefPages` sent by a remote caller with the privacy flag off answers only the pages that caller may read:
  *      another member's private page, a page whose readers leave the caller out, their soft-deleted twins and a page in
  *      a source outside the caller's grant do not come back, by id or by key; the open page, the page whose readers
- *      name the caller and a soft-deleted open page do;
+ *      name the caller and a soft-deleted open page do; a page a purge hid for re-derivation (soft-deleted and marked
+ *      `needs_rederive`) and a live page marked for re-derivation do not come back either, as get_page answers each as
+ *      missing even with include_deleted (ops/get-page-projection.ts pageTrustForRead);
  *    - `readGuestMarks` answers the marks of a soft-deleted page the caller may read (as get_page include_deleted reads
  *      it), and still refuses the whole read, by name, when one id names a page the caller may not read, live or
- *      soft-deleted;
+ *      soft-deleted, or a page a purge hid for re-derivation;
  *    - a local caller's call over the same served client runs with the arguments it sent.
  * 2. Fails on: a server that refuses `readGuestRefPages` to a remote caller (red 2: a remote get_page of a guest note
  *    fails with engine_capability_missing), that runs it with the privacy flag or sources the client sent, or that
@@ -59,8 +61,11 @@ type Outcome = { code: string; value: unknown };
 const settle = (p: Promise<unknown>): Promise<Outcome> => p.then(value => ({ code: 'ok', value }), (e: { code?: string; reason?: string; message?: string }) => ({ code: `${e.code ?? String(e.message)}${e.reason ? `:${e.reason}` : ''}`, value: null }));
 const ALICE_CLAIM: MemberClaim = { clientId: 'alice-client', sourceId: 'default', allowedSources: null };
 
-/** [source, slug, frontmatter, soft-deleted]: each page carries a guest mark. */
-const PAGES: ReadonlyArray<[string, string, Record<string, unknown>, boolean]> = [
+/**
+ * [source, slug, frontmatter, soft-deleted, re-derive]: each page carries a guest mark. `purged` is soft-deleted and
+ * marked for re-derivation the way a purge hides a derived page; `marked` is a live page marked for re-derivation.
+ */
+const PAGES: ReadonlyArray<[string, string, Record<string, unknown>, boolean, ('purged' | 'marked')?]> = [
   ['default', 'notes/open', {}, false],
   ['default', 'notes/secret', { visibility: 'private' }, false],
   ['default', 'notes/bob', { readable_by: ['bob-example'] }, false],
@@ -69,6 +74,8 @@ const PAGES: ReadonlyArray<[string, string, Record<string, unknown>, boolean]> =
   ['default', 'notes/gone-open', {}, true],
   ['default', 'notes/gone-secret', { visibility: 'private' }, true],
   ['default', 'notes/gone-bob', { readable_by: ['bob-example'] }, true],
+  ['default', 'notes/purged', {}, false, 'purged'],
+  ['default', 'notes/rederive-live', {}, false, 'marked'],
 ];
 
 for (const route of ['env', 'config'] as const) describeAddon(`served guest-note reads for a remote caller (${route} route)`, () => {
@@ -118,6 +125,13 @@ for (const route of ['env', 'config'] as const) describeAddon(`served guest-note
       id[`${sourceId}:${slug}`] = Number((await owner.getPage(slug, { sourceId }) as { id: number }).id);
     }
     for (const [sourceId, slug, , gone] of PAGES) if (gone) expect(await owner.softDeletePage(slug, { sourceId })).not.toBeNull();
+    for (const [sourceId, slug, , , rederive] of PAGES) {
+      if (!rederive) continue;
+      const pageId = id[`${sourceId}:${slug}`]!;
+      if (rederive === 'purged') expect((await owner.softDeleteDerivedPages([pageId], sourceId)).length).toBe(1);
+      await owner.markNeedsRederive('pages', [String(pageId)], sourceId, null, 'purge: synthetic', rederive === 'purged' ? [String(pageId)] : []);
+      expect(await owner.pageAwaitsRederive(pageId)).toBe(true);
+    }
     await addMember(owner, 'dana-member');
     await setOwner(owner, 'dana-member');
     await addMember(owner, 'alice-example');
@@ -162,12 +176,13 @@ for (const route of ['env', 'config'] as const) describeAddon(`served guest-note
       got[label] = { frame: markIdsOf(out.frame), txn: markIdsOf(out.txn) };
     };
     await ask('readable, one soft-deleted', readable);
-    for (const slug of ['notes/secret', 'notes/bob', 'notes/gone-secret', 'notes/gone-bob']) await ask(slug, [...readable, id[`default:${slug}`]!]);
+    for (const slug of ['notes/secret', 'notes/bob', 'notes/gone-secret', 'notes/gone-bob', 'notes/purged']) await ask(slug, [...readable, id[`default:${slug}`]!]);
     const REFUSED = 'permission_denied:read_out_of_scope';
     const both = (answer: unknown) => ({ frame: answer, txn: answer });
     expect(got).toEqual({
       'readable, one soft-deleted': both([...readable].sort((a, b) => a - b)),
       'notes/secret': both(REFUSED), 'notes/bob': both(REFUSED), 'notes/gone-secret': both(REFUSED), 'notes/gone-bob': both(REFUSED),
+      'notes/purged': both(REFUSED),
     });
   });
 
