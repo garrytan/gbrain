@@ -357,20 +357,41 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
 /// Every client, by client id.
 pub(super) fn all_clients(read: &dyn KvRead) -> Result<Vec<ClientRecord>> {
     let mut rows = Vec::new();
+    each_client(read, &mut |r| {
+        rows.push(r);
+        true
+    })?;
+    Ok(rows)
+}
+
+/// Whether some client matches `pred`; the scan stops at the first match.
+pub(super) fn any_client(read: &dyn KvRead, pred: impl Fn(&ClientRecord) -> bool) -> Result<bool> {
+    let mut hit = false;
+    each_client(read, &mut |r| {
+        hit = pred(&r);
+        !hit
+    })?;
+    Ok(hit)
+}
+
+/// Visit every client in key order until `f` returns `false`.
+fn each_client(read: &dyn KvRead, f: &mut dyn FnMut(ClientRecord) -> bool) -> Result<()> {
     let mut bad = None;
-    scan_prefix(read, &prefix(CLIENT), false, &mut |_, v| {
-        match serde_json::from_slice::<ClientRecord>(v) {
-            Ok(r) => rows.push(r),
+    scan_prefix(
+        read,
+        &prefix(CLIENT),
+        false,
+        &mut |_, v| match serde_json::from_slice::<ClientRecord>(v) {
+            Ok(r) => f(r),
             Err(e) => {
                 bad = Some(StoreError::invalid(format!(
                     "unreadable client record: {e}"
                 )));
-                return false;
+                false
             }
-        }
-        true
-    })?;
-    bad.map_or(Ok(rows), Err)
+        },
+    )?;
+    bad.map_or(Ok(()), Err)
 }
 
 /// The ids of the clients that are not deleted: archived authority a restore refuses.

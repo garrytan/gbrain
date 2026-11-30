@@ -14,10 +14,10 @@
 //! which compares a UUID (`id = $1`, so any case). The `FOR UPDATE` and `FOR SHARE` locks have nothing to wait for
 //! here: the store runs one write transaction at a time.
 
-use super::access_tokens::{TokenRecord, all_tokens, token_key};
-use super::oauth_clients::{all_clients, load_client, put_client};
+use super::access_tokens::{TokenRecord, all_tokens, any_token, token_key};
+use super::oauth_clients::{all_clients, any_client, load_client, put_client};
 use super::*;
-use crate::access_members::all_members;
+use crate::access_members::any_member;
 use crate::env::transaction_clock;
 
 /// Which credential a binding names: an access token (by id text) or an OAuth client (by client_id).
@@ -281,18 +281,14 @@ impl Store {
     /// `hasNonOwnerAccessHolder(ownerMemberId)`: whether anyone besides the owner holds access, that is a member
     /// neither disabled nor removed whose id is not `owner`, an unrevoked token bound to a member other than `owner`,
     /// or an undeleted OAuth client bound to a member other than `owner`. An empty `owner` counts every enabled member.
-    /// Token expiry plays no part, as in the statement. One read snapshot answers all three.
+    /// Token expiry plays no part, as in the statement. One read snapshot answers all three, and each scan stops at
+    /// its first match (the statement's `LIMIT 1`).
     pub fn has_non_owner_access_holder(&self, owner: &str) -> Result<bool> {
         let read = self.read()?;
         let other = |m: &Option<String>| m.as_deref().is_some_and(|m| m != owner);
-        Ok(all_members(&*read)?
-            .iter()
-            .any(|m| m.disabled_at_us.is_none() && m.tombstoned_at_us.is_none() && m.id != owner)
-            || all_tokens(&*read)?
-                .iter()
-                .any(|t| t.revoked_at.is_none() && other(&t.member_id))
-            || all_clients(&*read)?
-                .iter()
-                .any(|c| c.deleted_at.is_none() && other(&c.member_id)))
+        Ok(any_member(&*read, |m| {
+            m.disabled_at_us.is_none() && m.tombstoned_at_us.is_none() && m.id != owner
+        })? || any_token(&*read, |t| t.revoked_at.is_none() && other(&t.member_id))?
+            || any_client(&*read, |c| c.deleted_at.is_none() && other(&c.member_id))?)
     }
 }
