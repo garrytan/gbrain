@@ -118,12 +118,18 @@ const refuseLinked = (dest: string) => {
 };
 /** The live folder's real path; for a folder that is gone (retired, deleted), its real parent plus its name, so its history is still found. */
 const liveReal = (dest: string) => existsSync(dest) ? realpathSync(dest) : existsSync(dirname(dest)) ? join(realpathSync(dirname(dest)), basename(dest)) : dest;
-/** Files in a live skill folder that a version does not keep (dot files, skillopt/, anything not a regular file or folder), up to five. */
+/** What a live skill folder holds that a version does not keep, so undo could not put it back as it was: dot files, skillopt/, anything not a regular file or folder, an empty folder, or a folder narrower than undo recreates it. Up to five. */
 function unkeptFiles(dir: string, kept: ReadonlySet<string>): string[] {
   const extra: string[] = [];
   let seen = 0;
+  const umask = process.umask();
   const walk = (rel: string) => {
-    for (const ent of readdirSync(join(dir, rel), { withFileTypes: true })) {
+    const ents = readdirSync(join(dir, rel), { withFileTypes: true });
+    const mode = statSync(join(dir, rel)).mode & 0o777;
+    const restored = (rel ? 0o777 : 0o755) & ~umask;
+    if (restored & ~mode) extra.push((rel || '.') + '/ (permissions ' + mode.toString(8) + '; undo would make it ' + restored.toString(8) + ')');
+    if (rel && !ents.length) extra.push(rel + '/ (an empty folder)');
+    for (const ent of ents) {
       if (extra.length >= 5) return;
       if (++seen > 4096) { extra.push('(more than 4096 entries)'); return; }
       const p = rel ? join(rel, ent.name) : ent.name;
@@ -189,11 +195,12 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
         out({ schema_version: 1, dismissed: dismiss }, json, 'Candidate ' + dismiss + ' will not be offered again.');
         return;
       }
-      const r = listCandidates(sd.dir, process.env);
+      const r = listCandidates(sd.dir, process.env, new Date(), sd.harness === 'claude-code' || sd.harness === 'codex' ? sd.harness : null);
       const retire = r.kinds.find(k => k.kind === 'retire')!;
       out(r, json, [
         ...r.candidates.map(k => 'retire ' + k.skill + ': not surfaced ' + (k.last_surfaced ? 'since ' + k.last_surfaced : 'in the last ' + k.window) + ' (' + k.command.join(' ') + '; to never offer it again: gbrain skills candidates --dismiss ' + k.id + ')'),
         ...(retire.status === 'checked' ? (r.candidates.length ? [] : ['No skill in ' + sd.dir + ' to retire: each came up in the last ' + RETIRE_IDLE_DAYS + ' days or changed since.']) : ['retire: ' + retire.status + ' (' + retire.reason + '). ' + retire.why + (retire.fix ? ' Run: ' + retire.fix.argv.join(' ') : '')]),
+        ...(retire.status === 'checked' && r.unobservable ? [r.unobservable + ' pinned or hand-only skill' + (r.unobservable === 1 ? ' is' : 's are') + ' never offered: skill loading cannot see whether ' + (r.unobservable === 1 ? 'it is' : 'they are') + ' used.'] : []),
         ...(r.dismissed ? [r.dismissed + ' dismissed candidate' + (r.dismissed === 1 ? '' : 's') + ' not shown.'] : []),
       ].join('\n'));
       return;
@@ -277,21 +284,31 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
     }
     if (sub === 'retire') {
       refuseLinked(dest);
-      assertWritableSkillsDir(sd.dir);
+      const root = assertWritableSkillsDir(sd.dir);
       const held = lockSkill(name, process.env);
       try {
-        if (!existsSync(join(dest, 'SKILL.md'))) throw new SkillCheckError('skill_version_not_found', 'No live skill named ' + name + ' in ' + sd.dir + '.', 'Pass the folder that holds it with --skills-dir; gbrain skills versions ' + name + ' lists what is kept.');
-        const live = realpathSync(dest);
+        const live = join(root, name);
+        const missing = () => new SkillCheckError('skill_version_not_found', 'No live skill named ' + name + ' in ' + sd.dir + '.', 'Pass the folder that holds it with --skills-dir; gbrain skills versions ' + name + ' lists what is kept.');
+        const st = (() => { try { return lstatSync(live); } catch { return null; /* silent-read-ok: a folder that is not there is the missing-skill refusal below */ } })();
+        if (!st) throw missing();
+        refuseLinked(live);
+        if (!st.isDirectory() || !existsSync(join(live, 'SKILL.md'))) throw missing();
         const keptBy = (dir: string) => new Set(skillInventory(dir, { live: true }).files.filter(f => !isOptimizerPath(f.path)).map(f => f.path));
         const refuseUnkept = (dir: string) => { const extra = unkeptFiles(dir, keptBy(dir)); if (extra.length) throw new SkillCheckError('skill_activate_conflict', dest + ' holds files a kept version leaves out, so undo could not put them back: ' + extra.join(', ') + '.', 'Move them out of ' + dest + ' (skillopt/ keeps optimizer history), then retire again.'); };
         refuseUnkept(live);
         const entry = snapshotSkill(name, live, 'retired', process.env);
-        const parked = join(dirname(live), '.' + name + '.gbrain-retired-' + randomBytes(4).toString('hex'));
+        versionFiles(name, entry, process.env);
+        const parked = join(root, '.' + name + '.gbrain-retired-' + randomBytes(4).toString('hex'));
         renameSync(live, parked);
         try {
+          const moved = lstatSync(parked);
+          if (moved.isSymbolicLink() || moved.ino !== st.ino || moved.dev !== st.dev) throw new SkillCheckError('skill_activate_conflict', dest + ' was replaced while gbrain was retiring it.', 'Look at what is in ' + dest + ', then run gbrain skills retire ' + name + ' again.');
           refuseUnkept(parked);
           if (versionHash(withModes(parked, skillInventory(parked, { live: true }).files)) !== entry.inventory_sha256) throw new SkillCheckError('skill_activate_conflict', name + ' at ' + dest + ' changed while gbrain was retiring it.', 'Run gbrain skills retire ' + name + ' again.');
-        } catch (e) { renameSync(parked, live); throw e; }
+        } catch (e) {
+          try { renameSync(parked, live); } catch { throw new SkillCheckError('skill_activate_conflict', name + ' could not be put back at ' + dest + ' after the retire stopped; its files are at ' + parked + '.', 'Move ' + parked + ' back to ' + dest + ' by hand, then run gbrain skills retire ' + name + ' again.'); }
+          throw e;
+        }
         const notes: string[] = [];
         try { rmSync(parked, { recursive: true, force: true }); } catch (e) { notes.push('the retired copy at ' + parked + ' was not fully removed: ' + (e instanceof Error ? e.message : String(e))); }
         let recorded = false; let cursor: string | null = null;

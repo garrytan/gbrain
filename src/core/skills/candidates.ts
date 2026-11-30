@@ -14,6 +14,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseSkillDoc } from './resolver/frontmatter.ts';
+import { parsePins } from './resolver/pinned-block.ts';
 import { resolverHome } from './resolver/paths.ts';
 import { readSurfaced } from './surfaced.ts';
 
@@ -52,12 +53,10 @@ export function dismissCandidate(id: string, env: NodeJS.ProcessEnv, now = new D
 /** Skill names the lane never ranks because the settings put them in front of the agent another way: skills.resolver pinned (per harness too) and pins. */
 function pinnedNames(home: string): Set<string> {
   const out = new Set<string>();
-  let r: { pinned?: unknown; pins?: unknown; per_harness?: unknown } | undefined;
+  let r: { pinned?: unknown; pins?: unknown } | undefined;
   try { r = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'))?.skills?.resolver; } catch { return out; /* silent-read-ok: no readable config pins nothing, and the surfaced record decides */ }
-  const add = (v: unknown) => { if (Array.isArray(v)) for (const s of v) if (typeof s === 'string') out.add(s.split(':').pop()!); };
-  add(r?.pinned);
-  for (const v of Object.values((r?.pins && typeof r.pins === 'object' ? r.pins : {}) as Record<string, unknown>)) add(v);
-  for (const v of Object.values((r?.per_harness && typeof r.per_harness === 'object' ? r.per_harness : {}) as Record<string, { pinned?: unknown }>)) add(v?.pinned);
+  if (Array.isArray(r?.pinned)) for (const s of r.pinned) if (typeof s === 'string') out.add(s.split(':').pop()!);
+  for (const v of Object.values((r?.pins && typeof r.pins === 'object' ? r.pins : {}) as Record<string, unknown>)) for (const p of parsePins(v)) out.add(p.name.split(':').pop()!);
   return out;
 }
 
@@ -78,26 +77,42 @@ function liveSkills(skillsDir: string): { name: string; names: string[]; observa
   });
 }
 
-export function listCandidates(skillsDir: string, env: NodeJS.ProcessEnv, now = new Date()): CandidatesResult {
-  const rec = readSurfaced(resolverHome(env));
+/** skills.resolver from config.json: whether the lane is on for this harness, and the names it pins. */
+function laneConfig(home: string, harness: string | null): { on: boolean; pinned: Set<string> } {
+  let r: { enabled?: unknown; harnesses?: unknown } | undefined;
+  try { r = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'))?.skills?.resolver; } catch { /* silent-read-ok: no readable config means the lane is off, which reads as unavailable */ }
+  return { on: !!harness && r?.enabled === true && Array.isArray(r.harnesses) && r.harnesses.includes(harness), pinned: pinnedNames(home) };
+}
+
+/** harness: the harness that loads skillsDir (claude-code or codex); without one, or with its lane off, retire reads unavailable. */
+export function listCandidates(skillsDir: string, env: NodeJS.ProcessEnv, now = new Date(), harness: string | null = null): CandidatesResult {
+  const home = resolverHome(env);
+  const lane = laneConfig(home, harness);
+  const rec = readSurfaced(home);
+  const watched = harness ? rec?.harnesses[harness] : undefined;
+  const STALE_DAYS = 7;
   const dismissed = readDismissed(env);
   const cutoff = now.getTime() - RETIRE_IDLE_DAYS * 86_400_000;
   let retire: KindStatus;
   const candidates: Candidate[] = [];
   let hidden = 0;
   let unobservable = 0;
-  if (!rec) retire = { kind: 'retire', status: 'unavailable', reason: 'no_surfaced_record', why: 'gbrain notices which skills come up only while per-message skill loading is on (Claude Code or Codex).', fix: { argv: ['gbrain', 'setup', 'claude-code', '--skill-loading', 'resolve'] } };
-  else if (Date.parse(rec.since) > cutoff) retire = { kind: 'retire', status: 'partial', reason: 'window_not_covered', why: 'gbrain has seen ' + Math.max(0, Math.floor((now.getTime() - Date.parse(rec.since)) / 86_400_000)) + ' of the ' + RETIRE_IDLE_DAYS + ' days it needs (since ' + rec.since + '); ask again later.' };
+  const setup = { argv: ['gbrain', 'setup', harness === 'codex' ? 'codex' : 'claude-code', '--skill-loading', 'resolve'] };
+  if (!harness) retire = { kind: 'retire', status: 'unavailable', reason: 'harness_unknown', why: 'gbrain needs to know which harness loads ' + skillsDir + ' to tell whether its skills come up; pass --harness claude-code or --harness codex.' };
+  else if (!lane.on) retire = { kind: 'retire', status: 'unavailable', reason: 'skill_loading_off', why: 'gbrain notices which skills come up only while per-message skill loading is on for ' + harness + '.', fix: setup };
+  else if (!rec || !watched) retire = { kind: 'retire', status: 'unavailable', reason: 'no_surfaced_record', why: 'skill loading for ' + harness + ' has not recorded a surfaced skill yet.' };
+  else if (Date.parse(watched.since) > cutoff) retire = { kind: 'retire', status: 'partial', reason: 'window_not_covered', why: 'gbrain has seen ' + Math.max(0, Math.floor((now.getTime() - Date.parse(watched.since)) / 86_400_000)) + ' of the ' + RETIRE_IDLE_DAYS + ' days it needs for ' + harness + ' (since ' + watched.since + '); ask again later.' };
+  else if (Date.parse(watched.last) < now.getTime() - STALE_DAYS * 86_400_000) retire = { kind: 'retire', status: 'partial', reason: 'record_stale', why: 'skill loading for ' + harness + ' last recorded a skill on ' + watched.last + ', so gbrain cannot tell which skills came up since.' };
   else {
     retire = { kind: 'retire', status: 'checked' };
-    const pinned = pinnedNames(resolverHome(env));
+    const pinned = lane.pinned;
     for (const s of liveSkills(skillsDir)) {
       if (!s.observable || s.names.some(n => pinned.has(n))) { unobservable++; continue; }
       const last = s.names.map(n => rec.skills[n]?.last).filter((d): d is string => !!d).sort().at(-1) ?? null;
-      if (Math.max(Date.parse(last ?? rec.since), Date.parse(rec.since), s.changed.getTime()) > cutoff) continue;
+      if (Math.max(Date.parse(last ?? watched.since), Date.parse(watched.since), s.changed.getTime()) > cutoff) continue;
       const id = createHash('sha256').update('retire\0' + s.dir + '\0' + (last ?? 'never')).digest('hex').slice(0, 16);
       if (dismissed[id]) { hidden++; continue; }
-      candidates.push({ id, kind: 'retire', skill: s.name, dir: s.dir, count: 0, window: RETIRE_IDLE_DAYS + 'd', last_surfaced: last, evidence: [], suggested_name: s.name, command: ['gbrain', 'skills', 'retire', s.name, '--skills-dir', skillsDir] });
+      candidates.push({ id, kind: 'retire', skill: s.name, dir: s.dir, count: 0, window: RETIRE_IDLE_DAYS + 'd', last_surfaced: last, evidence: [], suggested_name: s.name, command: ['gbrain', 'skills', 'retire', s.name, '--skills-dir', skillsDir, '--harness', harness] });
     }
   }
   const kinds: KindStatus[] = CANDIDATE_KINDS.map(k => k === 'retire' ? retire : { kind: k, status: 'not_checked', reason: 'not_in_this_release' });

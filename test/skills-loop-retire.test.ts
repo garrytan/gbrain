@@ -122,6 +122,30 @@ describe('retire', () => {
     }
   });
 
+  test('refuses when the kept copy of a file is damaged, so the live skill is never removed without a good copy', () => {
+    const { root, env, userSkills } = sandbox();
+    const live = liveWithScript(root, env, userSkills);
+    const blobs = join(versionsRoot(env), 'pack-list', 'blobs');
+    for (const b of readdirSync(blobs)) writeFileSync(join(blobs, b), 'damaged');
+    expect(j(cli(env, ['skills', 'retire', 'pack-list', '--skills-dir', userSkills, '--json'], root)).code).toBe('skill_version_not_found');
+    expect(existsSync(join(live, 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(live, 'scripts', 'list.sh'))).toBe(true);
+  });
+
+  test('refuses a folder undo could not recreate as it was: one narrower than undo makes it, or an empty one', () => {
+    const { root, env, userSkills } = sandbox();
+    const live = liveWithScript(root, env, userSkills);
+    chmodSync(join(live, 'scripts'), 0o700);
+    const narrow = j(cli(env, ['skills', 'retire', 'pack-list', '--skills-dir', userSkills, '--json'], root));
+    expect(narrow.code).toBe('skill_activate_conflict');
+    expect(narrow.message).toContain('scripts/ (permissions 700');
+    chmodSync(join(live, 'scripts'), 0o755);
+    mkdirSync(join(live, 'notes'));
+    const empty = j(cli(env, ['skills', 'retire', 'pack-list', '--skills-dir', userSkills, '--json'], root));
+    expect(empty.message).toContain('notes/ (an empty folder)');
+    expect(existsSync(join(live, 'SKILL.md'))).toBe(true);
+  });
+
   test('refuses a live skill folder that is a symlink, leaving it and where it points alone', () => {
     const { root, env, userSkills } = sandbox();
     const elsewhere = skill(join(root, 'installed'), 'pack-list');
@@ -132,27 +156,38 @@ describe('retire', () => {
 });
 
 describe('candidates', () => {
-  const surfacedSince = (home: string, since: Date, skills: Record<string, string> = {}) => {
+  const day = (daysAgo: number) => new Date(Date.now() - daysAgo * DAY).toISOString().slice(0, 10);
+  /** A surfaced record whose claude-code lane started sinceDays ago and last wrote lastDays ago, with skill marks. */
+  const surfacedSince = (home: string, sinceDays: number, skills: Record<string, number> = {}, lastDays = 0, harness = 'claude-code') => {
     mkdirSync(home, { recursive: true });
-    writeFileSync(join(home, 'skill-surfaced.json'), JSON.stringify({ skill_surfaced: 1, since: since.toISOString().slice(0, 10), skills: Object.fromEntries(Object.entries(skills).map(([k, v]) => [k, { last: v, days: 1 }])) }));
+    writeFileSync(join(home, 'skill-surfaced.json'), JSON.stringify({ skill_surfaced: 1, since: day(sinceDays), harnesses: { [harness]: { since: day(sinceDays), last: day(lastDays) } }, skills: Object.fromEntries(Object.entries(skills).map(([k, v]) => [k, { last: day(v), days: 1 }])) }));
   };
+  const laneOn = (home: string, resolver: Record<string, unknown> = {}, harnesses = ['claude-code']) => { mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'config.json'), JSON.stringify({ skills: { resolver: { enabled: true, harnesses, ...resolver } } })); };
   const old = (dir: string, daysAgo: number) => { const t = new Date(Date.now() - daysAgo * DAY); utimesSync(join(dir, 'SKILL.md'), t, t); };
+  const retireKind = (r: ReturnType<typeof listCandidates>) => r.kinds.find(k => k.kind === 'retire')!;
 
-  test('without a surfaced record it says retire cannot be checked and offers nothing', () => {
-    const { env, userSkills } = sandbox();
+  test('says why retire cannot be checked (no harness, skill loading off, no record, a record from another harness) and offers nothing', () => {
+    const { env, userSkills, home } = sandbox();
     old(skill(userSkills, 'pack-list'), 90);
-    const r = listCandidates(userSkills, env);
+    expect(retireKind(listCandidates(userSkills, env))).toMatchObject({ status: 'unavailable', reason: 'harness_unknown' });
+    surfacedSince(home, 60, {}, 0, 'codex');
+    expect(retireKind(listCandidates(userSkills, env, new Date(), 'claude-code'))).toMatchObject({ status: 'unavailable', reason: 'skill_loading_off', fix: { argv: ['gbrain', 'setup', 'claude-code', '--skill-loading', 'resolve'] } });
+    laneOn(home);
+    const r = listCandidates(userSkills, env, new Date(), 'claude-code');
     expect(r.status).toBe('unavailable');
-    expect(r.kinds.find(k => k.kind === 'retire')).toMatchObject({ status: 'unavailable', reason: 'no_surfaced_record' });
+    expect(retireKind(r)).toMatchObject({ status: 'unavailable', reason: 'no_surfaced_record' });
     expect(r.candidates).toEqual([]);
   });
 
-  test('with under 30 days of record it is partial and offers nothing', () => {
+  test('with under 30 days of record, or a record the lane stopped writing, it is partial and offers nothing', () => {
     const { env, userSkills, home } = sandbox();
     old(skill(userSkills, 'pack-list'), 90);
-    surfacedSince(home, new Date(Date.now() - 10 * DAY));
-    const r = listCandidates(userSkills, env);
-    expect(r.kinds.find(k => k.kind === 'retire')).toMatchObject({ status: 'partial', reason: 'window_not_covered' });
+    laneOn(home);
+    surfacedSince(home, 10);
+    expect(retireKind(listCandidates(userSkills, env, new Date(), 'claude-code'))).toMatchObject({ status: 'partial', reason: 'window_not_covered' });
+    surfacedSince(home, 60, {}, 20);
+    const r = listCandidates(userSkills, env, new Date(), 'claude-code');
+    expect(retireKind(r)).toMatchObject({ status: 'partial', reason: 'record_stale' });
     expect(r.candidates).toEqual([]);
   });
 
@@ -164,16 +199,17 @@ describe('candidates', () => {
     const elsewhere = skill(join(root, 'installed'), 'linked-one');
     old(elsewhere, 90);
     symlinkSync(elsewhere, join(userSkills, 'linked-one'));
-    surfacedSince(home, new Date(Date.now() - 60 * DAY), { 'meeting-prep': new Date(Date.now() - 2 * DAY).toISOString().slice(0, 10) });
-    const r = j(cli(env, ['skills', 'candidates', '--skills-dir', userSkills, '--json'], root));
+    laneOn(home);
+    surfacedSince(home, 60, { 'meeting-prep': 2 });
+    const r = j(cli(env, ['skills', 'candidates', '--skills-dir', userSkills, '--harness', 'claude-code', '--json'], root));
     expect(r.status).toBe('partial');
     expect(r.kinds.filter((k: { status: string }) => k.status === 'not_checked').map((k: { kind: string }) => k.kind)).toEqual(['repeat_task', 'repasted_context', 'correction', 'cue', 'evolve']);
     expect(r.candidates.map((c: { kind: string; skill: string }) => [c.kind, c.skill])).toEqual([['retire', 'pack-list']]);
     const c = r.candidates[0];
-    expect(c.command).toEqual(['gbrain', 'skills', 'retire', 'pack-list', '--skills-dir', userSkills]);
+    expect(c.command).toEqual(['gbrain', 'skills', 'retire', 'pack-list', '--skills-dir', userSkills, '--harness', 'claude-code']);
     expect(c.id).toMatch(/^[0-9a-f]{16}$/);
     expect(cli(env, ['skills', 'candidates', '--dismiss', c.id, '--skills-dir', userSkills, '--json'], root).code).toBe(0);
-    const after = j(cli(env, ['skills', 'candidates', '--skills-dir', userSkills, '--json'], root));
+    const after = j(cli(env, ['skills', 'candidates', '--skills-dir', userSkills, '--harness', 'claude-code', '--json'], root));
     expect(after.candidates).toEqual([]);
     expect(after.dismissed).toBe(1);
     expect(cli(env, ['skills', 'candidates', '--dismiss', 'not-an-id', '--skills-dir', userSkills, '--json'], root).code).toBe(2);
@@ -185,33 +221,36 @@ describe('candidates', () => {
     write('pack-list', ['name: packing_list']);
     write('deploy-widget', ['name: deploy-widget']);
     write('slash-only', ['name: slash-only', 'disable-model-invocation: true']);
+    write('briefing', ['name: briefing']);
     write('idle-one', ['name: idle-one']);
-    surfacedSince(home, new Date(Date.now() - 60 * DAY), { packing_list: new Date(Date.now() - DAY).toISOString().slice(0, 10) });
-    writeFileSync(join(home, 'config.json'), JSON.stringify({ skills: { resolver: { pinned: ['deploy-widget'] } } }));
-    const r = listCandidates(userSkills, env);
+    surfacedSince(home, 60, { packing_list: 1 });
+    laneOn(home, { pinned: ['deploy-widget'], pins: { 'claude-code-user': [{ name: 'briefing' }] } });
+    const r = listCandidates(userSkills, env, new Date(), 'claude-code');
     expect(r.candidates.map(c => c.skill)).toEqual(['idle-one']);
-    expect(r.unobservable).toBe(2);
+    expect(r.unobservable).toBe(3);
   });
 
-  test('two lanes marking different skills at once both land', async () => {
+  test('two lanes marking different skills at once both land, and each harness keeps its own window', async () => {
     const { home } = sandbox();
     mkdirSync(home, { recursive: true });
-    await noteSurfaced(home, ['seed'], new Date('2026-11-01T10:00:00Z'));
-    await Promise.all([noteSurfaced(home, ['a'], new Date('2026-11-02T10:00:00Z')), noteSurfaced(home, ['b'], new Date('2026-11-02T10:00:00Z'))]);
-    expect(Object.keys(readSurfaced(home)!.skills).sort()).toEqual(['a', 'b', 'seed']);
+    await noteSurfaced(home, ['seed'], 'claude-code', new Date('2026-11-01T10:00:00Z'));
+    expect(await Promise.all([noteSurfaced(home, ['a'], 'claude-code', new Date('2026-11-02T10:00:00Z')), noteSurfaced(home, ['b'], 'codex', new Date('2026-11-02T10:00:00Z'))])).toEqual([true, true]);
+    const rec = readSurfaced(home)!;
+    expect(Object.keys(rec.skills).sort()).toEqual(['a', 'b', 'seed']);
+    expect(rec.harnesses).toEqual({ 'claude-code': { since: '2026-11-01', last: '2026-11-02' }, codex: { since: '2026-11-02', last: '2026-11-02' } });
   });
 
   test('the surfaced record marks each skill once a day and counts the days', async () => {
     const { home } = sandbox();
     mkdirSync(home, { recursive: true });
     const d1 = new Date('2026-11-01T10:00:00Z');
-    expect(await noteSurfaced(home, ['pack-list', 'meeting-prep'], d1)).toBe(true);
-    expect(await noteSurfaced(home, ['pack-list'], new Date('2026-11-01T20:00:00Z'))).toBe(false);
-    expect(await noteSurfaced(home, ['pack-list'], new Date('2026-11-03T08:00:00Z'))).toBe(true);
-    expect(readSurfaced(home)).toEqual({ skill_surfaced: 1, since: '2026-11-01', skills: { 'pack-list': { last: '2026-11-03', days: 2 }, 'meeting-prep': { last: '2026-11-01', days: 1 } } });
+    expect(await noteSurfaced(home, ['pack-list', 'meeting-prep'], 'claude-code', d1)).toBe(true);
+    expect(await noteSurfaced(home, ['pack-list'], 'claude-code', new Date('2026-11-01T20:00:00Z'))).toBe(false);
+    expect(await noteSurfaced(home, ['pack-list'], 'claude-code', new Date('2026-11-03T08:00:00Z'))).toBe(true);
+    expect(readSurfaced(home)!.skills).toEqual({ 'pack-list': { last: '2026-11-03', days: 2 }, 'meeting-prep': { last: '2026-11-01', days: 1 } });
     writeFileSync(join(home, 'skill-surfaced.json'), 'not json');
     expect(readSurfaced(home)).toBeNull();
-    expect(await noteSurfaced(home, ['pack-list'], new Date('2026-11-04T08:00:00Z'))).toBe(true);
+    expect(await noteSurfaced(home, ['pack-list'], 'claude-code', new Date('2026-11-04T08:00:00Z'))).toBe(true);
     expect(readSurfaced(home)!.since).toBe('2026-11-04');
   });
 });

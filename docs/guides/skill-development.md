@@ -185,7 +185,7 @@ gbrain skills activate weekly-report --skills-dir ~/.claude/skills  # replaces t
 gbrain skills undo weekly-report --skills-dir ~/.claude/skills      # puts the previous version back
 gbrain skills versions weekly-report --skills-dir ~/.claude/skills --json
 
-gbrain skills candidates --skills-dir ~/.claude/skills --json      # skills worth retiring
+gbrain skills candidates --skills-dir ~/.claude/skills --harness claude-code --json   # skills worth retiring
 gbrain skills retire weekly-report --skills-dir ~/.claude/skills    # keeps it as a version, then removes it
 gbrain skills undo weekly-report --skills-dir ~/.claude/skills      # brings a retired skill back
 ```
@@ -269,22 +269,28 @@ draft.
 `retired` in `gbrain skills versions`), then removes its folder, and logs one
 save line (event `deleted`, saver `gbrain-retire`). `gbrain skills undo <name>`
 puts it back byte for byte. Retire refuses a folder that is a symlink, and a
-folder holding files a version leaves out (dot files, a `skillopt/` optimizer
-history), naming them, because undo could not put those back: move them out
-first. It never runs by itself.
+folder undo could not put back as it was, naming what is in the way: files a
+version leaves out (dot files, a `skillopt/` optimizer history), an empty
+folder, or a folder with narrower permissions than undo would give it. Move
+those out or widen them first. It also refuses, leaving the skill in place,
+when the kept copy of any file no longer matches. It never runs by itself.
 
 **Candidates.** `gbrain skills candidates --json` lists what the skill loop
 offers to change, from local records only. This release checks one kind,
-`retire`: a live skill in the folder that per-message skill loading
-(`gbrain setup claude-code --skill-loading resolve`, or codex) has not surfaced
-for 30 days, counted from the later of its last surface, the day gbrain started
+`retire`: a live skill in the folder that per-message skill loading for the
+harness named by `--harness` (`gbrain setup claude-code --skill-loading resolve`,
+or codex) has not surfaced for 30 days, counted from the later of its last surface, the day gbrain started
 recording and its SKILL.md's last change, under its folder or frontmatter name.
 A pinned skill, or one only a person invokes (`disable-model-invocation: true`,
 `eligible: false`), never comes up through skill loading, so it is never offered
 (`unobservable` counts them). The loading lane records only skill
 names and the day, in `GBRAIN_HOME/.gbrain/skill-surfaced.json`, never what you
-typed. Without that record the retire kind reads `unavailable`, and with under
-30 days of it `partial`, so an empty list there is not "nothing to retire". The
+typed, and the days it watched each harness. Without a harness, with skill
+loading off for it (`skill_loading_off`, with the setup command to run) or with
+no record from it, the retire kind reads `unavailable`. With under 30 days of
+record (`window_not_covered`), or none written in the last 7 days
+(`record_stale`), it reads `partial`. Either way an empty list is not "nothing
+to retire". The
 other kinds (`repeat_task`, `repasted_context`, `correction`, `cue`, `evolve`)
 read `not_checked` until a later release. `--dismiss <id>` never offers that
 candidate again.
