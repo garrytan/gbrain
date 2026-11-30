@@ -8,12 +8,14 @@
  * writes end in `busy`, a child that is gone or an epoch that moved ends the rerun: all leave the sample inconclusive.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { requestSignal, withRequestSignal } from '../src/core/request-signal.ts';
 import { readAllFaults } from '../src/shadow/ledger.ts';
+import { buildEvidenceStatus } from '../src/shadow/evidence.ts';
+import { evaluateReadiness } from '../src/core/engine-swap/readiness.ts';
 import { ShadowSupervisor } from '../src/shadow/supervisor.ts';
 import { makeAskHandler } from '../src/shadow/checks.ts';
 import { ensureEpoch } from '../src/shadow/evidence-epoch.ts';
@@ -140,6 +142,32 @@ describe('the barrier', () => {
     expect(timers).toBeGreaterThan(5);
     expect(turns).toBeGreaterThan(5);
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('a privacy-filtered read compared while an unrelated write is pending', () => {
+  test('a clean but incomplete privacy check is not stale: its rerun runs once the write is applied, and a rerun that matches settles the privacy question, so a healthy brain still passes criterion 6', async () => {
+    const hold = gate();
+    const rig = await startRig({ primary: engine, store: { replaceRelationRows: async (_i, relation, _g, k) => { rig.applied.push({ relation: String(relation), keys: (k as unknown[]).length }); await hold.wait; return { upserted: 0, deleted: 1, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} }; } } });
+    rigs.push(rig);
+    const opts = { limit: 100, excludePrivate: true };
+    let calls = 0; // the sample: the primary's rows plus one row with no page identity, which the privacy check cannot judge; the rerun: the primary's rows
+    rig.rust.listPages = async () => { const own = await engine.listPages(opts as never); return ++calls === 1 ? [...own, { title: 'no page identity' }] : own; };
+    await rig.settled();
+    rig.attached.follower!.publish(batch(1, [{ kind: 'rows', relation: 'config', selector: { key: 'x' }, before_keys: keys(1) }]));
+    await until(() => rig.applied.length === 1); // committed, and held unapplied
+    await sleep(5);
+    await rig.engine.listPages(opts as never); // captured after that commit: the comparison is lagged
+    await until(() => rig.pending().length === 1);
+    expect(rig.pending()[0]).toMatchObject({ outcome: 'inconclusive', reason: 'privacy_check_incomplete', private_read: true });
+    hold.open();
+    const [row] = await rows(rig);
+    expect(row).toMatchObject({ outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: 'diff', rerun: 'matched' });
+    const evidence = buildEvidenceStatus({ dir: rig.dir });
+    expect(evidence.privacy_diverged).toBe(0);
+    expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(0);
+    const epoch = JSON.parse(readFileSync(join(rig.dir, 'evidence', 'epoch.json'), 'utf8')) as { epoch_id: string; started_at: string };
+    expect(evaluateReadiness({ epoch_id: epoch.epoch_id, epoch_started_at: epoch.started_at, ...evidence }).criteria.find((c) => c.n === 6)).toMatchObject({ state: 'pass' });
   });
 });
 

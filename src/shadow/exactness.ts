@@ -60,7 +60,8 @@ export function exactnessArm(op: string): ExactnessArm | null {
 
 /**
  * A mismatch on an exactness comparison is `stale` only when the child's follower held committed work older than the
- * read that it had not applied yet (`lagged`); otherwise it is `inconclusive`. The original mismatch stays in
+ * read that it had not applied yet (`lagged`); otherwise it is `inconclusive`. A read under the read policy whose privacy
+ * check did not judge every extra Rust row is never `stale` (child.ts `judge`): it stays `inconclusive`. The original mismatch stays in
  * `mismatch`. Neither is successful coverage. An inconclusive sample gets one stable rerun (child.ts, checks.ts): a rerun
  * that still differs is `diff`, one that matches closes it as unsuccessful, and one that could not run stays unexplained
  * (evidence.ts). Matches, errors and comparisons outside the table pass through unchanged.

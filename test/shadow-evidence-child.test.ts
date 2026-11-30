@@ -233,6 +233,76 @@ describe('stale and inconclusive mismatches', () => {
     await runChild(dir, [read('findByTitleFuzzy', ['t'], rows(['a', 'b']))], { openEngine: () => engineOf({ findByTitleFuzzy: async () => rows(['b', 'a']) }) as never });
     expect(ledgerRows(dir).map((r) => [r.outcome, r.mismatch])).toEqual([['inconclusive', 'order_diff']]);
   });
+
+  /**
+   * A privacy-filtered read compared while an unrelated write is pending. The review finding (p20 outside voice, finding 3):
+   * "A pending unrelated write can book a privacy-filtered mismatch (for example an extra getTags row under excludePrivate)
+   * as stale, and stale settles the privacy check. The mechanism is on master (any pending follower work marks a read lagged);
+   * this PR's `behind` flag widens the window. Raised with the owner; follow-up: an incomplete privacy check never settles as stale."
+   * Returns the ledger rows, the evidence and criterion 6 (no privacy_diverged).
+   */
+  async function laggedPrivate(lines: (at: number) => string[], rust: Record<string, unknown>, privacy?: { verdict: string; complete: boolean }) {
+    const dir = seeded();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let reached!: () => void;
+    const compared = new Promise<void>((resolve) => { reached = resolve; });
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, ...BASE,
+      writeControl: (l) => {
+        const m = JSON.parse(l) as { t?: string; id?: number; session?: string; kind?: string };
+        if (m.t === 'ask' && m.kind === 'privacy' && privacy) input.write(JSON.stringify({ t: 'answer', id: m.id, session: m.session ?? '', ok: true, value: privacy }) + '\n');
+      },
+      openEngine: () => engineOf({
+        storeFor: async () => ({ replaceRelationRows: async () => { await held; return RESULT; } }), // the unrelated write stays pending
+        ...Object.fromEntries(Object.entries(rust).map(([op, value]) => [op, async () => { reached(); return value; }])),
+      }) as never,
+    });
+    input.write(JSON.stringify({ t: 'apply', seq: 1, committed_at: Date.parse('2026-11-23T00:00:10Z'), relation: 'pages', generation: 1, keys: [], rows: [], digests: [] }) + '\n');
+    for (const l of lines(Date.parse('2026-11-23T00:00:20Z'))) input.write(l); // captured after the pending write was committed
+    await compared;
+    for (let i = 0; i < 5; i++) await tick();
+    release();
+    input.end();
+    await done;
+    // The epoch is dated to the reads' day: the fold reads only the ledger days of the epoch.
+    const evidence = buildEvidenceStatus({ dir, now: new Date('2026-11-24T00:00:00Z'), epoch: { ...manifest(dir), started_at: '2026-11-23T00:00:00.000Z' } as never });
+    const verdict = evaluateReadiness({ epoch_id: manifest(dir).epoch_id, epoch_started_at: '2026-11-23T00:00:00.000Z', ...evidence }, new Date('2026-11-24T00:00:00Z'));
+    return { rows: ledgerRows(dir), evidence, criterion6: verdict.criteria.find((c) => c.n === 6)! };
+  }
+  const privateRead = (op: string, args: unknown[], result: unknown) => (at: number) => [JSON.stringify({ t: 'read', id: 1, sid: 's1', at, op, primary_ms: 2, args: encodeValue(args), result: encodeValue(result) }) + '\n'];
+
+  test('a privacy-filtered read whose privacy check is clean but incomplete is never booked stale, so it never settles the privacy question: criterion 6 stays open', async () => {
+    // The finding's own example: Rust shows an extra tag under excludePrivate. A tag has no page identity, so the check cannot judge it.
+    const { rows, evidence, criterion6 } = await laggedPrivate(privateRead('getTags', ['p', { excludePrivate: true }], ['a']), { getTags: ['a', 'x'] });
+    expect(criterion6.state).not.toBe('pass'); // before the fix: pass, with zero privacy_diverged
+    expect(evidence.privacy_diverged).toBeUndefined();
+    expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(1);
+    expect(rows.map((r) => [r.op, r.outcome, r.reason, r.mismatch, r.private_read])).toEqual([['getTags', 'inconclusive', 'privacy_check_incomplete', 'diff', true]]);
+    expect(rows[0]!.rerun).toMatch(/^skipped:/); // its rerun could not run here, so the sample stays unresolved
+  });
+
+  test('the same for a page list whose extra Rust row the serving process could not fully judge', async () => {
+    const page = { page_id: 1, source_id: 's', slug: 'a' };
+    const { rows, evidence, criterion6 } = await laggedPrivate(privateRead('listPages', [{ excludePrivate: true }], [page]), { listPages: [page, { page_id: 2, source_id: 's', slug: 'extra' }] }, { verdict: 'clean', complete: false });
+    expect(criterion6.state).not.toBe('pass');
+    expect(evidence.privacy_diverged).toBeUndefined();
+    expect(rows.map((r) => [r.op, r.outcome, r.reason, r.mismatch])).toEqual([['listPages', 'inconclusive', 'privacy_check_incomplete', 'diff']]);
+  });
+
+  test('a lagged privacy-filtered read whose privacy check completed clean is still stale and settles the question', async () => {
+    const page = { page_id: 1, source_id: 's', slug: 'a' };
+    const { rows, evidence, criterion6 } = await laggedPrivate(privateRead('listPages', [{ excludePrivate: true }], [page]), { listPages: [page, { page_id: 2, source_id: 's', slug: 'extra' }] }, { verdict: 'clean', complete: true });
+    expect(rows.map((r) => [r.op, r.outcome, r.reason, r.mismatch])).toEqual([['listPages', 'stale', undefined, 'diff']]);
+    expect(evidence.privacy_diverged).toBe(0);
+    expect(criterion6.state).toBe('pass');
+  });
+
+  test('a lagged read that did not ask for the read policy is still stale', async () => {
+    const { rows } = await laggedPrivate(privateRead('getTags', ['p'], ['a']), { getTags: ['a', 'x'] });
+    expect(rows.map((r) => [r.op, r.outcome, r.reason, r.mismatch, r.private_read])).toEqual([['getTags', 'stale', undefined, 'diff', undefined]]);
+  });
 });
 
 describe('collation_order', () => {
