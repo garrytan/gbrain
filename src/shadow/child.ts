@@ -336,6 +336,12 @@ function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedge
   return held.slice(-SHADOW_PRIVATE_DIRTY_HOLD_ROWS);
 }
 
+/** The open can run for a long time on the addon's own threads while this loop is free: heartbeat meanwhile, so the supervisor's watchdog sees a live child. This proves the loop is alive, not that the repair advances. */
+async function openWithHeartbeat(open: () => Promise<OpenedStore>, deps: ShadowChildDeps): Promise<OpenedStore> {
+  const beat = setInterval(() => { try { deps.writeControl('{"t":"hb"}\n'); } catch { /* parent gone */ } }, deps.heartbeatMs ?? SHADOW_HEARTBEAT_MS);
+  try { return await open(); } finally { clearInterval(beat); }
+}
+
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
 export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): Promise<number> {
   const now = deps.now ?? Date.now;
@@ -361,10 +367,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const epochNow = childEpoch(shadowDir, deps, load, deleted, isClient, now);
   const curEpoch = (): string | null => epochNow()?.epoch_id ?? null;
   const recordRustError = internalErrorRecorder(shadowDir, () => epochNow()?.epoch_id ?? null, now);
-  // The open can run for a long time on the addon's own threads while this loop is free: say so, so the supervisor's watchdog sees a live child. This proves the loop is alive, not that the repair advances.
-  const openBeat = setInterval(() => { try { deps.writeControl('{"t":"hb"}\n'); } catch { /* parent gone */ } }, deps.heartbeatMs ?? SHADOW_HEARTBEAT_MS);
-  let opened: OpenedStore;
-  try { opened = await openRustStore(shadowDir, deps, load, deleted, recordRustError); } finally { clearInterval(openBeat); }
+  const opened = await openWithHeartbeat(() => openRustStore(shadowDir, deps, load, deleted, recordRustError), deps);
   if (opened.openTimedOut) { deps.exit?.(SHADOW_CHILD_EXIT_OPEN_TIMEOUT); return 0; } // the exit status is the signal: it needs no pipe and no file
   engine = opened.engine;
   unavailable = opened.unavailable;

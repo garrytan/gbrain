@@ -66,5 +66,5 @@ export function appendCallRecord(shadowDir: string, r: CallRecord): void {
     const dir = join(shadowDir, 'calls');
     try { mkdirSync(dir, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return; } // not recursive: a deleted shadow directory stays deleted
     appendFileSync(join(dir, `${r.ts.slice(0, 10)}.jsonl`), JSON.stringify(clean) + '\n', { mode: 0o600 });
-  } catch { /* a diagnostic: never fails or delays the call it describes */ }
+  } catch { /* a diagnostic: never fails or delays the call it describes */ } // silent-read-ok: a write of a diagnostic record, not a read; a failure must not change the call
 }
