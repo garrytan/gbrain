@@ -32,7 +32,7 @@ import {
 } from '../shadow/seed.ts';
 import { seedStatus, shadowStatusDocument } from '../shadow/status-document.ts';
 import { installWriterHooks, primaryTakesWriterHooks, removeWriterHooks } from '../shadow/writer-hooks.ts';
-import { installCaptureHooks, readCaptureManifest, removeCaptureHooks } from '../shadow/capture-hooks.ts';
+import { installCaptureHooks, removeCaptureHooks } from '../shadow/capture-hooks.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown, writeProvisionalReport } from '../shadow/report.ts';
 import {
   brainIdentity, DEFAULT_SHADOW_QUEUE_BOUND, DEFAULT_SHADOW_SAMPLE_RATE, DEFAULT_SHADOW_WRITE_SAMPLE_RATE, readShadowState, writeSampleRate, shadowBrainKey, shadowDirFor, shadowStatePath,
@@ -427,12 +427,21 @@ async function start(
       out(`Hooked ${tables.length} brain tables to record which connections write (swap eligibility).`);
       // The write capture (capture-hooks.ts): what lets a Postgres brain compare writes without holding one. A server or role that cannot take
       // it leaves write samples uncomparable (`capture_unavailable`) and shadow mode on; nothing is left half-installed.
-      // With no write sampled, no capture: a restart at rate 0 removes one an earlier start left.
-      try {
-        if (o.writeSampleRate > 0) {
-          const captured = await installCaptureHooks(primary, brain.dir);
-          out(`Capturing changes to ${captured.length} brain tables for write comparisons (every writer runs the capture triggers; stop removes them).`);
-        } else if (readCaptureManifest(brain.dir)) await removeCaptureHooks(primary, brain.dir);
+      // No capture unless writes are sampled AND the store is seeded: only a seeded shadow's serving process compares writes and trims the capture
+      // (attach.ts), so a capture on an unseeded one would copy page bodies with nothing deleting them. Otherwise any capture the catalog has goes,
+      // whatever the manifest says, and a removal that fails stops the start: it must not report shadow mode on with a capture nothing trims.
+      const captures = o.writeSampleRate > 0 && seed?.digests === true;
+      if (!captures) {
+        try { await removeCaptureHooks(primary, brain.dir); } catch (e) {
+          const code = (e as { code?: unknown })?.code;
+          err(`engine shadow: capture_remove_failed (${typeof code === 'string' ? code : 'unknown'}): a write capture is on this brain and could not be removed, so shadow mode stays off.`);
+          err('Fix: run it again when no long transaction holds a capture table, as the database role that owns the brain tables.');
+          return 3;
+        }
+        if (o.writeSampleRate > 0) err('engine shadow: the Rust store is not seeded, so writes are not captured or compared until it is (stop, seed, start again).');
+      } else try {
+        const captured = await installCaptureHooks(primary, brain.dir);
+        out(`Capturing changes to ${captured.length} brain tables for write comparisons (every writer runs the capture triggers; stop removes them).`);
       } catch (e) {
         const code = (e as { code?: unknown })?.code;
         err(`engine shadow: capture_unavailable (${typeof code === 'string' ? code : 'unknown'}): write comparisons stay uncomparable on this brain; reads and swap eligibility are unchanged.`);
