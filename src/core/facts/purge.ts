@@ -307,8 +307,9 @@ export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages
       WHERE source_id=$1 AND id=$2`, [sourceId, page.id, compiled, timeline, hash]));
     out.rewritten.push(page.slug);
   }
-  // The shadow write capture copied each rewritten page's old body, purged rows included: those copies go in this transaction (nothing without a capture).
-  if (out.rewritten.length) await scrubCapturedPages(tx, sourceId, out.rewritten, pages.filter(p => out.rewritten.includes(p.slug)).map(p => p.page_id));
+  // The shadow write capture copied each affected page's old bodies, purged rows included: those copies go in this transaction (nothing without a
+  // capture). Every affected page, rewritten or not: an earlier edit may have dropped the row from the live body while its old body stays captured.
+  await scrubCapturedPages(tx, sourceId, pages.map(p => p.slug), pages.map(p => p.page_id));
   return out;
 }
 
