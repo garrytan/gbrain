@@ -19,6 +19,8 @@
  *    - `readGuestMarks` answers the marks of a soft-deleted page the caller may read (as get_page include_deleted reads
  *      it), and still refuses the whole read, by name, when one id names a page the caller may not read, live or
  *      soft-deleted, or a page a purge hid for re-derivation;
+ *    - a page a purge hid for re-derivation and then hard-deleted (deletePage, or a concept rebuild) between the read and the
+ *      re-derivation check does not come back either: a page that is gone at the check is left out;
  *    - a local caller's call over the same served client runs with the arguments it sent.
  * 2. Fails on: a server that refuses `readGuestRefPages` to a remote caller (red 2: a remote get_page of a guest note
  *    fails with engine_capability_missing), that runs it with the privacy flag or sources the client sent, or that
@@ -26,7 +28,7 @@
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client). Synthetic data only.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -132,6 +134,11 @@ for (const route of ['env', 'config'] as const) describeAddon(`served guest-note
       await owner.markNeedsRederive('pages', [String(pageId)], sourceId, null, 'purge: synthetic', rederive === 'purged' ? [String(pageId)] : []);
       expect(await owner.pageAwaitsRederive(pageId)).toBe(true);
     }
+    await owner.putPage('notes/race', NOTE('notes/race', 'Guest text of notes/race.', { topic: 'hidden-until-rederived' }), { sourceId: 'default' });
+    id['default:notes/race'] = Number((await owner.getPage('notes/race', { sourceId: 'default' }) as { id: number }).id);
+    expect((await owner.softDeleteDerivedPages([id['default:notes/race']!], 'default')).length).toBe(1);
+    await owner.markNeedsRederive('pages', [String(id['default:notes/race'])], 'default', null, 'purge: synthetic', [String(id['default:notes/race'])]);
+    expect(await owner.pageAwaitsRederive(id['default:notes/race']!)).toBe(true);
     await addMember(owner, 'dana-member');
     await setOwner(owner, 'dana-member');
     await addMember(owner, 'alice-example');
@@ -184,6 +191,22 @@ for (const route of ['env', 'config'] as const) describeAddon(`served guest-note
       'notes/secret': both(REFUSED), 'notes/bob': both(REFUSED), 'notes/gone-secret': both(REFUSED), 'notes/gone-bob': both(REFUSED),
       'notes/purged': both(REFUSED),
     });
+  });
+
+  test('a page hidden for re-derivation and hard-deleted between the read and the check does not come back', async () => {
+    const raceId = id['default:notes/race']!;
+    const read = owner.readGuestRefPages.bind(owner);
+    let purged = 0;
+    const spy = spyOn(owner, 'readGuestRefPages').mockImplementation(async (...args: Parameters<RustEngine['readGuestRefPages']>) => {
+      const rows = await read(...args);
+      if (purged === 0 && rows.some(row => Number(row.id) === raceId)) { await owner.deletePage('notes/race', { sourceId: 'default' }); purged = (await owner.listPageRefsByIds([raceId])).length === 0 ? 1 : -1; }
+      return rows;
+    });
+    try {
+      const conn = servedConnectionOf(client) as unknown as Conn;
+      const out = await asAlice(() => settle(conn.request('call', 'readGuestRefPages', [[raceId, id['default:notes/open']!], [], false])));
+      expect({ purged, answer: slugsOf(out) }).toEqual({ purged: 1, answer: ['default:notes/open'] });
+    } finally { spy.mockRestore(); }
   });
 
   test('a local caller\'s call over the served client runs with the arguments it sent', async () => {
