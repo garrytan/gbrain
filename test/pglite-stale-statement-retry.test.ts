@@ -5,17 +5,26 @@
  * its work is already committed, so a second run reports a rolled-back batch as a success or commits the work twice.
  * These cases pin that such a failure is reported to the caller, on the root handle and on a reserved `conn`.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 
-const engines: PGLiteEngine[] = [];
-afterAll(async () => { for (const engine of engines) await engine.disconnect().catch(() => {}); });
+let shared: PGLiteEngine;
+beforeAll(async () => {
+  shared = new PGLiteEngine();
+  await shared.connect({});
+});
+afterAll(async () => { await shared?.disconnect().catch(() => {}); });
 
+/**
+ * The shared engine with the cases' objects dropped. A DROP clears the statement cache, so each case's statements
+ * start unseen: the first run is unnamed, the second prepares it, the third runs the cached statement.
+ */
 async function memoryEngine(): Promise<PGLiteEngine> {
-  const engine = new PGLiteEngine();
-  await engine.connect({});
-  engines.push(engine);
-  return engine;
+  await shared.executeRaw('DROP TABLE IF EXISTS batch_rows, call_rows, do_rows, once_rows CASCADE');
+  await shared.executeRaw('DROP FUNCTION IF EXISTS refuse_99, refuse_2');
+  await shared.executeRaw('DROP PROCEDURE IF EXISTS add_row');
+  await shared.executeRaw('DROP SEQUENCE IF EXISTS attempts');
+  return shared;
 }
 
 const codeOf = (error: unknown) => (error as { code?: string })?.code ?? String(error);

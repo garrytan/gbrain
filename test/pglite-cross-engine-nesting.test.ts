@@ -24,7 +24,7 @@
  * A wedged engine never recovers, so each case uses engines of its own and never
  * disconnects them.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -35,14 +35,22 @@ const bounded = (work: Promise<unknown>, ms = 2_000) => Promise.race([
   sleep(ms).then(() => 'deadlock'),
 ]);
 
-/** Two connected in-memory engines; `first` was created (connected) before `second`. */
-async function engines() {
-  const first = new PGLiteEngine();
-  await first.connect({});
-  const second = new PGLiteEngine();
-  await second.connect({});
-  return { first, second };
-}
+/** Every engine a case created; each case needs its own pair, since a deadlocked pair cannot be reused. */
+const created: PGLiteEngine[] = [];
+/** Two connected in-memory engines; `first` was created (connected) before `second`. Set up per file in beforeAll. */
+let engines: () => Promise<{ first: PGLiteEngine; second: PGLiteEngine }>;
+beforeAll(() => {
+  engines = async () => {
+    const first = new PGLiteEngine();
+    created.push(first);
+    await first.connect({});
+    const second = new PGLiteEngine();
+    created.push(second);
+    await second.connect({});
+    return { first, second };
+  };
+});
+afterAll(async () => { for (const engine of created) await engine.disconnect().catch(() => {}); });
 
 type Hold = (engine: PGLiteEngine, inside: () => Promise<unknown>) => Promise<unknown>;
 const holdReservation: Hold = (engine, inside) => engine.withReservedConnection(inside);

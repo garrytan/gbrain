@@ -70,6 +70,10 @@ let lone: PGLiteEngine;
 /** A file-backed engine whose ROLLBACK is made to fail and that is reopened to read what was saved; used by one test only. */
 const queuedDir = mkdtempSync(join(tmpdir(), 'gbrain-pglite-reserved-queued-'));
 let queued: PGLiteEngine;
+/** In-memory engines that one test each disconnects or restricts, so the shared engines stay usable. */
+let disconnecting: PGLiteEngine;
+let disconnectingInTransaction: PGLiteEngine;
+let walBarred: PGLiteEngine;
 
 beforeAll(async () => {
   engine = new PGLiteEngine();
@@ -81,10 +85,17 @@ beforeAll(async () => {
   await lone.connect({});
   queued = new PGLiteEngine();
   await queued.connect({ database_path: queuedDir });
+  disconnecting = new PGLiteEngine();
+  await disconnecting.connect({});
+  disconnectingInTransaction = new PGLiteEngine();
+  await disconnectingInTransaction.connect({});
+  walBarred = new PGLiteEngine();
+  await walBarred.connect({});
 });
 
 afterAll(async () => {
   // Each cleanup runs even when setup stopped part way or an earlier cleanup failed.
+  for (const single of [disconnecting, disconnectingInTransaction, walBarred]) await single?.disconnect().catch(() => {});
   await lone?.disconnect().catch(() => {});
   await queued?.disconnect().catch(() => {});
   rmSync(queuedDir, { recursive: true, force: true });
@@ -655,8 +666,7 @@ describe('PGLite withReservedConnection holds the single connection for the whol
 
   test('disconnect() called from inside a reservation is refused at once with the reentry error, not after the 5 s close deadline', async () => {
     // Its own engine: without the refusal the close starts and waits for the callback that asked for it.
-    const lonely = new PGLiteEngine();
-    await lonely.connect({});
+    const lonely = disconnecting;
     try {
       let outcome = '';
       let elapsed = Infinity;
@@ -695,8 +705,7 @@ describe('PGLite withReservedConnection holds the single connection for the whol
 
   test("a write queued behind a reservation inside the caller's BEGIN is never followed by a WAL probe that can abort the caller's transaction", async () => {
     // Its own engine: the role below is barred from the WAL position and from CHECKPOINT.
-    const barred = new PGLiteEngine();
-    await barred.connect({});
+    const barred = walBarred;
     try {
       await barred.executeRaw('CREATE ROLE lane_no_wal NOLOGIN');
       await barred.executeRaw('CREATE TABLE lane_probe_rows (id int)');
@@ -751,8 +760,7 @@ describe('PGLite withReservedConnection holds the single connection for the whol
   });
 
   test('disconnect() called from a reservation inside engine.transaction() is refused at once with the reentry error', async () => {
-    const lonely = new PGLiteEngine();
-    await lonely.connect({});
+    const lonely = disconnectingInTransaction;
     try {
       let outcome = '';
       let elapsed = Infinity;
