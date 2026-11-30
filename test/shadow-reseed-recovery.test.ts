@@ -17,7 +17,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runShadowReseedCommand, type ReseedContext, type ReseedStep, type ReseedSteps } from '../src/commands/engine-shadow-reseed.ts';
+import { RESEED_WRITE_MARGIN_BYTES, runShadowReseedCommand, type ReseedContext, type ReseedStep, type ReseedSteps } from '../src/commands/engine-shadow-reseed.ts';
 import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
 import { takeDrillLockForDelete } from '../src/shadow/drill.ts';
 import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
@@ -312,8 +312,8 @@ describe('reseed recovery after each rename (finding 3)', () => {
       await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
       const old = journalOf(r).old_store_bytes;
       expect(old).toBeGreaterThanOrEqual(MIB);
-      // The floor is the larger of the seed's own floor (the rig's seed is sized at 0 bytes: 1 GiB) and twice the old store.
-      const need = Math.max(2 * old, requiredBytes(0));
+      // The floor is the larger of the seed's own floor (the rig's seed is sized at 0 bytes: 1 GiB, plus the 16 MiB margin for the reseed's own writes) and twice the old store.
+      const need = Math.max(2 * old, requiredBytes(0) + RESEED_WRITE_MARGIN_BYTES);
       r.free = need - 4096;
       r.err.length = 0;
       expect(await r.run(['--yes', '--expect', hash])).toBe(1);
@@ -845,7 +845,7 @@ describe('reseed retries and failures after the first change (second-model revie
       mkdirSync(join(r.dir, 'store'), { recursive: true });
       writeFileSync(join(r.dir, 'store', 'records.redb'), Buffer.alloc(MIB + MIB / 2, 3));
       const partial = statSync(join(r.dir, 'store', 'records.redb')).blocks * 512;
-      const need = Math.max(journalOf(r).old_store_bytes * 2, requiredBytes(0)); // the rig's seed is sized at 0 bytes
+      const need = Math.max(journalOf(r).old_store_bytes * 2, requiredBytes(0) + RESEED_WRITE_MARGIN_BYTES); // the rig's seed is sized at 0 bytes
       r.free = need - partial + 4096; // under the floor now, over it once the partial store is cleared
       expect(r.free).toBeLessThan(need);
       r.seedFails = null;

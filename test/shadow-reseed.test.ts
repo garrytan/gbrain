@@ -12,10 +12,11 @@
  * fake primary, so they need neither a database nor the addon.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
+import { RESEED_WRITE_MARGIN_BYTES } from '../src/commands/engine-shadow-reseed.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { writeJournal } from '../src/shadow/reseed-state.ts';
 import { requiredBytes } from '../src/shadow/seed-disk.ts';
@@ -170,8 +171,9 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
 
   test('free disk over twice the old store but under the seed\'s own floor refuses --plan and --yes before shadow mode stops or anything moves', async () => {
     await inCase(async c => {
-      // The fake store plans no relation, so the seed's estimate is 0 bytes and its floor is ceil(0 x 1.25) + 1 GiB.
-      const seedFloor = requiredBytes(0);
+      // The fake store plans no relation, so the seed's estimate is 0 bytes and its floor is ceil(0 x 1.25) + 1 GiB, plus the
+      // 16 MiB the reseed keeps for its own writes before the seed checks.
+      const seedFloor = requiredBytes(0) + RESEED_WRITE_MARGIN_BYTES;
       const twiceOld = 2 * statSync(join(c.dir, 'store', 'records.redb')).blocks * 512;
       expect(twiceOld).toBeLessThan(512 * MIB);
       expect(await c.run(['reseed', '--plan'])).toBe(0);
@@ -200,7 +202,46 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
       const doc = JSON.parse(c.out.join('\n')) as { required_bytes: number; seed_required_bytes: number; plan_hash: string };
       expect(doc.required_bytes).toBe(seedFloor);
       expect(doc.seed_required_bytes).toBe(seedFloor);
+      expect((doc as unknown as { reseed_margin_bytes: number }).reseed_margin_bytes).toBe(16 * MIB);
       expect(doc.plan_hash).toBe(hash);
+    }, { on: true });
+  });
+
+  test('--yes at exactly the seed\'s floor refuses before anything moves: the floor keeps 16 MiB for the reseed\'s own writes', async () => {
+    await inCase(async c => {
+      const seedFloor = requiredBytes(0);
+      // One free-space model for the reseed's checks and the seed's check: free space is exactly `base` at each reseed check
+      // (the last one runs under the lock, just before the journal), and every byte the run allocates under the shadow
+      // directory after that check (the journal, retired/ and its date-time directory) comes off what the seed reads.
+      const used = (p: string): number => {
+        const st = lstatSync(p);
+        return st.blocks * 512 + (st.isDirectory() ? readdirSync(p).reduce((n, x) => n + used(join(p, x)), 0) : 0);
+      };
+      const model = (base: number) => {
+        let start = 0;
+        const after = (): number => Math.floor(Math.max(0, base - (used(c.dir) - start)) / 4096) * 4096;
+        return {
+          statfs: () => { start = used(c.dir); return { bavail: base / 4096, bsize: 4096 }; },
+          seed: { freeBytes: () => ({ ok: true as const, bytes: after(), usedAncestor: false }) },
+        };
+      };
+      expect(await c.run(['reseed', '--plan'])).toBe(0);
+      const hash = planHashOf(c);
+      const before = snapshot(c.dir);
+      c.out.length = 0; c.err.length = 0;
+      const code = await c.run(['reseed', '--yes', '--expect', hash], model(seedFloor));
+      const text = c.err.join('\n');
+      // Before the margin, the reseed passed here, wrote its journal, moved the store, and then the seed refused.
+      expect(text).not.toContain('seed_disk_short');
+      expect(code, text).toBe(1);
+      expect(text).toContain('disk_space');
+      expect(text).toContain('16 MiB for the reseed\'s own writes');
+      expect(existsSync(join(c.dir, 'retired'))).toBe(false);
+      expect(snapshot(c.dir)).toEqual(before);
+      // With the margin free, neither check refuses for disk.
+      c.out.length = 0; c.err.length = 0;
+      await c.run(['reseed', '--yes', '--expect', hash], model(seedFloor + 16 * MIB)).catch(() => undefined);
+      expect(c.err.join('\n')).not.toMatch(/disk_space|seed_disk_short/);
     }, { on: true });
   });
 

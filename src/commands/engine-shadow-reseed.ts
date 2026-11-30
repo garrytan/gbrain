@@ -14,8 +14,9 @@
  * The steps run through the steps this module is given (engine-shadow.ts passes its own `stop`, `seed`, `start` and
  * `clearPartialStore`), so nothing here copies them. Until PR 10700 lands the seed is one read-only snapshot that restarts
  * from the start. The disk floor is the larger of the seed's own floor (ceil(estimate x 1.25) + 1 GiB, from the same estimate
- * its admission check reads) and twice the old store, checked before anything changes: the seed never refuses for disk after
- * the store has moved.
+ * its admission check reads, plus RESEED_WRITE_MARGIN_BYTES for what the reseed itself writes before the seed checks: the
+ * journal, retired/ and its date-time directory) and twice the old store, checked before anything changes: the seed never
+ * refuses for disk after the store has moved.
  *
  * A run that stops anywhere after the first change (the seed's time budget, a crash, a failed restart) is run again with the
  * same command and the same hash: `reseed.json` (src/shadow/reseed-state.ts) keeps the one retirement directory, the old seed
@@ -142,8 +143,11 @@ export function authoritativeError(): OperationError {
     userFix(message, 'This brain runs on the Rust engine, so its Rust store is the real brain, not a shadow copy. A reseed never deletes or replaces it. Can you confirm which brain is the authoritative primary before anything is reseeded? Nothing was changed.'));
 }
 
+/** Room for what the reseed itself writes after its disk check and before the seed's own check (the journal, `retired/` and its date-time directory): a few KiB, kept generously. */
+export const RESEED_WRITE_MARGIN_BYTES = 16 * 1024 * 1024;
+
 function diskError(free: number, required: number, old: number, seedNeed: number, key: string): OperationError {
-  const message = `the volume holding ${shown(key)} has ${free} bytes free, and the reseed needs ${required} bytes, the larger of the new seed's own floor (${seedNeed} bytes: its estimate times 1.25, plus 1 GiB) and twice the old store's ${old} bytes on disk (${2 * old} bytes), so the old store can be kept and a new one built`;
+  const message = `the volume holding ${shown(key)} has ${free} bytes free, and the reseed needs ${required} bytes, the larger of the new seed's own floor (${seedNeed} bytes: its estimate times 1.25, plus 1 GiB, plus 16 MiB for the reseed's own writes) and twice the old store's ${old} bytes on disk (${2 * old} bytes), so the old store can be kept and a new one built`;
   return refusal('disk_space', `The reseed is refused: ${message}. Nothing was changed.`, `Free at least ${Math.max(0, required - free)} more bytes on that volume, then run ${COMMAND} --plan again.`,
     userFix(message, `There is not enough free disk space to keep the old shadow store and build a new one (${free} bytes free, ${required} needed). Can you free at least ${Math.max(0, required - free)} bytes on that volume? Nothing was changed.`), true);
 }
@@ -229,7 +233,7 @@ async function assess(brain: BrainRef, ctx: Pick<ReseedContext, 'statfs'>, schem
     if (check.status === 'unknown' || check.required === null) {
       return { ok: false, error: sizingError({ ok: false, kind: 'sizing', code: check.status === 'unknown' ? `${check.cause}: ${check.missing}` : 'unknown' }) };
     }
-    seedRequired = check.required;
+    seedRequired = check.required + RESEED_WRITE_MARGIN_BYTES;
   }
   const required = Math.max(2 * old, seedRequired);
   if (free + reclaimed < required) return { ok: false, error: diskError(free, required, old, seedRequired, brain.key) };
@@ -246,14 +250,14 @@ const RESUME_NOTE: Record<Facts['phase'], string | null> = {
 function printPlan(brain: BrainRef, a: Assessed, opts: ReseedOpts, ctx: Pick<ReseedContext, 'out'>): number {
   const { facts, plan, hash } = a;
   const retired = facts.journal ? shown(brain.key, 'retired', facts.journal.retired) : shown(brain.key, 'retired', '<date-time>');
-  if (opts.json) ctx.out(JSON.stringify({ plan_hash: hash, plan, phase: facts.phase, resuming: facts.phase !== 'fresh', free_bytes: a.free, required_bytes: a.required, seed_required_bytes: a.seedRequired, retired_to: retired }, null, 2));
+  if (opts.json) ctx.out(JSON.stringify({ plan_hash: hash, plan, phase: facts.phase, resuming: facts.phase !== 'fresh', free_bytes: a.free, required_bytes: a.required, seed_required_bytes: a.seedRequired, reseed_margin_bytes: a.seedRequired > 0 ? RESEED_WRITE_MARGIN_BYTES : 0, retired_to: retired }, null, 2));
   else {
     ctx.out(`Reseed plan for brain ${plan.brain} (${plan.primary_engine}): the old seed ${plan.old_seed_id} is replaced by a new one.`);
     const note = RESUME_NOTE[facts.phase];
     if (note) ctx.out(`  ${note} (${retired})`);
     plan.steps.forEach((s, i) => ctx.out(`  ${i + 1}. ${s}`));
     if (plan.schema) ctx.out(`  PostgreSQL schema ${plan.schema.schema} (search_path ${plan.schema.search_path}): the run refuses if the brain resolves to another schema`);
-    ctx.out(`  free disk ${a.free} bytes; the floor is ${a.required} bytes (the larger of the new seed's own floor, ${a.seedRequired} bytes, and twice the old store on disk)`);
+    ctx.out(`  free disk ${a.free} bytes; the floor is ${a.required} bytes (the larger of the new seed's own floor, ${a.seedRequired} bytes with 16 MiB for the reseed's own writes, and twice the old store on disk)`);
     ctx.out(`plan_hash: ${hash}`);
     ctx.out(`To run it: ${COMMAND} --yes --expect ${hash} [--budget-minutes <n|none>] [--batch-rows <n>]`);
   }
