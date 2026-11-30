@@ -411,7 +411,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     // A privacy divergence is written down (the fault line, another file) and the parent told before the row is held: a ledger write that ends this child cannot take the pause with it.
     if (c.outcome === 'privacy_diverged' && !paused) {
       paused = true;
-      try { appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(curEpoch() ? { epoch_id: curEpoch()! } : {}) }); } catch { /* disk */ }
+      try { appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(epochOf(event) ? { epoch_id: epochOf(event)! } : {}) }); } catch { /* disk */ }
       try { deps.writeControl('{"t":"pause","reason":"privacy_diverged"}\n'); } catch { /* parent gone */ }
     }
     ledger.push(row);

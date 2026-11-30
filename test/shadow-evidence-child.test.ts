@@ -735,6 +735,27 @@ describe('owner identity, timeouts, adapter and follower evidence', () => {
     expect(ledgerRows(dir).map((r) => r.epoch_id)).toEqual([undefined]); // before the fix: the new epoch's id, stamped at record time on a comparison no writer record covered
   });
 
+  test('a privacy divergence in a read begun as a client that makes this child the owner pauses at once, but its fault counts toward no epoch', async () => {
+    const dir = seeded();
+    let release: (() => void) | null = null;
+    const eng = { ownerRole: 'client', async connect() {}, async disconnect() {}, searchKeyword: () => new Promise((resolve) => { release = () => resolve([{ slug: 'x', source_id: 'other' }]); }) };
+    const input = new PassThrough();
+    const control: string[] = [];
+    const done = runShadowChild(dir, { input, writeControl: (t: string) => { control.push(t); }, ...BASE, openEngine: () => eng as never });
+    input.write(read('searchKeyword', ['q', { sourceId: 'mine' }], []));
+    for (let i = 0; i < 200 && !release; i++) await tick();
+    expect(release).not.toBeNull();
+    eng.ownerRole = 'owner'; // this child took over the store while the Rust read ran
+    release!();
+    input.end();
+    await done;
+    expect(ledgerRows(dir).map((r) => [r.outcome, r.epoch_id])).toEqual([['privacy_diverged', undefined]]);
+    expect(control).toContain('{"t":"pause","reason":"privacy_diverged"}\n'); // the pause is not delayed by the epoch question
+    const pauses = faults(dir).filter((f) => f.kind === 'privacy_pause');
+    expect(pauses.length).toBe(1);
+    expect(pauses[0]!.epoch_id).toBeUndefined(); // before the fix: the new epoch's id, so the owner's epoch counted a pause no comparison of it made
+  });
+
   test('an internal_error that rejects after the read timeout is recorded once, under the epoch', async () => {
     const dir = seeded();
     const input = new PassThrough();
