@@ -6545,6 +6545,18 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   beside a reseed). It reads the plan again under the lock: a plan that changed since is `plan_changed`, and a lock held by another
   reseed, seed, drill or delete is `store_held` (nothing is written). The Rust store is opened and held (its own lock) while the old
   `store/` and `seed.json` move, so nothing can open the store between the check and the move. A lock left by a dead process is taken over.
+- **The store path is closed between the renames.** The store's own lock lives inside `store/` and moves with it, so it cannot guard the
+  vacant path between the two renames. A second lock does: `store-admission.lock` in the shadow directory. The reseed holds it from its
+  last look at the store to the end of the `seed.json` move (it waits a few seconds for it; a shadow child holds it only for one open, and
+  a lock it cannot get is `store_admission_busy`, with nothing moved). A shadow child, reconcile and a serving process's follow chain all
+  open the store through the child, and that open is an admission, never a creation: under the lock it needs `store/` and a `seed.json`
+  to exist, and it closes what it opened if `seed.json` names another seed afterwards. It opens nothing at a vacant path, so it cannot
+  leave an empty store beside the retired one. The restore drill does not take this lock (the shadow keeps following while a drill runs).
+  A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
+  file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
+  sides still stops the run (`retire_blocked`).
+- **The first seed is locked too.** `seed` creates the shadow directory and `drills/` before it takes the drill lock, so two first seeds
+  (no shadow directory yet) exclude each other. A seed that stops before it writes leaves no directory behind.
 - **Symbolic links.** A `store/` or `seed.json` that is a symbolic link, or a `store/` that holds one at its top level, is refused
   with `store_symlink` before any change: moving it would leave the data it names where it is and break a relative link, and the disk
   floor would measure the link, not the data. Replace the link with the real directory yourself, then run `--plan` again.
@@ -6559,7 +6571,9 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   same command with the same `--expect` hash: `--plan` prints that hash and says which phase is left. A rerun that only has the restart
   left starts shadow mode again with the recorded settings (and does nothing when it is already on); when shadow mode was off it only
   finishes the record. `reseed.json` moves into `retired/<date-time>/reseed.json` as the record of what ran only after the restart
-  succeeded, so it stays through a failed restart.
+  succeeded, so it stays through a failed restart. If that last move fails (a permission, another volume, a full disk) the run stops with
+  `journal_finalize_failed` (exit 1, one `--json` document, the progress file kept) and the same command finishes it; only a move that
+  finds the file already gone, with the record already in `retired/<date-time>/`, counts as done.
 - **What a reseed costs until PR 10700 lands.** A seed is one read snapshot and does not resume: a stopped attempt starts again from the
   start. Expect about 54 seconds per 10,000 pages and 1.0 to 1.5 GB peak memory; the brain database holds the snapshot open for the whole run.
 - `--json` prints one document: `reseeded`, `plan_hash`, `old_seed_id`, `new_seed_id`, `retired_to`, `shadow` (`was_on`, `started_again`,

@@ -21,12 +21,13 @@
  * id, whether shadow mode was on and its settings, and each rerun finishes only what is missing. On success the file moves
  * into the retirement directory as the record of what ran.
  */
-import { existsSync, mkdirSync, renameSync, statfsSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, statfsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderCliError } from '../core/agent-output.ts';
 import type { Action } from '../core/agent-output.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { readSeedRecord } from '../shadow/seed.ts';
+import { takeStoreAdmission } from '../shadow/store-admission.ts';
 import {
   allocatedBytes, gather, journalPath, oldStoreBytes, readJournal, reseedPlan, RESEED_COMMAND, retiredDir, retiredEntry, shown, writeJournal,
   type Facts, type Journal, type RefusalFound, type ReseedPlan, type ReseedSettings,
@@ -84,6 +85,10 @@ export interface ReseedContext<B extends BrainRef = BrainRef> {
   sleep?: (ms: number) => Promise<void>;
   /** How long to wait for the shadow child to let go of the store after `stop` (default 60 s). */
   storeWaitMs?: number;
+  /** Test seam: the rename that finalizes the progress file (default `fs.renameSync`). */
+  rename?: (from: string, to: string) => void;
+  /** How long to wait for the store admission lock, which a shadow child holds for the length of one open (default 10 s). */
+  admissionWaitMs?: number;
   /** Test seam: runs after each step; throwing from it stops the run there, the way a crash would. */
   afterStep?: (step: ReseedStep) => void | Promise<void>;
 }
@@ -194,7 +199,7 @@ function printPlan(brain: BrainRef, a: Assessed, opts: ReseedOpts, ctx: Pick<Res
 
 /** One run: what the steps below share. */
 interface Run {
-  ctx: Pick<ReseedContext, 'now' | 'sleep' | 'storeWaitMs' | 'afterStep'>;
+  ctx: Pick<ReseedContext, 'now' | 'sleep' | 'storeWaitMs' | 'afterStep' | 'rename' | 'admissionWaitMs'>;
   steps: ReseedSteps;
   brain: BrainRef;
   opts: ReseedOpts;
@@ -284,25 +289,73 @@ async function retire(r: Run, waited: boolean): Promise<number | null> {
   const { dir, key } = r.brain;
   const retired = r.journal!.retired;
   const aside = retiredDir(dir, retired);
-  const hold = await holdFree(r, waited);
+  // From here to the end of the seed.json move the store path is ours (store-admission.ts): a shadow child opens nothing in between.
+  const admitted = await takeAdmission(r);
+  if (!admitted) {
+    return stopped(r, 'store_admission_busy', 'a shadow child is opening the Rust store (store-admission.lock), so the old store was not moved.');
+  }
   try {
-    if (hold.probe.kind === 'held') {
-      return stopped(r, 'store_held', waited ? 'shadow mode is off, but its child still holds the Rust store, so the old store was not moved (it lets go within 30 seconds).' : 'another process holds the Rust store, so the old store was not moved.');
-    }
-    mkdirSync(aside, { recursive: true, mode: 0o700 });
-    for (const [name, done] of [['store', 'store_moved'], ['seed.json', 'seed_json_moved']] as const) {
-      if (!existsSync(join(dir, name))) continue;
-      if (existsSync(join(aside, name))) {
-        return stopped(r, 'retire_blocked', `${name} exists both in ${shown(key)} and in ${shown(key, 'retired', retired)}; nothing was overwritten or deleted. Move one of them aside yourself.`);
+    const hold = await holdFree(r, waited);
+    try {
+      if (hold.probe.kind === 'held') {
+        return stopped(r, 'store_held', waited ? 'shadow mode is off, but its child still holds the Rust store, so the old store was not moved (it lets go within 30 seconds).' : 'another process holds the Rust store, so the old store was not moved.');
       }
-      renameSync(join(dir, name), join(aside, name));
-      await step(r, done);
+      mkdirSync(aside, { recursive: true, mode: 0o700 });
+      for (const [name, done] of [['store', 'store_moved'], ['seed.json', 'seed_json_moved']] as const) {
+        if (!existsSync(join(dir, name))) continue;
+        if (existsSync(join(aside, name))) {
+          const kept = name === 'store' ? setStrayAside(r, aside) : null;
+          if (kept === null) {
+            return stopped(r, 'retire_blocked', `${name} exists both in ${shown(key)} and in ${shown(key, 'retired', retired)}; nothing was overwritten or deleted. Move one of them aside yourself.`);
+          }
+          r.io.out(`engine shadow reseed: a store made at ${shown(key, 'store')} after the old one moved (nothing was seeded into it) was kept as ${shown(key, 'retired', retired, kept)}; nothing was deleted.`);
+        } else {
+          renameSync(join(dir, name), join(aside, name));
+        }
+        await step(r, done);
+      }
+    } finally {
+      await hold.release();
     }
   } finally {
-    await hold.release();
+    admitted();
   }
   r.io.out(`engine shadow reseed: moved the old Rust store and seed.json to ${shown(key, 'retired', retired)}/; nothing was deleted.`);
   return null;
+}
+
+/**
+ * A `store` beside a retired `store` while seed.json still names the old seed may have been made after the old store moved (by an
+ * opener this build's admission lock did not exist for): no seed was ever written into it, because a new seed begins only after
+ * both moves. It is taken for such a store only when its directory was created after the progress file was last written, on the
+ * file system's own creation times (the clock the run uses is a seam and says nothing here); a store that cannot be shown to be
+ * newer, and a store older than the run, stay where they are and the run refuses. A stray store moves to a free `stray-store-<n>`
+ * in the retirement directory, never over anything and never deleted. Returns the new name, or null when nothing was moved.
+ */
+function setStrayAside(r: Run, aside: string): string | null {
+  const store = join(r.brain.dir, 'store');
+  try {
+    const made = statSync(store).birthtimeMs;
+    const began = statSync(journalPath(r.brain.dir)).birthtimeMs;
+    if (!(made > 0) || !(began > 0) || made <= began) return null;
+  } catch { return null; } // silent-read-ok: a store that cannot be dated is not taken for a stray; the caller refuses (retire_blocked)
+  for (let n = 1; n <= 99; n++) {
+    const name = `stray-store-${n}`;
+    if (existsSync(join(aside, name))) continue;
+    try { renameSync(store, join(aside, name)); return name; } catch { return null; } // silent-read-ok: a move that fails leaves the store where it is and the caller refuses (retire_blocked)
+  }
+  return null;
+}
+
+/** Waits briefly for the admission lock (a shadow child holds it for one open); null when it stayed held. */
+async function takeAdmission(r: Run): Promise<(() => void) | null> {
+  const sleep = r.ctx.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const polls = Math.ceil((r.ctx.admissionWaitMs ?? 10_000) / 250);
+  for (let i = 0; ; i++) {
+    const release = takeStoreAdmission(r.brain.dir);
+    if (release || i >= polls) return release;
+    await sleep(250);
+  }
 }
 
 /** The seed's own output, kept: under `--json` its document is read here, so one reseed document says why a seed stopped. */
@@ -387,6 +440,25 @@ async function runUnderLock(r: Run): Promise<number> {
   return await restartAndFinish(r, record);
 }
 
+/**
+ * Turns the progress file into the record next to the old store. Only a rename that finds the file already gone, with the record
+ * already in the retirement directory, counts as finished (a rerun of a run that died after this rename); any other failure
+ * (a permission, another volume, a full disk) leaves the progress file where it is and says so, so the same command finishes it.
+ * Returns the failure text, or null when the record is in place.
+ */
+function finalizeJournal(r: Run, aside: string): string | null {
+  const from = journalPath(r.brain.dir);
+  const to = join(aside, 'reseed.json');
+  try {
+    (r.ctx.rename ?? renameSync)(from, to);
+    return null;
+  } catch (e) {
+    const code = (e as { code?: unknown } | null)?.code;
+    if (code === 'ENOENT' && existsSync(to) && !existsSync(from)) return null;
+    return `the new seed is finished and shadow mode is settled, but the progress file could not be moved to ${shown(r.brain.key, 'retired', r.journal!.retired)}/reseed.json (${typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unknown'}), so the reseed is not marked finished.`;
+  }
+}
+
 /** The last phase: shadow mode on again when it was on, then the progress file becomes the record next to the old store. */
 async function restartAndFinish(r: Run, record: ReturnType<typeof readSeedRecord>): Promise<number> {
   const { facts, brain } = r;
@@ -404,7 +476,8 @@ async function restartAndFinish(r: Run, record: ReturnType<typeof readSeedRecord
   const aside = retiredDir(brain.dir, r.journal!.retired);
   mkdirSync(aside, { recursive: true, mode: 0o700 });
   // The record of what ran goes next to the old store; the reseed is over, so a later reseed reads a fresh directory.
-  try { renameSync(journalPath(brain.dir), join(aside, 'reseed.json')); } catch { /* the progress file is already gone */ } // silent-read-ok: a missing progress file after a finished reseed loses nothing
+  const unfinished = finalizeJournal(r, aside);
+  if (unfinished !== null) return stopped(r, 'journal_finalize_failed', unfinished, { settled: true });
   const on = settings ? `; shadow mode is on again (sample rate ${settings.sample_rate}, write sample rate ${settings.write_sample_rate}, queue bound ${settings.queue_bound})` : '; shadow mode stays off';
   if (r.opts.json) {
     r.top.out(JSON.stringify({

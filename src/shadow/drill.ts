@@ -20,10 +20,11 @@
  * Records carry codes, counts and ids, never a key, a value, a path of the brain's content or an error message.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { BACKUP_ARCHIVE_MAX_BYTES } from '../core/backup/archive.ts';
 import { flushDirectory } from '../core/fs-durable.ts';
+import { takeFileLock } from './file-lock.ts';
 import { withRequestSignal } from '../core/request-signal.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadedAddonPath, type RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
@@ -138,51 +139,8 @@ export function readPending(dir: string): Pending | null {
   } catch { return null; } // silent-read-ok: an unreadable pending record is handled by the caller as `cleanup_pending` (the file exists)
 }
 
-const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
-
-/** Writes `body` to a private file and hard-links it to `path`: `path` appears complete or not at all. False when it exists. */
-function publishExclusive(path: string, body: string): boolean {
-  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  writeFileSync(tmp, body, { mode: 0o600, flag: 'wx' });
-  try {
-    linkSync(tmp, path);
-    return true;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw e;
-  } finally {
-    try { unlinkSync(tmp); } catch { /* the link, if made, is the file */ }
-  }
-}
-
-const readLock = (dir: string): string | null => { try { return readFileSync(lockPath(dir), 'utf8'); } catch { return null; } }; // silent-read-ok: no readable lock is never taken over
-const lockHolder = (text: string): number => { try { return Number((JSON.parse(text) as { pid?: unknown }).pid); } catch { return NaN; } }; // silent-read-ok: an unreadable lock has no holder, and is never stolen
-
-/**
- * Takes the drill lock. The lock file appears whole (written to a private file, then linked), so a reader never sees it
- * half written. A lock held by a live process, a lock that cannot be read and one that is gone are never taken. A lock
- * whose holder process is dead is taken over only through `drill.lock.takeover`, created exclusively: the taker re-reads
- * the lock under it and removes it only if it is still the very text it judged dead, so two takers can never both
- * enter, and a lock another drill just created is never removed. A takeover file a crash left behind keeps the drill
- * refused (`drill_running`) until it is removed by hand. The release removes the lock only while it is still ours.
- */
-function takeLock(dir: string, now: number): (() => void) | null {
-  const body = JSON.stringify({ pid: process.pid, at: now, token: randomBytes(8).toString('hex') });
-  const release = (): void => { try { if (readLock(dir) === body) unlinkSync(lockPath(dir)); } catch { /* already gone */ } }; // silent-read-ok: a lock that is already gone is released
-  if (publishExclusive(lockPath(dir), body)) return release;
-  const seen = readLock(dir);
-  if (seen === null) return null;
-  const pid = lockHolder(seen);
-  if (!Number.isInteger(pid) || pidAlive(pid)) return null;
-  if (!publishExclusive(takeoverPath(dir), body)) return null;
-  try {
-    if (readLock(dir) !== seen) return null;
-    unlinkSync(lockPath(dir));
-    return publishExclusive(lockPath(dir), body) ? release : null;
-  } finally {
-    try { unlinkSync(takeoverPath(dir)); } catch { /* ours; already gone */ }
-  }
-}
+/** Takes the drill lock (file-lock.ts has the rules: whole-file publish, takeover only through `drill.lock.takeover`). */
+const takeLock = (dir: string, now: number): (() => void) | null => takeFileLock(lockPath(dir), takeoverPath(dir), now);
 
 /**
  * The drill lock for `stop --delete`: a delete never runs under a drill (a drill's opens create the directories they find
@@ -208,6 +166,43 @@ export function takeDrillLockForDelete(dir: string, now: number = Date.now()): (
     if (!deleted) return;
     rmSync(drillsDir(dir), { recursive: true, force: true });
     try { rmdirSync(dir); } catch { /* a new run's files appeared: they stay */ }
+  };
+}
+
+/**
+ * The drill lock for the FIRST seed, which runs where nothing exists yet: unlike `takeDrillLockForDelete`, a missing shadow root is
+ * never taken as "nothing to protect". The root and the drills directory are created first (mode 0700), then the one real lock is
+ * taken, so two first seeds exclude each other. Null: another seed, reseed, drill or delete holds the lock. A creation that races
+ * a taker's cleanup is retried. The returned release frees the lock and then removes the directories this call made, but only
+ * while they are empty (a seed that wrote anything keeps them), so a seed that stopped before writing leaves no shadow root behind.
+ */
+export function takeDrillLockForSeed(dir: string, now: number = Date.now()): (() => void) | null {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const taken = createAndTake(dir, now);
+    if (taken !== 'retry') return taken;
+  }
+  throw Object.assign(new Error('the shadow directory kept disappearing while the seed lock was taken'), { code: 'seed_lock_unavailable' });
+}
+
+/** One try of `takeDrillLockForSeed`: 'retry' when a cleanup removed a directory between the create and the lock. */
+function createAndTake(dir: string, now: number): (() => void) | null | 'retry' {
+  const madeRoot = !existsSync(dir);
+  const madeDrills = !existsSync(drillsDir(dir));
+  let release: (() => void) | null;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    mkdirSync(drillsDir(dir), { recursive: true, mode: 0o700 });
+    release = takeLock(dir, now);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 'retry';
+    throw e;
+  }
+  if (!release) return null;
+  const held = release;
+  return () => {
+    held();
+    if (madeDrills) try { rmdirSync(drillsDir(dir)); } catch { /* not empty: something else lives there */ } // silent-read-ok: a directory that is not ours to remove stays
+    if (madeRoot) try { rmdirSync(dir); } catch { /* the seed wrote here: it stays */ } // silent-read-ok: a shadow root with files in it stays
   };
 }
 

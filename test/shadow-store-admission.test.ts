@@ -1,0 +1,224 @@
+/**
+ * The store admission lock and the creation-safe seed lock (src/shadow/store-admission.ts, src/shadow/file-lock.ts,
+ * src/shadow/drill.ts `takeDrillLockForSeed`, src/shadow/child.ts, src/commands/engine-shadow.ts `seedWithLock`).
+ *
+ * Protects: (1) a shadow child's open of the Rust store is an admission, never a creation: with no store directory, no
+ * seed.json or the admission lock held, it opens nothing and creates nothing at the path a reseed vacated; a seed that
+ * changes during its open closes what it opened; (2) the admission lock is exclusive, a dead holder is taken over only
+ * through the takeover file, and the release removes only the holder's own lock; (3) the first seed, which runs where no
+ * shadow root exists yet, takes a real lock: two overlapping first seeds never both run, and a seed that stops before it
+ * writes leaves no shadow root behind.
+ * Regression it catches: a child that opens the store at a vacant path and makes an empty store beside the retired one; a
+ * seed lock that is a no-op because the shadow root is missing, so two first seeds write one store.
+ * The reseed side (pausing between the renames) is in test/shadow-reseed-recovery.test.ts.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { runEngineShadow } from '../src/commands/engine-shadow.ts';
+import { takeDrillLockForSeed } from '../src/shadow/drill.ts';
+import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
+import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
+import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
+import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const TARGET = detectAddonTarget();
+const BUILT = process.env.GBRAIN_RUST_ENGINE_ADDON ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
+  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+const real = HAVE_ADDON ? describe : describe.skip;
+
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'gbrain-store-admission-')); dirs.push(d); return d; };
+
+const seedRecord = (id: string): SeedRecord => ({
+  version: SEED_RECORD_VERSION, seed_id: id, started_at: '2026-11-01T00:00:00.000Z', finished_at: '2026-11-01T00:05:00.000Z', primary_engine: 'pglite',
+  relations: {}, losses: { values: {}, not_copied: [], gaps: {} }, unseeded_gap_rows: {}, unseeded_gap_rows_total: 0, non_terminal_jobs: 0, segmented_pages: 0, digests: true,
+});
+const codeOf = (fn: () => unknown): string => { try { fn(); return 'none'; } catch (e) { return (e as { code?: string }).code ?? 'unknown'; } };
+
+describe('admitStoreOpen: an admission, never a creation', () => {
+  test('no store directory, or no seed.json, is refused and nothing is created', () => {
+    const dir = tmp();
+    expect(codeOf(() => admitStoreOpen(dir))).toBe('store_absent');
+    mkdirSync(join(dir, 'store'));
+    expect(codeOf(() => admitStoreOpen(dir))).toBe('seed_absent');
+    expect(readdirSync(dir).sort()).toEqual(['store']); // the refusals left no lock behind and made nothing
+  });
+
+  test('a missing shadow directory is refused without making the directory', () => {
+    const dir = join(tmp(), 'gone');
+    expect(codeOf(() => admitStoreOpen(dir))).toBe('store_admission_busy');
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test('an admitted open holds the lock until released and sees a seed that changed', () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('one'));
+    const admitted = admitStoreOpen(dir);
+    expect(admitted.seedId).toBe('one');
+    expect(codeOf(() => admitStoreOpen(dir))).toBe('store_admission_busy');
+    expect(admitted.same()).toBe(true);
+    writeSeedRecord(dir, seedRecord('two'));
+    expect(admitted.same()).toBe(false);
+    admitted.release();
+    expect(existsSync(storeAdmissionPath(dir))).toBe(false);
+    admitStoreOpen(dir).release();
+  });
+});
+
+describe('the admission lock', () => {
+  test('is exclusive, and the release removes only the holder\'s own lock', () => {
+    const dir = tmp();
+    const first = takeStoreAdmission(dir)!;
+    expect(first).not.toBeNull();
+    expect(takeStoreAdmission(dir)).toBeNull();
+    first();
+    const second = takeStoreAdmission(dir)!;
+    expect(second).not.toBeNull();
+    first(); // a late release of the first holder must not free the second's lock
+    expect(takeStoreAdmission(dir)).toBeNull();
+    second();
+    expect(existsSync(storeAdmissionPath(dir))).toBe(false);
+  });
+
+  test('a lock whose holder is dead is taken over; one that cannot be read is never taken', () => {
+    const dir = tmp();
+    writeFileSync(storeAdmissionPath(dir), JSON.stringify({ pid: 2 ** 22 + 12345, at: 1, token: 'x' })); // no such process
+    const taken = takeStoreAdmission(dir);
+    expect(taken).not.toBeNull();
+    taken!();
+    writeFileSync(storeAdmissionPath(dir), 'not json');
+    expect(takeStoreAdmission(dir)).toBeNull();
+  });
+});
+
+describe('the shadow child opens the store only through admission', () => {
+  const ADDON = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never });
+  const BASE: Partial<ShadowChildDeps> = { loadAddon: ADDON, addonSha256: () => 'a'.repeat(64), capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1', heartbeatMs: 60_000, childId: 'c1' };
+
+  async function openOnce(dir: string, extra: Partial<ShadowChildDeps> = {}): Promise<{ opened: number; disconnected: number }> {
+    const counts = { opened: 0, disconnected: 0 };
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, writeControl: () => {}, ...BASE, admitStore: true,
+      openEngine: () => { counts.opened++; return { async connect() {}, async disconnect() { counts.disconnected++; } } as never; },
+      ...extra,
+    });
+    input.end();
+    await done;
+    return counts;
+  }
+
+  test('with no store directory it opens nothing, so nothing is created at the vacant path', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, seedRecord('old'));
+    const got = await openOnce(dir);
+    expect(got.opened).toBe(0);
+    expect(existsSync(join(dir, 'store'))).toBe(false);
+    expect(existsSync(storeAdmissionPath(dir))).toBe(false);
+  });
+
+  test('with the admission lock held by a reseed it opens nothing', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    const held = takeStoreAdmission(dir)!;
+    expect((await openOnce(dir)).opened).toBe(0);
+    held();
+    expect((await openOnce(dir)).opened).toBe(1);
+  });
+
+  test('a seed that changes while the store opens closes what was opened, before any input ends', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    let disconnected = 0;
+    const input = new PassThrough(); // left open: only the child's own refusal can close the engine now
+    const done = runShadowChild(dir, {
+      input, writeControl: () => {}, ...BASE, admitStore: true,
+      openEngine: () => ({
+        async connect() { writeSeedRecord(dir, seedRecord('new')); },
+        async disconnect() { disconnected++; },
+      }) as never,
+    });
+    const deadline = Date.now() + 2000;
+    while (disconnected === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    expect(disconnected).toBe(1);
+    input.end();
+    await done;
+  });
+});
+
+real('the shadow child with the real addon', () => {
+  test('a child whose store directory is gone leaves the vacant path vacant (the addon alone would create a store there)', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, seedRecord('old'));
+    const input = new PassThrough();
+    const loadAddon = async () => (await import('../src/core/rust-engine/addon-loader.ts')).loadRustEngineAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const done = runShadowChild(dir, { input, writeControl: () => {}, heartbeatMs: 60_000, childId: 'c1', loadAddon });
+    input.end();
+    await done;
+    expect((await loadAddon()).ok).toBe(true); // the addon was there to open a store: it made none
+    expect(existsSync(join(dir, 'store'))).toBe(false);
+    expect(existsSync(storeAdmissionPath(dir))).toBe(false);
+  });
+});
+
+describe('the first seed takes a real lock where no shadow root exists yet', () => {
+  test('takeDrillLockForSeed creates the root, excludes a second taker, and removes only what it made when nothing was written', () => {
+    const root = join(tmp(), 'shadow', 'brain');
+    const first = takeDrillLockForSeed(root)!;
+    expect(first).not.toBeNull();
+    expect(existsSync(join(root, 'drills', 'drill.lock'))).toBe(true);
+    expect(takeDrillLockForSeed(root)).toBeNull();
+    first();
+    expect(existsSync(root)).toBe(false);
+  });
+
+  test('a seed that wrote something keeps the shadow root', () => {
+    const root = join(tmp(), 'shadow', 'brain');
+    const done = takeDrillLockForSeed(root)!;
+    writeFileSync(join(root, 'seed.json'), '{}');
+    done();
+    expect(existsSync(join(root, 'seed.json'))).toBe(true);
+  });
+
+  test('two overlapping first seeds in a home with no shadow root: the second is refused and never opens the brain', async () => {
+    const home = tmp();
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const config = { engine: 'pglite' as const, database_path: join(home, 'brain.pglite') };
+      expect(existsSync(shadowDirFor(shadowBrainKey(config)!))).toBe(false);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      let reached!: () => void;
+      const inside = new Promise<void>(resolve => { reached = resolve; });
+      const opens: string[] = [];
+      const common = { config: () => config, loadAddon: async () => ({ ok: false as const, code: 'rust_engine_addon_missing' as const, reason: 'test', message: 'test' }) };
+      const first = runEngineShadow(['seed'], {
+        ...common, out: () => undefined, err: () => undefined,
+        openPrimary: async () => { opens.push('first'); reached(); await gate; throw Object.assign(new Error('stop'), { code: 'stopped_by_test' }); },
+      });
+      await inside;
+      const err: string[] = [];
+      const second = await runEngineShadow(['seed'], {
+        ...common, out: () => undefined, err: l => err.push(l),
+        openPrimary: async () => { opens.push('second'); throw Object.assign(new Error('stop'), { code: 'stopped_by_test' }); },
+      });
+      expect(second).toBe(1);
+      expect(err.join('\n')).toContain('holds the shadow directory');
+      expect(opens).toEqual(['first']);
+      release();
+      expect(await first).toBe(1);
+      expect(existsSync(shadowDirFor(shadowBrainKey(config)!))).toBe(false); // the stopped seed left no root behind
+    });
+  });
+});

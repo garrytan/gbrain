@@ -7,3 +7,4 @@
 
 ### Changed
 - `gbrain engine shadow seed --reseed`, `status` and `reconcile` now point at `gbrain engine shadow reseed --plan` instead of the four manual steps that deleted the shadow directory.
+- The store path is closed to other openers while a reseed moves it: a second lock, `store-admission.lock`, is held across both renames, and a shadow child (so reconcile and serving too) opens the store only as an admission that never creates one. A store made at the vacant path by an older build is kept as `stray-store-<n>` in the retirement directory. The first `seed` takes the drill lock even when no shadow directory exists yet, and a reseed whose last move of `reseed.json` fails stops with `journal_finalize_failed` and is finished by the same command.

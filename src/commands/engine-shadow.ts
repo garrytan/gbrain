@@ -22,7 +22,7 @@ import { OperationError } from '../core/ops/contract.ts';
 import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
 import { buildBenchStatus, renderBenchStatus } from '../shadow/bench.ts';
 import { BENCH_DOCS, importBenchReceipt, sanitizeText } from '../shadow/bench-receipt.ts';
-import { takeDrillLockForDelete, type DrillDeps, type DrillReason } from '../shadow/drill.ts';
+import { takeDrillLockForDelete, takeDrillLockForSeed, type DrillDeps, type DrillReason } from '../shadow/drill.ts';
 import type { FetchDeps } from '../shadow/eval-gates.ts';
 import { renderEvidenceStatus } from '../shadow/evidence.ts';
 import { renderFollowStatus } from '../shadow/follow-status.ts';
@@ -671,9 +671,10 @@ async function seedWithLock(
   brain: { key: string; dir: string; engine: string }, opts: SeedOpts, deps: EngineShadowDeps,
   out: (l: string) => void, err: (l: string) => void, now: () => Date,
 ): Promise<number> {
-  const done = takeDrillLockForDelete(brain.dir);
+  // Created first, never skipped: the first seed runs where no shadow root exists yet, and it must still exclude a second one.
+  const done = takeDrillLockForSeed(brain.dir);
   if (!done) { err('engine shadow: another seed, reseed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was written.'); return 1; }
-  try { return await seed(brain, opts, deps, out, err, now); } finally { done(false); }
+  try { return await seed(brain, opts, deps, out, err, now); } finally { done(); }
 }
 
 async function seed(

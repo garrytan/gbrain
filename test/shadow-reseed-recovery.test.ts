@@ -14,12 +14,13 @@
  * test/e2e/shadow-reseed.test.ts.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runShadowReseedCommand, type ReseedContext, type ReseedStep, type ReseedSteps } from '../src/commands/engine-shadow-reseed.ts';
 import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
 import { takeDrillLockForDelete } from '../src/shadow/drill.ts';
+import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
 import { SEED_RECORD_VERSION, readSeedRecord, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, readShadowState, shadowBrainKey, shadowDirFor, writeShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -51,6 +52,10 @@ interface Rig {
   startFails: boolean;
   free: number;
   now: Date;
+  /** Runs inside `afterStep(step)` before a crash is thrown: the test acts while the run is paused there. */
+  between: ((step: ReseedStep) => void | Promise<void>) | null;
+  /** The rename that finalizes the progress file; null is the real one. */
+  rename: ((from: string, to: string) => void) | null;
   run(args: string[]): Promise<number>;
   hash(): Promise<string>;
 }
@@ -70,7 +75,7 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
       queue_bound: 64, plan_hash: 'old', brain: 'b', primary_engine: 'pglite',
     });
     const r: Rig = {
-      dir, home, out: [], err: [], events: [], crashAfter: null, held: false, seedFails: null, startFails: false, free: 10_000_000 * 4096, now: new Date('2026-11-29T10:20:30.000Z'),
+      dir, home, out: [], err: [], events: [], crashAfter: null, held: false, seedFails: null, startFails: false, free: 10_000_000 * 4096, now: new Date('2026-11-29T10:20:30.000Z'), between: null, rename: null,
       async run(args) {
         const brain = { key: shadowBrainKey({ engine: 'pglite', database_path: join(home, 'brain.pglite') })!, dir, engine: 'pglite' };
         const steps: ReseedSteps = {
@@ -102,9 +107,11 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
         const ctx: ReseedContext = {
           out: l => r.out.push(l), err: l => r.err.push(l), now: () => r.now, engine: () => 'pglite', resolveBrain: async () => brain,
           parseSeedFlags: a => ({ json: a.includes('--json'), budgetMs: null, batchRows: 1000 }), usage: m => new Error(m), steps: () => steps,
-          statfs: () => ({ bavail: r.free / 4096, bsize: 4096 }), sleep: async () => undefined, storeWaitMs: 3000,
+          statfs: () => ({ bavail: r.free / 4096, bsize: 4096 }), sleep: async () => undefined, storeWaitMs: 3000, admissionWaitMs: 500,
+          ...(r.rename ? { rename: r.rename } : {}),
           afterStep: async step => {
             r.events.push(`after:${step}`);
+            await r.between?.(step);
             if (r.crashAfter === step) { r.crashAfter = null; throw new Crash(`crash after ${step}`); }
           },
         };
@@ -476,3 +483,105 @@ describe('plain seed shares the lock (finding 2)', () => {
     });
   });
 });
+
+describe('reseed: the store path is closed to other openers between the renames, a stray store is kept, and a failed finalize is not success', () => {
+  test('paused between the two renames, a shadow child opening the store is refused and creates nothing at the vacant path', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      const seen: Array<{ step: string; code: string; storeMade: boolean }> = [];
+      r.between = step => {
+        if (step !== 'store_moved' && step !== 'seed_json_moved') return;
+        let code = 'admitted';
+        try { admitStoreOpen(r.dir).release(); } catch (e) { code = (e as { code?: string }).code ?? 'unknown'; }
+        seen.push({ step, code, storeMade: existsSync(join(r.dir, 'store')) });
+      };
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(seen).toEqual([{ step: 'store_moved', code: 'store_admission_busy', storeMade: false }, { step: 'seed_json_moved', code: 'store_admission_busy', storeMade: false }]);
+      expect(existsSync(storeAdmissionPath(r.dir))).toBe(false); // let go at the end, and the new seed is admitted
+      expect(retired(r)).toHaveLength(1);
+      admitStoreOpen(r.dir).release();
+    });
+  });
+
+  test('the admission lock is let go when the retire stops, and a lock held by a live process refuses with store_admission_busy before anything moves', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      const holder = takeStoreAdmissionForTest(r.dir);
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('store-admission.lock');
+      expect(existsSync(join(r.dir, 'store', 'records.redb'))).toBe(true); // the old store never moved
+      expect(existsSync(join(r.dir, 'seed.json'))).toBe(true);
+      holder();
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+    });
+  });
+
+  test('a store made at the vacant path after the old one moved is kept beside it, never overwritten or deleted, and the rerun finishes', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'store_moved';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      const aside = join(r.dir, 'retired', journalOf(r).retired);
+      expect(existsSync(join(r.dir, 'store'))).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, 20)); // the stray is made after the progress file, as a child's open would
+      mkdirSync(join(r.dir, 'store'));
+      writeFileSync(join(r.dir, 'store', 'FORMAT'), 'new');
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(readFileSync(join(aside, 'stray-store-1', 'FORMAT'), 'utf8')).toBe('new');
+      expect(statSync(join(aside, 'store', 'records.redb')).size).toBe(MIB); // the old store is the one retired
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+      expect(r.out.join('\n')).toContain('stray-store-1');
+    });
+  });
+
+  test('finalize: a failing rename of the progress file stops with one --json document, keeps the file, and the same command finishes it', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.rename = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+      r.out.length = 0;
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+      const doc = JSON.parse(r.out.join('\n')) as Record<string, unknown>; // one document: this throws on two
+      expect(doc.reseeded).toBe(false);
+      expect(doc.code).toBe('journal_finalize_failed');
+      expect(String(doc.message)).toContain('EACCES');
+      expect(doc.retry).toContain(hash);
+      expect(r.err.join('\n')).toContain('not marked finished');
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+      expect(existsSync(join(r.dir, 'retired', journalOf(r).retired, 'reseed.json'))).toBe(false);
+      r.rename = null;
+      r.out.length = 0;
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+      expect(retired(r)).toHaveLength(1);
+      expect(existsSync(join(r.dir, 'retired', retired(r)[0]!, 'reseed.json'))).toBe(true);
+    });
+  });
+
+  test('finalize: ENOENT counts as finished only when the record is already next to the old store and the progress file is gone', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      // The run died after the rename: the record is in place, the progress file is gone.
+      r.rename = (from, to) => { renameSync(from, to); throw Object.assign(new Error('gone'), { code: 'ENOENT' }); };
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+    });
+    await inRig(async r => {
+      const hash = await r.hash();
+      // ENOENT with nothing in place is a failure: the record was never written.
+      r.rename = () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('not marked finished');
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+    });
+  });
+});
+
+function takeStoreAdmissionForTest(dir: string): () => void {
+  const held = takeStoreAdmission(dir);
+  expect(held).not.toBeNull();
+  return held!;
+}
