@@ -41,8 +41,17 @@ afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c();
 const ENGINES_NEEDED = 18;
 const engines: PGLiteEngine[] = [];
 let nextEngine = 0;
-beforeAll(() => { for (let i = 0; i < ENGINES_NEEDED; i++) engines.push(new PGLiteEngine()); });
-afterAll(async () => { for (const engine of engines) await engine.disconnect(); });
+// Every directory the file makes lives under one root, removed after the file: PGLite leaves an owner record and lock
+// beside each data directory, and the reconciler tests write pass records, so nothing is left in the system tmpdir.
+let root = '';
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-'));
+  for (let i = 0; i < ENGINES_NEEDED; i++) engines.push(new PGLiteEngine());
+});
+afterAll(async () => {
+  for (const engine of engines) await engine.disconnect();
+  rmSync(root, { recursive: true, force: true });
+});
 
 /** A fake follow store that remembers the rows of the last interval it was handed for each relation. */
 function recordingStore(digest: () => Promise<void> = async () => undefined) {
@@ -59,8 +68,8 @@ interface Session { rig: Rig; primary: PGLiteEngine; dir: string; held: (relatio
 
 /** `spawn`: a session with no child, whose supervisor reports every spawn it is asked for (the child never starts). */
 async function open(digest?: () => Promise<void>, spawn?: () => never, checks: typeof sealChecks = sealChecks): Promise<Session> {
-  const dir = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-'));
-  const dataDir = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-db-'));
+  const dir = mkdtempSync(join(root, 'dir-'));
+  const dataDir = mkdtempSync(join(root, 'db-'));
   cleanups.push(() => { rmSync(dir, { recursive: true, force: true }); rmSync(dataDir, { recursive: true, force: true }); });
   writeSeedRecord(dir, SEED);
   writeShadowState(dir, STATE);
@@ -370,7 +379,7 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
 // The reconciler's own bound, without a database: a held pass cannot hold `drainThenStop` past the bound it was given.
 describe('Reconciler.drainThenStop (no database)', () => {
   const reads = { read: async () => { throw new Error('no database here'); }, pauseMs: 0 } as never;
-  const quiet = () => new Reconciler({ dir: mkdtempSync(join(tmpdir(), 'gbrain-close-drain-rec-')), reads, rpc: (async () => ({})) as never });
+  const quiet = () => new Reconciler({ dir: mkdtempSync(join(root, 'rec-')), reads, rpc: (async () => ({})) as never });
 
   test('returns when its bound ends, with the pass still held, and stops the reconciler', async () => {
     const rec = quiet();
@@ -389,7 +398,7 @@ describe('Reconciler.drainThenStop (no database)', () => {
   const capRecords = (dir: string) => readPasses(dir).filter((p) => p.error === 'exit_cap');
 
   test('the bound with relations coalesced writes the exit_cap record naming them; a dirty pass already running (nothing coalesced) writes none', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-rec-'));
+    const dir = mkdtempSync(join(root, 'rec-'));
     const rec = new Reconciler({ dir, reads, rpc: (async () => ({})) as never });
     const hold = gate();
     (rec as unknown as { run: Reconciler['run'] }).run = (() => hold.wait.then(() => ({ error: undefined }))) as never;
@@ -397,7 +406,7 @@ describe('Reconciler.drainThenStop (no database)', () => {
     rec.markDirty('wanted_links');
     await rec.drainThenStop(100);
     expect(capRecords(dir).map((p) => p.unreconciled)).toEqual([['timeline_entries', 'wanted_links']]);
-    const dir2 = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-rec-'));
+    const dir2 = mkdtempSync(join(root, 'rec-'));
     const running = new Reconciler({ dir: dir2, reads, rpc: (async () => ({})) as never });
     (running as unknown as { dirtyPasses: number }).dirtyPasses = 1;
     (running as unknown as { chain: Promise<unknown> }).chain = hold.wait;
@@ -423,7 +432,7 @@ describe('Reconciler.drainThenStop (no database)', () => {
   // A pass's primary read cannot be cut short (stop() ends a pass only at its next read), so a close with no budget left
   // must not start one: PGLite's close would wait for that read past its own deadline.
   test('with no budget left it starts no pass: the relations it took stay owed (exit_cap) and it says it hit its bound', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-rec-'));
+    const dir = mkdtempSync(join(root, 'rec-'));
     const rec = new Reconciler({ dir, reads, rpc: (async () => ({})) as never });
     let runs = 0;
     (rec as unknown as { run: Reconciler['run'] }).run = (() => { runs++; return Promise.resolve({}); }) as never;

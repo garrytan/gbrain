@@ -1,6 +1,7 @@
 /**
  * Shadow follow, carrying a clean follower from one serving process to the next (follow-child.ts "Sealing", seal.ts),
- * without the Rust addon: the follow child against a fake store, and seal.ts against a fake read source.
+ * without the Rust addon: the follow child against a fake store, and seal.ts against a fake read source. The settings
+ * check also reads a real Rust store's settings when the addon is built (skipped without it).
  *
  * Protects: a short serve session that closed cleanly hands its obligations to the next one, and that next session is
  * valid only once its serving process confirms nobody else wrote. Every doubt leaves the watermark invalid until a full
@@ -10,7 +11,7 @@
  * Regression it catches: a restart trusted on its own word. The real-database path: test/e2e/shadow-serve-short-sessions.test.ts.
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FollowChild, lostWriteRecorder, noteLostWrite, type FollowStore } from '../src/shadow/follow-child.ts';
@@ -23,6 +24,9 @@ import { Reconciler } from '../src/shadow/reconcile.ts';
 import { confirmSeal as sealConfirm, quietSince as sealQuietSince, readBasis, sealMark as sealMarkWith } from '../src/shadow/seal.ts';
 import { heldConfig, STORE_OPENED_CONFIG } from '../src/shadow/config-held.ts';
 import { intervalDigest, rowDigest, sortKey } from '../src/shadow/follow-digest.ts';
+import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { openRustStore, type RustStore } from '../src/core/rust-engine/store.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { WRITER_HOOK_TRIGGER, writerHooksManifestPath } from '../src/shadow/writer-hooks.ts';
@@ -1078,8 +1082,10 @@ describe('the settings check compares the settings the store holds', () => {
   const told = (rows: Setting[]) => ({ rows: rows.length, digest: intervalDigest(rows.map(([key, value]) => ({ sort: sortKey(KEY, [key]), digest: rowDigest({ key, value }) }))).toString('hex') });
   /** A real follow child over a store told `db` that holds `held` (no `held`: a store that cannot list its settings). */
   /** `was`: the rows the store was told, when they are not the database's (no `was`: the database's own rows). */
-  function childOver(dir: string, db: Setting[], held: Record<string, string> | null, was: Setting[] = db): (method: string, args?: Record<string, unknown>) => Promise<unknown> {
-    const st: FollowStore = { ...store(), relationDigest: async (_id, relation) => (relation === 'config' ? told(was) : { rows: 0, digest: '' }), ...(held ? { brain: { getAllConfig: () => ({ ...held }) } as never } : {}) };
+  /** `held` a real store: the follow child reads that store's own settings. */
+  function childOver(dir: string, db: Setting[], held: Record<string, string> | RustStore | null, was: Setting[] = db): (method: string, args?: Record<string, unknown>) => Promise<unknown> {
+    const brain = held && 'brain' in held ? (held as RustStore).brain : held ? listed(held as Record<string, string>) : null;
+    const st: FollowStore = { ...store(), relationDigest: async (_id, relation) => (relation === 'config' ? told(was) : { rows: 0, digest: '' }), ...(brain ? { brain: brain as never } : {}) };
     const lines: Array<Record<string, unknown>> = [];
     const child = new FollowChild({ dir, store: async () => st, owner: () => true, writeControl: (l) => lines.push(JSON.parse(l)), now: () => 1_000 });
     let id = 0;
@@ -1092,7 +1098,16 @@ describe('the settings check compares the settings the store holds', () => {
       return line.value;
     };
   }
-  const check = async (db: Setting[], held: Record<string, string> | null, was: Setting[] = db) => {
+  /** A stand-in store's settings, listed the ways a Rust store lists them: every key in order, then each key's value. */
+  function listed(held: Record<string, string>) {
+    const pairs = Object.entries(held).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return {
+      getAllConfig: () => Object.fromEntries(pairs),
+      listConfigKeys: async (prefix: string) => pairs.map(([key]) => key).filter((key) => key.startsWith(prefix)),
+      getConfigValues: async (keys: string[]) => pairs.filter(([key]) => keys.includes(key)).map(([key, value]) => ({ key, value })),
+    };
+  }
+  const check = async (db: Setting[], held: Record<string, string> | RustStore | null, was: Setting[] = db) => {
     const dir = hooked();
     const ask = childOver(dir, db, held, was);
     return {
@@ -1146,6 +1161,57 @@ describe('the settings check compares the settings the store holds', () => {
       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
     expect(await check([['__proto__', 'both']], { ['__proto__']: 'both' }))
       .toEqual({ seal: { token: mark }, since: { ok: true } });
+  });
+
+  // The open writes the chunk strategy and embedding identity only when its caller names them, and no gbrain open does
+  // (src/core/rust-engine/store.ts opens with the schema version and creator alone). A store that holds one the database
+  // lacks was changed after its seed, and Rust would embed or chunk by it.
+  test('an embedding or chunk setting only the store holds refuses (config_differs): no gbrain open writes them', async () => {
+    for (const [key, value] of [['embedding_dimensions', '768'], ['embedding_model', 'model-b'], ['chunk_strategy', 'semantic']] as const) {
+      expect(await check([['access.owner_member', 'alice']], { 'access.owner_member': 'alice', [key]: value }), key)
+        .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+    }
+  });
+
+  /**
+   * The same check over a real Rust store's settings (the addon `bun run rust:build` writes, or the file
+   * GBRAIN_TEST_RUST_ENGINE_ADDON names; GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error). The stand-in
+   * stores above list settings as a JavaScript object would; the addon's object form drops a key named `__proto__`.
+   */
+  describe('read from a real Rust store', () => {
+    const target = detectAddonTarget();
+    const built = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${target ?? 'unsupported'}.node`);
+    const haveAddon = target !== null && existsSync(built);
+    if (!haveAddon && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${built} does not exist; run bun run rust:build`);
+    const withAddon = test.skipIf(!haveAddon);
+    const opened: RustStore[] = [];
+    afterEach(async () => { for (const st of opened.splice(0)) await st.close(); });
+    /** A new store holding `rows` as well as the rows its open wrote. */
+    async function realStore(rows: Setting[]): Promise<RustStore> {
+      const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: built } });
+      const at = mkdtempSync(join(tmpdir(), 'gbrain-held-native-'));
+      dirs.push(at);
+      const st = await openRustStore(addon, join(at, 'store'));
+      opened.push(st);
+      for (const [key, value] of rows) await st.brain.setConfig(key, value);
+      return st;
+    }
+
+    withAddon('a new store holds only its version and the rows the check excuses when the database lacks them', async () => {
+      const st = await realStore([]);
+      expect(await st.brain.listConfigKeys('')).toEqual(['trust.backfill_completed_at', 'version', 'write_gate.scan_baseline']);
+      expect(await check(DB, await realStore(DB))).toEqual({ seal: { token: mark }, since: { ok: true } });
+    });
+
+    withAddon('a setting named __proto__ that the store and the database both hold seals', async () => {
+      const db: Setting[] = [['__proto__', 'both'], ['access.owner_member', 'alice']];
+      expect(await check(db, await realStore(db))).toEqual({ seal: { token: mark }, since: { ok: true } });
+    });
+
+    withAddon('a setting named __proto__ that only the store holds refuses (config_differs)', async () => {
+      expect(await check(DB, await realStore([...DB, ['__proto__', 'store-only']])))
+        .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+    });
   });
 
   // The excused rows are the ones a new store's open writes: a row added there and not here would refuse every seal on a
