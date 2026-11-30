@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { readJournal, writeJournal } from '../src/shadow/reseed-state.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -82,6 +83,8 @@ describe('gbrain engine shadow reseed closes the old store handle it opened to c
       mkdirSync(join(dir, 'store'), { recursive: true });
       writeFileSync(join(dir, 'store', 'records.redb'), Buffer.alloc(1024, 1));
       writeSeedRecord(dir, { ...JSON.parse(readFileSync(join(dir, 'retired', readdirSync(join(dir, 'retired'))[0]!, 'seed.json'), 'utf8')), seed_id: 'new-seed' });
+      // The run recorded that seed as its own before it stopped (the progress file names it), so the rerun checks the store for it.
+      writeJournal(dir, { ...readJournal(dir)!, phase: 'seeded', new_seed_id: 'new-seed' });
 
       const stores = brokenStores();
       err.length = 0;
