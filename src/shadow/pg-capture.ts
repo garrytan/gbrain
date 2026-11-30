@@ -123,6 +123,8 @@ const LOST_SQL = `(SELECT last_value::text || ':' || is_called::text FROM ${CAPT
 const TICK_SQL = `/* shadow capture tick */ SELECT pg_current_snapshot()::text AS snap, (SELECT generation::text FROM ${CAPTURE_STATE}) AS generation, ${TRIGGERS_SQL} AS trig,
   (SELECT count(*)::int FROM unnest($2::text[]) r WHERE to_regclass(format('%I.%I', current_schema(), r)) IS NOT NULL) AS present,
   ${CAPTURE_MARKED_SQL} AS marked, ${captureUncoveredSql('$2::text[]')} AS uncovered, ${LOST_SQL} AS lost`;
+/** A new xid, above every xid assigned before it (a snapshot's xmax is not: a running xid above the last completed one is left out of it). One per change of the loss count. */
+const LOST_BOUND_SQL = `/* shadow capture loss bound */ SELECT pg_current_xact_id()::text AS xmax`;
 const BARE_TICK_SQL = `/* shadow capture tick */ SELECT pg_current_snapshot()::text AS snap`;
 
 const SEP = '\u001f';
@@ -168,7 +170,12 @@ function newReader(primary: BrainEngine): CaptureReader {
     try {
       const [row] = await own.executeRaw<{ snap: string; generation: string | null; trig: string; present: number; marked: boolean; uncovered: number; lost: string }>(TICK_SQL, [TRIGGER_NAMES, [...CAPTURED_RELATIONS]]);
       // A new value (or, at the first tick, any bump at all) may come from a transaction still open: windows whose mark that transaction could be open at are broken.
-      if (row!.lost !== lostSeen) { if (lostSeen !== undefined || row!.lost.endsWith(':true')) lostXmax = row!.snap.split(':')[1]!; lostSeen = row!.lost; }
+      if (row!.lost !== lostSeen) {
+        // The bound is an xid taken after the sequence was read, never the tick snapshot's xmax: a transaction that took its xid after that snapshot (or
+        // above the last completed xid) and recorded its loss before the read would sit at or above that xmax, and a window marked while it is open would compare.
+        if (lostSeen !== undefined || row!.lost.endsWith(':true')) lostXmax = (await own.executeRaw<{ xmax: string }>(LOST_BOUND_SQL))[0]!.xmax;
+        lostSeen = row!.lost;
+      }
       latest = { snap: row!.snap, generation: row!.generation ?? null, trig: row!.trig ?? '', intact: isIntact(row!.trig ?? '', Number(row!.present)), at: performance.now(), uncovered: Number(row!.uncovered ?? 0), lost: row!.lost, lostXmax };
       housekeep(own, latest, row!.marked === true);
       // capability-refusal-ok: the reader's own engine is always the Postgres primary, which raises no engine capability refusal
