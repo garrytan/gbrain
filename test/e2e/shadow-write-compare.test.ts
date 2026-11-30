@@ -389,6 +389,16 @@ const ACME = 'companies/acme-example';
   const idOf = async (e: BrainEngine, slug: string) => Number((await e.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
   /** A sampled write that closes the transaction's gate: the call made right after it is queued at the hold point. */
   const closeGate = (tx: BrainEngine) => tx.setPageEmbeddingSignature(ACME, { sourceId: 'default', signature: 'gate:1' } as never);
+  /**
+   * Prepares the gate's statement and the test's own statement on the transaction's connection before the timed call. postgres.js reads a statement's
+   * values when it builds it and serializes them when it binds it; a statement this connection has not seen is described first and bound only after the
+   * server answers, and a statement made behind it waits unbuilt until then. Without this, a change made one timer tick after the call reached the write
+   * with sampling off too (the control run), whenever the server answered later than that tick.
+   */
+  const prepareOn = async (tx: BrainEngine, text: string, params: unknown[]) => {
+    await tx.setPageEmbeddingSignature('no/such-page', { sourceId: 'default', signature: 'gate:1' } as never);
+    await (tx as unknown as { sql: { unsafe: (t: string, p: unknown[]) => Promise<unknown> } }).sql.unsafe(text, params);
+  };
 
   test('(a) a write queued behind a sampled write of the same transaction writes what its caller passed when it called, as with sampling off', async () => {
     const run = async (rate: 0 | 1) => {
@@ -630,6 +640,7 @@ const ACME = 'companies/acme-example';
         const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
         const lock = await lockLinks(f.e, rate === 1);
         await wrapped.transaction(async (tx: BrainEngine) => {
+          await prepareOn(tx, 'UPDATE pages SET emotional_weight = $2 WHERE slug = $1', ['no/such-page', '0.75']);
           const gate = closeGate(tx);
           if (rate) await noSamplerRead(lock.reading);
           const params: unknown[] = [ALICE, '0.75'];
@@ -656,6 +667,7 @@ const ACME = 'companies/acme-example';
         const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
         const lock = await lockLinks(f.e, rate === 1);
         await wrapped.transaction(async (tx: BrainEngine) => {
+          await prepareOn(tx, 'UPDATE pages SET emotional_weight = $2 WHERE slug = $1 AND $3::bytea IS NOT NULL', ['no/such-page', '0.75', Buffer.from([1])]);
           const gate = closeGate(tx);
           if (rate) await noSamplerRead(lock.reading);
           const blob = Buffer.from([1]); Object.defineProperty(blob, 'slice', { value: Buffer.prototype.slice, configurable: true }); // a buffer with an own property
@@ -741,6 +753,7 @@ const ACME = 'companies/acme-example';
         let waited = -1;
         const timer = setTimeout(() => lock.release(), HOLD_MS);
         await wrapped.transaction(async (tx: BrainEngine) => {
+          await prepareOn(tx, 'UPDATE pages SET frontmatter = frontmatter || $2::jsonb WHERE slug = $1', ['no/such-page', { note: 'prepared' }]);
           const gate = closeGate(tx);
           if (rate) await noSamplerRead(lock.reading);
           const payload = new Payload('kept');
