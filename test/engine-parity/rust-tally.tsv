@@ -433,6 +433,7 @@ test/engine-parity/served-remote-context-reads.test.ts	4	0
 test/engine-parity/served-remote-doctor.test.ts	1	0
 test/engine-parity/served-remote-entity-context.test.ts	2	0
 test/engine-parity/served-remote-feedback-record.test.ts	3	0
+test/engine-parity/served-remote-files.test.ts	1	0
 test/engine-parity/served-remote-g1-belief-links.test.ts	1	0
 test/engine-parity/served-remote-g1-body.test.ts	1	0
 test/engine-parity/served-remote-g1-brief.test.ts	1	0
@@ -441,8 +442,13 @@ test/engine-parity/served-remote-g1-facts-recall.test.ts	4	0
 test/engine-parity/served-remote-g1-household-members.test.ts	1	0
 test/engine-parity/served-remote-g1-link-notes.test.ts	2	0
 test/engine-parity/served-remote-g1-search-probes.test.ts	2	0
+test/engine-parity/served-remote-links.test.ts	1	0
+test/engine-parity/served-remote-page-body.test.ts	1	0
+test/engine-parity/served-remote-page-versions.test.ts	1	0
 test/engine-parity/served-remote-pages-policy.test.ts	4	0
+test/engine-parity/served-remote-pages.test.ts	3	0
 test/engine-parity/served-remote-persistence-journal.test.ts	1	0
+test/engine-parity/served-remote-raw-data.test.ts	1	0
 test/engine-parity/served-remote-resolve.test.ts	4	0
 test/engine-parity/served-remote-search-reads.test.ts	9	0
 test/engine-parity/served-remote-segmented.test.ts	4	0
