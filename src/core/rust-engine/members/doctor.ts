@@ -14,6 +14,7 @@ export const DOCTOR_MEMBERS = {
   listTimelineHistoryBatch: 'health',
   readPageCompiledTruths: 'health',
   readEmbeddingBacklogAge: 'health',
+  readEmbedBacklogRows: 'health',
   listBudgetLimitedRows: 'health',
   readBudgetHoldAge: 'health',
   listImageAssetFiles: 'health',
@@ -52,6 +53,11 @@ export const DOCTOR_MEMBERS = {
   listFactsPageBodies: 'health',
   listBracketPathPages: 'health',
   listSlugPathCandidates: 'health',
+  probeSlugSources: 'health',
+  listSchemaPackSourceOverrides: 'health',
+  countContextualCoverage: 'health',
+  countAbandonedTakes: 'health',
+  countAppliedTakeGrades: 'health',
   countAtomExtractionBacklog: 'health',
   listAtomBacklogSourceIds: 'health',
   readProjectionBacklog: 'health',
@@ -158,6 +164,7 @@ export const DOCTOR_MEMBERS = {
   listCheckoutRoots: 'sources',
   listPendingRoster: 'sources',
   countDefaultSourceFiles: 'sources',
+  listAdoptedSkillPackSourceIds: 'sources',
 
   // doctor facts, fence and trust reads (engine-sql/doctor-facts-trust.ts)
   countConversationPipelinePages: 'pages',

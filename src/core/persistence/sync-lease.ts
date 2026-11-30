@@ -42,6 +42,7 @@ import { faultPoint } from './fault-points.ts';
 import { VERSION } from '../../version.ts';
 import { LEASE_BEACON_QUEUE } from '../minions/protected-names.ts';
 import type { FenceOpts } from '../engine-sql/lease-token.ts';
+import { takenFenceOpts } from './host-fence.ts';
 
 export const DRAIN_LEASE_TTL_MINUTES = 2;
 export const DRAIN_LEASE_REFRESH_MS = 20_000;
@@ -101,19 +102,26 @@ export const FENCED_SLICE_MS = 5_000;
  * GBRA-133: `write` for each item in fenced transactions of at most `FENCED_SLICE_MS`. The fence holds the lock row
  * until the transaction ends, so the lease's release and any takeover wait for it: one transaction that wrote a round's holds
  * at 65 ms per round trip stayed open for 14 minutes (when the fence was `FOR SHARE` it also blocked every renewal and lapsed
- * the lease, #7442). Each slice is fenced again, so a lapsed lease stops the writes at the next slice. `committed` sees each slice once it commits.
+ * the lease, #7442). Each slice is fenced again, so a lapsed lease stops the writes at the next slice. `committed` sees each slice once it commits,
+ * with the items whose `write` returned true in the run that committed (`landed`): a caller counts what landed there, never in `write`.
  */
 export async function inFencedSlices<T>(engine: BrainEngine, sourceId: string, items: readonly T[],
-  write: (tx: BrainEngine, item: T) => Promise<void>, committed?: (slice: readonly T[]) => void): Promise<void> {
+  write: (tx: BrainEngine, item: T) => Promise<boolean | void>, committed?: (slice: readonly T[], landed: readonly T[]) => void): Promise<void> {
   for (let start = 0; start < items.length;) {
-    const end = await engine.transaction(async tx => {
+    const { end, landed } = await engine.transaction(async tx => {
+      // A transaction callback may run more than once (the multi-user Rust engine retries it after a write conflict), so what
+      // landed is collected per run and only the committed run's list reaches `committed`.
+      const landed: T[] = [];
       await assertDrainLease(tx, sourceId);
       const began = performance.now();
       let next = start;
-      do await write(tx, items[next++]!); while (next < items.length && performance.now() - began < FENCED_SLICE_MS);
-      return next;
+      do {
+        const item = items[next++]!;
+        if (await write(tx, item) === true) landed.push(item);
+      } while (next < items.length && performance.now() - began < FENCED_SLICE_MS);
+      return { end: next, landed };
     });
-    committed?.(items.slice(start, end));
+    committed?.(items.slice(start, end), landed);
     start = end;
   }
 }
@@ -276,7 +284,7 @@ export async function withDrainLease(engine: BrainEngine, sourceId: string, opts
       return await withRefreshingLock(engine, lockId, async (signal, handle) => {
         const lease: DrainLease = { lockId, sourceId, token: handle.acquisitionToken, signal };
         // The holder record is written, renewed and deleted under the fence the lease's cycle lock was taken under.
-        const fence: FenceOpts = handle.fence ? { fence: handle.fence } : {};
+        const fence: FenceOpts = takenFenceOpts(handle.fence);
         await writeHolderRecord(engine, sourceId, lease, opts.holder, fence);
         const beacon = setInterval(() => {
           void engine.refreshDrainLeaseHolder(lease.token, DRAIN_LEASE_TTL_MINUTES, fence).catch(() => undefined);

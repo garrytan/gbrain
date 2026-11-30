@@ -516,7 +516,7 @@
               "explicit_retention_days": null,
               "over_target": false,
               "target_bytes": 8589934592,
-              "used_bytes": 19163
+              "used_bytes": 19195
             },
             "inspected": 2,
             "outstanding": [],
@@ -526,7 +526,7 @@
             "verify": "gbrain doctor --only persistence_capacity --json"
           },
           "elapsed_ms": "<volatile>",
-          "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 19163 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+          "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 19195 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
           "name": "persistence_capacity",
           "status": "ok"
         },
@@ -1277,7 +1277,7 @@
         {
           "category": "ops",
           "elapsed_ms": "<volatile>",
-          "message": "RLS enabled on 196/196 public tables",
+          "message": "RLS enabled on 203/203 public tables",
           "name": "rls",
           "status": "ok"
         },
@@ -1329,14 +1329,14 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1422 column(s) verified against live schema",
+          "message": "1469 column(s) verified against live schema",
           "name": "schema_columns",
           "status": "ok"
         },
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 196 table(s) the applied migrations create exist.",
+          "message": "All 203 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "status": "ok"
         },
@@ -1345,6 +1345,13 @@
           "elapsed_ms": "<volatile>",
           "message": "Every function this gbrain's schema defines has its body",
           "name": "schema_function_bodies",
+          "status": "ok"
+        },
+        {
+          "category": "meta",
+          "elapsed_ms": "<volatile>",
+          "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 17 link verbs)",
+          "name": "schema_pack_active",
           "status": "ok"
         },
         {
@@ -1674,6 +1681,22 @@
               },
               {
                 "name": "persistence_requests_source_slug_c",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_created",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_committed_seen",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_pass",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_atom_run",
                 "state": "valid"
               }
             ],
@@ -2244,6 +2267,18 @@
         {
           "category": "brain",
           "details": {
+            "docs": "docs/guides/people-from-chats.md#unsettled-promotes",
+            "pending": 0,
+            "receipts": []
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "Every people promote settled.",
+          "name": "people_promotions_pending",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
             "docs": "docs/guides/repair.md#explicit-only-repair-kinds",
             "excluded": 0,
             "fenced": 0,
@@ -2481,7 +2516,7 @@
         {
           "category": "ops",
           "elapsed_ms": "<volatile>",
-          "message": "Subagent tier resolves to default (claude-sonnet-4-6) — full tool-loop capability",
+          "message": "Subagent tier resolves to default (claude-sonnet-5-5) — full tool-loop capability",
           "name": "subagent_capability",
           "status": "ok"
         },
@@ -2533,6 +2568,7 @@
               "grade_takes",
               "calibration_profile",
               "edge_contradictions",
+              "synthesize_people",
               "drift",
               "standing_questions",
               "chronicle",
@@ -2997,6 +3033,13 @@
           "elapsed_ms": "<volatile>",
           "message": "No agent policy is set; policy_check answers none (gbrain policy init sets one).",
           "name": "policy_valid",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "elapsed_ms": "<volatile>",
+          "message": "No confirmed standing rules to check (gbrain correct saves one).",
+          "name": "rules_regression",
           "status": "ok"
         },
         {
@@ -3655,6 +3698,17 @@
           "elapsed_ms": "<volatile>",
           "message": "No managed atom page or transcript is held after repeated extraction failures.",
           "name": "extract_atoms_held_failed",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
+            "batches": [],
+            "unapplied": []
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No batch needs attention and no stored batch answer is waiting more than 3 days.",
+          "name": "model_batches_stuck",
           "status": "ok"
         },
         {
@@ -4408,7 +4462,7 @@
           "category": "meta",
           "details": {
             "counts": {
-              "global": 19,
+              "global": 20,
               "mixed": 2,
               "source": 12
             },
@@ -4445,11 +4499,12 @@
               "sync": "source",
               "synthesize": "mixed",
               "synthesize_concepts": "global",
+              "synthesize_people": "global",
               "unindexed_files": "global"
             }
           },
           "elapsed_ms": "<volatile>",
-          "message": "Phase taxonomy: 12 source-scoped, 19 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, enrich_thin, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
+          "message": "Phase taxonomy: 12 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, enrich_thin, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
           "name": "cycle_phase_scope",
           "status": "ok"
         },
@@ -4560,7 +4615,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack gbrain-base-v2@1.7.0+b64f249b is current (no successor declared)",
+          "message": "Active pack gbrain-base-v2@1.7.0+f1691ae3 is current (no successor declared)",
           "name": "pack_upgrade_available",
           "status": "ok"
         },

@@ -19,7 +19,7 @@ use crate::env::iso;
 use crate::error::{Result, StoreError};
 use crate::facts::PrivacyPolicy;
 use crate::facts::md5_hex;
-use crate::facts::privacy::page_hidden_with;
+use crate::facts::privacy::{names_no_readers_or_rules, page_hidden_with};
 use crate::facts::purge_ledger::purges_under_subject;
 use crate::journal::RequestRecord;
 use crate::keys;
@@ -90,6 +90,11 @@ pub struct OriginClaimant {
     pub trust_tier: String,
     /// The page policy of `privatePagesFilterFragment('p')` keeps the page (its SQL value, whatever its name).
     pub private: bool,
+    /// The page names readers, a folder rule is stamped on it, or the no-caller page policy hides it (a privacy rule,
+    /// a restricted origin or a pending prefix): `page_readers IS NOT NULL OR folder_rule_ids IS NOT NULL OR NOT
+    /// privacyPartSql OR gbrain_access_origin_restricted(...)`. A page the policy hides only for a pending prefix or an
+    /// owner-only source is guarded here and not in SQL, which holds the pair for a person (the safe side).
+    pub guarded: bool,
     /// A fact withdrawal or purge is keyed to the page's slug.
     pub restricted: bool,
 }
@@ -408,6 +413,7 @@ impl Store {
             let restricted = has_subject_withdrawal(read, &page.source_id, &page.slug)?
                 || !purges_under_subject(read, &page.source_id, "private", &page.slug)?.is_empty()
                 || !purges_under_subject(read, &page.source_id, "world", &page.slug)?.is_empty();
+            let kept = !page_hidden_with(read, &page, policy, &owner_only)?;
             out.push(OriginClaimant {
                 id: page.id,
                 body_hash: page.compiled_truth.as_deref().map(|truth| {
@@ -422,7 +428,8 @@ impl Store {
                     .trust_tier
                     .clone()
                     .unwrap_or_else(|| "unknown".to_owned()),
-                private: !page_hidden_with(read, &page, policy, &owner_only)?,
+                private: kept,
+                guarded: !kept || !names_no_readers_or_rules(read, &page)?,
                 restricted,
                 revision: page.knowledge_revision,
                 slug: page.slug,

@@ -6,7 +6,8 @@
  *   - every `search` reports `keyword_total` / `keyword_truncated`: distinct
  *     pages matching the strict keyword query under the call's filters and
  *     visibility (engine.countKeywordPages, never the OR-of-terms retry or a
- *     capped pool), counted in parallel with the search under a deadline and
+ *     capped pool), counted in parallel with the search under a deadline (a
+ *     CJK count once the search settles, #10613) and
  *     capped at 10,000 ("10000+"); a count that misses its deadline is the
  *     `keyword_count_unavailable` degraded stage, never a number;
  *   - `match: "keyword"` enumerates exactly that set at page grain in
@@ -124,7 +125,7 @@ let countErrorLogged = false;
  * unavailable, never a number. The deadline is `floorMs`, or `searchDone`
  * settling plus KEYWORD_COUNT_GRACE_MS when that is later.
  */
-export async function countKeywordMatches(engine: BrainEngine, query: string, opts: SearchOpts, floorMs = KEYWORD_COUNT_TIMEOUT_MS, searchDone?: Promise<unknown>): Promise<KeywordCount> {
+export async function countKeywordMatches(engine: BrainEngine, query: string, opts: SearchOpts & { timeoutMs?: number }, floorMs = KEYWORD_COUNT_TIMEOUT_MS, searchDone?: Promise<unknown>): Promise<KeywordCount> {
   const timers: Array<ReturnType<typeof setTimeout>> = [];
   const sleep = (ms: number) => new Promise<void>(resolve => { timers.push(setTimeout(resolve, ms)); });
   const searchGrace = searchDone ? searchDone.then(() => {}, () => {}).then(() => sleep(KEYWORD_COUNT_GRACE_MS)) : undefined;
@@ -151,12 +152,22 @@ export async function countKeywordMatches(engine: BrainEngine, query: string, op
  * The hybrid path's count, started before the search so both run at once.
  * Types expand the way hybridSearch expands them; a filter that expands to
  * nothing matches nothing.
+ *
+ * #10613: a CJK count is the same unindexed LIKE scan as the bounded CJK
+ * keyword arm, so beside the search it made the arm miss its deadline. It
+ * starts once the search settles instead, under the same deadline, and its
+ * statement is bounded by the wait left, so it never outlives the response.
  */
 export function startKeywordCount(engine: BrainEngine, query: string, types: string[] | undefined, opts: SearchOpts, searchDone?: Promise<unknown>): Promise<KeywordCount> {
+  const started = performance.now();
   return (async (): Promise<KeywordCount> => {
     const expanded = types ? (await expandEngineTypeFilters(engine, { types, ...opts })).types : undefined;
     if (expanded?.length === 0) return { total: 0, capped: false };
-    return countKeywordMatches(engine, query, { ...opts, ...(expanded ? { types: expanded } : {}) }, KEYWORD_COUNT_TIMEOUT_MS, searchDone);
+    const countOpts = { ...opts, ...(expanded ? { types: expanded } : {}) };
+    if (!searchDone || !hasCJK(query)) return countKeywordMatches(engine, query, countOpts, KEYWORD_COUNT_TIMEOUT_MS, searchDone);
+    await searchDone.then(() => {}, () => {});
+    const waitMs = Math.max(KEYWORD_COUNT_TIMEOUT_MS - (performance.now() - started), KEYWORD_COUNT_GRACE_MS);
+    return countKeywordMatches(engine, query, { ...countOpts, timeoutMs: waitMs }, waitMs);
   })().catch((): KeywordCount => ({ unavailable: 'error' }));
 }
 

@@ -6,10 +6,12 @@ import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import type { WorktreeBinding } from './ownership.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
+import { gitDiagnostic, gitDiagnosticOf, withGitDiagnostic, type GitDiagnostic } from './git-diagnostic.ts';
 import { adoptedBy, type GitCommitNote } from './effect-model.ts';
 import { persistenceHome } from './identity.ts';
 import { nativeFileTarget } from './native-file-target.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
+import { shellQuote } from '../shell-quote.ts';
 import type { Action } from '../agent-output.ts';
 import type { NativeLockHandle } from './native-lock.ts';
 import { proveIndexLockAbandoned, reclaimIndexLock, type IndexLockReclaim } from './index-lock-reclaim.ts';
@@ -33,9 +35,12 @@ const canonical = (path: string) => { try { return join(realpathSync(dirname(pat
 
 const effectStatusFix = readFix('Shows each source\'s canonical owner with its retrying and parked Git effects, read-only.',
   { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] });
-export const gitFailure = (message: string, cause: string) => opError('git_unavailable', message,
+/** `diag` names the failed step and its reason code (git-diagnostic.ts); the effect keeps it as `last_error`. */
+export const gitFailure = (message: string, cause: string, diag?: GitDiagnostic) => withGitDiagnostic(opError('git_unavailable', message,
   `${cause} The page write itself is committed; the effect worker tries this Git effect again and parks it after repeated failures. If it keeps failing, check the checkout with git status on the brain host.`,
-  { fix: effectStatusFix });
+  { fix: effectStatusFix }), diag);
+/** The diagnostic of a failed commit-phase step. */
+const failedStep = (args: string[], out: { stderr?: string }) => gitDiagnostic('commit', args.find(a => !a.startsWith('-') && !a.includes('=')) ?? args[0] ?? 'git', out.stderr);
 const rootGone = (relativePath: string) => opError('git_target_unsafe', 'The canonical Git root disappeared.',
   `The canonical checkout was moved or deleted while ${relativePath} was being committed, so nothing was committed for it; the page write itself is committed. Inspect the owner and tell the user: Git effects resume only once the checkout is back, and how to restore it is their decision.`,
   { fix: effectStatusFix });
@@ -157,7 +162,8 @@ export async function git(session: GitSession, args: string[]): Promise<{ stdout
   for (let reclaimed = false; ; reclaimed = true) {
     const { error, stdout, stderr } = await run(session, args);
     if (error && (error.killed || typeof error.code !== 'number')) throw gitFailure('Git execution did not finish within its bounded attempt.',
-      `A git command in the canonical checkout did not finish within ${Math.round(session.timeoutMs / 1000)} seconds or could not start.`);
+      `A git command in the canonical checkout did not finish within ${Math.round(session.timeoutMs / 1000)} seconds or could not start.`,
+      failedStep(args, { stderr: `git ${args.find(a => !a.startsWith('-')) ?? ''} did not finish within ${Math.round(session.timeoutMs / 1000)} seconds or could not start` }));
     const code = error?.code as number ?? 0;
     if (code === 0) return { stdout, stderr, code };
     const locked = await indexLockError(session, stderr, !reclaimed);
@@ -180,17 +186,17 @@ async function stageTarget(session: GitSession, relativePath: string): Promise<{
   const path = nativeFileTarget(root, resolvePath(root, relativePath), 'git_target_unsafe');
   relativePath = relative(root, path).split(sep).join('/');
   const tracked = await git(session, ['ls-files', '-z', '--error-unmatch', '--', ...literalPathspecs([relativePath])]);
-  if (tracked.code !== 0 && tracked.code !== 1) throw gitFailure('Cannot inspect the canonical Git target.', `git ls-files failed for ${relativePath}.`);
+  if (tracked.code !== 0 && tracked.code !== 1) throw gitFailure('Cannot inspect the canonical Git target.', `git ls-files failed for ${relativePath}.`, gitDiagnostic('commit', 'ls-files', tracked.stderr));
   const changed = await git(session, ['status', '--porcelain', '--untracked-files=all', '--', ...literalPathspecs([relativePath])]);
-  if (changed.code !== 0) throw gitFailure('Cannot inspect the canonical Git target.', `git status failed for ${relativePath}.`);
+  if (changed.code !== 0) throw gitFailure('Cannot inspect the canonical Git target.', `git status failed for ${relativePath}.`, gitDiagnostic('commit', 'status', changed.stderr));
   if (changed.stdout.trim()) {
     if (tracked.code === 0 || existsSync(path)) {
       const add = await git(session, ['add', '-A', '--', ...literalPathspecs([relativePath])]);
-      if (add.code !== 0) throw gitFailure('Cannot stage the canonical Git target.', `git add failed for ${relativePath}.`);
+      if (add.code !== 0) throw gitFailure('Cannot stage the canonical Git target.', `git add failed for ${relativePath}.`, gitDiagnostic('commit', 'add', add.stderr));
     }
     const diff = await git(session, ['diff', '--cached', '--quiet', '--', ...literalPathspecs([relativePath])]);
     if (diff.code === 1) return { path: relativePath, state: 'changed' };
-    if (diff.code !== 0) throw gitFailure('Cannot compare the canonical Git target.', `git diff --cached failed for ${relativePath}.`);
+    if (diff.code !== 0) throw gitFailure('Cannot compare the canonical Git target.', `git diff --cached failed for ${relativePath}.`, gitDiagnostic('commit', 'diff', diff.stderr));
     return { path: relativePath, state: 'unchanged' };
   }
   if (tracked.code === 0) return { path: relativePath, state: 'unchanged' };
@@ -205,7 +211,7 @@ async function stageTarget(session: GitSession, relativePath: string): Promise<{
   const scope = relative(root, parent).split(sep).join('/') || '.';
   const deleted = await git(session, ['diff', '--name-only', '--relative', '--diff-filter=D', '--no-renames', '-z', '--', ...literalPathspecs([scope])]);
   const staged = await git(session, ['diff', '--cached', '--name-only', '--relative', '--diff-filter=D', '--no-renames', '-z', '--', ...literalPathspecs([scope])]);
-  if (deleted.code !== 0 || staged.code !== 0) throw gitFailure('Cannot inspect canonical Git deletions.', `git diff could not list the deletions under ${scope}.`);
+  if (deleted.code !== 0 || staged.code !== 0) throw gitFailure('Cannot inspect canonical Git deletions.', `git diff could not list the deletions under ${scope}.`, gitDiagnostic('commit', 'diff', deleted.code !== 0 ? deleted.stderr : staged.stderr));
   for (const entry of new Set(`${deleted.stdout}${staged.stdout}`.split('\0').filter(Boolean))) {
     if (existsSync(join(root, entry))) continue;
     let missingParent = dirname(nativeFileTarget(root, join(root, entry), 'git_target_unsafe'));
@@ -321,8 +327,8 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
     }
     const paths = [...new Set(normalized.values())];
     const list = async (args: string[]) => {
-      const out = paths.length ? await git(session, [...args, '--', ...literalPathspecs(paths)]) : { stdout: '', code: 0 };
-      if (out.code !== 0) throw gitFailure('Cannot inspect the canonical Git target.', `git ${args[0]} failed for this group of ${paths.length} file(s).`);
+      const out = paths.length ? await git(session, [...args, '--', ...literalPathspecs(paths)]) : { stdout: '', stderr: '', code: 0 };
+      if (out.code !== 0) throw gitFailure('Cannot inspect the canonical Git target.', `git ${args[0]} failed for this group of ${paths.length} file(s).`, gitDiagnostic('commit', args[0]!, out.stderr));
       return out.stdout;
     };
     // #7091: ls-files and `diff --relative` print paths relative to the root, but status prints them relative to the
@@ -364,23 +370,24 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
         return null;
       };
       let addable = [...new Set(staged)];
-      if (await stage(addable)) {
+      const groupAdd = await stage(addable);
+      if (groupAdd) {
         const refused = new Map<string, OperationError>();
         for (const path of addable) {
           const out = await stage([path]);
           if (out) refused.set(path, /ignored by one of your \.gitignore files/.test(out.stderr) ? ignoredTargetError(path, await ignoreRule(session, path))
-            : gitFailure('Cannot stage the canonical Git target.', `git add failed for ${path}.`));
+            : gitFailure('Cannot stage the canonical Git target.', `git add failed for ${path}.`, gitDiagnostic('commit', 'add', out.stderr)));
         }
         // Every file refused for a reason other than an ignore rule is git itself failing, not one file: the group fails as before.
         if (refused.size === addable.length && [...refused.values()].every(error => error.code !== 'git_target_ignored')) {
-          throw gitFailure('Cannot stage the canonical Git target.', `git add failed for this group of ${addable.length} file(s).`);
+          throw gitFailure('Cannot stage the canonical Git target.', `git add failed for this group of ${addable.length} file(s).`, gitDiagnostic('commit', 'add', groupAdd.stderr));
         }
         for (const [requested, path] of normalized) if (refused.has(path)) results.set(requested, refused.get(path)!);
         if (refused.size) await restoreIndex(session, prefix, [...refused.keys()], indexBefore);
         addable = addable.filter(path => !refused.has(path));
       }
-      const diff = addable.length ? await git(session, ['diff', '--cached', '--name-only', '--relative', '-z', '--no-renames', '--', ...literalPathspecs(addable)]) : { code: 0, stdout: '' };
-      if (diff.code !== 0) throw gitFailure('Cannot compare the canonical Git target.', `git diff --cached failed for this group of ${addable.length} file(s).`);
+      const diff = addable.length ? await git(session, ['diff', '--cached', '--name-only', '--relative', '-z', '--no-renames', '--', ...literalPathspecs(addable)]) : { code: 0, stdout: '', stderr: '' };
+      if (diff.code !== 0) throw gitFailure('Cannot compare the canonical Git target.', `git diff --cached failed for this group of ${addable.length} file(s).`, gitDiagnostic('commit', 'diff', diff.stderr));
       const indexed = new Set(diff.stdout.split('\0').filter(Boolean));
       for (const [requested, path] of normalized) {
         if (!addable.includes(path) || results.has(requested)) continue;
@@ -391,10 +398,11 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
     if (removed.size) {
       const removals = [...removed];
       const rm = await git(session, [...NO_FSCACHE, 'rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...literalPathspecs(removals)]);
-      if (rm.code !== 0) throw gitFailure('Cannot stage the canonical Git target removal.', `git rm --cached failed for this group of ${removals.length} removed file(s).`);
+      if (rm.code !== 0) throw gitFailure('Cannot stage the canonical Git target removal.', `git rm --cached failed for this group of ${removals.length} removed file(s).`, gitDiagnostic('commit', 'rm', rm.stderr));
       const kept = await git(session, [...NO_FSCACHE, 'ls-files', '-z', '--', ...literalPathspecs(removals)]);
       const diff = await git(session, ['diff', '--cached', '--name-only', '--relative', '-z', '--no-renames', '--', ...literalPathspecs(removals)]);
-      if (kept.code !== 0 || diff.code !== 0) throw gitFailure('Cannot compare the canonical Git target removal.', `git ls-files or git diff --cached failed for this group of ${removals.length} removed file(s).`);
+      if (kept.code !== 0 || diff.code !== 0) throw gitFailure('Cannot compare the canonical Git target removal.', `git ls-files or git diff --cached failed for this group of ${removals.length} removed file(s).`,
+        kept.code !== 0 ? gitDiagnostic('commit', 'ls-files', kept.stderr) : gitDiagnostic('commit', 'diff', diff.stderr));
       const still = new Set(kept.stdout.split('\0').filter(Boolean));
       const indexed = new Set(diff.stdout.split('\0').filter(Boolean));
       for (const [requested, path] of normalized) {
@@ -422,7 +430,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
       commit = await effectCommit(session, root, prefix, scratch, commitPaths, wanted, commitMessage(commitPaths, noted).map(stripspace).filter(Boolean), noted,
         baseline?.code === 0 ? baseline.stdout.trim() : null);
     } finally { rmSync(scratch, { recursive: true, force: true }); }
-    const { sha, moved, superseded, foreign } = commit;
+    const { sha, moved, superseded, foreign, diag } = commit;
     // A moved path's index entry another writer replaced stays theirs; one this effect still staged goes back to HEAD's, so
     // no later commit from the index reverts the other commit (a retry stages the file again). Only the rest is restored.
     if (!sha) await restoreIndex(session, prefix, paths.filter(path => !moved.includes(path)), indexBefore);
@@ -431,7 +439,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
     const outcome = sha ? { git: 'committed' } : moved.length ? gitFailure('Cannot commit the canonical Git target.',
       `Another commit or process changed ${moved.join(', ')} while this group of ${commitPaths.length} file(s) was being committed, so nothing was committed and the other commit stays; the effect retries against the new HEAD.`)
       : gitFailure('Cannot commit the canonical Git target.',
-        `git commit failed for ${commitPaths.length} file(s); a missing Git identity (user.name, user.email) in that checkout is one cause to check.`);
+        `git commit failed for ${commitPaths.length} file(s); a missing Git identity (user.name, user.email) in that checkout is one cause to check.`, diag);
     for (const c of changed) {
       const result = reset && superseded.includes(c.path) ? { git: 'superseded', reason: 'committed_by_another_writer' } : outcome;
       results.set(c.requested, result);
@@ -519,12 +527,14 @@ export function stripspace(paragraph: string): string {
  * stays the parent, so the other commit stays) and the path is `moved`. A path the other commit changed whose file no
  * longer holds the staged bytes was superseded by it, and the next sync imports its version; the rest fail and retry.
  */
-interface EffectCommit { sha: string | null; moved: string[]; superseded: string[]; foreign: string[] }
+interface EffectCommit { sha: string | null; moved: string[]; superseded: string[]; foreign: string[]; diag?: GitDiagnostic }
 export const effectSeams: { beforeUpdateRef?: (root: string, attempt: number) => Promise<void> | void } = {};
 
 async function effectCommit(session: GitSession, root: string, prefix: string, scratch: string, paths: string[],
   wanted: ReadonlyMap<string, string | null>, paragraphs: string[], noted: ReadonlyMap<string, GitCommitNote>, baseline: string | null): Promise<EffectCommit> {
   const failed: EffectCommit = { sha: null, moved: [], superseded: [], foreign: [] };
+  /** A failed step's own words go with the failure, so the effect can say why (git-diagnostic.ts). */
+  const failedAt = (step: string, out: { stderr?: string }): EffectCommit => ({ ...failed, diag: gitDiagnostic('commit', step, out.stderr) });
   const indexed = async () => {
     const listed = await git(session, ['ls-files', '-s', '-z', '--', ...literalPathspecs(paths)]);
     return listed.code !== 0 ? null : new Map(listed.stdout.split('\0').filter(Boolean).map(entry => {
@@ -585,14 +595,18 @@ async function effectCommit(session: GitSession, root: string, prefix: string, s
     const index: GitSession = { ...session, indexFile: join(scratch, `index-${attempt}`) };
     const removals = paths.filter(path => !staged.has(path));
     const entries = paths.flatMap(path => { const entry = staged.get(path); return entry ? ['--cacheinfo', `${entry.mode},${entry.oid},${prefix}${path}`] : []; });
-    if ((await git(index, head ? ['read-tree', head] : ['read-tree', '--empty'])).code !== 0
-      || entries.length && (await git(index, ['update-index', '--add', ...entries])).code !== 0
-      || removals.length && (await git(index, ['update-index', '--force-remove', '--', ...removals])).code !== 0) return failed;
+    const read = await git(index, head ? ['read-tree', head] : ['read-tree', '--empty']);
+    if (read.code !== 0) return failedAt('read-tree', read);
+    const added = entries.length ? await git(index, ['update-index', '--add', ...entries]) : null;
+    if (added && added.code !== 0) return failedAt('update-index', added);
+    const dropped = removals.length ? await git(index, ['update-index', '--force-remove', '--', ...removals]) : null;
+    if (dropped && dropped.code !== 0) return failedAt('update-index', dropped);
     const tree = await git(index, ['write-tree']);
     const parent = head ? await git(session, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) : null;
-    if (tree.code !== 0 || parent && (parent.code !== 0 || parent.stdout.trim() === tree.stdout.trim())) return failed;
+    if (tree.code !== 0) return failedAt('write-tree', tree);
+    if (parent && (parent.code !== 0 || parent.stdout.trim() === tree.stdout.trim())) return failed;
     const commit = await git(session, ['commit-tree', tree.stdout.trim(), ...(head ? ['-p', head] : []), ...message]);
-    if (commit.code !== 0) return failed;
+    if (commit.code !== 0) return failedAt('commit-tree', commit);
     const created = commit.stdout.trim();
     await recordCommitAsync(root, { sha: created, writer: 'effect', ...(verified ? { verified: true } : {}),
       ...(supersedes.length ? { supersedes } : {}), ...(adopted.length ? { adopted } : {}) });
@@ -603,7 +617,7 @@ async function effectCommit(session: GitSession, root: string, prefix: string, s
       if (detached?.code === 129) await git(session, ['maintenance', 'run', '--auto', '--quiet']).catch(() => undefined);
       return { sha: created, moved: [], superseded: [], foreign: [] };
     }
-    if (attempt) return failed;
+    if (attempt) return failedAt('update-ref', updated);
   }
 }
 
@@ -625,12 +639,56 @@ export function fileDigests(path: string, objectFormat: string): string | null {
  * #7089: whether `root`'s branch has commits its upstream (the local remote-tracking ref, never fetched) lacks; false
  * without an upstream. A Git effect whose target is absent asks this before completing: its removal may have been
  * committed by an earlier attempt whose push failed, and only a root that is ahead owes a push.
+ * GCH-03: false only when there is no upstream to push to (none configured, or a detached HEAD). GCH-03a: an upstream
+ * that is configured but has no tracking ref (pruned, or never fetched) answers true, so the guarded push decides. When the upstream resolves but git cannot count past it (a damaged ref or object), or a step does not
+ * finish, the answer is unknown, so this throws `git_push_unavailable` with the push phase: the effect stays a push
+ * hold and retries, never completes without its push and never reads as a commit that was not made.
  */
 export async function gitRootAhead(root: string, signal?: AbortSignal): Promise<boolean> {
-  return withSession(root, signal, undefined, false, async session => {
-    const count = await git(session, ['rev-list', '--count', '@{upstream}..HEAD']);
-    return count.code === 0 && Number(count.stdout.trim()) > 0;
-  });
+  try {
+    return await withSession(root, signal, undefined, false, async session => {
+      const count = await git(session, ['rev-list', '--count', '@{upstream}..HEAD']);
+      if (count.code === 0) return Number(count.stdout.trim()) > 0;
+      const upstream = await git(session, ['rev-parse', '--symbolic-full-name', '@{upstream}']);
+      // GCH-03a: an upstream that is configured but has no tracking ref here (pruned after a failed push, or never
+      // fetched) may still owe a push, so it counts as ahead and pushGitRoot decides (ls-remote, scan, push or hold).
+      if (upstream.code !== 0) return (await branchUpstream(session)) !== null;
+      throw withGitDiagnostic(opError('git_push_unavailable', 'Cannot tell whether the canonical checkout has commits its upstream lacks; its push will retry.',
+        `git rev-list could not count the commits past the checkout's upstream ${upstream.stdout.trim()}, so gbrain does not know whether a commit still owes a push. Nothing is lost locally and the worker tries again on a later pass. If it keeps failing, check the checkout with git status and git fsck on the brain host.`,
+        { fix: effectStatusFix }), gitDiagnostic('push', 'rev-list', count.stderr));
+    });
+  } catch (error) { throw pushPhaseFailure(error); }
+}
+
+/** The current branch's push destination: its branch, remote and merge ref (always under refs/heads/). */
+type BranchUpstream = { branch: string; remote: string; ref: string };
+
+/**
+ * GCH-01: the one reading of where the current branch pushes, shared by gitRootAhead's fallback and pushCommittedRoot,
+ * so the probe never says "ahead" for a destination the push would not use. null when there is none (a detached HEAD,
+ * no `branch.<name>.remote` / `.merge`, or the remote `.`). A destination git would misread throws `git_push_unavailable`
+ * with diagnostic { phase: push, step: config, reason: upstream_invalid }, so the effect is a push hold and pushes
+ * nowhere: a merge ref outside refs/heads/ (it would land as refs/heads/<that ref>), or a remote name with no
+ * `remote.<name>.url` or `.pushurl` (git would read it as a path). A remote written as a URL or a path is kept.
+ */
+async function branchUpstream(session: GitSession): Promise<BranchUpstream | null> {
+  const head = await git(session, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  if (head.code !== 0) return null;
+  const branch = head.stdout.trim();
+  const remote = await git(session, ['config', '--get', `branch.${branch}.remote`]);
+  const merge = await git(session, ['config', '--get', `branch.${branch}.merge`]);
+  const name = remote.stdout.trim(), ref = merge.stdout.trim();
+  if (remote.code !== 0 || merge.code !== 0 || !name || name === '.' || !ref) return null;
+  const invalid = (why: string) => withGitDiagnostic(opError('git_push_unavailable', 'The canonical commit is durable locally; its push waits until the checkout\'s upstream names a real branch.',
+    `${why} Nothing was pushed and nothing is lost locally; the worker retries on a later pass. Point the upstream at the right branch on the brain host (git branch --set-upstream-to=<remote>/<branch>).`,
+    { fix: effectStatusFix }), gitDiagnostic('push', 'config', undefined, 'upstream_invalid'));
+  if (!/^refs\/heads\/[^\s]/.test(ref)) throw invalid(`branch.${branch}.merge does not name a branch under refs/heads/, so a push would create a branch of that name on the remote.`);
+  if (!/[:/]/.test(name)) {
+    const url = await git(session, ['config', '--get', `remote.${name}.url`]);
+    const pushUrl = url.code === 0 ? url : await git(session, ['config', '--get', `remote.${name}.pushurl`]);
+    if (pushUrl.code !== 0 || !pushUrl.stdout.trim()) throw invalid(`branch.${branch}.remote names a remote with no URL configured, so git would read the name as a path.`);
+  }
+  return { branch, remote: name, ref };
 }
 
 /** Git's refusal of a push because the remote branch moved (LC_ALL=C keeps it untranslated). */
@@ -666,23 +724,37 @@ const OWNER_SCAN_BUDGET_MS = 10_000;
  */
 export type PushRedaction = { values: number; rebuilt: number; notices?: unknown[] } & Record<string, unknown>;
 export async function pushGitRoot(root: string, signal?: AbortSignal, scanBudgetMs = OWNER_SCAN_BUDGET_MS): Promise<{ push: 'committed'; integrated?: number; redaction?: PushRedaction } | { push: 'skipped'; reason: 'no_tracking_remote' }> {
+  try { return await pushCommittedRoot(root, signal, scanBudgetMs); } catch (error) { throw pushPhaseFailure(error); }
+}
+
+/**
+ * The commit is already local when the push runs, so a git step that did not finish there (a timeout or a spawn error,
+ * which `git()` throws as `git_unavailable`) is a push hold, not a commit that was never made: every caller of
+ * pushGitRoot gets `git_push_unavailable` with the push phase, and `gbrain sync status` lists it under git_push_holds.
+ */
+export function pushPhaseFailure(error: unknown): unknown {
+  if (!(error instanceof OperationError) || error.code !== 'git_unavailable') return error;
+  const diag = gitDiagnosticOf(error);
+  return withGitDiagnostic(opError('git_push_unavailable', 'The canonical commit is durable locally; its push will retry.',
+    `${error.suggestion ?? error.message} The commit itself is local and nothing is lost; the worker pushes again on a later pass.`, { fix: error.fix }),
+    { phase: 'push', step: diag?.step ?? 'push', reason: diag?.reason ?? 'other' });
+}
+
+async function pushCommittedRoot(root: string, signal: AbortSignal | undefined, scanBudgetMs: number): Promise<{ push: 'committed'; integrated?: number; redaction?: PushRedaction } | { push: 'skipped'; reason: 'no_tracking_remote' }> {
   let fromBackground: PushRedaction | undefined;
   const result = await withSession(root, signal, undefined, false, async session => {
-    const branch = await git(session, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-    if (branch.code !== 0) return { push: 'skipped', reason: 'no_tracking_remote' } as const;
-    const remote = await git(session, ['config', '--get', `branch.${branch.stdout.trim()}.remote`]);
-    const merge = await git(session, ['config', '--get', `branch.${branch.stdout.trim()}.merge`]);
-    if (remote.code !== 0 || merge.code !== 0 || !remote.stdout.trim() || remote.stdout.trim() === '.') return { push: 'skipped', reason: 'no_tracking_remote' } as const;
+    const upstream = await branchUpstream(session);
+    if (!upstream) return { push: 'skipped', reason: 'no_tracking_remote' } as const;
     const head = await git(session, ['rev-parse', '--verify', 'HEAD']);
     if (head.code !== 0) throw gitFailure('Cannot read the canonical checkout\'s HEAD.', 'git rev-parse HEAD failed, so nothing was scanned or pushed.');
-    const sha = pushableHead(root, head.stdout.trim()), short = merge.stdout.trim().replace(/^refs\/heads\//, ''), ref = `refs/heads/${short}`;
+    const sha = pushableHead(root, head.stdout.trim()), short = upstream.ref.replace(/^refs\/heads\//, ''), ref = `refs/heads/${short}`;
     const redact = onPushMode() === 'redact';
     if (redact && backgroundPublish(root).state === 'running') throw backgroundRunning(root);
     const unavailable = () => opError('git_push_unavailable', 'The canonical commit is durable locally; its push will retry.',
-      `git push to ${remote.stdout.trim()} failed (network, credentials or a remote that refused it). Nothing is lost locally and the worker pushes again on a later pass; gbrain never pulls or rebases the checkout. If it keeps failing, check the remote and its credentials with git push on the brain host.`,
+      `git push to ${upstream.remote} failed (network, credentials or a remote that refused it). Nothing is lost locally and the worker pushes again on a later pass; gbrain never pulls or rebases the checkout. If it keeps failing, check the remote and its credentials with git push on the brain host.`,
       { fix: effectStatusFix });
-    const listed = await git(session, ['ls-remote', '--', remote.stdout.trim(), ref]);
-    if (listed.code !== 0) throw unavailable();
+    const listed = await git(session, ['ls-remote', '--', upstream.remote, ref]);
+    if (listed.code !== 0) throw withGitDiagnostic(unavailable(), gitDiagnostic('push', 'ls-remote', listed.stderr));
     const tip = listed.stdout.split('\n').map(line => line.split('\t')).find(([, name]) => name === ref)?.[0] ?? '';
     if (redact) fromBackground = settleBackground(root, tip);
     if (!tip || (await git(session, ['merge-base', '--is-ancestor', tip, sha])).code === 0) {
@@ -692,17 +764,17 @@ export async function pushGitRoot(root: string, signal?: AbortSignal, scanBudget
         if (refusal && (refusal.code !== 'publish_secret_found' || onPushMode() !== 'redact')) throw heldSecret(root, refusal);
         if (!refusal) {
           signal?.throwIfAborted();
-          const push = await git(session, ['push', `--force-with-lease=${ref}:${tip}`, '--', remote.stdout.trim(), `${sha}:${ref}`]);
+          const push = await git(session, ['push', `--force-with-lease=${ref}:${tip}`, '--', upstream.remote, `${sha}:${ref}`]);
           if (push.code === 0) return { push: 'committed' } as const;
-          if (!NON_FAST_FORWARD.test(push.stderr) && !STALE_LEASE.test(push.stderr)) throw unavailable();
+          if (!NON_FAST_FORWARD.test(push.stderr) && !STALE_LEASE.test(push.stderr)) throw withGitDiagnostic(unavailable(), gitDiagnostic('push', 'push', push.stderr));
         }
       } else if (!tip) throw heldSecret(root, opError('publish_scan_unreadable',
-        `${remote.stdout.trim()} has no branch ${short}, and the secret scan of the whole history a first push would create it with ran past its in-process budget. Nothing was pushed.`,
-        `Check that the checkout's upstream (branch.${branch.stdout.trim()}.merge) names a branch the remote should have (git ls-remote --heads ${remote.stdout.trim()}). If the branch was deleted or renamed on purpose, point the upstream at the right branch, or review the history and push the branch yourself; gbrain never creates a remote branch from history it has not scanned.`,
+        `${upstream.remote} has no branch ${short}, and the secret scan of the whole history a first push would create it with ran past its in-process budget. Nothing was pushed.`,
+        `Check that the checkout's upstream (branch.${upstream.branch}.merge) names a branch the remote should have (git ls-remote --heads ${upstream.remote}). If the branch was deleted or renamed on purpose, point the upstream at the right branch, or review the history and push the branch yourself; gbrain never creates a remote branch from history it has not scanned.`,
         { detail: JSON.stringify({ unreadable: scan.unreadable }), fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false,
-          argv: ['git', '-C', root, 'ls-remote', '--heads', '--', remote.stdout.trim()],
+          argv: ['git', '-C', root, 'ls-remote', '--heads', '--', upstream.remote],
           why: 'Read-only: lists the branches the remote has, to check the checkout\'s upstream.',
-          user_message: `The remote ${remote.stdout.trim()} has no branch ${short} for ${root}, and its whole history is too large to scan here, so nothing was pushed. Should the checkout's upstream point at another branch, or will you review the history and push this branch yourself?`,
+          user_message: `The remote ${upstream.remote} has no branch ${short} for ${root}, and its whole history is too large to scan here, so nothing was pushed. Should the checkout's upstream point at another branch, or will you review the history and push this branch yourself?`,
           docs: 'docs/guides/shared-checkout-git.md#publish_scan_unreadable' } }));
     }
     signal?.throwIfAborted();
@@ -766,6 +838,9 @@ async function publishKeepingCheckout(root: string, signal?: AbortSignal, head?:
   try { doc = JSON.parse(child.stdout.trim()); } catch { /* reported below */ }
   if (!child.error && doc?.outcome === 'pushed') return { push: 'committed', ...(Number(doc.integrated) ? { integrated: Number(doc.integrated) } : {}),
     ...(doc.redaction && typeof doc.redaction === 'object' ? { redaction: { ...(doc.redaction as PushRedaction), ...(Array.isArray(doc.notices) ? { notices: doc.notices } : {}) } } : {}) };
+  // SEC-01: the child's own push_unconfirmed carries git's stderr in its suggestion; it is read once, in memory, for a
+  // reason code like the stderr below, and the parent writes its own words. Its other codes keep gbrain's own text.
+  if (doc && doc.code === 'push_unconfirmed') throw unconfirmedPublish(root, `outcome push_unconfirmed`, gitDiagnostic('push', 'commit-push', typeof doc.suggestion === 'string' ? doc.suggestion : ''));
   if (doc && typeof doc.code === 'string' && typeof doc.message === 'string') {
     if (head && onPushMode() === 'redact' && overBudget(doc.code, typeof doc.detail === 'string' ? doc.detail : null)) {
       startBackgroundPublish(root, head, remoteTip, cli);
@@ -775,9 +850,19 @@ async function publishKeepingCheckout(root: string, signal?: AbortSignal, head?:
       { ...(typeof doc.detail === 'string' ? { detail: doc.detail } : {}), ...(doc.fix ? { fix: doc.fix as Action } : {}), retryable: doc.retryable === true });
     throw error.code === 'integrate_conflict' ? heldConflict(root, error) : error.code === 'publish_secret_found' || error.code === 'publish_scan_unreadable' ? heldSecret(root, error) : error;
   }
-  throw opError('push_unconfirmed', 'The canonical commit is durable locally; its push will retry.',
-    `The remote branch moved and the keep-checkout publish did not report a push (${child.error ? `exit ${String(child.error.code ?? child.error.signal ?? 'unknown')}` : `outcome ${String(doc?.outcome ?? 'unreadable')}`}: ${child.stderr.trim().slice(0, 300) || 'no detail'}). Nothing is lost locally; the worker pushes again on a later pass.`,
-    { fix: effectStatusFix, retryable: true });
+  // a7689d79: the child's stderr can carry a token, a private path or a URL password, so it is read once, in memory, for
+  // a reason code (git-diagnostic.ts) and never copied into the message, the stored effect or sync status.
+  // SEC-01: an outcome is printed only when it is one the child reports; anything else is `unreadable`.
+  const outcome = typeof doc?.outcome === 'string' && /^[a-z_]{1,32}$/.test(doc.outcome) && doc.outcome !== 'pushed' ? doc.outcome : 'unreadable';
+  const exit = child.error ? String(child.error.code ?? child.error.signal ?? 'unknown').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16) || 'unknown' : null;
+  throw unconfirmedPublish(root, exit ? `exit ${exit}` : `outcome ${outcome}`, gitDiagnostic('push', 'commit-push', child.stderr));
+}
+
+/** a7689d79/SEC-01: the publish child did not report a push; the error names how it ended and a reason code, never git's words. */
+function unconfirmedPublish(root: string, ended: string, diagnostic: GitDiagnostic): OperationError {
+  return withGitDiagnostic(opError('push_unconfirmed', 'The canonical commit is durable locally; its push will retry.',
+    `The remote branch moved and the keep-checkout publish did not report a push (${ended}, reason ${diagnostic.reason}). Nothing is lost locally; the worker pushes again on a later pass. To see git's own words, run gbrain git commit-push --push-only --keep-checkout --scan-secrets --path ${shellQuote(root)} on the brain host.`,
+    { fix: effectStatusFix, retryable: true }), diagnostic);
 }
 
 /**

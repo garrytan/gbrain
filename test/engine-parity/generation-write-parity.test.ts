@@ -76,7 +76,7 @@ describe('engine parity: derived generation trust writes', () => {
     await putAt(engine, 'notes/beta', 'tool_observed', 'beta body');
     await putAt(engine, 'dream/summary', 'operator_curated', 'an older summary');
     await putAt(engine, 'notes/derived', 'operator_curated', 'derived from the summary');
-    const derivation = await summaryDerivation(engine, 'default', ['notes/alpha', 'notes/beta']);
+    const derivation = await summaryDerivation(engine, 'default', [], ['notes/alpha', 'notes/beta']);
     const before = await engine.readPageSnapshot('dream/summary', { sourceId: 'default' });
     const published = await publishSinglePage(engine, { kind: DREAM_SUMMARY_KIND, sourceId: 'default', slug: 'dream/summary', expectedRevision: before?.revision ?? null,
       page: { type: 'note', title: 'Dream summary', compiled_truth: 'alpha and beta', frontmatter: { dream: 'summary' } }, derivation });

@@ -25,6 +25,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import type { BrainEngine } from '../../engine.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
+import { parseMemberClaim } from '../../member-claim.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { ENGINE_ROOT } from '../../engine-root.ts';
 import { noteSchemaVersion } from '../../migrate-pending.ts';
@@ -32,13 +33,17 @@ import { encodeError, encodeValue, type Wire } from '../owner-ipc/codec.ts';
 import {
   OWNER_IPC_VERSION_V3, SERVED_SERVER_CAPS, parsePositionToken, positionToken, type OwnerHello,
 } from '../owner-ipc/protocol.ts';
-import { OWNER_IPC_REMOTE_READS, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
+import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES, OWNER_IPC_REMOTE_TXN_SETTINGS, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 import { OWNER_RUN_OPERATION } from '../owner-ipc/whole-op.ts';
+import { frameAccessWire } from '../owner-ipc/frame-access.ts';
+import { remoteWholeOperationCall, replayableWholeCall } from './remote-whole-ops.ts';
 import { LOCAL_OWNER, RECHECK_MS, authenticateToken, effectiveRemote, recheckToken, type AuthenticatedPrincipal, type VerifyDeps } from './auth.ts';
 import {
   servedAdminPath, servedAuthRefused, servedPositionNotReached, servedPositionRefused, servedProtocol, servedReqConflict,
   servedOutcomeUnknown,
 } from './errors.ts';
+import { ReplicaGate, type ReplicaGateStore } from './replica-gate.ts';
+import { sessionReplica } from './session-replica.ts';
 import {
   SERVED_MAX_FRAME_BYTES, SERVED_PREAUTH_FRAME_BYTES, byteBudget, encodeLengthFrame, extractTail, readLengthFrames, restoreTail,
   type ByteBudget,
@@ -63,7 +68,7 @@ export interface ServedServerOptions {
   verify?: VerifyDeps;
   /** The published commit position (default: the Rust store's). */
   positions?: PositionReader;
-  /** Whether interactive transactions over the wire are answered (L1's `multi_writer`, or the test sub-switch). */
+  /** Whether interactive transactions over the wire are answered (the server engine reports `multi_writer`). */
   transactions?: () => boolean;
   helloTimeoutMs?: number;
   preauthMaxConnections?: number;
@@ -95,6 +100,11 @@ export interface ServedCall {
   member: string;
   write: boolean;
   done: boolean;
+  /**
+   * Aborted when the caller cancels, its connection ends or the owner closes. `done` is also set once the engine call
+   * has settled, so a reply sent after the replica's ack checks this instead.
+   */
+  controller?: { readonly signal: AbortSignal };
   reply(frame: object): void;
 }
 
@@ -131,6 +141,8 @@ interface ServerState {
   preauth: number;
   serverId: string;
   positions: PositionReader | null;
+  /** Replica acks (replica-gate.ts): one per server, shared by its sessions and its follower sessions. */
+  gate: ReplicaGate;
 }
 
 const states = new WeakMap<ServedServerOptions, ServerState>();
@@ -141,10 +153,23 @@ function stateOf(opts: ServedServerOptions, engine: BrainEngine): ServerState {
     state = {
       requests: new RequestTable(), budget: byteBudget(opts.parserBudgetBytes ?? 512 * 1024 * 1024), preauth: 0,
       serverId: randomUUID(), positions: opts.positions ?? storePositionReader(engine),
+      gate: new ReplicaGate(() =>
+        (engine as { openStoreIfOpen?: (member: string) => ReplicaGateStore | null }).openStoreIfOpen?.('replicaAck') ?? null),
     };
     states.set(opts, state);
   }
   return state;
+}
+
+/**
+ * The owner is closing: every answer waiting for a replica's ack ends `replication_timeout`, and later ones refuse at
+ * once (owner-ipc/server.ts close). When answers were waiting, resolves after their replies had a turn to go out.
+ */
+export async function endServedReplicaWaits(opts: ServedServerOptions): Promise<void> {
+  const gate = states.get(opts)?.gate;
+  const waiting = (gate?.pending ?? 0) > 0;
+  gate?.close();
+  if (waiting) await new Promise<void>(resolve => setImmediate(resolve));
 }
 
 /** Scope objects for one session, one per schema version, each keyed to itself (ENGINE_ROOT). */
@@ -254,7 +279,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       principal = who;
       leavePreauth();
       if (helloTimer) clearTimeout(helloTimer);
-      follower = primaryFollowerSession({ engine: side.engine, principal: who, network, offered: offered.has(FOLLOWER_CAP), opts: opts.follower, socket, refuse: refuseConnection, log: opts.log });
+      follower = primaryFollowerSession({ engine: side.engine, principal: who, network, offered: offered.has(FOLLOWER_CAP), opts: opts.follower, socket, refuse: refuseConnection, log: opts.log, gate: state.gate });
       if (follower) caps.add(FOLLOWER_CAP);
       const answer = { ...ctx.hello, t: 'hello', v: OWNER_IPC_VERSION_V3, version: OWNER_IPC_VERSION_V3, caps: [...caps], server_id: state.serverId };
       writeFrame(answer);
@@ -296,6 +321,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   // ---- one call ----
   const replyDirect = (id: number, member: string, error: unknown) => writeFrame({ t: 'result', id, ok: false, error: encodeErr(error) }, member);
 
+  const replica = sessionReplica({ gate: state.gate, positions: state.positions, writeFrame, encodeErr }); // replica acks
+
   const prepareCall = async (frame: Record<string, unknown>, tail: Buffer | null, bytes: number): Promise<void> => {
     const id = Number(frame.id);
     const kind = frame.t === 'fn' ? 'fn' : 'call';
@@ -304,25 +331,23 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     if (stale) { replyDirect(id, member, stale); return; }
     let remote: boolean;
     try { remote = effectiveRemote(principal!, frame.remote, member); } catch (error) { replyDirect(id, member, error); return; }
-    if (remote && (kind === 'fn' || !OWNER_IPC_REMOTE_READS.has(member))) {
-      replyDirect(id, member, ownerIpcRefusal(member, kind === 'fn'
-        ? 'a remote caller\'s whole operation is not sent to the brain owner'
-        : 'a remote caller\'s write is not sent to the brain owner'));
-      return;
-    }
+    const remoteRefused = remote ? remoteCallRefusal(kind, member, frame.args, principal!, frame.txn !== undefined) : null;
+    if (remoteRefused) { replyDirect(id, member, remoteRefused); return; }
     if (kind === 'fn' && network && SERVER_PATH_OPERATIONS.has(member)) { replyDirect(id, member, servedAdminPath(member)); return; }
     let args = frame.args as Wire;
     let access = frame.access as Wire | undefined;
     try {
       if (tail) { args = restoreTail(args, tail); if (access !== undefined) access = restoreTail(access, tail); }
     } catch { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=tail_reference')); return; }
+    // B3: the record the call runs under is the principal's decision; the owner's narrowing claim passes unchanged.
+    try { access = frameAccessWire(principal!, access, member); } catch (error) { replyDirect(id, member, error); return; }
     // A call inside a transaction the client holds runs on that transaction at once, outside the permit queue: the
     // call that holds the transaction already holds a permit (a borrowed handle) or the writer (a client's own).
     // Not awaited: such a call may call back into the client, whose own calls on the transaction arrive behind it.
     if (frame.txn !== undefined) {
       const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined;
       void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn),
-        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined });
+        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim: parseMemberClaim(frame.claim) });
       return;
     }
     // Request ids (decision 6).
@@ -331,23 +356,21 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     if (req !== undefined && caps.has('request_ids')) {
       if (typeof req !== 'string' || !REQUEST_ID.test(req)) { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=req')); return; }
       const journaled = kind === 'fn' && member === OWNER_RUN_OPERATION && Array.isArray(args) && typeof args[0] === 'string' && JOURNALED_OPERATIONS.has(args[0]);
-      if (journaled && Array.isArray(args) && args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) && (args[1] as Record<string, Wire>).request_id === undefined) {
-        // The journal's request id is the wire's: a retry after a restart is answered by the journal's own receipt.
-        args = [args[0]!, { ...(args[1] as Record<string, Wire>), request_id: req }, ...(args as Wire[]).slice(2)];
-      }
-      // Replay is bound to everything that shapes the answer: the call, its arguments, the caller access record, the
-      // remote mark and the engine scope (review G4).
-      const ph = createHash('sha256').update(`${kind}\u0000${member}\u0000`).update(JSON.stringify(args))
-        .update(`\u0000${JSON.stringify(access ?? null)}\u0000${remote}\u0000${JSON.stringify(frame.scope ?? null)}`).digest('hex');
-      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, ownerMemberOnlyReads(member) || journaled);
+      if (journaled) args = withJournalRequestId(args, req);
+      const ph = replayHash(kind, member, args, access, remote, frame);
+      // A retry with no record runs again only when that cannot write twice: a member-only read, a journaled operation
+      // (its receipt answers), or a whole read with no write of its own (remote-whole-ops.ts replayableWholeRead).
+      const rerunnable = ownerMemberOnlyReads(member) || journaled
+        || (frame.retry === true && await replayableWholeCall(kind, member, args));
+      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, rerunnable);
       if (entry.kind === 'conflict') { replyDirect(id, member, servedReqConflict(member, req)); return; }
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
-      if (entry.kind === 'stored') { writeFrame({ t: 'result', id, ...entry.outcome }, member); return; }
+      if (entry.kind === 'stored') { void replica.answerStored(id, member, req, entry.outcome); return; }
       if (entry.kind === 'attach') {
         // Answered when the running call ends; later frames of this connection do not wait for it.
-        void entry.outcome.then(outcome => writeFrame(outcome ? { t: 'result', id, ...outcome }
-          : { t: 'result', id, ok: false, error: encodeErr(servedOutcomeUnknown(member, req)) }, member));
+        void entry.outcome.then(outcome => outcome ? replica.answerStored(id, member, req, outcome)
+          : writeFrame({ t: 'result', id, ok: false, error: encodeErr(servedOutcomeUnknown(member, req)) }, member));
         return;
       }
     }
@@ -381,16 +404,15 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
           if (ok) {
             try { outcome = { ok: true, value: encodeValue(value) }; } catch (error) { outcome = { ok: false, error: encodeErr(error) }; }
           } else outcome = { ok: false, error: encodeErr(value) };
-          if (outcome.ok && call.write && caps.has('positions') && state.positions) {
-            try { const p = await state.positions(); if (p?.exact) outcome.position = { sequence: p.sequence, index: p.index }; } catch { /* no position */ }
-          }
+          const position = outcome.ok && call.write ? await replica.notePosition(outcome, caps.has('positions')) : null;
           if (!outcome.ok && !(value instanceof Error && 'code' in value)) {
             const cid = randomUUID();
             (opts.log ?? ((line: string) => console.error(line)))(`[gbrain serve] served call failed cid=${cid} member=${call.member}: ${value instanceof Error ? value.stack ?? value.message : String(value)}`);
             (outcome as StoredOutcome & { cid?: string }).cid = cid;
           }
           if (tracked) state.requests.finish(tracked, outcome);
-          if (!call.done) call.reply({ t: 'result', id: call.id, ...outcome });
+          if (outcome.ok && call.write) replica.answerCommitted(call, req, outcome, position);
+          else if (!call.done) call.reply({ t: 'result', id: call.id, ...outcome });
         },
         wrapRun: fn => {
           const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
@@ -399,9 +421,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         staleCredential,
         rebuildFunction: (wire, call) => rebuildFunction(wire, call),
       };
+      // A write that would wait for a replica past the budget is refused before it runs.
+      const busy = await replica.busy(member, req, !ownerMemberOnlyReads(member) || kind === 'fn'); if (busy) { replyDirect(id, member, busy); return; }
       if (closed || abort.signal.aborted) return;
       handed = true;
-      side.admit({ ...frame, args, ...(access !== undefined ? { access } : {}) }, bytes, calls, writeFrame, hooks);
+      side.admit({ ...frame, args, access }, bytes, calls, writeFrame, hooks); // resolved record, even undefined: never the frame's own
     } finally {
       preparing.delete(id);
       if (!handed && tracked) state.requests.abandon(tracked);
@@ -411,6 +435,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   // Returning callbacks and transactions over the wire (session-calls.ts).
   const { rebuildFunction, onCallbackResult, runInTransaction, onTxnFrame, closeCalls } = sessionCalls({
     side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential,
+    afterCommit: position => replica.afterCommit(position),
   });
 
   // ---- frames ----
@@ -440,7 +465,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
       case 'txn': onTxnFrame(frame); return;
-      case 'repl_follow': case 'repl_ack': case 'repl_snap_window': follower?.onFrame(frame, tail); return;
+      case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)
     }
@@ -460,4 +485,42 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       follower?.close();
     },
   };
+}
+
+/** The brain owner's floor: the local owner or an owner server token, with no store-built record (B3) and not remote. */
+function ownerFloor(principal: AuthenticatedPrincipal): boolean {
+  return (principal.kind === 'local_owner' || principal.kind === 'owner_token') && !principal.floorRemote
+    && (principal as { record?: unknown }).record === undefined;
+}
+
+/** The journal's request id is the wire's: a retry after a restart is answered by the journal's own receipt. */
+function withJournalRequestId(args: Wire, req: string): Wire {
+  if (!Array.isArray(args) || !args[1] || typeof args[1] !== 'object' || Array.isArray(args[1])
+    || (args[1] as Record<string, Wire>).request_id !== undefined) return args;
+  return [args[0]!, { ...(args[1] as Record<string, Wire>), request_id: req }, ...(args as Wire[]).slice(2)];
+}
+
+/**
+ * Replay is bound to everything that shapes the answer: the call, its arguments, the caller access record, the remote
+ * mark, the engine scope (review G4) and the member claim.
+ */
+function replayHash(kind: string, member: string, args: Wire, access: Wire | undefined, remote: boolean, frame: Record<string, unknown>): string {
+  return createHash('sha256').update(`${kind}\u0000${member}\u0000`).update(JSON.stringify(args))
+    .update(`\u0000${JSON.stringify(access ?? null)}\u0000${remote}\u0000${JSON.stringify(frame.scope ?? null)}\u0000${JSON.stringify(frame.claim ?? null)}`).digest('hex');
+}
+
+/**
+ * The refusal for a remote caller's frame, or null when it may cross: a typed read of the remote list, a side write of
+ * OWNER_IPC_REMOTE_SIDE_WRITES, or a whole operation of the closed list (served/remote-whole-ops.ts) from the owner's
+ * floor (until A1 lifts, any other principal's remote whole operation is refused before anything runs). A setting of
+ * the caller's own transaction (OWNER_IPC_REMOTE_TXN_SETTINGS) crosses only inside a transaction the caller holds
+ * (`inTxn`).
+ */
+function remoteCallRefusal(kind: 'call' | 'fn', member: string, args: unknown, principal: AuthenticatedPrincipal, inTxn: boolean): Error | null {
+  if (remoteWholeOperationCall(kind, member, args)) {
+    return ownerFloor(principal) ? null : ownerIpcRefusal(member, 'a remote whole operation of a principal other than the brain owner waits for per-user access');
+  }
+  if (kind === 'call' && (OWNER_IPC_REMOTE_SIDE_WRITES.has(member) || OWNER_IPC_REMOTE_READS.has(member))) return null;
+  if (kind === 'call' && inTxn && OWNER_IPC_REMOTE_TXN_SETTINGS.has(member)) return null;
+  return ownerIpcRefusal(member, kind === 'fn' ? 'a remote caller\'s whole operation is not sent to the brain owner' : 'a remote caller\'s write is not sent to the brain owner');
 }

@@ -18,7 +18,7 @@ import { historyQuarantine } from './get-page-projection.ts';
  */
 
 import type { Operation, OperationContext } from './contract.ts';
-import { opError } from './contract.ts';
+import { OperationError, opError } from './contract.ts';
 import { enforceClientSlugFence, sourceScopeOpts } from './context.ts';
 import { VERSION } from '../../version.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
@@ -30,6 +30,7 @@ import { isSegmentedPage, pageBodyBytes } from '../page-body/page-shape.ts';
 import { openSegmentedBody } from '../page-body/read-range.ts';
 import { segmentedReadDocument } from '../page-window/segmented.ts';
 import { getVersionsKnownAsOf, KNOWN_AS_OF_PARAM, VERSIONS_DIFF_PARAM } from './known-as-of.ts';
+import type { GetVersionsOpts } from '../page-state/version-types.ts';
 import { STATS_BY_PARAMS, statsBy, wantsStatsBy } from './stats-by.ts';
 
 // --- Admin ---
@@ -219,6 +220,22 @@ const run_doctor: Operation = {
   localOnly: false,
 };
 
+/**
+ * #10586: a slug only a rename or merge alias names reads the surviving page's history, as get_page opens it. The alias
+ * is resolved by the page read get_page uses, in the caller's scope and privacy, and an exact page in the alias's source
+ * keeps the slug even when the caller cannot see it. The history read then applies every scope, privacy and readers
+ * predicate to the surviving page, so an old slug never shows more than that page's own slug would.
+ */
+async function versionsThroughAlias<B extends boolean = true>(ctx: OperationContext, slug: string, opts: GetVersionsOpts<B>) {
+  const rows = await ctx.engine.getVersions<B>(slug, opts);
+  if (rows.length > 0) return rows;
+  const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId: opts.sourceId, sourceIds: opts.sourceIds, excludePrivate: opts.excludePrivate,
+    resolveAlias: true, preserveExactIdentity: true, requireLiveSource: true });
+  const page = snapshot?.page;
+  if (!page || page.slug === slug) return rows;
+  return ctx.engine.getVersions<B>(page.slug, { ...opts, sourceId: page.source_id, sourceIds: undefined });
+}
+
 const get_versions: Operation = {
   name: 'get_versions',
   mutating: false,
@@ -249,14 +266,14 @@ const get_versions: Operation = {
     };
     if (p.include_body !== true) {
       // An adapter that ignores includeBody never leaks an unsanitized body through the metadata default.
-      const metadata = page(await ctx.engine.getVersions(p.slug as string, { ...opts, includeBody: false }))
+      const metadata = page(await versionsThroughAlias(ctx, p.slug as string, { ...opts, includeBody: false }))
         .map(v => { const { compiled_truth: _b, timeline: _t, ...rest } = v as typeof v & { compiled_truth?: unknown; timeline?: unknown }; return rest; });
       const sized = [];
       const reason = await remoteReasons(ctx, String(p.slug), metadata);
       for (const v of metadata) sized.push({ ...await remoteVersionSize(ctx, v), ...reason(v) });
       return canReadWriteAttribution(ctx) ? attributeVersions(ctx.engine, sized) : sized;
     }
-    const plain = page(await ctx.engine.getVersions(p.slug as string, opts));
+    const plain = page(await versionsThroughAlias(ctx, p.slug as string, opts));
     const versions = canReadWriteAttribution(ctx) ? await attributeVersions(ctx.engine, plain) : plain;
     // Wave B: a segmented version's body is never returned whole; body_ref names its size (no read serves an older segmented body yet, #7800).
     const out = [];
@@ -274,7 +291,7 @@ const get_versions: Operation = {
       if (isSegmentedPage(v)) {
         const sized = await remoteVersionSize(ctx, v);
         const { compiled_truth: _b, timeline: _t, ...rest } = sized;
-        out.push({ ...rest, ...reason(v), body_ref: { version_id: v.id, total_bytes: 'total_bytes' in sized ? sized.total_bytes : pageBodyBytes(v) } });
+        out.push({ ...rest, ...reason(v), ...('body_unreadable' in sized ? {} : { body_ref: { version_id: v.id, total_bytes: 'total_bytes' in sized ? sized.total_bytes : pageBodyBytes(v) } }) });
         continue;
       }
       if (ctx.remote === false) { out.push(v); continue; }
@@ -317,13 +334,20 @@ async function remoteReasons(ctx: OperationContext, slug: string, versions: Read
 /**
  * A segmented version as a remote caller sees it: the size of its read projection (`total_bytes`, what get_page reports
  * for a segmented page), never the stored body_bytes, whose difference would say how much text the projection hides.
+ * #10002: a version whose generation's rows no longer tile (repair segmented-tiling keeps the damaged generation as a
+ * version) is listed with `body_unreadable: true` and no size, instead of refusing the whole list.
  */
 async function remoteVersionSize<V extends { page_id: number; body_storage?: string; body_generation?: number; body_bytes?: number }>(ctx: OperationContext, v: V):
-  Promise<V | Omit<V, 'body_bytes'> & { total_bytes: number }> {
+  Promise<V | Omit<V, 'body_bytes'> & ({ total_bytes: number } | { body_unreadable: true })> {
   if (ctx.remote === false || v.body_storage !== 'segmented') return v;
   const { body_bytes: _stored, ...rest } = v;
-  const body = await openSegmentedBody(ctx.engine, { pageId: v.page_id, generation: v.body_generation, hideHeld: worldOnlyFacts(ctx.remote) });
-  return { ...rest, total_bytes: (await segmentedReadDocument(ctx.engine, body)).total };
+  try {
+    const body = await openSegmentedBody(ctx.engine, { pageId: v.page_id, generation: v.body_generation, hideHeld: worldOnlyFacts(ctx.remote) });
+    return { ...rest, total_bytes: (await segmentedReadDocument(ctx.engine, body)).total };
+  } catch (error) {
+    if (error instanceof OperationError && error.code === 'page_body_rows_unreadable') return { ...rest, body_unreadable: true };
+    throw error;
+  }
 }
 
 const revert_version: Operation = {

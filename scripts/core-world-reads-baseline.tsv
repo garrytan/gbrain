@@ -107,6 +107,7 @@ src/core/backup/repository.ts	process_env	2	W6: settings plane out of the core
 src/core/backup/repository.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/backup/runtime-artefacts.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/snapshot.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/backup/rust-snapshot.ts	fs_import	1	W7: filesystem boundary moves to the local app (the Rust half of backup create and restore, as snapshot.ts)
 src/core/backup/status-file.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/status-file.ts	process_env	5	W6: settings plane out of the core
 src/core/behavior-change-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -120,6 +121,7 @@ src/core/belief/purge-mirror.ts	module_collection	1	shadow capture: the purge li
 src/core/belief/state.ts	module_collection	2	W6: per-engine state, or mark as a constant table
 src/core/binary-self-update.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/binary-self-update.ts	spawn_import	1	W7: process-wide effects move to src/cli
+src/core/binary-self-update.ts	process_env	2	stays: GH_TOKEN/GITHUB_TOKEN is the caller shell or CI runner credential for the GitHub attestation API (keyless reads share 60 an hour per IP), not a brain setting
 src/core/bootstrap/adopt-connection.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/bootstrap/adopted-connections.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/bootstrap/assets.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -367,6 +369,7 @@ src/core/engine-connect.ts	module_collection	1	W6: per-engine state, or mark as 
 src/core/engine-connect.ts	process_env	2	W6: settings plane out of the core
 src/core/engine-open.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/engine-scope-store.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
+src/core/engine-sql/eval-harness-reads.ts	module_collection	1	W6: per-engine state (the eval harness pause holder, a WeakSet keyed by engine object, so a nested pause is refused)
 src/core/entities/evidence/collapse.ts	fs_import	1	W7: filesystem boundary moves to the local app (the two person files a C7 collapse edits in a git source, read under the commit lock; same door as identity-decisions.ts)
 src/core/env-number.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/env-number.ts	process_env	1	W6: settings plane out of the core
@@ -410,7 +413,7 @@ src/core/facts/stub-guard-audit.ts	fs_import	1	W7: filesystem boundary moves to 
 src/core/facts/unfenced-facts.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/facts/writeback-config.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/facts/writeback-settings.ts	module_collection	1	W6: per-engine state (a WeakMap keyed by engine, last-known-good memory.agent_writeback override; #7795 in the memory train #8481)
-src/core/feedback/record.ts	module_collection	3	W6: per-engine state, or mark as a constant table
+src/core/feedback/record.ts	module_collection	5	W6: per-engine state, or mark as a constant table; +2 multi-user L3 S4 (Q4): the lost-answer count per client and the bounded lost answer ids, process-local like the event queue they report on, so a client hears of an answer the queue lost
 src/core/fence-repair/census.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/fence-repair/census.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/fence-repair/model.ts	load_config	1	W6: settings plane out of the core
@@ -530,6 +533,7 @@ src/core/last-retrieved.ts	module_collection	2	W6: per-engine state, or mark as 
 src/core/ledger/store.ts	module_collection	1	W6: per-engine state (GST-3824 L2: one in-process reservation queue per engine, so concurrent policy_reserve calls in one process wait for the ledger lock instead of failing it)
 src/core/link-extraction.ts	process_env	2	W6: settings plane out of the core
 src/core/link-validity.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/lost-commit-file.ts	fs_import	1	W7: filesystem boundary moves to the local app; puts back a page file a transaction run published before the commit the multi-user Rust engine lost (the rerun restore)
 src/core/maintenance/run.ts	fs_import	1	GBRA-438: unattended upkeep checks that a source checkout still exists before running filesystem phases there (a vanished checkout runs the database-only phases instead of failing each run); moves with the W7 filesystem boundary
 src/core/markdown-chunks.ts	process_env	1	W6: settings plane out of the core
 src/core/markdown.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -537,6 +541,7 @@ src/core/mcp-client.ts	module_collection	1	W6: per-engine state, or mark as a co
 src/core/mcp-client.ts	process_env	1	W6: settings plane out of the core
 src/core/meetings/source-add.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/meetings/source-add.ts	spawn_import	1	W7: process-wide effects move to src/cli
+src/core/member-claim.ts	als_store	1	Rust served feedback claim (multi-user L3 S4): the served session sets the calling client's claim for one call, so the answer id a remote answer records names that caller and never another; W2: engine scope (decision E) carries it
 src/core/memory-trace.ts	process_env	2	W6: settings plane out of the core
 src/core/mentions/pass.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/migrate.ts	process_env	2	W6: settings plane out of the core
@@ -632,8 +637,10 @@ src/core/ops/schema-packs.ts	fs_import	2	W7: filesystem boundary moves to the lo
 src/core/ops/skillopt.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ops/slug-params.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (carries the spellings a read was offered to the handler, per call)
 src/core/persistence/host-fence.ts	module_collection	2	L5: per-engine state (a WeakMap keyed by the engine object: the host registration of that engine, never shared between engines); and a Map of claim execution token to the fence the claim was stamped under (bounded at 16384, entries die with the claim's process)
+src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
 src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/rust-engine/access-self-check.ts	als_store	1	Rust multi-user access self-check (lane L4): the served store's multi-user answer and its derivation for one member call, so two brains in one process never share a mode; W2: engine scope (decision E) carries it
+src/core/rust-engine/fence-dispatch.ts	als_store	1	Rust multi-user host fence (lane L5, decision A): marks a client's call the owner runs over the owner socket so the owner's registration never refuses it; W2: engine scope (decision E) carries it
 src/core/rust-engine/multiuser-switch.ts	process_env	1	Rust multi-user switch (I-0): reads GBRAIN_RUST_MULTIUSER once when the caller passes no env; the brain's config row is read by the store itself; stays until engine settings carry the switch (embedded core, W2)
 src/core/rust-engine/served/client-files.ts	fs_import	1	Rust served client file import (multi-user L3): the client reads the file it imports and the server imports a private copy; a client file import is filesystem work by definition; W7: filesystem boundary moves to the local app
 src/core/rust-engine/served/engine.ts	fs_import	1	Rust served client (multi-user L3): reads the CA file rust_server.ca_file names to verify the server certificate; W7: filesystem boundary moves to the local app
@@ -643,6 +650,7 @@ src/core/rust-engine/served/follower-frames.ts	fs_import	1	Rust follower snapsho
 src/core/rust-engine/served/listener.ts	fs_import	1	Rust brain server listener (multi-user L3): reads the TLS certificate and key files; W7: filesystem boundary moves to the local app
 src/core/rust-engine/served/listener.ts	process_env	1	Rust brain server listener (multi-user L3): the TLS certificate and key paths come from GBRAIN_RUST_SERVER_TLS_CERT/_KEY when the caller passes no env; stays until serve settings carry them (W2)
 src/core/rust-engine/served/read-position.ts	als_store	1	Rust served read-your-writes (multi-user L3, C21): the read token a caller holds rides with every served read in its scope, so a token never leaks to another caller's reads; W2: engine scope (decision E) carries it
+src/core/rust-engine/served/retrieval-event-policy.ts	module_collection	1	Rust brain server (multi-user L3 S4, F5): the in-process lock keyed by answer id that orders two callers' writes of one answer; emptied when the write ends; W6: per-engine state
 src/core/rust-engine/served/serve-listen.ts	process_env	2	Rust brain server start (multi-user L3): GBRAIN_RUST_SERVER_LISTEN as the default listen address of gbrain serve, and the environment half of the switch for a store that gives no answer; stays until serve settings carry them (W2)
 src/core/rust-engine/served/session.ts	module_collection	1	Rust brain server (multi-user L3): a WeakMap from one owner's served options object to its request-id table, parser budget and pre-auth count, so every connection of that owner shares them and two owners never do; keyed by the options object, so no state crosses brains
 src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
@@ -1305,9 +1313,24 @@ src/core/owned-folder/paths.ts	fs_import	1	W7: filesystem boundary moves to the 
 src/core/owned-folder/remove.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: checks OWNER.json and prunes the directories a source removal leaves empty, never following a symlink
 src/core/owned-folder/writer.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: the one writer of the folder: OWNER.json, the README and the day files, with lstat symlink checks
 src/core/remote-caller.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context; marks an MCP handler's caller remote so the Rust owner client keeps its writes off the owner socket
+src/core/engine-swap/checkpoint.ts	fs_import	1	the swap checkpoint writes, hashes and re-reads the PGLite dump file; a local recovery artifact by design
+src/core/engine-swap/gates.ts	fs_import	1	the folder-rule blocker checks for .gbrain/access.yml under each source local_path; stays until the Rust engine serves folder rules
+src/core/engine-swap/pg-checkpoint.ts	fs_import	1	the Postgres swap checkpoint creates the 0600 dump file under the gbrain home, hashes it and re-reads it; a local recovery artifact by design
+src/core/engine-swap/pg-checkpoint.ts	process_env	1	pg_dump runs with the parent environment plus PGPASSWORD for the child only, so the password never reaches argv
+src/core/engine-swap/pg-checkpoint.ts	spawn_import	1	the Postgres swap checkpoint runs pg_dump and pg_restore --list (through src/core/spawn.ts)
+src/core/engine-swap/record.ts	fs_import	1	the swap run record is a 0600 local file under the config dir, written atomically; the run must survive a kill
+src/core/engine-swap/route.ts	fs_import	1	the authority switch keeps the config file's database_url in a 0600 file beside the run record, never in the record
+src/core/engine-swap/route.ts	process_env	1	the route check refuses while GBRAIN_DATABASE_URL or DATABASE_URL would route the brain past the swapped config
+src/core/engine-swap/route.ts	spawn_import	1	the route probe runs a fresh gbrain process (engine status --json --probe) to prove the switched config opens Rust
+src/core/engine-swap/run.ts	fs_import	1	the run removes a checkpoint file it wrote but never recorded before writing a new one
 src/core/persistence/managed-operations.ts	module_collection	2	LM slice 3: per-engine state, a WeakMap of the live managed lock handles keyed by the engine object (never shared between engines) and a set of weak references to this process's Rust engines
 src/core/persistence/managed-registration.ts	module_collection	1	LM slice 3: per-engine state, a WeakMap of the in-flight host registration keyed by the engine object (never shared between engines)
-src/core/policy/authority.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3824 L1: the owner proof of the running policy command)
 src/core/policy/authority.ts	process_env	1	W6: settings plane out of the core (GST-3824 L1: terminalAuthorityProblem reads the agent markers of this process)
+src/core/policy/authority.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3824 L1: the owner proof of the running policy command)
 src/core/policy/store.ts	load_config	1	W6: settings plane out of the core (GST-3824 L1: the trusted local write context of a policy command)
+src/core/rules/admission.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3827 C2: the rule-writer scope of the correct verb and gbrain rules)
+src/core/rules/correct.ts	load_config	1	W6: settings plane out of the core (GST-3827 C2: the trusted local write context of gbrain rules approve and retire, as in policy/store.ts)
 src/core/setup/brain-first-upgrade-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app (GST-3824 L1: rewrites installed brain-first blocks when the policy line setting changes)
+src/core/telemetry/client.ts	fs_import	1	opt-in telemetry is per machine, not per brain: its consent, queue and counts live under GBRAIN_HOME/telemetry and work with no brain or engine open (docs/guides/telemetry.md); stays
+src/core/telemetry/client.ts	process_env	4	opt-in telemetry reads the person's machine settings, GBRAIN_TELEMETRY (force off) and GBRAIN_TELEMETRY_SOURCE, plus the runtime's NODE_ENV and CI to label test and CI traffic; no brain or engine is open; stays
+src/core/telemetry/endpoint.ts	process_env	2	opt-in telemetry's address override, GBRAIN_TELEMETRY_URL and GBRAIN_TELEMETRY_KEY, used by tests and the deploy check; no brain or engine is open; stays

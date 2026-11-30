@@ -27,7 +27,8 @@ export const listOriginClaimants: StoreMember<[sourceId: string, ids: readonly n
   if (!ids.every(id => Number.isSafeInteger(id) && id > 0)) refuseMember('listOriginClaimants', 'a page id that is not a positive integer');
   const rows = await storeCall({ member: 'listOriginClaimants', sourceId }, () =>
     brain.listOriginClaimants({ sourceId, ids: ids.map(Number), policy: plainPageFlags('listOriginClaimants') })) as OriginClaimantRow[];
-  return rows.map(row => ({ ...row, id: Number(row.id) }));
+  // A store that answers no `guarded` holds the pair for a person (fail closed), as the SQL mapping does.
+  return rows.map(row => ({ ...row, id: Number(row.id), guarded: row.guarded !== false }));
 };
 
 export const countLiveFileBackedPages: StoreMember<[sourceId: string, opts?: { nonBlank?: boolean }], number> = async (brain, sourceId, opts = {}) =>

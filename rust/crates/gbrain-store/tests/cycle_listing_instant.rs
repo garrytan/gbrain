@@ -76,7 +76,8 @@ fn a_page_committed_after_the_listing_instant_by_a_transaction_open_before_it_is
             ..TxnOptions::default()
         })
         .unwrap();
-    tx.put_page("notes/late", &page("late"), &PutPageOptions::default())
+    tx.store()
+        .put_page("notes/late", &page("late"), &PutPageOptions::default())
         .unwrap();
     std::thread::sleep(Duration::from_millis(5));
 
@@ -126,6 +127,17 @@ fn optimistic(store: &Store) -> gbrain_store::transactions::Transaction {
         .unwrap()
 }
 
+/// An optimistic transaction as its bound store (`Store::begin_bound`): its own
+/// `commit_transaction` ends it, and the handle stays alive after a refused commit.
+fn optimistic_bound(store: &Store) -> Store {
+    store
+        .begin_bound(TxnOptions {
+            mode: TxnMode::Optimistic,
+            ..TxnOptions::default()
+        })
+        .unwrap()
+}
+
 /// A clock a test moves by hand (random ids still come from the system).
 struct HandClock(AtomicI64);
 
@@ -147,7 +159,7 @@ fn a_refused_commit_releases_its_registration_at_once() {
     store
         .put_page("notes/a", &page("a"), &PutPageOptions::default())
         .unwrap();
-    let loser = optimistic(&store);
+    let loser = optimistic_bound(&store);
     loser
         .read_page_snapshot("notes/a", &ReadScope::default())
         .unwrap();
@@ -168,7 +180,7 @@ fn a_refused_commit_releases_its_registration_at_once() {
             &PutPageOptions::default(),
         )
         .unwrap();
-    let refused = loser.store().commit_transaction().unwrap_err();
+    let refused = loser.commit_transaction().unwrap_err();
     assert_eq!(refused.code, WRITE_CONFLICT);
     // The handle is still alive here; its registration is already gone.
     assert_eq!(store.open_write_count(), 0);
@@ -192,7 +204,7 @@ fn no_registration_of_an_earlier_attempt_is_left_after_retries() {
         .unwrap();
     let mut refused = 0;
     for attempt in 0..4 {
-        let tx = optimistic(&store);
+        let tx = optimistic_bound(&store);
         tx.read_page_snapshot("notes/a", &ReadScope::default())
             .unwrap();
         tx.put_page(
@@ -210,13 +222,10 @@ fn no_registration_of_an_earlier_attempt_is_left_after_retries() {
                     &PutPageOptions::default(),
                 )
                 .unwrap();
-            assert_eq!(
-                tx.store().commit_transaction().unwrap_err().code,
-                WRITE_CONFLICT
-            );
+            assert_eq!(tx.commit_transaction().unwrap_err().code, WRITE_CONFLICT);
             refused += 1;
         } else {
-            tx.commit().unwrap();
+            tx.commit_transaction().unwrap();
         }
     }
     assert_eq!(refused, 3);
@@ -247,6 +256,7 @@ fn a_leaked_registration_cannot_hold_the_instant_back_more_than_ten_minutes() {
     let start = clock.now_micros();
     let leaked = optimistic(&store);
     leaked
+        .store()
         .put_page("notes/leak", &page("leak"), &PutPageOptions::default())
         .unwrap();
     std::mem::forget(leaked);

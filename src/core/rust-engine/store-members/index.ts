@@ -4,6 +4,8 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import * as mentionPass from './mention-pass.ts';
+import * as guestSources from './guest-sources.ts';
+import * as guestNotes from './guest-notes.ts';
 import * as chunks from './chunks.ts';
 import * as config from './config.ts';
 import * as graph from './graph.ts';
@@ -81,6 +83,7 @@ import * as reflexReads from './reflex-reads.ts';
 import * as briefReads from './brief-reads.ts';
 import * as factsDoctor from './facts-doctor.ts';
 import * as embeddingCatalog from './embedding-catalog.ts';
+import * as graduationDrain from './graduation-drain.ts';
 import * as fenceHolds from './fence-holds.ts';
 import * as derivedGenerations from './derived-generations.ts';
 import * as factsCycle from './facts-cycle.ts';
@@ -95,6 +98,7 @@ import * as factsPurgeTx from './facts-purge-tx.ts';
 import * as purgePlan from './purge-plan.ts';
 import * as purgeEffects from './purge-effects.ts';
 import * as beliefPurge from './belief-purge.ts';
+import * as beliefPurgeLedger from './belief-purge-ledger.ts';
 import * as projectionRebuild from './projection-rebuild.ts';
 import * as factsRepair from './facts-repair.ts';
 import * as repairApplies from './repair-applies.ts';
@@ -105,6 +109,7 @@ import * as factsForget from './facts-forget.ts';
 import * as factsRecall from './facts-recall.ts';
 import * as factsQuoted from './facts-quoted.ts';
 import * as schemaDetect from './schema-detect.ts';
+import * as questionReads from './question-reads.ts';
 import * as accessReadLog from './access-read-log.ts';
 import * as handoverReads from './handover-reads.ts';
 import * as edgeProposals from './edge-proposals.ts';
@@ -122,6 +127,7 @@ import * as checkpointValidation from './checkpoint-validation.ts';
 import * as labelDoor from './label-door.ts';
 import * as pagePurge from './page-purge.ts';
 import * as pagePurgeHolds from './page-purge-holds.ts';
+import * as retentionPurge from './retention-purge.ts';
 import * as pagePurgeJournal from './page-purge-journal.ts';
 import * as pagePurgeScrubs from './page-purge-scrubs.ts';
 import * as purgeReceipt from './purge-receipt.ts';
@@ -149,6 +155,7 @@ import * as worktreeClaim from './worktree-claim.ts';
 import * as writerAdmin from './writer-admin.ts';
 import * as writerRelease from './writer-release.ts';
 import * as publicationJournal from './publication-journal.ts';
+import * as persistenceUpkeep from './persistence-upkeep.ts';
 import * as gitDurability from './git-durability.ts';
 import * as gitEffects from './git-effects.ts';
 import * as topologyStore from './topology-store.ts';
@@ -168,6 +175,7 @@ import * as linkTemporal from './link-temporal.ts';
 import * as aliasFanoutReads from './alias-fanout-reads.ts';
 import * as entityIdentities from './entity-identities.ts';
 import * as writeGuards from './write-guards.ts';
+import * as fileClaims from './file-claims.ts';
 import * as ownerOnlyMarks from './owner-only-marks.ts';
 import * as pageVisibility from './page-visibility.ts';
 import * as conceptRebuild from './concept-rebuild.ts';
@@ -209,6 +217,7 @@ import * as fenceCensus from './fence-census.ts';
 import * as doctorSources from './doctor-sources.ts';
 import * as sweepReads from './sweep-reads.ts';
 import * as graduationCatalog from './graduation-catalog.ts';
+import * as remediationRecords from './remediation-records.ts';
 import * as cliReadsExport from './cli-reads-export.ts';
 import * as beliefLedger from './belief-ledger.ts';
 import * as cycleReads from './cycle-reads.ts';
@@ -228,12 +237,15 @@ import * as pinnedQuestions from './pinned-questions.ts';
 import * as volunteerEvents from './volunteer-events.ts';
 import * as retrievalFeedback from './retrieval-feedback.ts';
 import * as gitGapCensus from './git-gap-census.ts';
+import * as evalHarnessReads from './eval-harness-reads.ts';
 
 const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelease;
 
 export const STORE_MEMBERS = {
   // The mention pass and the gazetteer, extract snapshot and explain reads (rust/docs/store/mention-state.md).
   ...mentionPass,
+  ...guestSources,
+  ...guestNotes,
   initSchema,
   ...config, ...sources, ...tags, ...versions, ...chunks, ...search, ...links, ...graph, ...timeline,
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
@@ -254,12 +266,14 @@ export const STORE_MEMBERS = {
   ...cliReadsExport,
   ...cliEntities, ...adminReads, ...reflexReads, ...briefReads,
   // Group 5 facts statements (docs/research/rust-cli-contract-map.md).
-  ...factsDoctor, ...embeddingCatalog, ...fenceHolds, ...derivedGenerations, ...factsCycle, ...factsPurge, ...purgePlan, ...purgeEffects, ...beliefPurge, ...projectionRebuild, ...factsRepair, ...labelRepairReads, ...factTextRepair, ...lostFenceReads, ...factsTrust, ...derivationTrust, ...factsTrustReads, ...factsTrustOwner, ...factRelinkAttempts,
+  ...factsDoctor, ...embeddingCatalog, ...graduationDrain, ...fenceHolds, ...derivedGenerations, ...factsCycle, ...factsPurge, ...purgePlan, ...purgeEffects, ...beliefPurge, ...beliefPurgeLedger, ...projectionRebuild, ...factsRepair, ...labelRepairReads, ...factTextRepair, ...lostFenceReads, ...factsTrust, ...derivationTrust, ...factsTrustReads, ...factsTrustOwner, ...factRelinkAttempts,
   ...ontologyRepair, ...factsRecall, ...factsForget, ...factsRemember, ...factsWritePath, ...factsProvenance, ...factsQuoted,
   ...factRelinkWrites,
   ...factsCycleFence, ...factsPhantom, ...factsPurgeReceipt, ...factsPurgeTx, ...factsPurgeJournal, ...factsPurgeProbe, ...factsConversation,
   // The `gbrain schema detect` page-shape reads (rust/docs/store/schema_detect.md).
   ...schemaDetect,
+  // The pinned-question reads that read no page generation and no pin record (rust/docs/store/question-reads.md).
+  ...questionReads,
   // The access read log (rust/docs/store/telemetry.md, "Access read log").
   ...accessReadLog,
   // The member handover preview and --status reads (rust/docs/store/handover-reads.md).
@@ -287,6 +301,7 @@ export const STORE_MEMBERS = {
   ...purgeReceipt,
   // The parks and owed-purge records of a derived-origin purge (rust/docs/store/label_door.md).
   ...pagePurgeHolds,
+  ...retentionPurge,
   ...memoryMutationReads,
   // The statements a forget's withdrawal commits and the fact_withdrawn refusal reads (rust/docs/store/trust.md).
   ...withdrawalCommit,
@@ -328,6 +343,8 @@ export const STORE_MEMBERS = {
   ...writerReleaseMembers,
   // A bound publication's request-row reads and writes around its files (same doc, "Publication journal").
   ...publicationJournal,
+  // The write journal's upkeep statements (rust/docs/store/persistence.md, "Upkeep").
+  ...persistenceUpkeep,
   ...gitDurability,
   ...gitEffects,
   ...topologyStore,
@@ -358,6 +375,8 @@ export const STORE_MEMBERS = {
   ...trustScan,
   // The page write guards a page write runs around the page row (rust/docs/store/write-guards.md).
   ...writeGuards, ...trustFence, ...trustProposals,
+  // The recorded-origin census a removal and a reconcile read (rust/docs/store/file-claims.md).
+  ...fileClaims,
   // The page visibility guards a remote page write runs (rust/docs/store/page-visibility.md).
   ...pageVisibility,
   // The held-concept rebuild's reads and link carry (rust/docs/store/concept_rebuild.md).
@@ -416,6 +435,7 @@ export const STORE_MEMBERS = {
   ...decideStore,
   // The engine graduation inventory's catalog reads, answered from the store's keyspace list (rust/docs/store/keyspaces.md).
   ...graduationCatalog,
+  ...remediationRecords,
   // The source-side reads of `gbrain migrate --to <engine>` (rust/docs/store/engine-migration.md).
   ...engineMigration,
   // The synopsis tier's configuration read (rust/docs/store/synopsis-tier.md).
@@ -443,6 +463,8 @@ export const STORE_MEMBERS = {
   // The dream cycle's persistence journal reads (rust/docs/store/dream.md, "Dream cycle statements").
   // A page publication's fence projection and fence guard statements, tier-only row changes and the unwithdrawn-facts restore (rust/docs/store/facts.md, "The fence projection's statements").
   ...fenceProjection,
+  // The memory-trust evals' harness reads (rust/docs/store/eval-harness-reads.md).
+  ...evalHarnessReads,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;

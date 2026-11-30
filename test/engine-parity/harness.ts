@@ -25,7 +25,8 @@
  * A multi-writer conformance case declares `mwCase: 'Cnn'` (a string literal, read statically by coverage.ts too) and takes
  * no `requires`: its row in multi-writer-cases.ts says per arm whether it runs, is n/a or is pending, and a `runs` cell is
  * held to strict acceptance (`checkMwArm`). The Rust arm has two labels, `rust` and, with GBRAIN_TEST_RUST_MU_ARM=1, `rust-mu`
- * (the same arm with the multi-user switch on).
+ * (the same arm with the multi-user switch on). A process started with GBRAIN_RUST_MULTIUSER=1 (the self-check lane) labels it
+ * `rust-mu-ambient`, which reads the `rust-mu` cell.
  *
  * `methods` is read statically by `test/engine-parity/coverage.ts` to build
  * `test/engine-parity/coverage.tsv`, so it must be an array literal of
@@ -51,8 +52,10 @@ import * as engineCapabilitiesNamespace from '../../src/core/engine-capabilities
 const engineCapabilitiesModule = engineCapabilitiesNamespace as unknown as Record<string, unknown>;
 import { itemSetHash } from '../../src/core/generations/publish.ts';
 import { IDENTITY_DOWNGRADE_OP } from '../../src/core/persistence/sync-status-sql.ts';
+import { OWNER_IPC_REMOTE_DENY } from '../../src/core/rust-engine/owner-ipc/routes.ts';
 import {
   archiveRustSource, closeRustBrain, createRustSource, newRustBrain, putRustOpCheckpointRow, rustPageDeletedAt, rustAccessBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow, createRustMember, type MemberSeed, rustMuRoute, rustServedRequested, openRustBrainAt, installMuConnect, type MuConnectable, type RustMuRoute,
+  openServedPeer, assertRustCommitLogResolved, assertRustMultiuserResolved, recordServedCalls,
 } from './rust-arm.ts';
 import { isEngineMember, readStopPins, refusalFacts, rustServes, rustServesCapability, setupRefusalStep, setupStep, today, type StopPin } from './rust-refusals.ts';
 
@@ -92,6 +95,12 @@ export interface ParityContext {
    * `methods`; the harness disconnects it when the case ends.
    */
   sameBrainEngine(): Promise<BrainEngine>;
+  /**
+   * On the served Rust arm (GBRAIN_TEST_RUST_SERVED): a second served client of the same brain server, with its own token
+   * (rust-arm.ts openServedPeer), for cases about two protocol v3 connections (multi-writer C21). Every other arm throws
+   * `served_peer_unavailable` (a case that needs it is `n/a` there). Calls on it count toward `methods`.
+   */
+  servedPeerEngine(): Promise<BrainEngine>;
 }
 
 export interface ParityCaseOpts {
@@ -140,6 +149,12 @@ export interface ParityCaseOpts {
    * (checkMwArm) and the case writes one line per arm to the GBRAIN_TEST_MW_LEDGER ledger. Takes no `requires`.
    */
   mwCase?: MwCaseId | `${MwCaseId}.${string}`;
+  /**
+   * Served Rust route only: members of `methods` this case reaches in process but not on a served route, because a remote
+   * deny pinned for this case (a `member@file` row of test/rust-stop-pins/ naming an OWNER_IPC_REMOTE_DENY member) ends
+   * that step there. They are exempt from the called check on a served route only, and only while such a pin is armed.
+   */
+  servedSkips?: readonly EngineMethod[];
   timeout?: number;
 }
 
@@ -173,6 +188,16 @@ const AMBIENT_MULTIUSER = process.env.GBRAIN_RUST_MULTIUSER === '1';
 export function rustArmMultiuser(env: Record<string, string | undefined> = process.env, ambient = AMBIENT_MULTIUSER): 'off' | 'env' | 'config' | 'ambient' {
   const view = rustMultiuserView(env);
   return view !== 'off' ? view : ambient ? 'ambient' : 'off';
+}
+
+/**
+ * How this process turns multi-user mode on for the Rust brains a scenario opens itself: `env` (GBRAIN_RUST_MULTIUSER=1, set
+ * by the rust-mu env route or present when the process started, the ambient lane), `config` (the brain's config row) or `off`.
+ * A scenario that opens its own owner or second opener and asserts the mode it resolved passes this route.
+ */
+export function rustMultiuserSwitch(env: Record<string, string | undefined> = process.env, ambient = AMBIENT_MULTIUSER): 'off' | 'env' | 'config' {
+  const mode = rustArmMultiuser(env, ambient);
+  return mode === 'ambient' ? 'env' : mode;
 }
 
 /**
@@ -831,6 +856,13 @@ async function stopWriteQueue(...engines: BrainEngine[]): Promise<void> {
   if (failure !== undefined) throw failure;
 }
 
+/** A second served client of the served arm's brain server (ParityContext.servedPeerEngine); the arm closes it. */
+async function servedPeerOf(arm: ParityArm, calls: Set<string>, refusals: unknown[]): Promise<BrainEngine> {
+  const peer = arm.backend === 'rust' ? await openServedPeer(arm.engine) : undefined;
+  if (!peer) throw Object.assign(new Error(`served_peer_unavailable: the ${arm.backend} arm is not a served client of a brain server`), { code: 'served_peer_unavailable' });
+  return recordingEngine(peer as unknown as BrainEngine, calls, refusals);
+}
+
 /** A second connected engine on the brain of `arm` (ParityContext.sameBrainEngine): recorded toward `methods`, disconnected with `extra`. */
 async function sameBrainOf(arm: ParityArm, extra: BrainEngine[], calls: Set<string>, refusals: unknown[]): Promise<BrainEngine> {
   if (arm.sameBrain === undefined) throw new Error(`same_brain_unavailable: the ${arm.backend} arm cannot connect a second engine to its brain`);
@@ -860,23 +892,27 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   // GBRAIN_TEST_RUST_MU_ARM=1 is the Rust arm with the multi-user switch on (label `rust-mu`); it implies the Rust arm.
   const muRoute = rustMuRoute();
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() || muRoute !== null ? ['rust' as const] : [])];
-  const rustLabel: 'rust' | 'rust-mu-env' | 'rust-mu-config' = muRoute === null ? 'rust' : `rust-mu-${muRoute}`;
+  const rustLabel: 'rust' | 'rust-mu-env' | 'rust-mu-config' | 'rust-mu-ambient' = muRoute !== null ? `rust-mu-${muRoute}` : rustArmMultiuser() === 'ambient' ? 'rust-mu-ambient' : 'rust';
   const armLabel = (arm: ParityArm): LedgerArm => (arm.backend === 'rust' ? rustLabel : arm.backend);
   const testFile = callerTestFile(new Error().stack);
   const tally: RustTally = { compared: 0, refused: 0, diverged: 0, standalone: 0, stops: [] };
   const multiuserBefore = { set: false, value: undefined as string | undefined };
-  // rust-mu view only: the commit log sub-switch (read only while the store is multi-user, from the environment alone).
+  // rust-mu view, and the ambient lane for a file with multi-writer cases: the commit log sub-switch (read only while the store
+  // is multi-user, from the environment alone).
   const commitLogBefore = { set: false, value: undefined as string | undefined };
   // Cases this file declared, and the ones the Rust arm skipped on an `n/a` capability (rust-tally.ts).
   let registered = 0;
   let skipped = 0;
   // rust-mu view only: compared cases the matrix runs on `rust` but holds pending on `rust-mu` (counted as the off pin counts them).
   const muGaps: string[] = [];
+  // Multi-writer cases this file declared: on the ambient lane they turn the commit log on for the arm's lifetime.
+  let mwRegistered = 0;
   const restoreMultiuser = (): void => {
-    if (!multiuserBefore.set) return;
-    multiuserBefore.set = false;
-    if (multiuserBefore.value === undefined) delete process.env.GBRAIN_RUST_MULTIUSER;
-    else process.env.GBRAIN_RUST_MULTIUSER = multiuserBefore.value;
+    if (multiuserBefore.set) {
+      multiuserBefore.set = false;
+      if (multiuserBefore.value === undefined) delete process.env.GBRAIN_RUST_MULTIUSER;
+      else process.env.GBRAIN_RUST_MULTIUSER = multiuserBefore.value;
+    }
     if (!commitLogBefore.set) return;
     commitLogBefore.set = false;
     if (commitLogBefore.value === undefined) delete process.env.GBRAIN_RUST_COMMIT_LOG;
@@ -897,8 +933,18 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
         commitLogBefore.set = true;
         commitLogBefore.value = process.env.GBRAIN_RUST_COMMIT_LOG;
         process.env.GBRAIN_RUST_COMMIT_LOG = '1';
+      } else if (rustLabel === 'rust-mu-ambient' && mwRegistered > 0) {
+        // The ambient lane (the process started with GBRAIN_RUST_MULTIUSER=1) runs the multi-writer rows with the commit log on,
+        // as the rust-mu view does: the sub-switch is set for the arm's lifetime and restored after, and the arm's first brain
+        // proves both switches resolved below. Other parity files on the lane keep the lane's own environment.
+        commitLogBefore.set = true;
+        commitLogBefore.value = process.env.GBRAIN_RUST_COMMIT_LOG;
+        process.env.GBRAIN_RUST_COMMIT_LOG = '1';
       }
       for (const backend of selected) opened.push(await openArm(backend, backend === 'rust' && muRoute !== null ? muRoute : undefined));
+      if (commitLogBefore.set && muRoute === null) {
+        for (const arm of opened) if (arm.backend === 'rust') { assertRustMultiuserResolved(arm.engine, 'env'); assertRustCommitLogResolved(arm.engine); }
+      }
     } catch (error) {
       for (const arm of opened) await arm.close();
       restoreMultiuser();
@@ -932,6 +978,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   function parityTest<T>(name: string, opts: ParityCaseOpts, scenario: ParityScenario<T>): void {
     registered++;
     if (opts.mwCase !== undefined) {
+      mwRegistered++;
       // A multi-writer case no selected arm runs (every cell pending or n/a) must not read as a pass in a plain Bun run: it is
       // registered as a todo that names the owners, and its per-arm ledger lines are still written when the ledger is on.
       const row = mwEntry(opts.mwCase);
@@ -958,7 +1005,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
         // rust-mu view: a compared case the matrix runs on `rust` but holds pending on `rust-mu` is a known gap of the
         // multi-user view, not a regression. It stays skipped (its scenario did not run, so it is never counted as equal);
         // the pin check allows for it by name (rust-tally.ts `knownGaps`), so everything else is still held to the off pin.
-        if (muRoute !== null && row.reference === 'compare' && mwArmPlan(row, 'rust').action === 'run' && mwArmPlan(row, rustLabel).action === 'skip') muGaps.push(row.id);
+        if (rustLabel !== 'rust' && row.reference === 'compare' && mwArmPlan(row, 'rust').action === 'run' && mwArmPlan(row, rustLabel).action === 'skip') muGaps.push(row.id);
         return;
       }
       for (const arm of arms) {
@@ -973,6 +1020,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
             return { engine: recordingEngine(engine, calls, refusals), config };
           },
           sameBrainEngine: () => sameBrainOf(arm, extra, calls, refusals),
+          servedPeerEngine: () => servedPeerOf(arm, calls, refusals),
         };
         const runs = armHas(arm.backend, opts.requires);
         if (!runs && missingCapability(opts.requires!).kind === 'n/a') {
@@ -982,6 +1030,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
         // The engine object the scenario receives. Write operations key their persistence consumer on it, so it is the
         // one the harness stops when the case ends (stopWriteQueue).
         const given = recordingEngine(arm.engine, calls, refusals);
+        recordServedCalls(arm.engine, calls, refusals); // a served arm: the members its server runs, and the refusals it catches, count too
         let scenarioFailed = false;
         try {
           if (arm.backend === 'rust') {
@@ -1186,6 +1235,9 @@ export async function pinnedMultiuserStop(arm: ParityArm, name: string, pin: Non
  * Anything else fails: a refusal the case caught on its way to some other failure, or to a value, does not make it pass,
  * and a divergence row never excuses a thrown error.
  */
+/** A caught-stop pin whose member is a remote deny (owner-ipc/routes.ts OWNER_IPC_REMOTE_DENY): armed on a served route only. */
+const isRemoteDenyPin = (p: StopPin): boolean => Object.hasOwn(OWNER_IPC_REMOTE_DENY, p.member.split('@')[0]!);
+
 export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise<void> {
   let outcome: { value: T } | { error: unknown };
   try {
@@ -1271,7 +1323,9 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   if (pendingPin) throw new Error(`[rust] "${c.name}" no longer stops; remove its rustPendingStop pin (${pinText})`);
   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened,
   // unless every refusal it caught is pinned by member and calling file (test/rust-stop-pins/, owner and due date).
-  const caughtPins = c.caughtPins ?? [];
+  // A remote deny (OWNER_IPC_REMOTE_DENY) fires only on a served route; in process the same member answers, so its pin
+  // is armed on a served arm only and an in-process refusal at that site stays unpinned.
+  const caughtPins = (c.caughtPins ?? []).filter((p) => c.served || !isRemoteDenyPin(p));
   const sites = c.refusals.filter(refusedBy).map(caughtSite);
   const unpinned = sites.filter((site) => !caughtPins.some((p) => p.member === site));
   for (const p of caughtPins) {
@@ -1283,7 +1337,11 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   expect({ backend: 'rust', case: c.name, reachesRefusingMember: stillRefusing.length > 0 && capabilities.size > 0, caughtRefusals: unpinned.length, unpinned: [...new Set(unpinned)] })
     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0, unpinned: [] });
   for (const p of caughtPins) tally.stops?.push({ name: c.name, member: p.member, capability: refusalFacts(c.refusals.find((e) => caughtSite(e) === p.member)).capability ?? 'unknown', pinned: p, caught: true });
-  const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+  const skips = c.served ? (c.opts.servedSkips ?? []) : [];
+  if (skips.length > 0 && !caughtPins.some(isRemoteDenyPin)) {
+    throw new Error(`[rust] "${c.name}" lists servedSkips (${skips.join(', ')}) but holds no remote-deny pin in test/rust-stop-pins/; remove servedSkips or pin the deny`);
+  }
+  const missing = c.opts.methods.filter((m) => !c.calls.has(m) && !skips.includes(m));
   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
   const reference = c.reference!;
   let same = true;
@@ -1421,8 +1479,10 @@ function mwHandle<T>(arm: ParityArm, label: LedgerArm, scenario: ParityScenario<
           return { engine: recordingEngine(engine, calls, refusals), config };
         },
         sameBrainEngine: () => sameBrainOf(arm, extra, calls, refusals),
+          servedPeerEngine: () => servedPeerOf(arm, calls, refusals),
       };
       const given = recordingEngine(arm.engine, calls, refusals);
+      recordServedCalls(arm.engine, calls, refusals);
       return {
         run: () => scenario(given, arm.backend, ctx), calls, refusals, capabilities: arm.engine.capabilities as ReadonlySet<string> | undefined,
         finish: async (failed: boolean) => {

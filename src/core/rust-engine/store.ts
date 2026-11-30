@@ -8,10 +8,16 @@ import { embeddedSchemaEmbedding } from '../embedded-engine.ts';
 import { DEFAULT_EMBEDDING_DIMENSIONS, DEFAULT_EMBEDDING_MODEL } from '../ai/defaults.ts';
 import { WRITE_GATE_DETECTOR_VERSION } from '../write-gate-schema.ts';
 import { mapStoreError } from './store-errors.ts';
-import { rustMultiuserFromEnv, rustMultiuserSubSwitch } from './multiuser-switch.ts';
+import { rustMultiuserFromEnv, rustMultiuserSetting, rustMultiuserSubSwitch } from './multiuser-switch.ts';
+import type { RestoreCensus, RestoreQuarantinePlan, RestoreQuarantineReport } from './restore-types.ts';
 
 /** Worker threads the store's pool runs its calls on. One write runs at a time; reads overlap. */
 const STORE_POOL_THREADS = 4;
+/**
+ * Extra threads that take only calls made through `RustStore.readBrain` (the pool's read lane, rust/README.md). A write
+ * waiting for the writer holds its thread, so without them a read waited behind every queued write.
+ */
+const STORE_READ_THREADS = 2;
 /** How long closing the store waits for calls that are still running (milliseconds). */
 const STORE_SHUTDOWN_WAIT_MS = 5_000;
 
@@ -26,11 +32,21 @@ export interface StoreOpenOptions {
   writeGateDetectorVersion?: number;
   /** Multi-user mode from the environment (I-0, multiuser-switch.ts); sent only when true, so an open with the switch off is unchanged. */
   multiuser?: boolean;
+  /** Test seam (groundwork G1): the store reports no `serialized_transactions`, so every lock skip refuses. */
+  withholdSerializedTransactions?: boolean;
   /** Multi-user sub-switches (`GBRAIN_RUST_COMMIT_LOG=1`, `GBRAIN_RUST_WRITE_ORIGIN=1`), sent only when set; the store applies them only in multi-user mode. */
   commitLog?: boolean;
   writeOrigin?: boolean;
   /** This machine's host id, the write origin the sub-switches stamp; sent only with one of them. */
   hostId?: string;
+}
+
+/**
+ * Whether the open store promises `serialized_transactions` (explicit transactions hold its writer): its open result says
+ * `serialized_transactions: true`. Anything else (false, absent, not a boolean, no result) withholds the capability.
+ */
+export function storePromisesSerializedTransactions(opened: unknown): boolean {
+  return typeof opened === 'object' && opened !== null && (opened as { serialized_transactions?: unknown }).serialized_transactions === true;
 }
 
 /** The start of the store's refusal of a multi-user open whose write origin names no machine (`gbrain_store::HOST_ID_REQUIRED`). */
@@ -61,6 +77,8 @@ export async function seedEmbeddingIdentity(engine: object): Promise<{ model: st
 /** The napi `Brain`: every method returns a promise and rejects with an `Error` carrying a `code`. */
 export interface StoreBrain {
   readonly isOpen: boolean;
+  /** The store's `serialized_transactions` capability: true while explicit transactions hold the writer; null while closed. */
+  readonly serializedTransactions: boolean | null;
   open(path: string, options?: StoreOpenOptions): Promise<unknown>;
   close(): Promise<void>;
   // The store's methods are documented in rust/README.md; each member module types what it sends and reads.
@@ -68,13 +86,20 @@ export interface StoreBrain {
 }
 
 interface StorePool { shutdown(waitMs: number): Promise<unknown> }
-interface StoreAddon { Pool: new (threads: number) => StorePool; Brain: new (pool: StorePool) => StoreBrain }
+interface StoreAddon { Pool: new (threads: number, readThreads?: number) => StorePool; Brain: new (pool: StorePool) => StoreBrain }
 
 /** An open store: the brain and the pool it runs on. */
 export interface RustStore {
   readonly brain: StoreBrain;
+  /**
+   * The same open brain, for calls that only read: they wait in the pool's read lane, not behind queued writes.
+   * `brain` itself on an addon without the read lane. Which handle a call uses changes only where it waits.
+   */
+  readonly readBrain?: StoreBrain;
   /** True when the store runs in multi-user mode (I-0): the environment switch or the brain's own config row. */
   readonly multiuser: boolean;
+  /** The store's open-time promise of `serialized_transactions` (storePromisesSerializedTransactions). */
+  readonly serializedTransactions: boolean;
   /** True when the store keeps a commit log (multi-user mode): the engine then reports `commit_log`. */
   readonly commitLog: boolean;
   /**
@@ -115,6 +140,8 @@ export interface RustStore {
    * not reported; an unknown relation in `primaryMax` is `invalid_argument`.
    */
   allocatorCheck(seedId: string, primaryMax: Record<string, string | null>): Promise<SeedAllocatorCheck[]>;
+  /** Raises every id counter so its next id is above the floor (the primary's highest id per relation); never lowers one. Resolves the allocatorCheck report taken after the write. */
+  allocatorAdvance(seedId: string, primaryFloor: Record<string, string | null>): Promise<SeedAllocatorCheck[]>;
   /** The store's fact fingerprints of `texts`: the normalized one and the earlier raw-text one. */
   factFingerprints(texts: string[]): Promise<FactFingerprints[]>;
   /**
@@ -133,7 +160,28 @@ export interface RustStore {
   snapshotTo(target: string, options: StoreSnapshotOptions): Promise<StoreSnapshotManifest>;
   /** Asks the snapshot `opId` to stop; true when one was running. It returns at once and does not wait for the copy. */
   snapshotCancel(opId: string): boolean;
+  /**
+   * `gbrain backup restore` only (not a BrainEngine member): one read of what could still run in a restored store, the
+   * authority it holds and the settings a restore changes, with the named `blockers` that refuse a publish. An addon built
+   * before the restore step lacks it (`restoreAddonSupportsSafety`).
+   */
+  restoreCensus(purgeRequestIds: string[]): Promise<RestoreCensus>;
+  /**
+   * `gbrain backup restore` only: detaches sources, rebases managed paths and origins, turns off automation settings,
+   * cancels unfinished jobs, in one write transaction. It revokes nothing: a live OAuth client or local writer is the
+   * blocker `archived_authority`. Rejects `restore_refused` while a blocker stands, `invalid_argument` when the plan
+   * does not match the store and `invalid_state` for a restore id already applied; each leaves the store as it was.
+   */
+  restoreQuarantine(plan: RestoreQuarantinePlan): Promise<RestoreQuarantineReport>;
   close(): Promise<void>;
+}
+
+/**
+ * The handle for a call that only reads and writes nothing (routes.ts ownerMemberOnlyReads): the read-lane view, or
+ * `brain` on an addon without one. Never for a transaction's calls: those keep the transaction's own handle.
+ */
+export function readView(store: RustStore): StoreBrain {
+  return store.readBrain ?? store.brain;
 }
 
 /** What `snapshotTo` takes. The two test seams only slow a copy down so a test can reach its middle. */
@@ -256,7 +304,7 @@ export interface FactFingerprints {
 /** A primary table the seed leaves behind on purpose, and the read that differs on the seeded store. */
 export interface SeedNotCopied {
   table: string;
-  kind: 'jobs' | 'telemetry' | 'cache' | 'machine_local' | 'segmented_body';
+  kind: 'jobs' | 'telemetry' | 'cache' | 'machine_local' | 'segmented_body' | 'lock_anchor';
   read: string;
   /** Rows of the table that are brain state: counted as the gap `gap`, not lost. */
   gap_rows: { gap: string; column: string; equals: string } | null;
@@ -295,11 +343,13 @@ export async function openRustStore(
   databasePath: string,
   embedding?: { model: string; dimensions: number },
   origin?: { hostId?: string; mint?: () => string },
+  opts: { createMissing?: boolean; withholdSerializedTransactions?: boolean } = {},
 ): Promise<RustStore> {
   const { Pool, Brain } = addon as StoreAddon;
-  const pool = new Pool(STORE_POOL_THREADS);
+  const pool = new Pool(STORE_POOL_THREADS, STORE_READ_THREADS);
   const brain = new Brain(pool);
   let multiuser = false;
+  let opened: unknown;
   let commitLog = false;
   try {
     // The commit log and write origin sub-switches, sent only when set: an open without them sends what it always
@@ -308,16 +358,26 @@ export async function openRustStore(
     // reads it only when the switch itself is on or a sub-switch is set.
     const commitLogOn = rustMultiuserSubSwitch('GBRAIN_RUST_COMMIT_LOG', MODE_MAY_BE_ON);
     const writeOriginOn = rustMultiuserSubSwitch('GBRAIN_RUST_WRITE_ORIGIN', MODE_MAY_BE_ON);
+    const replicaAckTimeout = rustMultiuserSetting('GBRAIN_RUST_REPLICA_ACK_TIMEOUT_MS', MODE_MAY_BE_ON);
+    const replicaAckMaxWaiters = rustMultiuserSetting('GBRAIN_RUST_REPLICA_ACK_MAX_WAITERS', MODE_MAY_BE_ON);
     const writes = (hostId: string | undefined) => ({
       ...(commitLogOn ? { commitLog: true } : {}),
       ...(writeOriginOn ? { writeOrigin: true } : {}),
       ...((commitLogOn || writeOriginOn) && hostId ? { hostId } : {}),
+      // Replica-ack settings (rust/docs/store/commit-log.md, "Replica acks"), as this process's environment holds them;
+      // the store checks them, and only with the commit log on.
+      ...(commitLogOn && replicaAckTimeout !== undefined ? { replicaAckTimeoutMs: replicaAckTimeout } : {}),
+      ...(commitLogOn && replicaAckMaxWaiters !== undefined ? { replicaAckMaxWaiters } : {}),
     });
     const base = {
       schemaVersion: LATEST_SCHEMA_VERSION, createdBy: 'gbrain', chunkStrategy: SEED_CHUNK_STRATEGY,
       writeGateDetectorVersion: WRITE_GATE_DETECTOR_VERSION,
       ...(embedding ? { embeddingModel: embedding.model, embeddingDimensions: embedding.dimensions } : {}),
+      // The environment half only: the store adds its own config row and reports the resolved answer (`multiuser`).
       ...(rustMultiuserFromEnv() ? { multiuser: true } : {}),
+      // Sent only when the store must already be there, so every other open sends what it always sent.
+      ...(opts.createMissing === false ? { createMissing: false } : {}),
+      ...(opts.withholdSerializedTransactions ? { withholdSerializedTransactions: true } : {}),
     };
     let info: { multiuser?: unknown; commit_log?: unknown } | null;
     try {
@@ -332,6 +392,7 @@ export async function openRustStore(
     }
     multiuser = info?.multiuser === true;
     commitLog = info?.commit_log === true;
+    opened = info;
   } catch (error) {
     await pool.shutdown(0).catch(() => undefined);
     throw mapStoreError(error, { member: 'connect' });
@@ -346,7 +407,9 @@ export async function openRustStore(
   };
   return {
     brain,
+    readBrain: typeof brain.withReadLane === 'function' ? brain.withReadLane() as StoreBrain : brain,
     multiuser,
+    serializedTransactions: storePromisesSerializedTransactions(opened),
     commitLog,
     importRelation: (seedId, relation, rows, digests) => call('importRelation', () => brain.importRelation(seedId, relation, rows, digests ?? null)),
     replaceRelationRows: (seedId, relation, generation, keys, rows, digests) =>
@@ -356,6 +419,7 @@ export async function openRustStore(
     relationDigest: (seedId, relation, lo, hi) => call('relationDigest', () => brain.relationDigest(seedId, relation, lo, hi)),
     relationEntries: (seedId, relation, lo, hi, limit) => call('relationEntries', () => brain.relationEntries(seedId, relation, lo, hi, limit)),
     allocatorCheck: (seedId, primaryMax) => call('allocatorCheck', () => brain.allocatorCheck(seedId, primaryMax)),
+    allocatorAdvance: (seedId, primaryFloor) => call('allocatorAdvance', () => brain.allocatorAdvance(seedId, primaryFloor)),
     factFingerprints: (texts) => call('factFingerprints', () => brain.factFingerprints(texts)),
     seedPlan: () => call('seedPlan', () => brain.seedPlan()),
     snapshotTo: (target, options) => call('snapshotTo', () => brain.snapshotTo(target, { v: 1, ...options })),
@@ -363,6 +427,8 @@ export async function openRustStore(
       if (typeof brain.snapshotCancel !== 'function') throw mapStoreError(new Error('this addon has no snapshotCancel'), { member: 'snapshotCancel' });
       return brain.snapshotCancel(opId) as boolean;
     },
+    restoreCensus: (purgeRequestIds) => call('restoreCensus', () => brain.restoreCensus(purgeRequestIds)),
+    restoreQuarantine: (plan) => call('restoreQuarantine', () => brain.restoreQuarantine(plan)),
     async close() {
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }
     },

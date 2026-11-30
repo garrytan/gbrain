@@ -530,6 +530,10 @@
         "name": "schema_function_bodies"
       },
       {
+        "category": "meta",
+        "name": "schema_pack_active"
+      },
+      {
         "category": "ops",
         "name": "rls_event_trigger"
       },
@@ -784,6 +788,10 @@
       {
         "category": "brain",
         "name": "loop_facts_drift"
+      },
+      {
+        "category": "brain",
+        "name": "people_promotions_pending"
       },
       {
         "category": "brain",
@@ -1071,6 +1079,10 @@
       },
       {
         "category": "brain",
+        "name": "rules_regression"
+      },
+      {
+        "category": "brain",
         "name": "unlinked_facts"
       },
       {
@@ -1188,6 +1200,10 @@
       {
         "category": "brain",
         "name": "extract_atoms_held_failed"
+      },
+      {
+        "category": "brain",
+        "name": "model_batches_stuck"
       },
       {
         "category": "brain",

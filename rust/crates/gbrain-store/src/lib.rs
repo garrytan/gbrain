@@ -24,9 +24,11 @@ pub mod chunks;
 pub mod cli_reads;
 pub mod clock_floor;
 pub mod commit_log;
+pub mod commit_profile;
 pub mod concept_rebuild;
 pub mod config;
 pub mod consumers;
+pub mod diverged_tail;
 pub mod env;
 pub mod error;
 pub mod fence;
@@ -39,12 +41,15 @@ pub mod format;
 pub mod git_gap_census;
 pub mod journal;
 pub(crate) mod jsonb;
+pub(crate) mod keyed_index;
 pub mod keys;
 pub mod keyspaces;
 pub mod kv;
 pub mod leases;
+pub(crate) mod legacy_postings;
 pub mod link_slug_reads;
 pub mod links;
+pub mod lock_skips;
 pub mod occ_kv;
 pub mod open_writes;
 mod owner_only;
@@ -54,8 +59,10 @@ mod page_index;
 mod page_projection;
 mod page_withdrawals;
 pub mod pages;
+pub mod primary;
 pub mod read_shared;
 pub mod redb_kv;
+pub mod replica;
 pub mod retrieval_feedback;
 pub mod scope;
 pub mod search;
@@ -98,12 +105,18 @@ pub mod embeddings;
 pub mod engine_migration;
 pub mod entity_identities;
 pub mod eval_capture;
+pub mod eval_harness_catalog;
+pub mod eval_harness_reads;
 pub mod extract_bookkeeping;
 pub mod extraction;
 pub mod facts;
 pub mod federation_exposure;
 pub mod field_usage;
+pub mod file_claims;
 pub mod generations;
+pub mod guest_marks;
+pub mod guest_promotions;
+pub mod guest_sources;
 pub mod handover_reads;
 pub mod identity_auto;
 pub mod identity_reviews;
@@ -127,6 +140,7 @@ pub mod page_ops;
 pub mod page_visibility;
 pub mod persistence;
 pub mod purge_version_bodies;
+pub mod question_reads;
 pub mod raw_files;
 pub mod reason_tombstones;
 pub mod relations;
@@ -139,6 +153,7 @@ pub mod repair_scans;
 pub mod repair_secret_spans;
 pub mod repair_twin_merge;
 pub mod repair_versions;
+pub mod restore;
 pub mod salience;
 pub mod schema_detect;
 pub mod secret_store;
@@ -167,7 +182,7 @@ pub mod write_trust;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub use crate::commit_log::{CommitPosition, LogPage};
@@ -213,10 +228,21 @@ pub struct OpenOptions {
     /// caller per brain). It implies `concurrent_writes`, and protected entry points then require a lease fence
     /// (`leases.rs`). Off (the default), the store behaves exactly as without the field.
     pub multiuser: bool,
+    /// Test seam (groundwork G1): open over [`kv::Unserialized`], so the store reports no
+    /// `serialized_transactions` and every lock skip refuses `engine_capability_missing`. Off by
+    /// default; nothing in production turns it on.
+    pub withhold_serialized_transactions: bool,
     /// The commit log and write origin sub-switches (`commit_log.rs`). Read only when the brain runs in
     /// multi-user mode (`multiuser` or its config row, I-0.v2); off, or with the mode off, the store writes, reads
     /// and returns exactly what it did before they existed.
     pub multiuser_writes: MultiUserWrites,
+    /// False: the directory must already hold a brain (its record file); `open_dir` creates no file or folder
+    /// and refuses with `store_missing` otherwise, also when the store moves away during the open. True (the default) creates a missing brain, as before.
+    pub create_missing: bool,
+    /// The replica-ack settings' texts by environment name (`replica::TIMEOUT_ENV`, `replica::MAX_WAITERS_ENV`),
+    /// from a caller that reads its own environment (the napi binding sends the TypeScript process's values). A
+    /// name not listed is read from this process's environment. Read only with the commit log on.
+    pub replica_ack_env: Vec<(String, String)>,
 }
 
 /// The commit log and write origin sub-switches of multi-user mode (`GBRAIN_RUST_COMMIT_LOG=1`,
@@ -252,7 +278,10 @@ impl Default for OpenOptions {
             initial_config: Vec::new(),
             write_gate_detector_version: None,
             multiuser: false,
+            withhold_serialized_transactions: false,
             multiuser_writes: MultiUserWrites::default(),
+            create_missing: true,
+            replica_ack_env: Vec::new(),
         }
     }
 }
@@ -273,6 +302,9 @@ pub struct StoreInfo {
     /// so an open with the mode off reports exactly what it did before.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub multiuser: bool,
+    /// The `serialized_transactions` capability this store promises for as long as it is open
+    /// ([`Store::serialized_transactions`]); the TypeScript engine reports the capability from it.
+    pub serialized_transactions: bool,
 }
 
 /// The config row that turns multi-user mode on for one brain (I-0): `engine.rust.multiuser` set to `true` or `1`.
@@ -294,9 +326,14 @@ pub struct Store {
     /// only.
     #[allow(dead_code)] // the vector search family reads it
     pub(crate) vectors: vectors::VectorCache,
+    /// The keyword vectors rebuilt for searches and write checks (`keyword/vector_cache.rs`): one
+    /// cache per open brain, shared with its transactions' stores and its index builder's store.
+    keyword_vectors: Arc<keyword::KeywordVectors>,
     /// The write trust context: the transaction-local trust settings (`write_trust.rs`).
     pub(crate) write_context: write_trust::WriteContextSlot,
-    info: StoreInfo,
+    /// What `open` told the caller. Shared with the store's views; a restore that rotates the brain id
+    /// updates it, so the open handle never reports the id the restore replaced.
+    info: Arc<Mutex<StoreInfo>>,
     /// The open transaction this store runs on (`transactions.rs`); `None` for the brain's own
     /// store, whose writes each commit on their own.
     pub(crate) bound: Option<Arc<transactions::OpenTransaction>>,
@@ -312,7 +349,7 @@ pub struct Store {
     pub(crate) flag_assumed: bool,
     /// The brain directory, when the store was opened on one (`open_dir`, `open_dir_read_only`):
     /// the snapshot copies its `FORMAT` (`snapshot.rs`). `None` over `open_kv`.
-    dir: Option<std::path::PathBuf>,
+    pub(crate) dir: Option<PathBuf>,
     /// Multi-user mode: this open's host and engine run (`None` while the mode is off), and
     /// whether journal rows are stamped with them.
     pub(crate) origin: Option<Arc<commit_log::scope::RowOrigin>>,
@@ -327,12 +364,22 @@ pub struct Store {
     /// The start times of this brain's open writes in multi-user mode (`open_writes.rs`), shared by
     /// every store of the brain; the cycle's listing instant stays before the oldest.
     pub(crate) open_writes: Arc<open_writes::OpenWrites>,
+    /// The primary's write fence (`primary.rs`), shared with bound and sibling stores.
+    pub(crate) primary: Arc<primary::PrimarySlot>,
+    /// Replica acks (`replica.rs`), shared with bound and sibling stores.
+    pub(crate) replicas: Arc<replica::ReplicaSet>,
 }
 
 /// The record file of a brain directory, with one writer or many. Only for the storage bake-off:
 /// a build with the `fjall` feature (never the addon's) keeps the records in a fjall database
 /// instead when `GBRAIN_RUST_BAKEOFF_STORE=fjall`.
-fn open_records(dir: &Path, concurrent: bool) -> Result<Arc<dyn Kv>> {
+/// The record file of `dir`; with `create` false only one that is already there (never created).
+fn open_records_as(
+    dir: &Path,
+    concurrent: bool,
+    create: bool,
+    known: &[u32],
+) -> Result<Arc<dyn Kv>> {
     #[cfg(feature = "fjall")]
     if std::env::var("GBRAIN_RUST_BAKEOFF_STORE").is_ok_and(|v| v == "fjall") {
         let kv = fjall_kv::FjallKv::open_dir(&dir.join("records.fjall"))?;
@@ -342,12 +389,34 @@ fn open_records(dir: &Path, concurrent: bool) -> Result<Arc<dyn Kv>> {
             Arc::new(kv)
         });
     }
-    let kv = redb_kv::RedbKv::open_path(&dir.join(format::RECORDS_FILE))?;
+    let path = dir.join(format::RECORDS_FILE);
+    let kv = if create {
+        redb_kv::RedbKv::open_path(&path)?
+    } else {
+        redb_kv::RedbKv::open_existing_path(&path)?
+    };
     Ok(if concurrent {
+        upgrade_before_occ(&kv, known)?;
         Arc::new(occ_kv::OccKv::new(kv)?)
     } else {
         Arc::new(kv)
     })
+}
+
+/// Runs a pending format upgrade on the record file itself, before the concurrent-writes layer
+/// wraps it. The upgrade is still one write transaction, but its writes go to the record file's
+/// own transaction instead of the concurrent layer's in-memory write set, which would hold every
+/// key the upgrade deletes until it commits (a format-14 upgrade over 2 million legacy postings
+/// peaked at about 1 GB that way, against about 150 MB here). A format this build does not open is
+/// left to `open_kv_in`, which refuses it.
+fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
+    let stored: Option<StoredFormat> = get_json(&*kv.snapshot()?, &keys::meta("format"))?;
+    match stored {
+        Some(s) if known.contains(&s.format_version) && s.format_version < FORMAT_VERSION => {
+            upgrade_format(kv).map(|_| ())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// How many times `Store::write` runs a transaction that keeps losing conflicts.
@@ -413,11 +482,40 @@ impl Store {
         Store::open_dir_in(dir, options, OPENED_FORMATS)
     }
 
+    /// `open_dir` on the clock `env` instead of the system clock: a promotion opens the brain on the clock it judged
+    /// the old primary's lease on (`follower.rs`).
+    pub fn open_dir_with_env(dir: &Path, options: OpenOptions, env: Arc<dyn Env>) -> Result<Store> {
+        Store::open_dir_on(dir, options, OPENED_FORMATS, env)
+    }
+
     /// `open_dir` for a build that opens only the formats in `known`: the seam the older-build
     /// tests use (`format::check_version_in`).
     pub(crate) fn open_dir_in(dir: &Path, options: OpenOptions, known: &[u32]) -> Result<Store> {
-        fs::create_dir_all(dir)
-            .map_err(|e| StoreError::io(format!("creating {}: {e}", dir.display())))?;
+        Store::open_dir_on(dir, options, known, Arc::new(SystemEnv))
+    }
+
+    fn open_dir_on(
+        dir: &Path,
+        options: OpenOptions,
+        known: &[u32],
+        env: Arc<dyn Env>,
+    ) -> Result<Store> {
+        // With `create_missing` false nothing below creates a file or folder: the directory and its
+        // record file must be there, and a store moved away mid-open is refused, not recreated.
+        if !options.create_missing && !dir.join(format::RECORDS_FILE).is_file() {
+            return Err(StoreError::new(
+                error::STORE_MISSING,
+                format!(
+                    "{} holds no brain (no {}); nothing was created",
+                    dir.display(),
+                    format::RECORDS_FILE
+                ),
+            ));
+        }
+        if options.create_missing {
+            fs::create_dir_all(dir)
+                .map_err(|e| StoreError::io(format!("creating {}: {e}", dir.display())))?;
+        }
         // FORMAT is judged before the record file is opened: a newer brain is never touched.
         let existing = format::read_in(dir, known)?;
         // Multi-user mode from the brain's own config row picks the concurrent store at open; read without opening the
@@ -453,10 +551,10 @@ impl Store {
             }
         }
         let concurrent = options.concurrent_writes || options.multiuser || config_on;
-        let kv = open_records(dir, concurrent)?;
+        let kv = open_records_as(dir, concurrent, options.create_missing, known)?;
         let mut store = Store::open_kv_in(
             kv,
-            Arc::new(SystemEnv),
+            env.clone(),
             options.clone(),
             known,
             OpenMode::Write { dir: Some(dir) },
@@ -466,20 +564,26 @@ impl Store {
             // The config row turned multi-user mode on but could not be read before the open (redb
             // recovered the file first): open again, now on the concurrent store the mode needs.
             drop(store);
-            return Store::open_dir_in(
+            return Store::open_dir_on(
                 dir,
                 OpenOptions {
                     concurrent_writes: true,
                     ..options
                 },
                 known,
+                env,
             );
         }
         // FORMAT follows the records: written when missing (a crash before it, or a deleted
         // file) and repaired when it is behind the records.
         let record = store.format_record(&options)?;
         match existing {
-            Some(on_disk) if on_disk.brain_id != record.brain_id => {
+            // A restore that rotated the brain id committed the record first: FORMAT still names
+            // the id the record says it rotated from, and is rebuilt from the record below.
+            Some(on_disk)
+                if on_disk.brain_id != record.brain_id
+                    && !store.rotated_from(&on_disk.brain_id)? =>
+            {
                 return Err(StoreError::new(
                     error::STORE_CORRUPT,
                     "FORMAT names a different brain than the record file",
@@ -517,7 +621,10 @@ impl Store {
             OpenMode::ReadOnly,
         )?;
         store.dir = Some(dir.to_path_buf());
-        if existing.is_some_and(|on_disk| on_disk.brain_id != store.info.brain_id) {
+        if let Some(on_disk) = existing
+            && on_disk.brain_id != store.brain_id()
+            && !store.rotated_from(&on_disk.brain_id)?
+        {
             return Err(StoreError::new(
                 error::STORE_CORRUPT,
                 "FORMAT names a different brain than the record file",
@@ -545,6 +652,12 @@ impl Store {
         known: &[u32],
         mode: OpenMode<'_>,
     ) -> Result<Store> {
+        let kv: Arc<dyn Kv> = if options.withhold_serialized_transactions {
+            Arc::new(kv::Unserialized(kv))
+        } else {
+            kv
+        };
+        let kv_serializes = kv.serializes_explicit_transactions();
         let read_only = matches!(mode, OpenMode::ReadOnly);
         // Multi-user mode: the caller's resolved switch, or the brain's own config row (I-0). The commit log and
         // write origin sub-switches count only while it is on (I-0.v2).
@@ -567,6 +680,19 @@ impl Store {
             &options.multiuser_writes
         } else {
             &off
+        };
+        // Replica ack settings: read only with the log on, so a bad value never refuses an open with the switch off.
+        let replica_settings = if multiuser.commit_log && !read_only {
+            replica::ReplicaAckSettings::from_lookup(|name| {
+                options
+                    .replica_ack_env
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, text)| text.clone())
+                    .or_else(|| std::env::var(name).ok())
+            })?
+        } else {
+            replica::ReplicaAckSettings::default()
         };
         if !read_only && multiuser.any() && multiuser.host_id.as_deref().is_none_or(str::is_empty) {
             // Before any write: an origin without its machine is refused, never stamped empty.
@@ -598,6 +724,11 @@ impl Store {
         };
         let snapshot = kv.snapshot()?;
         let stored: Option<StoredFormat> = get_json(&*snapshot, &keys::meta("format"))?;
+        // A writable open with the log on, on records that hold a primary lease, starts fail-closed
+        // (`primary.rs`): decided here, before this open writes anything, and it then writes nothing.
+        let fail_closed = !read_only
+            && multiuser.commit_log
+            && primary::state_at_open(&*snapshot)? != primary::PrimaryState::NeverArmed;
         drop(snapshot);
         // A log brain opened for writing with the mode or the log off is refused here, before this
         // open changes anything about the adapter: a store already open on it keeps its clock.
@@ -612,12 +743,15 @@ impl Store {
         // Multi-user mode: every accepted transaction gets a strictly increasing commit time, kept
         // durable with its data, from this open on (its own upkeep writes included). An adapter reused
         // from an open with the mode on keeps no commit clock into one with it off.
+        // Multi-user mode also reserves each id range on disk before it hands an id out (`occ_kv.rs`,
+        // "Id sequences"), so no id is handed out twice across a crash; with the mode off nothing changes.
         if !read_only {
             if multiuser_on {
                 kv.set_commit_clock(env.clone(), None)?;
             } else {
                 kv.clear_commit_clock();
             }
+            kv.set_id_reservation(multiuser_on);
         }
         let mut log_enabled = false;
         let (stored, created) = match stored {
@@ -639,6 +773,9 @@ impl Store {
                     log_enabled = true;
                 }
                 let stored = if log.base_format < FORMAT_VERSION {
+                    if fail_closed {
+                        return Err(primary::not_served_open("upgrade the store format"));
+                    }
                     upgrade_format(&*kv)?
                 } else {
                     stored
@@ -654,6 +791,9 @@ impl Store {
                     ));
                 }
                 let stored = if stored.format_version < FORMAT_VERSION {
+                    if fail_closed {
+                        return Err(primary::not_served_open("upgrade the store format"));
+                    }
                     upgrade_format(&*kv)?
                 } else {
                     stored
@@ -666,6 +806,7 @@ impl Store {
                     brain_id: env.new_uuid(),
                     created_at_us: env.now_micros(),
                     log: None,
+                    rotated_from: None,
                 };
                 let mut tx = kv.begin_write()?;
                 // Another handle may have created the brain between the read and this write.
@@ -684,16 +825,31 @@ impl Store {
         // Multi-user mode on a brain without a log yet: switch it to the log now, before the
         // open-time upkeep below, so that upkeep is logged too.
         let stored = if multiuser.commit_log && !read_only && !log_enabled {
+            if fail_closed {
+                return Err(primary::not_served_open(
+                    "switch the brain to the commit log",
+                ));
+            }
             let stored = activate_log(&*kv, stored, &options, mode)?;
             kv.enable_commit_log(log_settings())?;
             stored
         } else {
             stored
         };
-        // Sweep records kept before their source index existed get it.
-        page_body::purge_record::backfill_source_index(&*kv)?;
-        let index = keyword::open_index(&*kv)?;
-        let flag_assumed = !created && access_flag::scan_at_open(&*kv)?;
+        // Sweep records kept before their source index existed get it. A fail-closed open leaves this upkeep
+        // to `serve_as_primary` (`Store::finish_open_upkeep`), refusing only an index of a newer layout now; until
+        // then its writes are refused and keyword reads use no index that is not complete.
+        let (needs_build, flag_assumed) = if fail_closed {
+            keyword::check_index_state(&*kv.snapshot()?)?;
+            (false, access_flag::scan_without_write(&*kv)?)
+        } else {
+            page_body::purge_record::backfill_source_index(&*kv, &|_| Ok(()))?;
+            let index = keyword::open_index(&*kv, &|_| Ok(()))?;
+            (
+                index.needs_build,
+                !created && access_flag::scan_at_open(&*kv)?,
+            )
+        };
         // The schema version is the config the TypeScript migrations keep; a brain that has none
         // (it never was seeded) reports 0.
         let schema_version = config::read_config(&*kv.snapshot()?, "version")?
@@ -701,23 +857,36 @@ impl Store {
             .unwrap_or(0);
         // A multi-user brain with no commit time yet (just created or just turned on) commits one now, so the records it
         // was seeded with stay below the floor of every later open; a read-only open writes nothing.
-        if multiuser_on && !read_only && kv.last_commit_time()?.is_none() {
+        if multiuser_on && !read_only && !fail_closed && kv.last_commit_time()?.is_none() {
             kv.begin_write()?.commit()?;
         }
         let commit_log_on = kv.commit_log_enabled();
+        // A logged brain whose records hold a primary lease starts fail-closed (`primary.rs`); any
+        // other store is never armed and reads nothing more.
+        let primary_state = if fail_closed {
+            primary::PrimaryState::Lost(primary::PRIMARY_NOT_SERVED)
+        } else if commit_log_on && !read_only {
+            primary::PrimaryState::NeverArmed
+        } else {
+            primary::PrimaryState::Unwatched
+        };
         Ok(Store {
             kv,
             env,
             vectors: vectors::VectorCache::default(),
+            keyword_vectors: Arc::default(),
             write_context: write_trust::WriteContextSlot::default(),
-            info: StoreInfo {
+            info: Arc::new(Mutex::new(StoreInfo {
                 brain_id: stored.brain_id,
                 format_version: stored.format_version,
                 schema_version,
                 created,
                 commit_log: commit_log_on,
                 multiuser: multiuser_on,
-            },
+                // Multi-user mode runs explicit transactions optimistically (I-1, I-8): they no
+                // longer hold the writer.
+                serialized_transactions: kv_serializes && !multiuser_on,
+            })),
             log_since: stored.log.map(|l| l.since),
             last_position: Arc::new(Mutex::new(None)),
             bound: None,
@@ -730,9 +899,11 @@ impl Store {
             origin,
             multiuser: multiuser_on,
             open_writes: Arc::default(),
+            primary: Arc::new(primary::PrimarySlot::new(primary_state)),
+            replicas: Arc::new(replica::ReplicaSet::new(replica_settings)),
         })
         .inspect(|store| {
-            if index.needs_build && store.runs_builder {
+            if needs_build && store.runs_builder {
                 store.start_keyword_index_builder();
             }
         })
@@ -744,8 +915,9 @@ impl Store {
             kv: self.kv.clone(),
             env: self.env.clone(),
             vectors: vectors::VectorCache::default(),
+            keyword_vectors: self.keyword_vectors.clone(),
             write_context: write_trust::WriteContextSlot::default(),
-            info: self.info.clone(),
+            info: Arc::clone(&self.info),
             bound: None,
             flights: self.flights.clone(),
             builder: Mutex::new(None),
@@ -758,7 +930,24 @@ impl Store {
             last_position: self.last_position.clone(),
             multiuser: self.multiuser,
             open_writes: self.open_writes.clone(),
+            primary: self.primary.clone(),
+            replicas: self.replicas.clone(),
         }
+    }
+
+    /// Whether the format record says this brain's id was rotated away from `id` (a restore gave
+    /// it a fresh one and `FORMAT` has not caught up yet).
+    fn rotated_from(&self, id: &str) -> Result<bool> {
+        let stored: Option<StoredFormat> = get_json(&*self.kv.snapshot()?, &keys::meta("format"))?;
+        Ok(stored.is_some_and(|s| s.rotated_from.as_deref() == Some(id)))
+    }
+
+    /// The open-time upkeep a fail-closed open leaves (`open_kv_in`), run by `serve_as_primary` before the fence is
+    /// armed: the sweep-record index backfill and the keyword index repair. Returns whether the keyword index build
+    /// should run. On a store that ran it at open, each step reads one record and writes nothing.
+    fn finish_open_upkeep(&self, fence: &dyn Fn(&mut dyn KvWrite) -> Result<()>) -> Result<bool> {
+        page_body::purge_record::backfill_source_index(&*self.kv, fence)?;
+        Ok(keyword::open_index(&*self.kv, fence)?.needs_build)
     }
 
     /// Starts the background build unless one is running on this store.
@@ -792,6 +981,7 @@ impl Store {
         &self,
         max_pages: Option<u64>,
     ) -> Result<keyword::KeywordIndexReport> {
+        let _vectors = self.keyword_vector_scope();
         keyword::verify_index(&*self.read()?, max_pages)
     }
 
@@ -821,10 +1011,13 @@ impl Store {
             // writes, so its store starts with an empty cache of its own, which a savepoint or
             // transaction rollback clears (`transactions.rs`).
             vectors: vectors::VectorCache::default(),
+            // Keyword vectors are a pure function of their text, so the transaction shares the
+            // brain's cache (`keyword/vector_cache.rs`).
+            keyword_vectors: self.keyword_vectors.clone(),
             // The write trust context belongs to the transaction's handle, not the shared store: it
             // starts empty and ends with the handle (`write_trust.rs`, "Lifetime").
             write_context: write_trust::WriteContextSlot::default(),
-            info: self.info.clone(),
+            info: Arc::clone(&self.info),
             bound: Some(tx),
             flights: self.flights.clone(),
             builder: Mutex::new(None),
@@ -837,15 +1030,28 @@ impl Store {
             last_position: self.last_position.clone(),
             multiuser: self.multiuser,
             open_writes: self.open_writes.clone(),
+            primary: self.primary.clone(),
+            replicas: self.replicas.clone(),
         }
     }
 
-    pub fn info(&self) -> &StoreInfo {
-        &self.info
+    /// Opens this store's keyword vector cache for the store call running on this thread
+    /// (`keyword/vector_cache.rs`); it closes when the returned scope drops.
+    pub(crate) fn keyword_vector_scope(&self) -> keyword::VectorScope {
+        keyword::open_vector_scope(&self.keyword_vectors)
     }
 
-    pub fn brain_id(&self) -> &str {
-        &self.info.brain_id
+    pub fn info(&self) -> StoreInfo {
+        self.info.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn brain_id(&self) -> String {
+        self.info().brain_id
+    }
+
+    /// A restore gave the committed store a fresh brain id (`restore_quarantine`).
+    pub(crate) fn set_brain_id(&self, id: &str) {
+        self.info.lock().unwrap_or_else(|e| e.into_inner()).brain_id = id.to_string();
     }
 
     /// True when the brain was opened in multi-user mode (`OpenOptions::multiuser`).
@@ -866,6 +1072,42 @@ impl Store {
     /// the brain was opened over a single-writer `Kv`).
     pub fn occ_stats(&self) -> Option<occ_kv::OccStatsSnapshot> {
         self.kv.occ_stats()
+    }
+
+    /// The `serialized_transactions` capability: true while explicit transactions hold the store's
+    /// writer ([`kv::Kv::serializes_explicit_transactions`]) and the brain is not in multi-user mode,
+    /// whose explicit transactions run optimistically (interface I-8). True in both store modes with
+    /// multi-user mode off.
+    pub fn serialized_transactions(&self) -> bool {
+        self.kv.serializes_explicit_transactions() && !self.multiuser
+    }
+
+    /// The one assertion a lock skip calls. On this path a SQL engine takes a lock (a row lock, an
+    /// advisory lock, `SKIP LOCKED`, a page-key lock) and the store takes none: while explicit
+    /// transactions hold the writer (`serialized_transactions`), no other commit lands inside the
+    /// caller's transaction. In multi-user mode (optimistic explicit transactions) the skip passes
+    /// only when the site has a guarantee proven under that mode ([`lock_skips::MULTIUSER_PROVEN`]:
+    /// a read validated at commit, a compare-and-set, a single-flight key, a commutative counter).
+    /// Otherwise it refuses `engine_capability_missing` naming `site`, before anything is read or
+    /// written, so a skip never races. Every call site is counted by
+    /// `test/serialized-transactions-guard.test.ts`.
+    pub fn assert_serialized_transactions(&self, site: &str) -> Result<()> {
+        if self.serialized_transactions() {
+            return Ok(());
+        }
+        let optimistic = self.multiuser && self.kv.serializes_explicit_transactions();
+        if optimistic && lock_skips::proven(site).is_some() {
+            return Ok(());
+        }
+        let why = if optimistic {
+            "has no guarantee proven under multi-user mode, whose explicit transactions run optimistically"
+        } else {
+            "skips a lock that only explicit transactions holding the store's writer make safe, and this store does not serialize explicit transactions"
+        };
+        Err(StoreError::new(
+            error::ENGINE_CAPABILITY_MISSING,
+            format!("serialized_transactions: {site} {why}"),
+        ))
     }
 
     /// Releases the brain: the record file closes and its lock is given up when the last
@@ -923,6 +1165,7 @@ impl Store {
         trust: Option<crate::trust::WriteTrust>,
         mut f: impl FnMut(&mut dyn KvWrite) -> Result<T>,
     ) -> Result<T> {
+        let _vectors = self.keyword_vector_scope();
         let stamp_trust = || -> Result<crate::trust::WriteTrust> {
             match &trust {
                 Some(trust) => Ok(trust.clone()),
@@ -935,9 +1178,11 @@ impl Store {
             let trust = stamp_trust()?;
             let meta = self.meta_scope(&trust);
             let _trust = crate::write_trust::stamp_context::open(trust);
+            let fencer = self.fencer();
             return tx.statement(|w| {
+                let fence = fencer.fence(&*w)?;
                 let value = write_chain(w, &mut f)?;
-                if let Some(meta) = meta.meta() {
+                if let Some(meta) = with_fence(meta.meta(), fence) {
                     w.set_commit_meta(meta);
                 }
                 Ok(value)
@@ -950,6 +1195,8 @@ impl Store {
         } else {
             open_writes::OpenWrite::none()
         };
+        // The primary fence is judged again in every run: a state or lease change before a retry is seen.
+        let fencer = self.fencer();
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
         let mut attempt = 0u32;
         // One absolute deadline for every run (multi-user mode only; `None` waits as before).
@@ -967,9 +1214,12 @@ impl Store {
                 let trust = stamp_trust()?;
                 let meta = self.meta_scope(&trust);
                 let _trust = crate::write_trust::stamp_context::open(trust);
-                match write_chain(&mut *tx, &mut f) {
-                    Ok(value) => {
-                        if let Some(meta) = meta.meta() {
+                let fence = fencer.fence(&*tx);
+                let body = std::time::Instant::now();
+                match fence.and_then(|fence| write_chain(&mut *tx, &mut f).map(|v| (v, fence))) {
+                    Ok((value, fence)) => {
+                        commit_profile::note_write_body(body);
+                        if let Some(meta) = with_fence(meta.meta(), fence) {
                             tx.set_commit_meta(meta);
                         }
                         tx.commit_position().map(|at| {
@@ -999,12 +1249,13 @@ impl Store {
     }
 
     fn format_record(&self, options: &OpenOptions) -> Result<FormatRecord> {
+        let info = self.info();
         Ok(FormatRecord {
-            format_version: self.info.format_version,
+            format_version: info.format_version,
             engine_abi: options.engine_abi,
             catalog_version: options.catalog_version,
-            schema_version: self.info.schema_version,
-            brain_id: self.info.brain_id.clone(),
+            schema_version: info.schema_version,
+            brain_id: info.brain_id,
             created_by: options.created_by.clone(),
             log: self.log_since.map(|since| format::FormatLog { since }),
         })
@@ -1132,6 +1383,20 @@ impl MetaScope {
     }
 }
 
+/// A run's commit meta with the primary fence it was written under (`primary.rs`), if any.
+fn with_fence(
+    meta: Option<commit_log::CommitMeta>,
+    fence: Option<commit_log::CommitFence>,
+) -> Option<commit_log::CommitMeta> {
+    match (meta, fence) {
+        (meta, None) => meta,
+        (meta, Some(fence)) => Some(commit_log::CommitMeta {
+            fence: Some(Box::new(fence)),
+            ..meta.unwrap_or_default()
+        }),
+    }
+}
+
 /// How `open_kv_in` may touch the records: a writable open (with the brain directory, for the
 /// `FORMAT` stamp of a switch to the commit log), or a read-only one.
 #[derive(Clone, Copy)]
@@ -1213,17 +1478,24 @@ fn activate_log(
 
 /// Runs `f` on the store's write handle chain over `inner`: every `Store::write` run (one OCC
 /// attempt, or one bound statement) goes through it, and it ends the run's handle work before
-/// the run is kept. Today the chain is `keyword::IndexingWriter(access_flag::FlaggingWriter(inner))`; a
-/// wrapper added later goes inside it (`IndexingWriter(FlaggingWriter(OtherWriter(inner)))`), and each wrapper forwards the special
-/// `KvWrite` primitives (`allocate`, `raise_counter`, `add_i64`, `counter_below`).
+/// the run is kept. Today the chain is
+/// `keyword::IndexingWriter(access_flag::FlaggingWriter(keyed_index::KeyedWriter(inner)))`; a wrapper added later
+/// goes inside the flagging writer, and each wrapper forwards the special `KvWrite` primitives (`allocate`,
+/// `raise_counter`, `add_i64`, `counter_below`). The keyed writer flushes last, after the keyword postings, so it
+/// sees every record the run wrote.
 fn write_chain<T>(
     inner: &mut dyn KvWrite,
     f: &mut impl FnMut(&mut dyn KvWrite) -> Result<T>,
 ) -> Result<T> {
-    let mut flagging = access_flag::FlaggingWriter(inner);
-    let mut indexing = keyword::IndexingWriter::new(&mut flagging);
-    let value = f(&mut indexing)?;
-    indexing.flush()?;
+    let mut keyed = keyed_index::KeyedWriter::new(inner);
+    let value = {
+        let mut flagging = access_flag::FlaggingWriter(&mut keyed);
+        let mut indexing = keyword::IndexingWriter::new(&mut flagging);
+        let value = f(&mut indexing)?;
+        indexing.flush()?;
+        value
+    };
+    keyed.flush()?;
     Ok(value)
 }
 
@@ -1236,6 +1508,10 @@ pub(crate) struct StoredFormat {
     /// Set on a commit log brain (`LOG_FORMAT_VERSION`); absent, and not written, otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<StoredLog>,
+    /// Set by a restore that gave the brain a fresh id: the id it had before. `FORMAT` is rebuilt
+    /// from this record, so one that still names this id is stale, not another brain's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotated_from: Option<String>,
 }
 
 /// `log` of the format record of a commit log brain.
@@ -1261,10 +1537,21 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// (`keyword/index_build.rs`), 4 to 5 rewrites nothing (a take stored before its trust tier
 /// reads `unknown`), so a format-4 brain keeps its postings, and 5 to 6 carries over the records
 /// the v0.60.766.0 addon's shadow seed kept in other shapes (`seed/format_5.rs`), 6 to 7 moves the
-/// loop mutes off the take purge prefix (`facts/key_split.rs`) and 7 to 8 moves the shared-skill
-/// token secret off the member links' prefix (`access_key_split.rs`). The format record is re-read inside the transaction:
+/// loop mutes off the take purge prefix (`facts/key_split.rs`), 7 to 8 moves the shared-skill
+/// token secret off the member links' prefix (`access_key_split.rs`), 8 or 9 to 12 builds the keyed
+/// lookups (`keyed_index.rs`), 12 to 13 writes nothing (a brain before 13 has no pending keyword
+/// record, `keyword/pending.rs`) and 13 or older to 14 deletes the legacy word postings
+/// (`legacy_postings.rs`). The format record is re-read inside the transaction:
 /// another handle on the same records may have upgraded the brain first.
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
+    upgrade_format_to(kv, FORMAT_VERSION)
+}
+
+/// [`upgrade_format`] to `target`, the format it stamps. Each step runs only for a brain older
+/// than the format that introduced it, never because the brain is older than `target`, so a later
+/// format's upgrade does not run an earlier format's step again. Tests pass a `target` above
+/// `FORMAT_VERSION` to act as the next build.
+fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     let mut tx = kv.begin_write_exclusive()?;
     let mut stored: StoredFormat = get_json(&*tx, &keys::meta("format"))?
         .ok_or_else(|| StoreError::new(error::STORE_CORRUPT, "the format record went missing"))?;
@@ -1274,7 +1561,7 @@ fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
         .log
         .map_or(stored.format_version, |log| log.base_format);
     format::check_version(base)?;
-    if base >= FORMAT_VERSION {
+    if base >= target {
         return Ok(stored);
     }
     if base == 1 {
@@ -1333,9 +1620,20 @@ fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
             )
         })?;
     }
+    // Format 9 built the keyed lookups (`keyed_index.rs`); format 12 added the updated-order
+    // entry (`keyed_index::REBUILT_AT_FORMAT`). Both are built from the records, after every step above has left them in
+    // this build's shapes: every keyed entry is dropped and rewritten in this one transaction.
+    if base < keyed_index::REBUILT_AT_FORMAT {
+        keyed_index::rebuild(&mut *tx)?;
+    }
+    // The legacy word postings are gone (`legacy_postings.rs`), deleted in this one transaction,
+    // for a brain older than the format that dropped them.
+    if base < legacy_postings::DROPPED_AT_FORMAT {
+        legacy_postings::delete_all(&mut *tx)?;
+    }
     match stored.log.as_mut() {
-        Some(log) => log.base_format = FORMAT_VERSION,
-        None => stored.format_version = FORMAT_VERSION,
+        Some(log) => log.base_format = target,
+        None => stored.format_version = target,
     }
     put_json(&mut *tx, &keys::meta("format"), &stored)?;
     tx.commit()?;
@@ -1748,6 +2046,89 @@ mod older_build_tests {
         );
     }
 
+    /// An open that must find its brain refuses an empty or missing directory and creates nothing; the default still
+    /// creates one.
+    #[test]
+    fn an_open_without_create_missing_refuses_a_directory_without_a_brain_and_creates_nothing() {
+        let root = fresh_dir("create-missing");
+        let missing = root.join("gone");
+        let options = || OpenOptions {
+            create_missing: false,
+            keyword_index_builder: false,
+            ..OpenOptions::default()
+        };
+        let err = Store::open_dir(&missing, options()).err().unwrap();
+        assert_eq!(err.code, error::STORE_MISSING);
+        assert!(!missing.exists(), "the refused open created the directory");
+        fs::create_dir_all(&missing).unwrap();
+        assert_eq!(
+            Store::open_dir(&missing, options()).err().unwrap().code,
+            error::STORE_MISSING
+        );
+        assert_eq!(
+            fs::read_dir(&missing).unwrap().count(),
+            0,
+            "the refused open wrote into the folder"
+        );
+        // A FORMAT file without the record file is no brain either; the open writes nothing.
+        fs::write(missing.join(format::FORMAT_FILE), b"{}").unwrap();
+        assert_eq!(
+            Store::open_dir(&missing, options()).err().unwrap().code,
+            error::STORE_MISSING
+        );
+        assert!(
+            !missing.join(format::RECORDS_FILE).exists(),
+            "the refused open created the record file"
+        );
+        fs::remove_file(missing.join(format::FORMAT_FILE)).unwrap();
+        // The default creates it, and then an open that must find it does.
+        drop(
+            Store::open_dir(
+                &missing,
+                OpenOptions {
+                    keyword_index_builder: false,
+                    ..OpenOptions::default()
+                },
+            )
+            .unwrap(),
+        );
+        drop(Store::open_dir(&missing, options()).unwrap());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_open_on_a_given_clock_without_create_missing_refuses_a_missing_brain_and_creates_nothing()
+    {
+        // `open_dir_with_env` is the open a promotion runs (`follower.rs`); it shares `open_dir_on` with `open_dir`,
+        // so `create_missing` false refuses there too and leaves no folder behind.
+        let root = fresh_dir("create-missing-env");
+        let missing = root.join("gone");
+        let options = || OpenOptions {
+            create_missing: false,
+            keyword_index_builder: false,
+            ..OpenOptions::default()
+        };
+        let err = Store::open_dir_with_env(&missing, options(), Arc::new(SystemEnv))
+            .err()
+            .unwrap();
+        assert_eq!(err.code, error::STORE_MISSING);
+        assert!(!missing.exists(), "the refused open created the directory");
+        // The default still creates it on this path, and then an open that must find it does.
+        drop(
+            Store::open_dir_with_env(
+                &missing,
+                OpenOptions {
+                    keyword_index_builder: false,
+                    ..OpenOptions::default()
+                },
+                Arc::new(SystemEnv),
+            )
+            .unwrap(),
+        );
+        drop(Store::open_dir_with_env(&missing, options(), Arc::new(SystemEnv)).unwrap());
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn every_build_refuses_the_next_format_and_changes_no_byte() {
         for n in 1..=FORMAT_VERSION {
@@ -1758,11 +2139,11 @@ mod older_build_tests {
             assert_refused(&dir, &known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list is the case above with n = FORMAT_VERSION.
-        assert_eq!(
-            FORMAT_VERSIONS,
-            (1..=FORMAT_VERSION).collect::<Vec<_>>().as_slice()
-        );
+        // This build's own list: every format from 1 to 9, then 12, 13 and its own (formats 10 and
+        // 11 belong to other lanes and are not opened).
+        let mut own: Vec<u32> = (1..=9).collect();
+        own.extend([12, 13, FORMAT_VERSION]);
+        assert_eq!(FORMAT_VERSIONS, own.as_slice());
     }
 }
 

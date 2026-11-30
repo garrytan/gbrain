@@ -35,7 +35,7 @@ export type MwCaseId = typeof MW_CASE_IDS[number];
  * new id: `<id>.<name>`. A variant is an engine-level scenario with its own members and engine cells (no store cells).
  * Its parityTest name is the row's `<id> <title>` followed by `: <variant title>`, and its `mwCase` is the dotted id.
  */
-export const MW_VARIANT_IDS = ['C06.partition', 'C21.log-off'] as const;
+export const MW_VARIANT_IDS = ['C06.partition', 'C16.schema', 'C17.served', 'C21.log-off'] as const;
 export type MwVariantId = typeof MW_VARIANT_IDS[number];
 
 /**
@@ -311,16 +311,17 @@ export const MW_CASES: readonly MwCase[] = [
     title: 'per-entity order equals commit order',
     operation: '`append_fact` with a sequence assigned at commit',
     invariant: 'the order a reader sees is commit order',
-    reference: 'compare',
-    members: ['insertFact', 'listFactsByEntity'],
+    reference: 'standalone',
+    needs: 'commit_log',
+    members: ['insertFact', 'transaction', 'lastCommitPosition', 'listEntityFactsInCommitOrder', 'listFactsByEntity'],
     storeTests: {
       runnable: ['c11_per_entity_commit_sequences_are_distinct_and_no_fact_is_lost', 'c11_per_entity_order_equals_commit_order_multi_writer'],
       pending: ['c11_per_entity_order_equals_commit_order'],
     },
     cells: {
-      pglite: pending('L5 hosts', 'new rule: SQL reads order facts by created_at, id, which is not commit order; facts carry no sequence assigned at commit yet'), postgres: pending('L5 hosts', 'new rule: SQL reads order facts by created_at, id, which is not commit order; facts carry no sequence assigned at commit yet'),
-      rust: pending('L5 hosts', 'new rule: SQL reads order facts by created_at, id, which is not commit order; facts carry no sequence assigned at commit yet'),
-      'rust-mu': pending('L5 hosts', 'new rule: SQL reads order facts by created_at, id, which is not commit order; facts carry no sequence assigned at commit yet'),
+      pglite: na('not applicable: commit order is a multi-user Rust guarantee'), postgres: na('not applicable: commit order is a multi-user Rust guarantee'),
+      rust: na('not applicable: commit order is a multi-user Rust guarantee'),
+      'rust-mu': RUNS,
       'store-single': RUNS, 'store-optimistic': RUNS,
     },
   },
@@ -404,7 +405,7 @@ export const MW_CASES: readonly MwCase[] = [
     invariant: 'exactly one upgrade; callers see old or new, never partial',
     reference: 'standalone',
     needs: 'commit_log',
-    scope: 'Rust in multi-user mode with the commit log on (rust-mu, both routes): the upgrade driven is an older brain\'s first open with the log on (format 16). Five engines open it at once; one owns it and upgrades it, four are clients, and the log start and newest commit equal those of a brain a lone opener upgraded. PostgreSQL\'s equivalent (concurrent initSchema on a database behind the code) is not written.',
+    scope: 'Rust in multi-user mode with the commit log on (rust-mu, both routes): the upgrade driven is an older brain\'s first open with the log on (to the commit log format). Five engines open it at once; one owns it and upgrades it, four are clients, and the log start and newest commit equal those of a brain a lone opener upgraded. PostgreSQL\'s equivalent, a schema upgrade under concurrent initSchema openers, is the C16.schema variant.',
     members: ['putPage', 'getPage', 'getConfig', 'readCommitLog'],
     storeTests: {
       runnable: ['c16_format_upgrade_runs_once_under_concurrent_openers'],
@@ -412,11 +413,27 @@ export const MW_CASES: readonly MwCase[] = [
     },
     cells: {
       pglite: na('PGLite has one connection: a brain cannot be opened twice'),
-      postgres: pending('L6 harness', 'no PostgreSQL scenario yet: the case drives the Rust commit-log format upgrade; a database behind the code with concurrent initSchema openers is the harness lane\'s to write'),
+      postgres: na('a SQL engine keeps no commit log, so it has no log-format upgrade; its schema upgrade under concurrent openers is the C16.schema variant'),
       rust: na('the upgrade the case drives (an older brain\'s first open with the commit log on) exists only in multi-user mode with the log on; the plain Rust arm keeps no log'),
       'rust-mu': RUNS,
       'store-single': RUNS, 'store-optimistic': RUNS,
     },
+    variants: [
+      {
+        id: 'C16.schema',
+        of: 'C16',
+        title: 'a database behind the code takes its schema upgrade once under concurrent initSchema openers',
+        invariant: 'five engines run initSchema at once on a database at the newest schema-history fixture\'s version with three pages: none is refused, the migrations reported done are a lone opener\'s list (each version once), every engine reads the code\'s schema version and the three pages, and a page one writes after the upgrade is read by all',
+        reference: 'standalone',
+        members: ['putPage', 'getPage', 'getConfig'],
+        cells: {
+          pglite: na('PGLite has one connection: a database cannot be opened twice'),
+          postgres: RUNS,
+          rust: na('the Rust engine has no SQL schema migrations: its upgrade under concurrent openers is the log-format upgrade of the C16 row'),
+          'rust-mu': na('the Rust engine has no SQL schema migrations: its upgrade under concurrent openers is the log-format upgrade of the C16 row'),
+        },
+      },
+    ],
   },
   {
     id: 'C17',
@@ -435,6 +452,22 @@ export const MW_CASES: readonly MwCase[] = [
       'rust-mu': RUNS,
       'store-single': RUNS, 'store-optimistic': RUNS,
     },
+    variants: [
+      {
+        id: 'C17.served',
+        of: 'C17',
+        title: 'the first opener of a brain is its owner and a served client elects nothing',
+        invariant: 'the first process to open a brain directory is its owner; two served v3 clients that connect, write and disconnect never take or claim ownership (they report no owner role, hold no store, and the owner role, its server and its brain stay with the first opener, which keeps serving a client that connects after they left)',
+        reference: 'standalone',
+        members: ['putPage', 'getPage'],
+        cells: {
+          pglite: na('PGLite refuses a second opener by design: there is no owner election and no served client'),
+          postgres: na('a SQL engine elects no owner and serves no v3 listener: every connection is the same kind of client of the database'),
+          rust: na('the plain Rust arm is single-user: it serves no v3 listener (listenServed refuses engine_capability_missing, reason served), so there is no served client to elect nothing'),
+          'rust-mu': RUNS,
+        },
+      },
+    ],
   },
   {
     id: 'C18',
@@ -442,7 +475,7 @@ export const MW_CASES: readonly MwCase[] = [
     operation: 'all rows; the plan\'s stress cell',
     invariant: 'no lost update, no double claim, no busy error',
     reference: 'standalone',
-    scope: 'Postgres runs: this process plus seven writer processes, 8 writers each, started together by a parent barrier. PGLite is in-memory (n/a); Rust: the same eight processes run (this one owns the brain, seven are owner-socket clients) and fail on admitJob from a client process, so Rust stays pending.',
+    scope: 'Postgres runs: this process plus seven writer processes, 8 writers each, started together by a parent barrier. PGLite is in-memory (n/a); Rust runs: the same eight processes (this one owns the brain, seven are owner-socket clients whose admitJob keeps its decide hook on the client); on the served arm this process runs the brain server and the seven are its served v3 clients.',
     members: ['putPage', 'readPageSnapshot', 'admitJob', 'claimNextJob', 'listJobs'],
     storeTests: {
       runnable: ['c18_sixty_four_writers_no_busy_error'],
@@ -450,8 +483,8 @@ export const MW_CASES: readonly MwCase[] = [
     },
     cells: {
       pglite: na('PGLite is in-memory and one connection: seven writer processes cannot share it'), postgres: RUNS,
-      rust: pending('L3 server', 'admitJob from a second process refuses engine_capability_missing (capability minion_queue): its policy argument carries functions (decide, parentAuthorityKind), which do not cross the owner socket, so nothing ran; 56 of 64 writers (the seven client processes) were refused. Page writes and claimNextJob from clients succeed. Needs a job-admission path a client can send (whole operation or a policy the owner builds)'),
-      'rust-mu': pending('L3 server', 'admitJob from a second process refuses engine_capability_missing (capability minion_queue): its policy argument carries functions (decide, parentAuthorityKind), which do not cross the owner socket, so nothing ran; 56 of 64 writers (the seven client processes) were refused. Page writes and claimNextJob from clients succeed. Needs a job-admission path a client can send (whole operation or a policy the owner builds)'),
+      rust: RUNS,
+      'rust-mu': RUNS,
       'store-single': RUNS, 'store-optimistic': RUNS,
     },
   },
@@ -499,7 +532,7 @@ export const MW_CASES: readonly MwCase[] = [
     invariant: 'a write acknowledged on connection A is seen by B given the token',
     reference: 'standalone',
     needs: 'commit_log',
-    scope: 'Rust in multi-user mode with the commit log on (rust-mu, both routes): the brain\'s owner serves a loopback v3 listener, two served clients write and read, and the token is the cp1: position of the write (a served client\'s acknowledgement, or the owner\'s own lastCommitPosition). An owner-socket client of the same brain (ctx.sameBrainEngine) reads the same writes, but the owner socket sends no token, so only the served connections prove the token is carried and waited for. The read with the log off is the variant C21.log-off.',
+    scope: 'Rust in multi-user mode with the commit log on (rust-mu, both routes), two served v3 connections that write and read, and the token is the cp1: position of the write (a served client\'s acknowledgement, or on the owning arm the owner\'s own lastCommitPosition). On the served arm the arm\'s engine is a served client that owns nothing, so the second connection is ctx.servedPeerEngine() (its own owner token and principal on the arm\'s server). On the non-served rust-mu arm the engine owns its brain and serves a loopback v3 listener of its own; an owner-socket client of the same brain (ctx.sameBrainEngine) reads the same writes, but the owner socket sends no token, so only the served connections prove the token is carried and waited for. Both arms assert multi-user mode and the commit log on every engine involved. The read with the log off is the variant C21.log-off.',
     members: ['putPage', 'getPage'],
     storeTests: {
       runnable: ['c21_read_your_writes_token_on_a_second_connection'],

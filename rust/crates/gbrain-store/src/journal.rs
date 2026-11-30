@@ -2,8 +2,8 @@
 //! receipt the TypeScript write path reads back.
 //!
 //! This ports the semantics of `src/core/persistence/` (`journal.ts`, `page-mutations.ts`,
-//! `identity.ts`), not its SQL. One process owns the brain and the store runs one write
-//! transaction at a time, so admission needs no row locks; what survives from the original is the
+//! `identity.ts`), not its SQL. One process owns the brain and, while explicit transactions hold the writer
+//! (`serialized_transactions`), admission needs no row locks; what survives from the original is the
 //! contract:
 //!
 //! - A write is identified by `(principal kind, principal id, request_id)`. Admitting the same
@@ -862,6 +862,20 @@ struct WriterRecord {
     created_at_us: i64,
     #[serde(default)]
     revoked_at_us: Option<i64>,
+}
+
+/// The ids of the local writers that are not revoked.
+pub(crate) fn active_writer_ids(read: &dyn KvRead) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    scan_prefix(read, &[keys::WRITER], false, &mut |_, v| {
+        if let Ok(w) = serde_json::from_slice::<WriterRecord>(v)
+            && w.revoked_at_us.is_none()
+        {
+            ids.push(w.id);
+        }
+        true
+    })?;
+    Ok(ids)
 }
 
 /// The stored id and lane of the local writer `id` (case-folded key), revoked or not.

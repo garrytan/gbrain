@@ -799,7 +799,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
     `;
   }
 
-  async verifyAccessToken(token: string): Promise<SdkAuthInfo> {
+  async verifyAccessToken(token: string, opts?: { touch?: boolean }): Promise<SdkAuthInfo> {
     const tokenHash = hashToken(token);
     const now = Math.floor(Date.now() / 1000);
 
@@ -1066,7 +1066,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
       // For legacy tokens, name = clientId = clientName (single identifier).
       // #2833: debounced fire-and-forget last_used_at update that never blocks
       // or fails verification; shared with src/mcp/http-transport.ts.
-      void touchTokenLastUsed(this.engine ?? this.sql, legacyRows[0]);
+      if (opts?.touch !== false) void touchTokenLastUsed(this.engine ?? this.sql, legacyRows[0]);
       const name = legacyRows[0].name as string;
       // One grant shape (grants/model.ts), shared with the legacy HTTP
       // transport so the two cannot drift. Unified rows read the columns,
@@ -1155,9 +1155,9 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
 
   async sweepExpiredTokens(): Promise<number> {
     const now = Math.floor(Date.now() / 1000);
-    // With an engine, the sweep runs through the engine member (engine-sql/access-credentials.ts OAUTH_SWEEP_SQL, the same
-    // two statements), so a store with no raw SQL (the Rust engine) sweeps too.
-    if (this.engine) return this.engine.deleteExpiredOauthCredentials(now);
+    // With an engine, the sweep runs through the engine member (engine-sql/access-credentials.ts OAUTH_SWEEP_SQL), so a store
+    // with no raw SQL (the Rust engine) sweeps too; the rotation sweep (#10485) follows on both paths (0 with no raw SQL).
+    if (this.engine) return (await this.engine.deleteExpiredOauthCredentials(now)) + await this.grants.sweepExpiredRotations();
     // F6 hardening: postgres.js and PGLite expose deleted-row count on
     // different shapes; `(result as any).count` returned 0 on at least one
     // engine even when rows were deleted, and codes were never counted at
@@ -1168,7 +1168,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
     const deletedCodes = await this.sql`
       DELETE FROM oauth_codes WHERE expires_at < ${now} RETURNING 1
     `;
-    return result.length + deletedCodes.length;
+    return result.length + deletedCodes.length + await this.grants.sweepExpiredRotations();
   }
 
   // -------------------------------------------------------------------------

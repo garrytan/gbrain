@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertMultiuserCapabilityName, recordingEngine, rustArmModeProblem, rustArmMultiuser, checkMwArm, checkRustArm, mwArmPlan, runMwCase, rustMultiuserView, MultiuserStopError, multiuserStopArmed, OWNER_ONLY_MESSAGE, OWNER_ONLY_STOP, pinnedMultiuserStop, REMOTE_WRITE_REFUSALS, REMOTE_WRITE_STOP, stopOnOwnerOnlyRefusal, stopOnRemoteWriteRefusal, type MwArmHandle, type MwArmStarted, type RustTally } from './engine-parity/harness.ts';
+import { assertMultiuserCapabilityName, recordingEngine, rustArmModeProblem, rustArmMultiuser, rustMultiuserSwitch, checkMwArm, checkRustArm, mwArmPlan, runMwCase, rustMultiuserView, MultiuserStopError, multiuserStopArmed, OWNER_ONLY_MESSAGE, OWNER_ONLY_STOP, pinnedMultiuserStop, REMOTE_WRITE_REFUSALS, REMOTE_WRITE_STOP, stopOnOwnerOnlyRefusal, stopOnRemoteWriteRefusal, type MwArmHandle, type MwArmStarted, type RustTally } from './engine-parity/harness.ts';
 import { checkRustTally } from './engine-parity/rust-tally.ts';
 import { MW_ARMS, type MwArm, type MwCase, type MwCell } from './engine-parity/multi-writer-cases.ts';
 import { type LedgerLine } from './engine-parity/multi-writer-ledger.ts';
@@ -124,7 +124,7 @@ describe('strict acceptance of a `runs` cell (checkMwArm)', () => {
   });
 
   test('a row that needs multi_writer fails on a Rust label unless the engine itself reports it, on both labels', async () => {
-    for (const label of ['rust', 'rust-mu-env', 'rust-mu-config'] as const) {
+    for (const label of ['rust', 'rust-mu-env', 'rust-mu-config', 'rust-mu-ambient'] as const) {
       const without = base({ row: row({ needs: 'multi_writer', reference: 'standalone' }), label, backend: 'rust', capabilities: new Set(['pages']) });
       await expect(checkMwArm(without.call)).rejects.toThrow(/needs multi_writer, but the engine does not report it \(engine\.capabilities has pages\)/);
       expect(without.ledger.lines.map((l) => l.outcome)).toEqual(['fail']);
@@ -134,7 +134,7 @@ describe('strict acceptance of a `runs` cell (checkMwArm)', () => {
   });
 
   test('a row that needs commit_log fails on a Rust label unless the engine itself reports it, naming it, on both labels; a SQL arm never has it', async () => {
-    for (const label of ['rust-mu-env', 'rust-mu-config'] as const) {
+    for (const label of ['rust-mu-env', 'rust-mu-config', 'rust-mu-ambient'] as const) {
       const without = base({ row: row({ needs: 'commit_log', reference: 'standalone' }), label, backend: 'rust', capabilities: new Set(['pages', 'multi_writer']) });
       await expect(checkMwArm(without.call)).rejects.toThrow(/needs commit_log, but the engine does not report it \(engine\.capabilities has multi_writer, pages\)/);
       const withIt = base({ row: row({ needs: 'commit_log', reference: 'standalone' }), label, backend: 'rust', capabilities: new Set(['pages', 'commit_log']) });
@@ -286,9 +286,11 @@ describe('the rust-tally sum check with skipped and standalone cases', () => {
 });
 
 describe('both rust-mu routes read the matrix\'s one rust-mu cell and keep their own ledger label', () => {
-  test('rust-mu-env and rust-mu-config skip or run by the rust-mu cell; rust reads its own', () => {
+  test('rust-mu-env, rust-mu-config and the lane\'s rust-mu-ambient skip or run by the rust-mu cell; rust reads its own', () => {
     const r = row({ cells: { 'rust-mu': { status: 'pending', owner: 'L5 hosts', why: 'fence' } } });
-    expect([mwArmPlan(r, 'rust').action, mwArmPlan(r, 'rust-mu-env').action, mwArmPlan(r, 'rust-mu-config').action]).toEqual(['run', 'skip', 'skip']);
+    expect([mwArmPlan(r, 'rust').action, mwArmPlan(r, 'rust-mu-env').action, mwArmPlan(r, 'rust-mu-config').action, mwArmPlan(r, 'rust-mu-ambient').action]).toEqual(['run', 'skip', 'skip', 'skip']);
+    const plain = row({ cells: { rust: { status: 'n/a', why: 'a plain store keeps no commit log' } } });
+    expect([mwArmPlan(plain, 'rust').action, mwArmPlan(plain, 'rust-mu-ambient').action]).toEqual(['skip', 'run']);
   });
 
   test('a ledger note, when an arm handle carries one, is appended to every line of that arm, skips included', async () => {
@@ -555,14 +557,14 @@ describe('multi_writer is a multi-user capability', () => {
 describe('a case no selected arm runs is a todo, not a pass, and still writes its ledger lines', () => {
   const REPO = join(import.meta.dir, '..');
 
-  test('C11 (every cell pending) in a plain Bun run: reported as todo, exit 0, no pass, one ledger line per selected arm naming the owner', () => {
+  test('C11 (n/a on every arm but rust-mu) in a plain Bun run: reported as todo, exit 0, no pass, one ledger line per selected arm saying why', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-mw-todo-'));
     try {
       const fixture = join(dir, 'todo.test.ts');
       writeFileSync(fixture, `import { parityArms } from ${JSON.stringify(join(REPO, 'test/engine-parity/harness.ts'))};
 import { testBackends } from ${JSON.stringify(join(REPO, 'test/helpers/test-backends.ts'))};
 const { parityTest } = parityArms(testBackends());
-parityTest('C11 a case every arm holds pending', { methods: ['getConfig'], mwCase: 'C11' }, async (engine) => { await engine.getConfig('version'); return 1; });
+parityTest('C11 a case no plain arm runs', { methods: ['getConfig'], mwCase: 'C11' }, async (engine) => { await engine.getConfig('version'); return 1; });
 `);
       const ledger = join(dir, 'ledger.jsonl');
       writeFileSync(ledger, '');
@@ -570,11 +572,11 @@ parityTest('C11 a case every arm holds pending', { methods: ['getConfig'], mwCas
       const proc = spawnSync('bun', ['test', '--timeout=60000', fixture], { cwd: REPO, env: env as NodeJS.ProcessEnv, encoding: 'utf8' });
       const text = `${proc.stdout}\n${proc.stderr}`;
       expect(proc.status).toBe(0);
-      expect(text).toMatch(/\(todo\) C11 a case every arm holds pending \[no selected arm runs it: pglite: L5 hosts/);
+      expect(text).toMatch(/\(todo\) C11 a case no plain arm runs \[no selected arm runs it: pglite: not applicable: commit order is a multi-user Rust guarantee/);
       expect(text).toMatch(/\b1 todo\b/);
       expect(text).not.toMatch(/\b[1-9]\d* pass\b/);
       const lines = readFileSync(ledger, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { case: string; arm: string; outcome: string; detail: string });
-      expect(lines.map((l) => [l.case, l.arm, l.outcome, l.detail.startsWith('L5 hosts')])).toEqual([['C11', 'pglite', 'pending', true]]);
+      expect(lines.map((l) => [l.case, l.arm, l.outcome, l.detail.startsWith('not applicable: commit order')])).toEqual([['C11', 'pglite', 'n/a', true]]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -604,6 +606,16 @@ describe('the Rust arm under an ambient multi-user mode', () => {
     expect(rustArmMultiuser({}, true)).toBe('ambient');
     expect(rustArmMultiuser({ GBRAIN_TEST_RUST_MU_ARM: 'env' }, true)).toBe('env');
     expect(rustArmMultiuser({ GBRAIN_TEST_RUST_MU_ARM: 'config' }, false)).toBe('config');
+  });
+
+  // Value: protects=a scenario that opens its own owner on the self-check lane resolves multi-user mode by the variable the lane
+  // started with, so C16, C17.served and C21 run there instead of failing as `off`; fails_when=the ambient lane maps to off or to
+  // config; why_new=the lane reads the rust-mu cell (rust-mu-ambient); seam=pure functions
+  test('the switch a scenario\'s own brains use: the view\'s route, env on an ambient run, else off', () => {
+    expect(rustMultiuserSwitch({}, false)).toBe('off');
+    expect(rustMultiuserSwitch({}, true)).toBe('env');
+    expect(rustMultiuserSwitch({ GBRAIN_TEST_RUST_MU_ARM: 'config' }, true)).toBe('config');
+    expect(rustMultiuserSwitch({ GBRAIN_TEST_RUST_MU_ARM: 'env' }, false)).toBe('env');
   });
 
   test('a normal run still fails a plain brain that resolved multi-user mode; an ambient run fails one that did not', () => {
@@ -756,3 +768,17 @@ describe('rustMultiuserStop: a case pinned to the multi-user owner-only refusal 
     expect(() => checkRustTally(f, { compared: 1, refused: 0, diverged: 0, skipped: 2 }, 3, pins, {})).toThrow(/pins 3 equal/); // the switch off gets no allowance
   });
 });
+
+describe('the commit log check on a served client', () => {
+  // Value: protects=on the served arm a client engine (no store of its own) is accepted only when it reports the owner's
+  // commit_log capability; fails_when=a served client without the log passes, or one with it is refused for having no store;
+  // why_new=C21 on the served arm ended on "no open store"; seam=stand-in engines
+  test('a served client passes with commit_log, fails without it; a storeless non-served engine still fails', async () => {
+    const { assertRustCommitLogResolved } = await import('./engine-parity/rust-arm.ts');
+    const served = (caps: string[]) => ({ ownerRole: null, capabilities: new Set(caps), openStoreIfOpen: () => null });
+    expect(() => assertRustCommitLogResolved(served(['served', 'commit_log']))).not.toThrow();
+    expect(() => assertRustCommitLogResolved(served(['served']))).toThrow(/served client does not report the capability commit_log/);
+    expect(() => assertRustCommitLogResolved(served([]))).toThrow(/no open store/);
+  });
+});
+

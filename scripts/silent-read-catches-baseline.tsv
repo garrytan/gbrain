@@ -23,7 +23,6 @@ src/cli/main.ts#parseOpArgs	catch_empty	1
 src/cli/main.ts#printIdentityBannerBestEffort	catch_empty	1
 src/cli/migrations-notice.ts#pendingUpgradeMigrationsNotice	catch_empty	1
 src/cli/op-notices.ts#cliBrainKey	catch_empty	1
-src/commands/agent-register.ts#runAgentRegister	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/apple-contacts.ts#runAppleContacts	promise_catch_empty	9	raised 7->9: landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker
 src/commands/apply-migrations-schema.ts#schemaAheadRefusal	catch_empty	1
 src/commands/auth.ts#registerClient<anon@1>	promise_catch_empty	1
@@ -67,10 +66,7 @@ src/commands/doctor/alert.ts#brainKey	catch_empty	1
 src/commands/doctor/bootstrap-checks.ts#bootstrapDoctorChecks	catch_empty	7
 src/commands/doctor/check-fix.ts#keylessEnablementFix	catch_empty	1
 src/commands/doctor/checks/behavior-changes.ts#checkBehaviorChanges	catch_empty	1
-src/commands/doctor/checks/calibration.ts#checkAbandonedThreads	capability_refusal_swallowed	1
-src/commands/doctor/checks/calibration.ts#checkContextualRetrievalCoverage	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkContextualRetrievalCoverage	catch_empty	1
-src/commands/doctor/checks/calibration.ts#checkGradeConfidenceDrift	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	promise_catch_empty	1
 src/commands/doctor/checks/calibration.ts#checkSubagentHealth	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
 src/commands/doctor/checks/chat-fallback.ts#checkChatFallbackChain	catch_empty	2
@@ -110,12 +106,10 @@ src/commands/doctor/checks/fence-integrity.ts#fenceIntegrityResult	promise_catch
 src/commands/doctor/checks/folder-access.ts#runFolderAccess	promise_catch_empty	1
 src/commands/doctor/checks/foreign-writers.ts#checkoutOf	catch_empty	1
 src/commands/doctor/checks/foreign-writers.ts#enforceGuardSince	catch_empty	1
-src/commands/doctor/checks/foreign-writers.ts#pendingEffectPaths	capability_refusal_swallowed	1
 src/commands/doctor/checks/foreign-writers.ts#pendingEffectPaths	catch_empty	1
 src/commands/doctor/checks/foreign-writers.ts#readReflog	catch_empty	1
 src/commands/doctor/checks/foreign-writers.ts#reflogs	catch_empty	1
 src/commands/doctor/checks/foreign-writers.ts#reflogs>walk	catch_empty	1
-src/commands/doctor/checks/foreign-writers.ts#repositories	capability_refusal_swallowed	1
 src/commands/doctor/checks/foreign-writers.ts#repositories	catch_empty	2
 src/commands/doctor/checks/git-convergence.ts#sourceRoots	promise_catch_empty	1
 src/commands/doctor/checks/git-convergence.ts#unwatchedDurableRoots	capability_refusal_swallowed	1
@@ -197,10 +191,8 @@ src/commands/doctor/last-known.ts#writeLastKnown	catch_empty	1
 src/commands/doctor/registry.ts#readEntryBudget	promise_catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	promise_catch_empty	1
-src/commands/doctor/report-remote.ts#doctorReportRemote	capability_refusal_swallowed	1
 src/commands/doctor/report-remote.ts#doctorReportRemote	catch_empty	2
 src/commands/doctor/schema-pack-checks.ts#checkSchemaPackActive	catch_empty	1
-src/commands/doctor/schema-pack-checks.ts#checkSchemaPackSourceDrift	capability_refusal_swallowed	1
 src/commands/doctor/skill-checks.ts#skillPreconditionsCheck	catch_empty	1
 src/commands/doctor/skill-checks.ts#skillPreconditionsCheck>countPages	catch_empty	1
 src/commands/doctor/skill-checks.ts#skillPreconditionsCheck>countPagesForSource	catch_empty	1
@@ -508,7 +500,6 @@ src/core/behavior-change-notice.ts#upgradedAcrossRelease	catch_empty	1
 src/core/belief/changes.ts#readBodySubjects	promise_catch_empty	1
 src/core/belief/changes.ts#readCreationSubjects	promise_catch_empty	1
 src/core/belief/purge-mirror.ts#readPurgeMirror	catch_empty	1
-src/core/binary-self-update.ts#defaultFetchAttestation	catch_empty	1
 src/core/binary-self-update.ts#fetchAlphaRelease	catch_empty	1
 src/core/binary-self-update.ts#fetchReleaseJson	catch_empty	1
 src/core/bootstrap/format.ts#readReceipt	catch_empty	1
@@ -766,9 +757,7 @@ src/core/embedding-migration-retention.ts#assertRetainedEmbeddingRebuildability	
 src/core/embedding-migration.ts#applyEmbeddingMigration	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/embedding-migration.ts#planEmbeddingMigration	capability_refusal_swallowed	2
 src/core/embedding-migration.ts#planEmbeddingMigration	catch_empty	3
-src/core/embedding-migration.ts#readDimPinnedWidths	capability_refusal_swallowed	1
 src/core/embedding-migration.ts#readDimPinnedWidths	catch_empty	1
-src/core/embedding-migration.ts#readMigrationStatus	capability_refusal_swallowed	4
 src/core/embedding-migration.ts#readMigrationStatus	catch_empty	12
 src/core/embedding-migration.ts#resolveRerankerPlan	catch_empty	1
 src/core/embedding-migration.ts#runSchemaTransition	capability_refusal_swallowed	1
@@ -820,7 +809,6 @@ src/core/facts/recall-config.ts#readRecallSwitches	promise_catch_empty	2
 src/core/facts/supersession-threshold.ts#readSupersessionThreshold	promise_catch_empty	1
 src/core/facts/writeback-audience.ts#classifyBrainAudience	catch_empty	1
 src/core/facts/writeback-audience.ts#classifyBrainAudience	promise_catch_empty	1
-src/core/feedback/record.ts#recordAnswer	catch_empty	1
 src/core/feedback/settings.ts#loadFeedbackSettings>read	catch_empty	1
 src/core/fence-repair/config.ts#readFenceRepairCaps>read	catch_empty	1
 src/core/fence-repair/model.ts#fileConfig	catch_empty	1
@@ -875,7 +863,6 @@ src/core/google/loops-spend.ts#readLoopsExtractDailyCap	catch_empty	1
 src/core/grants/legacy-token.ts#resolveTokenGrant	catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master (the in-memory conversion authorizes identically)
 src/core/grants/legacy-token.ts#touchTokenLastUsed	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
 src/core/grants/service.ts#readClientCatalogProvenance	catch_empty	1
-src/core/guests/admission.ts#refuseRemoteGuestDelete	capability_refusal_swallowed	1
 src/core/guests/derived.ts#withoutGuestSources	catch_empty	1
 src/core/guests/marker.ts#loadGuestMarks	catch_empty	1
 src/core/harness/shared-skills.ts#installSharedSkillsConnection	promise_catch_empty	1
@@ -1057,7 +1044,6 @@ src/core/persistence/bounded-reads.ts#boundedReads>get<anon@1>	capability_refusa
 src/core/persistence/capacity-view.ts#readCapacityView	promise_catch_empty	1
 src/core/persistence/claim-phase.ts#readMaxClaimMs	promise_catch_empty	1
 src/core/persistence/connector-status.ts#readGitHoldStatuses	promise_catch_empty	1
-src/core/persistence/connector-sync.ts#ManagedConnectorSync.submit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/connector-sync.ts#prepareConnectorMutation	promise_catch_empty	1
 src/core/persistence/consumer-diagnostics.ts#hostIdentityMismatches<anon@1>	catch_empty	1
 src/core/persistence/consumer-election.ts#WaiterOnlyConsumer.reportServeOverlap	catch_empty	1
@@ -1108,7 +1094,6 @@ src/core/persistence/identity.ts#rotateLocalWriter	capability_refusal_swallowed	
 src/core/persistence/import-mutations.ts#importPlanned	promise_catch_empty	1
 src/core/persistence/index-lock-reclaim.ts#owner	catch_empty	1
 src/core/persistence/index-lock-reclaim.ts#readIndexLockReclaims	catch_empty	1
-src/core/persistence/journal.ts#writeHealthFacts	capability_refusal_swallowed	1
 src/core/persistence/journal.ts#writeHealthFacts	promise_catch_empty	1
 src/core/persistence/label-edit.ts#withStoredLabels	catch_empty	1
 src/core/persistence/links-preparation.ts#prepareAutomaticLinks	promise_catch_empty	1
@@ -1121,7 +1106,6 @@ src/core/persistence/page-advisories.ts#similarPagesAdvisory	promise_catch_empty
 src/core/persistence/page-append.ts#prepareSegmentedSpliceMutation	promise_catch_empty	1
 src/core/persistence/page-prepare.ts#prepareInlineOrSegmentedMutation<anon@3>	promise_catch_empty	1
 src/core/persistence/page-prepare.ts#prepareSegmentedTagMutation	promise_catch_empty	1
-src/core/persistence/page-visibility.ts#assertLabelledOnlyCreate	capability_refusal_swallowed	1
 src/core/persistence/page-visibility.ts#assertLabelledOnlyCreate	promise_catch_empty	1
 src/core/persistence/page-visibility.ts#authorizePageVisibility	catch_empty	1
 src/core/persistence/physical-root-record.ts#excludeMarkersInLaterCheckout	catch_empty	1
@@ -1250,7 +1234,6 @@ src/core/questions/phase.ts#numberConfig	promise_catch_empty	1
 src/core/questions/phase.ts#runPhaseStandingQuestions	promise_catch_empty	1
 src/core/questions/receipt.ts#scheduledRefreshAvailable	catch_empty	1
 src/core/questions/receipt.ts#scheduledRefreshAvailable	promise_catch_empty	1
-src/core/questions/refresh.ts#refreshPin	capability_refusal_swallowed	1
 src/core/questions/refresh.ts#resolveMaxOutputTokens	promise_catch_empty	1
 src/core/questions/refresh.ts#retrieveEvidence	promise_catch_empty	1
 src/core/raw-file-upload.ts#rawUploadRefusedFor	promise_catch_empty	1
@@ -1288,16 +1271,16 @@ src/core/repo-visibility.ts#readCachedPrivateVerdict	catch_empty	1
 src/core/repo-visibility.ts#writeVisibilityCache	catch_empty	1
 src/core/runtime-build.ts#installedVersion	catch_empty	1
 src/core/runtime-build.ts#runtimeInstallRoot	catch_empty	1
-src/core/rust-engine.ts#RustEngine._endOpenTransaction	promise_catch_empty	2	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
+src/core/rust-engine.ts#RustEngine._forceEnd	promise_catch_empty	2	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
 src/core/rust-engine.ts#RustEngine._open	promise_catch_empty	1
 src/core/rust-engine.ts#RustEngine._open>onLock	promise_catch_empty	1	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
 src/core/rust-engine.ts#RustEngine._open>onLock<anon@3>	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
-src/core/rust-engine.ts#RustEngine._openTransaction	promise_catch_empty	4	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
+src/core/rust-engine.ts#RustEngine._openGatedTransaction	promise_catch_empty	4	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
 src/core/rust-engine/addon-loader.ts#readCachedManifest	catch_empty	1
 src/core/rust-engine/chunk-input.ts#defaultModel	catch_empty	1
 src/core/rust-engine/store-members/chunks.ts#writeChunks	promise_catch_empty	1
 src/core/rust-engine/store-members/pages.ts#currentRevision	promise_catch_empty	1
-src/core/rust-engine/store-members/transactions.ts#savepoint<anon@5>	promise_catch_empty	2	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
+src/core/rust-engine/store-members/transactions.ts#savepoint<anon@5>	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
 src/core/rust-engine/store.ts#openRustStore	promise_catch_empty	1
 src/core/rust-engine/store.ts#openRustStore>close	promise_catch_empty	1
 src/core/schema-events.ts#readRecentSchemaEvents	catch_empty	3
@@ -1340,7 +1323,7 @@ src/core/search/evidence-date.ts#loadPageDateHeaders	promise_catch_empty	1
 src/core/search/evidence-date.ts#withFactDateHeaders	promise_catch_empty	1
 src/core/search/evidence-delivery.ts#configNumber	catch_empty	1
 src/core/search/evidence-delivery.ts#resolveEvidencePlan	catch_empty	1
-src/core/search/evidence-delivery.ts#withLongPagePolicy	promise_catch_empty	2
+src/core/search/evidence-delivery.ts#withLongPagePolicy	promise_catch_empty	1
 src/core/search/evidence-packing.ts#configPacking	catch_empty	1
 src/core/search/evidence-packing.ts#queryBudgetUsesAuto	catch_empty	1
 src/core/search/evidence-tail-trim.ts#evidenceTailTrimEnabled	catch_empty	1
@@ -1432,7 +1415,7 @@ src/core/setup/launcher-lanes.ts#readJson	catch_empty	1
 src/core/setup/local-receipts.ts#parse	catch_empty	1
 src/core/setup/openclaw-skill-plugin.ts#openclawRoster	catch_empty	1
 src/core/setup/openclaw-skill-plugin.ts#readOpenclawSkillState	catch_empty	1
-src/core/setup/openclaw-skill-plugin.ts#removeOpenclawSkillPlugin	catch_empty	1
+src/core/setup/openclaw-skill-plugin.ts#turnOpenclawSkillOff	catch_empty	1
 src/core/setup/openclaw-turn-plugin.ts#installedAccess	catch_empty	1
 src/core/setup/openclaw-turn-plugin.ts#openclawPluginRegistered	catch_empty	1
 src/core/setup/openclaw-turn-plugin.ts#removeOpenclawTurnPlugin	catch_empty	1
@@ -1444,7 +1427,6 @@ src/core/setup/skills-block.ts#thinClientIndexView	catch_empty	1
 src/core/setup/turn-hook-check.ts#inspectTurnHook	catch_empty	1
 src/core/setup/turn-hook-check.ts#readJson	catch_empty	1
 src/core/setup/turn-hook.ts#readJson	catch_empty	1
-src/core/shared-skills/adopted-packs.ts#adoptedSkillPackSourceIds	capability_refusal_swallowed	1
 src/core/shared-skills/migration-export.ts#exportDatabaseContent	capability_refusal_swallowed	1
 src/core/shared-skills/migration.ts#runSharedSkillsMigration	catch_empty	1
 src/core/shared-skills/optimizer.ts#authorize	catch_empty	1
@@ -1532,7 +1514,6 @@ src/core/storage/s3.ts#S3Storage.uploadFile	promise_catch_empty	1
 src/core/sweep.ts#bankSegmentLinks	catch_empty	2
 src/core/sweep.ts#corpusHasPendingFiles	promise_catch_empty	1
 src/core/sync-applicability.ts#syncContentDirectory	catch_empty	1
-src/core/sync-attempt.ts#lastSyncJob	capability_refusal_swallowed	1
 src/core/sync-cost-gate.ts#estimateDeltaTokens	catch_empty	1
 src/core/sync-cost-gate.ts#estimateLanguageTokens	catch_empty	2
 src/core/sync-cost-gate.ts#estimateSourceTreeTokens	catch_empty	2
@@ -1593,9 +1574,7 @@ src/core/verbs/entity-names.ts#lookupOne	promise_catch_empty	1
 src/core/verbs/entity-references.ts#readRowReferences	promise_catch_empty	1
 src/core/verbs/entity-text-mentions.ts#probe	promise_catch_empty	1
 src/core/verbs/entity-variants.ts#nameVariantsEnabled	promise_catch_empty	1
-src/core/verbs/entity-variants.ts#readPossibleDuplicates	capability_refusal_swallowed	1
 src/core/verbs/entity-variants.ts#readPossibleDuplicates	catch_empty	1
-src/core/verbs/entity-variants.ts#resolveNameVariant	capability_refusal_swallowed	2
 src/core/verbs/usage-log.ts#readVerbUsage	catch_empty	1
 src/core/wanted-links.ts#isRemoteWantedPagesEnabled	promise_catch_empty	1
 src/core/wanted-links.ts#isWantedPagesEnabled	promise_catch_empty	1

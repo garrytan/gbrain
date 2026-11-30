@@ -144,8 +144,16 @@ describe('multi-writer support matrix', () => {
     }
   });
 
-  test('the design rules hold: C11 is pending everywhere, C13, C17 and C21 are n/a on PGLite, C21 and C22 need the commit log, which only rust-mu keeps', () => {
-    for (const arm of MW_ENGINE_ARMS) expect(mwCell('C11', arm).status, `C11 ${arm}`).toBe('pending');
+  test('the design rules hold: C11 and C22 run only on rust-mu, C13, C17 and C21 are n/a on PGLite, C11, C21 and C22 need the commit log, which only rust-mu keeps', () => {
+    // C11: commit order per entity is a multi-user Rust guarantee, read through the commit-log capability; every other arm is n/a.
+    for (const arm of ['pglite', 'postgres', 'rust'] as const) {
+      const cell = mwCell('C11', arm);
+      expect(cell.status, `C11 ${arm}`).toBe('n/a');
+      expect('why' in cell ? cell.why : '', `C11 ${arm} says why`).toBe('not applicable: commit order is a multi-user Rust guarantee');
+    }
+    expect(mwCell('C11', 'rust-mu').status).toBe('runs');
+    expect(mwCase('C11').needs).toBe('commit_log');
+    expect(mwCase('C11').members).toContain('listEntityFactsInCommitOrder');
     // C22: a SQL engine and a Rust engine with the log off keep no commit log (they refuse commit_log), so n/a; rust-mu keeps one and runs it.
     // (Plain checks, not asymmetric matchers: bun's toMatchObject replaces the checked field of the shared matrix with the matcher.)
     for (const arm of ['pglite', 'postgres', 'rust'] as const) {
@@ -157,8 +165,12 @@ describe('multi-writer support matrix', () => {
     expect(mwCase('C22').needs).toBe('commit_log');
     expect(mwCase('C22').members).toEqual(['putPage', 'transaction', 'readCommitLog', 'lastCommitPosition']);
     for (const id of ['C13', 'C17', 'C21'] as const) expect(mwCell(id, 'pglite').status, `${id} pglite`).toBe('n/a');
-    // C16 drives the Rust commit-log format upgrade: n/a on plain Rust, runs on rust-mu; PostgreSQL has no scenario yet (pending).
-    expect(mwCell('C16', 'postgres').status).toBe('pending');
+    // C16 drives the Rust commit-log format upgrade: n/a on plain Rust, runs on rust-mu. PostgreSQL keeps no log: its schema
+    // upgrade under concurrent initSchema openers is the C16.schema variant, which runs on Postgres only.
+    expect(mwCell('C16', 'postgres').status).toBe('n/a');
+    expect(mwVariantCell('C16.schema', 'postgres').status).toBe('runs');
+    for (const arm of ['pglite', 'rust', 'rust-mu'] as const) expect(mwVariantCell('C16.schema', arm).status, arm).toBe('n/a');
+    expect(mwVariant('C16.schema').needs).toBeUndefined();
     expect(mwCell('C16', 'rust').status).toBe('n/a');
     expect(mwCell('C16', 'rust-mu').status).toBe('runs');
     expect(mwCase('C16').needs).toBe('commit_log');
@@ -172,7 +184,7 @@ describe('multi-writer support matrix', () => {
   });
 
   // Rows whose scenario exists only in multi-user mode: plain Rust is n/a, rust-mu runs (the log, its upgrade, the owner handover).
-  const MULTIUSER_ONLY = ['C13', 'C16', 'C17', 'C21', 'C22'];
+  const MULTIUSER_ONLY = ['C11', 'C13', 'C16', 'C17', 'C21', 'C22'];
 
   test('rust-mu runs what rust runs and waits on the same owner where rust waits; the multi-user-only rows are n/a on plain Rust and run on rust-mu', () => {
     for (const id of MULTIUSER_ONLY) {
@@ -192,7 +204,7 @@ describe('multi-writer support matrix', () => {
 
   test('the single-writer Rust arm runs every case whose invariant holds there; the rest wait for a second connection, a new rule, or the multi-writer work', () => {
     expect(MW_CASES.filter(c => c.cells.rust.status !== 'runs').map(c => [c.id, c.cells.rust.status])).toEqual([
-      ['C11', 'pending'], ['C13', 'n/a'], ['C16', 'n/a'], ['C17', 'n/a'], ['C18', 'pending'], ['C21', 'n/a'], ['C22', 'n/a'],
+      ['C11', 'n/a'], ['C13', 'n/a'], ['C16', 'n/a'], ['C17', 'n/a'], ['C21', 'n/a'], ['C22', 'n/a'],
     ]);
   });
 
@@ -202,13 +214,8 @@ describe('multi-writer support matrix', () => {
       expect(mwCell(id, 'postgres').status, `${id} postgres`).toBe('runs');
     }
     expect(mwCell('C19', 'rust').status).toBe('runs');
-    // C18 on Rust: the eight processes run and the seven clients are refused admitJob; the reason names the refusal and its cause.
-    for (const arm of ['rust', 'rust-mu'] as const) {
-      const cell = mwCell('C18', arm);
-      expect(cell.status, `C18 ${arm}`).toBe('pending');
-      expect(cell.status === 'pending' ? cell.owner : '', `C18 ${arm} owner`).toBe('L3 server');
-      expect(cell.status === 'pending' ? cell.why : '', `C18 ${arm} reason`).toMatch(/admitJob.*minion_queue.*functions/);
-    }
+    // C18 on Rust: the eight processes run, and the seven client processes admit and claim jobs (the served arm included).
+    for (const arm of ['rust', 'rust-mu'] as const) expect(mwCell('C18', arm).status, `C18 ${arm}`).toBe('runs');
   });
 
   test('the C19 check rejects a missing and a duplicated acknowledged write, and accepts a brain that kept them once', () => {
@@ -294,7 +301,7 @@ describe('multi-writer support matrix', () => {
     expect(mwCase('C19').scope).toMatch(/not a database-server crash/);
     expect(mwCase('C19').scope).toMatch(/Postgres durability \(WAL, fsync\) is not exercised/);
     expect(mwCase('C18').scope).toMatch(/Postgres runs/);
-    expect(mwCase('C18').scope).toMatch(/Rust stays pending/);
+    expect(mwCase('C18').scope).toMatch(/Rust runs/);
     const header = read('test', 'engine-parity', 'multi-writer-conformance.test.ts');
     expect(header).toMatch(/NOT a database-server crash test/);
   });
@@ -308,6 +315,10 @@ describe('multi-writer support matrix', () => {
     }
     expect(mwCase('C21').members).toEqual(['putPage', 'getPage']);
     expect(mwCase('C21').scope).toMatch(/owner socket sends no token/);
+    // The served arm has its own second connection (the arm's engine owns nothing), the owning rust-mu arm serves its own listener.
+    expect(mwCase('C21').scope).toMatch(/served arm.*owns nothing.*ctx\.servedPeerEngine\(\)/);
+    expect(mwCase('C21').scope).toMatch(/owns its brain and serves a loopback v3 listener/);
+    expect(mwCase('C21').scope).toMatch(/every engine involved/);
     // The variant is for engine arms only and runs once, on rust-mu; its own brain is multi-user with the log off.
     const v = mwVariant('C21.log-off');
     expect(v.of).toBe('C21');
@@ -321,17 +332,47 @@ describe('multi-writer support matrix', () => {
     expect(conformance).toMatch(/GBRAIN_RUST_COMMIT_LOG: undefined/);
     expect(conformance).toMatch(/assertRustMultiuserResolved\(engine, route/);
     expect(conformance).toMatch(/assertRustCommitLogResolved\(engine\)/);
+    // C21 itself: the served arm takes its second connection from the harness, the owning arm serves its own listener, and mode and log are asserted on every engine involved.
+    expect(conformance).toMatch(/b = await ctx\.servedPeerEngine\(\)/);
+    expect(conformance).toMatch(/net = await servedClients\(engine, 2\)/);
+    expect(conformance).toMatch(/for \(const \[who, e, isServed\] of involved\) \{\s*assertRustMultiuserResolved\(e, route[^;]*;\s*assertRustCommitLogResolved\(e\);/);
+  });
+
+  test('C17.served pins the first opener as owner and a served client electing nothing: engine arms only, runs on rust-mu (plain and served arm), n/a elsewhere with its reason', () => {
+    const v = mwVariant('C17.served');
+    expect(v.of).toBe('C17');
+    expect(v.reference).toBe('standalone');
+    expect(v.members).toEqual(['putPage', 'getPage']);
+    expect(v.invariant).toMatch(/first process to open a brain directory is its owner/);
+    expect(v.invariant).toMatch(/served v3 clients.*never take or claim ownership/);
+    expect(mwVariantCell('C17.served', 'rust-mu').status).toBe('runs');
+    for (const [arm, why] of [['pglite', /no owner election and no served client/], ['postgres', /elects no owner and serves no v3 listener/], ['rust', /serves no v3 listener.*reason served/]] as const) {
+      const cell = mwVariantCell('C17.served', arm);
+      expect(cell.status, `C17.served ${arm}`).toBe('n/a');
+      expect(cell.status === 'n/a' ? cell.why : '', `C17.served ${arm} reason`).toMatch(why);
+    }
+    // The scenario asserts what the matrix says: the owner is the first opener in the arm's mode, a served client reports no owner
+    // role, no owner server and no store, and the owner (role, server) stays with the first opener after the clients write and leave.
+    const conformance = read('test', 'engine-parity', 'multi-writer-conformance.test.ts');
+    const scenario = conformance.slice(conformance.indexOf("mwCase: 'C17.served'"), conformance.indexOf("mwCase: 'C18'"));
+    expect(scenario).toMatch(/the first opener of the directory is not its owner/);
+    expect(scenario).toMatch(/assertRustMultiuserResolved\(owner, route/);
+    expect(scenario).toMatch(/assertRustCommitLogResolved\(owner\)/);
+    expect(scenario).toMatch(/claims ownership/);
+    expect(scenario).toMatch(/ownerServer\(\), `served client/);
+    expect(scenario).toMatch(/holds a store of its own/);
+    expect(scenario).toMatch(/after the served clients disconnected/);
+    expect(scenario).toMatch(/raw opener of the directory did not become a client of the owner/);
   });
 
   test('a compared case has an SQL arm that runs it (or none runs it yet), and the standalone ones are the cases the arms cannot all run alike', () => {
     for (const row of MW_CASES) {
       const runsOnAnEngine = MW_ENGINE_ARMS.some(arm => row.cells[arm].status === 'runs');
       const referenceable = (['pglite', 'postgres'] as const).filter(arm => row.cells[arm].status === 'runs');
-      // C11 is pending on every arm: it is compared once an arm runs it, so a reference must exist by then.
       if (row.reference === 'compare' && runsOnAnEngine) expect(referenceable.length, `${row.id} compares against an arm that runs it`).toBeGreaterThan(0);
     }
-    // C13, C16, C17, C18, C19, C21, C22 need a second connection, spread their load over connections, or run on no arm yet.
-    expect(MW_CASES.filter(c => c.reference === 'standalone').map(c => c.id)).toEqual(['C13', 'C16', 'C17', 'C18', 'C19', 'C21', 'C22']);
+    // C11, C13, C16, C17, C18, C19, C21, C22 need a second connection or the commit log, spread their load over connections, or run on no arm yet.
+    expect(MW_CASES.filter(c => c.reference === 'standalone').map(c => c.id)).toEqual(['C11', 'C13', 'C16', 'C17', 'C18', 'C19', 'C21', 'C22']);
   });
 
   test('the Rust store tests the matrix names exist: plain where the case runs, ignored where it is pending', () => {

@@ -41,7 +41,11 @@ becomes visible to the brain in one commit, or not at all.
 7. **Ids are never reused.** An allocator (`next_*` counter) only moves forward. A rolled-back
    statement, savepoint or transaction keeps the highest value it reached, and a rollback writes
    that value back in its own commit, so an id taken in a rolled-back transaction is not handed out
-   again, also after the brain is reopened.
+   again, also after the brain is reopened. After a crash this holds in multi-user mode only, which
+   reserves id ranges on disk (see the optimistic section below). One exception: in multi-user mode a
+   commit refused with `write_conflict` gives its ids back in memory, while no later id was taken
+   from the sequence, so its run again takes the same ids, as a Postgres transaction that waits on
+   the row lock does (`occ_kv.rs`, "Id sequences"). No committed record ever holds a given-back id.
 8. **Journaled writes roll back with the transaction.** A write request and its receipt are
    ordinary records in the same transaction: after a rollback the request was never admitted.
 9. **Disconnect.** `disconnect()` waits up to 5 seconds for an open transaction to end. After that
@@ -141,7 +145,12 @@ again: the layers are locked while the scan runs.
 ## Optimistic transactions (multi-user mode)
 
 With multi-user mode on (`GBRAIN_RUST_MULTIUSER=1` or the brain's `engine.rust.multiuser` config row), the engine opens
-every explicit transaction optimistically (`Store::begin_with` / `begin_bound` with `TxnMode::Optimistic`; the binding's
+every explicit transaction optimistically. `TxnMode::Optimistic` on any other brain (the switch off, or the
+single-writer store) is refused with `invalid_state`; it never runs serialized in its place. The I-1 handle
+`Store::begin_with` returns a `Transaction`: `Transaction::store()` reads and writes through it, `Transaction::commit`
+(returning the frozen `CommitPosition`) and `Transaction::rollback` consume it and are the only ways to end it besides a
+drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse with `invalid_state`. The binding uses
+`begin_bound`, whose bound store ends itself as before (`Store::begin_with` / `begin_bound` with `TxnMode::Optimistic`; the binding's
 `beginTransaction(brain, readOnly, { mode: 'optimistic', deadlineAtMs?, retryKeys?, age? })`). Off, nothing here runs.
 
 - The base is an ordinary write of the concurrent store: it reads from a snapshot, records every key and range it read,
@@ -154,9 +163,18 @@ every explicit transaction optimistically (`Store::begin_with` / `begin_bound` w
 - The first `write_conflict` a transaction sees dooms it: `transactionConflicted()` is true and its commit refuses.
 - A transaction that ends without committing writes nothing back and raises the id sequences it advanced in a write of
   its own, so no id is handed out twice, also after a reopen.
+- Each id sequence also reserves its ids on disk before it hands them out (the record file's `id_reservations`
+  table, outside the commit sequence, 65536 ids ahead at a time), and the first allocation after an open starts at or
+  above the reservation. So an id is not handed out twice after a crash, a kill or a forward write that never reached
+  the disk either. A clean close gives back the unused part of each range, so a reopen numbers on with no gap; a crash
+  skips at most 65536 ids per sequence: after a crash or a kill, the next id of each sequence can jump by up to
+  65536 (up to 1024 before), and any output that shows a raw id shows that jump. Ids are 64-bit, so they cannot run
+  out. Not covered: a promoted follower, whose copy carries no reservation (see `occ_kv.rs`, "Id sequences").
 - `holdPageKeys` also takes the keys in the brain's single-flight table until the transaction ends: sorted; a
-  transaction that holds no key, or is older than the holder, waits (bounded by the deadline, then `timeout` reason
-  `key_wait`); a younger one that already holds a key is refused and runs again keeping its age (`transactionAge()`).
+  transaction that holds no key, or is older than the holder and every waiter ahead of it, waits (bounded by the
+  deadline, then `timeout` reason `key_wait`); a younger one that already holds a key is refused and runs again keeping
+  its age (`transactionAge()`). Waiters for one key take it first come, first served: a newcomer never takes a key
+  ahead of a transaction already waiting for it. The same order holds for a rerun queued on its retry keys.
   A waiter that has read nothing reads on from after the holder's commit.
 - `deadlineAtMs` is checked at each statement and when the commit runs; past it the transaction ends `timeout` reason
   `transaction_deadline`. Once the commit is handed to the pipeline, its answer is the result.

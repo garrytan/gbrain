@@ -3,17 +3,18 @@
  * purge's gone-page expiry (src/core/engine-sql/facts-trust.ts and facts-purge.ts), served from the facts store
  * (rust/crates/gbrain-store/src/facts/rest_sites.rs). A member not exported here refuses with `engine_capability_missing`.
  *
- * Served: `listClaimConflictPairs`, `countClaimConflictPairs`, `listAllUnarchivedSourceIds` (the store's unarchived source
+ * Served: `listClaimConflictPairs`, `countClaimConflictPairs`, `listAllUnarchivedSourceIds` and `listUnarchivedSourceRows` (the store's unarchived source
  * list), `readLiveFactEntityPage`, `listContestedProposalPairs`, `lockAgentWritebackSetting` and `expireFactsOfGonePages`.
  *
  * `readLiveFactEntityPage` under `excludePrivate` serves the remote read floor for a caller with no widening member pages,
  * grants or lineage, and `listContestedProposalPairs` serves the fact privacy policy of `privateFactFilterForCaller` the
- * same way (reader identities and private-readable grants included); any other caller refuses. The store has one writer,
- * so `lockAgentWritebackSetting` has nothing to take: it answers as the SQL does, with nothing.
+ * same way (reader identities and private-readable grants included); any other caller refuses.
+ * `lockAgentWritebackSetting` skips the advisory lock while explicit transactions hold the writer
+ * (`serialized_transactions`), and asserts it.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { privateFactFilterForCaller, remoteReadFloorSql } from '../../search/private-visibility.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { assertStoreSerializedTransactions, storeCall, type StoreMember } from './common.ts';
 import { storePageTextPolicy, storePrivacyPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -27,6 +28,9 @@ export const countClaimConflictPairs: Member<'countClaimConflictPairs'> = (brain
 /** The unarchived sources by id: the store's `listActiveSourceIds`, the same `{ id }` rows. */
 export const listAllUnarchivedSourceIds: Member<'listAllUnarchivedSourceIds'> = brain =>
   storeCall({ member: 'listAllUnarchivedSourceIds' }, () => brain.listActiveSourceIds());
+/** The trust module's read of the same rows (`SELECT id FROM sources WHERE NOT archived ORDER BY id COLLATE "C"`). */
+export const listUnarchivedSourceRows: Member<'listUnarchivedSourceRows'> = brain =>
+  storeCall({ member: 'listUnarchivedSourceRows' }, () => brain.listActiveSourceIds());
 
 export const readLiveFactEntityPage: Member<'readLiveFactEntityPage'> = (brain, sourceId, slug, excludePrivate) => {
   const member = 'readLiveFactEntityPage';
@@ -44,8 +48,13 @@ export const listContestedProposalPairs: Member<'listContestedProposalPairs'> = 
   return rows as never;
 };
 
-/** The advisory lock serializes writers of one setting; the store runs one writer at a time, so there is nothing to take. */
-export const lockAgentWritebackSetting: Member<'lockAgentWritebackSetting'> = async () => undefined;
+/** The advisory lock of one setting is skipped while explicit transactions hold the writer (`serialized_transactions`); it asserts that. */
+export const lockAgentWritebackSetting: Member<'lockAgentWritebackSetting'> = async (brain, key) => {
+  assertStoreSerializedTransactions(brain, 'lockAgentWritebackSetting');
+  // Multi-user mode: the setting's advisory lock becomes a read of its config row, so a change committed before the commit
+  // refuses it and the transaction runs again. Single-user mode reads nothing, as before.
+  if (brain.multiuser === true) await storeCall({ member: 'lockAgentWritebackSetting' }, () => brain.getConfig(key));
+};
 
 export const expireFactsOfGonePages: Member<'expireFactsOfGonePages'> = async (brain, sourceIds, slugs) => {
   await storeCall({ member: 'expireFactsOfGonePages' }, () => brain.expireFactsOfGonePages({ sourceIds, slugs }));

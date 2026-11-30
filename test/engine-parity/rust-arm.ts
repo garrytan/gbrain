@@ -16,6 +16,7 @@
  */
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { listenServed } from '../../src/core/rust-engine/served/listener.ts';
+import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -71,8 +72,11 @@ export function resolvedMultiuser(engine: unknown): boolean | undefined {
 }
 
 export function rustMultiuserResolution(engine: unknown): MuResolution {
-  const e = engine as { ownerRole?: unknown; openStoreIfOpen?: (member: string) => unknown };
+  const e = engine as { ownerRole?: unknown; openStoreIfOpen?: (member: string) => unknown; capabilities?: Set<string> };
   if (e.ownerRole === 'client') return 'client';
+  // A served client (GBRAIN_TEST_RUST_SERVED) has no store; its capabilities mirror its server's hello, which lists
+  // `multi_writer` exactly when the server's store resolved multi-user mode.
+  if (e.capabilities instanceof Set && e.capabilities.has('served')) return e.capabilities.has('multi_writer') ? 'on' : 'off';
   const store = e.openStoreIfOpen?.('multiuserSwitch') as { multiuser?: unknown } | null | undefined;
   if (store === null || store === undefined) return 'closed';
   if (typeof store.multiuser !== 'boolean') return 'unexposed';
@@ -106,7 +110,15 @@ export function assertRustCommitLogResolved(engine: unknown): void {
   const e = engine as { ownerRole?: unknown; capabilities?: ReadonlySet<string>; openStoreIfOpen?: (member: string) => unknown };
   if (e.ownerRole === 'client') return;
   const store = e.openStoreIfOpen?.('commitLogSwitch') as { commitLog?: unknown } | null | undefined;
-  if (store === null || store === undefined) throw new Error('[rust-mu] no open store to read the commit log switch from; assert it after connect');
+  if (store === null || store === undefined) {
+    // A served v3 client has no store of its own: the owner it reaches keeps the log, and the client reports the log's
+    // capability only when that owner serves it (it is refused commit_log otherwise), so the capability is the proof here.
+    if (e.capabilities?.has('served') === true) {
+      if (e.capabilities.has('commit_log') !== true) throw new Error('[rust-mu] the served client does not report the capability commit_log: the owner it reaches keeps no commit log');
+      return;
+    }
+    throw new Error('[rust-mu] no open store to read the commit log switch from; assert it after connect');
+  }
   if (store.commitLog !== true) throw new Error('[rust-mu] the store keeps no commit log although the arm set GBRAIN_RUST_COMMIT_LOG=1 (the sub-switch is read only while the store is multi-user)');
   if (e.capabilities?.has('commit_log') !== true) throw new Error('[rust-mu] the engine does not report the capability commit_log although its store keeps a commit log');
 }
@@ -195,10 +207,7 @@ export async function openRustBrain(route?: RustMuRoute): Promise<RustBrainDir> 
   await loadRustArmAddon();
   // The operator-env preload drops GBRAIN_ switches; the served arm sets the ones it needs from its GBRAIN_TEST_ flags,
   // before the owner opens (its election reads them).
-  if (rustServedRequested()) {
-    process.env.GBRAIN_RUST_MULTIUSER = '1';
-    if (process.env.GBRAIN_TEST_RUST_SERVED_SERIAL_TXN === '1') process.env.GBRAIN_RUST_SERVED_SERIAL_TXN = '1';
-  }
+  if (rustServedRequested()) process.env.GBRAIN_RUST_MULTIUSER = '1';
   const brain = rustServedRequested() ? newServedOwnerBrain() : newRustBrain();
   if (route !== undefined) installMuConnect(brain.engine as unknown as MuConnectable, route, () => removeBrainDir(brain.dir));
   await brain.engine.connect({ engine: 'pglite', database_path: brain.dir } as never);
@@ -207,8 +216,8 @@ export async function openRustBrain(route?: RustMuRoute): Promise<RustBrainDir> 
 }
 
 /**
- * The served variant of the Rust arm (`GBRAIN_TEST_RUST_SERVED=1`, which turns multi-user Rust on for the run; add
- * `GBRAIN_TEST_RUST_SERVED_SERIAL_TXN=1` for transactions over the wire before lane L1): the brain's owner
+ * The served variant of the Rust arm (`GBRAIN_TEST_RUST_SERVED=1`, which turns multi-user Rust on for the run, so the
+ * owner reports `multi_writer` and answers transactions over the wire; serveRustBrain asserts both): the brain's owner
  * runs in this process with a loopback TLS listener (rust-engine/served/listener.ts) and an owner server token, and
  * the engine each case receives is a served client of it (rust-engine/served/engine.ts) that reaches it over protocol
  * v3. The same tally pins and divergence rows apply, so a case that answers differently served fails. Fixtures that
@@ -230,13 +239,23 @@ let servedTls: { cert: Buffer; key: Buffer } | undefined;
  */
 const SERVED_ARM_TOKEN = `gbrain_served_arm_${process.pid}`;
 const SERVED_ARM_OWNER = { principal: { kind: 'legacy_token', id: 'served-arm' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null, attest: null };
+/**
+ * The owner tokens a served arm's server accepts: the arm's own, then one per peer the arm mints (openServedPeer). Each
+ * peer token is its own owner principal (`served-arm-peer-<n>`), so its request ids and its transactions are its own.
+ */
+const servedArmTokens = new Map<string, string>([[SERVED_ARM_TOKEN, 'served-arm']]);
+let servedPeerCount = 0;
 
 function newServedOwnerBrain(): RustBrainDir {
   if (!addon) throw new Error('loadRustArmAddon has not run');
   const engine = openRustEngine({ addon, databasePath: mkdtempSync(join(tmpdir(), 'gbrain-rust-arm-')), servedOptions: {
     verify: {
-      verify: async (_engine, token) => { if (token !== SERVED_ARM_TOKEN) throw new Error('Invalid token'); return { ...SERVED_ARM_OWNER }; },
-      ownerIds: async () => new Set(['served-arm']),
+      verify: async (_engine, token) => {
+        const id = servedArmTokens.get(token);
+        if (id === undefined) throw new Error('Invalid token');
+        return { ...SERVED_ARM_OWNER, principal: { kind: 'legacy_token', id } };
+      },
+      ownerIds: async () => new Set(servedArmTokens.values()),
     },
   } });
   return { engine, dir: engine.databasePath };
@@ -264,14 +283,122 @@ async function serveRustBrain(owned: RustBrainDir): Promise<RustBrainDir> {
   const listener = await listenServed(server, { host: '127.0.0.1', port: 0, tls });
   const client = openRustEngine({ addon: addon!, databasePath: owned.dir, served: { url: `gbrain+tls://localhost:${listener.port}`, token, ca: tls.cert } });
   await client.connect({ engine: 'rust', database_path: owned.dir } as never);
+  // Transactions over the wire need no switch: the multi-user owner reports multi_writer and so offers txn. A served arm
+  // whose client could not open one would refuse every client transaction, so the arm fails here instead.
+  const servedTxn = (servedConnectionOf(client) as { caps?: ReadonlySet<string> } | undefined)?.caps?.has('txn') === true;
+  if (!owner.capabilities.has('multi_writer') || !client.capabilities.has('multi_writer') || !servedTxn) {
+    await client.disconnect().catch(() => undefined); await listener.close(); await owner.disconnect();
+    throw new Error(`served arm: transactions over the wire are off (owner multi_writer ${owner.capabilities.has('multi_writer')}, client multi_writer ${client.capabilities.has('multi_writer')}, txn ${servedTxn})`);
+  }
   Object.defineProperty(client, 'openStore', { value: (member: string) => owner.openStore(member), configurable: true, writable: true });
   // The arm closes the server with the client (closeRustBrain); the client's own disconnect and reconnect stay its own.
-  servedBehind.set(client, async () => { await listener.close(); await owner.disconnect(); });
+  const peers: RustEngine[] = [];
+  servedBehind.set(client, async () => {
+    for (const peer of peers.splice(0)) await peer.disconnect().catch(() => undefined);
+    await listener.close(); await owner.disconnect();
+  });
+  Object.defineProperty(client, SERVED_OWNER, { value: owner, configurable: true, enumerable: false });
+  servedSinks.set(owner, wrapOwnerMembers(owner));
+  Object.defineProperty(client, SERVED_PEER, { configurable: true, enumerable: false, value: async (): Promise<RustEngine> => {
+    const peerToken = `${SERVED_ARM_TOKEN}_peer_${++servedPeerCount}`;
+    servedArmTokens.set(peerToken, `served-arm-peer-${servedPeerCount}`);
+    const peer = openRustEngine({ addon: addon!, databasePath: owned.dir, served: { url: `gbrain+tls://localhost:${listener.port}`, token: peerToken, ca: tls.cert } });
+    await peer.connect({ engine: 'rust', database_path: owned.dir } as never);
+    Object.defineProperty(peer, 'openStore', { value: (member: string) => owner.openStore(member), configurable: true, writable: true });
+    peers.push(peer);
+    return peer;
+  } });
+  Object.defineProperty(client, SERVED_PEER_CREDENTIALS, { configurable: true, enumerable: false, value: (): ServedPeerCredentials => {
+    const peerToken = `${SERVED_ARM_TOKEN}_peer_${++servedPeerCount}`;
+    servedArmTokens.set(peerToken, `served-arm-peer-${servedPeerCount}`);
+    return { url: `gbrain+tls://localhost:${listener.port}`, token: peerToken, ca: tls.cert.toString('utf8') };
+  } });
   return { engine: client, dir: owned.dir };
 }
 
 /** The server behind a served arm engine, closed after the engine (closeRustBrain). */
 const servedBehind = new WeakMap<object, () => Promise<void>>();
+/**
+ * The owner engine behind a served arm engine (the same process), for test-only state a case sets on its engine. A symbol
+ * property, not a side table, so the harness's recording proxy (which forwards property reads) finds it.
+ */
+const SERVED_OWNER: unique symbol = Symbol('gbrain.test.served-owner') as never;
+/** The owner engine a served arm engine reaches, or undefined for any other engine. */
+export function servedOwnerOf(engine: object): object | undefined { return (engine as Record<symbol, object | undefined>)[SERVED_OWNER]; }
+
+const SERVED_PEER: unique symbol = Symbol('gbrain.test.served-peer') as never;
+const SERVED_PEER_CREDENTIALS: unique symbol = Symbol('gbrain.test.served-peer-credentials') as never;
+
+/** What another process needs to reach the served arm's brain server as its own served client: the URL, a fresh token, the CA. */
+export interface ServedPeerCredentials { url: string; token: string; ca: string }
+
+/**
+ * Credentials for one more served client of the served arm's brain server, for a client in another process (C18's writer
+ * processes): a fresh token the server admits like the arm's own. Undefined for any other engine.
+ */
+export function servedPeerCredentials(engine: object): ServedPeerCredentials | undefined {
+  const mint = (engine as Record<symbol, (() => ServedPeerCredentials) | undefined>)[SERVED_PEER_CREDENTIALS];
+  return mint ? mint() : undefined;
+}
+
+/** A served v3 client of a brain server, opened from its credentials (servedPeerCredentials) in another process. The caller disconnects it. */
+export async function openServedClientAt(dir: string, served: ServedPeerCredentials): Promise<RustEngine> {
+  const loaded = await loadRustArmAddon();
+  const engine = openRustEngine({ addon: loaded, databasePath: dir, served: { url: served.url, token: served.token, ca: Buffer.from(served.ca, 'utf8') } });
+  await engine.connect({ engine: 'rust', database_path: dir } as never);
+  return engine;
+}
+
+/**
+ * The members the served arm's owner engine runs for a case count as the case's calls: a remote whole operation (put_page
+ * from an agent-facing caller, run_doctor) runs its members on the server, never on the client the case holds. The owner
+ * engine's members are wrapped once (recording into the current case's sets), and each case names its sets
+ * (recordServedCalls). A typed refusal an owner member raises for a caller in src/ outside the engine (a doctor check on
+ * the server, which may catch it and carry on) counts as the case's refusal too, as on the embedded arm; a refusal of a
+ * member call a client sent over the wire is the client's own (its recording engine keeps it), so it is not kept twice.
+ */
+/** True when a src/ file outside the engine called the refusing member (harness.ts caughtSite names a site for it). */
+function calledFromSrc(error: unknown): boolean {
+  return String((error as { stack?: unknown } | null)?.stack ?? '').split('\n').some(frame => {
+    const file = /\/(src\/[^\s:()]+\.ts):\d+/.exec(frame)?.[1];
+    return file !== undefined && !file.startsWith('src/core/rust-engine') && file !== 'src/core/ops/contract.ts' && file !== 'src/core/engine-capability-refusal.ts';
+  });
+}
+type ServedSink = { current: Set<string> | null; refusals: unknown[] | null };
+const servedSinks = new WeakMap<object, ServedSink>();
+function wrapOwnerMembers(owner: RustEngine): ServedSink {
+  const sink: ServedSink = { current: null, refusals: null };
+  const record = owner as unknown as Record<string, unknown>;
+  const keep = (error: unknown) => {
+    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing' && calledFromSrc(error)) sink.refusals?.push(error);
+    throw error;
+  };
+  for (const member of Object.keys(RUST_ENGINE_MEMBERS)) {
+    const value = record[member];
+    if (typeof value !== 'function') continue;
+    Object.defineProperty(owner, member, { configurable: true, writable: true, enumerable: false, value: function (this: unknown, ...args: unknown[]) {
+      sink.current?.add(member);
+      let result: unknown;
+      try { result = (value as (...a: unknown[]) => unknown).apply(this === undefined ? owner : this, args); } catch (error) { return keep(error); }
+      return result instanceof Promise ? result.catch(keep) : result;
+    } });
+  }
+  return sink;
+}
+/** Records into `calls` (and `refusals`) the members the served arm's server runs from now on (no-op for any other engine). */
+export function recordServedCalls(engine: object, calls: Set<string>, refusals: unknown[]): void {
+  const sink = servedSinks.get((engine as Record<symbol, object | undefined>)[SERVED_OWNER] ?? {});
+  if (sink) { sink.current = calls; sink.refusals = refusals; }
+}
+/**
+ * A second served client of the same brain server as the served arm engine `engine`: a new protocol v3 connection with
+ * its own owner token (its own principal, request ids and transactions), for multi-client cases (multi-writer C21). It
+ * closes with the arm (closeRustBrain). Undefined for any engine that is not a served arm engine.
+ */
+export async function openServedPeer(engine: object): Promise<RustEngine | undefined> {
+  const mint = (engine as Record<symbol, (() => Promise<RustEngine>) | undefined>)[SERVED_PEER];
+  return mint ? mint() : undefined;
+}
 
 /** Disconnects an arm engine and, for the served variant, the listener and owner behind it. */
 export async function closeRustBrain(engine: { disconnect(): Promise<void> }): Promise<void> {

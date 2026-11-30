@@ -85,6 +85,7 @@ export type CyclePhase =
   | 'propose_takes' | 'grade_takes' | 'calibration_profile'
   | 'edge_contradictions' // temporal typed edges: LLM flags conflicts, date math closes
   | 'claim_conflicts' // GBRA-216: keyless typed-claim conflicts filed as decide_proposals (default propose)
+  | 'synthesize_people' // #9906: optional model labels for people candidates (default off; cycle.synthesize_people.enabled)
   // #2653 — drift detection (default OFF; dream.drift.enabled). LLM-judges
   // soft-band takes against recent timeline evidence; report-only in v1
   // (writes reports/drift-<date>; auto_update mutates nothing).
@@ -191,6 +192,7 @@ export const ALL_PHASES: CyclePhase[] = [
   'calibration_profile',
   'edge_contradictions', // temporal typed edges; after extract so it judges fresh relationship state
   'claim_conflicts', // GBRA-216: keyless typed-claim conflicts; after extract_facts so it reads fresh fence claims
+  'synthesize_people', // #9906: labels people candidates (default off); after extract_facts so it reads fresh chat facts
   // #2653 — drift detection. Default OFF (dream.drift.enabled). Runs AFTER
   // the calibration trio (fresh take resolutions) and BEFORE embed so the
   // drift report page gets embedded same-cycle. Report-only in v1.
@@ -368,6 +370,7 @@ const NEEDS_LOCK_PHASES: ReadonlySet<CyclePhase> = new Set([
   'standing_questions', // C4: writes pinned answers and question pages.
   'edge_contradictions', // writes proposals and (apply mode) closure lines
   'claim_conflicts', // writes decide_proposals rows
+  'synthesize_people', // #9906: writes people_candidate_labels rows
   // #5876 — writes event pages, projections and the chronicle ledger.
   'chronicle',
   // Lane D — writes facts (fence + index) through facts-absorb jobs.
@@ -2322,13 +2325,14 @@ async function runCycleUnscoped(
           summary: 'no database connected',
           details: { reason: 'no_database' },
         });
-      } else if (brainDir === null) {
+      } else if (brainDir === null && await engine.getConfig('dream.synthesize.since') == null) {
         phaseResults.push(skipNoBrainDir('synthesize'));
       } else {
         progress.start('cycle.synthesize');
-        const { runPhaseSynthesize } = await import('./cycle/synthesize.ts');
+        const [{ runPhaseSynthesize }, { synthesisRotation }] = await Promise.all([import('./cycle/synthesize.ts'), import('./cycle/synthesize-source-routing.ts')]);
+        const rotation = await synthesisRotation(engine, cycleSourceId ?? 'default', !opts.sourceId && !opts.synthInputFile && !opts.synthDate && !opts.synthFrom && !opts.synthTo);
         const { result, duration_ms } = await racedTimePhase(() => runPhaseSynthesize(engine, {
-          brainDir,
+          brainDir: rotation?.turn?.brainDir ?? brainDir,
           dryRun,
           // W0 (Tier-1 #1): wrap the caller hook so this phase ALSO refreshes
           // the cycle lock (pre-fix these sites passed the raw — in production
@@ -2340,9 +2344,8 @@ async function runCycleUnscoped(
           from: opts.synthFrom,
           to: opts.synthTo,
           bypassDreamGuard: opts.synthBypassDreamGuard,
-          // #1586: scope synthesized writes to the cycle's resolved source
-          // (explicit --source wins, else derived from the checkout dir).
-          sourceId: cycleSourceId,
+          // #1586: synthesized writes go to the cycle's resolved source (--source, else the checkout), or #8669's turn.
+          sourceId: rotation?.turn?.sourceId ?? cycleSourceId, sessionsOnly: !!rotation?.turn,
           once: opts.onceForPhase === 'synthesize',
           // #4077: combined external-abort + lock-steal signal, so a
           // cancelled cycle stops judge calls, inline children, and
@@ -2356,9 +2359,9 @@ async function runCycleUnscoped(
         }), 'synthesize');
         result.duration_ms = duration_ms;
         phaseResults.push(result);
-        // v0.29: capture synthesize-written slugs so the recompute_emotional_weight
-        // phase can union them with sync's pagesAffected for incremental mode.
-        if (result.details && Array.isArray(result.details.written_slugs)) {
+        await rotation?.settle(result, dryRun);
+        // v0.29: synthesize-written slugs join sync's pagesAffected for recompute_emotional_weight's incremental mode.
+        if (!rotation?.turn && result.details && Array.isArray(result.details.written_slugs)) {
           synthesizeWrittenSlugs = result.details.written_slugs as string[];
         }
         progress.finish();
@@ -2784,7 +2787,8 @@ async function runCycleUnscoped(
 
     // Temporal typed edges (proposes or, certified, applies closures for live relationships that cannot both hold), then keyless typed-claim conflicts (GBRA-216); both cover sources with no local path.
     for (const [phase, run] of [['edge_contradictions', async () => (await import('./cycle/edge-contradictions.ts')).edgeContradictionsCyclePhase(engine, dryRun)],
-      ['claim_conflicts', async () => (await import('./facts/claim-conflicts.ts')).claimConflictsCyclePhase(engine, dryRun)]] as const) {
+      ['claim_conflicts', async () => (await import('./facts/claim-conflicts.ts')).claimConflictsCyclePhase(engine, dryRun)],
+      ['synthesize_people', async () => (await import('./people/synthesize.ts')).synthesizePeopleCyclePhase(engine, dryRun)]] as const) {
       if (!phases.includes(phase)) continue;
       checkAborted(cycleSignal); progress.start(`cycle.${phase}`);
       const { result, duration_ms } = await timePhase(run, phase);

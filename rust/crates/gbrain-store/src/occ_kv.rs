@@ -17,9 +17,9 @@
 //! stale. Writers that touch different keys never wait for each other.
 //!
 //! Three kinds of write do not read the key they change, so they never conflict:
-//! - `allocate`: an id sequence (Postgres `nextval`). Ids are handed out from memory and are
-//!   never handed out twice; an id taken by a transaction that does not commit is lost, as in
-//!   Postgres.
+//! - `allocate`: an id sequence (Postgres `nextval`). Ids are handed out from memory and two
+//!   writes never hold the same id. An id taken by a transaction that does not commit is lost, as
+//!   in Postgres, with one exception: see "Id sequences" below, also for a reopen.
 //! - `add_i64`: an atomic add on a counter.
 //! - `counter_below`: an admission check (`value < cap`). It conflicts only when a later commit
 //!   makes the check come out differently.
@@ -28,7 +28,8 @@
 //! key it lost a conflict on (in key order, so two retries cannot deadlock). A first attempt that
 //! reads a key another transaction holds this way stops at once with `write_conflict` and is
 //! retried behind the lock. Many writers of one page then wait in line, as on a Postgres row
-//! lock, instead of all retrying together.
+//! lock, instead of all retrying together. The line is first come, first served: a freed key goes
+//! to the retry that has waited longest, and a newcomer joins the back.
 //!
 //! An exclusive write (`Kv::begin_write_exclusive`, the base of an explicit transaction) stops the
 //! pipeline after the commits queued before it and holds it until the exclusive write commits or
@@ -39,15 +40,43 @@
 //!
 //! A failed record-file commit stops the pipeline: every later commit fails with `store_io` until
 //! the brain is opened again (the Postgres answer to a failed WAL flush is the same: stop).
+//!
+//! Id sequences: a write whose commit the pipeline refuses with `write_conflict` gives its ids
+//! back (`Kv::give_back_ids`), in memory only, under the sequence lock, newest range first, and
+//! each range only while the sequence's next id is still that range's end. Its run again then
+//! takes the same ids, as the Postgres transaction that waits on the row lock instead of
+//! conflicting does, so a conflict alone leaves no gap. A give-back never lowers a committed
+//! sequence record or a durable reservation, and writes no forward record. A transaction
+//! (`transactions.rs`) takes its ranges out of its base (`KvWrite::take_id_ranges`), gives them back
+//! itself when its commit is refused that way, and writes forward only what did not go back. Ids
+//! still skip, as in Postgres, when: another write took an id from the sequence after the refused
+//! one; the end is a rollback, a drop, a deadline, a store failure or a transaction doomed by an
+//! earlier conflict (its own reads), since only the commit refusal gives back; or a crash came
+//! (up to `RESERVE_AHEAD` per sequence, below).
+//!
+//! The first allocation of a sequence after an open starts at its committed value. In
+//! multi-user mode (`Kv::set_id_reservation`) a sequence also reserves its ids on disk before it
+//! hands any out: when an allocation would pass the reservation, it first raises it to the
+//! allocation's end plus `RESERVE_AHEAD` in a durable commit of its own (the record file's
+//! `id_reservations` table: outside the commit sequence, never logged and never checked for
+//! conflicts), and the first allocation after an open starts at or above it. So an id is not handed
+//! out again after a crash, a kill or a lost forward write, even when the transaction that took it
+//! never committed. A clean close gives back the unused part of each reserved range, so a reopen
+//! numbers on with no gap; after a crash the next ids skip at most `RESERVE_AHEAD` per sequence.
+//! The reservation is local to the record file: a follower's copy or a store snapshot does not carry
+//! it, so ids an old primary handed out to transactions that never committed can be handed out
+//! again by a promoted follower. With the mode off nothing is reserved or changed on disk (a
+//! reservation left by an earlier multi-user open is still honoured), and a crash hands out again
+//! the ids of transactions that never committed, as before.
 
 use crate::commit_log::{
     AcceptHook, CommitClock, CommitMeta, CommitPosition, LogOpRef, LogSettings, LogState,
 };
 use crate::error::{Result, STORE_CLOSED, STORE_CORRUPT, StoreError, WRITE_CONFLICT};
-use crate::kv::{CounterCheck, Kv, KvRead, KvWrite};
+use crate::kv::{CounterCheck, IdRange, Kv, KvRead, KvWrite};
 use crate::redb_kv::{RedbKv, reject_reserved};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
@@ -144,9 +173,52 @@ fn apply(op: &Op, base: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
 /// The base the optimistic layer runs on: a `Kv` whose snapshots can be sent to another thread
 /// and report the commit sequence they see (`Kv::versioned_snapshot`). Only the pipeline thread
 /// writes to it.
-pub(crate) trait OccBase: Kv + 'static {}
+pub(crate) trait OccBase: Kv + 'static {
+    /// True when the base keeps durable id reservations (see "Id sequences" in the module docs).
+    fn keeps_id_reservations(&self) -> bool {
+        false
+    }
+    /// The durable id reservation of sequence `key`, `None` when there is none.
+    fn id_reservation(&self, key: &[u8]) -> Result<Option<u64>> {
+        let _ = key;
+        Ok(None)
+    }
+    /// Sets (`Some`) or removes (`None`) id reservations in one durable commit outside the commit
+    /// sequence. Called only on a base that keeps them, never from the pipeline thread.
+    fn set_id_reservations(&self, set: &[(Vec<u8>, Option<u64>)]) -> Result<()> {
+        let _ = set;
+        Ok(())
+    }
+}
 
-impl OccBase for RedbKv {}
+impl OccBase for RedbKv {
+    fn keeps_id_reservations(&self) -> bool {
+        true
+    }
+    fn id_reservation(&self, key: &[u8]) -> Result<Option<u64>> {
+        RedbKv::id_reservation(self, key)
+    }
+    fn set_id_reservations(&self, set: &[(Vec<u8>, Option<u64>)]) -> Result<()> {
+        RedbKv::set_id_reservations(self, set)
+    }
+}
+
+/// How many ids past the ones it hands out an id sequence reserves on disk at a time (multi-user
+/// mode): one durable reservation write per this many ids of one sequence. A page body takes about
+/// one id per word occurrence, so a small reserve puts a durable write (under the sequence lock) in
+/// every few page writes; at 1024 that cost about a tenth of the write rate with 16 writers. A crash
+/// skips at most this many ids per sequence (ids are 64-bit).
+const RESERVE_AHEAD: u64 = 65536;
+
+/// One id sequence in memory.
+#[derive(Clone, Copy, Debug)]
+struct Sequence {
+    /// The next id to hand out.
+    next: u64,
+    /// The durable reservation (multi-user mode): no id at or above it was handed out. `None` when
+    /// none is on disk for this key.
+    reserved: Option<u64>,
+}
 
 /// Counts of what the layer did since open (for benchmarks and tests).
 #[derive(Debug, Default)]
@@ -206,17 +278,67 @@ impl OccStats {
 
 #[derive(Default)]
 struct KeyLocks {
-    held: Mutex<HashMap<Vec<u8>, u64>>,
+    table: Mutex<KeyTable>,
     released: Condvar,
     /// How many keys are held, so a read can skip the mutex when none are.
     count: AtomicUsize,
     next_owner: AtomicU64,
 }
 
+/// The held keys and, per busy key, its waiters in arrival order.
+#[derive(Default)]
+struct KeyTable {
+    held: HashMap<Vec<u8>, u64>,
+    /// A key is taken by the first owner in its queue once it is free; a newcomer that finds the
+    /// key held or a queue already waiting joins the back (first come, first served).
+    queued: HashMap<Vec<u8>, VecDeque<u64>>,
+}
+
+impl KeyTable {
+    /// True when `owner` may take `key` now: nobody holds it and nobody waits ahead of `owner`.
+    fn turn(&self, key: &[u8], owner: u64) -> bool {
+        !self.held.contains_key(key)
+            && self
+                .queued
+                .get(key)
+                .is_none_or(|q| q.front().is_none_or(|o| *o == owner))
+    }
+
+    /// Takes `owner` out of `key`'s queue.
+    fn leave(&mut self, key: &[u8], owner: u64) {
+        if let Some(q) = self.queued.get_mut(key) {
+            q.retain(|o| *o != owner);
+            if q.is_empty() {
+                self.queued.remove(key);
+            }
+        }
+    }
+}
+
+fn key_wait_timeout() -> StoreError {
+    StoreError::timeout(
+        "key_wait",
+        "the write waited for a busy key past its deadline; nothing was committed",
+    )
+}
+
 impl KeyLocks {
-    /// Takes every key in `keys`, in order, waiting for each one that another owner holds. With a
+    /// Test only: how many callers wait in `key`'s line right now (a test waits for a waiter to be in
+    /// line before it starts the next one, instead of assuming a sleep was long enough).
+    #[cfg(test)]
+    fn waiting(&self, key: &[u8]) -> usize {
+        let table = self.table.lock().unwrap_or_else(|p| p.into_inner());
+        table.queued.get(key).map_or(0, VecDeque::len)
+    }
+
+    /// Takes every key in `keys`, in order, waiting for each one that another owner holds or that
+    /// earlier callers already wait for: waiters for one key take it in the order they came. With a
     /// deadline, a wait that reaches it ends `timeout` (reason `key_wait`) and gives back every key
     /// this call already took: the guard owns each key from the moment it is taken.
+    ///
+    /// No wait cycle can form: every caller takes its keys in sorted order and holds nothing from
+    /// before the call, so a waiter waits only for owners of keys at or after its own (a holder of
+    /// the key waits for a later key, a waiter ahead of it for the same key).
     fn acquire(
         self: &Arc<Self>,
         keys: &BTreeSet<Vec<u8>>,
@@ -228,46 +350,51 @@ impl KeyLocks {
             owner,
             keys: Vec::with_capacity(keys.len()),
         };
-        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        let mut table = self.table.lock().unwrap_or_else(|p| p.into_inner());
         for key in keys {
-            let mut waited = false;
-            while held.get(key).is_some_and(|o| *o != owner) {
-                waited = true;
-                held = match deadline {
-                    None => self.released.wait(held).unwrap_or_else(|p| p.into_inner()),
-                    Some(at) => {
-                        let now = Instant::now();
-                        if now >= at {
-                            // Release the map before the guard gives back the keys it took.
-                            drop(held);
-                            drop(guard);
-                            return Err(StoreError::timeout(
-                                "key_wait",
-                                "the write waited for a busy key past its deadline; nothing was committed",
-                            ));
+            if table.held.get(key) == Some(&owner) {
+                continue;
+            }
+            if !table.turn(key, owner) {
+                table
+                    .queued
+                    .entry(key.clone())
+                    .or_default()
+                    .push_back(owner);
+                while !table.turn(key, owner) {
+                    table = match deadline {
+                        None => self.released.wait(table).unwrap_or_else(|p| p.into_inner()),
+                        Some(at) => {
+                            let now = Instant::now();
+                            if now >= at {
+                                table.leave(key, owner);
+                                // Release the table before the guard gives back the keys it took.
+                                drop(table);
+                                self.released.notify_all();
+                                drop(guard);
+                                return Err(key_wait_timeout());
+                            }
+                            self.released
+                                .wait_timeout(table, at - now)
+                                .unwrap_or_else(|p| p.into_inner())
+                                .0
                         }
-                        self.released
-                            .wait_timeout(held, at - now)
-                            .unwrap_or_else(|p| p.into_inner())
-                            .0
-                    }
-                };
+                    };
+                }
+                table.leave(key, owner);
+                // A key freed just as the deadline passed is not taken after it; the next waiter is.
+                if deadline.is_some_and(|at| Instant::now() >= at) {
+                    drop(table);
+                    self.released.notify_all();
+                    drop(guard);
+                    return Err(key_wait_timeout());
+                }
             }
-            // A key freed just as the deadline passed is not taken after it.
-            if waited && deadline.is_some_and(|at| Instant::now() >= at) {
-                drop(held);
-                drop(guard);
-                return Err(StoreError::timeout(
-                    "key_wait",
-                    "the write waited for a busy key past its deadline; nothing was committed",
-                ));
-            }
-            if held.insert(key.clone(), owner).is_none() {
-                self.count.fetch_add(1, Ordering::Release);
-                guard.keys.push(key.clone());
-            }
+            table.held.insert(key.clone(), owner);
+            self.count.fetch_add(1, Ordering::Release);
+            guard.keys.push(key.clone());
         }
-        drop(held);
+        drop(table);
         Ok(guard)
     }
 
@@ -276,8 +403,8 @@ impl KeyLocks {
         if self.count.load(Ordering::Acquire) == 0 {
             return false;
         }
-        let held = self.held.lock().unwrap_or_else(|p| p.into_inner());
-        held.contains_key(key)
+        let table = self.table.lock().unwrap_or_else(|p| p.into_inner());
+        table.held.contains_key(key)
     }
 }
 
@@ -289,14 +416,14 @@ struct LockGuard {
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        let mut held = self.locks.held.lock().unwrap_or_else(|p| p.into_inner());
+        let mut table = self.locks.table.lock().unwrap_or_else(|p| p.into_inner());
         for key in &self.keys {
-            if held.get(key) == Some(&self.owner) {
-                held.remove(key);
+            if table.held.get(key) == Some(&self.owner) {
+                table.held.remove(key);
                 self.locks.count.fetch_sub(1, Ordering::Release);
             }
         }
-        drop(held);
+        drop(table);
         self.locks.released.notify_all();
     }
 }
@@ -387,7 +514,9 @@ struct Shared {
     sender: Mutex<Option<Sender<Msg>>>,
     locks: Arc<KeyLocks>,
     /// Next id to hand out per sequence key, once loaded from the record file.
-    sequences: Mutex<HashMap<Vec<u8>, u64>>,
+    sequences: Mutex<HashMap<Vec<u8>, Sequence>>,
+    /// Durable id reservation is on (multi-user mode, `Kv::set_id_reservation`).
+    reserve_ids: AtomicBool,
     /// Snapshot sequences of open write transactions (sequence -> count).
     open: Mutex<BTreeMap<u64, usize>>,
     published: AtomicU64,
@@ -409,6 +538,30 @@ impl Shared {
         *open.entry(version).or_insert(0) += 1;
     }
 
+    /// `Kv::give_back_ids`: newest range first, each goes back only while its sequence's next id
+    /// is still the range's end (no later allocation), so an id held by another write is never
+    /// handed out again. Returns the keys whose every range went back.
+    fn give_back(&self, ranges: &[IdRange]) -> BTreeSet<Vec<u8>> {
+        let mut sequences = self.sequences.lock().unwrap_or_else(|p| p.into_inner());
+        let mut kept: BTreeSet<&[u8]> = BTreeSet::new();
+        for range in ranges.iter().rev() {
+            if kept.contains(range.key.as_slice()) {
+                continue;
+            }
+            match sequences.get_mut(&range.key) {
+                Some(sequence) if sequence.next == range.end => sequence.next = range.first,
+                _ => {
+                    kept.insert(&range.key);
+                }
+            }
+        }
+        ranges
+            .iter()
+            .filter(|r| !kept.contains(r.key.as_slice()))
+            .map(|r| r.key.clone())
+            .collect()
+    }
+
     fn unregister(&self, version: u64) {
         let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(n) = open.get_mut(&version) {
@@ -422,6 +575,46 @@ impl Shared {
     fn oldest_open(&self) -> u64 {
         let open = self.open.lock().unwrap_or_else(|p| p.into_inner());
         open.keys().next().copied().unwrap_or(u64::MAX)
+    }
+}
+
+impl Drop for Shared {
+    /// A clean close (the last handle of the store and of every transaction is gone, the pipeline
+    /// has stopped and never failed, multi-user mode on) gives back the unused part of each reserved id range: a key
+    /// whose committed sequence reached the next id loses its reservation, any other keeps it down
+    /// to the next id (a transaction that ended without committing or writing its counters forward
+    /// still holds the ids below). A reopen then numbers on with no gap. After a failed commit the
+    /// reservations stay as they are: the next open starts above them. Errors are ignored: a
+    /// reservation that stays is only a gap.
+    fn drop(&mut self) {
+        if self.poisoned.load(Ordering::Acquire) || !self.reserve_ids.load(Ordering::Acquire) {
+            return;
+        }
+        let sequences = self.sequences.get_mut().unwrap_or_else(|p| p.into_inner());
+        if sequences.values().all(|s| s.reserved.is_none()) {
+            return;
+        }
+        let Ok((latest, _)) = self.base.versioned_snapshot() else {
+            return;
+        };
+        let mut set = Vec::new();
+        for (key, sequence) in sequences.iter() {
+            let Some(reserved) = sequence.reserved else {
+                continue;
+            };
+            let Ok(stored) = latest.get(key).and_then(|v| decode_u64_be(v.as_deref())) else {
+                return;
+            };
+            if stored.unwrap_or(1) >= sequence.next {
+                set.push((key.clone(), None));
+            } else if reserved != sequence.next {
+                set.push((key.clone(), Some(sequence.next)));
+            }
+        }
+        drop(latest);
+        if !set.is_empty() {
+            let _ = self.base.set_id_reservations(&set);
+        }
     }
 }
 
@@ -509,12 +702,14 @@ impl Pipeline {
         // Each accepted transaction's commit time, in accept order: each is above the one before.
         let mut times: Vec<i64> = Vec::new();
         for req in batch {
-            match self.accept(&req, next, &mut resolved, &mut latest) {
+            let time = clock.as_ref().map(|c| c.time_for(times.last().copied()));
+            match self.accept(&req, next, &mut resolved, &mut latest, time) {
                 Ok(keys) => {
                     touched.extend(keys);
-                    if let Some(clock) = &clock {
+                    if let (Some(clock), Some(time)) = (&clock, time) {
                         let position = CommitPosition::new(next, accepted.len() as u32);
-                        times.push(clock.accept(position, times.last().copied()));
+                        clock.report(position, time);
+                        times.push(time);
                     }
                     accepted.push(req);
                 }
@@ -593,7 +788,7 @@ impl Pipeline {
                         if let (Some(n), Some(v)) = (sequences.get_mut(key), value.as_deref())
                             && let Ok(Some(v)) = decode_u64_be(Some(v))
                         {
-                            *n = (*n).max(v);
+                            n.next = n.next.max(v);
                         }
                     }
                 }
@@ -639,6 +834,7 @@ impl Pipeline {
         next: u64,
         resolved: &mut BTreeMap<Vec<u8>, Option<Vec<u8>>>,
         latest: &mut Option<Box<dyn KvRead + Send>>,
+        time: Option<i64>,
     ) -> Result<Vec<Vec<u8>>> {
         if let Some(key) = self.index.first_conflict(req.snapshot, &req.reads) {
             return Err(conflict(&key));
@@ -663,6 +859,20 @@ impl Pipeline {
                 }
             };
             staged.push((key.clone(), value));
+        }
+        // A commit written under the primary lease (`primary.rs`) is accepted only while its commit time is inside
+        // the lease: judged after the conflict checks (a write that raced a renewal runs again and reads the new
+        // lease end) and before anything of it is staged, on the time it would get.
+        if let Some(fence) = &req.meta.fence {
+            match time {
+                Some(time) => fence.admit(time)?,
+                None => {
+                    return Err(StoreError::new(
+                        STORE_CORRUPT,
+                        "a fenced commit needs the commit clock",
+                    ));
+                }
+            }
         }
         for (key, value) in staged {
             self.index.last_write.insert(key.clone(), next);
@@ -778,6 +988,7 @@ impl OccKv {
             sender: Mutex::new(Some(tx)),
             locks: Arc::new(KeyLocks::default()),
             sequences: Mutex::new(HashMap::new()),
+            reserve_ids: AtomicBool::new(false),
             open: Mutex::new(BTreeMap::new()),
             published: AtomicU64::new(version),
             poisoned: AtomicBool::new(false),
@@ -947,6 +1158,7 @@ impl OccKv {
             meta: CommitMeta::default(),
             locks,
             exclusive,
+            taken: Vec::new(),
         }))
     }
 }
@@ -994,12 +1206,22 @@ impl Kv for OccKv {
         self.begin_exclusive()
     }
 
+    /// An exclusive write still holds the whole writer here (`begin_exclusive`): nothing else
+    /// commits until it ends.
+    fn serializes_explicit_transactions(&self) -> bool {
+        true
+    }
+
     fn version(&self) -> Result<u64> {
         Ok(self.shared.published.load(Ordering::Acquire))
     }
 
     fn occ_stats(&self) -> Option<OccStatsSnapshot> {
         Some(self.shared.stats.snapshot())
+    }
+
+    fn give_back_ids(&self, ranges: &[IdRange]) -> BTreeSet<Vec<u8>> {
+        self.shared.give_back(ranges)
     }
 
     fn enable_commit_log(&self, settings: LogSettings) -> Result<()> {
@@ -1027,6 +1249,11 @@ impl Kv for OccKv {
 
     fn clear_commit_clock(&self) {
         *self.shared.clock.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn set_id_reservation(&self, on: bool) {
+        let on = on && self.shared.base.keeps_id_reservations();
+        self.shared.reserve_ids.store(on, Ordering::Release);
     }
 
     fn set_commit_clock(
@@ -1061,6 +1288,9 @@ struct OccTxn {
     locks: Option<LockGuard>,
     /// Set on an exclusive write: its commit goes here, and dropping it lets the pipeline go on.
     exclusive: Option<SyncSender<Request>>,
+    /// The id ranges `allocate` handed out, oldest first: a commit refused with `write_conflict`
+    /// gives them back (`Shared::give_back`) unless `take_id_ranges` took them out first.
+    taken: Vec<IdRange>,
 }
 
 impl Drop for OccTxn {
@@ -1233,19 +1463,53 @@ impl KvWrite for OccTxn {
                 .sequences
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            let next = match sequences.get(key) {
+            let mut sequence = match sequences.get(key) {
                 Some(n) => *n,
                 None => {
                     // Every allocation goes through this map once the brain is open, so the
-                    // latest committed value is a safe start.
+                    // latest committed value is a safe start, raised to a durable reservation an
+                    // earlier open left (it handed out ids below it that may not have committed).
                     let latest = self.shared.base.versioned_snapshot()?.0;
-                    decode_u64_be(latest.get(key)?.as_deref())?.unwrap_or(1)
+                    let stored = decode_u64_be(latest.get(key)?.as_deref())?.unwrap_or(1);
+                    let reserved = if self.shared.base.keeps_id_reservations() {
+                        self.shared.base.id_reservation(key)?
+                    } else {
+                        None
+                    };
+                    Sequence {
+                        next: stored.max(reserved.unwrap_or(0)),
+                        reserved,
+                    }
                 }
             };
-            sequences.insert(key.to_vec(), next + count);
+            let next = sequence.next;
+            let end = next.checked_add(count).ok_or_else(|| {
+                StoreError::new(STORE_CORRUPT, "an id sequence ran past the largest id")
+            })?;
+            // Multi-user mode: reserve the range on disk before any id in it is handed out, so a
+            // reopen after a crash starts above it. The pipeline never waits on this lock while it
+            // holds the record file's writer, so the reservation's own commit cannot deadlock.
+            if self.shared.reserve_ids.load(Ordering::Acquire)
+                && sequence.reserved.is_none_or(|r| end > r)
+            {
+                let target = end.saturating_add(RESERVE_AHEAD);
+                self.shared
+                    .base
+                    .set_id_reservations(&[(key.to_vec(), Some(target))])?;
+                sequence.reserved = Some(target);
+            }
+            sequence.next = end;
+            sequences.insert(key.to_vec(), sequence);
             next
         };
         let end = first + count;
+        if count > 0 {
+            self.taken.push(IdRange {
+                key: key.to_vec(),
+                first,
+                end,
+            });
+        }
         let op = match self.writes.get(key) {
             Some(Op::Max(m)) => Op::Max((*m).max(end)),
             Some(Op::Put(_) | Op::Delete | Op::Add(_)) => {
@@ -1257,6 +1521,10 @@ impl KvWrite for OccTxn {
         };
         self.writes.insert(key.to_vec(), op);
         Ok(first)
+    }
+
+    fn take_id_ranges(&mut self) -> Vec<IdRange> {
+        std::mem::take(&mut self.taken)
     }
 
     fn raise_counter(&mut self, key: &[u8], value: u64) -> Result<()> {
@@ -1424,11 +1692,23 @@ impl KvWrite for OccTxn {
         let result = answer
             .recv()
             .unwrap_or_else(|_| Err(StoreError::new(STORE_CLOSED, "the brain is closing")));
+        // A commit the pipeline refused for a conflict wrote nothing, so its ids can go to the run
+        // again (see "Id sequences"). An exclusive write never conflicts.
+        if let Err(error) = &result
+            && error.code == WRITE_CONFLICT
+            && !this.taken.is_empty()
+        {
+            this.shared.give_back(&std::mem::take(&mut this.taken));
+        }
         // Locks are released only after the commit is durable (or refused).
         drop(this.locks.take());
         result
     }
 }
+
+#[cfg(test)]
+#[path = "occ_kv_fairness_tests.rs"]
+mod key_lock_fairness_tests;
 
 #[cfg(all(test, feature = "sim"))]
 mod sim_seam_tests {

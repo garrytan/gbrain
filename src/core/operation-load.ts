@@ -10,11 +10,13 @@
  * that later loads operations.ts sees the same objects in the same state.
  */
 import { MULTIUSER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/forwarded-names.ts';
-import { rustMultiuserFromEnv } from './rust-engine/multiuser-switch.ts';
+import { brainMultiuserOf } from './rust-engine/brain-multiuser.ts';
+import { claimedAuth, finishRemoteWholeOperation, remoteWholeOperation, remoteWholeOperationForm, servedMultiuserClient } from './rust-engine/served/remote-whole-ops.ts';
 import type { Operation } from './ops/contract.ts';
 import { withOutputRedaction } from './search/output-redaction.ts';
 import { withEngineScope } from './engine-scope.ts';
 import { isRemoteCaller, withRemoteCaller } from './remote-caller.ts';
+import { currentMemberClaim, memberClaimOf, withMemberClaim } from './member-claim.ts';
 import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
@@ -107,6 +109,7 @@ const OP_AREAS: Record<string, string> = {
   // v0.47 open-loop engine (google source kind)
   open_loops: 'loops', loops_close: 'loops', loops_mute: 'loops', loops_unmute: 'loops',
   household_due: 'household', household_add: 'household', household_mark: 'household', household_replace: 'household',
+  correct: 'correct', // C2 standing rules (ops/correct.ts)
   learned: 'insights', learned_keep: 'insights', learned_undo: 'insights', // nightly learning ledger (ops/learned.ts)
   questions_pin: 'questions', questions_list: 'questions', questions_status: 'questions', questions_refresh: 'questions', questions_unpin: 'questions', // C4
   // insight / signal reads
@@ -129,7 +132,7 @@ const OP_AREAS: Record<string, string> = {
   // action ledger (what agents did outside the brain, with evidence)
   log_action: 'action-ledger', ledger: 'action-ledger',
   // first-session suggestion (onboarding PR 2)
-  onboarding_status: 'onboarding', onboarding_off: 'onboarding',
+  onboarding_status: 'onboarding', onboarding_off: 'onboarding', propose_jobs: 'onboarding', propose_decide: 'onboarding',
 };
 
 const finalized = new WeakSet<Operation>();
@@ -162,19 +165,39 @@ export function finalizeOperation(op: Operation): void {
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
   const handler = withNormalizedSlugParams(op,
     withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }));
-  const scoped: Operation['handler'] = (ctx, params) => withEngineScope(ctx.engine,
-    () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
+  // A remote caller's engine calls carry its member claim (member-claim.ts; an outer claim wins), so a brain server
+  // narrows a served read to the caller's own sources (rust-engine/served/remote-arg-scope.ts).
+  const scoped: Operation['handler'] = (ctx, params) => withEngineScope(ctx.engine, () => {
+    const remote = isRemoteCaller() || ctx.remote !== false;
+    const run = () => handler(ctx, params);
+    return withRemoteCaller(remote, remote ? () => withMemberClaim(currentMemberClaim() ?? memberClaimOf(ctx), run) : run);
+  });
   // Multi-user Rust: a trusted local client of the brain's owner sends these writes whole (owner-ipc/forwarded-names.ts).
-  op.handler = MULTIUSER_FORWARDED_OPERATIONS.has(op.name) ? forwardedToOwner(op.name, scoped) : scoped;
+  const local = MULTIUSER_FORWARDED_OPERATIONS.has(op.name) ? forwardedToOwner(op.name, scoped) : scoped;
+  // Multi-user Rust, served client: a remote caller's write crosses whole (rust-engine/served/remote-whole-ops.ts).
+  op.handler = remoteWholeOperation(op.name) ? remoteToServer(op.name, local) : local;
 }
 
 /** The handler, sent whole to the Rust owner when this process is its trusted local client in multi-user mode. */
 function forwardedToOwner(name: string, scoped: Operation['handler']): Operation['handler'] {
   return async (ctx, params) => {
-    if ((ctx.engine?.kind as string) !== 'rust' || ctx.remote !== false || isRemoteCaller() || !rustMultiuserFromEnv()) return scoped(ctx, params);
+    // The brain's own answer (RustEngine.brainMultiuser: the owner's, for its client), so a brain on only through its
+    // config row forwards exactly as one on through the environment switch.
+    if ((ctx.engine?.kind as string) !== 'rust' || ctx.remote !== false || isRemoteCaller() || !brainMultiuserOf(ctx.engine)) return scoped(ctx, params);
     const { forwardOwnerOperation } = await import('./rust-engine/owner-ipc/whole-op.ts');
     const forwarded = await forwardOwnerOperation(ctx, name, params);
     return forwarded ? forwarded.result : scoped(ctx, params);
+  };
+}
+
+/** The handler, sent whole to the brain server when a remote caller runs it on a served client of a multi-user server. */
+function remoteToServer(name: string, local: Operation['handler']): Operation['handler'] {
+  return async (ctx, params) => {
+    const remote = ctx.remote !== false || isRemoteCaller();
+    if ((ctx.engine?.kind as string) !== 'rust' || !remote || ctx.dryRun || !servedMultiuserClient(ctx.engine)
+      || !remoteWholeOperationForm(name, params, claimedAuth(ctx))) return local(ctx, params);
+    const { forwardRemoteWholeOperation } = await import('./rust-engine/owner-ipc/whole-op.ts');
+    return finishRemoteWholeOperation(name, ctx, (await forwardRemoteWholeOperation(ctx, name, params)).result);
   };
 }
 

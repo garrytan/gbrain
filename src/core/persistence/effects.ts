@@ -42,6 +42,7 @@ import { isSourceDbOnlySlug } from './source-storage.ts';
 import { advanceEffectCursor, claimCoalescedGitEffects, claimPersistenceEffect, completeEffect, effectClaimStamp, effectClaimKeeper, failEffect, hasRearmableTargets, mirrorGates, parkEffect, rearmWithheldTargets, renewPersistenceEffectClaim, requeueEffect, retryBusyEffect, retryEffect, singleFileGitEffect, type MirrorGate } from './effect-journal.ts';
 import { guardEffectSource, recoverEffectPublication, reserveEffectRecovery } from './effect-recovery.ts';
 import { commitGitTargets, DURABILITY_NOT_ENABLED, gitRootAhead, publishGitEffect, pushGitRoot, type GitEffectOwner } from './effect-git.ts';
+import { gitDiagnosticOf, type GitDiagnostic } from './git-diagnostic.ts';
 import { retryIndexLockParks } from './effect-retry.ts';
 import { assertSegmentedMirrorGate, resumeGatedMirrors } from './segmented-mirror-gate.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
@@ -116,9 +117,7 @@ export async function selectedEffectPage(engine: BrainEngine, effect: Persistenc
   let slug = effect.data.slug;
   if (effect.data.source_scan || effect.kind === 'withdrawal-mirror') {
     // The slug order never reaches output: ORDER BY and `slug>$2` both use the default collation, so they agree and the cursor pages through every slug once.
-    const [row] = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND ($2::text IS NULL OR slug>$2) ORDER BY slug LIMIT 1',
-      [effect.source_id, effect.data.after_slug ?? null]);
-    slug = row?.slug;
+    slug = await (await engine.persistenceUpkeepStore()).nextScanSlug(effect.source_id, effect.data.after_slug ?? null) ?? undefined;
   }
   if (!slug) return null;
   return engine.readPageSnapshot(slug, { sourceId: effect.source_id, includeDeleted: true });
@@ -163,9 +162,7 @@ export function __setEffectRenewalIntervalForTests(ms: number | null): () => voi
 export function effectRenewalInterval(): number { return effectRenewalIntervalMs; }
 
 async function recordSkippedTarget(engine: BrainEngine, effect: PersistenceEffect, target: SkippedTarget): Promise<void> {
-  await engine.executeRaw(`UPDATE persistence_effects SET data=jsonb_set(data,'{skipped}',COALESCE(data->'skipped','[]'::jsonb)||$3::text::jsonb)
-    WHERE id=$1 AND execution_token=$2::uuid AND jsonb_array_length(COALESCE(data->'skipped','[]'::jsonb))<$4`,
-  [effect.id, effect.execution_token, JSON.stringify([target]), SKIPPED_TARGET_LIMIT]);
+  await (await engine.persistenceUpkeepStore()).recordSkippedTarget(effect.id, effect.execution_token, JSON.stringify([target]), SKIPPED_TARGET_LIMIT);
 }
 
 /** Record a scan target as skipped and move past it without writing the page or its file. */
@@ -666,9 +663,9 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
   // Source replacement is final only without recovery. Unknown physical bytes
   // retain their record and continue to block this root for explicit repair.
   if (code === 'source_changed' && !effect.recovery) {
-    const [current] = await engine.executeRaw<{ recovering: boolean }>('SELECT recovery IS NOT NULL AS recovering FROM persistence_effects WHERE id=$1', [effect.id]);
-    const [source] = await engine.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1', [effect.source_id]);
-    if (!current?.recovering && (!source || source.archived || source.incarnation !== effect.source_incarnation)) { await failEffect(engine, effect, code); return; }
+    const recovering = await (await engine.persistenceUpkeepStore()).effectRecovering(effect.id);
+    const source = await engine.readSourceMembership(effect.source_id);
+    if (!recovering && (!source || source.archived || source.incarnation !== effect.source_incarnation)) { await failEffect(engine, effect, code); return; }
   }
   if (effect.kind === 'embedding') {
     if (error instanceof EmbeddingDisabledError || error instanceof EmbeddingCredentialError || code === 'embedding_unconfigured') {
@@ -717,8 +714,8 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
     derived.counted.push({ effect, code: failureCode });
     return;
   }
-  const [current] = await engine.executeRaw<{ recovering: boolean }>('SELECT recovery IS NOT NULL AS recovering FROM persistence_effects WHERE id=$1', [effect.id]);
-  if (current?.recovering) { await retryEffect(engine, effect, code, 30_000); return; }
+  const recovering = await (await engine.persistenceUpkeepStore()).effectRecovering(effect.id);
+  if (recovering) { await retryEffect(engine, effect, code, 30_000); return; }
   // GBRA-133: a target a .gitignore rule excludes fails the same way on every attempt; it parks at once, naming the rule.
   if (code === 'git_target_ignored') { await parkEffectTarget(engine, effect, code, target, (error as OperationError).detail); return; }
   // A retried parked target has exactly one authorized attempt; otherwise the
@@ -726,12 +723,18 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
   const prior = target !== undefined && effect.data.retry_slugs?.includes(target) ? PARK_AFTER_FAILURES - 1
     : effect.data.failing_target === target ? effect.data.target_failures ?? 0 : 0;
   const failures = prior + 1;
+  // The failed step and its reason code replace any earlier one, so a later failure never shows an old cause.
+  const { last_error: _stale, ...data } = effect.data;
+  const lastError = lastErrorOf(error);
   if (failures < PARK_AFTER_FAILURES) {
-    await requeueEffect(engine, effect, { ...effect.data, target_failures: failures, ...(target === undefined ? {} : { failing_target: target }) }, code, 30_000);
+    await requeueEffect(engine, effect, { ...data, target_failures: failures, ...(target === undefined ? {} : { failing_target: target }), ...(lastError ? { last_error: lastError } : {}) }, code, 30_000);
     return;
   }
-  await parkEffectTarget(engine, effect, code, target);
+  await parkEffectTarget(engine, { ...effect, data }, code, target, undefined, lastError);
 }
+
+/** The failed step's diagnostic as the effect stores it (`data.last_error`, and on a parked entry); none for other errors. */
+const lastErrorOf = (error: unknown) => gitDiagnosticOf(error);
 
 /** Effects whose work is derived from a committed page: they count failures without a target and end terminal at the cap. */
 const DERIVED_KINDS: readonly string[] = ['links', 'facts-backstop'];
@@ -770,10 +773,10 @@ const DEPENDENCY_CODES = ['publish_secret_rebuild_unbounded', 'recovery_required
  * or a failure outside any target, parks the whole effect. Parked work stays
  * retained until `gbrain sources writer retry-effects` authorizes another attempt.
  */
-async function parkEffectTarget(engine: BrainEngine, effect: PersistenceEffect, code: string, target: string | undefined, rule?: string): Promise<void> {
+async function parkEffectTarget(engine: BrainEngine, effect: PersistenceEffect, code: string, target: string | undefined, rule?: string, lastError?: GitDiagnostic): Promise<void> {
   const { target_failures: _failures, failing_target: _target, retry_slugs: retrying = [], ...data } = effect.data;
   const scanning = target !== undefined && (targetedWithdrawalEffect(effect) || effect.data.source_scan === true);
-  const parked = [...(effect.data.parked ?? []), { ...(target ?? effect.data.slug ? { slug: target ?? effect.data.slug } : {}), error_code: code, ...(rule ? { rule } : {}) }];
+  const parked = [...(effect.data.parked ?? []), { ...(target ?? effect.data.slug ? { slug: target ?? effect.data.slug } : {}), error_code: code, ...(rule ? { rule } : {}), ...(lastError ? { last_error: lastError } : {}) }];
   if (!scanning) { await parkEffect(engine, effect, { ...data, ...(retrying.length ? { retry_slugs: retrying } : {}), parked }); return; }
   const remaining = retrying.filter(slug => slug !== target);
   // An embedding scan's next page starts with a full attempt budget, as when the cursor advances.
@@ -990,11 +993,15 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       const pending = unpushed.get(binding.local_path) ?? { binding, items: [] };
       // #7089: an absent target whose removal an earlier attempt committed (its push failed) joins the push like an
       // unchanged one while the root is ahead of its upstream; on a root that is not ahead it completes without a push.
-      const ahead = [...outcomes.values()].some(outcome => !(outcome instanceof OperationError) && outcome.reason === 'target_absent')
-        && await gitRootAhead(binding.local_path, opts.signal);
+      // GCH-03: a probe that cannot answer holds only the absent targets (as a push hold); every other target keeps its own outcome.
+      let ahead = false, probeError: unknown = null;
+      if ([...outcomes.values()].some(outcome => !(outcome instanceof OperationError) && outcome.reason === 'target_absent')) {
+        try { ahead = await gitRootAhead(binding.local_path, opts.signal); } catch (error) { probeError = error; }
+      }
       for (const { effect, path, attempt } of targets) {
         const outcome = outcomes.get(path)!;
         if (outcome instanceof OperationError) await recordFailure(engine, effect, outcome, opts.signal, attempt.target);
+        else if (outcome.reason === 'target_absent' && probeError) await recordFailure(engine, effect, probeError, opts.signal, attempt.target);
         else if (outcome.reason === 'target_absent' && !ahead) await completeEffect(engine, effect, outcome);
         else pending.items.push({ effect, outcome: commits.has(path) ? { ...outcome, commit: commits.get(path) } : outcome, target: attempt.target });
       }
@@ -1134,3 +1141,6 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
   }
   return attempted;
 }
+
+/** @internal Test seam: the failure and skipped-target steps of an effect attempt, for the step-level parity cases. */
+export const __effectFailureStepsForTests = { recordFailure, recordSkippedTarget };

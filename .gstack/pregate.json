@@ -84,6 +84,9 @@
     "scripts/postgres-arm-weights-postgres-only.json": [
       "test/scripts/postgres-unit-arms.test.ts"
     ],
+    "scripts/*-weights.json": [
+      "test/scripts/mine-shard-weights.test.ts"
+    ],
     "scripts/*-weights.metadata.json": [
       "test/scripts/mine-shard-weights.test.ts"
     ],
@@ -546,6 +549,15 @@
       ],
       "pattern": "^\\$2::uuid,claim_expires_at=now\\(\\)\\+\\(\\$3::double precision\\*interval '1 millisecond'\\),$",
       "reason": "a SQL column assignment, `execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),` in CLAIM_STAMP_SQL (the persistence journal's claim statement): a parameter placeholder and a cast, never a credential value; for the RP2 landing (rust-engine/land-rp2)"
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/fixtures/goldens/doctor/hot-checks-pglite-json.json",
+        "test/fixtures/goldens/doctor/hot-checks-postgres-json.json"
+      ],
+      "pattern": "^fences/deterministic\",$",
+      "reason": "doctor golden: a page slug key, `\"key\": \"fences/deterministic\",`, never a credential"
     }
   ]
 }

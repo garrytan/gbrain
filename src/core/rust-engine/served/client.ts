@@ -25,11 +25,12 @@ import { schemaVersionSeen } from '../../migrate-pending.ts';
 import { readDeadline } from '../../read-deadline.ts';
 import { currentStatementDeadline } from '../../statement-deadline.ts';
 import { callerAccessRecord } from '../../search/private-visibility.ts';
+import { currentMemberClaim } from '../../member-claim.ts';
 import { decodeError, decodeValue, encodeError, encodeValue, OwnerIpcEncodeError, type Wire } from '../owner-ipc/codec.ts';
 import {
   OWNER_IPC_VERSION_V3, SERVED_SERVER_CAPS, comparePositions, frameLine, readFrames, type CommitPositionWire, type OwnerHello,
 } from '../owner-ipc/protocol.ts';
-import { OWNER_IPC_CALLBACK_KEYS, OWNER_IPC_REMOTE_READS, ownerCallCancelled, ownerCallTimeout, ownerIpcProtocol, ownerIpcRefusal } from '../owner-ipc/routes.ts';
+import { OWNER_IPC_CALLBACK_KEYS, OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES, ownerCallCancelled, ownerCallTimeout, ownerIpcProtocol, ownerIpcRefusal } from '../owner-ipc/routes.ts';
 import type { OwnerConnection } from '../owner-ipc/client.ts';
 import { callerIsRemote } from '../owner-ipc/client.ts';
 import { encodeLengthFrame, extractTail, readLengthFrames, restoreTail, byteBudget, SERVED_MAX_FRAME_BYTES } from './framing.ts';
@@ -37,6 +38,8 @@ import { servedGone, servedUnreachable } from './errors.ts';
 import { opError } from '../../ops/contract.ts';
 import { grouperTableOf } from '../owner-ipc/client.ts';
 import { currentReadPosition } from './read-position.ts';
+import { HELD_ROW_HOOK, HELD_ROW_TAG } from '../owner-ipc/held-row.ts';
+import { remoteWholeOperationCall } from './remote-whole-ops.ts';
 
 const DEFAULT_BUSY_BUDGET_MS = 60_000;
 const DEFAULT_RECONNECT_MS = 10_000;
@@ -83,7 +86,7 @@ export interface ServedConnection extends OwnerConnection {
   /** Sends one call or whole operation; `txn` binds it to an open transaction (served/transaction.ts). */
   request(kind: 'call' | 'fn', member: string, args: unknown[], opts?: { txn?: string }): Promise<unknown>;
   /** Sends a transaction frame and resolves with its value (a transaction id for `begin`). */
-  txn(op: 'begin' | 'commit' | 'rollback', opts: { txn?: string; readOnly?: boolean }): Promise<unknown>;
+  txn(op: 'begin' | 'commit' | 'rollback', opts: { txn?: string; readOnly?: boolean; rerunOf?: string }): Promise<unknown>;
   /** Builds the engine-shaped proxy of a transaction the server holds (set by served/transaction.ts). */
   txProxy?: (ref: string) => unknown;
 }
@@ -145,6 +148,7 @@ function encodeCallArgs(args: unknown[], member: string, caps: ReadonlySet<strin
     onFunction: (fn, path): Wire => {
       const table = grouperTableOf(fn);
       if (table) return { $t: 'fn', grouper: table };
+      if (fn === HELD_ROW_HOOK) return HELD_ROW_TAG; // a job policy's decide hook stays here (owner-ipc/held-row.ts)
       const key = String(callbacks.size);
       callbacks.set(key, fn as (...a: unknown[]) => unknown);
       if (OWNER_IPC_CALLBACK_KEYS.has(lastKey(path))) return { $t: 'fn', k: key };
@@ -422,7 +426,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
   const request = (kind: 'call' | 'fn', member: string, args: unknown[], ropts: { txn?: string } = {}): Promise<unknown> => {
     const remote = callerIsRemote();
     // The same refusal a local second process gives, before anything is sent; the server checks again on its side.
-    if (remote && (kind === 'fn' || !OWNER_IPC_REMOTE_READS.has(member)) && !ropts.txn) {
+    if (remote && !remoteWholeOperationCall(kind, member, args) && !(kind === 'call' && OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) && (kind === 'fn' || !OWNER_IPC_REMOTE_READS.has(member)) && !ropts.txn) {
       return Promise.reject(ownerIpcRefusal(member, kind === 'fn' ? 'a remote caller\'s whole operation is not sent to the brain owner' : 'a remote caller\'s write is not sent to the brain owner'));
     }
     if (closedByUser) return Promise.reject(servedGone(member, false));
@@ -442,6 +446,8 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
     const { deadlineAt, readDeadlineAt } = callDeadline();
     const record = callerAccessRecord();
     const scope = callerScope();
+    // A remote side write names the client it is for (member-claim.ts); the server checks the write against it.
+    const claim = remote ? currentMemberClaim() : null;
     // Read-your-writes (I-2): a token the caller holds (read-position.ts) goes with the call; only a server with positions reads it.
     const minPosition = caps.has('positions') ? currentReadPosition() : undefined;
     const frame: Record<string, unknown> = {
@@ -451,15 +457,17 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
       ...(readDeadlineAt !== undefined ? { read_deadline_at: readDeadlineAt } : {}),
       ...(record ? { access: encodeValue(record) } : {}),
       ...(scope ? { scope } : {}),
+      ...(claim ? { claim } : {}),
       ...(minPosition ? { min_position: minPosition } : {}),
     };
     return send(frame, member, callbacks, ropts.txn, signals, deadlineAt);
   };
 
-  const txn = (op: 'begin' | 'commit' | 'rollback', topts: { txn?: string; readOnly?: boolean }): Promise<unknown> => {
+  const txn = (op: 'begin' | 'commit' | 'rollback', topts: { txn?: string; readOnly?: boolean; rerunOf?: string }): Promise<unknown> => {
     if (closedByUser) return Promise.reject(servedGone('transaction', false));
     const id = nextId++;
-    const frame = { t: 'txn', id, op, ...(topts.txn ? { txn: topts.txn } : {}), ...(topts.readOnly ? { read_only: true } : {}) };
+    const frame = { t: 'txn', id, op, ...(topts.txn ? { txn: topts.txn } : {}), ...(topts.readOnly ? { read_only: true } : {}),
+      ...(topts.rerunOf ? { rerun_of: topts.rerunOf } : {}) };
     return send(frame, 'transaction', new Map(), topts.txn ?? (op === 'begin' ? 'begin' : undefined), new Set(), undefined);
   };
 

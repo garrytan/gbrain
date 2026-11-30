@@ -1,4 +1,4 @@
-//! The write trust context: the store's stand-in for the nine transaction-local settings PGLite's
+//! The write trust context: the store's stand-in for the ten transaction-local settings PGLite's
 //! trust triggers, write attribution triggers and fence reads read with `current_setting(name, true)`.
 //!
 //! | Setting | Read as |
@@ -31,7 +31,7 @@
 //! refused when it is set (`invalid_argument`), with the context unchanged: a tier or promotion
 //! name that is no tier (PGLite raises `22023` in the stamp trigger, and the fence read ranks it 0),
 //! a `write_origin` that is not JSON (PGLite raises at `::jsonb` in the trigger), and a setting
-//! name outside the nine (the engine routes no other name here). TypeScript sets none of these. A
+//! name outside the ten (the engine routes no other name here). TypeScript sets none of these. A
 //! `write_request` that is not a UUID is kept as set, as `set_config` keeps it; the page, version,
 //! fact, take and timeline writes refuse it, as the attribution triggers raise at their `::uuid`
 //! cast ([`WriteAttribution::refuse_request_not_uuid`]).
@@ -66,9 +66,11 @@ pub const WRITE_REQUEST: &str = "gbrain.write_request";
 pub const WRITE_PRINCIPAL_KIND: &str = "gbrain.write_principal_kind";
 /// `gbrain.write_principal_id`.
 pub const WRITE_PRINCIPAL_ID: &str = "gbrain.write_principal_id";
+/// `gbrain.guest_note`: the write request a guest note's publication names (guests/admission.ts).
+pub const WRITE_GUEST_NOTE: &str = "gbrain.guest_note";
 
-/// The nine settings, in the order the module table lists them.
-pub const WRITE_TRUST_SETTINGS: [&str; 9] = [
+/// The ten settings, in the order the module table lists them.
+pub const WRITE_TRUST_SETTINGS: [&str; 10] = [
     WRITE_TRUST_TIER,
     WRITE_ORIGIN,
     WRITE_TRUST_PROMOTION,
@@ -78,6 +80,7 @@ pub const WRITE_TRUST_SETTINGS: [&str; 9] = [
     WRITE_REQUEST,
     WRITE_PRINCIPAL_KIND,
     WRITE_PRINCIPAL_ID,
+    WRITE_GUEST_NOTE,
 ];
 
 /// The actor of one write, as the attribution trigger reads it: each setting with `''` read as
@@ -120,7 +123,7 @@ impl WriteContextSlot {
     }
 }
 
-/// The setting `name` is, or `invalid_argument` when it is none of the nine.
+/// The setting `name` is, or `invalid_argument` when it is none of the ten.
 fn setting(name: &str) -> Result<&'static str> {
     WRITE_TRUST_SETTINGS
         .into_iter()
@@ -165,7 +168,7 @@ fn opened_ids(setting: Option<&str>) -> Vec<u64> {
 
 impl Store {
     /// `applyTransactionSettings(names, values)` for the write trust settings: sets each named
-    /// setting to the value at its index. All or nothing: a name outside the nine, a value the trust
+    /// setting to the value at its index. All or nothing: a name outside the ten, a value the trust
     /// rules refuse, or lists of different lengths is `invalid_argument` and changes nothing.
     pub fn apply_write_trust(&self, names: &[String], values: &[String]) -> Result<()> {
         if names.len() != values.len() {
@@ -189,7 +192,7 @@ impl Store {
     }
 
     /// `readTransactionSettings(names)` for the write trust settings: the text each named setting
-    /// was last set to, in `names` order; `None` where it was never set. A name outside the nine is
+    /// was last set to, in `names` order; `None` where it was never set. A name outside the ten is
     /// `invalid_argument`.
     pub fn read_write_trust(&self, names: &[String]) -> Result<Vec<Option<String>>> {
         let names = names
@@ -237,6 +240,9 @@ impl Store {
             backfill: text(WRITE_TRUST_BACKFILL) == Some("on"),
             keep: TrustTable::keep_list(text(WRITE_TRUST_KEEP)),
             attribution: attribution(&text),
+            // `COALESCE(NULLIF(current_setting('gbrain.guest_note', true), '') = current_setting('gbrain.write_request', true), false)`.
+            guest_note_is_request: text(WRITE_GUEST_NOTE)
+                .is_some_and(|note| !note.is_empty() && text(WRITE_REQUEST) == Some(note)),
         })
     }
 }
@@ -386,15 +392,75 @@ mod tests {
     }
 
     /// C12: with several writers a second transaction begins while the first is open and starts with an empty write
-    /// context, never the first's. Twin of
-    /// `embedded_one_owner_a_second_transaction_waits_for_the_writer_and_starts_with_an_empty_context`; pending on the
-    /// optimistic-transaction lane (`Store::begin_with`), whose adapter lives in `tests/common/mu.rs` and is not
-    /// visible to a unit test.
+    /// context, never the first's; each keeps its own context to its end, and neither leaks into the store afterwards. Twin of
+    /// `embedded_one_owner_a_second_transaction_waits_for_the_writer_and_starts_with_an_empty_context`, on a store with
+    /// multi-user mode on (asserted), where explicit transactions are optimistic and take no writer gate.
     #[test]
-    #[ignore = "multi_writer"]
     fn a_second_transaction_begins_beside_the_first_and_starts_with_an_empty_context_multi_writer()
     {
-        panic!("pending on L1 optimistic transactions: Store::begin_with");
+        use crate::transactions::{TxnMode, TxnOptions};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let s = crate::test_support::mu_store();
+        assert!(
+            s.multiuser(),
+            "the store did not resolve multi-user mode on"
+        );
+        let tier = strings(&[WRITE_TRUST_TIER]);
+        let optimistic = || TxnOptions {
+            mode: TxnMode::Optimistic,
+            ..TxnOptions::default()
+        };
+        let tx1 = s.begin_with(optimistic()).unwrap();
+        tx1.store()
+            .apply_write_trust(&tier, &strings(&["agent_written"]))
+            .unwrap();
+        std::thread::scope(|scope| {
+            let (began, began_rx) = mpsc::channel();
+            let (go_on, go_on_rx) = mpsc::channel::<()>();
+            let (shared, names) = (&s, &tier);
+            let second = scope.spawn(move || {
+                let tx2 = shared.begin_with(optimistic()).unwrap();
+                began
+                    .send(tx2.store().read_write_trust(names).unwrap())
+                    .unwrap();
+                go_on_rx.recv().unwrap();
+                tx2.store()
+                    .apply_write_trust(names, &strings(&["operator_curated"]))
+                    .unwrap();
+                let own = tx2.store().read_write_trust(names).unwrap();
+                tx2.commit().unwrap();
+                own
+            });
+            // The second transaction begins while the first is still open (it is not held off), and its context is empty.
+            assert_eq!(
+                began_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("a second transaction did not begin while the first was open"),
+                vec![None],
+                "the second transaction started with the first's write context"
+            );
+            // The first still has its own context, untouched by the second's start.
+            assert_eq!(
+                tx1.store().read_write_trust(&tier).unwrap(),
+                vec![Some("agent_written".to_string())]
+            );
+            go_on.send(()).unwrap();
+            assert_eq!(
+                second.join().unwrap(),
+                vec![Some("operator_curated".to_string())],
+                "the second transaction did not keep its own context"
+            );
+            // The second ended; the first's context is still its own.
+            assert_eq!(
+                tx1.store().read_write_trust(&tier).unwrap(),
+                vec![Some("agent_written".to_string())],
+                "the second transaction's context leaked into the first"
+            );
+            tx1.commit().unwrap();
+        });
+        assert_eq!(s.read_write_trust(&tier).unwrap(), vec![None]);
     }
 
     #[test]
@@ -428,6 +494,7 @@ mod tests {
                 "0B9C4F0E-1A2B-4C3D-8E4F-5A6B7C8D9E01",
                 "application",
                 "host:test",
+                "",
             ]),
         )
         .unwrap();
@@ -452,8 +519,26 @@ mod tests {
                     principal_kind: Some("application".into()),
                     principal_id: Some("host:test".into()),
                 },
+                guest_note_is_request: false,
             }
         );
+        // `gbrain.guest_note` names this write's request, as text (the trigger compares the two settings as set): the
+        // write publishes a guest note. The lower-case spelling of the same UUID is not the same text.
+        s.apply_write_trust(
+            &strings(&[WRITE_GUEST_NOTE]),
+            &strings(&["0b9c4f0e-1a2b-4c3d-8e4f-5a6b7c8d9e01"]),
+        )
+        .unwrap();
+        assert!(!s.write_trust().unwrap().guest_note_is_request);
+        s.apply_write_trust(
+            &strings(&[WRITE_GUEST_NOTE]),
+            &strings(&["0B9C4F0E-1A2B-4C3D-8E4F-5A6B7C8D9E01"]),
+        )
+        .unwrap();
+        assert!(s.write_trust().unwrap().guest_note_is_request);
+        s.apply_write_trust(&strings(&[WRITE_GUEST_NOTE]), &strings(&["another"]))
+            .unwrap();
+        assert!(!s.write_trust().unwrap().guest_note_is_request);
         assert_eq!(
             s.read_write_trust(&strings(&[WRITE_REQUEST])).unwrap(),
             vec![Some("0B9C4F0E-1A2B-4C3D-8E4F-5A6B7C8D9E01".to_string())]

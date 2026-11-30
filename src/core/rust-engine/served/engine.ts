@@ -22,7 +22,7 @@ import { connectServed, type ServedConnection } from './client.ts';
 import { SERVED_TXN_CONFLICT_REASON, servedTransactionContention } from './errors.ts';
 import { recordHeldPageKeys, type HeldPageKeys } from '../../page-state/guards.ts';
 import type { PageKey } from '../../page-state/types.ts';
-import { SERVED_BRAIN_CALL, SERVED_STORE_CALL, STORE_RETURNING_MEMBERS, registerServedBrain, unregisterServedBrain } from './store-returning.ts';
+import { SERVED_BRAIN_CALL, SERVED_STORE_CALL, SERVED_STORE_KEYS, STORE_RETURNING_MEMBERS, registerServedBrain, registerServedConnection, unregisterServedBrain, unregisterServedConnection } from './store-returning.ts';
 
 export const RUST_SERVER_URL_ENV = 'GBRAIN_RUST_SERVER_URL';
 export const RUST_SERVER_TOKEN_ENV = 'GBRAIN_RUST_SERVER_TOKEN';
@@ -67,15 +67,30 @@ function brainProxy(connection: ServedConnection, ref: string | undefined): obje
   });
 }
 
-function storeProxy(connection: ServedConnection, member: string, ref: string | undefined): object {
-  return new Proxy({}, {
-    get: (_target, prop) => {
-      if (typeof prop !== 'string' || prop === 'then') return undefined;
-      return (...args: unknown[]) => ref
-        ? connection.request('call', `${member}.${prop}`, args, { txn: ref })
-        : connection.request('fn', SERVED_STORE_CALL, [member, prop, args]);
-    },
-  });
+/** The method names of each store-returning member, kept on its connection (they do not change while it lives). */
+const STORE_KEYS: unique symbol = Symbol('gbrain.served-store-keys') as never;
+
+/**
+ * The store a member returns, on a served client: an object with the owner store's method names as its own keys (so a
+ * spread or a wrapper keeps every method), each crossing as `<member>.<method>` inside a transaction, or as the whole
+ * operation `servedStoreCall` on the engine itself.
+ */
+async function servedStore(connection: ServedConnection, member: string, ref: string | undefined): Promise<object> {
+  const holder = connection as unknown as { [STORE_KEYS]?: Map<string, Promise<string[]>> };
+  const perMember = holder[STORE_KEYS] ??= new Map();
+  let keys = perMember.get(member);
+  if (!keys) {
+    keys = connection.request('fn', SERVED_STORE_KEYS, [member]) as Promise<string[]>;
+    perMember.set(member, keys);
+    keys.catch(() => perMember.delete(member));
+  }
+  const store: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
+  for (const prop of await keys) {
+    store[prop] = (...args: unknown[]) => (ref
+      ? connection.request('call', `${member}.${prop}`, args, { txn: ref })
+      : connection.request('fn', SERVED_STORE_CALL, [member, prop, args])) as Promise<unknown>;
+  }
+  return store;
 }
 
 /**
@@ -102,7 +117,7 @@ function transactionHandle(engine: object, connection: ServedConnection, ref: st
             return value;
           }
         : STORE_RETURNING_MEMBERS.has(member)
-          ? async () => storeProxy(connection, member, ref)
+          ? () => servedStore(connection, member, ref)
         : route === 'refuse'
           ? () => Promise.reject(ownerIpcRefusal(member, 'reserved connections and engine callbacks do not cross the connection to the brain server'))
           : (...args: unknown[]) => connection.request('call', member, args, { txn: ref });
@@ -121,13 +136,21 @@ async function runTransaction<T>(engine: object, connection: ServedConnection, f
   opts: TransactionOptions | undefined, parent?: string, parentHeld: HeldPageKeys | null = null): Promise<T> {
   // A savepoint's lost commit is its top-level transaction's: only the top level runs the callback again.
   if (parent !== undefined) return runTransactionOnce(engine, connection, fn, opts, parent, parentHeld);
-  // One transaction, not a list of items: only a lost commit runs it again; every other failure is the answer.
+  // One transaction, not a list of items: only a lost commit runs it again; every other failure is the answer. A rerun
+  // names the run it repeats, so the server starts it with that run's lost keys and age and it keeps its place in line,
+  // as a rerun in process does (optimistic-transaction.ts); a fresh age each time would lose to every younger writer.
+  const runRef: { begun?: string } = {};
   for (let attempt = 1; ; attempt++) {
-    const outcome = await runTransactionOnce(engine, connection, fn, opts, parent, parentHeld)
+    const rerunOf = runRef.begun;
+    runRef.begun = undefined;
+    const outcome = await runTransactionOnce(engine, connection, fn, opts, parent, parentHeld, { rerunOf, begun: runRef })
       .then(value => ({ value }), (error: unknown) => ({ error }));
     if (!('error' in outcome)) return outcome.value;
     if (!lostCommit(outcome.error)) throw outcome.error;
     if (attempt > SERVED_TRANSACTION_RETRIES) throw servedTransactionContention(attempt);
+    // A run over the wire holds its snapshot for round trips, so writers that lost together would meet again at once:
+    // wait a random, growing pause first (up to 5, 10, 20 ... 160 ms), so the next run starts after the winner's commit.
+    await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(5 * 2 ** (attempt - 1), 160)));
   }
 }
 
@@ -142,9 +165,12 @@ function lostCommit(error: unknown): boolean {
 }
 
 async function runTransactionOnce<T>(engine: object, connection: ServedConnection, fn: (tx: BrainEngine) => Promise<T>,
-  opts: TransactionOptions | undefined, parent?: string, parentHeld: HeldPageKeys | null = null): Promise<T> {
+  opts: TransactionOptions | undefined, parent?: string, parentHeld: HeldPageKeys | null = null,
+  rerun?: { rerunOf?: string; begun: { begun?: string } }): Promise<T> {
   if (opts?.signal?.aborted) throw opError('cancelled', 'The transaction was cancelled before it began; nothing was written.', 'Retry the transaction.', { detail: 'member=transaction via=served' });
-  const ref = String(await connection.txn('begin', { ...(parent ? { txn: parent } : {}), ...(opts?.readOnly ? { readOnly: true } : {}) }));
+  const ref = String(await connection.txn('begin', { ...(parent ? { txn: parent } : {}), ...(opts?.readOnly ? { readOnly: true } : {}),
+    ...(rerun?.rerunOf ? { rerunOf: rerun.rerunOf } : {}) }));
+  if (rerun) rerun.begun.begun = ref;
   const tx = transactionHandle(engine, connection, ref, parentHeld);
   let value: T;
   try { value = await fn(tx); }
@@ -152,7 +178,12 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
     await connection.txn('rollback', { txn: ref }).catch(() => undefined);
     throw error;
   }
-  await connection.txn('commit', { txn: ref });
+  const committedAt = await connection.txn('commit', { txn: ref });
+  // A committed transaction's own handle answers the position it committed at, also after it ended, as in process; the
+  // server sends it with the commit reply (null when the brain keeps no commit log or nothing was written).
+  if (missingOnRustOwner(connection.hello, 'lastCommitPosition') === null) {
+    Object.defineProperty(tx, 'lastCommitPosition', { value: async () => committedAt ?? null, writable: true, configurable: true, enumerable: false });
+  }
   // A released savepoint's keys stay held by its parent; a rolled-back one's do not (page-state/guards.ts).
   if (parentHeld) for (const key of (tx as unknown as { _heldPageKeys: HeldPageKeys })._heldPageKeys.keys) parentHeld.keys.add(key);
   return value;
@@ -170,6 +201,7 @@ export async function connectServedEngine(engine: object, target: ServedTarget):
   connection.txProxy = ref => transactionHandle(engine, connection, ref);
   const refusals: string[] = [];
   registerServedBrain(engine, brainProxy(connection, undefined));
+  registerServedConnection(engine, connection);
   // A member the server's engine lacks refuses as the Rust engine in process does, its known stop included.
   for (const member of Object.keys(RECEIPT_STOP_OWNERS)) {
     const missing = missingOnRustOwner(connection.hello, member);
@@ -179,7 +211,7 @@ export async function connectServedEngine(engine: object, target: ServedTarget):
   }
   for (const member of STORE_RETURNING_MEMBERS) {
     if (missingOnRustOwner(connection.hello, member) !== null) continue;
-    Object.defineProperty(record, member, { value: async () => storeProxy(connection, member, undefined), writable: true, configurable: true, enumerable: false });
+    Object.defineProperty(record, member, { value: () => servedStore(connection, member, undefined), writable: true, configurable: true, enumerable: false });
   }
   if (connection.caps.has('txn')) {
     for (const member of ['transaction', 'transactionDirect'] as const) {
@@ -192,6 +224,7 @@ export async function connectServedEngine(engine: object, target: ServedTarget):
   return () => {
     for (const member of ['transaction', 'transactionDirect', ...STORE_RETURNING_MEMBERS, ...refusals]) delete record[member];
     unregisterServedBrain(engine);
+    unregisterServedConnection(engine);
     undo();
   };
 }

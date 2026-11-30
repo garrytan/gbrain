@@ -215,10 +215,18 @@ export const DATE_TOKEN = '(^|[^0-9])([0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9])';
 /** The earliest day a claim date can name. */
 export const EARLIEST = '1900-01-01';
 
+/**
+ * #9886: a date inside a wiki link, a Markdown link destination or right before a quoted title dates a referenced document.
+ * claimDate (facts/bulk-days.ts) tests it as a JavaScript pattern and claimDateSql as a POSIX one; both read this text.
+ * The Rust twin is `dated_claim` (rust/crates/gbrain-store/src/facts/cycle.rs).
+ */
+export const ISO_DATE = '[0-9]{4}-[0-9]{2}-[0-9]{2}';
+export const DATE_IN_REFERENCE = String.raw`\[\[[^\]\r\n]*${ISO_DATE}|\]\((?:[^()\r\n]|\([^()\r\n]*\))*${ISO_DATE}|${ISO_DATE}[ \t]*[「『《“"]`;
+
 /** SQL truth of claimDate(claim, day) returning a date, for a text expression claim and a date expression day. */
 function claimDateSql(claim: string, day: string): string {
   const d = 'x.dates[1]';
-  return `(SELECT CASE WHEN cardinality(x.dates) = 1 AND ${d} >= '${EARLIEST}' AND ${d} < to_char(${day}, 'YYYY-MM-DD')
+  return `(SELECT CASE WHEN cardinality(x.dates) = 1 AND ${claim} !~ '${DATE_IN_REFERENCE}' AND ${d} >= '${EARLIEST}' AND ${d} < to_char(${day}, 'YYYY-MM-DD')
                           AND substr(${d}, 6, 2) BETWEEN '01' AND '12' AND substr(${d}, 9, 2) BETWEEN '01' AND '31'
                      THEN to_char(make_date(substr(${d}, 1, 4)::int, substr(${d}, 6, 2)::int, 1) + (substr(${d}, 9, 2)::int - 1), 'YYYY-MM-DD') = ${d}
                      ELSE false END
@@ -241,6 +249,7 @@ export async function findBulkFactDays(raw: EngineRawRead, sourceIds: string[] |
     ), bulk AS (
       SELECT a.source_id, a.day, count(*) AS n, count(DISTINCT a.entity_slug) AS entities, t.n AS source_facts
         FROM active a JOIN totals t ON t.source_id = a.source_id
+       WHERE a.day IS NOT NULL
        GROUP BY a.source_id, a.day, t.n
       HAVING count(*) >= ${rule.min_facts}::int AND count(*) >= t.n * ${rule.min_share}::float8 AND count(DISTINCT a.entity_slug) >= ${rule.min_entities}::int
     )
@@ -507,7 +516,7 @@ export interface FenceFactCells {
 export async function updateFenceFactCells(raw: EngineRawRead, sourceId: string, id: number | string, cells: FenceFactCells): Promise<void> {
   await raw(
     `UPDATE facts SET kind = $3, visibility = $4, notability = $5, context = $6,
-          valid_from = COALESCE($7::timestamptz, valid_from),
+          valid_from = CASE WHEN $7::timestamptz IS NULL OR valid_from = $7::timestamptz OR date_trunc('second', valid_from) = $7::timestamptz THEN valid_from ELSE $7::timestamptz END,
           valid_until = CASE WHEN $8::boolean THEN $9::timestamptz ELSE valid_until END,
           expired_at = CASE WHEN $10::timestamptz IS NULL THEN NULL ELSE COALESCE(expired_at, $10::timestamptz) END,
           source = $11, confidence = $12,

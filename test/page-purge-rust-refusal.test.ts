@@ -1,18 +1,17 @@
 /**
- * A page purge on a Rust brain refuses before it writes anything.
+ * A page purge on a Rust brain has no stop: delete_page --purge and the retention purge both run whole.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Protects: delete_page --purge and the retention purge on a Rust brain stop at the pre-write check
- *    (persistence/purge-path-members.ts) with the typed `engine_capability_missing` refusal that names the first listed
- *    stop and its owner lane, while the page, its versions, aliases and links, the derived page's label, the purge
- *    tombstones, the origin parks and the journal read exactly as they did before. The refusal is raised with no member
- *    that writes having been called.
+ *  - Protects: delete_page --purge and the retention purge have no stop left on a Rust brain (every member of their
+ *    purge path is served, so purgePathStops lists nothing for either entry point). delete_page --purge removes the page
+ *    and leaves the other page as it was; the retention purge removes the expired tombstone and leaves the kept page as
+ *    it was.
  *  - Regression: the purge went on past the first raw-SQL site, so a refusal that came later (the generation-ledger
  *    scrub, the receipt reads) could land after the page was already deleted.
  *  - Why existing coverage misses it: test/engine-parity/delete-page.test.ts compares only the page and its digest, and
  *    only the first stop; nothing reads the purge rows, parks and journal on Rust.
- *  - Seam: the delete_page operation handler and purgeDeletedPagesCoordinated on the Rust engine, with a proxy that
- *    records the member calls. Needs the Rust addon: skipped without it unless GBRAIN_TEST_RUST_ADDON_REQUIRED=1.
+ *  - Seam: the delete_page operation handler and purgeDeletedPagesCoordinated on the Rust engine. Needs the Rust
+ *    addon: skipped without it unless GBRAIN_TEST_RUST_ADDON_REQUIRED=1.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -21,7 +20,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
-import { PURGE_PATH, purgeEntryName, purgePathStops } from '../src/core/persistence/purge-path-members.ts';
+import { purgePathStops } from '../src/core/persistence/purge-path-members.ts';
 import { openRustBrain, removeBrainDir, rustArmAddonPath, type RustBrainDir } from './engine-parity/rust-arm.ts';
 
 const required = process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1';
@@ -30,22 +29,8 @@ const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 const SRC = 'default';
 type R = Record<string, unknown>;
 
-/** Members whose call is a write on the purge path: none may run before the refusal. */
-const WRITES = ['transaction', 'transactionDirect', 'declarePersistence', 'insertWriteRequest', 'putPage', 'softDeletePage', 'deletePage', 'upsertPagePurges',
-  'upsertDerivedOriginPark', 'recordOwedPurgeRows', 'deleteOriginHoldRows', 'writePageLabelGuard', 'addPageTagsById', 'replaceDerivedAliases', 'setPageAliases'];
-
 const page = (title: string, frontmatter: string[], body: string) => ['---', `title: ${title}`, 'type: note', ...frontmatter, '---', `# ${title}`, '', body].join('\n');
 const localCtx = (engine: BrainEngine) => ({ engine, config: { engine: engine.kind }, logger: quiet, dryRun: false, remote: false, sourceId: SRC }) as unknown as OperationContext;
-
-function recording(engine: BrainEngine, calls: string[]): BrainEngine {
-  return new Proxy(engine, {
-    get(target, prop, receiver) {
-      const value = Reflect.get(target, prop, receiver);
-      if (typeof value !== 'function' || typeof prop !== 'string') return value;
-      return (...args: unknown[]) => { calls.push(prop); return (value as (...a: unknown[]) => unknown).apply(target, args); };
-    },
-  });
-}
 
 /** Everything the purge could touch, read through members the Rust engine serves. */
 async function readsOf(engine: BrainEngine, slugs: string[], pageIds: number[]): Promise<R> {
@@ -70,7 +55,7 @@ async function readsOf(engine: BrainEngine, slugs: string[], pageIds: number[]):
   return out;
 }
 
-describe('a page purge on a Rust brain refuses before any write', () => {
+describe('a page purge on a Rust brain has no stop', () => {
   let brain: RustBrainDir | undefined;
   beforeAll(async () => { if (existsSync(rustArmAddonPath()) || required) brain = await openRustBrain(); }, 60_000);
   afterAll(async () => {
@@ -80,68 +65,53 @@ describe('a page purge on a Rust brain refuses before any write', () => {
     removeBrainDir(brain.dir);
   });
 
-  rustRun('delete_page --purge names the first stop and its owner and leaves every read as it was', async () => {
+  rustRun('delete_page --purge has no stop on a Rust brain: it removes the page and leaves the other page as it was', async () => {
     const engine = brain!.engine as unknown as BrainEngine;
     const ctx = localCtx(engine);
     const put = (slug: string, content: string) => operationsByName.put_page!.handler(ctx, { slug, content, request_id: randomUUID() });
     await put('notes/keeper', page('keeper', [], 'Keeper notes about the harbor.'));
     await put('notes/doomed', page('doomed', ['aliases: [Doomed Alias]', 'visibility: private'], 'First draft about the harbor.'));
-    await put('notes/doomed-digest', page('doomed digest', ['derived_from: notes/doomed.md'], 'A digest of the doomed page.'));
     await engine.createVersion('notes/doomed', { sourceId: SRC });
     await engine.addLink('notes/doomed', 'notes/keeper', 'the doomed page cites the keeper', 'mentions');
     await engine.addLink('notes/keeper', 'notes/doomed', 'the keeper cites the doomed page', 'mentions');
-    const slugs = ['notes/doomed', 'notes/doomed-digest', 'notes/keeper'];
-    const ids = [Number((await engine.getPage('notes/doomed', { sourceId: SRC }) as unknown as R).id), Number((await engine.getPage('notes/doomed-digest', { sourceId: SRC }) as unknown as R).id)];
-    // Stop the resident consumer the setup writes started, so no background compaction moves a counter during the case.
+    const ids = [Number((await engine.getPage('notes/doomed', { sourceId: SRC }) as unknown as R).id)];
     await disposePersistenceConsumer(engine);
-    const before = await readsOf(engine, slugs, ids);
-    expect((before['notes/doomed'] as R).page).toMatchObject({ deleted: false });
-    expect((before['notes/doomed'] as R).versions).toBe(1);
+    const keeperBefore = (await readsOf(engine, ['notes/keeper'], ids))['notes/keeper'] as R;
 
-    const [first] = await purgePathStops(engine);
-    expect(first).toBeDefined();
-    const calls: string[] = [];
+    expect(await purgePathStops(engine)).toEqual([]);
     const snapshot = await engine.readPageSnapshot('notes/doomed', { sourceId: SRC });
-    const refusal = await operationsByName.delete_page!.handler({ ...ctx, engine: recording(engine, calls) } as OperationContext,
-      { slug: 'notes/doomed', purge: true, request_id: randomUUID(), expected_revision: snapshot?.revision }).then(() => null, (error: unknown) => error as { code?: string; message?: string; detail?: string });
+    await operationsByName.delete_page!.handler(ctx, { slug: 'notes/doomed', purge: true, request_id: randomUUID(), expected_revision: snapshot?.revision });
+    await disposePersistenceConsumer(engine);
 
-    expect(refusal?.code).toBe('engine_capability_missing');
-    const text = `${refusal?.message ?? ''} ${refusal?.detail ?? ''}`;
-    expect(text).toContain(first!.name);
-    expect(text).toContain(first!.owner);
-    expect(text).toContain('nothing ran');
-    expect(text).toContain('written=nothing');
-    expect(calls.filter(call => WRITES.includes(call))).toEqual([]);
-    expect(await readsOf(engine, slugs, ids)).toEqual(before);
+    const after = await readsOf(engine, ['notes/doomed', 'notes/keeper'], ids);
+    expect(after['notes/doomed']).toMatchObject({ page: null, versions: 0, aliases: [], links: [], backlinks: [], tombstones: 1 });
+    // The keeper loses only its link to the purged page; its page, versions and aliases read as before.
+    expect(after['notes/keeper']).toEqual({ ...keeperBefore, links: [], backlinks: [] });
   }, 120_000);
 
-  rustRun('the retention purge refuses at the same check and leaves the tombstone and the journal as they were', async () => {
+  rustRun('the retention purge passes the check on a Rust brain and removes the expired tombstone, nothing else', async () => {
     const engine = brain!.engine as unknown as BrainEngine;
     const ctx = localCtx(engine);
     await operationsByName.put_page!.handler(ctx, { slug: 'notes/expired', content: page('expired', [], 'Gone soon.'), request_id: randomUUID() });
+    await operationsByName.put_page!.handler(ctx, { slug: 'notes/kept', content: page('kept', [], 'Still here.'), request_id: randomUUID() });
     const snapshot = await engine.readPageSnapshot('notes/expired', { sourceId: SRC });
     await operationsByName.delete_page!.handler(ctx, { slug: 'notes/expired', request_id: randomUUID(), expected_revision: snapshot?.revision });
     await disposePersistenceConsumer(engine);
-    const id = Number((await engine.getPage('notes/expired', { sourceId: SRC, includeDeleted: true }) as unknown as R).id);
-    const before = await readsOf(engine, ['notes/expired'], [id]);
-    expect((before['notes/expired'] as R).page).toMatchObject({ deleted: true });
+    const ids = ['notes/expired', 'notes/kept'].map(async slug => Number((await engine.getPage(slug, { sourceId: SRC, includeDeleted: true }) as unknown as R).id));
+    const [, keptId] = await Promise.all(ids);
+    // The kept page reads as before; the journal's byte counters move, since the expiry redacts the expired page's rows.
+    const before = (await readsOf(engine, ['notes/kept'], [keptId!]))['notes/kept'];
+    expect(await purgePathStops(engine, 'retention')).toEqual([]);
 
-    const [first] = await purgePathStops(engine, 'retention');
-    expect(first).toBeDefined();
-    const calls: string[] = [];
-    const refusal = await purgeDeletedPagesCoordinated(recording(engine, calls), 0).then(() => null, (error: unknown) => error as { code?: string; message?: string; detail?: string });
-    expect(refusal?.code).toBe('engine_capability_missing');
-    expect(`${refusal?.message} ${refusal?.detail}`).toContain(first!.name);
-    expect(`${refusal?.message} ${refusal?.detail}`).toContain(first!.owner);
-    expect(calls.filter(call => WRITES.includes(call))).toEqual([]);
-    expect(await readsOf(engine, ['notes/expired'], [id])).toEqual(before);
+    const result = await purgeDeletedPagesCoordinated(engine, 0);
+    await disposePersistenceConsumer(engine);
+    expect(result.slugs).toContain('notes/expired');
+    expect(await engine.getPage('notes/expired', { sourceId: SRC, includeDeleted: true })).toBeNull();
+    expect((await readsOf(engine, ['notes/kept'], [keptId!]))['notes/kept']).toEqual(before);
   }, 120_000);
 
-  test('the first stop of each entry point is on the list with an owner', async () => {
-    const stops = [(await purgePathStops({ kind: 'rust' }))[0], (await purgePathStops({ kind: 'rust' }, 'retention'))[0]];
-    for (const stop of stops) {
-      expect(stop?.owner).toMatch(/^lane \d+/);
-      expect(PURGE_PATH.map(purgeEntryName)).toContain(stop!.name);
-    }
+  test('delete_page and the retention purge have no stop on a Rust brain', async () => {
+    expect(await purgePathStops({ kind: 'rust' })).toEqual([]);
+    expect(await purgePathStops({ kind: 'rust' }, 'retention')).toEqual([]);
   });
 });

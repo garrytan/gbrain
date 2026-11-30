@@ -50,6 +50,7 @@ import { ownerOnlyMarksTriggersEntry } from './checks/owner-only-marks-triggers.
 import { postgresTlsEntry } from './checks/postgres-tls.ts';
 import { databaseEncodingEntry } from './checks/database-encoding.ts';
 import { schemaFunctionBodiesEntry } from './checks/schema-function-bodies.ts';
+import { schemaPackActiveEntry } from './checks/schema-pack-active.ts';
 import {
   pgvectorEntry,
   rlsEntry,
@@ -129,6 +130,7 @@ import { learningNoteEntry } from './checks/learning-note.ts';
 import { firstSessionSuggestionEntry } from './checks/first-session-suggestion.ts';
 import { memoryProposalsEntry } from './checks/memory-proposals.ts';
 import { policyValidEntry } from './checks/policy-valid.ts';
+import { rulesRegressionEntry } from './checks/rules-regression.ts';
 import { supersessionCalibrationEntry } from './checks/supersession-calibration.ts';
 import { factAdmissionFloorsEntry } from './checks/fact-admission-floors.ts';
 import { unlinkedFactsEntry } from './checks/unlinked-facts.ts';
@@ -196,6 +198,7 @@ import { managedSyncBlockedEntry } from './checks/managed-sync-blocked.ts';
 import { syncAdmissionEntry } from './checks/sync-admission.ts';
 import { topologyRecoveryStoppedEntry } from './checks/topology-recovery-stopped.ts';
 import { atomHeldFailedEntry } from './checks/atom-holds.ts';
+import { modelBatchesStuckEntry } from './checks/model-batches.ts';
 import { extractionInputTruncatedEntry } from './checks/extraction-input.ts';
 import { derivationUnpricedModelEntry } from './checks/derivation-pricing.ts'; // PR 4 (Wave B incremental derivation, transcripts)
 import {
@@ -293,6 +296,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   databaseEncodingEntry,
   schemaVersionEntry,
   schemaFunctionBodiesEntry,
+  schemaPackActiveEntry,
   rlsEventTriggerEntry,
   embeddingsEntry,
   embeddingProviderEntry,
@@ -350,6 +354,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   firstSessionSuggestionEntry,
   memoryProposalsEntry,
   policyValidEntry,
+  rulesRegressionEntry,
   unlinkedFactsEntry,
   edgeValidityEntry,
   autoChronicleEntry,
@@ -377,6 +382,8 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   runtimeBuildSkewEntry,
   cliSocketRefusalsEntry,
   atomHeldFailedEntry,
+  // #9820: the opt-in Anthropic batch route's unconfirmed, quarantined, expired or unapplied batches (read-only).
+  modelBatchesStuckEntry,
   extractionInputTruncatedEntry,
   derivationUnpricedModelEntry,
   ghostPagesEntry,

@@ -135,6 +135,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'unwithdrawn_facts',
   'purged_page_facts',
   'loop_facts_drift',
+  // #9906: people promotes that stopped before their receipt settled (doctor/checks/people-promotions.ts).
+  'people_promotions_pending',
   'ontology_facts_fenced',
   'orphan_persistence_bindings',
   'foreign_ownership_marker',
@@ -191,6 +193,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'extract_atoms_backlog',
   // #6325: managed atom origins held after repeated extraction failures.
   'extract_atoms_held_failed',
+  // #9820: batch route batches that need a pickup or a person, and answers unapplied for 3 days.
+  'model_batches_stuck',
   'extract_health',
   // Large pages A7: page extractions that read only part of their input.
   'extraction_input_truncated',
@@ -282,6 +286,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'memory_proposals_pending',
   // L1: the owner and company agent policies' state (doctor/checks/policy-valid.ts).
   'policy_valid',
+  // C2: confirmed standing rules whose keyless checks fail (doctor/checks/rules-regression.ts).
+  'rules_regression',
   // #7160: title-prefixed person pages that likely duplicate an unprefixed page (preview only).
   'person_title_duplicates',
   // plan autoplan-20261117192252 PR 1: likely duplicate person and company pages (read-only, gbrain dedupe --preview).

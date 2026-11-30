@@ -128,19 +128,21 @@ export const DEFAULT_CLUSTER_THRESHOLD = 0.85;
  * Idempotent: re-running on the same cluster produces the same
  * chronological order and the same valid_until values. No-op if
  * valid_until is already correct.
+ *
+ * GST-4049: a fact with no event date takes its place at its save time but
+ * never ends a dated one (consolidationCloses), and a close never moves an
+ * expiry the fact already carries (`remember --ttl`) later.
  */
+const eventTime = (f: FactRow): Date => f.valid_from ?? f.created_at;
+
 async function writeValidUntilChain(tx: BrainEngine, cluster: FactRow[]): Promise<void> {
-  const chronological = [...cluster].sort((a, b) => {
-    const t = a.valid_from.getTime() - b.valid_from.getTime();
-    if (t !== 0) return t;
-    return a.id - b.id;
-  });
   const values = new Map((await tx.listConsolidationClaimValues(cluster.map(f => f.id))).map(r => [Number(r.id), r.claim_value]));
-  for (const { member: older, next: newer } of consolidationCloses(chronological, f => ({ text: f.fact, value: values.get(f.id) }))) {
-    // Only UPDATE when the new value would actually change. Avoids
-    // touching updated_at on no-op rewrites and keeps idempotency
-    // observable in the DB (zero affected rows on stable re-run).
-    await tx.setConsolidatedFactValidUntil(newer.valid_from, older.id);
+  const members = [...cluster].sort((a, b) => a.id - b.id);
+  for (const { member: older, next: newer } of consolidationCloses(members, f => ({ text: f.fact, value: values.get(f.id),
+    at: eventTime(f).getTime(), dated: f.valid_from !== null }))) {
+    // The successor's effective time is read in SQL, so the close keeps its full precision and never moves an expiry the fact
+    // already carries (`remember --ttl`) later (GST-4049).
+    await tx.setConsolidatedFactValidUntil(newer.id, older.id);
   }
 }
 
@@ -249,10 +251,8 @@ export async function runPhaseConsolidate(
       }
 
       // Age gate: oldest must be at least minOldestAgeMs old.
-      const oldest = unconsolidated.reduce((min, f) =>
-        f.valid_from.getTime() < min.valid_from.getTime() ? f : min,
-      );
-      if (Date.now() - oldest.valid_from.getTime() < minOldestAgeMs) {
+      const oldest = Math.min(...unconsolidated.map(f => (f.valid_from ?? f.created_at).getTime()));
+      if (Date.now() - oldest < minOldestAgeMs) {
         bucketsSkipped += 1;
         continue;
       }
@@ -287,7 +287,7 @@ export async function runPhaseConsolidate(
         const avgWeight = cluster.reduce((s, f) => s + f.confidence, 0) / cluster.length;
         const sources = Array.from(new Set(cluster.map(c => c.source_session ?? c.source).filter(Boolean))).join(',');
         const sinceISO = cluster
-          .map(c => c.valid_from)
+          .map(c => c.valid_from ?? c.created_at)
           .reduce((min, d) => (d < min ? d : min))
           .toISOString()
           .slice(0, 10);
@@ -462,8 +462,8 @@ export interface SameInstantCluster {
 const SAME_INSTANT_SAMPLES = 20;
 
 function clusterTie(cluster: FactRow[], claims: Map<number, ClaimShape>): SameInstantTie | undefined {
-  return sameInstantTies(cluster.map(f => ({ id: f.id, at: f.valid_from.getTime(), metric: claims.get(f.id)?.metric ?? null,
-    unit: claims.get(f.id)?.unit ?? null, period: claims.get(f.id)?.period ?? null })))[0];
+  return sameInstantTies(cluster.flatMap(f => f.valid_from ? [{ id: f.id, at: f.valid_from.getTime(), metric: claims.get(f.id)?.metric ?? null,
+    unit: claims.get(f.id)?.unit ?? null, period: claims.get(f.id)?.period ?? null }] : []))[0];
 }
 
 /**
@@ -575,7 +575,7 @@ export function untypedClusterThreshold(threshold: number): number {
  * pipeline ensures embeddings are computed at insertFact time.
  */
 export function clusterFacts(facts: FactRow[], threshold: number, claims: Map<number, ClaimShape> = new Map()): FactRow[][] {
-  const sorted = [...facts].sort((a, b) => b.valid_from.getTime() - a.valid_from.getTime());
+  const sorted = [...facts].sort((a, b) => (b.valid_from ?? b.created_at).getTime() - (a.valid_from ?? a.created_at).getTime());
   const clusters: FactRow[][] = [];
   for (const f of sorted) {
     if (!f.embedding || !f.embedding_model || f.embedded_text_hash !== createHash('md5').update(f.fact).digest('hex')) {

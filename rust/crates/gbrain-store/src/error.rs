@@ -7,6 +7,9 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 /// Another process (or another handle in this process) owns the brain.
 pub const STORE_LOCKED: &str = "store_locked";
+/// `open_dir` with `OpenOptions::create_missing` false found no brain in the directory (no `FORMAT`, no record file):
+/// nothing was created.
+pub const STORE_MISSING: &str = "store_missing";
 /// `FORMAT` or the format record is not a version this build reads and writes.
 pub const FORMAT_UNKNOWN: &str = "format_unknown";
 /// The file system or the storage engine failed. The write that hit it did not commit.
@@ -59,11 +62,20 @@ pub const WRITE_CONFLICT: &str = "write_conflict";
 /// build cannot carry over to its own shape (`seed/format_5.rs`); nothing was changed. The message names the
 /// record and the re-seed steps.
 pub const SHADOW_RESEED_REQUIRED: &str = "shadow_reseed_required";
+/// A restore changed nothing because the store holds work or state it cannot make safe: the message
+/// names the first blocker (`pending_requests`, `recovery_required`, `purge_replay` or
+/// `unclassified_state`) and its count.
+pub const RESTORE_REFUSED: &str = "restore_refused";
 /// A write inside a read-only transaction (Postgres SQLSTATE 25006, `read_only_sql_transaction`).
 pub const READ_ONLY_TRANSACTION: &str = "read_only_transaction";
 /// An input written in a form the store does not read the way Postgres does (a resolved date with
 /// a zone it does not know). Nothing was written; the engine refuses the call by name.
 pub const UNMODELED_INPUT: &str = "unmodeled_input";
+/// The store cannot give a guarantee the call relies on, so the call refused before it read or
+/// wrote anything. Today the only such guarantee is `serialized_transactions`
+/// ([`crate::Store::assert_serialized_transactions`]); the message is `<capability>: <site> ...`.
+/// The TypeScript engine reports it as `engine_capability_missing` with that capability.
+pub const ENGINE_CAPABILITY_MISSING: &str = "engine_capability_missing";
 
 /// A wait or a transaction passed its caller's deadline and nothing was committed. The message starts with the
 /// reason and a colon (`transaction_deadline: ...`, `key_wait: ...`); the TypeScript mapper reads the reason from it

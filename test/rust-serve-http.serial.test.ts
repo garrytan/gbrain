@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { hashToken } from '../src/core/utils.ts';
+import { countSessions, sessionDelta, sessionMark, type SessionCounter } from './helpers/store-session-counter.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -35,8 +36,7 @@ let dir = '';
 let engine: RustEngine;
 let http: Server;
 let port = 0;
-let releases = 0;
-let opens = 0;
+let sessions: SessionCounter;
 
 async function token(name: string, secret: string, member: string | null, scopes: string[]): Promise<void> {
   const row = { name, token_hash: hashToken(secret), scopes, permissions: {}, member_id: member };
@@ -75,11 +75,8 @@ describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
     await engine.disconnect();
     process.env.GBRAIN_RUST_MULTIUSER = '1';
     await engine.connect({ engine: 'rust', database_path: join(dir, 'db') } as never);
-    // Count every session opened and released, through the store's own handle methods.
-    const brain = engine.openStore('serve-http-test').brain as Record<string, (...a: unknown[]) => unknown>;
-    const mint = brain.mintScope!.bind(brain); const release = brain.releaseScope!.bind(brain);
-    brain.mintScope = async (...a: unknown[]) => { const out = await mint(...a); opens++; return out; };
-    brain.releaseScope = (...a: unknown[]) => { releases++; return release(...a); };
+    // Count every session opened and released, on the read-lane handle and the write-lane handle apart.
+    sessions = countSessions(engine.openStore('serve-http-test'));
     const app = express();
     http = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
     port = (http.address() as { port: number }).port;
@@ -99,11 +96,12 @@ describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
   });
 
   test('the owner\'s own key gets in: its call runs in a session the store opened, released after the call', async () => {
-    const before = { opens, releases };
+    const before = sessionMark(sessions);
     const r = await callMcp('secret-owner', 'whoami', {});
     expect({ status: r.status, isError: r.isError }).toEqual({ status: 200, isError: false });
     expect(r.text).toContain('"token_name":"owner-key"');
-    expect({ opened: opens - before.opens, released: releases - before.releases }).toEqual({ opened: 1, released: 1 });
+    // One session on the read lane, opened and released; none on the write lane; none left in the shared table.
+    expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 1, released: 1 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
   });
 
   test('the owner\'s page reads serve in a principal session, member lineage included (lane L4 bd19577dde)', async () => {
@@ -128,14 +126,14 @@ describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
   });
 
   test('another member\'s key and an unbound key are refused before any tool runs; a session never lingers', async () => {
-    const before = { opens, releases };
+    const before = sessionMark(sessions);
     for (const bearer of ['secret-alice', 'secret-unbound']) {
       const r = await callMcp(bearer, 'get_page', { slug: 'notes/hello' });
       expect({ bearer, isError: r.isError, code: r.code }).toEqual({ bearer, isError: true, code: 'permission_denied' });
       expect(r.text).not.toContain('Hello from the owner.');
     }
     // Refused at the store's gate: no session was opened, so none is left open.
-    expect({ opened: opens - before.opens, released: releases - before.releases }).toEqual({ opened: 0, released: 0 });
+    expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 0, released: 0 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
   });
 
   test('no token and an unknown token get 401', async () => {

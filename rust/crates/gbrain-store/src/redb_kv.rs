@@ -22,6 +22,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("kv");
+/// Durable id reservations (multi-user mode, `occ_kv.rs` "Id sequences"): per id sequence key, the id below which every
+/// id may already have been handed out, so a reopen after a crash starts at or above it. A table of its own, written in
+/// commits outside the commit sequence: no `M\0seq` bump, no commit record, no conflict check, and not in the `kv` table
+/// that store snapshots and followers copy. Absent on a brain multi-user mode never allocated on.
+const RESERVATIONS: TableDefinition<&[u8], u64> = TableDefinition::new("id_reservations");
 /// The commit sequence. It sorts just before the store's id counters (`M` + `next_...`), which
 /// every commit that creates a record also writes, so such a commit changes one B-tree leaf for
 /// both instead of two. No store key equals it: a store meta key is `M` and a name, and no name
@@ -175,10 +180,69 @@ impl RedbKv {
         Ok(value)
     }
 
+    /// The durable id reservation of sequence `key` (`RESERVATIONS`), `None` when there is none.
+    pub(crate) fn id_reservation(&self, key: &[u8]) -> Result<Option<u64>> {
+        let tx = self.db.begin_read().map_err(map)?;
+        let table = match tx.open_table(RESERVATIONS) {
+            Ok(table) => table,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(e) => return Err(map(e)),
+        };
+        Ok(table.get(key).map_err(map)?.map(|v| v.value()))
+    }
+
+    /// Sets (`Some`) or removes (`None`) id reservations in one durable commit that is not counted in the commit
+    /// sequence. Never called while this thread holds a write transaction of this file.
+    pub(crate) fn set_id_reservations(&self, set: &[(Vec<u8>, Option<u64>)]) -> Result<()> {
+        let mut tx = self.db.begin_write().map_err(map)?;
+        tx.set_durability(Durability::Immediate)
+            .map_err(|e| StoreError::io(format!("record store: {e}")))?;
+        {
+            let mut table = tx.open_table(RESERVATIONS).map_err(map)?;
+            for (key, value) in set {
+                match value {
+                    Some(v) => {
+                        table.insert(key.as_slice(), *v).map_err(map)?;
+                    }
+                    None => {
+                        table.remove(key.as_slice()).map_err(map)?;
+                    }
+                }
+            }
+        }
+        tx.commit().map_err(map)?;
+        Ok(())
+    }
+
     /// Opens (creating if absent) the record file at `path`. A second open of the same file,
     /// from any process, fails with `store_locked`.
     pub fn open_path(path: &Path) -> Result<Self> {
         let db = Database::builder().create(path).map_err(map)?;
+        Self::init(db)
+    }
+
+    /// Opens the record file at `path` only if it is there: never creates it (`store_missing`
+    /// when it is absent), so a store moved away during an open is not replaced.
+    pub fn open_existing_path(path: &Path) -> Result<Self> {
+        if !path.is_file() {
+            return Err(StoreError::new(
+                crate::error::STORE_MISSING,
+                format!("{} is not there; nothing was created", path.display()),
+            ));
+        }
+        let db = Database::builder().open(path).map_err(|e| {
+            if path.is_file() {
+                map(e)
+            } else {
+                StoreError::new(
+                    crate::error::STORE_MISSING,
+                    format!(
+                        "{} went away during the open; nothing was created",
+                        path.display()
+                    ),
+                )
+            }
+        })?;
         Self::init(db)
     }
 
@@ -245,6 +309,10 @@ impl Kv for RedbReadOnlyKv {
             READ_ONLY_TRANSACTION,
             "this brain was opened read-only; nothing was written",
         ))
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
 
     fn version(&self) -> Result<u64> {
@@ -588,7 +656,19 @@ impl KvWrite for Writer {
         let position = CommitPosition::new(current + 1, 0);
         if let Some(clock) = &clock {
             // The accept step: this writer holds redb's write lock, so no later commit is accepted first.
-            self.commit_time = Some(clock.accept(position, None));
+            let time = clock.time_for(None);
+            // A commit written under the primary lease (`primary.rs`) is accepted only inside it;
+            // refused, it is dropped here and nothing of it is written or reported.
+            if let Some(fence) = logged.as_ref().and_then(|l| l.meta.fence.as_ref()) {
+                fence.admit(time)?;
+            }
+            clock.report(position, time);
+            self.commit_time = Some(time);
+        } else if logged.as_ref().is_some_and(|l| l.meta.fence.is_some()) {
+            return Err(StoreError::new(
+                STORE_CORRUPT,
+                "a fenced commit needs the commit clock",
+            ));
         }
         // With the log on: the record of this commit, its trims and the meta record go into the
         // same redb transaction as the records (`commit_log.rs`).
@@ -665,6 +745,7 @@ impl KvWrite for Writer {
 impl Writer {
     /// Bumps the commit sequence in this transaction and commits it durably.
     fn bump_and_commit(mut self: Box<Self>) -> Result<u64> {
+        let start = std::time::Instant::now();
         let next = {
             let mut table = self.tx.open_table(TABLE).map_err(map)?;
             let (current, legacy) = read_seq(&mut |key| {
@@ -701,7 +782,9 @@ impl Writer {
         self.tx
             .set_durability(Durability::Immediate)
             .map_err(|e| StoreError::io(format!("record store: {e}")))?;
+        let redb_start = std::time::Instant::now();
         self.tx.commit().map_err(map)?;
+        crate::commit_profile::note_commit(start, redb_start);
         Ok(next)
     }
 }

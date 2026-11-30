@@ -18,6 +18,7 @@
  * the next command exactly as before.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { refusesMember } from './member-refusal.ts';
 
 /** The only thing config resolution needs from an engine. */
 export interface ConfigReader {
@@ -32,15 +33,18 @@ export interface BulkConfigReader extends ConfigReader {
 /**
  * Read the whole config table as a key -> value map.
  *
- * Returns null when the bulk read is unavailable or fails — a brain
- * mid-migration has no config table, and an engine implemented outside this
- * repo may not have `getAllConfig`. Callers fall back to per-key reads, at the
+ * Returns null when the bulk read is unavailable, refused to this caller or
+ * fails — a brain mid-migration has no config table, an engine implemented
+ * outside this repo may not have `getAllConfig`, and a client of a Rust
+ * brain's owner refuses it to a remote caller (member-refusal.ts). Callers fall back to per-key reads, at the
  * old cost but with the old behavior.
  */
 export async function loadConfigSnapshot(
   engine: BulkConfigReader | null | undefined,
 ): Promise<Record<string, string> | null> {
   if (!engine || typeof engine.getAllConfig !== 'function') return null;
+  // An engine that refuses the whole table to this caller (a remote caller on a client of a Rust brain's owner) is read per key.
+  if (refusesMember(engine, 'getAllConfig')) return null;
   try {
     return await engine.getAllConfig();
   } catch {
@@ -223,12 +227,12 @@ export function requestSnapshotRead<T>(engine: object, key: string, load: () => 
 }
 
 /**
- * L1 agent policy: config keys only an owner-confirmed path writes (the policy approvals and the
- * brain-first settings). Both engines' setConfig and unsetConfig refuse them outside
+ * L1 agent policy: config keys only an owner-confirmed path writes (the policy approvals, the
+ * brain-first settings and C2's standing-rule confirmations). Both engines' setConfig and unsetConfig refuse them outside
  * withReservedConfigWrite, which src/core/policy/authority.ts enters carrying the owner's proof, and
  * copyMigrationConfig enters to copy the rows a brain already holds, unchanged, to its new engine.
  */
-export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'brain_first.'] as const;
+export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'brain_first.', 'rules.confirmed.'] as const;
 const reservedWriteScope = new AsyncLocalStorage<true>();
 
 export function withReservedConfigWrite<T>(fn: () => Promise<T>): Promise<T> {

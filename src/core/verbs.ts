@@ -444,7 +444,9 @@ const synthesize: Operation = {
     // (ENG-19). Defensive ?? 'ok' mirrors synthesisOk's back-compat posture.
     const status = result.synthesis_status ?? 'ok';
     const { recordThinkAnswer, feedbackMetaFields } = await import('./feedback/record.ts');
-    const feedbackMeta = feedbackMetaFields(await recordThinkAnswer(ctx, 'synthesize', result));
+    const answerMeta = await recordThinkAnswer(ctx, 'synthesize', result);
+    result.warnings.push(...(answerMeta?.feedback.warnings ?? []));
+    const feedbackMeta = feedbackMetaFields(answerMeta);
     if (status !== 'ok') {
       if (result.extractive) {
         return {
@@ -987,7 +989,7 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
             fact: { type: 'string' },
             kind: { type: 'string' },
             entity_slug: { type: ['string', 'null'] },
-            valid_from: { type: 'string' },
+            valid_from: { type: ['string', 'null'], description: 'Null when the event date is unknown.' },
             confidence: { type: 'number' },
             fact_id: { type: 'string', description: 'Opaque protocol id — the value forget accepts.' },
             provenance: { type: ['string', 'null'], description: 'The stored source attribution (remember --provenance).' },
@@ -1007,7 +1009,7 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
             fact: { type: 'string' },
             kind: { type: 'string' },
             entity_slug: { type: ['string', 'null'] },
-            valid_from: { type: 'string' },
+            valid_from: { type: ['string', 'null'], description: 'Null when the event date is unknown.' },
             context: { type: ['string', 'null'] },
             confidence: { type: 'number' },
             attributed_to: { type: ['string', 'null'] },
@@ -1089,7 +1091,7 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
             fact: { type: 'string' },
             kind: { type: 'string' },
             entity_slug: { type: ['string', 'null'] },
-            valid_from: { type: 'string' },
+            valid_from: { type: ['string', 'null'], description: 'Null when the event date is unknown.' },
             confidence: { type: 'number' },
             fact_id: { type: 'string', description: 'Opaque protocol id — the value forget accepts.' },
             provenance: { type: ['string', 'null'], description: 'The stored source attribution (remember --provenance).' },

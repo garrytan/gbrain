@@ -106,6 +106,17 @@ pub(crate) fn scan_at_open(kv: &dyn Kv) -> Result<bool> {
     }
 }
 
+/// The scan of an open that must not write (a store opened fail-closed on a primary's brain, `primary.rs`): whether
+/// this process must treat the brain as flagged, judged as `scan_at_open` judges a scan that could not write. Writes
+/// nothing; the next open that can write runs the scan.
+pub(crate) fn scan_without_write(kv: &dyn Kv) -> Result<bool> {
+    let snapshot = kv.snapshot()?;
+    if snapshot.get(&keys::meta(SCAN_DONE))?.is_some() {
+        return Ok(false);
+    }
+    Ok(names_readers(&*snapshot).unwrap_or(true))
+}
+
 fn scan_and_record(kv: &dyn Kv, done: &[u8]) -> Result<()> {
     let mut tx = kv.begin_write()?;
     // Another handle may have run the scan between the read and this write.
@@ -386,7 +397,8 @@ mod tests {
         //   `RedbSink`'s three redb transactions on the new record file a store snapshot fills: no
         //   brain store has that file open, so no store write handle exists to flag, and the
         //   follower's replica write (`follower.rs`), which copies a primary's records, already
-        //   flagged there, onto a record file no store has open),
+        //   flagged there, onto a record file no store has open, and the id-range reservation write,
+        //   which touches only the `id_reservations` table and never a page record),
         //   `fjall_kv.rs`, and
         //   `occ_kv.rs` (its trait methods, the deadline-bounded locked begin, the commit onto
         //   the base store, and two in its `sim` feature test module);
@@ -407,6 +419,10 @@ mod tests {
         //   derivation sweep records' source index (`page_body/purge_record.rs`, index keys only);
         // - the keyword test modules (`index_build/tests.rs`, `index_writer/tests.rs`), which are
         //   whole files under `#[cfg(test)]`;
+        // - `keyed_index/tests.rs`, a whole file under `#[cfg(test)]` that writes what a format-8
+        //   build leaves (no keyed entries) before the brain opens again;
+        // - `facts/owner_only_once_tests.rs`, a whole file under `#[cfg(test)]` whose counting record
+        //   file passes `begin_write` on to the store it wraps (the store still wraps that handle);
         // - `seed/v0_60_766_tests.rs`, a whole file under `#[cfg(test)]` that writes an older
         //   addon's records into an empty record file before any store opens it;
         // - `facts/entity_order_tests.rs`, a whole file under `#[cfg(test)]` whose commit-order test stamps rows
@@ -416,20 +432,25 @@ mod tests {
         //   transaction fail like a disk and passes every call on (4 calls and definitions);
         // - `leases_tests.rs`, a whole file under `#[cfg(test)]` whose read-set test opens raw write transactions on the
         //   concurrent store to show a lease read is checked again at commit (3 calls);
-        // - `lib.rs`'s multi-user open, which records the clock floor once in its own write (no page record).
+        // - `lib.rs`'s multi-user open, which records the clock floor once in its own write (no page record);
+        // - `kv.rs`'s `Unserialized`, which wraps a record store to withhold
+        //   `serialized_transactions` and passes every call on (8 calls and definitions beside the
+        //   trait's 7).
         let allowed: &[(&str, usize)] = &[
             ("access_flag.rs", 1),
             ("facts/entity_order_tests.rs", 1),
+            ("facts/owner_only_once_tests.rs", 2),
             ("fjall_kv.rs", 1),
+            ("keyed_index/tests.rs", 1),
             ("keyword/index_build.rs", 1),
             ("keyword/index_build/tests.rs", 1),
             ("keyword/index_writer/tests.rs", 2),
-            ("kv.rs", 7),
+            ("kv.rs", 15),
             ("leases_tests.rs", 3),
             ("lib.rs", 7),
             ("occ_kv.rs", 8),
             ("page_body/purge_record.rs", 1),
-            ("redb_kv.rs", 8),
+            ("redb_kv.rs", 9),
             ("seed/v0_60_766_tests.rs", 1),
             ("test_support.rs", 4),
             ("transactions.rs", 4),
@@ -462,7 +483,8 @@ mod tests {
         assert_eq!(write.matches("write_chain(").count(), 2);
         let chain = &lib[lib.find("fn write_chain<T>").unwrap()..];
         let chain = &chain[..chain.find("\n}\n").unwrap()];
-        assert!(chain.contains("access_flag::FlaggingWriter(inner)"));
+        assert!(chain.contains("keyed_index::KeyedWriter::new(inner)"));
+        assert!(chain.contains("access_flag::FlaggingWriter(&mut keyed)"));
 
         // `bump_page_retrievals` writes with `Store::write`, never a raw handle.
         let ops = code("page_ops/retrievals.rs");

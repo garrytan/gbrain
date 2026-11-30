@@ -39,9 +39,19 @@ export interface MentionDueQuery {
   mentionVersion: number;
   /** Also count pages of these types whose derived aliases are behind their content or `version`. */
   aliases?: { types: readonly string[]; version: number };
+  /** Leave out the pages the caller may not read (`privatePagesFilterForCaller`): an untrusted caller's count. */
+  excludePrivate?: boolean;
 }
 
-/** One source's mention-index status row (mentions/coverage.ts); the times are what the driver returns. */
+/** A coverage count for one caller: `excludePrivate` leaves out the pages an untrusted caller may not read. */
+export interface CoverageCountOpts { excludePrivate?: boolean }
+
+/**
+ * One source's mention-index status row (mentions/coverage.ts). counted_at is text with its microseconds
+ * (`2026-08-10T12:00:00.000123Z`, as the Rust store returns it): a Date holds only milliseconds, and a
+ * "written since the count" bound cut to the millisecond counts a page written earlier in that millisecond
+ * twice. last_pass_at is what the driver returns.
+ */
 export interface MentionIndexStatusRow {
   source_id: string;
   state: string;
@@ -54,12 +64,20 @@ export interface MentionIndexStatusRow {
 /** The mention-index status rows of `sourceIds`, in no defined order; a source with no row has none. */
 export async function readMentionIndexStatus(exec: LegacyUnscopedRead, sourceIds: readonly string[]): Promise<MentionIndexStatusRow[]> {
   return exec.executeRaw<MentionIndexStatusRow>(
-    `SELECT source_id, state, pending, counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`, [sourceIds]);
+    `SELECT source_id, state, pending, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`, [sourceIds]);
 }
 
-/** The live (not soft-deleted) pages of one source: mention coverage's pending count for a source with no status row. */
-export async function countLivePagesInSource(exec: LegacyUnscopedRead, sourceId: string): Promise<number> {
-  const [n] = await exec.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL', [sourceId]);
+/**
+ * The live (not soft-deleted) pages of one source: mention coverage's pending count for a source with no status row.
+ * `excludePrivate` leaves out the pages the caller may not read.
+ */
+export async function countLivePagesInSource(exec: LegacyUnscopedRead, sourceId: string, opts: CoverageCountOpts = {}): Promise<number> {
+  if (!opts.excludePrivate) {
+    const [n] = await exec.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL', [sourceId]);
+    return Number(n?.n ?? 0);
+  }
+  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${trustedSql(privatePagesFilterForCaller('pages'))}`);
+  const [n] = await exec.executeRaw<{ n: number }>(text, params);
   return Number(n?.n ?? 0);
 }
 
@@ -67,14 +85,23 @@ export async function countLivePagesInSource(exec: LegacyUnscopedRead, sourceId:
  * Live pages of one source written at or after `since` (a timestamptz text, `-infinity` for no
  * bound) that are not scanned at their current content or at `mentionVersion`: what mention
  * coverage adds to a status row's saved count. The bound binds as text: postgres.js serializes a
- * timestamptz parameter through `new Date()`, which cannot hold `-infinity`.
+ * timestamptz parameter through `new Date()`, which cannot hold `-infinity`. `excludePrivate` leaves out the pages
+ * the caller may not read.
  */
-export async function countMentionDueSince(exec: LegacyUnscopedRead, sourceId: string, since: string, mentionVersion: number): Promise<number> {
-  const [n] = await exec.executeRaw<{ n: number }>(
-      `SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
+export async function countMentionDueSince(exec: LegacyUnscopedRead, sourceId: string, since: string, mentionVersion: number,
+  opts: CoverageCountOpts = {}): Promise<number> {
+  if (!opts.excludePrivate) {
+    const [n] = await exec.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
         WHERE p.source_id = $1 AND p.updated_at >= $2::text::timestamptz AND p.deleted_at IS NULL
           AND (s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $3)`,
-      [sourceId, since, mentionVersion]);
+        [sourceId, since, mentionVersion]);
+    return Number(n?.n ?? 0);
+  }
+  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
+        WHERE p.source_id = ${sourceId} AND p.updated_at >= ${since}::text::timestamptz AND p.deleted_at IS NULL
+          AND (s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM ${mentionVersion}) AND ${trustedSql(privatePagesFilterForCaller('p'))}`);
+  const [n] = await exec.executeRaw<{ n: number }>(text, params);
   return Number(n?.n ?? 0);
 }
 
@@ -108,8 +135,9 @@ export async function countPagesDueForMentions(exec: LegacyUnscopedRead, q: Ment
   const aliasDue = q.aliases
     ? sqlFragment` OR (p.type = ANY(${[...q.aliases.types]}::text[]) AND (s.alias_revision IS DISTINCT FROM p.knowledge_revision OR s.alias_version IS DISTINCT FROM ${q.aliases.version}))`
     : sqlFragment``;
+  const priv = q.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('p'))}` : sqlFragment``;
   const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
-        WHERE p.deleted_at IS NULL AND (${source}::text IS NULL OR p.source_id = ${source}) AND (${due}${aliasDue})`);
+        WHERE p.deleted_at IS NULL AND (${source}::text IS NULL OR p.source_id = ${source}) AND (${due}${aliasDue})${priv}`);
   const rows = await exec.executeRaw<{ n: number }>(text, params);
   return Number(rows[0]?.n ?? 0);
 }
@@ -338,6 +366,67 @@ export async function listNameVariantCandidates(exec: LegacyUnscopedRead, source
         ORDER BY probe_hits DESC, length(title), slug COLLATE "C"
         LIMIT ${limit}`);
   return exec.executeRaw<NameVariantCandidateRow>(text, params);
+}
+
+/**
+ * listNameVariantCandidates under the caller's page policy: with `excludePrivate`, a page the caller may not read
+ * (`privatePagesFilterForCaller`) is never a candidate. Most probe hits first, then the shortest title, then slug in
+ * byte order, at most `limit` (rank_entities' possible duplicates for a remote caller).
+ */
+export async function listVisibleNameVariantCandidates(exec: LegacyUnscopedRead, sourceId: string, q: NameVariantCandidateQuery,
+  opts: { excludePrivate?: boolean } = {}): Promise<NameVariantCandidateRow[]> {
+  const limit = Math.max(0, Math.floor(q.limit));
+  const priv = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT slug, title, type, frontmatter,
+              (SELECT count(*)::int FROM unnest(${[...q.probes]}::text[]) w WHERE pages.title ILIKE w OR pages.slug ILIKE w) AS probe_hits
+         FROM pages
+        WHERE deleted_at IS NULL AND source_id = ${sourceId}
+          AND (type = ANY(${[...q.types]}::text[]) OR slug LIKE ANY(${[...q.slugPatterns]}::text[]))
+          AND (title ILIKE ANY(${[...q.probes]}::text[]) OR slug ILIKE ANY(${[...q.probes]}::text[]))${priv}
+        ORDER BY probe_hits DESC, length(title), slug COLLATE "C"
+        LIMIT ${limit}`);
+  return exec.executeRaw<NameVariantCandidateRow>(text, params);
+}
+
+/** One name-variant candidate as an entity-card row (`ENTITY_CARD_COLUMNS_SQL`) with its probe hits. */
+export interface NameVariantCardCandidateRow extends EntityCardRow { probe_hits: number }
+
+/**
+ * listVisibleNameVariantCandidates as entity-card rows (the entity card's name-variant arm, verbs/entity-variants.ts):
+ * the same candidates under the same page policy, with the card columns, most probe hits first, then the shortest
+ * title, then by slug, at most `limit`.
+ */
+export async function listNameVariantCardCandidates(exec: LegacyUnscopedRead, sourceId: string, q: NameVariantCandidateQuery,
+  opts: { excludePrivate?: boolean } = {}): Promise<NameVariantCardCandidateRow[]> {
+  const limit = Math.max(0, Math.floor(q.limit));
+  const priv = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(ENTITY_CARD_COLUMNS_SQL)},
+                (SELECT count(*)::int FROM unnest(${[...q.probes]}::text[]) w WHERE pages.title ILIKE w OR pages.slug ILIKE w) AS probe_hits
+           FROM pages
+          WHERE deleted_at IS NULL AND source_id = ${sourceId}
+            AND (type = ANY(${[...q.types]}::text[]) OR slug LIKE ANY(${[...q.slugPatterns]}::text[]))
+            AND (title ILIKE ANY(${[...q.probes]}::text[]) OR slug ILIKE ANY(${[...q.probes]}::text[]))${priv}
+          ORDER BY probe_hits DESC, length(title), slug COLLATE "C"
+          LIMIT ${limit}`);
+  return exec.executeRaw<NameVariantCardCandidateRow>(text, params);
+}
+
+export interface VariantPageRow { slug: string; title: string | null; type: string | null; frontmatter: Record<string, unknown> | null }
+
+/**
+ * The live pages of the source at `slugs`, in `slugs` order (a repeated slug reads once per mention), as the
+ * name-variant rows (slug, title, type, frontmatter); with `excludePrivate`, only pages the caller may read
+ * (`privatePagesFilterForCaller`).
+ */
+export async function readVisibleVariantPages(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[],
+  opts: { excludePrivate?: boolean } = {}): Promise<VariantPageRow[]> {
+  if (slugs.length === 0) return [];
+  const priv = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT pages.slug, pages.title, pages.type, pages.frontmatter
+         FROM unnest(${[...slugs]}::text[]) WITH ORDINALITY AS wanted(slug, n)
+         JOIN pages ON pages.source_id = ${sourceId} AND pages.slug = wanted.slug AND pages.deleted_at IS NULL${priv}
+        ORDER BY wanted.n`);
+  return exec.executeRaw<VariantPageRow>(text, params);
 }
 
 export interface InboundLinkerCountRow { source_id: string; slug: string; n: number }

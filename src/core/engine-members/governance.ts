@@ -16,6 +16,8 @@ export interface GovernanceMembers {
   readSharedSkillCatalogIdentity(): Promise<SharedSkillMembersSql.SharedSkillCatalogIdentity | undefined>;
   /** The live shared-skill heads of live sources that match the query, in key order, at most `limit` rows. */
   listSharedSkillCatalogHeads(query: SharedSkillMembersSql.SharedSkillHeadQuery): Promise<SharedSkillMembersSql.SharedSkillHeadRow[]>;
+  /** A source incarnation's sealed skill pack (id, revision, manifest, manifest hash), or undefined. */
+  readSharedSkillPackRow(sourceId: string, incarnation: string): Promise<SharedSkillMembersSql.SharedSkillPackRow | undefined>;
   /** A source incarnation's stored publication policy and epoch, or undefined; `lock` reads it `FOR SHARE`. */
   readSharedSkillPolicyRow(sourceId: string, incarnation: string, lock: boolean): Promise<{ epoch: string; policy: unknown } | undefined>;
   /** Upserts a source incarnation's publication policy under a new epoch and appends its audit row. */
@@ -154,6 +156,12 @@ export interface GovernanceMembers {
   listWriteGateHoldRows(opts: TrustWriteGateSql.WriteGateHoldListOpts): Promise<TrustWriteGateSql.WriteGateHoldRow[]>;
   /** The owner's write-gate allow rules as stored, by id: active ones only unless `includeRemoved`, in the given sources (all when none). */
   listTrustAllowRuleRows(opts?: TrustWriteGateSql.TrustAllowRuleListOpts): Promise<Array<Record<string, unknown>>>;
+  /** `trust allow add`: nothing when the source is not active; else inserts the rule or returns the active one with the same key. */
+  addTrustAllowRule(rule: TrustWriteGateSql.TrustAllowRuleInsert): Promise<TrustWriteGateSql.TrustAllowRuleAdd>;
+  /** `trust allow remove`: marks the active rule removed and returns it (the receipt), or null when none is active. */
+  removeTrustAllowRule(id: number, removedBy: string): Promise<Record<string, unknown> | null>;
+  /** One allow rule by id, active or removed, or null. */
+  readTrustAllowRule(id: number): Promise<Record<string, unknown> | null>;
   /** One hold by id, any status. */
   getWriteGateHoldRow(id: number): Promise<TrustWriteGateSql.WriteGateHoldRow | null>;
   /** Mark a held row released or dropped; false when it does not exist or was already decided. */

@@ -84,6 +84,8 @@ export interface VectorSearchStatementInput {
   scope?: VectorScope;
   /** chunkManifestReads; unset reads the manifest. */
   chunkManifest?: boolean;
+  /** Estimated chunks in the whole brain (`brainChunkEstimateLoader`); read only for a date-bounded search. */
+  brainChunks?: number;
 }
 
 export interface VectorSearchStatement {
@@ -105,6 +107,8 @@ export interface VectorSearchStatement {
   indexWalkOverfetch: number;
   /** Exact scan over a small source scope's chunks (relaxed variant), same parameters as `sql`; runs after the walk when both exist. */
   scopeScanSql?: string;
+  /** The joined statement's ANN attempts run with JOINED_STATEMENT_SETTINGS although it backs no walk (DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS). */
+  dateFilterMaterialOff: boolean;
 }
 
 /**
@@ -141,6 +145,68 @@ export const INDEX_WALK_SETTINGS: Readonly<Record<string, string>> = { enable_so
  * which orders a different, exact window.
  */
 export const JOINED_STATEMENT_SETTINGS: Readonly<Record<string, string>> = { enable_material: 'off' };
+
+/**
+ * GST-4006 / #9817 (gbrain-evals#671): a relaxed joined statement with a date
+ * bound, alone or with a type filter, also runs its ANN attempts with
+ * JOINED_STATEMENT_SETTINGS once the brain holds this many chunks
+ * (`content_chunks` reltuples). On 1,490 Postgres 15-18 cells and 252 more on a
+ * fresh corpus none of the flipped cells lost recall or slowed down, and many
+ * got several times faster: on 1% date filters at limit 20 the materialized
+ * plan walked the HNSW index and returned 60-87% of the true top 20, and with
+ * materialization off the planner scored the filtered chunks exactly. Below
+ * this size, and for frontmatter filters, turning it off slowed 75k-chunk
+ * searches 2.3x warm and 5.9x cold, so they keep the planner's plan, as do the
+ * shapes the evaluation did not measure (caller slug or prefix exclusions, language, symbol
+ * kind, compiled-truth detail, and a source scope that is narrow or whose share
+ * is not known yet). Only
+ * materialization moves: HNSW_ORDERED_POOL_SETTINGS and the pool's exact
+ * fallback routing still follow the index walk alone.
+ */
+export const DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS = 375_000;
+
+/** The statement bound on the estimate's background refresh (`brainChunkEstimateLoader`). */
+export const BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS = 2_000;
+
+/** `content_chunks` planner row estimate; -1 before the first ANALYZE. A catalog read, never a count. */
+export const BRAIN_CHUNK_ESTIMATE_SQL = `SELECT reltuples::float8 AS chunks FROM pg_class WHERE oid = 'content_chunks'::regclass`;
+
+/**
+ * The engines' brain-wide chunk estimate. A search never waits for it: it gets the last completed value (undefined
+ * until the first read lands, which keeps the planner's plan), and a stale value starts BRAIN_CHUNK_ESTIMATE_SQL in the
+ * background through the caller's `refresh`, at most once a minute; a failed read keeps the last value. A caller with no
+ * `refresh` (a search inside a transaction, whose connection a failed read would abort) only reads the cache.
+ */
+export function brainChunkEstimateLoader(): (refresh?: () => Promise<Array<{ chunks: unknown }>>) => number | undefined {
+  let last: number | undefined, at = -Infinity, reading = false;
+  return refresh => {
+    if (refresh && !reading && performance.now() - at > 60_000) {
+      reading = true;
+      void refresh().then(rows => Number(rows[0]?.chunks ?? -1), () => last)
+        .then(value => { last = value; }).finally(() => { at = performance.now(); reading = false; });
+    }
+    return last;
+  };
+}
+
+/**
+ * Postgres adds these to the same pooled attempts (#10500): with sorting off
+ * the HNSW scan orders the candidates, as it does for the walk. A page filter
+ * the planner cannot see through, such as a row-security policy
+ * `page_id = ANY (ARRAY(SELECT p.id FROM pages p))` (priced at the default
+ * array length of 10), or one it undercounts, made a scan of
+ * `idx_chunks_page` and a sort over every visible chunk look cheap: 9 to 12 s
+ * per attempt at about 51k visible chunks, past the 8 s pool deadline, so the
+ * vector arm came back empty. A window the HNSW scan leaves short cannot fill
+ * by widening (`hnsw.max_scan_tuples` bounds it), so the pool goes straight
+ * to the exact fallback, which keeps its sort. PGLite keeps the planner's
+ * choice: it has no exact fallback, so a sorted window is its only complete
+ * answer, and no deadline or row security. Statements without a walk (a type
+ * or date filter, a scope under INDEX_WALK_MIN_SCOPE_SHARE) keep the planner's
+ * choice too: their filters are selective, where a sorted exact window is the
+ * cheap plan.
+ */
+export const HNSW_ORDERED_POOL_SETTINGS: Readonly<Record<string, string>> = { enable_sort: 'off' };
 
 /** Source scopes holding a smaller share of pages skip the index walk. */
 export const INDEX_WALK_MIN_SCOPE_SHARE = 0.04;
@@ -211,10 +277,16 @@ export const SCOPE_CHUNKS_SQL = `WITH scope_pages AS MATERIALIZED (
   SELECT (SELECT pages FROM total) AS pages, (SELECT count(*)::int FROM sample) AS sampled,
     (SELECT count(*)::int FROM content_chunks WHERE page_id = ANY(ARRAY(SELECT id FROM sample))) AS sample_chunks`;
 
+/** SCOPE_CHUNKS_SQL plus the live pages the connection sees (`all_pages`), counted only when `pg_stats` has no share for the scope. */
+export const SCOPE_CHUNKS_TOTAL_SQL = `${SCOPE_CHUNKS_SQL},
+    (SELECT count(*)::int FROM pages WHERE deleted_at IS NULL) AS all_pages`;
+
 export interface ScopeChunkCount {
   pages: number;
   sampled: number;
   sample_chunks: number;
+  /** SCOPE_CHUNKS_TOTAL_SQL only: live pages the connection sees, the share's denominator when `pg_stats` has no row for it. */
+  all_pages?: number;
 }
 
 /**
@@ -242,11 +314,21 @@ function scopeSourceIds(opts?: SearchOpts): string[] | undefined {
 
 /**
  * Share of pages and estimated chunks the source scope holds, or undefined
- * without a scope or statistics. A SCOPE_CHUNKS_SQL count, when given and
- * sampled, replaces the share-of-reltuples chunk estimate.
+ * without a scope, or without both statistics and a count. A SCOPE_CHUNKS_SQL
+ * count, when given and sampled, replaces the share-of-reltuples chunk
+ * estimate, and without statistics SCOPE_CHUNKS_TOTAL_SQL's page counts give
+ * the share: `pg_stats` hides `pages.source_id` from a role that reads
+ * through row-level security (#10500), and has no row before the first
+ * ANALYZE. Both counts are the pages the counting connection sees, as the
+ * statistics count every page. A count that sees no scope page (a policy bound
+ * per request, `app.scopes`, that the count's connection does not carry)
+ * gives no share.
  */
 export function sourceScope(stats: PageSourceStats | undefined, opts?: SearchOpts, counted?: ScopeChunkCount): VectorScope | undefined {
-  const share = sourceScopeShare(stats, opts);
+  const allPages = Number(counted?.all_pages ?? 0);
+  const pages = Number(counted?.pages ?? 0);
+  const share = sourceScopeShare(stats, opts)
+    ?? (scopeSourceIds(opts) && pages > 0 && allPages > 0 ? Math.min(1, Math.round((pages / allPages) * SCOPE_SHARE_PRECISION) / SCOPE_SHARE_PRECISION) : undefined);
   if (share === undefined) return undefined;
   const sampled = Number(counted?.sampled ?? 0);
   if (sampled > 0) return { share, chunks: Math.round((Number(counted!.pages) * Number(counted!.sample_chunks)) / sampled) };
@@ -261,7 +343,8 @@ export function sourceScope(stats: PageSourceStats | undefined, opts?: SearchOpt
  * a path) SCOPE_CHUNKS_SQL through `count`, refreshed at most once a minute
  * per scope. The count never blocks a search: until a scope's first count
  * lands, and while a refresh runs, the search routes on the last count or the
- * share estimate. (`count` runs on the engine's own pool, so a search inside
+ * share estimate. Without statistics every scope is counted with
+ * SCOPE_CHUNKS_TOTAL_SQL, whose page totals give the share once it lands. (`count` runs on the engine's own pool, so a search inside
  * a caller's transaction on a one-connection pool would otherwise wait on
  * itself.) The estimate only picks the walk, the scope scan or the joined
  * statement, each of which falls back to the joined statement when it comes
@@ -270,7 +353,7 @@ export function sourceScope(stats: PageSourceStats | undefined, opts?: SearchOpt
  */
 export function vectorScopeLoader(
   load: () => Promise<PageSourceStats[]>,
-  count?: (sourceIds: string[]) => Promise<ScopeChunkCount[]>,
+  count?: (sourceIds: string[], total: boolean) => Promise<ScopeChunkCount[]>,
 ): (opts?: SearchOpts) => Promise<VectorScope | undefined> {
   let cached: { at: number; stats: Promise<PageSourceStats | undefined> } | undefined;
   const counts = new Map<string, { at: number; value?: ScopeChunkCount }>();
@@ -280,13 +363,13 @@ export function vectorScopeLoader(
     if (!cached || performance.now() - cached.at > 60_000) cached = { at: performance.now(), stats: load().then(rows => rows[0], () => undefined) };
     const stats = await cached.stats;
     const share = sourceScopeShare(stats, opts);
-    if (!count || share === undefined || share >= SCOPE_SCAN_MAX_SHARE) return sourceScope(stats, opts);
+    if (!count || (share !== undefined && share >= SCOPE_SCAN_MAX_SHARE)) return sourceScope(stats, opts);
     const key = [...ids].sort().join('\u0000');
     const entry = counts.get(key);
     if (!entry || performance.now() - entry.at > 60_000) {
       const next: { at: number; value?: ScopeChunkCount } = { at: performance.now(), value: entry?.value };
       counts.set(key, next);
-      count(ids).then(rows => { if (rows[0]) next.value = rows[0]; }, () => { /* keep the last count or the share estimate */ });
+      count(ids, share === undefined).then(rows => { if (rows[0]) next.value = rows[0]; }, () => { /* keep the last count or the share estimate */ });
     }
     return sourceScope(stats, opts, counts.get(key)!.value);
   };
@@ -359,6 +442,10 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     || (share !== undefined && share < INDEX_WALK_MIN_SCOPE_SHARE);
   const scopeScan = relaxed && share !== undefined && share < SCOPE_SCAN_MAX_SHARE && chunks !== undefined && chunks <= SCOPE_SCAN_MAX_CHUNKS;
   const walk = relaxed && !narrowed && !(scopeScan && chunks! <= SCOPE_SCAN_FIRST_MAX_CHUNKS);
+  const dateFilterMaterialOff = relaxed && !!(opts?.afterDate || opts?.beforeDate)
+    && !(opts?.where || opts?.exclude_slugs?.length || opts?.exclude_slug_prefixes?.length || opts?.language || opts?.symbolKind || opts?.detail === 'low')
+    && (opts?.sourceIds?.length || opts?.sourceId ? share !== undefined && share >= INDEX_WALK_MIN_SCOPE_SHARE : true)
+    && (input.brainChunks ?? -1) >= DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS;
   const overfetch = indexWalkOverfetch(share);
   const preMigration = modelParam ? `(${modelParam}::text IS NULL AND NOT EXISTS(SELECT 1 FROM config WHERE key='embedding_migration.state'))` : '';
   const hashCurrent = `(cc.embedded_text_hash=md5(cc.chunk_text) OR cc.embedded_text_hash IS NULL)`;
@@ -520,6 +607,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     indexed,
     relaxed,
     indexWalkOverfetch: overfetch,
+    dateFilterMaterialOff,
     ...(walk ? { indexWalkSql: statement(indexWalkCandidates, true) } : {}),
     ...(scopeScan ? { scopeScanSql: statement(scopeScanCandidates, true) } : {}),
   };

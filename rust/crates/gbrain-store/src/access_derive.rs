@@ -1332,6 +1332,30 @@ pub enum DeriveRequest {
     },
     /// `pagePolicyFlags(privacyPartSql('p')).honorAliases` (readPagePrivacyHidden).
     PrivacyPartAliases {},
+    /// `enforcedMemberPolicy` (store-members/page-mutation-reads.ts): the policy of one of the enforced member CLI's reads
+    /// around a write, for the member's `identity` and the rules it `satisfied`.
+    EnforcedMemberPolicy {
+        view: EnforcedView,
+        identity: Vec<String>,
+        satisfied: Vec<String>,
+        /// The read is a labelled-only member's (`memberViewPolicySql(.., labelled)`): its text is the member-access policy
+        /// ANDed with the labelled-only conjunct for `identity` as one audience entry.
+        #[serde(default)]
+        labelled: bool,
+        /// The output guard's form: the labelled-only grant is in the caller's record, and the access part renders it.
+        #[serde(default, rename = "recordLabelled")]
+        record_labelled: bool,
+    },
+}
+
+/// The text an enforced member read judges a page by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnforcedView {
+    /// `memberViewPolicySql(identity, satisfied, false)`: `readPolicyFragment('p', identity, true, satisfied)`.
+    MemberView,
+    /// `hiddenSlugsPolicySql()`: the caller's member access, then the privacy part.
+    HiddenSlugs,
 }
 
 /// The context a fixed fragment text was rendered in: a record, or none.
@@ -1444,6 +1468,78 @@ fn with_open(mut v: Map<String, Value>, open: bool) -> Value {
     Value::Object(v)
 }
 
+/// `CallerReference` (private-provenance.ts `callerReference`): what the caller's own grants add to a fresh reference record
+/// (`record`: the labelled-only grant and a member's lineage read) and to the policy the store reads (`flags`: `ownerRead`, and\n/// `labelledOnly` with the member a fact is read on).
+struct CallerReference {
+    record: Patch,
+    flags: Map<String, Value>,
+}
+
+/// `callerReference()`, in the record `cur`: none when the caller's grants are not modelled (a labelled-only audience of
+/// several identities). The owner's own lineage is the owner record's, never this: an owner has an empty reference.
+fn caller_reference(cur: &Cur, s: &AccessSettings) -> Option<CallerReference> {
+    let a = eff(cur, s);
+    let none = CallerReference {
+        record: Patch::default(),
+        flags: Map::new(),
+    };
+    if a.owner {
+        return Some(none);
+    }
+    if a.labelled_only && !a.audience_identities.is_empty() {
+        return None;
+    }
+    let lone = a
+        .identity
+        .iter()
+        .find_map(|p| p.strip_prefix("member:"))
+        .map(str::to_string);
+    let member = a.actor.as_ref().map(|x| x.member.clone()).or(lone);
+    let mut flags = Map::new();
+    if a.lineage {
+        flags.insert("ownerRead".into(), json!(true));
+    }
+    if a.labelled_only {
+        let terms = labelled(&a);
+        let mut t = Map::new();
+        t.insert("identity".into(), json!(terms.identity));
+        t.insert("satisfiedRuleIds".into(), json!(terms.satisfied));
+        if a.lineage {
+            t.insert("lineage".into(), json!(true));
+        }
+        if let Some(m) = member.filter(|m| !m.is_empty()) {
+            t.insert("member".into(), json!(m));
+        }
+        flags.insert("labelledOnly".into(), Value::Object(t));
+    }
+    Some(CallerReference {
+        record: Patch {
+            labelled_only: a.labelled_only.then_some(true),
+            lineage: a.lineage.then_some(true),
+            ..Patch::default()
+        },
+        flags,
+    })
+}
+
+/// `{ ...patch, ...reference.record }`: the grants the caller's own record adds to a reference record.
+fn with_grants(mut patch: Patch, reference: &Patch) -> Patch {
+    if reference.labelled_only.is_some() {
+        patch.labelled_only = reference.labelled_only;
+    }
+    if reference.lineage.is_some() {
+        patch.lineage = reference.lineage;
+    }
+    patch
+}
+
+/// `{ ...map, ...flags }`.
+fn merge_flags(m: &mut Map<String, Value>, flags: &Map<String, Value>) {
+    for (k, v) in flags {
+        m.insert(k.clone(), v.clone());
+    }
+}
+
 /// `storePageTextPolicy`.
 fn derive_page_text(
     cur: &Cur,
@@ -1490,6 +1586,67 @@ fn derive_page_text(
             m.insert("callerRecord".into(), json!(true));
             return Some(m);
         }
+        // The remote owner's read floor (an unbound owner connection's sources_not_readable test): the same floor without the
+        // owner-only test, since the owner reads its own owner-only pages. The flags read off it carry `owner_only` off, which
+        // is what the text applies.
+        if access.owner {
+            let owner_floor_patch = Patch {
+                hide_private: Some(true),
+                owner: Some(true),
+                restricted: Some(!open),
+                owner_reads: (access.owner_reads == Some(true)).then_some(true),
+                ..Patch::default()
+            };
+            let owner_floor = page_plain(&reference(cur2, owner_floor_patch, false, s), false, cx);
+            if text == owner_floor {
+                let mut m = page_flags(&owner_floor, s);
+                m.insert("identity".into(), json!([]));
+                m.insert("privateReadableSources".into(), json!([]));
+                m.insert("callerRecord".into(), json!(true));
+                return Some(m);
+            }
+        }
+        // The remote read floor under a caller record that holds pending folder prefixes, and that of a labelled-only caller: the
+        // plain fragment (ANDed, for a labelled-only caller, with its conjunct), rendered in the caller's record. The record's
+        // coverage is sent with the labelled-only terms.
+        if !access.owner
+            && access.audience_identities.is_empty()
+            && (access.labelled_only || !access.folder_coverage.is_empty())
+        {
+            let terms = if access.labelled_only {
+                caller_reference(cur2, s).and_then(|r| r.flags.get("labelledOnly").cloned())
+            } else {
+                None
+            };
+            let mut patch = readers_patch(caller_readers_rec);
+            patch.satisfied_rule_ids = Some(access.satisfied_rule_ids.clone());
+            patch.folder_coverage = Some(access.folder_coverage.clone());
+            if access.labelled_only {
+                patch.labelled_only = Some(true);
+                if access.lineage {
+                    patch.lineage = Some(true);
+                }
+            }
+            patch.hide_private = Some(true);
+            patch.restricted = Some(!open);
+            let caller_floor = page_floor(&reference(cur2, patch, false, s), cx);
+            if (terms.is_some() || !access.labelled_only) && text == caller_floor {
+                let mut m = page_flags(&caller_floor, s);
+                m.insert("identity".into(), json!([]));
+                m.insert("privateReadableSources".into(), json!([]));
+                m.insert("callerRecord".into(), json!(true));
+                if !access.folder_coverage.is_empty() {
+                    m.insert(
+                        "folderCoverage".into(),
+                        serde_json::to_value(&access.folder_coverage).unwrap_or(Value::Null),
+                    );
+                }
+                if let Some(t) = terms {
+                    m.insert("labelledOnly".into(), t);
+                }
+                return Some(m);
+            }
+        }
         if !caller_readers && !no_readers {
             return None;
         }
@@ -1517,7 +1674,20 @@ fn derive_page_text(
         patch.folder_coverage = Some(cov.clone());
         patch.hide_private = Some(true);
         patch.restricted = Some(!open);
-        let canonical = page_caller(&reference(cur2, patch.clone(), false, s), cx);
+        // The caller's labelled-only grant and lineage read ride in the reference record and in the flags the store reads.
+        let caller_ref = caller_reference(cur2, s);
+        let canonical = page_caller(
+            &reference(
+                cur2,
+                with_grants(
+                    patch.clone(),
+                    caller_ref.as_ref().map_or(&Patch::default(), |r| &r.record),
+                ),
+                false,
+                s,
+            ),
+            cx,
+        );
         let stored = |m: &mut Map<String, Value>| {
             if !satisfied.is_empty() {
                 m.insert("satisfiedRuleIds".into(), json!(satisfied));
@@ -1530,10 +1700,13 @@ fn derive_page_text(
             }
             m.insert("callerRecord".into(), json!(true));
         };
-        if text == canonical {
+        if let Some(r) = &caller_ref
+            && text == canonical
+        {
             let mut m = page_flags(&canonical, s);
             with_readers(&mut m, caller_readers_rec);
             stored(&mut m);
+            merge_flags(&mut m, &r.flags);
             return Some(m);
         }
         if caller_readers && access.owner {
@@ -1579,7 +1752,10 @@ fn derive_page_text(
 struct FactRecord {
     owner: bool,
     folders: bool,
+    /// The owner's own lineage read (the owner record with lineage).
     lineage: bool,
+    /// A member's lineage read: the reference record carries the caller's lineage grant (`callerReference`).
+    member_lineage: bool,
 }
 
 /// The remote owner's lineage read is served as the owner read rule: a lineage read with the owner opt-in off and
@@ -1641,16 +1817,27 @@ fn derive_fact(
             p.satisfied_rule_ids = Some(satisfied.clone());
             p.folder_coverage = Some(cov.clone());
         };
+        // A labelled-only grant and a member's lineage read ride in the reference record and the flags (`callerReference`):
+        // the canonical text is rendered under the same lineage record as the caller's own, so a text match is the proof.
+        let grants = caller_reference(cur2, s)?;
+        let member_lineage = grants.record.lineage == Some(true);
         let mut records: Vec<(Patch, FactRecord)> = Vec::new();
         let mut reader = readers_patch(readers);
         reader.hide_private = Some(true);
         reader.restricted = Some(!open);
-        records.push((reader.clone(), FactRecord::default()));
+        records.push((
+            with_grants(reader.clone(), &grants.record),
+            FactRecord {
+                member_lineage,
+                ..FactRecord::default()
+            },
+        ));
         if !satisfied.is_empty() || !cov.is_empty() {
-            let mut folder = reader.clone();
+            let mut folder = with_grants(reader.clone(), &grants.record);
             with_folders(&mut folder);
             let kind = FactRecord {
                 folders: true,
+                member_lineage,
                 ..FactRecord::default()
             };
             records.push((folder, kind));
@@ -1676,6 +1863,7 @@ fn derive_fact(
                     owner: true,
                     folders: true,
                     lineage: true,
+                    member_lineage: false,
                 };
                 records.push((lineage, kind));
             }
@@ -1714,8 +1902,29 @@ fn derive_fact(
                 if provenance_privacy_off {
                     m.insert("provenancePrivacyOff".into(), json!(true));
                 }
+                merge_flags(&mut m, &grants.flags);
+                // A member's lineage read (never an owner record: its text holds no lineage reference). The lineage case of the
+                // first form is read off the canonical text (the provenance page judged by lineage); the second form has none.
+                if kind.member_lineage {
+                    let lineage_case = member_case
+                        && matches!(
+                            &canonical,
+                            FactKey::UnderPolicy { otherwise, .. }
+                                if matches!(otherwise.as_ref(), ProvenancePolicy::Lineage { .. })
+                        );
+                    m.insert("provenanceLineage".into(), json!(lineage_case));
+                    m.insert("callerRecord".into(), json!(true));
+                }
+                // The owner's own lineage read (GST-2490): the first form judges the provenance page by the owner read rule
+                // (`ownerLineage`); the second form's provenance part is the plain no-caller fragment, so only its entity gate
+                // reads the owner's lineage (`ownerRead` with `provenanceLineage` false, never `ownerLineage`).
                 if kind.lineage {
                     m.insert("ownerRead".into(), json!(true));
+                    if member_case {
+                        m.insert("ownerLineage".into(), json!(true));
+                    } else {
+                        m.insert("provenanceLineage".into(), json!(false));
+                    }
                 }
                 return Some(m);
             }
@@ -1841,12 +2050,37 @@ fn derive_member_access(cur: &Cur, s: &AccessSettings) -> Derived {
         }
         let mut patch = readers_patch(readers);
         patch.hide_private = Some(true);
-        let canonical = caller_access(&reference(cur2, patch, false, s), s);
-        if (text, lab) == canonical {
+        let canonical = caller_access(&reference(cur2, patch.clone(), false, s), s);
+        if (text.clone(), lab.clone()) == canonical {
             with_readers(&mut off, readers);
             return Some(off);
         }
-        None
+        // The same record with the caller's folder rules (an ordinary member that satisfies a rule too), and with the grants
+        // when it has any.
+        let grants = caller_reference(cur2, s)?;
+        let access = eff(cur2, s);
+        patch.satisfied_rule_ids = Some(access.satisfied_rule_ids.clone());
+        patch.folder_coverage = Some(access.folder_coverage.clone());
+        let with_grants_ref = caller_access(
+            &reference(cur2, with_grants(patch, &grants.record), false, s),
+            s,
+        );
+        if (text, lab) != with_grants_ref {
+            return None;
+        }
+        with_readers(&mut off, readers);
+        off.insert("callerRecord".into(), json!(true));
+        merge_flags(&mut off, &grants.flags);
+        if !access.satisfied_rule_ids.is_empty() {
+            off.insert("satisfiedRuleIds".into(), json!(access.satisfied_rule_ids));
+        }
+        if !access.folder_coverage.is_empty() {
+            off.insert(
+                "folderCoverage".into(),
+                serde_json::to_value(&access.folder_coverage).unwrap_or(Value::Null),
+            );
+        }
+        Some(off)
     });
     match policy {
         Some(m) => Derived::Value(Value::Object(m)),
@@ -1971,6 +2205,9 @@ fn derive_visibility(cur: &Cur, s: &AccessSettings, list: Option<&[String]>) -> 
         let satisfied = access.satisfied_rule_ids.clone();
         let cov = access.folder_coverage.clone();
         let with_folders = !satisfied.is_empty() || !cov.is_empty();
+        // The labelled-only grant and a lineage read change how the member page is judged (`callerReference`), never what
+        // else is shown.
+        let grants = caller_reference(cur2, s)?;
         let records: &[bool] = if with_folders {
             &[false, true]
         } else {
@@ -1984,7 +2221,7 @@ fn derive_visibility(cur: &Cur, s: &AccessSettings, list: Option<&[String]>) -> 
             }
             patch.private_fact_sources = Some(pfs.clone());
             patch.hide_private = Some(true);
-            let fresh_cur = reference(cur2, patch, false, s);
+            let fresh_cur = reference(cur2, with_grants(patch, &grants.record), false, s);
             if text != visibility_key(list, &fresh_cur, cx) {
                 continue;
             }
@@ -2017,6 +2254,7 @@ fn derive_visibility(cur: &Cur, s: &AccessSettings, list: Option<&[String]>) -> 
                         );
                     }
                 }
+                merge_flags(&mut policy, &grants.flags);
                 m.insert("member".into(), json!(member));
                 m.insert("memberPagePolicy".into(), with_open(policy, open_flag));
             }
@@ -2218,16 +2456,68 @@ fn derive_open_page_floor(cur: &Cur, s: &AccessSettings) -> Derived {
     Derived::Value(with_open(access, !a.restricted))
 }
 
-/// A page text that is a member-access part and `TRUE`, with the labelled-only conjunct either inside the access
-/// part (`callerAccessSql`) or around the whole (`renderWriterReadPolicy`).
+/// A page text that is a member-access part and `TRUE` (`callerAccessSql` for a reference record, `renderWriterReadPolicy` for a
+/// writer whose labelled-only conjunct is judged apart: see [`derive_writer_policy`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AccessAndTrue {
     inner: (AccessKey, Option<LabelledKey>),
-    outer: Option<LabelledKey>,
 }
 
-/// `writerPolicy` (store-members/remote-links.ts).
+/// `sqlAppliedSets(identity, satisfied)`: a whole set is emptied when any entry of it is invalid.
+fn sql_applied_sets(identity: &[String], satisfied: &[String]) -> (Vec<String>, Vec<String>) {
+    (
+        if !identity.is_empty() && valid_identity(identity) {
+            identity.to_vec()
+        } else {
+            vec![]
+        },
+        if !satisfied.is_empty() && satisfied.iter().all(|r| valid_rule_id(r)) {
+            satisfied.to_vec()
+        } else {
+            vec![]
+        },
+    )
+}
+
+/// `writerPolicy` (store-members/access-policies.ts): a labelled-only writer's text is the rest of the policy ANDed with the
+/// labelled-only conjunct, so the rest is served as for any writer and the conjunct goes to the store as data
+/// (`labelledOnlyTerms`: the sets `labelledOnlySql` embeds).
 fn derive_writer_policy(cur: &Cur, s: &AccessSettings, w: &WriterReadPolicyIn) -> Derived {
+    if !w.labelled_only {
+        return derive_unlabelled_writer_policy(cur, s, w);
+    }
+    let rest = derive_unlabelled_writer_policy(
+        cur,
+        s,
+        &WriterReadPolicyIn {
+            labelled_only: false,
+            ..w.clone()
+        },
+    );
+    let Derived::Value(Value::Object(mut m)) = rest else {
+        return rest;
+    };
+    let terms = labelled(&CallerRecord {
+        identity: vec![],
+        audience_identities: w.identities.clone(),
+        satisfied_rule_ids: w.satisfied_rule_ids.clone(),
+        lineage: false,
+        owner: false,
+        ..eff(&None, s)
+    });
+    m.insert(
+        "labelledOnly".into(),
+        json!({ "identity": terms.identity, "satisfiedRuleIds": terms.satisfied }),
+    );
+    Derived::Value(Value::Object(m))
+}
+
+/// `unlabelledWriterPolicyRendered`: the member-access and privacy parts of the writer's read policy.
+fn derive_unlabelled_writer_policy(
+    cur: &Cur,
+    s: &AccessSettings,
+    w: &WriterReadPolicyIn,
+) -> Derived {
     let wcur = with(
         cur,
         &Patch {
@@ -2238,68 +2528,114 @@ fn derive_writer_policy(cur: &Cur, s: &AccessSettings, w: &WriterReadPolicyIn) -
         s,
     );
     let text_access = access_all(&w.identities, &w.satisfied_rule_ids, false, &wcur, s);
-    let outer = w.labelled_only.then(|| {
-        labelled(&CallerRecord {
-            identity: vec![],
-            audience_identities: w.identities.clone(),
-            satisfied_rule_ids: w.satisfied_rule_ids.clone(),
-            lineage: false,
-            owner: false,
-            ..eff(&None, s)
-        })
-    });
     let text = AccessAndTrue {
         inner: (text_access.clone(), None),
-        outer,
     };
     let fragment = |patch: Patch, empty: bool| AccessAndTrue {
         inner: caller_access(&reference(cur, patch, empty, s), s),
-        outer: None,
     };
     let off = access_off(&text_access);
     if text == fragment(Patch::default(), true) {
         return Derived::Value(Value::Object(off));
     }
-    if w.identities.is_empty() {
-        let patch = Patch {
-            identity: Some(vec![]),
-            satisfied_rule_ids: Some(vec![]),
-            folder_coverage: Some(w.folder_coverage.clone()),
+    // A writer with no identity (an unbound or anonymous writer): its policy renders in a record of its own folder coverage,
+    // so the store reads that coverage instead of the live pending prefixes (callerRecord).
+    let no_identity = |off: Map<String, Value>| {
+        let mut m = off;
+        m.insert("identity".into(), json!([]));
+        if !w.folder_coverage.is_empty() {
+            m.insert(
+                "folderCoverage".into(),
+                serde_json::to_value(&w.folder_coverage).unwrap_or(Value::Null),
+            );
+        }
+        m.insert("callerRecord".into(), json!(true));
+        Derived::Value(Value::Object(m))
+    };
+    let no_identity_record = || {
+        fragment(
+            Patch {
+                identity: Some(vec![]),
+                satisfied_rule_ids: Some(vec![]),
+                folder_coverage: Some(w.folder_coverage.clone()),
+                ..Patch::default()
+            },
+            false,
+        )
+    };
+    if w.identities.is_empty() && text == no_identity_record() {
+        return no_identity(off);
+    }
+    let identity = w.identities.first();
+    // The sets the SQL applies, never the raw ones: the store matches entries one by one and would admit what the text denies.
+    let (applied_identity, applied_rules) = sql_applied_sets(
+        identity.map_or(&[], |i| i.as_slice()),
+        &w.satisfied_rule_ids,
+    );
+    if w.identities.len() == 1
+        && identity.is_some_and(|i| !i.is_empty())
+        && applied_identity.is_empty()
+    {
+        // One identity holding an invalid entry reads as a writer with no identity. Beside rules the SQL still applies it is a
+        // policy the store cannot hold, and an owner record is not modelled for it.
+        if !applied_rules.is_empty() {
+            return Derived::Refuse(
+                "a writer whose identity holds an invalid entry beside satisfied folder rules",
+            );
+        }
+        if text == no_identity_record() {
+            return no_identity(off);
+        }
+        return Derived::Refuse(
+            "a writer whose identity holds an invalid entry and whose record is not a plain member record",
+        );
+    }
+    // The owner speaking for itself renders the same text without the owner-only clause, which `off` reads as no test.
+    let one_identity = |owner: bool, folders: bool| {
+        let Some(identity) = identity.filter(|_| w.identities.len() == 1) else {
+            return false;
+        };
+        let mut patch = Patch {
+            identity: Some(identity.clone()),
+            private_readable_sources: Some(vec![]),
+            hide_private: Some(true),
+            owner: owner.then_some(true),
             ..Patch::default()
         };
-        if text == fragment(patch, false) {
-            let mut m = off;
-            m.insert("identity".into(), json!([]));
-            if !w.folder_coverage.is_empty() {
-                m.insert(
-                    "folderCoverage".into(),
-                    serde_json::to_value(&w.folder_coverage).unwrap_or(Value::Null),
-                );
-            }
-            m.insert("callerRecord".into(), json!(true));
-            return Derived::Value(Value::Object(m));
+        if folders {
+            patch.satisfied_rule_ids = Some(w.satisfied_rule_ids.clone());
+            patch.folder_coverage = Some(w.folder_coverage.clone());
         }
+        text == fragment(patch, false)
+    };
+    if one_identity(false, false) || one_identity(true, false) {
+        let mut m = off;
+        m.insert("identity".into(), json!(applied_identity));
+        m.insert("privateReadableSources".into(), json!([]));
+        return Derived::Value(Value::Object(m));
     }
-    if let [identity] = w.identities.as_slice() {
-        for owner in [false, true] {
-            let patch = Patch {
-                identity: Some(identity.clone()),
-                private_readable_sources: Some(vec![]),
-                hide_private: Some(true),
-                owner: owner.then_some(true),
-                ..Patch::default()
-            };
-            if text == fragment(patch, false) {
-                let mut m = off;
-                m.insert("identity".into(), json!(identity));
-                m.insert("privateReadableSources".into(), json!([]));
-                return Derived::Value(Value::Object(m));
-            }
+    // One identity under folder rules it satisfies and the pending prefixes its record names: the record's own folder access
+    // (callerRecord), as the no-identity form above, judged for that identity.
+    if identity.is_some()
+        && (!w.satisfied_rule_ids.is_empty() || !w.folder_coverage.is_empty())
+        && (one_identity(false, true) || one_identity(true, true))
+    {
+        let mut m = off;
+        m.insert("identity".into(), json!(applied_identity));
+        m.insert("privateReadableSources".into(), json!([]));
+        m.insert("callerRecord".into(), json!(true));
+        if !applied_rules.is_empty() {
+            m.insert("satisfiedRuleIds".into(), json!(applied_rules));
         }
+        if !w.folder_coverage.is_empty() {
+            m.insert(
+                "folderCoverage".into(),
+                serde_json::to_value(&w.folder_coverage).unwrap_or(Value::Null),
+            );
+        }
+        return Derived::Value(Value::Object(m));
     }
-    Derived::Refuse(
-        "a writer whose folder rules, owner record, labelled-only grant or identities widen the member-access policy",
-    )
+    Derived::Refuse("a writer whose owner record or identities widen the member-access policy")
 }
 
 /// `callerReadersAllowedSql(alias, 'snapshot')` as a key: the readers part and the labelled-only conjunct.
@@ -2389,6 +2725,98 @@ fn derive_snapshot_policy(
     }
 }
 
+/// `enforcedMemberPolicy`: the member read text, compared with the same text rendered for a fresh record of just the member's
+/// identity and rules (no lineage, audience or owner record), so the store applies exactly the text that was rendered. The
+/// sets sent are the ones the SQL applies, never the raw ones. With `labelled` the text is that policy ANDed with the
+/// labelled-only conjunct for the member (the conjunct reads no record, so it is the same in both renderings) and the
+/// conjunct goes to the store as data (`labelledOnly`, the sets `labelledOnlySql` embeds); `record_labelled` is the output
+/// guard's form, where the labelled-only grant is in the caller's record and the reference record carries it too. Any other
+/// difference, and a labelled read of the hidden-slugs view (which has no such conjunct), refuses.
+fn derive_enforced_member_policy(
+    cur: &Cur,
+    s: &AccessSettings,
+    view: EnforcedView,
+    identity: &[String],
+    satisfied: &[String],
+    labelled_read: bool,
+    record_labelled: bool,
+) -> Derived {
+    let cx = Cx { s, norm: true };
+    let access = eff(cur, s);
+    let (applied_identity, applied_rules) = sql_applied_sets(identity, satisfied);
+    if applied_identity.is_empty() && !applied_rules.is_empty() {
+        return Derived::Refuse(
+            "a member whose identity holds an invalid entry beside satisfied folder rules",
+        );
+    }
+    let render = |at: &Cur| -> PageKey {
+        match view {
+            EnforcedView::MemberView => read_policy(identity, true, Some(satisfied), false, at, cx),
+            EnforcedView::HiddenSlugs => {
+                let (allowed, labelled) = caller_access(at, s);
+                PageKey::Base {
+                    access: allowed,
+                    labelled,
+                    privacy: PrivacyKey::Part {
+                        sources: vec![],
+                        part: privacy_part(at, cx),
+                    },
+                }
+            }
+        }
+    };
+    let patch = Patch {
+        identity: Some(applied_identity.clone()),
+        private_readable_sources: Some(vec![]),
+        hide_private: Some(true),
+        owner: Some(false),
+        restricted: Some(access.restricted),
+        satisfied_rule_ids: Some(applied_rules.clone()),
+        folder_coverage: Some(access.folder_coverage.clone()),
+        labelled_only: record_labelled.then_some(true),
+        ..Patch::default()
+    };
+    let reference_text = render(&reference(cur, patch, false, s));
+    if render(cur) != reference_text {
+        return Derived::Refuse(
+            "a member whose lineage, audience or owner record changes the read policy",
+        );
+    }
+    if labelled_read && view != EnforcedView::MemberView {
+        return Derived::Refuse(
+            "a labelled-only read whose policy is not the member-access policy and the labelled-only conjunct",
+        );
+    }
+    let mut m = page_flags(&reference_text, s);
+    m.insert("identity".into(), json!(applied_identity));
+    m.insert("privateReadableSources".into(), json!([]));
+    m.insert("satisfiedRuleIds".into(), json!(applied_rules));
+    m.insert(
+        "folderCoverage".into(),
+        serde_json::to_value(&access.folder_coverage).unwrap_or(Value::Null),
+    );
+    m.insert("callerRecord".into(), json!(true));
+    if !access.restricted {
+        m.insert("open".into(), json!(true));
+    }
+    if labelled_read || record_labelled {
+        // `labelledOnlyTerms({ identity: [], audienceIdentities: [identity], satisfiedRuleIds: satisfied })`.
+        let terms = labelled(&CallerRecord {
+            identity: vec![],
+            audience_identities: vec![identity.to_vec()],
+            satisfied_rule_ids: satisfied.to_vec(),
+            lineage: false,
+            owner: false,
+            ..eff(&None, s)
+        });
+        m.insert(
+            "labelledOnly".into(),
+            json!({ "identity": terms.identity, "satisfiedRuleIds": terms.satisfied }),
+        );
+    }
+    Derived::Value(Value::Object(m))
+}
+
 /// The derivation: what the TypeScript helper named by the request returns in this context.
 pub fn derive(ctx: &AccessContext) -> Derived {
     let cur = &ctx.record;
@@ -2440,6 +2868,21 @@ pub fn derive(ctx: &AccessContext) -> Derived {
             satisfied,
         } => derive_owner_reach(cur, s, identity, satisfied),
         DeriveRequest::WriterPolicy { policy } => derive_writer_policy(cur, s, policy),
+        DeriveRequest::EnforcedMemberPolicy {
+            view,
+            identity,
+            satisfied,
+            labelled,
+            record_labelled,
+        } => derive_enforced_member_policy(
+            cur,
+            s,
+            *view,
+            identity,
+            satisfied,
+            *labelled,
+            *record_labelled,
+        ),
         DeriveRequest::SnapshotPolicy {
             identity,
             private_readable_sources,
@@ -2523,7 +2966,7 @@ mod tests {
     }
 
     #[test]
-    fn an_audience_or_lineage_caller_refuses() {
+    fn an_audience_caller_refuses_and_a_member_lineage_read_is_served() {
         let record = json!({ "identity": [], "audienceIdentities": [["member:a"], ["member:b"]], "audience": ["member:a", "member:b"] });
         let got = derive_json(&ctx(
             Some(record),
@@ -2531,9 +2974,59 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(got["$refuse"], json!(true));
+        // A member's lineage read is no longer refused: the reference record carries the lineage grant (`callerReference`).
         let record = json!({ "identity": ["member:a"], "lineage": true });
         let got = derive_json(&ctx(Some(record), json!({ "mode": "fact", "excludePrivate": true, "fragment": "under_policy", "callerReaders": true }))).unwrap();
-        assert_eq!(got["$refuse"], json!(true));
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert_eq!(got["callerRecord"], json!(true), "got {got}");
+        assert!(got["provenanceLineage"].is_boolean(), "got {got}");
+    }
+
+    /// Family `page_text`: main's `storePageTextPolicy` compares the plain text with a canonical record that carries the
+    /// caller's labelled-only grant, so a labelled-only caller whose plain text does not name that grant is refused. The store
+    /// served it (a bad-audience, labelled-only, folder-covered caller read as an ordinary member).
+    #[test]
+    fn page_text_refuses_a_labelled_only_caller_whose_plain_text_does_not_name_the_grant() {
+        // The record `callerAccessRecord()` holds for that caller (a bad audience entry reads as the guest audience).
+        let record = json!({
+            "identity": [], "audience": ["guest"], "audienceIdentities": [],
+            "actor": { "system": "chat", "external_id": "u1", "member": "alice-example" },
+            "satisfiedRuleIds": ["wiki:team"], "folderCoverage": [{ "source_id": "wiki", "prefix": "" }],
+            "privateReadableSources": [], "privateFactSources": [], "hidePrivate": true, "owner": false,
+            "lineage": false, "ownerReadsRestricted": false, "audienceKindMembers": [], "labelledOnly": true,
+            "applyRemoteReadPolicy": false, "restricted": true, "remotePolicy": null, "ownerReads": true
+        });
+        let got = derive_json(&ctx(
+            Some(record),
+            json!({ "mode": "page_text", "fragment": "plain", "callerReaders": true }),
+        ))
+        .unwrap();
+        assert_eq!(got["$refuse"], json!(true), "got {got}");
+    }
+
+    /// Family `fact`: `factPolicy` takes `reference = callerReference()`, which carries a member's lineage read in the reference
+    /// record, so a non-owner lineage read is served for every fragment: `callerRecord` and `provenanceLineage` (false for the
+    /// `for_caller` form, whose provenance part has no lineage case).
+    #[test]
+    fn fact_serves_a_non_owner_lineage_read_for_every_fragment() {
+        // The record `callerAccessRecord()` holds for that caller (an invalid identity and rule id are normalised away).
+        let record = json!({
+            "identity": [], "audience": ["member:alice-example"], "audienceIdentities": [],
+            "actor": { "system": "chat", "external_id": "u1", "member": "alice-example" },
+            "satisfiedRuleIds": [], "folderCoverage": [{ "source_id": "BAD", "prefix": "x/" }],
+            "privateReadableSources": ["wiki"], "privateFactSources": ["wiki"], "hidePrivate": true,
+            "owner": false, "lineage": true, "ownerReadsRestricted": false, "audienceKindMembers": [],
+            "labelledOnly": false, "applyRemoteReadPolicy": false, "restricted": true,
+            "remotePolicy": { "privacyRelaxed": false, "restricted": true, "schemaVersion": 300 }, "ownerReads": true
+        });
+        let got = derive_json(&ctx(
+            Some(record),
+            json!({ "mode": "fact", "excludePrivate": true, "fragment": "for_caller", "callerReaders": true }),
+        ))
+        .unwrap();
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert_eq!(got["callerRecord"], json!(true), "got {got}");
+        assert_eq!(got["provenanceLineage"], json!(false), "got {got}");
     }
 
     #[test]
@@ -2601,6 +3094,115 @@ mod tests {
         assert!(!owner_lineage_served(&rec(
             json!({ "identity": ["member:a"], "owner": true })
         )));
+    }
+
+    fn enforced(record: Option<Value>, view: &str, extra: Value) -> Value {
+        let mut req = json!({ "mode": "enforced_member_policy", "view": view, "identity": ["member:alice-example"], "satisfied": [] });
+        if let (Some(r), Some(e)) = (req.as_object_mut(), extra.as_object()) {
+            for (k, v) in e {
+                r.insert(k.clone(), v.clone());
+            }
+        }
+        derive_json(&ctx(record, req)).unwrap()
+    }
+
+    /// `enforcedMemberPolicy` with `labelled`: the member-access policy plus the labelled-only conjunct, whose sets go as data.
+    #[test]
+    fn an_enforced_labelled_member_view_sends_the_labelled_only_terms() {
+        let member = || {
+            Some(
+                json!({ "identity": ["member:alice-example"], "hidePrivate": true, "restricted": true }),
+            )
+        };
+        let plain = enforced(member(), "member_view", json!({}));
+        assert!(
+            plain.get("$refuse").is_none() && plain.get("labelledOnly").is_none(),
+            "got {plain}"
+        );
+        let got = enforced(member(), "member_view", json!({ "labelled": true }));
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert!(got["labelledOnly"]["identity"].is_array(), "got {got}");
+        assert!(
+            got["labelledOnly"]["satisfiedRuleIds"].is_array(),
+            "got {got}"
+        );
+        // The rest of the flags are the unlabelled member's.
+        let mut rest = got.clone();
+        rest.as_object_mut().unwrap().remove("labelledOnly");
+        assert_eq!(rest, plain);
+    }
+
+    /// The labelled-only conjunct is the member view's alone: the hidden-slugs view has none, so a labelled read of it refuses.
+    #[test]
+    fn an_enforced_labelled_hidden_slugs_read_refuses() {
+        let got = enforced(None, "hidden_slugs", json!({ "labelled": true }));
+        assert_eq!(got["$refuse"], json!(true), "got {got}");
+    }
+
+    /// `recordLabelled`: the output guard's form, where the caller's record is labelled-only and the reference record carries it.
+    #[test]
+    fn an_enforced_record_labelled_hidden_slugs_read_matches_a_labelled_caller_only() {
+        let labelled_caller = json!({ "identity": ["member:alice-example"], "labelledOnly": true, "hidePrivate": true, "restricted": true });
+        let got = enforced(
+            Some(labelled_caller.clone()),
+            "hidden_slugs",
+            json!({ "recordLabelled": true }),
+        );
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert!(got["labelledOnly"].is_object(), "got {got}");
+        // A labelled-only record read as an unlabelled one is not the member-access policy: it refuses.
+        let got = enforced(Some(labelled_caller), "hidden_slugs", json!({}));
+        assert_eq!(got["$refuse"], json!(true), "got {got}");
+        // And an unlabelled record claimed labelled refuses too.
+        let got = enforced(None, "hidden_slugs", json!({ "recordLabelled": true }));
+        assert_eq!(got["$refuse"], json!(true), "got {got}");
+    }
+
+    /// The remote owner's record as the dispatcher builds it for a credential bound to the owner (GST-2490).
+    fn owner_record(lineage: bool) -> Value {
+        json!({
+            "hidePrivate": true, "restricted": true, "applyRemoteReadPolicy": true,
+            "identity": ["member:owner-example"], "owner": true, "ownerReads": true, "lineage": lineage
+        })
+    }
+
+    /// An owner's lineage fact read is served as `ownerRead`, with `ownerLineage` for the member-case form and
+    /// `provenanceLineage: false` for the other (`factPolicy`'s `ownerLineageFlags`).
+    #[test]
+    fn an_owner_lineage_fact_read_is_served_in_both_forms() {
+        let got = derive_json(&ctx(
+            Some(owner_record(true)),
+            json!({ "mode": "fact", "excludePrivate": true, "fragment": "under_policy", "callerReaders": true }),
+        ))
+        .unwrap();
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert_eq!(got["ownerRead"], json!(true), "got {got}");
+        assert_eq!(got["ownerLineage"], json!(true), "got {got}");
+        assert!(got.get("provenanceLineage").is_none(), "got {got}");
+        let got = derive_json(&ctx(
+            Some(owner_record(true)),
+            json!({ "mode": "fact", "excludePrivate": true, "fragment": "for_caller", "callerReaders": true }),
+        ))
+        .unwrap();
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert_eq!(got["ownerRead"], json!(true), "got {got}");
+        assert_eq!(got["provenanceLineage"], json!(false), "got {got}");
+        assert!(got.get("ownerLineage").is_none(), "got {got}");
+    }
+
+    /// The remote owner's read floor: the no-caller page policy of a fresh owner record without the owner-only test, served as
+    /// a caller record with no readers (the plain fragment is rendered in the owner's own record, which is that floor).
+    #[test]
+    fn the_remote_owner_read_floor_is_served_as_a_caller_record() {
+        let got = derive_json(&ctx(
+            Some(owner_record(false)),
+            json!({ "mode": "page_text", "fragment": "plain", "callerReaders": true }),
+        ))
+        .unwrap();
+        assert!(got.get("$refuse").is_none(), "got {got}");
+        assert_eq!(got["callerRecord"], json!(true), "got {got}");
+        assert_eq!(got["identity"], json!([]), "got {got}");
+        assert_eq!(got["privateReadableSources"], json!([]), "got {got}");
     }
 
     #[test]

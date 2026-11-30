@@ -17,14 +17,20 @@ export function isRustBrain(engine: unknown): boolean {
   return (engine as { kind?: unknown }).kind === 'rust';
 }
 
+/** A Rust brain this process reaches as a client of its owner (gbrain serve): the skill store here is the owner's alone. */
+export function isRustClient(engine: unknown): boolean {
+  return isRustBrain(engine) && (engine as { ownerRole?: unknown }).ownerRole === 'client';
+}
+
 async function call<T>(engine: BrainEngine, member: string, run: (brain: StoreBrain) => Promise<unknown>): Promise<T> {
   // A served Rust client has no store of its own: the store calls cross to the brain server (served/store-returning.ts).
   const served = servedBrainFor(engine);
   if (served) return await storeCall({ member }, () => run(served as StoreBrain)) as T;
-  const rust = engine as unknown as RustEngine & { _admit(member: string): Promise<void>; storeFor(member: string): Promise<{ brain: StoreBrain }> };
-  await rust._admit(member);
-  const brain = (await rust.storeFor(member)).brain;
-  return await storeCall({ member }, () => run(brain)) as T;
+  const rust = engine as unknown as RustEngine & { storeFor(member: string): Promise<{ brain: StoreBrain }> };
+  return rust._runAdmitted(member, async () => {
+    const brain = (await rust.storeFor(member)).brain;
+    return await storeCall({ member }, () => run(brain)) as T;
+  });
 }
 
 export interface RustSkillSource { id: string; incarnation: string; archived: boolean; local_path: string | null; aliases: string[] }

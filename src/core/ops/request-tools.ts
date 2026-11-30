@@ -142,6 +142,14 @@ function midTurnReloadNote(ctx: OperationContext): string | undefined {
  * schemas so a client that ignores `tools/list_changed` can call them by
  * name. Nothing is written; a new session starts at the registered surface.
  */
+/**
+ * GST-4055: a client that opens a new MCP session for every call and keeps the tool list it read at registration (QM
+ * does both) never sees a session widen or a later tools/list. Nothing persists a stdio widen (stdio has no client
+ * identity to bind it to), so the registration has to carry the surface.
+ */
+const STATELESS_CLIENT_NOTE = (surface: string) =>
+  `A client that opens a new session for every call, or never re-reads tools/list, gets these tools only when gbrain is registered with them: --surface ${surface} --advertise ${surface} (a narrower --advertise or mcp.advertised_surface still hides them from tools/list).`;
+
 async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'starter' | 'full'): Promise<Record<string, unknown>> {
   const session = ctx.stdioSurface!;
   const { clampSurface, sessionWidenAllowed, surfaceWiderThan } = await import('../../mcp/surface.ts');
@@ -156,10 +164,13 @@ async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'st
   }
   const target = clampSurface(requested);
   if (!surfaceWiderThan(target, session.surface)) {
+    const lasting = session.surface === session.registered
+      ? 'in this session and in every new one'
+      : `in this session, which was widened earlier; a new session starts at the registered surface ('${session.registered}') again`;
     return { persisted: false, scope: 'session', surface: session.surface, widened: false,
       note: target !== requested
         ? `GBRAIN_MCP_FORCE_SURFACE caps this server at '${target}', so this session stays at '${session.surface}'.`
-        : `This session already serves '${session.surface}', which includes everything in '${requested}'.` };
+        : `This session already serves '${session.surface}', which includes everything in '${requested}'. Its tools are callable by name ${lasting}, even when tools/list shows fewer (a server started with --advertise lists only part of it). ${STATELESS_CLIENT_NOTE(requested)}` };
   }
   if (ctx.dryRun) return { persisted: false, scope: 'session', dry_run: true, surface: target, previous: session.surface };
   const change = session.widen(target);
@@ -171,8 +182,18 @@ async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'st
   return {
     persisted: false, scope: 'session', surface: target, previous: change.from,
     tools: buildToolDefs(visible, { strictParams }),
-    note: `This session now serves '${target}' (tools/list_changed was sent). ${midTurnReloadNote(ctx) ?? 'Call the new tools by name now; their schemas are above.'} A new session starts at the registered surface. ${persistent}`,
+    note: `This session now serves '${target}' (tools/list_changed was sent). ${midTurnReloadNote(ctx) ?? 'Call the new tools by name now; their schemas are above.'} A new session starts at the registered surface again. ${STATELESS_CLIENT_NOTE(requested)} ${persistent}`,
   };
+}
+
+/**
+ * The answer to a persisted surface: runs the caller's tools/list_changed hook when it has one. A served client of a
+ * multi-user Rust brain server calls it too, after the server ran the persist (rust-engine/served/remote-whole-ops.ts).
+ */
+export async function persistedSurfaceAnswer(ctx: OperationContext, surface: string): Promise<Record<string, unknown>> {
+  if (!ctx.notifyToolListChanged) return { persisted: true, surface, note: 're-issue tools/list to see the new catalog' };
+  const sent = await ctx.notifyToolListChanged().then(() => true, () => false);
+  return { persisted: true, surface, note: sent ? 'tools/list_changed was sent; re-issue tools/list to see the new catalog' : 're-issue tools/list to see the new catalog' };
 }
 
 const request_tools: Operation = {
@@ -229,6 +250,15 @@ const request_tools: Operation = {
       if (!clientId) {
         // No per-token identity and no stdio session: a surface persist has nowhere to land.
         return { persisted: false, reason: NO_CLIENT_SURFACE };
+      }
+      // The surface lands on the caller's own OAuth client only: a claimed client id the credential is not (a served
+      // client's claim, served/remote-claim.ts) never sets another client's surface, and a legacy token has no surface.
+      const principal = ctx.auth?.principal;
+      if (principal?.kind === 'legacy_token') return { persisted: false, reason: NO_CLIENT_SURFACE };
+      if (principal && (principal.kind !== 'oauth_client' || principal.id !== clientId)) {
+        throw opError('permission_denied', 'request_tools sets only the calling OAuth client\'s own surface; this call names another client, so nothing changed.',
+          'Call request_tools with the credential of the client whose surface should change.',
+          { reason: 'client_mismatch', retryable: false, detail: 'member=request_tools reason=client_mismatch written=nothing' });
       }
       if (surfaceWiderThan(requested, ceiling)) {
         const e = opError(
@@ -298,9 +328,7 @@ const request_tools: Operation = {
         new: requested,
         via: 'request_tools',
       });
-      if (!ctx.notifyToolListChanged) return { persisted: true, surface: requested, note: 're-issue tools/list to see the new catalog' };
-      const sent = await ctx.notifyToolListChanged().then(() => true, () => false);
-      return { persisted: true, surface: requested, note: sent ? 'tools/list_changed was sent; re-issue tools/list to see the new catalog' : 're-issue tools/list to see the new catalog' };
+      return persistedSurfaceAnswer(ctx, requested);
     }
 
     // A widenable stdio session lists what request_tools {surface} can add, not only what it serves now.

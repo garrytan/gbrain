@@ -121,6 +121,8 @@ pub const ACCESS_MEMBERS: u8 = b'x';
 /// Family `access_rules` (`access_rules.rs`): folder rules, pending prefixes, policy state and
 /// revisions. The byte after the tag names the table; the module owns the sub-tags.
 pub const ACCESS_RULES: u8 = b'z';
+/// Family `guest_sources` (`guest_sources.rs`): one record per guest source row. Every letter was taken, so the tag is a digit.
+pub const GUEST_SOURCE: u8 = b'0';
 /// Family `reason_tombstones` (`reason_tombstones.rs`): the purged `(commit, path)` pairs of
 /// `reason_purge_tombstones`, `1 source \0 commit \0 path`. Every letter is taken, so this family
 /// uses a digit; `y` is `SESSION_STATE`.
@@ -131,7 +133,7 @@ pub const REASON_TOMBSTONE: u8 = b'1';
 /// Family `secret_store` (`secret_store.rs`): the `secret_store` entries and the `secret_store_occurrence` rows. The byte
 /// after the tag names the record (`ENTRY`, `BY_MAC`, `BY_ENTRY`, `OCCURRENCE`, `BY_SLUG`, `BY_PAGE` in that module).
 /// The digit `3`: every letter is taken or reserved across the lanes (`x` by `ACCESS_MEMBERS`, `y` by
-/// `SESSION_STATE`), and `0` and `1` are `GUEST_SOURCE` and `REASON_TOMBSTONE`; `2` is left free on purpose.
+/// `SESSION_STATE`), and `1` is `REASON_TOMBSTONE`; `0` (released by the guest-source claim) and `2` are free.
 pub const SECRET_STORE: u8 = b'3';
 
 // The one-byte tag space is nearly full (docs/designs/RUST_ENGINE_INTERFACES.md, "Tag registry"). A digit `4`-`9`
@@ -144,6 +146,10 @@ pub const FAMILY_ESCAPE: u8 = b'~';
 /// Family `leases` (`leases.rs`): leases with epochs, consumer heartbeat rows, per-entity fact sequences, the clock
 /// high-water mark and claim epochs of the multi-user build. The byte after the tag names the record (`leases.rs`).
 pub const LEASES: [u8; 2] = family_tag(b'L');
+/// Family `keyed_index` (`keyed_index.rs`, store format 9), the two-byte tag `~k`: the keyed lookups, entries derived
+/// from page, chunk, link and link transition records. The byte after the tag names the lookup
+/// (`keyed_index::CHUNK_ID` and the rest; `rust/docs/store/keyed-index.md`).
+pub const KEYED_INDEX: [u8; 2] = family_tag(b'k');
 
 /// The two-byte tag of a family under `FAMILY_ESCAPE`. `family` is never `0x00` (the storage adapter's byte).
 pub const fn family_tag(family: u8) -> [u8; 2] {
@@ -169,6 +175,14 @@ pub fn family_text(tag: [u8; 2], parts: &[&str]) -> Vec<u8> {
 /// the first version of this family on a branch used tag `2`, which `rust-engine/main` keeps free; no store holds a record
 /// of the family under `2`.
 pub const PAGE_EXTRACTION_STATE: [u8; 2] = family_tag(b'e');
+
+/// Family `guest_marks` (`guest_marks.rs`): who a guest note was saved for, one record per guest page, `~g <page id>`. A
+/// two-byte family tag: the one-byte tags are taken.
+pub const GUEST_MARK: [u8; 2] = family_tag(b'g');
+
+/// Family `guest_promotions` (`guest_promotions.rs`): the owner kept a guest page as an owner page, one record per guest
+/// page and target, `~p <guest page id> <target source> 0x00 <target slug>`. A two-byte family tag.
+pub const GUEST_PROMOTION: [u8; 2] = family_tag(b'p');
 
 pub fn text(tag: u8, parts: &[&str]) -> Vec<u8> {
     let mut key = vec![tag];
@@ -199,6 +213,9 @@ pub const KW_TITLE_TRIGRAM: u8 = 0x03;
 pub const KW_BASENAME: u8 = 0x04;
 pub const KW_CHUNK_FORWARD: u8 = 0x05;
 pub const KW_PAGE_FORWARD: u8 = 0x06;
+pub const KW_CHUNK_PENDING: u8 = 0x07;
+pub const KW_PAGE_PENDING: u8 = 0x08;
+pub const KW_PENDING_COUNT: u8 = 0x09;
 
 /// `R kind len(2) text`: the start of the postings of one lexeme or basename. The length prefix
 /// keeps one text's range apart from a longer text that starts with it.
@@ -255,6 +272,27 @@ pub fn page_forward(page_id: u64) -> Vec<u8> {
     key
 }
 
+/// `R 0x07 page_id chunk_index`: a chunk's postings written since the last fold (store format 13,
+/// `keyword/pending.rs`).
+pub fn chunk_pending(page_id: u64, index: u32) -> Vec<u8> {
+    let mut key = vec![TRIGRAM, KW_CHUNK_PENDING];
+    key.extend_from_slice(&page_id.to_be_bytes());
+    key.extend_from_slice(&index.to_be_bytes());
+    key
+}
+
+/// `R 0x08 page_id`: a page's postings written since the last fold.
+pub fn page_pending(page_id: u64) -> Vec<u8> {
+    let mut key = vec![TRIGRAM, KW_PAGE_PENDING];
+    key.extend_from_slice(&page_id.to_be_bytes());
+    key
+}
+
+/// `R 0x09`: how many pending records exist (8-byte little-endian i64).
+pub fn keyword_pending_count() -> Vec<u8> {
+    vec![TRIGRAM, KW_PENDING_COUNT]
+}
+
 /// `P source \0 slug`
 pub fn page(source_id: &str, slug: &str) -> Vec<u8> {
     text(PAGE, &[source_id, slug])
@@ -279,7 +317,8 @@ pub fn chunk_prefix(page_id: u64) -> Vec<u8> {
     key
 }
 
-/// `T term \0 page_id chunk_index`
+/// `T term \0 page_id chunk_index`: a legacy word posting (none from store format 14;
+/// `legacy_postings.rs`).
 pub fn posting(term: &str, page_id: u64, index: u32) -> Vec<u8> {
     let mut key = posting_prefix(term);
     key.extend_from_slice(&page_id.to_be_bytes());

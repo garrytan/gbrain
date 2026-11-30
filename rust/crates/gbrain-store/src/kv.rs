@@ -69,6 +69,13 @@ pub trait KvWrite: KvRead + Send {
         Ok(first)
     }
 
+    /// Takes out the id ranges this write handed out through `allocate`, oldest first, so a caller
+    /// that ends it without a commit decides what becomes of them (`Kv::give_back_ids`). The write
+    /// then gives nothing back by itself. A store that cannot give ids back keeps none.
+    fn take_id_ranges(&mut self) -> Vec<IdRange> {
+        Vec::new()
+    }
+
     /// Raises the id sequence under `key` (8-byte big-endian) to at least `value` without
     /// reading it, so it never conflicts. A transaction that rolls back writes its sequences
     /// forward with this, so no id it handed out is handed out again.
@@ -165,6 +172,14 @@ fn decode_i64(value: Option<Vec<u8>>) -> Result<i64> {
     }
 }
 
+/// Ids one `allocate` call handed out: `first..end` from the sequence under `key`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdRange {
+    pub key: Vec<u8>,
+    pub first: u64,
+    pub end: u64,
+}
+
 pub trait Kv: Send + Sync {
     fn snapshot(&self) -> Result<Box<dyn KvRead>>;
     /// A snapshot that can move to another thread, with the commit sequence it sees. The sequence
@@ -197,6 +212,21 @@ pub trait Kv: Send + Sync {
     fn begin_write_exclusive(&self) -> Result<Box<dyn KvWrite>> {
         self.begin_write()
     }
+    /// True for a handle that refuses every write (`Store::open_dir_read_only`): a restore asks before it
+    /// touches anything, without beginning a write.
+    fn is_read_only(&self) -> bool {
+        false
+    }
+    /// The `serialized_transactions` capability: true while a write begun with
+    /// [`Kv::begin_write_exclusive`] holds the whole writer until it ends, so an explicit
+    /// transaction never overlaps another commit. Every lock skip relies on it
+    /// ([`crate::Store::assert_serialized_transactions`]). True for the single-writer stores and
+    /// for the concurrent store, whose exclusive write still stops every other commit. A store
+    /// whose explicit transactions stop holding the whole writer (optimistic explicit
+    /// transactions, a second commit pipeline) must answer false.
+    fn serializes_explicit_transactions(&self) -> bool {
+        true
+    }
     /// The commit sequence of the latest commit (0 on a database nothing was committed to).
     fn version(&self) -> Result<u64>;
     /// Starts writing a commit record for every later commit (`commit_log.rs`). The log's meta
@@ -227,6 +257,13 @@ pub trait Kv: Send + Sync {
     /// Stops the commit clock (`set_commit_clock`), if one runs: an open with multi-user mode off on
     /// a reused adapter writes no commit time.
     fn clear_commit_clock(&self) {}
+    /// Turns durable id reservation on or off (multi-user mode; `occ_kv.rs`, "Id sequences"): with it
+    /// on, a range of ids is reserved on disk before any id in it is handed out, so a reopen after a
+    /// crash never hands one out again. Called only while nothing else writes (a brain's open). A
+    /// store that keeps no reservation ignores it.
+    fn set_id_reservation(&self, on: bool) {
+        let _ = on;
+    }
     /// The newest durable commit time (`None` before the first, or when no commit clock ever ran).
     fn last_commit_time(&self) -> Result<Option<i64>> {
         crate::redb_kv::read_commit_time(&*self.snapshot()?)
@@ -235,9 +272,79 @@ pub trait Kv: Send + Sync {
     fn commit_log_enabled(&self) -> bool {
         false
     }
+    /// Gives back ids a write took and will never commit because the store refused it with a
+    /// `write_conflict` (`occ_kv.rs`, "Id sequences"): a range goes back only while it is still the
+    /// last one its sequence handed out, newest first. Returns the keys whose every range went
+    /// back; a caller must not write those forward. A store that cannot give ids back returns none.
+    fn give_back_ids(&self, ranges: &[IdRange]) -> std::collections::BTreeSet<Vec<u8>> {
+        let _ = ranges;
+        std::collections::BTreeSet::new()
+    }
     /// What a store with concurrent writers did since open; `None` for a single-writer store.
     fn occ_stats(&self) -> Option<crate::occ_kv::OccStatsSnapshot> {
         None
+    }
+}
+
+/// A record store that answers every call through `inner` but reports no `serialized_transactions`
+/// ([`Kv::serializes_explicit_transactions`] is false). `OpenOptions::withhold_serialized_transactions`
+/// opens a brain over it, so every lock skip refuses as it will on a store whose explicit transactions
+/// stop holding the whole writer. A test seam: nothing in production turns it on.
+pub struct Unserialized(pub std::sync::Arc<dyn Kv>);
+
+impl Kv for Unserialized {
+    fn snapshot(&self) -> Result<Box<dyn KvRead>> {
+        self.0.snapshot()
+    }
+    fn versioned_snapshot(&self) -> Result<(Box<dyn KvRead + Send>, u64)> {
+        self.0.versioned_snapshot()
+    }
+    fn begin_write(&self) -> Result<Box<dyn KvWrite>> {
+        self.0.begin_write()
+    }
+    fn begin_write_locked(
+        &self,
+        keys: &std::collections::BTreeSet<Vec<u8>>,
+    ) -> Result<Box<dyn KvWrite>> {
+        self.0.begin_write_locked(keys)
+    }
+    fn begin_write_locked_until(
+        &self,
+        keys: &std::collections::BTreeSet<Vec<u8>>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Box<dyn KvWrite>> {
+        self.0.begin_write_locked_until(keys, deadline)
+    }
+    fn begin_write_exclusive(&self) -> Result<Box<dyn KvWrite>> {
+        self.0.begin_write_exclusive()
+    }
+    fn serializes_explicit_transactions(&self) -> bool {
+        false
+    }
+    fn enable_commit_log(&self, settings: crate::commit_log::LogSettings) -> Result<()> {
+        self.0.enable_commit_log(settings)
+    }
+    fn set_commit_clock(
+        &self,
+        clock: std::sync::Arc<dyn crate::env::Env>,
+        hook: Option<crate::commit_log::AcceptHook>,
+    ) -> Result<()> {
+        self.0.set_commit_clock(clock, hook)
+    }
+    fn clear_commit_clock(&self) {
+        self.0.clear_commit_clock()
+    }
+    fn last_commit_time(&self) -> Result<Option<i64>> {
+        self.0.last_commit_time()
+    }
+    fn commit_log_enabled(&self) -> bool {
+        self.0.commit_log_enabled()
+    }
+    fn version(&self) -> Result<u64> {
+        self.0.version()
+    }
+    fn occ_stats(&self) -> Option<crate::occ_kv::OccStatsSnapshot> {
+        self.0.occ_stats()
     }
 }
 

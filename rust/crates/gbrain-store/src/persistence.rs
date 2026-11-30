@@ -85,6 +85,7 @@ mod freshness;
 mod git_durability;
 mod git_effects;
 mod git_holds;
+mod graduation_blockers;
 mod group_publish_store;
 mod head_blocker;
 mod housekeeping;
@@ -97,6 +98,9 @@ mod lane_head;
 mod lane_head_tests;
 #[cfg(test)]
 mod lease_order_tests;
+mod managed_connector_store;
+#[cfg(test)]
+mod managed_connector_store_tests;
 mod managed_sync_run_store;
 mod managed_sync_status;
 mod managed_sync_store;
@@ -121,6 +125,7 @@ mod receipt_compaction;
 mod receipt_list;
 mod refresh_store;
 mod retained_sources;
+mod retention_purge;
 mod sync_conversions;
 mod sync_orphan_reads;
 mod sync_pass_pages;
@@ -134,6 +139,11 @@ mod worktree_claim_tests;
 mod worktree_rows;
 mod worktrees;
 pub(crate) use worktrees::worktree_owner_host;
+
+/// Whether the source holds a worktree binding at its current incarnation (the doctor's `bound`).
+pub(crate) fn is_source_claimed(read: &dyn KvRead, source_id: &str) -> Result<bool> {
+    worktrees::is_source_claimed_in(read, source_id)
+}
 mod write_claim_terms;
 mod writer_status;
 mod writer_status_queue;
@@ -165,6 +175,7 @@ pub use notifier::{
 pub use op_checkpoint::AtomGenerationBump;
 pub use topology_store::{TopologyRead, TopologyWrite};
 mod trust_scan_cursor;
+mod upkeep;
 
 pub use group_publish_store::{GroupRead, GroupWrite};
 pub(crate) use op_checkpoint::{
@@ -189,6 +200,10 @@ pub use purge_effects::{
 };
 pub use receipt_list::{IncarnationRequestFilter, WriteRequestListFilter};
 pub use refresh_store::{RefreshRead, RefreshWrite};
+pub use retention_purge::{
+    ExpiringOrigin, ManagedPurgeCandidate, PurgeFailureRow, ReleasedPurgeOrigin,
+};
+pub(crate) use retention_purge::{identity_downgrade_open, origin_parked};
 pub use sync_pass_pages::{SyncImportPageQuery, SyncImportPageWindow};
 pub use sync_run_reads::SyncAdmissionEffectsQuery;
 pub use topology::TopologyChangeInsert;
@@ -1869,7 +1884,9 @@ pub(crate) fn select_claimable_write_in(
 
 impl Store {
     /// `lockPersistenceCounters(keys)`: the counter rows, created at zero when missing.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `lock_persistence_counters_refuses_when_a_counter_was_charged`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn lock_persistence_counters(&self, names: &[String]) -> Result<Vec<Value>> {
+        self.assert_serialized_transactions("lockPersistenceCounters")?;
         self.write(|tx| lock_persistence_counters_in(tx, names))
     }
 
@@ -2070,7 +2087,9 @@ impl Store {
 
     /// `selectClaimableWrite(spec)`: the row `claimNextWrite` claims next, or `None`; the claim's
     /// stamp is `stamp_write_claim`.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `select_claimable_write_never_hands_one_request_to_two_claimants`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn select_claimable_write(&self, spec: &ClaimableSpec) -> Result<Option<Value>> {
+        self.assert_serialized_transactions("selectClaimableWrite")?;
         let read = self.read()?;
         crate::leases::check_fence(self, &*read, spec.fence.as_ref(), "select_claimable_write")?;
         select_claimable_write_in(&*read, &*self.claim_env(), spec)

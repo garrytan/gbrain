@@ -74,8 +74,11 @@ fn the_registry_numbers_every_format_once_in_order() {
             "format numbers must be unique and run 1, 2, 3, … with no gap"
         );
         assert!(
-            row.status == "shipped" || row.status == "reserved" || row.status == "opt-in",
-            "format {} has status {:?}; use shipped, reserved or opt-in (written only behind a switch)",
+            row.status == "shipped"
+                || row.status == "reserved"
+                || row.status == "allotted"
+                || row.status == "opt-in",
+            "format {} has status {:?}; use shipped, reserved, allotted (a number the trunk holds for another lane's branch) or opt-in (written only behind a switch)",
             row.format,
             row.status
         );
@@ -133,4 +136,29 @@ fn format_version_is_the_last_shipped_row() {
             row.status
         );
     }
+}
+
+/// The one place the commit log format's number is written outside `format.rs` and its registry
+/// row. Every other test and doc reads `LOG_FORMAT_VERSION`. A renumber edits exactly three spots:
+/// `format::LOG_FORMAT_VERSION`, the `opt-in` row of rust/docs/store/format.md, and this pin. A
+/// bump that misses one of them fails here (the pin) or in
+/// `the_only_opt_in_format_is_the_commit_log_format` (the row).
+const LOG_FORMAT_PIN: u32 = 18;
+
+#[test]
+fn the_commit_log_format_number_is_pinned_once_and_matches_its_registry_row() {
+    assert_eq!(
+        LOG_FORMAT_VERSION, LOG_FORMAT_PIN,
+        "format::LOG_FORMAT_VERSION moved: update LOG_FORMAT_PIN and the opt-in row of rust/docs/store/format.md with it"
+    );
+    let row: Vec<u32> = rows()
+        .iter()
+        .filter(|row| row.status == "opt-in")
+        .map(|row| row.format)
+        .collect();
+    assert_eq!(
+        row,
+        [LOG_FORMAT_PIN],
+        "the opt-in row of rust/docs/store/format.md is not the pinned commit log format"
+    );
 }

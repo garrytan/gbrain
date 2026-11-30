@@ -27,6 +27,7 @@ import { encodeLengthFrame, readLengthFrames, byteBudget } from '../src/core/rus
 import { OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
 import { decodeError, decodeValue, encodeValue, type Wire } from '../src/core/rust-engine/owner-ipc/codec.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
+import { withMemberClaim } from '../src/core/member-claim.ts';
 import type { ServedServerOptions } from '../src/core/rust-engine/served/session.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -262,7 +263,10 @@ describe('positions', () => {
 describe('remote mark and locality', () => {
   test('a remote caller reads, but its write and whole operations are refused on both sides', async () => {
     const c = await client();
-    expect(await withRemoteCaller(true, () => c.request('call', 'getPage', ['r']))).toEqual({ slug: 'r', title: 'T' });
+    // A remote read names its caller's claim (member-claim.ts); with none, the server's source scope reads nothing.
+    const claim = { clientId: 'remote-client', sourceId: 'default', allowedSources: null };
+    expect(await withRemoteCaller(true, () => withMemberClaim(claim, () => c.request('call', 'getPage', ['r'])))).toEqual({ slug: 'r', title: 'T' });
+    expect(await withRemoteCaller(true, () => c.request('call', 'getPage', ['r']))).toBeNull();
     const write = await withRemoteCaller(true, () => c.request('call', 'putPage', ['w'])).then(() => null, (e: unknown) => e as { code?: string });
     expect(write?.code).toBe('engine_capability_missing');
     // A forged frame: remote true with a write still refuses on the server.
@@ -377,7 +381,7 @@ describe('off is identical', () => {
     });
   });
 
-  test('the v3-only file import is refused on v2 exactly as an operation the owner does not run', async () => {
+  test('the v3-only operations (file import, store calls, store keys, brain calls) are refused on v2 exactly as an operation the owner does not run', async () => {
     const offDir = mkdtempSync(join(tmpdir(), 'gbrain-served-v2op-'));
     const { ownerWholeOperations } = await import('../src/core/rust-engine/owner-ipc/owner-ops.ts');
     const { connectOwner } = await import('../src/core/rust-engine/owner-ipc/client.ts');
@@ -385,7 +389,7 @@ describe('off is identical', () => {
     try {
       const c = await connectOwner(off.socketPath);
       const refused = (name: string) => c.request('fn', name, []).then(() => null, (e: unknown) => ({ code: (e as { code?: string }).code, message: (e as Error).message.replace(name, '<op>') }));
-      expect(await refused('importClientFile')).toEqual(await refused('noSuchOperation'));
+      for (const op of ['importClientFile', 'servedStoreCall', 'servedStoreKeys', 'servedBrainCall']) expect(await refused(op)).toEqual(await refused('noSuchOperation'));
       c.close();
     } finally {
       await off.close();

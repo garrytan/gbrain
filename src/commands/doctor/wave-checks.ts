@@ -348,8 +348,8 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
   {
     id: 'atom_provenance_drift', resolution: 'repair', registration: 'doctor.ts',
     hostOnly: 'Retiring stale atoms is a host-side, explicit-only repair.',
-    count: d => Number(d.drifted ?? 0),
-    impact: 'Some atoms reference a source page that is gone or was edited, and still surface in search with a quote no current page contains',
+    count: d => Number(d.retirable ?? d.drifted ?? 0),
+    impact: 'Some atoms reference a source page that is gone, or was edited and extracted again, and still surface in search with a quote no current page contains',
     run: async engine => (await import('./checks/extraction-sync.ts')).computeAtomProvenanceDriftCheck(engine),
   },
   {
@@ -458,6 +458,14 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
     run: async (engine, scope) => (await import('./checks/loop-facts.ts')).loopFactsDriftCheck(engine, scope.sourceIds),
   },
   {
+    id: 'people_promotions_pending', resolution: 'operator', registration: 'wave',
+    hostOnly: 'People candidates and promote receipts are for the brain owner on the host only.',
+    count: d => Number(d.pending ?? 0),
+    impact: 'Some people promotes stopped before they finished and hold their candidate until finished or released',
+    instruction: 'On the brain host, finish each with the `gbrain people promote <candidate> --expect <digest>` command doctor prints, or release it with `gbrain people undo <receipt>` (docs/guides/people-from-chats.md#unsettled-promotes).',
+    run: async (engine, scope) => (await import('./checks/people-promotions.ts')).peoplePromotionsPendingCheck(engine, scope.sourceIds),
+  },
+  {
     id: 'ontology_facts_fenced', resolution: 'repair', registration: 'wave',
     hostOnly: 'Restoring fenced ontology observations is a host-side, explicit-only repair.',
     count: d => Number(d.fenced ?? 0) + Number(d.retired ?? 0),
@@ -485,6 +493,16 @@ export function checkHealthUnknown(check: Check): boolean {
   return check.details?.health === 'unknown' || check.details?.count === 'unknown';
 }
 
+/**
+ * For a remote caller only: a check whose probe failed. Besides the two detail shapes above, a check's catch path
+ * either goes through checkError (`fix_unavailable_reason: 'check_errored'`) or ends its message "Health is unknown."
+ * A remote caller's refused reads land there, so the remote handoff must not call them findings. Local doctor and
+ * remediation keep checkHealthUnknown alone, so their output does not change.
+ */
+function remoteCheckCouldNotRun(check: Check): boolean {
+  return checkHealthUnknown(check) || check.fix_unavailable_reason === 'check_errored' || check.message.endsWith('Health is unknown.');
+}
+
 export interface WaveFinding { spec: WaveCheckSpec; check: Check; state: 'ok' | 'finding' | 'unknown' }
 
 /** Run wave checks; a throwing check becomes an unknown finding instead of aborting the rest. */
@@ -499,7 +517,7 @@ export async function runWaveChecks(engine: BrainEngine, opts: WaveScope & { onl
         details: { health: 'unknown' } };
     }
     check = { ...check, name: spec.id };
-    findings.push({ spec, check, state: checkHealthUnknown(check) ? 'unknown' : check.status === 'ok' ? 'ok' : 'finding' });
+    findings.push({ spec, check, state: (opts.remote ? remoteCheckCouldNotRun(check) : checkHealthUnknown(check)) ? 'unknown' : check.status === 'ok' ? 'ok' : 'finding' });
   }
   return findings;
 }

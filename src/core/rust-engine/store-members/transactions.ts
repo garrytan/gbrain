@@ -30,19 +30,21 @@ import { assertManagedHeld } from '../../persistence/managed-operations.ts';
 import { capabilityMissing } from '../errors.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { RustStore, StoreBrain } from '../store.ts';
-import { storeCall } from './common.ts';
+import { assertStoreSerializedTransactions, storeCall } from './common.ts';
 import { readPersistenceBrainId } from './persistence-identity.ts';
+import { readBrainMode } from './writer-release.ts';
 
 type TransactionFn<T> = (engine: BrainEngine) => Promise<T>;
 
 /**
- * The nine settings the store's write context keeps (rust/docs/store/write_trust.md): the trust ones and the write
- * attribution ones its writers read there (the trust stamp, the fence reads, the timeline write receipt).
+ * The ten settings the store's write context keeps (rust/docs/store/write_trust.md): the trust ones, the write
+ * attribution ones its writers read there (the trust stamp, the fence reads, the timeline write receipt) and the guest
+ * note a guest-source page write names (the trust stamp's guest rules).
  */
 const TRUST_SETTINGS: ReadonlySet<string> = new Set([
   'gbrain.write_trust_tier', 'gbrain.write_origin', 'gbrain.write_trust_promotion',
   'gbrain.write_trust_backfill', 'gbrain.write_trust_keep', 'gbrain.write_open_facts',
-  'gbrain.write_request', 'gbrain.write_principal_kind', 'gbrain.write_principal_id',
+  'gbrain.write_request', 'gbrain.write_principal_kind', 'gbrain.write_principal_id', 'gbrain.guest_note',
 ]);
 /**
  * The settings the transaction keeps in TypeScript (`RustTransactionScope.settings`): source scope, protocols and the
@@ -77,7 +79,7 @@ function seen(engine: RustEngine): Set<string> {
  */
 const SCHEMA_READ_SETTINGS: ReadonlySet<string> = new Set([
   'gbrain.materializing_revision', 'gbrain.topology_change', 'gbrain.refresh_barrier',
-  'gbrain.trust_generation_bumped', 'gbrain.guest_note', 'gbrain.graduation_run',
+  'gbrain.trust_generation_bumped', 'gbrain.graduation_run',
 ]);
 /** Postgres's custom setting name: two or more simple identifiers separated by dots, here under `gbrain`. */
 const CUSTOM_SETTING_NAME = /^gbrain(\.[a-z_][a-z0-9_]*)+$/;
@@ -145,11 +147,16 @@ export const applyTransactionSettings = async function applyTransactionSettings(
 
 /**
  * The persistence protocol declaration: protocol 2 for the rest of the transaction, then the brain id. The store
- * commits every transaction durably through its one writer and has no lock or statement timeouts, so the durable
- * settings change nothing here. The id is the one `readPersistenceBrainId` reads (null for a store without one).
+ * commits every transaction durably and has no lock or statement timeouts, so the durable settings change nothing here.
+ * The id is the one `readPersistenceBrainId` reads (null for a store without one); the SQL reads it `FOR SHARE`, which
+ * is skipped while explicit transactions hold the writer (`serialized_transactions`), and asserted.
  * Outside a transaction nothing is kept, as on PGLite, where the setting ends with its statement.
  */
 export const declarePersistence = async function declarePersistence(this: RustEngine, brain: StoreBrain, _opts?: Parameters<BrainEngine['declarePersistence']>[0]): Promise<string | null> {
+  assertStoreSerializedTransactions(brain, 'declarePersistence');
+  // Multi-user mode: the brain row's share lock becomes a read of the brain's stored mode, so a mode change committed before
+  // this transaction commits refuses it and the transaction runs again. Single-user mode reads nothing, as before.
+  if (brain.multiuser === true) await readBrainMode(brain, 'declarePersistence');
   const scope = this._txScope;
   if (scope) {
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'declarePersistence' });
@@ -174,12 +181,16 @@ function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: Held
     brain: scope.brain, close: async () => undefined,
     // The transaction runs on its brain's store, in that store's mode (I-0).
     multiuser: parent.openStoreIfOpen('transaction')?.multiuser === true,
+    // The transaction runs on the parent's store, so it carries that store's promise.
+    serializedTransactions: parent.capabilities.has('serialized_transactions'),
     commitLog: parent.openStoreIfOpen('transaction')?.commitLog === true,
     importRelation: refuseSeed('importRelation'), replaceRelationRows: refuseSeed('replaceRelationRows'), replaceInterval: refuseSeed('replaceInterval'),
-    relationDigest: refuseSeed('relationDigest'), relationEntries: refuseSeed('relationEntries'), allocatorCheck: refuseSeed('allocatorCheck'),
+    relationDigest: refuseSeed('relationDigest'), relationEntries: refuseSeed('relationEntries'), allocatorCheck: refuseSeed('allocatorCheck'), allocatorAdvance: refuseSeed('allocatorAdvance'),
     factFingerprints: refuseSeed('factFingerprints'), seedPlan: refuseSeed('seedPlan'),
     // A snapshot copies the whole store at one committed generation, so it never runs through a transaction's handle either.
     snapshotTo: refuseSeed('snapshotTo'), snapshotCancel: () => { throw capabilityMissing('transactions', 'snapshotCancel'); },
+    // The restore census and quarantine run on the restored store's own handle (gbrain backup restore), never inside a transaction.
+    restoreCensus: refuseSeed('restoreCensus'), restoreQuarantine: refuseSeed('restoreQuarantine'),
   };
   return Object.create(parent, {
     _txScope: { value: scope, writable: false, enumerable: false },
@@ -206,8 +217,10 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
   const previous = engine._savepoints;
   let finished!: () => void;
   engine._savepoints = new Promise<void>((resolve) => { finished = resolve; });
-  await previous.catch(() => undefined);
+  // Counted from the call, its wait for a sibling included: the transaction never commits while it is pending.
+  scope.pendingChildren++;
   try {
+    await previous.catch(() => undefined);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     const settings = new Map(scope.settings);
     const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
@@ -217,17 +230,31 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
       try {
         value = await fn(asEngine(boundEngine(engine, scope, held)));
       } catch (error) {
-        await brain.rollbackSavepoint(depth).catch(() => undefined);
+        try {
+          await brain.rollbackSavepoint(depth);
+        } catch (rollbackError) {
+          // The store refused to roll back (a nested savepoint is still open, for one): the failed savepoint's writes are
+          // still in the transaction, so it must not commit. The caller still gets the original error.
+          scope.savepointRollbackFailed ??= rollbackError;
+        }
         // ROLLBACK TO SAVEPOINT restores the settings too; a name first set inside reads '' (its placeholder stays).
         scope.settings.clear();
         for (const [name, kept] of settings) scope.settings.set(name, kept);
         await brain.applyWriteTrust([...TRUST_SETTINGS], trust.map((value) => value ?? '')).catch(() => undefined);
         throw error;
       }
-      await storeCall({ member: 'transaction' }, () => brain.releaseSavepoint(depth));
+      try {
+        await storeCall({ member: 'transaction' }, () => brain.releaseSavepoint(depth));
+      } catch (releaseError) {
+        // A refused release (a nested savepoint is still open, for one) leaves this savepoint's writes in the transaction
+        // with its caller told it failed: the transaction must not commit them.
+        scope.savepointRollbackFailed ??= releaseError;
+        throw releaseError;
+      }
       return value;
     });
   } finally {
+    scope.pendingChildren--;
     finished();
   }
 }

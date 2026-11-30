@@ -13,6 +13,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import { PAGE_REMOVAL_OPERATIONS, CONNECTOR_RETRY_LINEAGE_MAX_DEPTH, CONNECTOR_WRITE_KIND_LIST, LEGACY_PUBLICATION_PREFIX, TERMINAL_FIXED_IN } from '../../persistence/terminal-constants.ts';
 import { EARLIER_PAGE_REFUSAL_MESSAGE, LEGACY_KNOCK_ON_CANCEL_MESSAGES, LEGACY_KNOCK_ON_CANCEL_PATTERNS, SYNC_KNOCK_ON_ORIGIN } from '../../persistence/sync-knock-on.ts';
+import { PAGE_CONTENT_WRITE_LIST, SYNC_PAGE_WRITE_KIND_LIST } from '../../persistence/supersession-sql.ts';
 import { SYNC_PASS_SUPERSEDED } from '../../persistence/sync-checkpoint-replaced.ts';
 import { GRANDFATHER_RETIRED } from '../../persistence/publication-failure.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -26,6 +27,7 @@ function terminalRules() {
     earlierPageRefusal: EARLIER_PAGE_REFUSAL_MESSAGE, syncPassSuperseded: SYNC_PASS_SUPERSEDED, legacyPublicationPrefix: LEGACY_PUBLICATION_PREFIX,
     grandfatherRetired: GRANDFATHER_RETIRED, fixedKnockOn: TERMINAL_FIXED_IN.knock_on, fixedFenceUnrenderable: TERMINAL_FIXED_IN.fence_unrenderable,
     connectorKinds: [...CONNECTOR_WRITE_KIND_LIST], pageRemovalOperations: [...PAGE_REMOVAL_OPERATIONS], connectorLineageMaxDepth: CONNECTOR_RETRY_LINEAGE_MAX_DEPTH,
+    syncPageWriteKinds: [...SYNC_PAGE_WRITE_KIND_LIST], pageContentWrites: [...PAGE_CONTENT_WRITE_LIST],
   };
 }
 

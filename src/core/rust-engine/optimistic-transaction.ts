@@ -14,8 +14,11 @@
  * scope ends, so a late call of the callback is refused and cannot commit), rolled back, and the call ends `timeout`
  * reason `transaction_deadline`. Once the callback has resolved the timer is disarmed before the commit is sent; the
  * store makes the last deadline check when the commit runs, and its answer is the result.
+ *
+ * Signal: checked before the first attempt, after each attempt opens (a run again may have waited for keys), after the
+ * callback resolves and after a lost commit. An abort seen at any of these rolls back and ends the call with an
+ * `AbortError`, so a cancelled call never commits. An abort that lands while the commit itself runs keeps the commit.
  */
-import type { AsyncLocalStorage } from 'node:async_hooks';
 import type { TransactionOptions } from '../engine.ts';
 import type { CommitPosition } from '../engine-members/commit-log.ts';
 import { opError } from '../ops/contract.ts';
@@ -34,6 +37,41 @@ export interface OptimisticTransactions {
 interface Executor { Pool: new (threads: number) => { shutdown(waitMs: number): Promise<unknown> }; Brain: new (pool: unknown) => StoreBrain }
 
 type Attempt<T> = { kind: 'done'; value: T } | { kind: 'conflict'; error: unknown };
+
+/**
+ * What a rerun of one transaction keeps from the runs before it: the keys they lost on (a rerun queues for them first)
+ * and the first run's single-flight age (a rerun keeps its place, wait-die). In process the retry loop below keeps it;
+ * a transaction over the wire is run again by its client from a fresh server transaction, so the brain server carries
+ * it from the lost run to the client's rerun (served/session-calls.ts) in the transaction's options
+ * (`withTransactionRerun`).
+ */
+export interface TransactionRerun { readonly keys: Set<string>; readonly age: { value?: number } }
+
+export function newTransactionRerun(): TransactionRerun { return { keys: new Set(), age: {} }; }
+
+/** The options key that carries a rerun's state; a symbol, so no caller sets it by accident or over the wire. */
+const TRANSACTION_RERUN: unique symbol = Symbol('gbrain.transaction-rerun') as never;
+
+/** `opts` plus the rerun state the optimistic transaction they open starts from and records its runs into. */
+export function withTransactionRerun(opts: TransactionOptions | undefined, rerun: TransactionRerun): TransactionOptions {
+  return { ...opts, [TRANSACTION_RERUN]: rerun } as TransactionOptions;
+}
+
+/**
+ * Records the key a call inside a transaction lost on (`write_conflict`) into `rerun`, as a lost commit's key is
+ * recorded below. True when `error` is a lost conflict: the caller's rerun then keeps its place in line.
+ */
+export function noteLostConflict(rerun: TransactionRerun, error: unknown): boolean {
+  if (!isConflict(error)) return false;
+  const lost = conflictHex(error);
+  if (lost) rerun.keys.add(lost);
+  return true;
+}
+
+/** The rerun state `opts` carry (`withTransactionRerun`), or a fresh one. */
+export function transactionRerunOf(opts: TransactionOptions | undefined): TransactionRerun {
+  return (opts as { [TRANSACTION_RERUN]?: TransactionRerun } | undefined)?.[TRANSACTION_RERUN] ?? newTransactionRerun();
+}
 
 /** How many more times an optimistic transaction's callback runs after a lost commit (interface I-1). */
 export const OPTIMISTIC_TRANSACTION_RETRIES = 8;
@@ -125,6 +163,12 @@ function raceDeadline<T>(work: Promise<T>, deadlineAt: number | undefined, onTim
   });
 }
 
+/** The engine's re-entry context as this file uses it: the transactions the current async context runs inside, innermost first. */
+export interface TransactionScopes {
+  getStore(): readonly RustTransactionScope[] | undefined;
+  run<R>(scopes: RustTransactionScope[], fn: () => R): R;
+}
+
 /**
  * `engine.transaction(fn)` in multi-user mode. `run` is the callback wrapper RustEngine passes (it binds the clone);
  * `context` is the engine's re-entry context.
@@ -132,17 +176,17 @@ function raceDeadline<T>(work: Promise<T>, deadlineAt: number | undefined, onTim
 export async function runOptimisticTransaction<T>(
   engine: RustEngine,
   state: OptimisticTransactions,
-  context: AsyncLocalStorage<RustTransactionScope[]>,
+  context: TransactionScopes,
   opts: TransactionOptions | undefined,
   run: (scope: RustTransactionScope) => Promise<T>,
 ): Promise<T> {
   const signal = opts?.signal;
   if (signal?.aborted) throw transactionAborted(signal);
   const deadlineAt = transactionDeadlineAt();
-  // The keys earlier runs lost on: a rerun queues for them first, as a retried Store::write does.
-  const retryKeys = new Set<string>();
-  // The first run's single-flight age: a rerun keeps it, so it becomes the oldest and gets through (wait-die).
-  const age: { value?: number } = {};
+  // The keys earlier runs lost on (a rerun queues for them first, as a retried Store::write does) and the first run's
+  // single-flight age (a rerun keeps it, so it becomes the oldest and gets through, wait-die); carried in from a lost
+  // run over the wire when the brain server runs a client's rerun.
+  const { keys: retryKeys, age } = transactionRerunOf(opts);
   for (let attempt = 1; ; attempt++) {
     if (deadlineAt !== undefined && Date.now() >= deadlineAt) throw deadlineError('transaction');
     const outcome = await runAttempt(engine, state, context, opts, deadlineAt, { keys: [...retryKeys].sort(), age }, run);
@@ -157,17 +201,18 @@ export async function runOptimisticTransaction<T>(
 async function runAttempt<T>(
   engine: RustEngine,
   state: OptimisticTransactions,
-  context: AsyncLocalStorage<RustTransactionScope[]>,
+  context: TransactionScopes,
   opts: TransactionOptions | undefined,
   deadlineAt: number | undefined,
   rerun: { keys: string[]; age: { value?: number } },
   run: (scope: RustTransactionScope) => Promise<T>,
 ): Promise<Attempt<T>> {
+  const signal = opts?.signal;
   const rootBrain = (await engine.storeFor('transaction')).brain;
   const { Pool, Brain } = engine.addon as unknown as Executor;
   const pool = new Pool(1);
   const brain = new Brain(pool);
-  const scope: RustTransactionScope = { root: engine, brain, live: true, ended: false, settings: new Map() };
+  const scope: RustTransactionScope = { root: engine, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
   let finished!: () => void;
   state.open.set(scope, new Promise<void>((resolve) => { finished = resolve; }));
   try {
@@ -181,12 +226,30 @@ async function runAttempt<T>(
     } catch (error) {
       throw mapStoreError(error, { member: 'transaction' });
     }
+    // An abort that landed while this attempt waited (a run again queues for the keys it lost on) ends it before the
+    // callback runs: a cancelled call never runs its callback again, and never commits.
+    if (signal?.aborted) {
+      await settle(brain.rollbackTransaction());
+      throw transactionAborted(signal);
+    }
     let value: T;
     try {
       const work = context.run([scope, ...(context.getStore() ?? [])], () => run(scope));
       // A callback still running after the deadline closed its attempt fails on its own; nothing waits for it.
       work.catch(() => undefined); // silent-read-ok: the caller gets this attempt's answer from the race below
       value = await raceDeadline(work, deadlineAt, () => { scope.live = false; scope.ended = true; });
+      // As the single-writer path (rust-engine.ts _openGatedTransaction): a savepoint that failed and could not be rolled
+      // back on its own, or a nested transaction still running, would commit with the rest, so the attempt rolls back.
+      if (scope.savepointRollbackFailed !== undefined) {
+        throw opError('internal_error', 'A nested transaction failed and its writes could not be rolled back on their own, so the whole transaction was rolled back; nothing was written.',
+          'Let every nested transaction(fn) finish before its parent ends, then retry.', { reason: 'savepoint_rollback_failed', detail: 'member=transaction' });
+      }
+      if (scope.pendingChildren > 0) {
+        scope.ended = true;
+        throw opError('internal_error', 'The transaction returned while a nested transaction inside it was still running, so the whole transaction was rolled back; nothing was written.',
+          'Wait for every nested transaction(fn) to finish (Promise.allSettled, not Promise.all) before the transaction returns, then retry.',
+          { reason: 'transaction_child_pending', detail: `member=transaction pending=${scope.pendingChildren}` });
+      }
     } catch (error) {
       scope.live = false;
       // A store failure is never a conflict to run again, even when the transaction was doomed before it.
@@ -200,6 +263,11 @@ async function runAttempt<T>(
     }
     scope.live = false;
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
+    // An abort while the callback ran rolls the attempt back, as Postgres does: nothing commits after a cancel.
+    if (signal?.aborted) {
+      await settle(brain.rollbackTransaction());
+      throw transactionAborted(signal);
+    }
     try {
       // The position it committed at, kept on its scope (`lastCommitPosition` on the transaction's engine).
       scope.committedAt = await brain.commitTransaction() as CommitPosition;
@@ -221,7 +289,10 @@ async function runAttempt<T>(
   }
 }
 
-/** `disconnect`: waits up to `waitMs` for open attempts, then ends the rest (their later calls reject `engine_closed`). */
+/**
+ * `disconnect`: waits up to `waitMs` for open attempts, then ends the rest (their later calls reject `engine_closed`)
+ * and drops them from `state.open`.
+ */
 export async function endOptimisticTransactions(state: OptimisticTransactions, waitMs: number): Promise<void> {
   if (state.open.size === 0) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -232,7 +303,9 @@ export async function endOptimisticTransactions(state: OptimisticTransactions, w
   // Every attempt is ended and every rollback sent before any is awaited: an attempt waiting for a key another
   // holds runs its rollback only after the holder's rollback gives the key back.
   const scopes = [...state.open.keys()];
-  for (const scope of scopes) { scope.ended = true; scope.live = false; }
+  // An ended attempt leaves the open list now, even if its callback never settles: a later connect starts with none,
+  // and its disconnect does not wait for an attempt of the store that closed.
+  for (const scope of scopes) { scope.ended = true; scope.live = false; state.open.delete(scope); }
   await Promise.all(scopes.map((scope) => settle(scope.brain.rollbackTransaction())));
   await Promise.all(scopes.map((scope) => settle(scope.brain.close())));
 }

@@ -16,6 +16,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { LeaseToken } from './lease-token.ts';
+import { CONNECTOR_SYNC_STATEMENTS } from './managed-connector-statements.ts';
 import { KERNEL_PAGE_BY_ID_SQL, KERNEL_PAGE_BY_ID_UNMANIFESTED_SQL, KERNEL_PAGES_BY_SLUG_SQL, KERNEL_PAGES_BY_SLUG_UNMANIFESTED_SQL, REFUSED_CHECKPOINT_SQL, UNFINISHED_PAGE_REQUEST_SQL } from '../persistence/sync-run-sql.ts';
 
 /** A statement: `read` leaves the rows alone, `write` may change them (its `RETURNING` rows come back as rows). */
@@ -118,7 +119,7 @@ export const SYNC_STATEMENTS = {
         WHERE m.op='managed-sync-manifest' AND m.fingerprint=ANY($1::text[]) AND e->>'action'='import' AND e->>'slug' IS NOT NULL
         UNION SELECT r.slug FROM persistence_requests r, jsonb_to_recordset($2::text::jsonb) AS p(run_id text, since timestamptz, at timestamptz)
         WHERE r.recovery IS NULL AND NOT r.compacted AND r.state='committed' AND r.completed_at BETWEEN p.since AND p.at AND r.source_id=$3
-          AND r.intent->>'passId'=p.run_id AND r.intent->>'kind'='managed_sync_import') imported LIMIT 1001` },
+          AND r.intent ? 'passId' AND r.intent->>'passId'=p.run_id AND r.intent->>'kind'='managed_sync_import') imported LIMIT 1001` },
   pass_cost_insert: { kind: 'write', sql: 'INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now()) ON CONFLICT (op,fingerprint) DO NOTHING' },
   ghost_report_read: { kind: 'read', sql: 'SELECT completed_keys AS report, false AS claimed FROM op_checkpoints WHERE op=$1 AND fingerprint=$2' },
   ghost_report_claim: { kind: 'write', sql: `WITH prior AS (SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2),
@@ -215,7 +216,10 @@ export const SYNC_STATEMENTS = {
       SELECT count(*) AS samples, percentile_cont(0.5) WITHIN GROUP (ORDER BY searchable) AS s50, percentile_cont(0.95) WITHIN GROUP (ORDER BY searchable) AS s95,
         count(embedded) AS embedded, percentile_cont(0.5) WITHIN GROUP (ORDER BY embedded) AS e50, percentile_cont(0.95) WITHIN GROUP (ORDER BY embedded) AS e95,
         count(*) FILTER (WHERE pending) AS pending FROM l` },
-  // The needs-human stamp of the hold sweep (soak-counters.ts) and the landing gaps of `sync status` (landing-gaps.ts; its receipt limit, LANDING_RECEIPT_LIMIT, written out).
+  // The soak counters and the needs-human stamp of the hold sweep (soak-counters.ts) and the landing gaps of `sync status` (landing-gaps.ts; its receipt limit, LANDING_RECEIPT_LIMIT, written out).
+  soak_counter_add: { kind: 'write', sql: `INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,jsonb_build_array(jsonb_build_object('day',$2::text,$3::text,$4::int)))
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array(op_checkpoints.completed_keys->0
+      || jsonb_build_object($3::text, COALESCE((op_checkpoints.completed_keys->0->>$3)::int,0)+$4::int)), updated_at=now()` },
   hold_needs_human_stamp: { kind: 'write', sql: `UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,meta,needs_human_at}',to_jsonb($3::text))
       WHERE op=$1 AND fingerprint=$2 AND completed_keys->0->>'code'=$4 AND NOT (completed_keys->0->'meta' ? 'needs_human_at') RETURNING 1` },
   landing_binding: { kind: 'read', sql: `SELECT b.worktree_id::text AS worktree_id, b.source_incarnation::text AS incarnation
@@ -416,6 +420,8 @@ export const SYNC_STATEMENTS = {
          AND (e.state IN ('queued','running','recovering') OR e.recovery IS NOT NULL) ORDER BY e.sequence LIMIT 1) h ON r.worktree_id IS NOT NULL
        WHERE r.id = $1::uuid` },
   refused_checkpoint: { kind: 'read', sql: REFUSED_CHECKPOINT_SQL },
+  // The managed connector sync's statements (managed-connector-statements.ts, row 74).
+  ...CONNECTOR_SYNC_STATEMENTS,
 } as const satisfies Record<string, SyncStatement>;
 
 export type SyncStatementName = keyof typeof SYNC_STATEMENTS;
