@@ -14,6 +14,7 @@ import { relationRead } from './seed.ts';
 import { MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, writeFamily, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
+import { MANAGED_REPLAYED, managedMemberStatements } from './managed-members.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, LOCK_WRITE_REQUEST_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { PERSISTENCE_DECLARATION_SQL } from '../core/engine-sql/persistence-declaration.ts';
 import { publicationJournalStatements } from '../core/engine-sql/publication-journal.ts';
@@ -52,6 +53,8 @@ export interface WriteSamplerOptions {
   refuse?: (n: number) => boolean;
   /** How long the preimage read may hold a write; default PREIMAGE_TIMEOUT_MS (a seam for tests). */
   preimageTimeoutMs?: number;
+  /** The brain runs in managed mode (attach reads it once): the managed writer's own pinned bookkeeping is not a write the comparison reads, its page stamps (managed-members.ts MANAGED_REPLAYED) after a sampled putPage of the same page are replayed with it (WriteEvent.then_ops), and an in-transaction reason names the member that caused it. */
+  managed?: boolean;
 }
 /** What the sampler keeps of one outermost transaction (wrapper.ts hands it to every engine proxy of it): the writes it makes, in order, and the putPage samples it took. */
 export interface TxScope {
@@ -272,8 +275,8 @@ const pageKey = (name: string, args: unknown[]): string => { const r = pageRefs(
 
 /** The target page as the transaction commits it (beforeCommit): its revision, and its compared fields as `readBackText` writes them. */
 interface Pin { revision: string; text: string }
-interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][]) => void }
-interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number }
+interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][], ops?: string[]) => void; pageId?: unknown }
+interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal'; replay?: true; pid?: unknown }>; samples: TxSample[]; nested: number }
 
 const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay']);
 /**
@@ -307,20 +310,36 @@ const timeout = <T>(promise: Promise<T>, ms: number, onTimeout: () => void): Pro
  * a later one that is not a chunk write, or another putPage of the same page. A link write or a page delete: any other write of the transaction but a version row and the
  * writer's own bookkeeping (locks, the effect journal), since its read-back reads the pages it names and every link among them.
  */
-function judge(sc: Scope, s: TxSample): string | null {
+function judge(sc: Scope, s: TxSample, managed = false): string | null {
   const page = s.op === 'putPage';
   for (const [i, w] of sc.log.entries()) {
     if (i === s.at || w.name === 'createVersion' || w.kind === 'bookkeeping') continue;
     if (page && ((i > s.at && w.kind === 'seal') || (w.name === 'putPage' && w.key !== s.key) || (i > s.at && LATER_WRITES.has(w.name)))) continue;
-    return page && w.name === 'putPage' ? 'in_transaction_same_page' : i < s.at ? 'in_transaction_prior_write' : 'in_transaction_later_write';
+    // A managed page stamp of the sampled page: replayed with it (WriteEvent.then_ops). A bind is replayed by slug, so the page id it names must be the one the putPage returned: the primary binds by id first.
+    if (page && managed && i > s.at && w.replay && w.key && w.key === s.key && (w.pid === undefined || (s.pageId != null && String(w.pid) === String(s.pageId)))) continue;
+    const why = page && w.name === 'putPage' ? 'in_transaction_same_page' : i < s.at ? 'in_transaction_prior_write' : 'in_transaction_later_write';
+    return managed ? `${why}:${w.name}` : why; // on a managed brain the reason names the member, so an unmapped one never passes unnamed
   }
   return null;
+}
+
+/** On a managed brain, a replayed page stamp's key (the page it writes, '' when it names none) and the call the replay makes: bindPageOrigin by slug (the scratch brain's page ids differ), stampPageIngest as called. */
+function managedReplay(name: string, args: unknown[]): { key: string; args: unknown[]; pid?: unknown } {
+  if (name === 'bindPageOrigin') {
+    const { pageId, ...target } = (args[0] ?? {}) as { pageId?: unknown; sourceId?: unknown; slug?: unknown };
+    return { key: typeof target.slug === 'string' && target.slug ? pageKey('putPage', [target.slug, undefined, { sourceId: target.sourceId }]) : '', args: [target], ...(pageId === undefined ? {} : { pid: pageId }) };
+  }
+  const stamp = args[1] as { sourceId?: unknown } | undefined;
+  return { key: typeof args[0] === 'string' && args[0] ? pageKey('putPage', [args[0], undefined, { sourceId: stamp?.sourceId }]) : '', args };
 }
 
 /** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
 export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []): WriteSampler {
   const random = o.random ?? Math.random;
   const rate = Math.min(1, Math.max(0, o.rate));
+  const managed = o.managed === true;
+  /** The managed writer's members whose pinned statements write nothing the comparison reads (managed-members.ts): bookkeeping on a managed brain only. */
+  const managedBook: ReadonlySet<string> = managed ? new Set([...managedMemberStatements()].filter(([, sqls]) => noComparedWrites(sqls)).map(([name]) => name)) : new Set();
   /** Samples the pipe refused since the last one it took: the next line carries the count, so a shed sample is counted `uncomparable`, never lost as if it were not sampled. */
   // `unsaid`: reasons of losses the journal could not take: the next accepted line carries their count, and settle() retries them
   const send = (event: WriteEvent): void => {
@@ -345,7 +364,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   const reading = new Set<{ abandoned: boolean; done: Promise<void> }>();
   /** Off the request path, and nothing in it may escape: an encode that throws (a segmented page's body getters) is one more uncomparable sample. */
   /** `own`: how much the sampled write itself moves the write counter (one follow batch; none in a transaction the follower does not see), so only a move beyond it is another write. */
-  const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, result: unknown, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1): void => {
+  const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, result: unknown, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1, ops: string[] = []): void => {
     const sample = { abandoned: false, done: Promise.resolve() };
     sample.done = (async () => {
       try {
@@ -359,7 +378,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision) : undefined;
         const pinMoved = pin !== undefined && readBackText(encodeValue({ pages: [back.pages[0]], links: [] })) !== pin.text;
         const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || (pin === undefined && counterMoved);
-        if (!sample.abandoned) send({ t: 'write', op: name, args: encoded, pre, post: encodeValue(back), moved, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
+        if (!sample.abandoned) send({ t: 'write', op: name, args: encoded, pre, post: encodeValue(back), moved, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}), ...(ops.some((op) => op !== STAMP) ? { then_ops: ops } : {}) }); // then_ops only when a call is not the stamp, so a line without one reads as it always did
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
@@ -381,7 +400,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       let encoded: unknown[] = []; let pre: PreImage | undefined; let targets: PageRef[] = [];
       try {
         if (ahead.length && !await settledWithin(ahead.map((c) => c.done), o.preimageTimeoutMs ?? PREIMAGE_TIMEOUT_MS)) s.bad = 'in_transaction_busy';
-        s.bad ??= (knownOptions(name, args) ? judge(scope, s) : 'unknown_option') ?? undefined;
+        s.bad ??= (knownOptions(name, args) ? judge(scope, s, managed) : 'unknown_option') ?? undefined;
         encoded = encodeArgs(args, { left: CAPTURE_BUDGET_BYTES });
         targets = pageRefs(name, args);
         if (targets.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
@@ -391,7 +410,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       try { sent = run(); } finally { open(); } // sent before other members are let go: they keep their order behind it
       let result: unknown;
       try { result = await sent; } catch (error) { s.bad ??= 'primary_write_failed'; throw error; }
-      if (pre) s.read = (then) => readBackAndSend(scope.root, name, args, encoded, targets, pre!, result, before, then, s.pin, scope.followed ? 1 : 0);
+      if (name === 'putPage') s.pageId = (result as { id?: unknown } | null | undefined)?.id; // a managed bind of this page must name this id (judge)
+      if (pre) s.read = (then, ops) => readBackAndSend(scope.root, name, args, encoded, targets, pre!, result, before, then, s.pin, scope.followed ? 1 : 0, ops);
       return result;
     })();
   };
@@ -444,7 +464,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       const followed = opts?.followed !== false;
       const sc: Scope = {
         root, log: [], samples: [], gate: null, waiters: [], inflight: 0, running: new Set(), nested: 0, followed,
-        note: (name, args, path = []) => { sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : '', path, ...(name === STAMP ? { args } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) }); },
+        note: (name, args, path = []) => { if (managed && MANAGED_REPLAYED.has(name)) { const r = managedReplay(name, args); sc.log.push({ name, key: r.key, path, args: r.args, replay: true, ...('pid' in r ? { pid: r.pid } : {}) }); return; } sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : '', path, ...(name === STAMP ? { args } : {}), ...(BOOKKEEPING_MEMBERS.has(name) || managedBook.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) }); },
         beforeCommit: async (tx) => {
           try {
             if (!hasCapability(sc.root, 'postgres_admin')) return; // the fence (and so the pin) runs only where others can write
@@ -471,7 +491,14 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         unsettled: (reason) => { for (const s of sc.samples) if (!s.read) s.bad ??= reason; },
         open: () => ++sc.nested,
         drop: (id) => { for (let i = sc.log.length - 1; i >= 0; i--) if (sc.log[i]!.path.includes(id)) { sc.log.splice(i, 1); for (const s of sc.samples) if (s.at > i) s.at--; } },
-        commit: () => { for (const s of sc.samples) { const bad = s.bad ?? judge(sc, s); if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction'); else s.read(s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!) : []); } },
+        commit: () => {
+          for (const s of sc.samples) {
+            const bad = s.bad ?? judge(sc, s, managed);
+            if (bad || !s.read) { uncomparable(s.op, bad ?? 'in_transaction'); continue; }
+            const then = s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.key === s.key && (w.name === STAMP || (managed && w.replay))) : []; // in log order: the replay runs them as the transaction did
+            s.read(then.map((w) => w.args!), then.map((w) => w.name));
+          }
+        },
       };
       return sc;
     },

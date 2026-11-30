@@ -12,9 +12,13 @@ import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.
 import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
+import { MANAGED_REPLAYED } from './managed-members.ts';
 import { droppedWeight, pageRefs, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
+/** The calls a sample's `then` may name (WriteEvent.then_ops): the contextual-retrieval stamp, and a managed brain's page stamps. Any other is not replayed. */
+const THEN_STAMP = 'updatePageContextualRetrievalState';
+const THEN_OPS: ReadonlySet<string> = new Set([THEN_STAMP, ...MANAGED_REPLAYED]);
 const EXPECTED_UNMAPPED: ReadonlySet<string> = new Set(['generation', 'content_author', 'content_author_hash']);
 /**
  * Replays waiting behind the one that runs: a sync sends a page sample every 15-25 ms and a replay takes about 42 ms, so a burst of 28 edits found room for 16 and shed 12 (`queue_full`).
@@ -92,7 +96,9 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
         // The scratch store must hold exactly the rows the primary held: a skipped, dropped or lossy import, or a column it does not keep, is not that copy.
         if (done.imported !== rows.length || done.skipped || done.dropped || Object.keys(done.losses).length || done.unmapped_columns?.some((c: string) => !EXPECTED_UNMAPPED.has(c))) return ['uncomparable', 'preimage_not_loaded'];
       }
-      try { await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
+      const thenOps = (event.then ?? []).map((_, i) => event.then_ops?.[i] ?? THEN_STAMP);
+      if (thenOps.some((op) => !THEN_OPS.has(op)) || (event.then_ops && event.then_ops.length !== (event.then ?? []).length)) return ['uncomparable', 'then_op_unknown']; // only the calls the sampler sends are replayed
+      try { await engine[event.op](...args); for (const [i, call] of (event.then ?? []).entries()) await engine[thenOps[i]!](...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
       const theirs = readBackText(encodeValue(await readBack(engine, targets, pageSet(targets, pre))));
       if (theirs === readBackText(event.post)) return ['comparable'];
       return ['unexplained_difference'];

@@ -37,6 +37,7 @@ import { droppedWeight, MAX_DROPPED, lostPath, movedOutsideFootprint, owedPath, 
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { defineWriteCompareScenarios, fakeComparer, page, row5, settle, tallyOn, watchPreimage } from './helpers/shadow-write-compare-scenarios.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { defineManagedWriteScenarios } from './helpers/shadow-managed-write-scenarios.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -59,6 +60,7 @@ beforeEach(async () => { await resetPgliteState(primary); });
 
 describe('write comparisons on PGLite', () => {
   defineWriteCompareScenarios({ primary: () => primary, reset: async () => { await resetPgliteState(primary); }, kind: 'pglite', tempDir: tmp, ...(HAVE_ADDON ? { addon: () => addon!, addonPath: BUILT } : {}) });
+  defineManagedWriteScenarios({ primary: () => primary, reset: async () => { await resetPgliteState(primary); }, kind: 'pglite', tempDir: tmp, ...(HAVE_ADDON ? { addon: () => addon!, addonPath: BUILT } : {}) });
 });
 
 describe('write comparison counts', () => {

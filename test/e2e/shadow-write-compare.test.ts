@@ -32,6 +32,7 @@ import postgres from '#postgres';
 import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { defineManagedWriteScenarios } from '../helpers/shadow-managed-write-scenarios.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -59,6 +60,11 @@ const dirs: string[] = [];
   });
 
   defineWriteCompareScenarios({
+    primary: () => engine, reset: async () => {}, kind: 'postgres',
+    tempDir: () => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-compare-pg-')); dirs.push(dir); return dir; },
+    ...(HAVE_ADDON ? { addon: () => addon!, addonPath: BUILT } : {}),
+  });
+  defineManagedWriteScenarios({
     primary: () => engine, reset: async () => {}, kind: 'postgres',
     tempDir: () => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-compare-pg-')); dirs.push(dir); return dir; },
     ...(HAVE_ADDON ? { addon: () => addon!, addonPath: BUILT } : {}),
