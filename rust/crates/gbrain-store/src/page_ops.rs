@@ -137,8 +137,9 @@ pub struct FindPagesQuery {
     pub untrusted: Option<PageReadScope>,
 }
 
-/// `PageCountQuery` without `untrusted`. `since` is an ISO string; `typeGroups` maps each type the
-/// caller's grouper saw to its group (the second call of `countPagesBy` with a grouper).
+/// `PageCountQuery`. `since` is an ISO string; `typeGroups` maps each type the caller's grouper saw
+/// to its group (the second call of `countPagesBy` with a grouper). `untrusted` is a remote
+/// caller's read policy as a `PageReadScope`, applied as `find_pages` applies it.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageCountQuery {
@@ -146,6 +147,7 @@ pub struct PageCountQuery {
     pub source_ids: Option<Vec<String>>,
     pub since: Option<String>,
     pub type_groups: Option<BTreeMap<String, String>>,
+    pub untrusted: Option<PageReadScope>,
 }
 
 /// `DomainBankSampleOpts`.
@@ -226,11 +228,21 @@ pub(crate) fn pages_in_read_scope(
     scope: &PageReadScope,
 ) -> Result<Vec<PageRecord>> {
     let sources = sources_by_id(read)?;
+    pages_passing_scope(read, pages, scope, &sources)
+}
+
+/// `pages_in_read_scope` over sources the caller already read (`find_pages`, `count_pages_by`).
+fn pages_passing_scope(
+    read: &dyn KvRead,
+    pages: Vec<PageRecord>,
+    scope: &PageReadScope,
+    sources: &HashMap<String, SourceRecord>,
+) -> Result<Vec<PageRecord>> {
     let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;
     let mut owner_only = OwnerOnlyCache::default();
     let mut kept = Vec::with_capacity(pages.len());
     for page in pages {
-        if passes_read_scope(read, &page, scope, &trust, &sources, &mut owner_only)? {
+        if passes_read_scope(read, &page, scope, &trust, sources, &mut owner_only)? {
             kept.push(page);
         }
     }
@@ -1234,15 +1246,7 @@ impl Store {
             .filter(|p| !hidden.iter().any(|h| p.slug.starts_with(h.as_str())))
             .collect();
         if let Some(scope) = &query.untrusted {
-            let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;
-            let mut kept = Vec::with_capacity(found.len());
-            let mut owner_only = OwnerOnlyCache::default();
-            for page in found {
-                if passes_read_scope(&*read, &page, scope, &trust, &sources, &mut owner_only)? {
-                    kept.push(page);
-                }
-            }
-            found = kept;
+            found = pages_passing_scope(&*read, found, scope, &sources)?;
         }
         found.sort_by(|a, b| {
             a.slug
@@ -1270,7 +1274,8 @@ impl Store {
     }
 
     /// `countPagesBy(query, groupTypes?)`: `{ bySourceType, byTypeGroup, total }` over the visible
-    /// pages (as `find_pages`) whose effective date is at or after `since`. Without `typeGroups`,
+    /// pages (as `find_pages`, a caller's `untrusted` policy included) whose effective date is at
+    /// or after `since`. Without `typeGroups`,
     /// `total` counts every page and `byTypeGroup` is empty; with it, only pages whose type is in
     /// the mapping count, per group and in `total`. Distinct slugs compare in byte order.
     /// `bySourceType` sorts by source, then type; `byTypeGroup` by group.
@@ -1283,11 +1288,14 @@ impl Store {
         };
         let read = self.read()?;
         let sources = sources_by_id(&*read)?;
-        let pages: Vec<PageRecord> = all_pages(&*read)?
+        let mut pages: Vec<PageRecord> = all_pages(&*read)?
             .into_iter()
             .filter(|p| visible(p, &query.source_id, &query.source_ids, &sources))
             .filter(|p| since.is_none_or(|s| effective_us(p) >= s))
             .collect();
+        if let Some(scope) = &query.untrusted {
+            pages = pages_passing_scope(&*read, pages, scope, &sources)?;
+        }
         let mut by_source_type: BTreeMap<(&str, &str), u64> = BTreeMap::new();
         for p in &pages {
             *by_source_type
