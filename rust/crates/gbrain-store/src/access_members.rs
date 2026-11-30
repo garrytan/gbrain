@@ -170,7 +170,7 @@ pub(crate) fn now(store: &Store) -> i64 {
     transaction_clock::transaction_now().unwrap_or_else(|| store.env.now_micros())
 }
 
-fn all_members(read: &dyn KvRead) -> Result<Vec<MemberRecord>> {
+pub(crate) fn all_members(read: &dyn KvRead) -> Result<Vec<MemberRecord>> {
     let mut out = Vec::new();
     let mut bad = None;
     scan_prefix(read, &[keys::ACCESS_MEMBERS, MEMBER], false, &mut |_, v| {

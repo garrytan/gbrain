@@ -4,8 +4,9 @@
 //!
 //! Members: readCredentialBindingForUpdate, writeCredentialBinding and writeCredentialReadsUnscoped (the binding
 //! `gbrain access member bind` and `gbrain auth` write); the token and client reads of readLiveMember and readMayActFor
-//! (read_live_credential); readAccessCredentials; and the write re-check reads readOAuthClientWriteGrant and
-//! readAccessTokenWriteGrant.
+//! (read_live_credential); readAccessCredentials; the write re-check reads readOAuthClientWriteGrant and
+//! readAccessTokenWriteGrant; and hasNonOwnerAccessHolder, whoami's `shared` read (`engine-sql/write-misc.ts`), which
+//! also reads the member records of `access_members.rs`.
 //!
 //! No keys of its own: it reads and writes the token records of `access_tokens.rs` (`m 0x2B id`) and the client records
 //! of `oauth_clients.rs` (`m 0x2A client_id`); a client write goes through `put_client`, which holds the row to the
@@ -16,6 +17,7 @@
 use super::access_tokens::{TokenRecord, all_tokens, token_key};
 use super::oauth_clients::{all_clients, load_client, put_client};
 use super::*;
+use crate::access_members::all_members;
 use crate::env::transaction_clock;
 
 /// Which credential a binding names: an access token (by id text) or an OAuth client (by client_id).
@@ -274,5 +276,23 @@ impl Store {
                 })
             }),
         )
+    }
+
+    /// `hasNonOwnerAccessHolder(ownerMemberId)`: whether anyone besides the owner holds access, that is a member
+    /// neither disabled nor removed whose id is not `owner`, an unrevoked token bound to a member other than `owner`,
+    /// or an undeleted OAuth client bound to a member other than `owner`. An empty `owner` counts every enabled member.
+    /// Token expiry plays no part, as in the statement. One read snapshot answers all three.
+    pub fn has_non_owner_access_holder(&self, owner: &str) -> Result<bool> {
+        let read = self.read()?;
+        let other = |m: &Option<String>| m.as_deref().is_some_and(|m| m != owner);
+        Ok(all_members(&*read)?
+            .iter()
+            .any(|m| m.disabled_at_us.is_none() && m.tombstoned_at_us.is_none() && m.id != owner)
+            || all_tokens(&*read)?
+                .iter()
+                .any(|t| t.revoked_at.is_none() && other(&t.member_id))
+            || all_clients(&*read)?
+                .iter()
+                .any(|c| c.deleted_at.is_none() && other(&c.member_id)))
     }
 }

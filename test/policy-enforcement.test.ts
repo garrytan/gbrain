@@ -506,9 +506,12 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
     expect(code(await caught(() => withCallerAccess(CAROL, () => getLedgerAction(remote, { action_id: open.action_id }))))).toBe('ledger_action_not_found');
   });
 
-  test('an engine without raw SQL (the Rust engine): whoami shared is null and a member reads only actions labelled for it, never a raw SQL error', async () => {
+  test('an engine without raw SQL or the shared read: whoami shared is null and a member reads only actions labelled for it, never a raw SQL error', async () => {
+    // The Rust engine answers whoami's shared read (hasNonOwnerAccessHolder) from its store; an engine that refuses it
+    // still reports null, never "not shared".
     const noRawSql = new Proxy(engine, { get(target, prop, receiver) {
       if (prop === 'executeRaw' || prop === 'executeRawDirect') return async () => { throw capabilityMissing('raw_sql', String(prop)); };
+      if (prop === 'hasNonOwnerAccessHolder') return async () => { throw capabilityMissing('access_control', String(prop)); };
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     } }) as BrainEngine;
