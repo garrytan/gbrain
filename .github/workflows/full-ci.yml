@@ -41,15 +41,31 @@ jobs:
           BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR: ${{ github.event.pull_request.number }}
+          # A pull request labelled macos-validation runs Test's macOS cells whatever its diff (docs/ci-event-parity.md#macos-runners).
+          MACOS: ${{ contains(github.event.pull_request.labels.*.name, 'macos-validation') && 'true' || 'false' }}
         run: |
           current=$(gh api "repos/$REPO/commits/heads/$BRANCH" --jq .sha)
           if [ "$current" != "$HEAD_SHA" ]; then
             echo "::notice::$BRANCH moved to $current after this event; the push that moved it dispatches its own full run."
             exit 0
           fi
-          gh workflow run test.yml -R "$REPO" --ref "$BRANCH"
+          # A head branch without the macos input (older than this workflow's change) refuses it as an unexpected
+          # input; its test.yml runs every macOS cell on a dispatch, so it is dispatched without one. Any other
+          # failure fails the step rather than dropping the cells the label asked for.
+          if [ "$MACOS" = true ]; then
+            if ! dispatched=$(gh workflow run test.yml -R "$REPO" --ref "$BRANCH" -f macos=true 2>&1); then
+              case "$dispatched" in
+                *"Unexpected inputs"*)
+                  echo "::warning::$BRANCH's test.yml has no macos input; dispatched it without one (it runs every macOS cell)."
+                  gh workflow run test.yml -R "$REPO" --ref "$BRANCH" ;;
+                *) echo "$dispatched" >&2; exit 1 ;;
+              esac
+            fi
+          else
+            gh workflow run test.yml -R "$REPO" --ref "$BRANCH"
+          fi
           gh workflow run e2e.yml -R "$REPO" --ref "$BRANCH"
-          echo "Dispatched Test and E2E (full profile) on $BRANCH at $HEAD_SHA." >> "$GITHUB_STEP_SUMMARY"
+          echo "Dispatched Test (macos=$MACOS) and E2E (full profile) on $BRANCH at $HEAD_SHA." >> "$GITHUB_STEP_SUMMARY"
           if ! removed=$(gh api -X DELETE "repos/$REPO/issues/$PR/labels/full-ci" --silent 2>&1); then
             case "$removed" in
               *"(HTTP 404)"*) echo "::notice::The full-ci label was already off this pull request." ;;

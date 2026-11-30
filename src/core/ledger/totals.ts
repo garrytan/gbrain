@@ -27,12 +27,25 @@ export function windowStart(window: BudgetWindow, now: Date): Date {
   return d;
 }
 
+/** When the window holding `now` ends and the next one starts (UTC), the time a spent budget resets. */
+export function windowEnd(window: BudgetWindow, now: Date): Date {
+  const d = windowStart(window, now);
+  if (window === 'day') d.setUTCDate(d.getUTCDate() + 1);
+  if (window === 'week') d.setUTCDate(d.getUTCDate() + 7);
+  if (window === 'month') d.setUTCMonth(d.getUTCMonth() + 1);
+  return d;
+}
+
+/**
+ * A hold counts while its action is proposed or approved and the hold has not expired. A dispatched hold (R2-G: the
+ * action was let through, and its result may have been lost) never expires: it counts until log_action settles it.
+ */
 export function holdLive(a: ActionRecord, now: Date): boolean {
-  return !!a.hold && (a.action.status === 'proposed' || a.action.status === 'approved') && Date.parse(a.hold.expires_at) > now.getTime();
+  return !!a.hold && (a.action.status === 'proposed' || a.action.status === 'approved') && (a.hold.dispatched_at !== undefined || Date.parse(a.hold.expires_at) > now.getTime());
 }
 
 export function holdExpired(a: ActionRecord, now: Date): boolean {
-  return !!a.hold && (a.action.status === 'proposed' || a.action.status === 'approved') && Date.parse(a.hold.expires_at) <= now.getTime();
+  return !!a.hold && (a.action.status === 'proposed' || a.action.status === 'approved') && !holdLive(a, now);
 }
 
 /** The actions that still count: done, and not superseded by a correction that was applied (done, or done and then reversed). */

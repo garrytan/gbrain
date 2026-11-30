@@ -48,6 +48,24 @@ pub const UNSUPPORTED: &str = "unsupported";
 /// A row's identity: column name to the Postgres text of its value.
 pub(super) type Identity = BTreeMap<String, String>;
 
+/// The values a row gives the columns of one unique natural key.
+type KeyValues<'a> = Vec<Option<&'a str>>;
+
+/// A stored row that holds a key: the sort key of its entry, the entry, and the ids of the keys of
+/// the asking rows that it holds.
+type Holder = (Vec<u8>, Entry, Vec<usize>);
+
+/// The holders of the keys some rows take, each kept once however many rows ask for a key it holds,
+/// so what is kept grows with the holders, the rows and the distinct keys, not with their pairs.
+struct Holders {
+    /// Every holder, in sort order.
+    all: Vec<Holder>,
+    /// Per asking row, the ids of the keys it takes.
+    keys_of: Vec<Vec<usize>>,
+    /// Per key id, the first row that asks for it.
+    first_row: Vec<usize>,
+}
+
 /// How a stored row goes away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -230,6 +248,28 @@ fn entries_in(
     failure.map_or(Ok(out), Err)
 }
 
+/// Calls `f` with the sort key and entry of every entry of `relation`, in sort order, decoding one at
+/// a time: the memory is one entry however large the relation. `f` returns false to stop. The
+/// store cannot change under a scan, so a caller that removes entries keeps their sort keys and
+/// deletes them once the scan is over.
+fn for_each_entry(
+    read: &dyn KvRead,
+    relation: &str,
+    f: &mut dyn FnMut(&[u8], Entry) -> bool,
+) -> Result<()> {
+    let prefix = digest_prefix(relation);
+    let end = prefix_end(&prefix).unwrap_or_else(|| vec![0xFF; 64]);
+    let mut failure = None;
+    read.scan(&prefix, &end, false, &mut |k, v| match Entry::decode(v) {
+        Ok(entry) => f(&k[prefix.len()..], entry),
+        Err(e) => {
+            failure = Some(e);
+            false
+        }
+    })?;
+    failure.map_or(Ok(()), Err)
+}
+
 /// The columns of `row` that a digest entry keeps.
 fn identity_of(follow: &Follow, row: &Row) -> Identity {
     follow
@@ -373,6 +413,7 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 /// The digest of entries in sort order.
+#[cfg(test)]
 fn interval_digest(entries: &[(Vec<u8>, Entry)]) -> IntervalDigest {
     let mut hasher = Sha256::new();
     for (sort, entry) in entries {
@@ -386,12 +427,13 @@ fn interval_digest(entries: &[(Vec<u8>, Entry)]) -> IntervalDigest {
     }
 }
 
-/// [`Store::relation_digest`] over one read, in the same bytes ([`interval_digest`]), without
-/// keeping the entries: each is hashed as the scan reaches it, so the memory is one entry however
-/// large the relation. A digest entry is checked for its 32-byte digest and generation, not for
-/// its identity JSON, which the digest does not use. `lo` and `hi` are raw sort-key bounds
-/// (`None`: unbounded), as `relation_digest` takes them after hex parsing. The store snapshot
-/// (`snapshot.rs`) calls it for every relation of the seed.
+/// The digest of the entries in `[lo, hi)` over one read, hashed as the scan reaches each entry
+/// (`u32be(len sort) || sort || digest`, the bytes the TypeScript side hashes), so the memory is one
+/// entry however large the relation. A digest entry is checked for its 32-byte digest and
+/// generation, not for its identity JSON, which the digest does not use. `lo` and `hi` are raw
+/// sort-key bounds (`None`: unbounded), as [`Store::relation_digest`] takes them after hex parsing.
+/// `relation_digest` answers with it, and the store snapshot (`snapshot.rs`) calls it for every
+/// relation of the seed.
 pub fn relation_digest_stream(
     read: &dyn KvRead,
     relation: &str,
@@ -473,9 +515,6 @@ struct Apply<'a> {
     deleted: Vec<Identity>,
     /// The interval fences of the relation as the call found them.
     fences: Fences,
-    /// The live entries as the call found them, loaded when a row first collides, for the rows that
-    /// hold the natural key a new row takes.
-    live: Option<Vec<(Vec<u8>, Entry)>>,
 }
 
 /// A row of the call that will be stored.
@@ -504,7 +543,6 @@ impl<'a> Apply<'a> {
             unmapped: BTreeSet::new(),
             deleted: Vec::new(),
             fences: Fences::empty(relation),
-            live: None,
         })
     }
 
@@ -606,14 +644,51 @@ impl<'a> Apply<'a> {
             StoreError::new(e.code, format!("{relation} row {n}: {}", e.message))
         };
         // A row that moves a unique key onto a stored row newer than the call is skipped before
-        // anything of it is removed.
+        // anything of it is removed. A row that takes a hash a stored token holds is checked the
+        // same way, whatever its old version held. One scan of the relation finds the holders of
+        // every such row at once.
         let named: BTreeSet<&[u8]> = todo.iter().map(|t| t.sort).collect();
+        let mut held = Vec::with_capacity(todo.len());
+        for t in &todo {
+            held.push(self.held_by(&*tx, t).map_err(|e| wrap(t.n, e))?);
+        }
+        let takers: Vec<usize> = (0..todo.len())
+            .filter(|&i| held[i].is_some() || self.moves_key(&todo[i]))
+            .collect();
+        let mut blocked = vec![false; todo.len()];
+        if let Some(&first) = takers.first() {
+            let asked: Vec<(&Todo, Option<&Identity>)> = takers
+                .iter()
+                .map(|&i| (&todo[i], held[i].as_ref()))
+                .collect();
+            // The first row to take a key is the one that scanned, as when each row scanned alone.
+            let found = self
+                .holders_of(&*tx, &asked, &named)
+                .map_err(|e| wrap(todo[first].n, e))?;
+            // A holder's generation is read once, and marks each key it holds that a newer holder
+            // holds; a row is blocked by any key it takes that is marked.
+            let mut newer = vec![false; found.first_row.len()];
+            for (sort, entry, keys) in &found.all {
+                if keys.iter().all(|&k| newer[k]) {
+                    continue;
+                }
+                let row = keys.iter().map(|&k| found.first_row[k]).min().unwrap_or(0);
+                if self
+                    .newer(&*tx, sort, Some(entry))
+                    .map_err(|e| wrap(todo[takers[row]].n, e))?
+                {
+                    for &k in keys {
+                        newer[k] = true;
+                    }
+                }
+            }
+            for (&i, keys) in takers.iter().zip(&found.keys_of) {
+                blocked[i] = keys.iter().any(|&k| newer[k]);
+            }
+        }
         let mut kept = Vec::new();
-        for t in todo {
-            // A row that takes a hash a stored token holds is checked the same way, whatever its old version held.
-            let takes =
-                self.moves_key(&t) || self.held_by(&*tx, &t).map_err(|e| wrap(t.n, e))?.is_some();
-            if takes && self.blocked(tx, &t, &named).map_err(|e| wrap(t.n, e))? {
+        for (t, blocked) in todo.into_iter().zip(blocked) {
+            if blocked {
                 self.result.skipped_older += 1;
             } else {
                 kept.push(t);
@@ -723,21 +798,6 @@ impl<'a> Apply<'a> {
         })
     }
 
-    /// Whether a stored row that holds a unique natural key of the row is newer than the call.
-    fn blocked(
-        &mut self,
-        tx: &mut dyn KvWrite,
-        todo: &Todo,
-        sorts: &BTreeSet<&[u8]>,
-    ) -> Result<bool> {
-        for (sort, entry) in self.holders(tx, todo, sorts)? {
-            if self.newer(&*tx, &sort, Some(&entry))? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// The identity of the stored row, other than the call's own, that holds a unique key the digest identity does not
     /// carry. Only `access_tokens` has one: its hash, which stays out of every digest entry.
     fn held_by(&self, tx: &dyn KvRead, todo: &Todo) -> Result<Option<Identity>> {
@@ -752,37 +812,74 @@ impl<'a> Apply<'a> {
             .map(|id| Identity::from([("id".to_owned(), id)])))
     }
 
-    /// The live entries, other than the call's own, that hold a unique natural key of the row.
-    fn holders(
-        &mut self,
-        tx: &mut dyn KvWrite,
-        todo: &Todo,
+    /// The live entries, other than the call's own (`sorts`), that hold a unique natural key of
+    /// some of `rows`, or the identity one of them was `held_by`, each with the ids of the keys it
+    /// holds, and for each row the ids of the keys it takes.
+    ///
+    /// Found by one scan of the relation's entries however many rows ask, and the scan keeps the
+    /// holders alone, each once with its key ids, so the memory is the holders, the rows and the
+    /// distinct keys, not the relation and not an entry for each pair of row and holder. The rows'
+    /// keys are indexed first, so an entry is matched by lookups, not by a test against each row. A
+    /// call that scans again reads an entry the call has displaced or stored since as it stands now.
+    fn holders_of(
+        &self,
+        tx: &dyn KvRead,
+        rows: &[(&Todo, Option<&Identity>)],
         sorts: &BTreeSet<&[u8]>,
-    ) -> Result<Vec<(Vec<u8>, Entry)>> {
-        let held = self.held_by(&*tx, todo)?;
-        if self.follow.unique.is_empty() && held.is_none() {
-            return Ok(Vec::new());
-        }
-        if self.live.is_none() {
-            self.live = Some(entries_in(&*tx, self.relation, None, None, None)?);
-        }
+    ) -> Result<Holders> {
         let unique = self.follow.unique;
-        let holds = |entry: &Entry| {
-            held.as_ref() == Some(&entry.identity)
-                || unique.iter().any(|set| {
-                    set.iter().any(|col| todo.fresh.contains_key(*col))
-                        && set
-                            .iter()
-                            .all(|col| entry.identity.get(*col) == todo.fresh.get(*col))
-                })
+        // Per unique set, the id of each key by the values it gives the columns; a row that gives
+        // the set no column does not hold the key of it. A key has one id however many rows take it.
+        let mut by_key: Vec<BTreeMap<KeyValues, usize>> =
+            unique.iter().map(|_| BTreeMap::new()).collect();
+        let mut by_held: BTreeMap<&Identity, usize> = BTreeMap::new();
+        let mut found = Holders {
+            all: Vec::new(),
+            keys_of: rows.iter().map(|_| Vec::new()).collect(),
+            first_row: Vec::new(),
         };
-        Ok(self
-            .live
-            .iter()
-            .flatten()
-            .filter(|(sort, entry)| !sorts.contains(sort.as_slice()) && holds(entry))
-            .cloned()
-            .collect())
+        for (i, (todo, held)) in rows.iter().enumerate() {
+            if let Some(held) = held {
+                let next = found.first_row.len();
+                let id = *by_held.entry(*held).or_insert(next);
+                if id == next {
+                    found.first_row.push(i);
+                }
+                found.keys_of[i].push(id);
+            }
+            for (set, index) in unique.iter().zip(&mut by_key) {
+                if set.iter().any(|col| todo.fresh.contains_key(*col)) {
+                    let values = set.iter().map(|col| text(&todo.fresh, col)).collect();
+                    let next = found.first_row.len();
+                    let id = *index.entry(values).or_insert(next);
+                    if id == next {
+                        found.first_row.push(i);
+                    }
+                    found.keys_of[i].push(id);
+                }
+            }
+        }
+        if found.first_row.is_empty() {
+            return Ok(found);
+        }
+        for_each_entry(tx, self.relation, &mut |sort, entry| {
+            if sorts.contains(sort) {
+                return true;
+            }
+            let mut keys: Vec<usize> = by_held.get(&entry.identity).copied().into_iter().collect();
+            for (set, index) in unique.iter().zip(&by_key) {
+                if !index.is_empty() {
+                    let values: KeyValues =
+                        set.iter().map(|col| text(&entry.identity, col)).collect();
+                    keys.extend(index.get(&values));
+                }
+            }
+            if !keys.is_empty() {
+                found.all.push((sort.to_vec(), entry, keys));
+            }
+            true
+        })?;
+        Ok(found)
     }
 
     /// Removes the stored rows, other than the call's own, that hold a unique natural key of
@@ -798,16 +895,20 @@ impl<'a> Apply<'a> {
         let Some(remove) = self.follow.remove else {
             return Ok(Displaced::None);
         };
-        let holders = self.holders(tx, todo, sorts)?;
+        // The batch's precheck scanned for every row at once; this row alone scans for what
+        // the call has stored and displaced since.
+        let held = self.held_by(&*tx, todo)?;
+        // The one row asks, so every holder found is its own.
+        let holders = self.holders_of(&*tx, &[(todo, held.as_ref())], sorts)?.all;
         if holders.is_empty() {
             return Ok(Displaced::None);
         }
-        for (sort, entry) in &holders {
+        for (sort, entry, _) in &holders {
             if self.newer(&*tx, sort, Some(entry))? {
                 return Ok(Displaced::Newer);
             }
         }
-        for (sort, entry) in &holders {
+        for (sort, entry, _) in &holders {
             if remove(tx, &entry.identity, Mode::Replace)? {
                 self.result.displaced += 1;
             }
@@ -818,9 +919,6 @@ impl<'a> Apply<'a> {
                 self.relation,
                 std::slice::from_ref(&entry.identity),
             )?;
-        }
-        if let Some(live) = &mut self.live {
-            live.retain(|(sort, _)| !holders.iter().any(|(h, _)| h == sort));
         }
         Ok(Displaced::Some)
     }
@@ -974,7 +1072,9 @@ impl Store {
     }
 
     /// `relationDigest(seedId, relation, lo, hi)`: the entry count and the digest of the entries
-    /// with a sort key in `[lo, hi)`. Read only.
+    /// with a sort key in `[lo, hi)`. Read only. The entries are hashed as the scan reaches them
+    /// ([`relation_digest_stream`]), never collected: the seed's final count check digests whole
+    /// relations, and collecting ten million link entries held gigabytes.
     pub fn relation_digest(
         &self,
         seed_id: &str,
@@ -987,8 +1087,7 @@ impl Store {
         let (lo, hi) = (parse_bound("lo", lo)?, parse_bound("hi", hi)?);
         let read = self.read()?;
         check_seed(&*read, seed_id)?;
-        let entries = entries_in(&*read, relation, lo.as_deref(), hi.as_deref(), None)?;
-        Ok(interval_digest(&entries))
+        relation_digest_stream(&*read, relation, lo.as_deref(), hi.as_deref())
     }
 
     /// `relationEntries(seedId, relation, lo, hi, limit)`: the digest entries with a sort key in
@@ -1120,6 +1219,9 @@ fn drop_dependent_entries(tx: &mut dyn KvWrite, parent: &str, rows: &[Identity])
     drop_entries_of(tx, DEPENDENTS, parent, rows)
 }
 
+/// Deletes the digest entries of the rows of each dependent of `parent` that name one of the deleted
+/// `rows`. Each dependent is scanned once, an entry at a time, whatever the number of rows: only the
+/// sort keys of the entries that match are kept, and they are deleted once the scan is over.
 fn drop_entries_of(
     tx: &mut dyn KvWrite,
     table: &[(&str, &[Dependent])],
@@ -1130,27 +1232,71 @@ fn drop_entries_of(
         return Ok(());
     };
     for (dependent, links) in *dependents {
+        // `takes` names its parent by two columns together; the others by any one of them.
+        let together = *dependent == "synthesis_evidence" && parent == "takes";
+        let names = ParentNames::of(links, rows, together);
         let mut doomed = Vec::new();
-        for (sort, entry) in entries_in(&*tx, dependent, None, None, None)? {
-            // `takes` names its parent by two columns together; the others by any one of them.
-            let together = *dependent == "synthesis_evidence" && parent == "takes";
-            let matches = |row: &Identity| {
-                let hit = |(col, pcol): &&(&str, &str)| matches!((entry.identity.get(*col), row.get(*pcol)), (Some(a), Some(b)) if a == b);
-                if together {
-                    links.iter().all(|l| hit(&l))
-                } else {
-                    links.iter().any(|l| hit(&l))
-                }
-            };
-            if rows.iter().any(matches) {
-                doomed.push(sort);
+        for_each_entry(&*tx, dependent, &mut |sort, entry| {
+            if names.name(&entry.identity) {
+                doomed.push(sort.to_vec());
             }
-        }
+            true
+        })?;
         for sort in doomed {
             tx.delete(&digest_key(dependent, &sort))?;
         }
     }
     Ok(())
+}
+
+/// The values the deleted parent rows give the columns a dependent names its parent by.
+struct ParentNames<'a> {
+    links: &'a [(&'a str, &'a str)],
+    /// Every column pair is an alternative: per pair, the parent values of the deleted rows.
+    any: Vec<BTreeSet<&'a str>>,
+    /// All the pairs together: per deleted row that has every parent column, its values in order.
+    together: Option<BTreeSet<Vec<&'a str>>>,
+}
+
+impl<'a> ParentNames<'a> {
+    fn of(links: &'a [(&'a str, &'a str)], rows: &'a [Identity], together: bool) -> Self {
+        let value = |row: &'a Identity, pcol: &str| row.get(pcol).map(String::as_str);
+        ParentNames {
+            links,
+            any: if together {
+                Vec::new()
+            } else {
+                links
+                    .iter()
+                    .map(|(_, pcol)| rows.iter().filter_map(|row| value(row, pcol)).collect())
+                    .collect()
+            },
+            together: together.then(|| {
+                rows.iter()
+                    .filter_map(|row| links.iter().map(|(_, pcol)| value(row, pcol)).collect())
+                    .collect()
+            }),
+        }
+    }
+
+    /// Whether the entry's columns equal the parent columns of a deleted row: any one pair, or all
+    /// pairs of the same row.
+    fn name(&self, entry: &Identity) -> bool {
+        let value = |col: &str| entry.get(col).map(String::as_str);
+        match &self.together {
+            Some(rows) => self
+                .links
+                .iter()
+                .map(|(col, _)| value(col))
+                .collect::<Option<Vec<_>>>()
+                .is_some_and(|key| rows.contains(&key)),
+            None => self
+                .links
+                .iter()
+                .zip(&self.any)
+                .any(|((col, _), names)| value(col).is_some_and(|v| names.contains(v))),
+        }
+    }
 }
 
 // ---- the helpers the removers share --------------------------------------------------------

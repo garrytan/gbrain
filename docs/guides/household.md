@@ -134,12 +134,15 @@ At the start of each session, your agent also gets a short block (on by default;
 `gbrain config set context.at_risk off`):
 
 ```text
-Needs you this week (at_risk, 2026-12-01): 1 overdue, 2 at risk. Every action needs the user's yes.
-- [overdue] "Acme invoice was due 2026-11-28 (3 days ago)." (team/team-a/due/bill/acme-invoice, team team-a)
-- [at_risk] "Quarterly report is due 2026-12-03, in 2 days." (team/team-a/due/deadline/quarterly-report, team team-a)
+Needs you this week (at_risk, 2026-12-01): 1 overdue, 2 at risk. Every action needs the user's yes. Lines marked [DM only] are adults-only or one team's: use them for the work, never volunteer them in a group chat, and offer them in a private chat.
+- [overdue] "Acme invoice was due 2026-11-28 (3 days ago)." (team/team-a/due/bill/acme-invoice, team team-a) [DM only]
+- [at_risk] "School photo form is due 2026-12-03, in 2 days." (household/school/school-photo-form)
 ```
 
-It shows at most 5 lines and only when something is overdue or at risk. If the shared session-start budget cannot fit
+It shows at most 5 lines and only when something is overdue or at risk. A line a family chat cannot read (a bill,
+renewal, return or credit, a record about a child, a team's record, or one whose readers leave out the family chats
+group) ends in `[DM only]`, so an agent in a group chat uses it for the work but never volunteers it there; the
+owner still gets every line. If the shared session-start budget cannot fit
 it, it shrinks to one line (`at_risk: 3 items need you; call at_risk.`). OpenClaw gets the same block once per
 session through gbrain's core-memory lane when `gbrain serve` answers it, and pull callers get it from `context_pack`
 with `at_risk: true` (private records only with `include_private: true` on a trusted local call). Only the owner's
@@ -155,8 +158,13 @@ no titles. Household writes rebuild it, `gbrain serve` rebuilds it at startup, a
 write than the list rebuilds it first. Every read is computed for the caller who asks:
 
 - Only records the caller may read count: its sources, its readers, and (on the session-start push) never a private
-  page. The local session-start hook speaks for the brain's owner; a remote session reads as its own member, so a
-  team-A member never sees a team-B title, slug or count.
+  or quarantined page. The local session-start hook speaks for the brain's owner; a remote session reads as its own
+  member, so a team-A member never sees a team-B title, slug or count. Deleted records, other teams' records and
+  private ones are left out before the 2,000-record limit counts anything, so they never use it up.
+- Trust follows each page's effective tier, the same verdict proactive search results use: the caller's trust floor,
+  and with `trust.agent_activation suppress` no unconfirmed agent-written record flagged as instructions. The block
+  shows reasons with no trust label, so a record from a guest source or other external content never appears in it,
+  whatever its stored tier; `at_risk` still returns it, labelled.
 - States are worked out against today's date in `brain.timezone` at every read, so a bill due tomorrow turns overdue
   the day after with no write and no autopilot.
 - Every item that would be counted is read again from its page, under the caller's own access, before it is shown.
@@ -164,7 +172,8 @@ write than the list rebuilds it first. Every read is computed for the caller who
 
 When the digest cannot be checked it says so instead of showing a count: `at_risk incomplete (<code>): run gbrain
 at-risk, or call at_risk.` The codes are `at_risk_digest_stale` (the list could not be rebuilt),
-`at_risk_digest_unverifiable` (more than 50 items to check), `household_scale` (more than 2,000 records) and
+`at_risk_digest_unverifiable` (more than 50 overdue or at-risk records left to check after the privacy and trust
+filters), `household_scale` (more than 2,000 records the caller can read, or more than 20,000 live records in the brain) and
 `at_risk_read_failed`.
 
 ## Check it across harnesses

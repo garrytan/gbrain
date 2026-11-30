@@ -20,7 +20,8 @@ import { appendPass, buildFollowStatus, lagP99, readFollowerFile, readPasses } f
 import type { ReadSource } from '../src/shadow/read-pool.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
-import { confirmSeal, quietSince, readBasis, sealMark } from '../src/shadow/seal.ts';
+import { confirmSeal as sealConfirm, quietSince as sealQuietSince, readBasis, sealMark as sealMarkWith } from '../src/shadow/seal.ts';
+import { intervalDigest } from '../src/shadow/follow-digest.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { WRITER_HOOK_TRIGGER, writerHooksManifestPath } from '../src/shadow/writer-hooks.ts';
@@ -460,6 +461,23 @@ describe('every doubt about a seal leaves the watermark invalid', () => {
   });
 });
 
+/**
+ * The seal also compares the brain's `config` rows with the copy's. These sources hold no settings, so the stand-in copy
+ * answers the digest of no rows (the same as the empty set), and the existing cases keep their meaning.
+ */
+const noSettings = (async (method: string) => {
+  if (method !== 'relationDigest') throw new Error(`unexpected rpc: ${method}`);
+  return { rows: 0, digest: intervalDigest([]).toString('hex') };
+}) as never;
+type SealArgs<F extends (d: never, t: string | null) => unknown> = Omit<Parameters<F>[0], 'rpc'> & { rpc?: unknown };
+const sealMark = (d: SealArgs<typeof sealMarkWith>, token: string | null) => sealMarkWith({ rpc: noSettings, ...d } as never, token);
+/**
+ * `confirmSeal` asks the child for the copy's settings digest inside each check read. The calls these cases pin are the
+ * ones about the seal itself, so that question is answered here and never reaches (or is counted by) their rpc.
+ */
+const confirmSeal = (d: Parameters<typeof sealConfirm>[0]) => sealConfirm({ ...d, rpc: ((method: string, args?: unknown, ms?: number) => (method === 'relationDigest' ? (noSettings as never as (m: string) => Promise<unknown>)(method) : (d.rpc as never as (m: string, a?: unknown, t?: number) => Promise<unknown>)(method, args, ms))) as never });
+const quietSince = (d: SealArgs<typeof sealQuietSince>, token: string | null) => sealQuietSince({ rpc: noSettings, ...d } as never, token);
+
 type Rows = Record<string, unknown>;
 interface FakeOptions { facts?: Rows | null; act?: Rows | null; rels?: Rows[]; uncovered?: number; tables?: string[]; hooked?: string[]; fail?: boolean; failFrom?: number; hang?: boolean; named?: number[] }
 /**
@@ -473,7 +491,10 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
   let reads = 0;
   const tables = o.tables ?? ['pages', 'tags'];
   const tx = {
-    executeRaw: async (_q: string, params: unknown[]) => params?.length === 5
+    executeRaw: async (q: string, params: unknown[]) => params?.[0] === 'config'
+      ? [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }, { name: 'value', type: 'text', category: 'S', collatable: true, generated: false }] // the settings table's columns
+      : q.includes('FROM "config"') ? [] // no settings rows
+      : params?.length === 5
       ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0 }]
       : (params?.[0] === WRITER_HOOK_TRIGGER ? (o.hooked ?? tables) : tables).map((name) => ({ name })),
   };
@@ -1037,5 +1058,121 @@ describe('lostWriteRecorder: a lost write the serving process could not record a
     rec.stop();
     expect(size(dir)).toBeGreaterThan(0);
     expect(rec.pending()).toBeNull();
+  });
+});
+
+// Guards for any later change to how the follow child orders its work (a priority lane for the reconcile calls). They pin the
+// order today's single chain gives, so a change that answers control calls sooner must keep every one of these cuts. They
+// pass on the code as it is: they are guards, not tests written to fail first.
+describe('guard: the follow child\'s one ordered chain', () => {
+  /** A child on a store whose calls wait for a gate, so a test decides when each queued item ends. */
+  function gated(dir: string) {
+    const gates = new Map<string, () => void>();
+    const log: string[] = [];
+    const hold = (name: string): Promise<void> => { log.push(`${name}:start`); return new Promise<void>((resolve) => { gates.set(name, () => { log.push(`${name}:end`); resolve(); }); }); };
+    const waits = new Set<string>();
+    const maybeHold = async (name: string): Promise<void> => { if (waits.has(name)) await hold(name); else log.push(name); };
+    const lines: Array<Record<string, unknown>> = [];
+    const base = store();
+    const child = new FollowChild({
+      dir, owner: () => true, writeControl: (l) => lines.push(JSON.parse(l)), now: () => 1_000,
+      store: async () => ({
+        ...base,
+        seedPlan: async () => { await maybeHold('seedPlan'); return base.seedPlan(); },
+        replaceRelationRows: async (...a: Parameters<FollowStore['replaceRelationRows']>) => { await maybeHold(`apply-${String(a[2])}`); return RESULT; },
+      } as FollowStore),
+    });
+    const release = async (name: string): Promise<void> => { gates.get(name)!(); for (let i = 0; i < 50; i++) await Promise.resolve(); };
+    const settle = async (): Promise<void> => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+    return { child, log, lines, waits, release, settle };
+  }
+  const applyGen = (generation: number) => ({ ...apply(900), generation });
+
+  async function validSession(o: { waits?: string[] } = {}) {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    writeShadowState(dir, STATE);
+    const g = gated(dir);
+    g.child.handle(rpc(1, 'watermark', { valid: true, since: 1_500 }));
+    await g.child.pending();
+    for (const w of o.waits ?? []) g.waits.add(w);
+    return { dir, ...g };
+  }
+
+  test('a seal queued after a control call stands, and one queued before it is voided by it, as the chain orders them', async () => {
+    for (const order of ['control call, then seal', 'seal, then control call'] as const) {
+      const s = await validSession();
+      if (order === 'control call, then seal') { s.child.handle(rpc(2, 'state')); s.child.handle({ t: 'seal', db_at: 'mark-1' }); } else { s.child.handle({ t: 'seal', db_at: 'mark-1' }); s.child.handle(rpc(2, 'state')); }
+      await s.child.close();
+      expect({ order, sealOnDisk: readFollowerFile(s.dir)!.seal !== undefined }).toEqual({ order, sealOnDisk: order === 'control call, then seal' });
+    }
+  });
+
+  test('a control call already running when the seal arrives ends first; the seal is applied after it and stands', async () => {
+    const s = await validSession({ waits: ['seedPlan'] });
+    s.child.handle(rpc(2, 'seedPlan'));
+    await s.settle();
+    s.child.handle({ t: 'seal', db_at: 'mark-1' });
+    await s.settle();
+    expect(s.log).toEqual(['seedPlan:start']);
+    expect(readFollowerFile(s.dir)!.seal).toBeUndefined(); // the seal has not run: it waits behind the call in flight
+    await s.release('seedPlan');
+    await s.child.close();
+    expect(s.lines.find((l) => l.id === 2)).toMatchObject({ ok: true });
+    expect(readFollowerFile(s.dir)!.seal).toBeDefined(); // the call's own revoke came first; the seal came after it
+  });
+
+  test('close waits for everything queued before it, so the last write of the file holds their effects', async () => {
+    const s = await validSession({ waits: ['apply-7'] });
+    s.child.handle(applyGen(7));
+    await s.settle();
+    let closed = false;
+    const closing = s.child.close().then(() => { closed = true; });
+    await s.settle();
+    expect(closed).toBe(false);
+    await s.release('apply-7');
+    await closing;
+    expect(readFollowerFile(s.dir)!.applied_rows).toBe(1);
+  });
+
+  test('an exclusive read runs after everything queued before it and before everything queued after it, and gives nothing when the change count moved', async () => {
+    const s = await validSession({ waits: ['seedPlan'] });
+    const stamp = (await (async () => { s.child.handle(rpc(3, 'barrier')); await s.child.pending(); return (s.lines.find((l) => l.id === 3) as { value: { stamp: number } }).value.stamp; })());
+    s.child.handle(rpc(4, 'seedPlan'));
+    await s.settle();
+    let readGate!: () => void;
+    const value = s.child.exclusive(stamp, async () => { s.log.push('read:start'); await new Promise<void>((resolve) => { readGate = resolve; }); s.log.push('read:end'); return 'seen'; });
+    s.child.handle(applyGen(8)); // queued after the read
+    await s.settle();
+    expect(s.log).toEqual(['seedPlan:start']); // neither the read nor the later apply has started
+    await s.release('seedPlan');
+    await s.settle();
+    expect(s.log).toEqual(['seedPlan:start', 'seedPlan:end', 'read:start']); // the read, not the apply, is next
+    readGate();
+    expect(await value).toBe('seen');
+    await s.child.pending();
+    expect(s.log).toEqual(['seedPlan:start', 'seedPlan:end', 'read:start', 'read:end', 'apply-8']);
+    // The apply moved the change count: a read holding the old stamp is not run.
+    let ran = false;
+    expect(await s.child.exclusive(stamp, async () => { ran = true; return 'late'; })).toBeNull();
+    expect(ran).toBe(false);
+  });
+
+  test('at the end of input a seal queued last is applied before the child ends, after the applies queued before it', async () => {
+    const s = await validSession({ waits: ['apply-9'] });
+    s.child.handle(applyGen(9));
+    s.child.handle({ t: 'seal', db_at: 'mark-1' });
+    await s.settle();
+    let ended = false;
+    const closing = s.child.close().then(() => { ended = true; });
+    await s.settle();
+    expect(ended).toBe(false); // the child does not end while the apply and the seal behind it are queued
+    expect(readFollowerFile(s.dir)!.seal).toBeUndefined(); // the apply still holds the chain
+    await s.release('apply-9');
+    await closing;
+    const file = readFollowerFile(s.dir)!;
+    expect(file.applied_rows).toBe(1);
+    expect(file.seal).toBeDefined();
+    expect(file.seal_outcome).toMatchObject({ outcome: 'sealed' });
   });
 });

@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
 
-  ["members.ts", "11aa3d97b6bda31d74fe444b31b3051dca4d48fdae6c4907b38ab7af3619b403"],
+  ["members.ts", "8ea5a64949b79fd254abbac3e9941c66d9ae7a9eea657ccb38934363c3e4f90f"],
 
   ["members/access.ts", "13ce37fe88092743c4b7f5cd01449fd8c9d6a407801cb856a0331dc975b22c4d"],
 

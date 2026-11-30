@@ -24,7 +24,7 @@ import { ADAPTER_DIGESTS_PATH, collectAdapterDigests, renderAdapterDigests } fro
 import { ADAPTER_FILE_DIGESTS } from '../src/shadow/adapter-digests.generated.ts';
 import { adapterSourcesOnDisk } from '../src/shadow/adapter-files.ts';
 import { adapterSourceDigest, computeAdapterVersion, LEGACY_ADAPTER_VERSION, ruleTagsDigest, runtimeAdapterDigests, shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
-import { adapterIdentity, capabilitySetHash, ensureEpoch, epochPath, readEpoch, readEpochState, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
+import { adapterIdentity, capabilitySetHash, ensureEpoch, epochPath, readEpochRaw, readEpochState, readEpochStateRaw, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
 import { SHADOW_RULE_TAGS } from '../src/shadow/rule-tags.ts';
 
 const dirs: string[] = [];
@@ -147,13 +147,13 @@ describe('the run-time hash of a source checkout', () => {
 });
 
 describe('a shadow from the last hand-numbered build', () => {
-  test('the real adapter 47 build (store.ts included) still maps to 47, so this change opens no new evidence epoch', () => {
-    // A fixed snapshot of master's adapter files when SHADOW_ADAPTER_VERSION was 47 (see the fixture's note); it never changes.
-    const fixture = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'shadow-adapter-legacy-47.json'), 'utf8')) as { version: number; digests: Array<[string, string]> };
-    expect(fixture.version).toBe(47);
+  test('the real adapter 54 build (store.ts included) still maps to 54, so this change opens no new evidence epoch', () => {
+    // A fixed snapshot of master's adapter files when SHADOW_ADAPTER_VERSION was 54 (see the fixture's note); it never changes.
+    const fixture = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'shadow-adapter-legacy-54.json'), 'utf8')) as { version: number; digests: Array<[string, string]> };
+    expect(fixture.version).toBe(54);
     expect(fixture.digests.some(([path]) => path === 'store.ts')).toBe(true);
-    expect(computeAdapterVersion(fixture.digests, BASE_TAGS)).toBe('47');
-    expect(adapterIdentity(1, '3', computeAdapterVersion(fixture.digests, BASE_TAGS))).toBe('adapter47.abi1.catalog3');
+    expect(computeAdapterVersion(fixture.digests, BASE_TAGS)).toBe('54');
+    expect(adapterIdentity(1, '3', computeAdapterVersion(fixture.digests, BASE_TAGS))).toBe('adapter54.abi1.catalog3');
   });
 
 
@@ -211,11 +211,12 @@ describe('an epoch file written by an older build', () => {
     test(`with ${name} loads without error and opens a new epoch through the normal path`, () => {
       const dir = tmp();
       writeManifest(dir, adapter, drop);
-      expect(readEpochState(dir).kind).toBe('epoch');
+      expect(readEpochStateRaw(dir).kind).toBe('epoch'); // the file loads
+      expect(readEpochState(dir).kind).toBe('absent'); // and is no evidence for this build: another build opened it
       const next = ensureEpoch(dir, inputs(computed()), STARTED + 1);
       expect(next.epoch_id).not.toBe('e'.repeat(16));
       expect(next.inputs.adapter_version).toBe(computed());
-      expect(readEpoch(dir)!.epoch_id).toBe(next.epoch_id);
+      expect(readEpochRaw(dir)!.epoch_id).toBe(next.epoch_id);
       // The old manifest is kept in the history, as on any other change of input.
       const history = readFileSync(join(dirname(epochPath(dir)), 'epochs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
       expect(history.map((m) => m.epoch_id)).toEqual(['e'.repeat(16)]);

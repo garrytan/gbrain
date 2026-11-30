@@ -9,6 +9,10 @@ import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { hasDatabase } from './helpers.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { defineCheckScenarios } from '../helpers/shadow-checks-scenarios.ts';
+import { manifestIsRunningBuild } from '../helpers/shadow-epoch-running.ts';
+
+// These scenarios write epochs with made-up inputs; the running-build comparison is pinned in test/shadow-epoch-running-build.test.ts.
+manifestIsRunningBuild();
 
 let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
 let engine: PostgresEngine;

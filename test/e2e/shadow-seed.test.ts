@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { hasDatabase } from './helpers.ts';
+import { describeWithDatabase } from '../helpers/seed-evidence.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
@@ -29,7 +30,7 @@ import { withEnv } from '../helpers/with-env.ts';
 import { expectSeedReadParity, fillSeedFixture, insertSeedFixtureJobs, primaryDigests, seedInto } from '../helpers/shadow-seed-fixture.ts';
 import {
   expectBudgetStopNamesTheWayOut, expectDefaultBudgetStop, expectFinishedSeed, expectRestartKeepsAStoreWithASeedRecord, expectRestartRefusesAHeldStore, expectRestartRefusesALinkedStore, inSeedHome, runRestartWatchingTheLockedStore, runSeedCommand,
-  steppingClock, type SeedBudgetCase,
+  steppingBudget, expectResumeFinishes, type SeedBudgetCase,
 } from '../helpers/shadow-seed-budget.ts';
 
 const TARGET = detectAddonTarget();
@@ -38,7 +39,7 @@ const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
   throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
 }
-const d = hasDatabase() ? describe : describe.skip;
+const d = describeWithDatabase(hasDatabase());
 const withAddon = test.skipIf(!HAVE_ADDON);
 
 let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
@@ -162,8 +163,8 @@ d('shadow seed from Postgres', () => {
     expect(mode).toEqual([{ ro: 'on', iso: 'repeatable read' }]);
   }, 60_000);
 
-  // The Postgres twin of the PGLite budget tests (test/shadow-seed.test.ts): a stop past the default budget leaves a
-  // partial store a plain rerun refuses; a raised budget finishes the same seed; --restart clears the partial store.
+  // The Postgres twin of the PGLite budget tests (test/shadow-seed.test.ts): a stop past the default budget keeps its
+  // progress and a plain rerun resumes it; a raised budget finishes the same seed; --restart clears the partial store.
   const budgetCase = (): SeedBudgetCase =>
     ({ primary: engine, addon, home: tempDir(), config: { engine: 'postgres', database_url: 'postgresql://example.invalid/brain' } });
 
@@ -180,6 +181,15 @@ d('shadow seed from Postgres', () => {
     });
   });
 
+  withAddon('a budget stop on Postgres resumes from its checkpoint with a plain rerun', async () => {
+    await fillSeedFixture(engine);
+    const c = budgetCase();
+    await inSeedHome(c, {}, async dir => {
+      await expectDefaultBudgetStop(c, dir);
+      await expectResumeFinishes(c, dir);
+    });
+  });
+
   withAddon('--budget-minutes, GBRAIN_SHADOW_SEED_BUDGET_MINUTES and --batch-rows let the same seed finish', async () => {
     await fillSeedFixture(engine);
     for (const [args, env] of [
@@ -188,9 +198,9 @@ d('shadow seed from Postgres', () => {
     ] as Array<[string[], Record<string, string>]>) {
       const c = budgetCase();
       await inSeedHome(c, env, async dir => {
-        const run = await runSeedCommand(c, args, { now: steppingClock() });
+        const run = await runSeedCommand(c, args, steppingBudget());
         await expectFinishedSeed(c, dir, run);
-        if (args.includes('--batch-rows')) expect(run.err).toContain('  seeding pages: 2 rows');
+        if (args.includes('--batch-rows')) expect(run.err).toContain('each read capped under 60 s');
       });
     }
   });

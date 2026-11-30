@@ -15,8 +15,8 @@ import { readPageSnapshotsBatch } from './page-snapshot-batch.ts';
 import { createPageVersion, type VersionHistory } from './page-state/versions.ts';
 import { moveSlugBindings, recordRenameAlias } from './page-state/rename-alias.ts';
 import { dropPhantomMigrationDuplicates } from './facts/ontology-rekey.ts';
-import { composablePgliteTransaction, transactionMemo } from './page-state/transactions.ts';
-import { configurePgliteCodecs, PgliteStatementCache } from './pglite-statements.ts';
+import { composablePgliteTransaction, refuseThroughEnclosing, runTransaction, transactionMemo, withStatementSignal } from './page-state/transactions.ts';
+import { configurePgliteCodecs, PgliteStatementCache, untilSettled } from './pglite-statements.ts';
 import { snapshotSchemaInputs } from './snapshot-schema-inputs.ts';
 import type { PageReadScope } from './types.ts';
 import type { PageReadPolicy } from './types.ts';
@@ -153,6 +153,7 @@ import * as codeTraversalCache from './engine-sql/code-traversal-cache.ts';
 import { getEdgesByChunk as getEdgesByChunkPglite, type PgliteCodeEdgesDeps } from './pglite-engine/code-edges.ts';
 import * as salienceImpl from './engine-sql/salience.ts';
 import * as pageLookupImpl from './engine-sql/page-lookup.ts';
+import * as knownNamesImpl from './engine-sql/known-names.ts';
 import type { FindPagesQuery, FoundPages } from './page-find.ts';
 import type { PageCountQuery, PageCounts, TypeGrouper } from './page-counts.ts';
 import * as healthImpl from './engine-sql/health.ts';
@@ -890,7 +891,7 @@ export class PGLiteEngine implements BrainEngine {
    * returns the tx handle) runs migrated domain SQL inside its transaction.
    */
   private get engineSql(): SqlExecutor {
-    return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard()));
+    return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry()));
   }
 
   // Lifecycle
@@ -1289,31 +1290,31 @@ export class PGLiteEngine implements BrainEngine {
     await applyForwardReferenceBootstrap(pgliteBootstrapTarget(this.db));
   }
 
+  /** One connection: reserving it holds it for the callback (PgliteStatementCache.reserve), admitted and checkpoint-guarded like transaction(); a call into the engine from the callback is refused; inside a transaction, it is that handle. */
   async withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
-    // PGLite has no connection pool. The single backing connection is
-    // always effectively reserved — pass it through.
     const db = this.db;
-    const conn: ReservedConnection = {
-      async executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]> {
-        const { rows } = await db.query(sql, params);
-        return rows as R[];
-      },
-    };
-    return fn(conn);
+    if (this._pageTransaction) return untilSettled({ held: true }, async <R,>(sql: string, params?: unknown[]) => (await db.query(sql, params)).rows as R[], fn);
+    const work = this._dbWork, statements = this._statements;
+    if (!work || !statements) throw new Error('PGLite not connected. Call connect() first.');
+    statements.refuseReentry(); statements.refuseOutOfOrder();
+    const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
+    return work.admit(raw => guard.runOutermost(sql => raw.query(sql), () => statements.reserve(fn)));
   }
 
   async transaction<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T> {
     if (opts?.signal?.aborted) throw transactionAborted(opts.signal);
     const run = (db = this.db) => withHeldPageKeys(this._pageTransaction ? this._heldPageKeys : null, held => db.transaction(async handle => {
-      const tx = composablePgliteTransaction(this._statements?.attach(handle, true) ?? handle);
+      // The statement cache wraps only a top-level transaction's own handle, below the nested-transaction gate.
+      const tx = composablePgliteTransaction(handle, h => this._statements?.attach(h, true) ?? h);
       const txEngine = Object.create(this) as PGLiteEngine;
       Object.defineProperty(txEngine, '_chunkWritesInTransaction', { value: true });
       Object.defineProperty(txEngine, '_pageTransaction', { value: true });
       Object.defineProperty(txEngine, '_heldPageKeys', { value: held });
       Object.defineProperty(txEngine, 'db', { get: () => tx });
-      return fn(txEngine);
+      return await runTransaction(tx, () => fn(txEngine));
     }));
     if (this._pageTransaction || !this._dbWork) return run();
+    this._statements?.refuseReentry(); this._statements?.refuseOutOfOrder(); // the guard below queues behind a held reservation
     const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
     return this._dbWork.admit(db => guard.runOutermost(sql => db.query(sql), () => run(db)));
   }
@@ -1337,6 +1338,7 @@ export class PGLiteEngine implements BrainEngine {
 
   async lockPageKeys(keys: readonly PageKey[]): Promise<void> {
     if (!this._pageTransaction) throw new Error('lockPageKeys requires engine.transaction()');
+    refuseThroughEnclosing(this.db, 'Taking a page lock');
     await lockUnheldPageKeys(this, this._heldPageKeys!, keys);
   }
   private _heldPageKeys: HeldPageKeys | null = null;
@@ -1475,6 +1477,9 @@ export class PGLiteEngine implements BrainEngine {
   }
   async findPages(query: FindPagesQuery): Promise<FoundPages> {
     return plannerRead(this, this._pageTransaction, () => pageLookupImpl.findPages(scopedRead(this.engineSql), query));
+  }
+  async listKnownNames(opts: knownNamesImpl.KnownNamesStatementOpts): Promise<knownNamesImpl.KnownNamesRow[]> {
+    return plannerRead(this, this._pageTransaction, () => knownNamesImpl.listKnownNames(scopedRead(this.engineSql), opts));
   }
   async countPagesBy(query: PageCountQuery, groupTypes?: TypeGrouper): Promise<PageCounts> {
     return plannerRead(this, this._pageTransaction, () => pageLookupImpl.countPagesBy(scopedRead(this.engineSql), query, groupTypes));
@@ -3426,7 +3431,7 @@ export class PGLiteEngine implements BrainEngine {
     const queryPromise = !this._pageTransaction && this._dbWork !== null && writesWal(sql)
       ? (this._checkpointGuard ??= new PgliteCheckpointGuard())
         .runStatement(q => this.db.query(q), () => this.db.query(sql, params)).then((r) => r.rows as T[])
-      : this.db.query(sql, params).then((r) => r.rows as T[]);
+      : withStatementSignal(opts?.signal, () => this.db.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
     if (!opts?.signal) return queryPromise;
     const abortPromise = new Promise<T[]>((_resolve, reject) => {
       opts.signal!.addEventListener('abort', () => {

@@ -23,7 +23,7 @@ import { SHADOW_RULE_TAGS } from './rule-tags.ts';
  * started under that number keeps its evidence epoch through this change. The first change to an adapter file or to a
  * rule tag moves the version to the computed form. Once that has happened on master, this is dead and can be removed.
  */
-export const LEGACY_ADAPTER_VERSION = { version: 47, sourceDigest: '485144338f5a093096b8c0649c10f21bd6b455edc6b968ad2a8c3ed3def3ff18', ruleTagsDigest: 'c7d89be875ec2f0555cc93e67ef2381b1b5216d8e8a50664ac87eaebfae00655' } as const;
+export const LEGACY_ADAPTER_VERSION = { version: 54, sourceDigest: 'ad39a00405e53575ff757f5bed1f193c2fc417f43e24b92c3f25eeebd7464b06', ruleTagsDigest: 'c7d89be875ec2f0555cc93e67ef2381b1b5216d8e8a50664ac87eaebfae00655' } as const;
 
 const byPath = (a: readonly [string, string], b: readonly [string, string]): number => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
 

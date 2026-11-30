@@ -211,7 +211,27 @@
         "native-locks / win32-x64 / Bun 1.4.4",
         "native-locks / win32-arm64 / Bun 1.4.4"
       ],
-      "artifact": "full-suite-tree"
+      "artifact": "full-suite-tree",
+      "skippable": {
+        "jobs": [
+          "native-locks / darwin-arm64 / Bun 1.4.4",
+          "native-locks / darwin-x64 / Bun 1.4.4"
+        ],
+        "gate": "changes",
+        "scripts": [
+          ".github/workflows/native-locks.yml",
+          "scripts/ci-macos-scope.sh",
+          "scripts/ci-native-scope.sh",
+          "scripts/ci-manifest-diff.sh",
+          "scripts/ci-convergence-scope.sh",
+          "scripts/select-e2e.ts",
+          "scripts/ci-reuse.ts",
+          "scripts/lib/gh-issue.ts",
+          "scripts/ci-unit-suite-gate.ts",
+          ".gstack/ship-policy.json"
+        ],
+        "dispatch": true
+      }
     },
     "macos-validation.yml/macos-26": {
       "workflow": "macos-validation.yml",

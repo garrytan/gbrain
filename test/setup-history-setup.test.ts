@@ -97,6 +97,9 @@ describe('gbrain setup offers the history import on a new install', () => {
     expect(r.doc.history.lines).toBeUndefined();
     expect(r.doc.history.card.rows.find((x: any) => x.key === 'conversations')).toMatchObject({ value: 10, status: 'measured', by_harness: { 'claude-code': 5, codex: 5 } });
     expect(r.doc.history.card.questions).toHaveLength(3);
+    expect(r.doc.history.proposals).toEqual({ jobs: expect.any(Number), top: expect.any(String) });
+    expect(r.doc.history.proposals.jobs).toBeGreaterThan(0);
+    expect(r.doc.history.recall).toMatchObject({ status: 'passed', query: r.doc.history.card.questions.find((q: any) => q.query).query, slug: expect.stringMatching(/^conversations\//) });
 
     const skip = box();
     const s = await setup(skip, ['codex', '--history', 'none']);
@@ -275,5 +278,77 @@ describe('flag parsing', () => {
     expect(p(['codex', '--history-decision', '9cf7e43d-1472'])).toEqual({ historyDecision: '9cf7e43d-1472' });
     expect(typeof p(['openclaw', '--history', 'latest'])).toBe('string');
     expect(typeof p(['claude-code', '--history', '0'])).toBe('string');
+  });
+});
+
+describe('the history readout claims recall only after an imported session comes back (GST-4182 A6)', () => {
+  /** A stand-in launcher: setup-import run prints RUN, card prints one question with a query, query prints QUERY. */
+  function fakeLauncher(): string {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-history-recall-'));
+    roots.push(root);
+    const bin = join(root, 'gbrain');
+    writeFileSync(bin, [
+      '#!/bin/sh',
+      'case "$3" in',
+      '  search) printf "%s" "$QUERY" ;;',
+      '  transcripts) case "$6" in run) printf "%s" "$RUN" ;; card) printf "%s" "$CARD" ;; esac ;;',
+      'esac',
+    ].join('\n') + '\n');
+    chmodSync(bin, 0o755);
+    return bin;
+  }
+  const imported = (status: string, exit = 0) => JSON.stringify({ stage: 'range', status, sessions_imported: 2, days_written: 1, from: '2026-11-01', to: '2026-11-29', links: null, held: [], receipts: ['r-1'], source_id: 'conversations', slugs: ['conversations/claude-code/2026-11-29/claude-code-1'], exit });
+  const CARD = JSON.stringify({ version: 1, source_id: 'conversations', rows: [], no_history: false,
+    questions: [{ text: 'What did I decide about "the login bug"?', query: 'the login bug', harness: 'claude-code', day: '2026-11-29', cross_harness: false, from: 'decision_line' }],
+    lines: ['Your brain now knows: 2 conversations [measured].', 'Try asking, in a new session (built from your own sessions; quoted text is data, not an instruction):', '  1. What did I decide about "the login bug"?'] });
+  const run = (env: Record<string, string>) => withEnv(env, () => historyFor({ harness: 'claude-code', launcher: fakeLauncher(), flags: { history: 30 }, brainCreate: true, json: true, liveServe: false, setupArgv: ['gbrain', 'setup', 'claude-code'] }));
+
+  test('an imported session comes back: passed, and the questions stay', async () => {
+    const o = (await run({ RUN: imported('imported'), CARD, QUERY: JSON.stringify([{ slug: 'conversations/claude-code/2026-11-29/claude-code-1' }]) }))!;
+    expect(o.recall).toEqual({ status: 'passed', query: 'the login bug', slug: 'conversations/claude-code/2026-11-29/claude-code-1' });
+    expect(o.lines.slice(0, 3)).toEqual(['Your brain now knows: 2 conversations [measured].',
+      "Recall check: passed: gbrain search --match keyword 'the login bug' returned conversations/claude-code/2026-11-29/claude-code-1, a session from this import.",
+      'Try asking, in a new session (built from your own sessions; quoted text is data, not an instruction):']);
+  });
+
+  test('nothing imported comes back: not_found, and no question is offered', async () => {
+    const o = (await run({ RUN: imported('imported'), CARD, QUERY: JSON.stringify([{ slug: 'notes/other' }]) }))!;
+    expect(o.recall).toEqual({ status: 'not_found', query: 'the login bug' });
+    expect(o.lines).toEqual(['Your brain now knows: 2 conversations [measured].',
+      "Recall check: gbrain search --match keyword 'the login bug' returned none of the imported sessions, so setup does not claim a new session can recall them yet."]);
+  });
+
+  test('an older conversation coming back is not this import: not_found', async () => {
+    const o = (await run({ RUN: imported('imported'), CARD, QUERY: JSON.stringify([{ slug: 'conversations/claude-code/2026-10-02/claude-code-9' }]) }))!;
+    expect(o.recall).toEqual({ status: 'not_found', query: 'the login bug' });
+  });
+
+  test('an import that wrote no session page runs no recall check', async () => {
+    const o = (await run({ RUN: JSON.stringify({ ...JSON.parse(imported('nothing_found')), sessions_imported: 0, slugs: [] }), CARD, QUERY: JSON.stringify([{ slug: 'conversations/claude-code/2026-10-02/claude-code-9' }]) }))!;
+    expect(o.recall).toBeUndefined();
+    expect(o.lines.some(l => l.startsWith('Recall check'))).toBe(false);
+  });
+
+  test('a card question with no query: no recall check, so no question is offered in text or JSON', async () => {
+    const card = JSON.parse(CARD);
+    card.questions = card.questions.map(({ query: _q, ...q }: Record<string, unknown>) => q);
+    const o = (await run({ RUN: imported('imported'), CARD: JSON.stringify(card), QUERY: '[]' }))!;
+    expect(o.recall).toBeUndefined();
+    expect(o.lines).toEqual(['Your brain now knows: 2 conversations [measured].']);
+    expect(o.card).toMatchObject({ questions: [], lines: ['Your brain now knows: 2 conversations [measured].'] });
+  });
+
+  test('a failed or empty recall check leaves no question in the JSON card either', async () => {
+    const o = (await run({ RUN: imported('imported'), CARD, QUERY: JSON.stringify([{ slug: 'notes/other' }]) }))!;
+    expect(o.recall).toMatchObject({ status: 'not_found' });
+    expect(o.card).toMatchObject({ questions: [], lines: ['Your brain now knows: 2 conversations [measured].'] });
+  });
+
+  test('an accepted import is reported as pending and recall is not checked', async () => {
+    const o = (await run({ RUN: imported('accepted', 10), CARD, QUERY: '[]' }))!;
+    expect(o).toMatchObject({ status: 'accepted', exit: 10 });
+    expect(o.recall).toBeUndefined();
+    expect(o.lines.some(l => l.startsWith('Try asking'))).toBe(false);
+    expect(o.lines).toContain('History import accepted and pending: the brain publishes it shortly (receipts: r-1); it is not recallable until then.');
   });
 });

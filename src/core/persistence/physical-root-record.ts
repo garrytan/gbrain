@@ -13,6 +13,8 @@ import { ownerMarkerMissingError, ownershipReservationMissingError } from './own
 
 export { OWNERSHIP_MARKER_GLOBS, PHYSICAL_ROOT_MARKER, isPhysicalRootMetadata } from './root-metadata.ts';
 const RESERVATION_PREFIX = '.gbrain-owner-';
+/** stat().ino as a string; WSL2 VirtioFS over NTFS reports a negative signed 64-bit inode (#10737). */
+const SIGNED_INODE = /^-?\d+$/;
 /**
  * Appends the marker globs to the exclude file of every Git checkout holding
  * `directories` (resolved with `git rev-parse --git-path`, so a linked
@@ -122,7 +124,8 @@ function readReservationRecord(root: string, allowInsideLock = false, directory 
   if (value === null) return null;
   if (value.version !== 1 || ![value.token,value.brainId,value.worktreeId,value.hostId].every(uuid)
     || value.root !== root || typeof value.coordinationPath !== 'string' || !isAbsolute(value.coordinationPath) || value.coordinationPath.includes('\0')
-    || ![value.initialDevice,value.initialInode,value.initialBirth].every(part => part === null || typeof part === 'string' && /^\d+$/.test(part))) throw physicalRootError();
+    || ![value.initialDevice,value.initialBirth].every(part => part === null || typeof part === 'string' && /^\d+$/.test(part))
+    || !(value.initialInode === null || typeof value.initialInode === 'string' && SIGNED_INODE.test(value.initialInode))) throw physicalRootError();
   if (canonicalFilesystemPath(value.coordinationPath) !== value.coordinationPath) throw physicalRootError();
   if (!allowInsideLock && coordinationPathInsideRoot(root, value.coordinationPath)) throw physicalRootError('The stable coordination lock must live outside the canonical checkout. '
     + 'A reservation an older release wrote with its lock inside the checkout (GBRAIN_HOME inside the source root) is repaired by the next claim of this checkout on the host that reserved it; do not delete it.');
@@ -161,7 +164,8 @@ export function readPhysicalRootStamp(root: string): PhysicalRootStamp | null {
   const value = readPrivate(join(root, PHYSICAL_ROOT_MARKER)) as PhysicalRootStamp | null;
   if (value && (value.version !== 1 || ![value.token,value.brainId,value.worktreeId].every(uuid)
     || typeof value.root !== 'string' || !isAbsolute(value.root)
-    || ![value.device,value.inode,value.birth].every(part => typeof part === 'string' && /^\d+$/.test(part)))) throw physicalRootError();
+    || ![value.device,value.birth].every(part => typeof part === 'string' && /^\d+$/.test(part))
+    || typeof value.inode !== 'string' || !SIGNED_INODE.test(value.inode))) throw physicalRootError();
   return value;
 }
 export function restorePhysicalRootReservation(value: PhysicalRootReservation): void {
