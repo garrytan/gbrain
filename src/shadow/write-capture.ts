@@ -15,7 +15,7 @@ import { pageSearchVectorSql } from '../core/fts-language.ts';
 import { relationRead } from './seed.ts';
 import { capturedFrom } from './capture-hooks.ts';
 import { captureReader, type CaptureMark, type CaptureReader, type CaptureReads, type CapturedWrite } from './pg-capture.ts';
-import { SHADOW_ADAPTER_VERSION } from './evidence-epoch.ts';
+import { shadowAdapterVersion } from './adapter-identity.ts';
 import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
 import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
@@ -604,7 +604,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision) : undefined;
         const pinMoved = pin !== undefined && readBackText(encodeValue({ pages: [back.pages[0]], links: [] })) !== pin.text;
         const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || (pin === undefined && counterMoved);
-        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
+        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));

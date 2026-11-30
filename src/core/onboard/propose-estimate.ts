@@ -22,6 +22,8 @@ export const MINUTES_PER_UNIT: Record<ProposeSignal, MinutesRow> = {
   meeting_prep: { minutes: 8, unit: 'meeting', units: 'meetings', kind: 'upcoming', basis: 'assumed: about 10 minutes to pull notes together before a meeting, less about 2 minutes to read a brief' },
   bulk_senders: { minutes: 0.25, unit: 'thread', units: 'threads', kind: 'weekly', basis: 'assumed: about 15 seconds to open, skim or delete each bulk mail thread that a filter would skip' },
   repeat_question: { minutes: 3, unit: 'repeat', units: 'repeats', kind: 'weekly', basis: 'assumed: about 3 minutes to ask again and reread the answer each time a question comes back' },
+  repeat_task: { minutes: 5, unit: 'repeat', units: 'repeats', kind: 'weekly', basis: 'assumed: about 5 minutes to explain and steer a task again each time you start it from scratch' },
+  repasted_context: { minutes: 2, unit: 'repeat', units: 'repeats', kind: 'weekly', basis: 'assumed: about 2 minutes to find and paste the same context again each time' },
 };
 
 const HORIZON: Record<EstimateKind, EstimateHorizon> = { backlog: 'one_time', weekly: 'per_week', upcoming: 'next_7_days' };

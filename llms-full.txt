@@ -2102,8 +2102,9 @@ goldens never store `next`, so the generator recomputes it with the same
 decision table gbrain uses at render time. Docs URLs on the wire are pinned to
 the installed version; the transcripts show `master`. Transcripts marked
 "journey" are recorded from real CLI and stdio MCP runs by the deterministic
-agent journey (`test/agent-journey.serial.test.ts`); machine values (home
-directory, pids, ids, times) show as fixed examples.
+agent journey (`test/agent-journey.serial.test.ts` and its `-silent-stdin`,
+`-mcp` and `-missing-brain` siblings); machine values (home directory, pids,
+ids, times) show as fixed examples.
 
 <!-- BEGIN GENERATED agent-protocol:transcripts (bun run build:agent-protocol) -->
 ### 1. A caller mistake over MCP: `run`
@@ -6665,8 +6666,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   aborted, counted by the last full pass, with its `checked_at`; `null` before one; a swap must drain them first, and
   this is a reading, not the swap's own check); and `write_comparisons` (the pilot page and link writes only; `capability_missing` until a comparison has a verdict (`comparable` or `unexplained_difference`), and while any replay has none or a sample owed to a session is not yet settled, `outstanding_sessions`, and for the rest of the epoch once a write window is lost in a crash, `write_windows_lost`). The
   `write_comparisons` and `fingerprints` counts are totals for the current evidence epoch. An epoch is not a seed: `epoch_id`
-  names the candidate whose evidence counts (the seed, the Rust addon's SHA-256, the comparator and adapter versions, the
-  capability set and the hash of the swap's readiness policy, `src/core/engine-swap/policy.ts`), and a change to any of them
+  names the candidate whose evidence counts (the seed, the Rust addon's SHA-256, the comparator version, the adapter version
+  computed from the SHA-256 of each TS adapter file listed in `src/shadow/adapter-files.ts`, `store.ts` included, and the shadow rule tags in `src/shadow/rule-tags.ts`, the capability set and the hash of the swap's readiness policy, `src/core/engine-swap/policy.ts`), and a change to any of them
   starts every count over.
 - **Evidence fields.** `status --json` also carries the swap's read and search evidence for the current epoch (`report` prints
   the same counts):

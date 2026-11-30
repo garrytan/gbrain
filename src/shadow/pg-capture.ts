@@ -13,7 +13,7 @@ import { digestQuery } from '../core/persistence/graduation-digest.ts';
 import { isTemporalLinkType } from '../core/link-validity.ts';
 import { CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_LOST, CAPTURE_MARKED_SQL, CAPTURE_STATE, CAPTURE_TRIGGERS, CAPTURED_RELATIONS, CAPTURE_FUNCTION, captureUncoveredSql, renewCaptureMarker } from './capture-hooks.ts';
 import { CAPTURE_BUDGET_BYTES, encodeArgs, encodeValue } from './codec.ts';
-import { SHADOW_ADAPTER_VERSION } from './evidence-epoch.ts';
+import { shadowAdapterVersion } from './adapter-identity.ts';
 import { MAX_PRE_PAGES, movedOutsideFootprint, pageRefs, pageSet, readBack, temporalLinkWrite, WRITE_SAMPLE_FORMAT, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
 import type * as WriteCapture from './write-capture.ts';
 
@@ -462,5 +462,5 @@ async function compareOne(tx: BrainEngine, q: Q, job: CaptureJob, item: Captured
     if (typeof want !== 'string' || (back.pages[0] as { knowledge_revision?: unknown } | null)?.knowledge_revision !== want) moved = true;
   }
   const then = item.then ?? [];
-  return { t: 'write', op, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: item.encoded, pre, post: encodeValue(back), moved, ...item.kept.said, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) };
+  return { t: 'write', op, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: item.encoded, pre, post: encodeValue(back), moved, ...item.kept.said, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) };
 }
