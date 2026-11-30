@@ -23,6 +23,8 @@
  *      a long list and a wide grant at once, or copy one long slug across a whole batch; a source named twice is read
  *      once, a probe of more than 64 MiB of (source, slug) bytes is refused, and a cancelled call stops between batches,
  *      on an ordinary frame and in a transaction the caller holds; a private page in the trash answers as a missing slug;
+ *    - a call in a transaction the caller holds keeps a deadline more than 2^31 ms away (it runs every batch), and a call
+ *      cancelled while the server still resolves its store never runs;
  *    - the backlinks target check refuses a slug of more than 4096 bytes, reads a repeated source once, and reads its
  *      pages at most 1024 refs and 1 MiB of slugs at a time, stopping when the call is cancelled;
  *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
@@ -34,7 +36,8 @@
  *    bound to another source; that refuses a readable core page that sorts after the first page of the core list; that
  *    lists the whole core set to judge one page id; that builds the pairs of an unbounded slug list or batch; that reads
  *    a repeated source once per repeat; that keeps reading batches for a cancelled call, in a held transaction too; that
- *    answers a private page in the trash as a readable one; or that sends a backlinks target check unbounded.
+ *    answers a private page in the trash as a readable one; that sends a backlinks target check unbounded; that ends a
+ *    held-transaction call with a far deadline at once; or that runs a held-transaction call cancelled before it started.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client); the local answers are the owner's own calls.
  */
@@ -50,6 +53,7 @@ import { REMOTE_PRIVATE_PAGES_KEY, __resetPrivateVisibilityCacheForTests, withCa
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
 import { remoteArgScope } from '../src/core/rust-engine/served/remote-arg-scope.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
+import { withStatementDeadline } from '../src/core/statement-deadline.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -353,6 +357,62 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       await asCaller(() => conn.txn('rollback', { txn: ref }), BULK_CLAIM).catch(() => undefined);
     }
     expect({ cancelled: outcome.code !== 'ok', calls }).toEqual({ cancelled: true, calls: 1 });
+  });
+
+  test('a call in a transaction the caller holds with a deadline more than 2^31 ms away runs every batch', async () => {
+    const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
+    let calls = 0;
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      calls += 1;
+      const answer = await orig(...args);
+      // A deadline timer that overflowed fires within a millisecond: give it that time before the next batch.
+      await Bun.sleep(5);
+      return answer;
+    }) as never);
+    const conn = servedConnectionOf(client) as unknown as Conn;
+    const ref = await asCaller(() => conn.txn('begin', {}), BULK_CLAIM) as string;
+    let outcome: Outcome;
+    try {
+      const startedAt = Date.now();
+      outcome = await withStatementDeadline({ startedAt, deadlineAt: startedAt + 2 ** 32, expired: false }, () => asCaller(() =>
+        settle(conn.request('call', 'readPrivateOnlySlugs', [long, { sourceIds: ['default', ...BULK] }], { txn: ref })), BULK_CLAIM));
+    } finally {
+      spy.mockRestore();
+      await asCaller(() => conn.txn('rollback', { txn: ref }), BULK_CLAIM).catch(() => undefined);
+    }
+    expect({ code: outcome.code, slugs: (outcome.value as string[] | null)?.length, many: calls > 1 }).toEqual({ code: 'ok', slugs: 64, many: true });
+  });
+
+  test('a call in a transaction the caller holds that is cancelled while its store opens never runs', async () => {
+    const ctrl = new AbortController();
+    let invoked = 0;
+    const orig = owner.storeFor.bind(owner);
+    const spy = spyOn(owner, 'storeFor').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['storeFor']>) {
+      const store = await orig.apply(this, args);
+      if (args[0] !== 'readSharedSkillRetention') return store;
+      // The client cancels while the server still resolves the store; the cancel frame arrives before the call runs.
+      ctrl.abort();
+      await Bun.sleep(100);
+      const brain = new Proxy(store.brain as object, { get: (target, key) => {
+        const value = Reflect.get(target, key);
+        return key === 'readSharedSkillRetention' && typeof value === 'function'
+          ? (...a: unknown[]) => { invoked += 1; return (value as (...b: unknown[]) => unknown).apply(target, a); } : value;
+      } });
+      return { ...store, brain } as never;
+    }) as never);
+    // A store method reaches only a local caller of the server (a remote caller is refused it before it is sent).
+    const conn = servedConnectionOf(client) as unknown as Conn;
+    const ref = await conn.txn('begin', {}) as string;
+    let outcome: Outcome;
+    try {
+      outcome = await withRequestSignal(ctrl.signal, () => settle(conn.request('call', 'brain.readSharedSkillRetention', [], { txn: ref })));
+      await Bun.sleep(300);
+    } finally {
+      spy.mockRestore();
+      await conn.txn('rollback', { txn: ref }).catch(() => undefined);
+    }
+    expect({ cancelled: outcome.code !== 'ok', invoked }).toEqual({ cancelled: true, invoked: 0 });
   });
 
   test('a private page in the trash answers the private-slug probe as a missing slug does', async () => {
