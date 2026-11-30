@@ -432,6 +432,10 @@ function parseSeedDocument(lines: string[], errLines: string[]): Record<string, 
   try {
     const v = JSON.parse(lines.join('\n')) as Record<string, unknown> | null;
     if (v && typeof v === 'object' && typeof v.code === 'string') return v;
+    // The seed command's own failure document (engine-shadow-seed.ts `fail`): the code is under `error`, and `seed` is
+    // the full envelope (code, reason, message, fix, checkpoint), which is what one reseed document carries.
+    const seed = v && typeof v === 'object' ? (v.seed as Record<string, unknown> | null | undefined) : null;
+    if (v?.ok === false && seed && typeof seed === 'object' && typeof seed.code === 'string') return seed;
   } catch { /* not a document: the stderr lines are the message */ } // silent-read-ok: the seed printed no failure document; its stderr text is the detail
   return { code: 'seed_stopped', message: errLines.join('\n') };
 }

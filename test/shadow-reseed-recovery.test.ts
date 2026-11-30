@@ -643,6 +643,28 @@ describe('a seed that stops with a typed refusal gives one reseed --json documen
     });
   });
 
+  // The seed command's own failure document (engine-shadow-seed.ts `fail`) nests the code under `error` and the full
+  // envelope under `seed`: reseed --json carries that typed failure, not `seed_stopped`.
+  test('a seed that fails with its own failure document keeps its typed code and checkpoint in the one reseed document', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      const seed = { code: 'seed_budget', reason: null, message: 'the seed ran past its 5-minute budget', fix: 'run it again with a larger budget', last_checkpoint: '2026-11-30T19:00:00.000Z', progress: { tables_done: 3, tables: 9 } };
+      const failure = { ok: false, error: { code: seed.code, reason: null, message: seed.message, suggestion: seed.fix }, seed };
+      r.seedFails = { out: JSON.stringify(failure, null, 2).split('\n'), err: ['engine shadow: seed_budget: the seed ran past its 5-minute budget.'], code: 1 };
+      r.out.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+      const doc = JSON.parse(r.out.join('\n')) as Record<string, unknown>;
+      expect(doc.reseeded).toBe(false);
+      expect(doc.code).toBe('seed_budget');
+      expect(doc.message).toBe(seed.message);
+      expect(doc.fix).toBe(seed.fix);
+      expect(doc.last_checkpoint).toBe(seed.last_checkpoint);
+      expect(doc.progress).toEqual(seed.progress);
+      expect(doc.plan_hash).toBe(hash);
+      expect(doc.retry).toBe(`gbrain engine shadow reseed --yes --expect ${hash}`);
+    });
+  });
+
   test('a seed that fails with no document still gives one document with its message', async () => {
     await inRig(async r => {
       const hash = await r.hash();

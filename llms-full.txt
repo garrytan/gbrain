@@ -6730,7 +6730,8 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 - `--json` prints one document: `reseeded`, `plan_hash`, `old_seed_id`, `new_seed_id`, `retired_to`, `shadow` (`was_on`, `started_again`,
   `settings`) and `notes`. A run that stops after its first change prints ONE failure document instead (never the seed's own document as a
   second one): `reseeded: false`, the seed's typed failure kept whole when it has one (`code` such as `seed_reads_limited`, with its `tables`, `role`,
-  `schema`, `outcome`, `requirement`, `doc` and the next step in `fix`), `code: seed_stopped` with its `message`, or `code: seed_failed`
+  `schema`, `outcome`, `requirement`, `doc` and the next step in `fix`; or a seed refusal such as `seed_budget` or `seed_disk_short` with its
+  `reason`, `message`, `fix`, `last_checkpoint` and `progress`), `code: seed_stopped` with its `message`, or `code: seed_failed`
   with an `error_code` when the seed threw (a dropped connection, for example; no host or path is printed); the other stops
   (`stop_failed`, `store_held`, `store_unreadable`, `retire_blocked`, `partial_store_kept`, `shadow_start_failed`, `shadow_started_elsewhere`) carry `code` and `message` the same way; and always
   `plan_hash`, `old_seed_id`, `retired_to`, `retry` (the command to run again) and `notes`. Paths are written `$GBRAIN_HOME/.gbrain/shadow/<brain>/...`.
