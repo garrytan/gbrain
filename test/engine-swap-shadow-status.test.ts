@@ -24,6 +24,7 @@ import { planEngineSwap, type SwapPlan } from '../src/core/engine-swap/plan.ts';
 import { appendPass, NOT_RUN_PROBE, writeFollowerFile, type FollowerFile } from '../src/shadow/follow-status.ts';
 import { backupRecordPath } from '../src/shadow/drill-status.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { isPreviewTarget } from '../src/shadow/eligibility.ts';
 import { ADDON_SHA, BUILD, gatesObject, pinFor, writeCache, writeStoreFiles } from './helpers/shadow-drill-fixtures.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
@@ -227,7 +228,9 @@ describe('the production `gbrain engine swap` command', () => {
 // a seed that needs reseeding keeps its last lag and queue (zero, valid watermark), so only `follower.state` shows the
 // shadow is not following. Every shadow file comes from the shadow's own writers; only the read, search, write,
 // privacy and child counts (other criteria, measured by the serving process) are filled in passing.
-describe('the swap plan reads the follower state the shadow writes', () => {
+// Criterion 11 refuses every host that is not a preview target (linux-x64-glibc, darwin-arm64), so a complete shadow
+// is READY only there; on any other host these scenarios have no READY control to differ from, and are skipped.
+describe.skipIf(!isPreviewTarget(detectAddonTarget()))('the swap plan reads the follower state the shadow writes', () => {
   const DAY = 86_400_000;
   const passing = (doc: Record<string, unknown>): ShadowStatus => ({
     ...doc,
