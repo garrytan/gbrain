@@ -56,6 +56,8 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   // A page write's link preparation (alias targets) and its shared-skillpack screen (where the page's file lives).
   listSlugAliases: (e) => e.listSlugAliases('default'),
   readPageOrigin: (e) => e.readPageOrigin({ sourceId: 'default', slug: 'notes/a' }),
+  // The source row a page write's link preparation reads (link-reconciliation.ts loadLinkSourcePolicy → sources-load.ts fetchSource).
+  listSourceRecords: (e) => e.listSourceRecords(),
 };
 
 test('every typed preparation read this part adds is in TYPED_PREPARATION_READS and is a member of the Postgres engine', () => {
