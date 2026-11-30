@@ -110,6 +110,17 @@ describe('safePassError', () => {
     expect(safePassError(dir, 'owner_only_marks_unreadable ' + SENTINEL)).not.toContain('SENTINEL');
   });
 
+  test('a full pass that did not restore coverage keeps its bare `restore_<outcome>` marker (reconcile.ts restore_${restoreCode})', () => {
+    for (const marker of ['restore_displaced', 'restore_failed', 'restore_invalid', 'restore_invalidated']) {
+      const dir = tmp();
+      const finished = new Date().toISOString();
+      appendPass(dir, { id: `p-${marker}`, kind: 'full', started_at: finished, finished_at: finished, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: marker });
+      expect(readPasses(dir)[0]!.error).toBe(marker);
+      expect(safePassError(dir, marker)).toBe(marker);
+      expect(safePassError(dir, `${marker} ${SENTINEL}`)).not.toContain('SENTINEL');
+    }
+  });
+
   test('safePass copies; it never mutates the pass it prints', () => {
     const pass = { id: 'x', error: `57014: ${SENTINEL}` };
     const out = safePass(null, pass);
