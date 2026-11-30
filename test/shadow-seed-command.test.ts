@@ -13,7 +13,7 @@
  * runs the real executable; test/shadow-seed-pieces.test.ts drives the piece runner as a library.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -387,6 +387,52 @@ describe('--restart', () => {
       const again = await run(['seed', '--restart']);
       expect(again.code).toBe(0);
     }, () => (denied ? marksDenied() : view(primary)));
+  });
+});
+
+describe('--restart while marks access changes', () => {
+  /** The primary with the marks check answering denied once `denied()` is true, for the top-level read and for transactions. */
+  const flipping = (denied: () => boolean): BrainEngine => {
+    const answer = (sql: string): unknown[] | undefined => {
+      if (!denied()) return undefined;
+      if (/to_regprocedure\('public\.gbrain_owner_only_marks_denied/.test(sql)) return [{ present: 'true' }];
+      if (/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return [{ denied: 'true' }];
+      return undefined;
+    };
+    return Object.create(view(primary, answer), {
+      executeRaw: { value: async (sql: string, params?: unknown[]) => answer(sql) ?? primary.executeRaw(sql, params as never) },
+    }) as BrainEngine;
+  };
+
+  withAddon('a policy that tightens while restart opens the old store keeps the store and progress and stops with seed_marks_unreadable', async () => {
+    let denied = false;
+    let armed = false;
+    let opens = 0;
+    await inHome(async (dir, run) => {
+      let fire: (() => void) | null = null;
+      const first = await run(['seed'], { seed: { onSignal: h => { fire = h; return () => { fire = null; }; }, exit: () => undefined, pieceOptions: { faults: { afterImport: () => { fire?.(); } } } } });
+      expect(first.code).toBe(130);
+      expect(existsSync(join(dir, 'store'))).toBe(true);
+      expect(existsSync(join(dir, 'seed-progress.json'))).toBe(true);
+      // The marks check of --restart has passed (not denied yet) when the store open is reached; the administrator
+      // tightens the policy while that open is in progress, and only then does the open return.
+      armed = true;
+      const gated = { openStore: async (a: object, path: string) => {
+        if (armed && path === join(dir, 'store') && ++opens === 1) denied = true;
+        return openRustStore(a as never, path) as never;
+      } } as Partial<EngineShadowDeps>;
+      const r = await run(['seed', '--restart'], gated);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain('seed_marks_unreadable');
+      expect(r.err).not.toContain('--restart deleted the partial');
+      expect(existsSync(join(dir, 'store'))).toBe(true);
+      expect(existsSync(join(dir, 'seed-progress.json'))).toBe(true);
+      expect(readdirSync(dir).filter(f => f.includes('.deleting-'))).toEqual([]);
+      armed = false;
+      denied = false;
+      const again = await run(['seed', '--restart']);
+      expect(again.code).toBe(0);
+    }, () => flipping(() => denied));
   });
 });
 

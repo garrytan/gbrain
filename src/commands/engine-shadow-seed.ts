@@ -16,7 +16,7 @@ import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
-import { quoteIdent } from '../core/persistence/graduation-digest.ts';
+import { digestQuery, quoteIdent } from '../core/persistence/graduation-digest.ts';
 import { LIFECYCLE_BUSY_FIX, lifecycleBusyMessage, takeLifecycleLock } from '../shadow/lifecycle-lock.ts';
 import { readManagedStorage, storageLine } from '../shadow/managed-gate.ts';
 import {
@@ -28,6 +28,7 @@ import {
   SeedStop, type PieceSeedRecord, type PieceTarget,
 } from '../shadow/seed-pieces.ts';
 import { readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedIncompletePath, seedPartialView, seedProgressPath, writeSeedIncomplete } from '../shadow/seed-progress.ts';
+import { lockOwnerOnlyMarks, ownerOnlyMarksPresent } from '../shadow/read-pool.ts';
 import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, ownerOnlyMarksUnreadable, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordPath } from '../shadow/seed.ts';
 import { finishedSeedState } from '../shadow/status-document.ts';
 import { readShadowState } from '../shadow/state.ts';
@@ -336,12 +337,18 @@ class SeedRun {
     if (this.a.restart) {
       // Before the partial store goes: a login that cannot read every owner-only mark would only fail the seed again at its
       // preflight, after the progress that took hours was deleted.
-      if (await ownerOnlyMarksUnreadable(q => primary.executeRaw(q, []))) {
-        throw new SeedStop('seed_marks_unreadable', 'row-level security limits what this login reads of owner_only_marks, so a seed would copy only some of them; --restart deleted nothing',
-          'Use a brain database login that reads every owner-only mark (one row-level security does not limit), then run gbrain engine shadow seed --restart again.',
-          { phase: 'restart', relation: 'owner_only_marks' }, 'owner_only_marks_unreadable');
-      }
-      if (!(await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, l => this.err(l)))) return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
+      if (await ownerOnlyMarksUnreadable(q => primary.executeRaw(q, []))) throw restartMarksUnreadable();
+      // The check above can go stale while the store opens, so clearPartialStore runs it again, under the marks lock, in
+      // the transaction that holds through the rename.
+      const underMarksLock = async (commit: () => void): Promise<void> => {
+        const marks = await ownerOnlyMarksPresent(primary); // before the transaction's snapshot, as every marks read does
+        await primary.transaction(async tx => {
+          if (marks) await lockOwnerOnlyMarks(digestQuery(tx));
+          if (await ownerOnlyMarksUnreadable(digestQuery(tx))) throw restartMarksUnreadable();
+          commit();
+        }, { readOnly: true });
+      };
+      if (!(await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, l => this.err(l), underMarksLock))) return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
       removeSeedProgress(this.brain.dir);
       removeSeedIncomplete(this.brain.dir);
     }
@@ -644,6 +651,13 @@ export async function runSeedCommand(brain: Brain, a: SeedArgs, deps: SeedComman
   return new SeedRun(brain, a, deps).run();
 }
 
+/** The refusal of `--restart` for a login that cannot read every owner-only mark: nothing was deleted. */
+function restartMarksUnreadable(): SeedStop {
+  return new SeedStop('seed_marks_unreadable', 'row-level security limits what this login reads of owner_only_marks, so a seed would copy only some of them; --restart deleted nothing',
+    'Use a brain database login that reads every owner-only mark (one row-level security does not limit), then run gbrain engine shadow seed --restart again.',
+    { phase: 'restart', relation: 'owner_only_marks' }, 'owner_only_marks_unreadable');
+}
+
 /**
  * Deletes the partial Rust store a stopped seed left (`--restart`). It opens the store first, so it holds the store's
  * lock: a store another process holds, or one this build cannot read, is refused and left alone. Holding the lock it
@@ -652,6 +666,8 @@ export async function runSeedCommand(brain: Brain, a: SeedArgs, deps: SeedComman
  */
 export async function clearPartialStore(
   dir: string, addon: object, openStore: (addon: object, storePath: string) => Promise<{ close(): Promise<void> }>, err: (l: string) => void,
+  /** Runs `commit` (the rename and the progress removal) while it holds what keeps the primary's marks policy still; it may refuse by throwing. */
+  guarded: (commit: () => void) => Promise<void> = async commit => commit(),
 ): Promise<boolean> {
   const storePath = join(dir, 'store');
   if (!existsSync(storePath)) return true;
@@ -679,8 +695,9 @@ export async function clearPartialStore(
       err('engine shadow: --restart deleted nothing: shadow mode was turned on while it waited. Stop it first (gbrain engine shadow stop).');
       return false;
     }
-    removed = `${storePath}.deleting-${process.pid}-${Date.now()}`;
-    renameSync(storePath, removed);
+    const gone = `${storePath}.deleting-${process.pid}-${Date.now()}`;
+    await guarded(() => { renameSync(storePath, gone); removeSeedProgress(dir); removeSeedIncomplete(dir); });
+    removed = gone;
   } finally {
     await probe.close().catch(() => undefined);
   }
