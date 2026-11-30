@@ -462,8 +462,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       case 'cancel': {
         const id = Number(frame.id);
         preparing.get(id)?.abort();
-        side.cancel(calls, id);
-        cancelInTransaction(id);
+        side.cancel(calls, id); cancelInTransaction(id); // and a call in a transaction the client holds
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
