@@ -197,6 +197,25 @@ impl Hint {
     pub(crate) fn cached(&self) -> usize {
         self.lock().cache.len()
     }
+
+    /// The bytes of text the cache holds, for tests: each record's bytes, its decoded terms and
+    /// values, and its sorted posting keys (lengths, without the allocations' own headers).
+    #[cfg(test)]
+    pub(crate) fn cached_bytes(&self) -> usize {
+        self.lock()
+            .cache
+            .values()
+            .map(|d| {
+                let postings: usize = d
+                    .postings
+                    .iter()
+                    .map(|p| p.term.len() + p.value.len())
+                    .sum();
+                let keys: usize = d.order.iter().map(|(k, _)| k.len()).sum();
+                d.bytes.len() + postings + keys
+            })
+            .sum()
+    }
 }
 
 /// What one step did.

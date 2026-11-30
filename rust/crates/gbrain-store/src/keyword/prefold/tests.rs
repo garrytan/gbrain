@@ -482,6 +482,96 @@ fn a_retirement_that_costs_more_than_the_budget_runs_alone() {
     assert_eq!(stale_keys(&store), 0);
 }
 
+/// A word of `len` letters picked by `seed`, letters only, so the parser keeps it whole.
+fn letters(seed: u64, len: usize) -> String {
+    let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    (0..len)
+        .map(|_| {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            char::from(b'a' + ((x >> 33) % 26) as u8)
+        })
+        .collect()
+}
+
+/// `SW_PENDING_LIMIT` chunks of `n` words of 250 letters on page `slug`, in one write, to `store`
+/// and to `folded` (which folds every write); the chunks past the pending limit write at once.
+/// Returns the chunks written.
+fn long_chunks(store: &Store, folded: &Store, slug: &str, n: u64) -> u64 {
+    let written = SW_PENDING_LIMIT as u64;
+    let chunks: Vec<crate::chunks::ChunkInput> = (0..written)
+        .map(|c| crate::chunks::ChunkInput {
+            chunk_index: c as u32,
+            chunk_text: (0..n)
+                .map(|k| letters(c * 1_000 + k, 250))
+                .collect::<Vec<_>>()
+                .join(" "),
+            modality: Some("text".to_owned()),
+            ..crate::chunks::ChunkInput::default()
+        })
+        .collect();
+    let o = crate::chunks::UpsertChunksOptions::default();
+    store.upsert_chunks(slug, &chunks, &o).unwrap();
+    with_fold_at(1, || folded.upsert_chunks(slug, &chunks, &o).unwrap());
+    written
+}
+
+/// The pre-fold cache keeps each pending record three times (its bytes, its decoded postings and
+/// its sorted posting keys). With the pending limit filled by chunks of very long words, the text
+/// it holds stays under 50 MiB: first chunks whose records would be about 52 KB, then chunks whose
+/// records are just under the 32 KiB staging limit. Every answer equals a store that folds every
+/// write.
+#[test]
+fn the_pre_fold_cache_stays_under_50_mib_with_the_pending_limit_full_of_very_long_words() {
+    const LIMIT_MIB: f64 = 50.0;
+    for (shape, n) in [("wide", 200u64), ("near", 120)] {
+        let store = indexed(open(&mem_kv(), 0));
+        let folded = indexed(open(&mem_kv(), 0));
+        let slug = format!("{shape}/p");
+        page(&store, &slug, "zebra");
+        with_fold_at(1, || page(&folded, &slug, "zebra"));
+        let written = with_slices(1 << 20, || long_chunks(&store, &folded, &slug, n));
+        let (records, bytes) = pending_bytes(&store);
+        let mib = store.prefold.cached_bytes() as f64 / f64::from(1u32 << 20);
+        eprintln!(
+            "{shape}: {written} chunks written, {records} pending records of {bytes} bytes, \
+             {} cached, cache {mib:.1} MiB",
+            store.prefold.cached()
+        );
+        assert!(
+            mib < LIMIT_MIB,
+            "{shape}: the pre-fold cache holds {mib:.1} MiB for {records} pending records of \
+             {bytes} bytes (limit {LIMIT_MIB} MiB)"
+        );
+        for c in [0, 7, written / 2, written - 1] {
+            let w = |k: u64| letters(c * 1_000 + k, 250);
+            for (q, phrase) in [
+                (w(0), false),
+                (w(n - 1), false),
+                (format!("{} {}", w(3), w(4)), true),
+            ] {
+                let o = opts(json!({ "phrase": phrase }));
+                let got = text(store.search_keyword_chunks(&q, &o));
+                assert!(
+                    got.contains(&w(0)[..40]),
+                    "{shape}: chunk {c} not found: {got:.200}"
+                );
+                assert_eq!(
+                    got,
+                    text(folded.search_keyword_chunks(&q, &o)),
+                    "{shape} chunk {c}"
+                );
+            }
+        }
+        // Unchecked against the scan: a scan parses every chunk's text again for each query.
+        assert_eq!(answers(&store, false), answers(&folded, false), "{shape}");
+        assert_eq!(stale_keys(&store), 0, "{shape}");
+        assert_verified(&store);
+        assert_fresh(&store);
+    }
+}
+
 #[test]
 fn a_rebuild_of_a_partly_pre_folded_index_answers_the_same() {
     let store = indexed(open(&mem_kv(), 0));
