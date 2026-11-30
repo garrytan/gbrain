@@ -400,6 +400,8 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // is the caller's remote read policy, as get_page include_deleted reads (never the flag the client sent); and each row
   // passes the caller's own page check after the read, as in process. A page awaiting re-derivation (a purge hid it, or
   // marked it) is left out, as get_page answers it as missing even with include_deleted (ops/get-page-projection.ts).
+  // The marks are read one page at a time (one native read in the queue per call), then the pages are read again in one
+  // batch: a page gone by then (deleted after the read, when its mark went with it) is left out too, so it fails closed.
   readGuestRefPages: async (engine, grant, [ids, keys]) => {
     const list = (Array.isArray(ids) ? ids : []).filter((v): v is number => typeof v === 'number' && Number.isSafeInteger(v));
     const inGrant = list.length === 0 ? new Set<number>()
@@ -410,9 +412,12 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const excludePrivate = await resolveExcludePrivatePages(engine, true);
     return { args: [keptIds, keptKeys, excludePrivate], ...(excludePrivate ? { keep: (row: Raw) => !isPrivatePageForCaller(row) } : {}),
       mapAnswer: async (rows: unknown) => {
-        if (!Array.isArray(rows)) return rows;
-        const hidden = await Promise.all(rows.map(row => engine.pageAwaitsRederive(Number((row as Raw).id))));
-        return rows.filter((_row, at) => !hidden[at]);
+        if (!Array.isArray(rows) || rows.length === 0) return rows;
+        const pageIds = [...new Set(rows.map(row => Number((row as Raw).id)))];
+        const marked = new Set<number>();
+        for (const pageId of pageIds) if (await engine.pageAwaitsRederive(pageId)) marked.add(pageId);
+        const present = new Set((await engine.listPageRefsByIds(pageIds)).map(r => Number(r.id)));
+        return rows.filter(row => present.has(Number((row as Raw).id)) && !marked.has(Number((row as Raw).id)));
       } };
   },
   getWorktreeBinding: oneSource,
