@@ -45,7 +45,7 @@
  * call paths (a call frame and a call in a transaction the caller holds).
  */
 import { currentMemberClaim } from '../../member-claim.ts';
-import { isPrivatePageForCaller, resolveExcludePrivatePages, worldOnlyFacts } from '../../search/private-visibility.ts';
+import { callerIsOwner, isPrivatePageForCaller, resolveExcludePrivatePages, worldOnlyFacts } from '../../search/private-visibility.ts';
 import { phrasePattern } from '../../search/exact-scan.ts';
 import { isScopeSourceConfig } from '../../sources-load.ts';
 import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../../access/owner-only.ts';
@@ -342,10 +342,12 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const verdict = await filterSources(engine, grant, args);
     return 'args' in verdict ? { ...verdict, mapRow: row => ({ ...row, evidence: [] }) } : verdict;
   },
-  // In process a remote caller that may not read private pages never reads a pin (questions/service.ts
-  // requireOwnerCapable); this server cannot see a slug fence or a delegation, which also refuse in process.
+  // In process a remote caller that may not read private pages reads no pin unless its credential is bound to the brain
+  // owner (questions/service.ts requireOwnerCapable, GST-2059); the pins of its granted sources only. This server cannot
+  // see a slug fence or a delegation, which also refuse in process, and the owner read's question-page filter
+  // (questions/store.ts listPins readablePage) runs in the caller's process.
   listPinnedQuestions: async (engine, grant, args) => {
-    if (await resolveExcludePrivatePages(engine, true)) {
+    if (await resolveExcludePrivatePages(engine, true) && !callerIsOwner()) {
       throw refusedForm('listPinnedQuestions', 'The pinned questions read', 'question_owner_only', 'pinned questions are owner-private and this caller cannot read private pages');
     }
     return filterSources(engine, grant, args);
