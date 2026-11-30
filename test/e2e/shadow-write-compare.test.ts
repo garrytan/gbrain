@@ -227,8 +227,8 @@ const ACME = 'companies/acme-example';
     const { inbox, wrapped } = prod();
     try {
       expect(await wrapped.addLinksBatch([{ from_slug: 'people/ghost-a-example', to_slug: 'people/ghost-b-example', link_type: 'knows', context: 'never met' }] as never)).toBe(0);
+      await until(() => held); // the batch's read-back is open before the second call starts
       await expect(wrapped.addLink(ALICE, 'people/ghost-example', 'ghost', 'knows')).rejects.toThrow();
-      await until(() => held); // the batch's read-back is open, and the second call has already rejected
       release();
       await until(() => inbox.length >= 2);
     } finally { release(); begin.mockRestore(); raw.mockRestore(); }
