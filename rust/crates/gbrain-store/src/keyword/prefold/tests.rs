@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use serde_json::json;
 
 use super::super::index::tests::{assert_fresh, indexed, opts, same, text};
-use super::super::pending::{FOLD_AT, FOLD_AT_OVERRIDE, SW_PENDING_LIMIT, pending_count};
+use super::super::pending::{
+    FOLD_AT, FOLD_AT_OVERRIDE, RESUME_SCANS, SW_PENDING_LIMIT, pending_count,
+};
 use super::{MIN_VISITS, PREFOLD_BUDGET, PREFOLD_SLICES, SLICES_OVERRIDE, STEPS, Spent};
 use crate::env::{Env, uuid_from_bytes};
 use crate::error::STORE_IO;
@@ -792,6 +794,81 @@ fn edits_that_replace_every_word_do_not_hold_back_the_walk() {
         assert_verified(&store);
         assert_fresh(&store);
     }
+}
+
+/// A write that deletes many pending documents puts the cursor record back with one scan of the
+/// pending records, however their keys sort. Here each chunk holds one word that sorts before the
+/// word of every chunk below it, so after each chunk the delete drops, the largest key before the
+/// dropped one is the next chunk's, which the same write drops next.
+#[test]
+fn a_delete_of_many_pending_chunks_puts_the_cursor_back_with_one_scan() {
+    let n = 64u64;
+    let word_of = |c: u64| -> String {
+        let mut v = n - 1 - c;
+        let mut digits = Vec::new();
+        for _ in 0..4 {
+            digits.push(char::from(b"bcdfg"[(v % 5) as usize]));
+            v /= 5;
+        }
+        format!("q{}k", digits.iter().rev().collect::<String>())
+    };
+    let store = indexed(open(&mem_kv(), 0));
+    let folded = indexed(open(&mem_kv(), 0));
+    page(&store, "notes/p", "zebra");
+    with_fold_at(1, || page(&folded, "notes/p", "zebra"));
+    let chunks: Vec<crate::chunks::ChunkInput> = (0..n)
+        .map(|c| crate::chunks::ChunkInput {
+            chunk_index: c as u32,
+            chunk_text: word_of(c),
+            modality: Some("text".to_owned()),
+            ..crate::chunks::ChunkInput::default()
+        })
+        .collect();
+    let o = crate::chunks::UpsertChunksOptions::default();
+    store.upsert_chunks("notes/p", &chunks, &o).unwrap();
+    with_fold_at(1, || folded.upsert_chunks("notes/p", &chunks, &o).unwrap());
+    // The cursor at the largest posting key a pending chunk holds: the first pending chunk's word.
+    let (mut pending_chunks, mut last) = (0, None::<Vec<u8>>);
+    {
+        let read = store.read().unwrap();
+        scan_prefix(
+            &*read,
+            &[keys::TRIGRAM, keys::KW_CHUNK_PENDING],
+            false,
+            &mut |k, v| {
+                pending_chunks += 1;
+                let (_, doc) = super::doc_keys(k).unwrap();
+                for p in super::decode(v).unwrap() {
+                    let key = super::posting_key(p.kind, &p.term, &doc);
+                    if last.as_ref().is_none_or(|l| key > *l) {
+                        last = Some(key);
+                    }
+                }
+                true
+            },
+        )
+        .unwrap();
+    }
+    assert!(
+        pending_chunks > n / 2,
+        "setup: {pending_chunks} chunks pending"
+    );
+    set_cursor(&store, last);
+    RESUME_SCANS.with(|s| s.set(0));
+    store.delete_page("notes/p", None).unwrap();
+    let scans = RESUME_SCANS.with(|s| s.get());
+    with_fold_at(1, || folded.delete_page("notes/p", None).unwrap());
+    eprintln!(
+        "the delete of {pending_chunks} pending chunks scanned the pending records {scans} times"
+    );
+    assert!(
+        scans <= 1,
+        "the delete of {pending_chunks} pending chunks scanned the pending records {scans} times"
+    );
+    assert_eq!(answers(&store, true), answers(&folded, false));
+    assert_eq!(stale_keys(&store), 0);
+    assert_verified(&store);
+    assert_fresh(&store);
 }
 
 /// The cursor wraps: a step that starts in the middle of the entries takes the rest, then the

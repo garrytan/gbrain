@@ -73,6 +73,8 @@ thread_local! {
     /// store: no pre-fold and no pending limit.
     pub(crate) static FOLD_AT_OVERRIDE: std::cell::Cell<Option<i64>> =
         const { std::cell::Cell::new(None) };
+    /// How many times [`resume_cursor_before`] scanned the pending records, for tests.
+    pub(crate) static RESUME_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether a test set the fold threshold ([`FOLD_AT_OVERRIDE`]).
@@ -231,6 +233,8 @@ fn resume_cursor_before(w: &mut dyn KvWrite, dropped: Option<Vec<u8>>) -> Result
     let Some(dropped) = dropped else {
         return Ok(());
     };
+    #[cfg(test)]
+    RESUME_SCANS.with(|n| n.set(n.get() + 1));
     let mut best: Option<Vec<u8>> = None;
     let mut failed = None;
     let mut key = Vec::new();
