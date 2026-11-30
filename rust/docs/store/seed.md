@@ -82,7 +82,10 @@ Every open of this build checks a seeded store whose marker reads `2` for that t
 mark (`owner_only_marks::check_mirror_at_open`, one scan of the marks' entries per open), and writes the marker
 `2-dropped-by-older-build` when it finds one, so the store refuses as an older seed's does until a reseed. A read-only open
 writes nothing and reads the marker as that value for as long as the handle is open. It cannot see an older follow that
-only failed to remove a mark: the store then hides a row the primary shows, never the reverse.
+only failed to remove a mark: the store then hides a row the primary shows, never the reverse. While the older build runs, its own
+reads of the store ignore the marks of facts, takes and timeline entries, since it checks only that the marker exists; a
+shadow store serves no user reads, and that build counts its comparisons under its own adapter version, so they are never
+mixed with this build's.
 
 ## The command and `seed.json`
 
