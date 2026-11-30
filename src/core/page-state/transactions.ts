@@ -19,8 +19,9 @@ class Scope {
   openChild: Scope | null = null;
   /** PGLite savepoint names, counted per top-level transaction. */
   names = 0;
-  /** On a top-level scope: nested transactions asked for on its postgres.js connection and not yet admitted (see `gated`). */
-  deferredOpens = 0;
+  /** On a top-level scope: nested transactions asked for on its postgres.js connection, and how many of them were admitted, in the order asked (see `gated`). */
+  opensAsked = 0;
+  opensAdmitted = 0;
   readonly root: Scope;
   private readonly held: Held[] = [];
   private readonly quietWaiters: Array<() => void> = [];
@@ -171,7 +172,7 @@ function openNested<T>(handle: Scope, open: (child: Scope) => Promise<T>, deferr
   const caller = callerScope.getStore();
   return new Promise<T>((resolve, reject) => {
     const admit = () => {
-      if (deferred) handle.root.deferredOpens--;
+      if (deferred) handle.root.opensAdmitted++;
       let route: { owner: Scope; via: Scope | undefined };
       try { route = routeOf(handle); } catch (error) { reject(error); return; }
       const { owner, via } = route;
@@ -189,7 +190,7 @@ function openNested<T>(handle: Scope, open: (child: Scope) => Promise<T>, deferr
         },
       });
     };
-    if (deferred) { handle.root.deferredOpens++; void Promise.resolve().then(admit); } else admit();
+    if (deferred) { handle.root.opensAsked++; void Promise.resolve().then(admit); } else admit();
   });
 }
 
@@ -232,7 +233,7 @@ function gated<T>(scope: Scope, result: T, read?: (query: PendingQuery) => Promi
   const handle = result.handle;
   const send = result.handler;
   const root = scope.root; // one top-level transaction, one connection: another connection's opens do not delay this one's sends
-  const behindOpen = root.deferredOpens > 0;
+  const asked = root.opensAsked; // the nested transactions asked for before this query was made
   let admitted = false;
   const submit = (query: PendingQuery) => {
     try {
@@ -251,7 +252,7 @@ function gated<T>(scope: Scope, result: T, read?: (query: PendingQuery) => Promi
       // A query made after a nested transaction was asked for, sent before that one is admitted, goes through the driver's own
       // handle: it reaches the handler one microtask later, after the admission, and the scope is checked there. Sent once no
       // open waits, it is checked now, as any other: queries sent after it on a busy scope must not get ahead of it.
-      if (behindOpen && root.deferredOpens > 0) { const sent = handle.call(this); this.catch(() => undefined); return sent; }
+      if (root.opensAdmitted < asked) { const sent = handle.call(this); this.catch(() => undefined); return sent; }
       let owner: Scope | null = null;
       try { owner = routeOf(scope).owner; } catch { /* refused below, through the handler */ }
       if (owner?.idle) { admitted = true; return handle.call(this); }
