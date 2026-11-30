@@ -16,6 +16,7 @@ import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { Invalidation, InvalidationBatch, InvalidationSink } from './invalidations.ts';
 import type { ReadSource } from './read-pool.ts';
 import { marksReadableExpr, marksUnreadableInSnapshot, primaryOwnerOnlyHeld, relationRead } from './seed.ts';
+import { relationReadsExpr, relationTables } from './seed-reads.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
 export const FOLLOW_QUEUE_BOUND = 1024;
@@ -213,9 +214,15 @@ export class ShadowFollower implements InvalidationSink {
     // primary keeps, and a row not found is applied as a delete. The marks the batch names are stored as hidden instead
     // (`hiddenMarkRows`: the store hides the row whatever the mark was), the marks go dirty, and a reconcile pass that reads
     // them in full replaces them with the primary's own. The held flag does not come from the marks, so it is copied either way.
+    // Every other relation is read the same way under the reads-complete test of the tables its read touches (the test
+    // reconcile runs, `relationReadsExpr`): a login that row-level security limits reads no row for a row the primary keeps,
+    // and that is not proof of a delete. The batch then sends nothing for the relation, which stays dirty (`reads_limited`),
+    // so the shadow keeps every row it holds and a reconcile pass that reads the relation in full repairs it. A read that
+    // Postgres refuses (a revoked SELECT) fails the batch and invalidates the whole watermark.
     // The marks are read in the same statement as the check again: Postgres checks role membership against the live
     // catalog, so a membership revoked after the first check filters the read beside it.
     let marksUnreadable = false;
+    let limited = false;
     await this.o.reads.read(async (tx, query, marks) => {
       if (rp.relation === 'sources' || rp.relation === 'owner_only_marks') held = await primaryOwnerOnlyHeld(query);
       marksUnreadable = rp.relation === 'owner_only_marks' && await marksUnreadableInSnapshot(query, marks);
@@ -229,21 +236,23 @@ export class ShadowFollower implements InvalidationSink {
         groups.set(columns.join('\0'), group);
         for (const key of item.before_keys ?? []) wanted.set(JSON.stringify(key), key);
       }
-      const guard = rp.relation === 'owner_only_marks' && !marksUnreadable ? await marksReadableExpr(query) : null;
+      const guard = rp.relation !== 'owner_only_marks' ? relationReadsExpr(rp.relation) : marksUnreadable ? null : await marksReadableExpr(query);
       let readable = !marksUnreadable;
       for (const { columns, tuples } of groups.values()) if (readable) readable = await this.readWhere(tx, read, columns, tuples, found, guard);
       const before = [...wanted.values()].filter((k) => k.length === read.key.length);
       if (readable && before.length) readable = await this.readWhere(tx, read, read.key.map((k) => k.name), before, found, guard);
       if (readable) return;
-      marksUnreadable = true;
       found.clear();
+      if (rp.relation !== 'owner_only_marks') { limited = true; return; }
+      marksUnreadable = true;
       for (const [json, row] of this.hiddenMarkRows(read, groups, wanted)) found.set(json, row);
-    });
-    if (marksUnreadable) {
-      this.invalidate('owner_only_marks_unreadable', rp.relation, batch.committed_at);
+    }, { lock: relationTables(rp.relation) });
+    if (marksUnreadable || limited) {
+      this.invalidate(limited ? 'reads_limited' : 'owner_only_marks_unreadable', rp.relation, batch.committed_at);
       try { this.o.onDirty?.(rp.relation); } catch { /* best effort */ }
       // The apply below carries the flag too, but a batch that names no whole mark sends none.
       if (held) await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000).catch(() => this.invalidate('owner_only_held_unrecorded', rp.relation, batch.committed_at));
+      if (limited) return;
     }
     if (sortKeyUnsupported(read.key)) { this.invalidate(`sort_key_unsupported:${rp.relation}`); return; }
 
