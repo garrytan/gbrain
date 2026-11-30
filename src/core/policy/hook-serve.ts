@@ -10,6 +10,13 @@
  * not marked dispatched: the harness can still decline or fail the call, and then no post arrives, so a hold nothing
  * settles ages out after HOLD_TTL_MS instead of counting forever.
  *
+ * An asked spend is held too, for ASK_HOLD_MS (the harness prompt's window), so calls made while the user decides
+ * cannot pass the cap; a post after it lapsed records the spend late. Codex cannot ask (its ask is a deny), so for Codex
+ * the ask carries a one-time approval request bound to the verb, the extracted effect, a digest of the tool input and the
+ * harness session (R2-A): after the owner runs gbrain policy approve <id>, the same call retried once gets no opinion
+ * (the approval is claimed under the reservation lock), and a second retry asks again. Without serve there is no
+ * approval to claim, so Codex stays denied.
+ *
  * post (R2-P): the call ran (or failed). The reservation for that tool_use_id is settled done or failed whatever the mode
  * and map say now, since they may have changed after pre; otherwise, for a mapped call in enforced mode, a call that
  * held nothing is recorded as an estimated done action, so the ledger holds each outside action exactly once. When the
@@ -21,11 +28,15 @@ import type { OperationContext } from '../ops/contract.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { PolicyHookRequest, PolicyHookResponse } from '../context/policy-hook-ipc.ts';
 import { policyHookRequestProblem } from '../context/policy-hook-ipc.ts';
-import { getLedgerAction, ledgerReader, logAction, policyReserve, usageLookup } from '../ledger/store.ts';
+import { getLedgerAction, ledgerReader, logAction, policyReserve, usageLookup, withHookWrite, withReservationLock } from '../ledger/store.ts';
+import { readBrainRef } from '../brain-ref.ts';
 import { budgetExhausted, checkPolicy } from './check.ts';
 import { readEnforcement } from './enforcement.ts';
 import { matchToolCall, readToolMap, type MappedCall } from './tool-map.ts';
-import { describeEffect } from './approvals.ts';
+import { APPROVAL_VALID_MS, claimApproval, createApprovalRequest, describeEffect, findApprovedRequest, paramsDigest, type ApprovalBinding } from './approvals.ts';
+
+/** How long an asked spend stays held while the harness prompt waits for the user. */
+export const ASK_HOLD_MS = 15 * 60 * 1000;
 
 /** The request_id the hook's own ledger write for one tool call carries; log_action tool_use_id finds it by this. */
 export const hookRequestId = (toolUseId: string): string => 'hook:' + toolUseId;
@@ -41,6 +52,10 @@ function summaryOf(req: PolicyHookRequest, m: MappedCall): string {
 }
 
 export async function policyHookOnServe(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now = new Date()): Promise<PolicyHookResponse> {
+  return withHookWrite(() => answerHook(engine, config, req, now));
+}
+
+async function answerHook(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now: Date): Promise<PolicyHookResponse> {
   const problem = policyHookRequestProblem(req);
   if (problem) return { ok: false, protocol: 2, error: problem };
   if (req.phase === 'post' && req.tool_use_id) {
@@ -49,7 +64,7 @@ export async function policyHookOnServe(engine: BrainEngine, config: GBrainConfi
   }
   const enforcement = await readEnforcement(engine);
   if (enforcement.mode !== 'enforced') return answer('none');
-  const m = matchToolCall((await readToolMap(engine)).entries, req.tool, req.input);
+  const m = matchToolCall((await readToolMap(engine)).entries, req.tool, req.input, req.truncated === true);
   if (!m) return answer('none');
   const ctx = trustedCtx(engine, config);
   return req.phase === 'pre' ? preTool(ctx, req, m, enforcement, now) : postTool(ctx, req, m, now);
@@ -67,19 +82,45 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
   const first = refused(a);
   if (first) return first;
   if (a.decision === 'deny') return denied();
-  if (a.requires_approval || a.decision !== 'allow') return asks(a.reason);
-  if (verb !== 'spend' || !m.effect.amount) return answer('none', { verb });
+  const asked = a.requires_approval || a.decision !== 'allow';
+  if (asked && req.harness === 'codex') {
+    const approval = await codexApproval(ctx, req, m, now);
+    if (approval.state === 'pending') return answer('ask', { code: 'policy_ask', verb, reason: 'policy_ask: ' + a.reason + ' (' + describeEffect(m.effect) + '). Approval request: ' + approval.id
+      + '. Fix: ask the owner to run gbrain policy approve ' + approval.id + ' in their own terminal; then retry the same call once, within ' + (APPROVAL_VALID_MS / 60_000) + ' minutes.' });
+  }
+  const approved = asked && req.harness === 'codex';
+  if (verb !== 'spend' || !m.effect.amount) return asked && !approved ? asks(a.reason) : answer('none', { verb });
   try {
     const held = await policyReserve(ctx, { verb, amount: m.effect.amount, ...(m.effect.merchant ? { merchant: m.effect.merchant } : {}), summary: summaryOf(req, m), harness: req.harness,
-      ...(req.tool_use_id ? { request_id: hookRequestId(req.tool_use_id) } : {}) }, now);
+      ...(req.tool_use_id ? { request_id: hookRequestId(req.tool_use_id) } : {}), ...(asked && !approved ? { hold_ms: ASK_HOLD_MS } : {}) }, now);
     if (held.decision === 'deny') return denied();
-    if (held.requires_approval || held.decision !== 'allow') return asks(held.reason);
-    return answer('none', { verb, ...(held.reservation ? { action_id: held.reservation.action_id } : {}) });
+    const action = held.reservation ? { action_id: held.reservation.action_id } : {};
+    // An asked spend is held while the harness asks the user; the post settles it, or the hold lapses.
+    if (asked && !approved) return answer('ask', { code: 'policy_ask', verb, ...action, reason: 'policy_ask: ' + a.reason + ' (' + describeEffect(m.effect) + '). Fix: ask the user; the owner can change the rule with gbrain policy in their own terminal.' });
+    if (!approved && (held.requires_approval || held.decision !== 'allow')) return asks(held.reason);
+    return answer('none', { verb, ...action });
   } catch (e) {
     const exhausted = e instanceof OperationError && e.code === 'policy_budget_exhausted';
     return exhausted ? answer('deny', { code: 'policy_budget_exhausted', verb, reason: 'policy_budget_exhausted: ' + e.message + ' Fix: wait for the window to reset, or ask the owner to change the budget.' })
       : asks('the budget hold could not be written (' + (e instanceof OperationError ? e.code : 'error') + '), so gbrain does not let it through on its own');
   }
+}
+
+/**
+ * R2-A, Codex only: claim an approval the owner gave for exactly this call (verb, effect, input digest, harness session),
+ * once, under the reservation lock; otherwise the open request for it, made if there is none.
+ */
+async function codexApproval(ctx: OperationContext, req: PolicyHookRequest, m: MappedCall, now: Date): Promise<{ state: 'claimed' } | { state: 'pending'; id: string }> {
+  const binding: ApprovalBinding = { brain: await readBrainRef(ctx.engine), op: 'hook:' + req.tool, principal: 'harness:' + req.harness + '|' + (req.session ?? 'no-session'),
+    effect: m.effect, params_digest: paramsDigest({ input: req.input ?? {} }), request_id: null };
+  return withReservationLock(ctx.engine, async () => {
+    const ready = await findApprovedRequest(ctx.engine, binding, now);
+    if (ready) {
+      await claimApproval(ctx.engine, ready.id, binding, now);
+      return { state: 'claimed' as const };
+    }
+    return { state: 'pending' as const, id: (await createApprovalRequest(ctx.engine, binding, now)).id };
+  });
 }
 
 async function settleHookHold(ctx: OperationContext, toolUseId: string, failed: boolean, now: Date): Promise<PolicyHookResponse | null> {

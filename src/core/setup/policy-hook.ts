@@ -22,7 +22,7 @@ import { codexHookTrustHash } from '../bootstrap/codex-hooks.ts';
 import { appendCodexTomlTable, readCodexTomlTable, removeCodexTomlTable } from '../bootstrap/codex-toml.ts';
 import { GBRAIN_HOOK_MARKER_KEY, claudeUserSettingsPath, codexConfigPath, codexHooksPath } from '../bootstrap/host-specs.ts';
 import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
-import { policyDir } from '../policy/served.ts';
+import { policyDir, PREFILTER_SILENT_UNTIL } from '../policy/served.ts';
 import { ensureHookLauncher, hookLauncherPath, hookShellPath } from './hook-launcher.ts';
 
 export const POLICY_HOOK_MARKER = 'policy-hook-v1';
@@ -74,7 +74,8 @@ export function prefilterScript(): string {
     '#!/bin/sh',
     '# gbrain policy prefilter (policy-hook-v1). gbrain policy setup writes it; edits are overwritten.',
     '# Starts gbrain only for a tool call the tool map could gate. Map lines: a tool-name glob, a tab, and a',
-    '# fixed string the input must also contain (empty for none). An empty map means enforcement is off.',
+    '# fixed string the input must also contain (empty for none). An empty map means enforcement is off, and so does',
+    '# a first line #silent-until<tab><epoch second> until that second (then the map below it gates: the copy is stale).',
     'map=$1',
     'shift',
     'input=$(cat) || exit 0',
@@ -88,9 +89,11 @@ export function prefilterScript(): string {
     'fi',
     '[ -n "$table" ] || exit 0',
     "tab=$(printf '\\t')",
+    'now=$(date +%s 2>/dev/null) || now=0',
     'hit=',
     'while IFS="$tab" read -r glob hint; do',
     '  [ -n "$glob" ] || continue',
+    `  case "$glob" in '${PREFILTER_SILENT_UNTIL}') [ "$now" -lt "$hint" ] 2>/dev/null && exit 0; continue ;; '#'*) continue ;; esac`,
     String.raw`  re=$(printf '%s' "$glob" | sed -e 's/[.]/\\./g' -e 's/[*]/[^"]*/g')`,
     String.raw`  printf '%s' "$input" | grep -Eq "\"tool_name\"[[:space:]]*:[[:space:]]*\"$re\"" || continue`,
     String.raw`  if [ -n "$hint" ]; then printf '%s' "$input" | grep -Fq -e "$hint" || continue; fi`,

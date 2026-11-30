@@ -57,9 +57,13 @@ export const MATCH_SCAN_MAX = 8192;
 /** One shell word as the words matcher compares it: quotes, a leading path and a trailing =value dropped. */
 const bareWord = (w: string): string => w.replace(/^['"(]+|['")]+$/g, '').replace(/^.*\//, '').split('=')[0]!;
 
-/** Whether one shell segment of `value` holds one of `lists` as words in order (not necessarily adjacent). Linear. */
+/**
+ * Whether one shell segment of `value` holds one of `lists` as words in order (not necessarily adjacent). Linear. A
+ * backslash line continuation joins its lines first, and a command substitution (`$(...)`, backticks), a subshell or a
+ * group ends a segment, so a purge written inside one is its own segment.
+ */
 function segmentHasWords(value: string, lists: readonly (readonly string[])[]): boolean {
-  for (const segment of value.split(/[|;&\n]/)) {
+  for (const segment of value.replace(/\\\r?\n/g, ' ').split(/[|;&\n`(){}]/)) {
     const progress = lists.map(() => 0);
     for (const raw of segment.split(/\s+/)) {
       const word = bareWord(raw);
@@ -163,12 +167,16 @@ export const isGbrainTool = (tool: string): boolean => /^mcp__gbrain[a-z0-9-]*__
 
 export interface MappedCall { entry: ToolMapEntry; effect: PolicyQuery }
 
-/** The first entry this call matches, with the effect extracted from its input; null when unmapped. */
-export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, input: unknown): MappedCall | null {
+/**
+ * The first entry this call matches, with the effect extracted from its input; null when unmapped. `truncated`: the hook
+ * cut long strings out of an input too large to send whole (hookInput), so an entry with an input matcher counts as
+ * mapped, never as a miss.
+ */
+export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, input: unknown, truncated = false): MappedCall | null {
   if (isGbrainTool(tool)) return null;
   for (const entry of entries) {
     if (!entry.tools.some(g => globRegex(g).test(tool))) continue;
-    if (entry.match) {
+    if (entry.match && !truncated) {
       const value = pointerValue(input, entry.match.pointer);
       if (typeof value !== 'string') continue;
       const hit = entry.match.words ? segmentHasWords(value, entry.match.words)

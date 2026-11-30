@@ -1124,6 +1124,7 @@
     "pause_job",
     "policy_check",
     "policy_reserve",
+    "policy_snapshot",
     "promote_guest_note",
     "propose_decide",
     "propose_jobs",
