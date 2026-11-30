@@ -48,6 +48,12 @@ pub const UNSUPPORTED: &str = "unsupported";
 /// A row's identity: column name to the Postgres text of its value.
 pub(super) type Identity = BTreeMap<String, String>;
 
+/// The values a row gives the columns of one unique natural key.
+type KeyValues<'a> = Vec<Option<&'a str>>;
+
+/// A stored row that holds a key: the sort key of its entry, and the entry.
+type Holder = (Vec<u8>, Entry);
+
 /// How a stored row goes away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -624,14 +630,42 @@ impl<'a> Apply<'a> {
             StoreError::new(e.code, format!("{relation} row {n}: {}", e.message))
         };
         // A row that moves a unique key onto a stored row newer than the call is skipped before
-        // anything of it is removed.
+        // anything of it is removed. A row that takes a hash a stored token holds is checked the
+        // same way, whatever its old version held. One scan of the relation finds the holders of
+        // every such row at once.
         let named: BTreeSet<&[u8]> = todo.iter().map(|t| t.sort).collect();
+        let mut held = Vec::with_capacity(todo.len());
+        for t in &todo {
+            held.push(self.held_by(&*tx, t).map_err(|e| wrap(t.n, e))?);
+        }
+        let takers: Vec<usize> = (0..todo.len())
+            .filter(|&i| held[i].is_some() || self.moves_key(&todo[i]))
+            .collect();
+        let mut blocked = vec![false; todo.len()];
+        if let Some(&first) = takers.first() {
+            let asked: Vec<(&Todo, Option<&Identity>)> = takers
+                .iter()
+                .map(|&i| (&todo[i], held[i].as_ref()))
+                .collect();
+            // The first row to take a key is the one that scanned, as when each row scanned alone.
+            let found = self
+                .holders_of(&*tx, &asked, &named)
+                .map_err(|e| wrap(todo[first].n, e))?;
+            for (&i, holders) in takers.iter().zip(&found) {
+                for (sort, entry) in holders {
+                    if self
+                        .newer(&*tx, sort, Some(entry))
+                        .map_err(|e| wrap(todo[i].n, e))?
+                    {
+                        blocked[i] = true;
+                        break;
+                    }
+                }
+            }
+        }
         let mut kept = Vec::new();
-        for t in todo {
-            // A row that takes a hash a stored token holds is checked the same way, whatever its old version held.
-            let takes =
-                self.moves_key(&t) || self.held_by(&*tx, &t).map_err(|e| wrap(t.n, e))?.is_some();
-            if takes && self.blocked(tx, &t, &named).map_err(|e| wrap(t.n, e))? {
+        for (t, blocked) in todo.into_iter().zip(blocked) {
+            if blocked {
                 self.result.skipped_older += 1;
             } else {
                 kept.push(t);
@@ -741,21 +775,6 @@ impl<'a> Apply<'a> {
         })
     }
 
-    /// Whether a stored row that holds a unique natural key of the row is newer than the call.
-    fn blocked(
-        &mut self,
-        tx: &mut dyn KvWrite,
-        todo: &Todo,
-        sorts: &BTreeSet<&[u8]>,
-    ) -> Result<bool> {
-        for (sort, entry) in self.holders(&*tx, todo, sorts)? {
-            if self.newer(&*tx, &sort, Some(&entry))? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// The identity of the stored row, other than the call's own, that holds a unique key the digest identity does not
     /// carry. Only `access_tokens` has one: its hash, which stays out of every digest entry.
     fn held_by(&self, tx: &dyn KvRead, todo: &Todo) -> Result<Option<Identity>> {
@@ -770,35 +789,58 @@ impl<'a> Apply<'a> {
             .map(|id| Identity::from([("id".to_owned(), id)])))
     }
 
-    /// The live entries, other than the call's own, that hold a unique natural key of the row.
+    /// For each of `rows`, the live entries, other than the call's own (`sorts`), that hold a unique
+    /// natural key of the row, or the identity it was `held_by`.
     ///
-    /// Found by one scan of the relation's entries that keeps the holders alone, so the memory is
-    /// the holders, not the relation. Each call scans again: an entry the call has displaced or
-    /// stored since is read as it stands now.
-    fn holders(
+    /// Found by one scan of the relation's entries however many rows ask, and the scan keeps the
+    /// holders alone, so the memory is the holders, not the relation. The rows' keys are indexed
+    /// first, so an entry is matched by lookups, not by a test against each row. A call that
+    /// scans again reads an entry the call has displaced or stored since as it stands now.
+    fn holders_of(
         &self,
         tx: &dyn KvRead,
-        todo: &Todo,
+        rows: &[(&Todo, Option<&Identity>)],
         sorts: &BTreeSet<&[u8]>,
-    ) -> Result<Vec<(Vec<u8>, Entry)>> {
-        let held = self.held_by(tx, todo)?;
-        if self.follow.unique.is_empty() && held.is_none() {
-            return Ok(Vec::new());
-        }
+    ) -> Result<Vec<Vec<Holder>>> {
         let unique = self.follow.unique;
-        let holds = |entry: &Entry| {
-            held.as_ref() == Some(&entry.identity)
-                || unique.iter().any(|set| {
-                    set.iter().any(|col| todo.fresh.contains_key(*col))
-                        && set
-                            .iter()
-                            .all(|col| entry.identity.get(*col) == todo.fresh.get(*col))
-                })
-        };
-        let mut found = Vec::new();
+        // Per unique set, the rows by the values they give its columns. A row that gives the set no
+        // column does not hold the key of it.
+        let mut by_key: Vec<BTreeMap<KeyValues, Vec<usize>>> =
+            unique.iter().map(|_| BTreeMap::new()).collect();
+        let mut by_held: BTreeMap<&Identity, Vec<usize>> = BTreeMap::new();
+        for (i, (todo, held)) in rows.iter().enumerate() {
+            if let Some(held) = held {
+                by_held.entry(*held).or_default().push(i);
+            }
+            for (set, index) in unique.iter().zip(&mut by_key) {
+                if set.iter().any(|col| todo.fresh.contains_key(*col)) {
+                    let values = set.iter().map(|col| text(&todo.fresh, col)).collect();
+                    index.entry(values).or_default().push(i);
+                }
+            }
+        }
+        let mut found: Vec<Vec<Holder>> = rows.iter().map(|_| Vec::new()).collect();
+        if by_held.is_empty() && by_key.iter().all(BTreeMap::is_empty) {
+            return Ok(found);
+        }
         for_each_entry(tx, self.relation, &mut |sort, entry| {
-            if !sorts.contains(sort) && holds(&entry) {
-                found.push((sort.to_vec(), entry));
+            if sorts.contains(sort) {
+                return true;
+            }
+            let mut hits: Vec<usize> = by_held
+                .get(&entry.identity)
+                .map_or_else(Vec::new, |rows| rows.clone());
+            for (set, index) in unique.iter().zip(&by_key) {
+                if !index.is_empty() {
+                    let values: KeyValues =
+                        set.iter().map(|col| text(&entry.identity, col)).collect();
+                    hits.extend(index.get(&values).into_iter().flatten());
+                }
+            }
+            hits.sort_unstable();
+            hits.dedup();
+            for i in hits {
+                found[i].push((sort.to_vec(), entry.clone()));
             }
             true
         })?;
@@ -818,7 +860,13 @@ impl<'a> Apply<'a> {
         let Some(remove) = self.follow.remove else {
             return Ok(Displaced::None);
         };
-        let holders = self.holders(&*tx, todo, sorts)?;
+        // The batch's precheck scanned for every row at once; this row alone scans for what
+        // the call has stored and displaced since.
+        let held = self.held_by(&*tx, todo)?;
+        let holders = self
+            .holders_of(&*tx, &[(todo, held.as_ref())], sorts)?
+            .pop()
+            .unwrap_or_default();
         if holders.is_empty() {
             return Ok(Displaced::None);
         }

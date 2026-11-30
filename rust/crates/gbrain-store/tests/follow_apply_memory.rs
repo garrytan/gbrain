@@ -2,9 +2,12 @@
 //! scan the digest entries of a big relation and hold only the entries that match. This binary
 //! counts live heap bytes with its own allocator, so its tests take a lock and run one at a time.
 //!
-//! The `#[ignore]` test at the end is the bench behind the sizes quoted in the changelog fragment:
+//! The two `#[ignore]` tests are the benches behind the sizes quoted in the changelog fragment.
+//! `bench_one_page_delete` builds and deletes in one process:
 //! `GBRAIN_FOLLOW_BENCH_LINKS=500000 cargo test -p gbrain-store --release --test follow_apply_memory
-//! -- --ignored --nocapture`.
+//! bench_one_page_delete -- --ignored --nocapture`.
+//! `bench_step_in_a_fresh_process` runs one step per process and needs `GBRAIN_FOLLOW_BENCH_DIR` and
+//! `GBRAIN_FOLLOW_BENCH_STEP` (see its doc comment), so it is run by name and never with the other.
 
 mod common;
 
