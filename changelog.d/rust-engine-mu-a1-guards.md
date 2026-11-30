@@ -6,7 +6,7 @@
 - A remote core-page read with no member claim, or with an empty source list, now reads nothing instead of failing or returning the whole grant, as it does in process.
 - A member claim that lists more than 4096 sources is refused with `claim_invalid` and never answers silently empty.
 - A remote context pack for a caller bound to one source, with no source allowlist, now matches the in-process answer, including the default-source core block and no private core page.
-- Promoting a guest note on a served Rust brain now works when the note's page was soft-deleted, and a guest note's reference pages read for a remote caller show only pages that caller may read, never a page a purge hid.
+- Promoting a guest note on a served Rust brain now works when the note's page was soft-deleted, and a guest note's reference pages read for a remote caller show only pages that caller may read, never a page a purge hid. A reference page deleted while the read runs is left out.
 - When the brain refuses a guest marks read, the read now fails with that refusal instead of showing guest words with no guest mark.
 - A remote fact read no longer names a private page's title through a fuzzy entity match.
 - A remote open-loops read on a served Rust brain no longer returns a loop's verbatim quote, message id or mail thread id, which only a local caller sees.
@@ -15,6 +15,11 @@
 - A remote caller on a served Rust brain can no longer read another credential's write grant, slug fence or write requests. It reads only its own.
 - A stdio MCP server that joins a multi-user Rust brain through its owner process still reads its own batch progress and write receipts under this guard. Every other local writer stays refused.
 - A remote caller on a served Rust brain lists only the pinned questions of its own sources, even when it names another source.
+- A remote caller on a served Rust brain no longer learns, through a person or company name lookup, a candidate page in a source outside its grant or a private page it may not read.
+- A remote backlinks read on a served Rust brain names only the sources the caller may read whose target page it may read.
+- A remote version history read on a served Rust brain no longer names who wrote a version's reason. Every reason is shown quoted, as text from an unknown writer.
+- A remote page read on a served Rust brain no longer suggests a near-match slug whose page the caller may not read or that lies outside its grant.
+- A remote write on a served Rust brain is refused for a source outside the caller's grant, and always runs the full page check within the grant.
 - On a served Rust brain that hides private pages, a credential bound to the brain owner can list its pinned questions again, as it can in process.
 
 ### Changed

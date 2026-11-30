@@ -558,10 +558,19 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   a1-arg-guards.tsv row by ruling.
 - `readJournalLimitRows` needs no row: it takes no argument, and its one brain-wide number (the largest segmented page)
   is always null on the Rust store, which keeps no segmented pages.
-- Six typed reads are pending rows (owner L3, due 2026-12-03, slice g2): `listExactIdentityCandidates`,
-  `listNameVariantCardCandidates`, `listReferrerTargetSources`, `listVersionReasonWriters`, `readPrivateOnlySlugs` and
-  `readWriteVisibilityProbe`. A pending row keeps the lock on, its member has no server guard, and multi-user mode stays
-  default-off while any pending row exists (`test/rust-served-a1-lock.test.ts`).
+- Six typed reads of the identity and write paths have server guards (served/remote-arg-scope.ts, both routes;
+  `test/rust-served-a1-pending.serial.test.ts`). `listExactIdentityCandidates` reads only granted sources under the
+  caller's page policy, and `listNameVariantCardCandidates` answers nothing outside the grant and reads under that
+  policy. `listReferrerTargetSources` answers only granted sources whose target page the caller may read.
+  `listVersionReasonWriters` answers no writer, because no member maps a version id to its page: the caller then quotes
+  every remote `replaced_because`, which is stricter than in process. `readPrivateOnlySlugs` answers nothing with no
+  granted source, and adds each slug that has no page row the caller may read in a granted source, so get_page
+  suggests no such slug.
+  `readWriteVisibilityProbe` refuses a source outside the grant (`source_not_granted`) and answers its two brain-wide
+  bits (`any_labelled`, `owner_only_any`) as true, so the write path runs its full page check. Residuals: the identity
+  candidates still tell a write whether a hidden page holds the identity, as a write refusal does in process; and the
+  forced bits make the write path run extra page lookups over the wire. No pending row is left; the lock machinery in
+  `test/rust-served-a1-lock.test.ts` still refuses one if it comes back.
 - Residual (fail-closed while the A1 lock holds): `PAGE_ID_GUARDS` check the caller's page policy, not the claim's
   source grant, so a readable page id in a source outside the grant passes the guard. Only the owner is admitted while
   a1-arg-guards.tsv has rows; slice g2 adds the grant check and keeps the default-source exception of the core block.

@@ -26,7 +26,7 @@ const MAX_ID = 256;
 /**
  * The most sources a claim may name. A federated or bound caller's allowlist can be wide, so the bound is far above
  * any real brain; a frame whose claim is over it (or not the claim shape) is refused by name where it is parsed
- * (owner-ipc/routes.ts memberClaimRefusal), never read as no claim.
+ * (owner-ipc/routes.ts frameMemberClaim), never read as no claim.
  */
 export const MAX_CLAIM_SOURCES = 4096;
 const store = new AsyncLocalStorage<MemberClaim | null>();
