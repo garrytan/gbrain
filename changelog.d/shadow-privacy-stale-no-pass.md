@@ -1,0 +1,7 @@
+**Rust engine shadow evidence no longer counts a private read as privacy-checked when the privacy check could not finish, so the readiness privacy criterion can no longer pass on a read it never checked.**
+
+### Fixed
+- A private read whose Rust answer arrived behind the primary, or still differed on its rerun, was booked `stale` or `differed` even when the privacy check could not judge every row. Either outcome settled the read's privacy question, so `privacy_diverged` stayed 0 and readiness reported the privacy criterion as met. Such a read is now `inconclusive` with reason `privacy_check_incomplete`, gets a rerun, and a rerun that still differs closes as `skipped:privacy_check_incomplete`. It counts in `privacy_checks_unsettled_7d`, so the privacy criterion stays open while that read is inside the 7-day window.
+- A row without a page identity (for example a link row) that the primary served byte for byte now counts as checked, instead of leaving the read's privacy check incomplete.
+- The shadow comparator version moves to 6, so shadow evidence starts a new epoch: private reads an older comparator booked `stale` stop counting, and the minimum shadow days start again.
+- A ranked private read whose rows only changed order (`order_diff`) is also held open when the privacy check could not finish. A text value under a score-like field name, such as `rank` or `score`, now counts as a real field when rows are compared, and a link row that Rust served twice counts as checked only once for each copy the primary served.
