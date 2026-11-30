@@ -154,6 +154,10 @@ export interface ReflectOpts {
    * entirely (even when successes are present). Default 'both' (paper-faithful).
    */
   reflectMode?: 'both' | 'failure-only';
+  /** SIM: prior optimization memory (renderOptMemoryForPrompt), replayed as data. */
+  memory?: string;
+  /** GUARD: rendered Turn-0 self-check the candidate must satisfy. */
+  checklist?: string;
   /** Test seam — substitute for gateway.chat. */
   chatFn?: typeof gatewayChat;
   abortSignal?: AbortSignal;
@@ -218,13 +222,56 @@ export async function runReflect(opts: ReflectOpts): Promise<ReflectResult> {
   return { failureEdits, successEdits, ...acc };
 }
 
+/** Line that separates an optimizer's body from its optional JSON meta block. */
+export const OPTIMIZER_META_DELIMITER = '===SKILLOPT-META===';
+
+const META_INSTRUCTION = `After the body you may add a line containing exactly ${OPTIMIZER_META_DELIMITER} followed by one JSON object {"root_cause": "<the failure pattern you addressed>", "rationale": "<why this change fixes it>", "predicted_outcome": "<what should change in the scores>"}; it is stripped before the body is used and kept as optimization memory.`;
+
 const ONE_SHOT_REWRITE_SYSTEM = `You are SkillOpt's optimizer in ONE-SHOT REWRITE mode. Given a SKILL document body and a batch of agent rollouts (some failing, some succeeding), rewrite the ENTIRE body ONCE to make the agent succeed more often.
 
-Output ONLY the rewritten skill body as markdown — no JSON, no code fence, no preamble, no commentary. Do NOT include or modify the YAML frontmatter (it is not shown to you and is out of scope). Keep the same general structure and headings unless a change clearly helps; be surgical, not verbose.`;
+Output the rewritten skill body as markdown — no code fence, no preamble, no commentary. Do NOT include or modify the YAML frontmatter (it is not shown to you and is out of scope). Keep the same general structure and headings unless a change clearly helps; be surgical, not verbose.
+
+GUARD rules: answer yes to every TURN-0 SELF-CHECK item before you emit the body. Scope any fix aimed at specific failing cases with an [iff <condition>] prefix so it cannot change cases that already pass; keep every line marked [pinned] verbatim; never remove or relax confirmation, untrusted-input, secret-handling or owner-only audience rules. A candidate that breaks a case the skill already passes is rejected.
+
+${META_INSTRUCTION}`;
+
+export interface OptimizerMeta {
+  root_cause?: string;
+  rationale?: string;
+  predicted_outcome?: string;
+  /** Stage 2 only: proposed sibling scripts, unvalidated (see efficient-skill.ts). */
+  scripts?: unknown;
+}
+
+/**
+ * Splits an optimizer reply into its body and the optional meta block after
+ * the last delimiter line. An unparseable meta block is dropped; the body
+ * never includes it.
+ */
+export function parseOptimizerMeta(reply: string): { body: string; meta: OptimizerMeta } {
+  const lines = reply.split('\n');
+  const at = lines.map((l) => l.trim()).lastIndexOf(OPTIMIZER_META_DELIMITER);
+  if (at < 0) return { body: reply, meta: {} };
+  const body = lines.slice(0, at).join('\n');
+  const raw = lines.slice(at + 1).join('\n').trim().replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```$/, '');
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return { body, meta: {} }; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { body, meta: {} };
+  const o = parsed as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 1000) : undefined);
+  const meta: OptimizerMeta = {};
+  if (str(o.root_cause)) meta.root_cause = str(o.root_cause);
+  if (str(o.rationale)) meta.rationale = str(o.rationale);
+  if (str(o.predicted_outcome)) meta.predicted_outcome = str(o.predicted_outcome);
+  if (o.scripts !== undefined) meta.scripts = o.scripts;
+  return { body, meta };
+}
 
 export interface OneShotRewriteResult {
   /** The rewritten skill body (frontmatter NOT included — caller re-attaches). */
   newBody: string;
+  /** SIM: the optimizer's stated root cause, rationale and prediction, when it gave them. */
+  meta?: OptimizerMeta;
   usage: ReflectResult['usage'];
   /** Set when the rewrite errored or was refused (caller treats as "no change" and surfaces it). */
   error?: string;
@@ -281,11 +328,12 @@ export async function runOneShotRewrite(opts: ReflectOpts): Promise<OneShotRewri
   // Unwrap a fence ONLY when the model wrapped the ENTIRE response in one
   // (anchored ^```...```$). A non-anchored match would truncate a legitimate
   // body that contains a code sample down to just that first fenced block.
-  const trimmed = result.text.trim();
+  const { body, meta } = parseOptimizerMeta(result.text);
+  const trimmed = body.trim();
   const wholeFence = trimmed.match(/^```(?:markdown)?\s*\n([\s\S]*)\n```$/i);
   const newBody = (wholeFence ? wholeFence[1]! : trimmed).trim();
   if (!newBody) return { newBody: '', usage, error: `one_shot_rewrite_empty_reply: stop=${result.stopReason}` };
-  return { newBody, usage };
+  return { newBody, usage, meta };
 }
 
 async function callReflect(
@@ -367,6 +415,7 @@ const CHARS_PER_TOKEN = 3;
 const MAX_ROLLOUT_OUTPUT_CHARS = 2000;
 const MAX_REJECTED_CHARS = 8000;
 const MAX_CRITERIA_CHARS = 8000;
+const MAX_MEMORY_CHARS = 6000;
 
 type PromptPlan =
   | { kind: 'ok'; userMsg: string; truncated?: SkillBodyTruncation }
@@ -387,7 +436,10 @@ function planReflectPrompt(
   outputCap: number,
 ): PromptPlan {
   const body = opts.skillBodyText;
-  const build = (b: string) => buildReflectUserMessage(b, rollouts, opts.rejected, opts.criteria);
+  const closing = system === ONE_SHOT_REWRITE_SYSTEM
+    ? 'Rewrite the whole skill body now.'
+    : 'Propose edits to improve the skill. Output the {edits: [...]} JSON only.';
+  const build = (b: string) => buildReflectUserMessage(b, rollouts, opts.rejected, opts.criteria, { memory: opts.memory, checklist: opts.checklist, closing });
   const window = optimizerContextTokens(opts.optimizerModel);
   let budgetChars = UNKNOWN_CONTEXT_BODY_CHARS;
   if (window !== undefined) {
@@ -408,7 +460,8 @@ function buildReflectUserMessage(
   skillBody: string,
   rollouts: ScoredRollout[],
   rejected: readonly RejectedEntry[],
-  criteria?: string,
+  criteria: string | undefined,
+  extra: { memory?: string; checklist?: string; closing: string },
 ): string {
   const trajectoryBlocks = rollouts.map((r, i) => {
     const tcSummary = r.trajectory.tool_calls
@@ -435,9 +488,9 @@ ${r.rationale ? `JUDGE RATIONALE: ${r.rationale}` : ''}`;
 ${skillBody}${criteriaBlock}
 
 OBSERVED ROLLOUTS:
-${trajectoryBlocks}${rejectedSummary}
+${trajectoryBlocks}${rejectedSummary}${extra.memory ? `\n\n${truncate(extra.memory, MAX_MEMORY_CHARS)}` : ''}${extra.checklist ? `\n\n${extra.checklist}` : ''}
 
-Propose edits to improve the skill. Output the {edits: [...]} JSON only.`;
+${extra.closing}`;
 }
 
 function truncate(s: string, max: number): string {

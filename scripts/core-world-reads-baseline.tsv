@@ -1097,10 +1097,12 @@ src/core/skillopt/bootstrap-benchmark.ts	fs_import	1	W7: filesystem boundary mov
 src/core/skillopt/bundled-skill-gate.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/skillopt/checkpoint.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/skillopt/cycle-phase.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/skillopt/efficient-skill.ts	fs_import	1	W7: filesystem boundary moves to the local app, beside the other skillopt artifacts
 src/core/skillopt/held-out.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/skillopt/models-plan.ts	load_config	1	W6: settings plane out of the core
 src/core/skillopt/models-plan.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/skillopt/models-plan.ts	process_env	1	W6: settings plane out of the core
+src/core/skillopt/opt-memory.ts	fs_import	1	W7: filesystem boundary moves to the local app, beside the other skillopt artifacts
 src/core/skillopt/orchestrator.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/skillopt/output-cap.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/skillopt/rejected-buffer.ts	fs_import	1	W7: filesystem boundary moves to the local app
