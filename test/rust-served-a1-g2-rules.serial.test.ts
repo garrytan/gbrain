@@ -24,7 +24,9 @@
  *      once, a probe of more than 64 MiB of (source, slug) bytes is refused, and a cancelled call stops between batches,
  *      on an ordinary frame and in a transaction the caller holds; a private page in the trash answers as a missing slug;
  *    - a call in a transaction the caller holds keeps a deadline more than 2^31 ms away (it runs every batch), and a call
- *      cancelled while the server still resolves its store never runs;
+ *      cancelled, or past its deadline, while the server still resolves its store never runs; a call that reuses the id
+ *      of a running held-transaction call is refused (`duplicate_id`), and the running call still stops on a cancel frame
+ *      or a closed connection;
  *    - the backlinks target check refuses a slug of more than 4096 bytes, reads a repeated source once, and reads its
  *      pages at most 1024 refs and 1 MiB of slugs at a time, stopping when the call is cancelled;
  *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
@@ -37,7 +39,8 @@
  *    lists the whole core set to judge one page id; that builds the pairs of an unbounded slug list or batch; that reads
  *    a repeated source once per repeat; that keeps reading batches for a cancelled call, in a held transaction too; that
  *    answers a private page in the trash as a readable one; that sends a backlinks target check unbounded; that ends a
- *    held-transaction call with a far deadline at once; or that runs a held-transaction call cancelled before it started.
+ *    held-transaction call with a far deadline at once; that runs a held-transaction call cancelled, or past its deadline,
+ *    before it started; or that lets a reused call id take a running held-transaction call's cancel.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client); the local answers are the owner's own calls.
  */
@@ -54,6 +57,9 @@ import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
 import { remoteArgScope } from '../src/core/rust-engine/served/remote-arg-scope.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import { withStatementDeadline } from '../src/core/statement-deadline.ts';
+import net, { type Socket } from 'node:net';
+import { encodeLengthFrame, readLengthFrames, byteBudget } from '../src/core/rust-engine/served/framing.ts';
+import { decodeError, encodeValue, type Wire } from '../src/core/rust-engine/owner-ipc/codec.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -103,6 +109,22 @@ const both = async (member: string, args: unknown[], claim: MemberClaim | null, 
   return { frame: view(frame, pick), txn: view(txn, pick) };
 };
 const twice = (answer: unknown) => ({ frame: answer, txn: answer });
+
+type Peer = { socket: Socket; send(frame: object): void; next(): Promise<Record<string, unknown>> };
+/** A raw v3 connection to the listener, for frames the served client never sends (a reused call id). */
+function rawPeer(): Promise<Peer> {
+  return new Promise(resolve => {
+    const socket = net.createConnection({ host: '127.0.0.1', port: listener.port }, () => {
+      const queue: Record<string, unknown>[] = [];
+      const waiters: Array<(f: Record<string, unknown>) => void> = [];
+      readLengthFrames(socket, { maxFrameBytes: () => 1 << 26, budget: byteBudget(1 << 30), onFrame: f => { const w = waiters.shift(); if (w) w(f); else queue.push(f); }, onBad: () => {} });
+      resolve({ socket, send: f => socket.write(encodeLengthFrame(f)!), next: () => queue.length ? Promise.resolve(queue.shift()!) : new Promise(r => waiters.push(r)) });
+    });
+    socket.on('error', () => {});
+  });
+}
+const withTimeout = <T,>(p: Promise<T>, ms: number) => Promise.race([p, Bun.sleep(ms).then(() => 'timed out' as const)]);
+const errorOf = (frame: Record<string, unknown>) => decodeError(frame.error as Wire) as { code?: string; reason?: string };
 
 const claim = (sourceId: string, allowedSources: string[] | null): MemberClaim => ({ clientId: 'g2-client', sourceId, allowedSources });
 /** A caller granted three sources, one of them (`spare`) with no page. */
@@ -413,6 +435,82 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       await conn.txn('rollback', { txn: ref }).catch(() => undefined);
     }
     expect({ cancelled: outcome.code !== 'ok', invoked }).toEqual({ cancelled: true, invoked: 0 });
+  });
+
+  test('a held-transaction call that reuses a running call\'s id is refused, and the running call still stops on a cancel or a close', async () => {
+    const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
+    const seen: Record<string, unknown> = {};
+    for (const end of ['cancel', 'close'] as const) {
+      let calls = 0;
+      let release!: () => void;
+      const gate = new Promise<void>(r => { release = r; });
+      let entered!: () => void;
+      const first = new Promise<void>(r => { entered = r; });
+      const orig = owner.readCallerPageAccess.bind(owner);
+      const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+        calls += 1;
+        const answer = await orig(...args);
+        if (calls === 1) { entered(); await gate; }
+        return answer;
+      }) as never);
+      const p = await rawPeer();
+      try {
+        p.send({ t: 'hello', v: 3, version: 3, caps: ['txn'], auth: { scheme: 'bearer', token: TOKEN } });
+        expect((await p.next()).t).toBe('hello');
+        p.send({ t: 'txn', id: 1, op: 'begin' });
+        const ref = (await p.next()).value as string;
+        const frame = { t: 'call', id: 7, member: 'readPrivateOnlySlugs', args: encodeValue([long, { sourceIds: ['default', ...BULK] }]),
+          remote: true, txn: ref, access: encodeValue(WORLD), claim: BULK_CLAIM };
+        p.send(frame);
+        await first;
+        p.send(frame);
+        const dup = await withTimeout(p.next(), 2000);
+        const dupError: { code?: string; reason?: string } = typeof dup === 'string' ? { code: dup } : dup.ok === false ? errorOf(dup) : { code: 'ok' };
+        if (end === 'cancel') p.send({ t: 'cancel', id: 7 }); else p.socket.destroy();
+        await Bun.sleep(50);
+        release();
+        // A call that kept its controller stops before its next batch; one that lost it reads them all.
+        await Bun.sleep(300);
+        seen[end] = { dup: `${dupError.code}:${dupError.reason}`, calls };
+      } finally {
+        release();
+        spy.mockRestore();
+        p.socket.destroy();
+      }
+    }
+    expect(seen).toEqual({ cancel: { dup: 'owner_ipc_protocol:duplicate_id', calls: 1 }, close: { dup: 'owner_ipc_protocol:duplicate_id', calls: 1 } });
+  });
+
+  test('a call in a transaction the caller holds whose deadline passes while its store opens never runs', async () => {
+    let invoked = 0;
+    const realNow = Date.now.bind(Date);
+    let clock: { mockRestore(): void } | null = null;
+    const orig = owner.storeFor.bind(owner);
+    const spy = spyOn(owner, 'storeFor').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['storeFor']>) {
+      const store = await orig.apply(this, args);
+      if (args[0] !== 'readSharedSkillRetention') return store;
+      // The deadline passes while the store resolves, before its timer had a turn to fire.
+      clock = spyOn(Date, 'now').mockImplementation(() => realNow() + 120_000);
+      const brain = new Proxy(store.brain as object, { get: (target, key) => {
+        const value = Reflect.get(target, key);
+        return key === 'readSharedSkillRetention' && typeof value === 'function'
+          ? (...a: unknown[]) => { invoked += 1; clock?.mockRestore(); clock = null; return (value as (...b: unknown[]) => unknown).apply(target, a); } : value;
+      } });
+      return { ...store, brain } as never;
+    }) as never);
+    const conn = servedConnectionOf(client) as unknown as Conn;
+    const ref = await conn.txn('begin', {}) as string;
+    let outcome: Outcome;
+    try {
+      const startedAt = realNow();
+      outcome = await withStatementDeadline({ startedAt, deadlineAt: startedAt + 60_000, expired: false }, () =>
+        settle(conn.request('call', 'brain.readSharedSkillRetention', [], { txn: ref })));
+    } finally {
+      (clock as { mockRestore(): void } | null)?.mockRestore();
+      spy.mockRestore();
+      await conn.txn('rollback', { txn: ref }).catch(() => undefined);
+    }
+    expect({ ended: outcome.code !== 'ok', invoked }).toEqual({ ended: true, invoked: 0 });
   });
 
   test('a private page in the trash answers the private-slug probe as a missing slug does', async () => {
