@@ -375,8 +375,8 @@ test/scripts/full-ci-workflow.test.ts	full-ci label lifetime	5	readFileSync
 test/scripts/full-ci-workflow.test.ts	master-push reuse of a passed full-suite run	2	readFileSync
 test/scripts/gh-issue-agent-filed.test.ts	agent-filed label	2	readFileSync
 test/scripts/heavy-door-workflow.test.ts	heavy door supply chain and coverage gates	8	readFileSync
-test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	5	readFileSync
-test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289)	5	readFileSync
+test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	6	readFileSync
+test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	5	readFileSync
 test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: which events start the macOS jobs	4	exec-scan,readFileSync
 test/scripts/native-lock-prebuilds.test.ts	native lock distribution integrity	2	readFileSync
 test/scripts/native-setup-toolchain.test.ts	scripts/native/setup-toolchain.ts download budget	4	readFileSync
@@ -439,7 +439,7 @@ test/shadow-replay.test.ts	replay child (in-memory arms)	4	readFileSync
 test/shadow-replay.test.ts	review fixes (ship final review of the queued head)	4	readFileSync
 test/shadow-replay.test.ts	review fixes (ship pass 2)	3	readFileSync
 test/shadow-replay.test.ts	the per-brain hash key (review of 3e7a623341)	3	readFileSync
-test/shadow-write-order-switch.test.ts	the Postgres sampling switch is for tests only	1	readFileSync
+test/shadow-write-order-switch.test.ts	the Postgres sampling switch is for tests only	2	readFileSync
 test/shared-skills-adoption-keeps-files.test.ts	re-adoption after a reviewed SKILL.md edit (${name})	12	readFileSync
 test/shared-skills-case-collisions.test.ts	two skills cannot publish paths that collide by letter case (${name})	7	readFileSync
 test/shared-skills-catalog.test.ts	(file-level)	22	readFileSync
@@ -465,7 +465,7 @@ test/skill-resolver-module-graph.test.ts	the skill resolver module graph	4	readF
 test/skill-resolver-off-pin.test.ts	(file-level)	1	readFileSync
 test/skill-resolver-packaging.test.ts	skill resolver packaging	4	bun-file,readFileSync
 test/skill-saves.test.ts	gbrain skills save-dir|saved|saves (CLI)	8	readFileSync
-test/skill-saves.test.ts	skillify scaffold in a harness folder	9	readFileSync
+test/skill-saves.test.ts	skillify scaffold in a harness folder	10	readFileSync
 test/skillify-scaffold.test.ts	11-item scaffold contract (T9 + Phase 3 cross-modal eval)	1	readFileSync
 test/skillify-scaffold.test.ts	applyScaffold	3	readFileSync
 test/skillify-scaffold.test.ts	planScaffold	13	readFileSync
@@ -487,6 +487,7 @@ test/skillpack-scaffold.test.ts	runScaffold — happy path	3	readFileSync
 test/skillpack-scrub-legacy.test.ts	runScrubLegacy	8	readFileSync
 test/skillpack-writer-guard.test.ts	(file-level)	6	readFileSync
 test/skills-loop.test.ts	activate	22	readFileSync
+test/skills-loop.test.ts	skill loop review notes: per-folder history, diff, modes, the lock, file and folder swaps, the base record	23	readFileSync
 test/skills-refusal-honesty.test.ts	agent-loaded text reports refusals and asks for narrow access	3	readFileSync
 test/slug-move-keeps-trust-9735.test.ts	#9735 slug move census	2	readFileSync
 test/snapshot-shape-guard.test.ts	(file-level)	10	readFileSync

@@ -43,10 +43,10 @@ describe('E2E shard-time budget', () => {
     expect(overBudget(matrix.include.map(r => r.files), weights, jobs['selected-e2e']['timeout-minutes'])).toEqual([]);
   });
 
-  test('both Tier 1 graduation shards fit the job timeout at the measured factor', () => {
+  test('all three Tier 1 graduation shards fit the job timeout at the measured factor', () => {
     const graduation = [...E2E_EXCLUSIONS].filter(f => f.startsWith('test/e2e/graduation-'));
     expect(graduation).toHaveLength(15);
-    expect(overBudget(partition(graduation, weights, 2), weights, jobs['tier1-graduation']['timeout-minutes'])).toEqual([]);
+    expect(overBudget(partition(graduation, weights, 3), weights, jobs['tier1-graduation']['timeout-minutes'])).toEqual([]);
   });
 
   test('a shard whose predicted time times the factor passes the timeout is reported', () => {

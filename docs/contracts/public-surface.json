@@ -3493,6 +3493,7 @@
     "skill_activate_conflict": 1,
     "skill_asset_not_found": 1,
     "skill_bundle_required": 1,
+    "skill_busy": 1,
     "skill_candidate_invalid": 1,
     "skill_catalog_mismatch": 1,
     "skill_catalog_too_large": 1,
