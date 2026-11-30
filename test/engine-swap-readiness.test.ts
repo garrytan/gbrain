@@ -154,6 +154,21 @@ describe('swap readiness', () => {
     expect(row(v, 5).state).toBe('missing');
   });
 
+  test('criterion 5 names the pilot write samples that were not compared, by reason (hold_overtaken, temporal_state), and they never move the verdict', () => {
+    const v = evaluateReadiness(edit(d => { Object.assign(d.write_comparisons!, { uncomparable: 10, uncomparable_by_reason: { hold_overtaken: 7, temporal_state: 3 } }); }), NOW);
+    expect(v.verdict).toBe('READY');
+    expect(row(v, 5).state).toBe('pass');
+    const shown = [row(v, 5).detail, ...(row(v, 5).lines ?? [])].join('\n');
+    expect(shown).toContain('hold_overtaken 7');
+    expect(shown).toContain('temporal_state 3');
+    // No reasons, or a map that cannot be read as counts: no reasons line.
+    for (const reasons of [undefined, {}, { hold_overtaken: 0 }, { hold_overtaken: 'x', other: -1 }] as Array<Record<string, unknown> | undefined>) {
+      const quiet = evaluateReadiness(edit(d => { Object.assign(d.write_comparisons!, { uncomparable_by_reason: reasons }); }), NOW);
+      expect(quiet.verdict).toBe('READY');
+      expect([row(quiet, 5).detail, ...(row(quiet, 5).lines ?? [])].join('\n')).not.toContain('hold_overtaken');
+    }
+  });
+
   test('a fingerprint probe that was not run is missing evidence', () => {
     const v = evaluateReadiness(edit(d => { d.fingerprints!.probe!.state = 'not_run'; }), NOW);
     expect(row(v, 7).state).toBe('missing');

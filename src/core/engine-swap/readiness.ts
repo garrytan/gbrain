@@ -373,7 +373,11 @@ function writeComparisons(r: Reader): Check {
   const byFamily = r.peek<Record<string, number>>('write_comparisons.capability_missing_by_family') ?? {};
   const named = Object.entries(byFamily).filter(([, n]) => num(n) && n > 0).map(([f, n]) => `${f} ${n}`);
   const limit = `${WRITE_COVERAGE_LIMIT}; ${WRITE_CLIENT_LIMIT}; every other write family is capability_missing${named.length ? ` (sampled so far: ${named.join(', ')})` : ''}; ${WRITE_SETTLE_LIMIT}; ${WRITE_COVERAGE_NAMED}`;
-  return { ...out, detail: out.detail ? `${out.detail}; ${limit}` : limit, lines: uncoveredWriteLines(typeof byFamily === 'object' && byFamily !== null ? byFamily : {}) };
+  // Pilot write samples that were not compared, by reason (a sampled PGLite write another caller overtook is hold_overtaken): information, never a gate.
+  const byReason = r.peek<Record<string, unknown>>('write_comparisons.uncomparable_by_reason');
+  const why = typeof byReason === 'object' && byReason !== null ? Object.entries(byReason).filter(([, n]) => count(n) && n > 0).map(([k, n]) => `${k} ${n}`) : [];
+  const lines = uncoveredWriteLines(typeof byFamily === 'object' && byFamily !== null ? byFamily : {});
+  return { ...out, detail: out.detail ? `${out.detail}; ${limit}` : limit, lines: why.length ? [`pilot write samples not compared, by reason: ${why.join(', ')}`, ...lines] : lines };
 }
 
 function fingerprintsAndAllocators(r: Reader): Check {

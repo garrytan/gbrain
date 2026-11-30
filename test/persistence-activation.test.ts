@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -6,11 +6,15 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { newMirrorCounters } from '../src/shadow/mirror.ts';
+import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
+import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { acceptWriterTransfer, acquireWorktree, claimWorktree, managedPersistenceEnabled, prepareWriterTransfer } from '../src/core/persistence/ownership.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
-import { registerManagedFilesystemEngine } from '../src/core/persistence/filesystem-guard.ts';
+import { isManagedFilesystemPath, managedFilesystemDatastorePath, registerManagedFilesystemEngine } from '../src/core/persistence/filesystem-guard.ts';
 import { registeredManagedRoots } from '../src/core/persistence/root-registry.ts';
 import { parsePersistenceAdminArgs } from '../src/commands/persistence-admin.ts';
 import { createPersistenceIpcProvider } from '../src/core/persistence/provider.ts';
@@ -139,3 +143,43 @@ test('actual CLI activation delegates through the verified owner while disk PGLi
     expect(await managedPersistenceEnabled(engine)).toBe(true);
   } finally { const closed = once(ipc.server, 'close'); ipc.close(); await closed; }
 }, true), 60_000);
+
+/**
+ * Outside-review finding 3 (shadow write sampler on PGLite): the engine factory wraps a brain before it connects, and at a positive write sample rate `connect`
+ * registered the datastore path against the sampler's statement-hold facade while the filesystem guard looked it up on the engine itself, so a file-backed brain
+ * with sampling on had no datastore path and activation left its datastore out of the managed-storage filesystem guard.
+ * Protects: activation on a sampled brain registers the datastore as a managed root exactly as with sampling off (the test above). Fails at f0d7ee6ee8:
+ * the datastore path is undefined and the datastore is not a managed root.
+ */
+describe('activation on a brain whose writes are sampled (write sample rate 1, wrapped before it connects, as the engine factory does)', () => {
+  const sampledHome = mkdtempSync(join(tmpdir(), 'gbrain-activation-sampled-'));
+  let sampled: PGLiteEngine; let wrapped: BrainEngine; let store: string;
+  beforeAll(async () => {
+    store = join(sampledHome, 'db');
+    sampled = new PGLiteEngine();
+    const sampler = createWriteSampler({ rate: 1, send: () => true, active: () => true });
+    wrapped = wrapShadowEngine(sampled, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as unknown as BrainEngine;
+    await withEnv({ GBRAIN_HOME: sampledHome, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      await wrapped.connect({ engine: 'pglite', database_path: store }); await wrapped.initSchema();
+    });
+  }, 120_000);
+  afterAll(async () => {
+    await disposePersistenceConsumer(wrapped); await wrapped.disconnect();
+    rmSync(sampledHome, { recursive: true, force: true });
+  });
+
+  test('the datastore is found through the sampled engine and is a managed root after activation', async () => {
+    await withEnv({ GBRAIN_HOME: sampledHome, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      const root = join(sampledHome, 'canonical'); mkdirSync(root);
+      const sourceId = `activate-${randomUUID().slice(0, 12)}`;
+      await wrapped.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+      await claimWorktree(wrapped, sourceId, root);
+      await registerLocalWriter(wrapped, 'cli');
+      expect(managedFilesystemDatastorePath(wrapped as never)).toBe(store);
+      expect(await runPersistenceAdministration(wrapped, 'writer_activate', { confirm_quiesced: true, ...await reviewedWriterIntent(wrapped, 'writer_activate') })).toMatchObject({ enabled: true, activated: true });
+      expect(registeredManagedRoots()).toContain(root);
+      expect(registeredManagedRoots()).toContain(store);
+      expect(isManagedFilesystemPath(join(store, 'PG_VERSION'))).toBe(true);
+    });
+  }, 60_000);
+});

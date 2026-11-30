@@ -133,22 +133,25 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     const pages = await rowsOf('pages', '(t.source_id::text, t.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))', [targets.map((t) => t.source), targets.map((t) => t.slug)], MAX_PRE_PAGES);
     const ids = pages.map((p) => p.k0!);
     // A deleted page also clears itself as the origin of links between other pages (links.origin_page_id ON DELETE SET NULL): those links are read too.
-    const touching = op === 'deletePage' ? 't.from_page_id::text = ANY($1::text[]) OR t.to_page_id::text = ANY($1::text[]) OR t.origin_page_id::text = ANY($1::text[])'
-      : `t.from_page_id::text = ANY($1::text[]) ${op === 'removeLinksByPagesAndSource' ? 'OR' : 'AND'} t.to_page_id::text = ANY($1::text[])`;
-    const links = ids.length ? await rowsOf('links', fence ? 't.from_page_id::text = ANY($1::text[]) AND t.to_page_id::text = ANY($1::text[])' : touching, [ids], MAX_PRE_LINKS) : [];
+    // The integer key columns are compared as integers (the ids arrive as text and the parameter is cast once): a column cast to text is a predicate no index serves,
+    // so every read below would scan its whole table, twice on PGLite (the size count, then the fetch).
+    const between = 't.from_page_id = ANY($1::int[]) AND t.to_page_id = ANY($1::int[])';
+    const touching = op === 'deletePage' ? 't.from_page_id = ANY($1::int[]) OR t.to_page_id = ANY($1::int[]) OR t.origin_page_id = ANY($1::int[])'
+      : op === 'removeLinksByPagesAndSource' ? 't.from_page_id = ANY($1::int[]) OR t.to_page_id = ANY($1::int[])' : between;
+    const links = ids.length ? await rowsOf('links', fence ? between : touching, [ids], MAX_PRE_LINKS) : [];
     const more = strings(links, 'from_page_id').concat(strings(links, 'to_page_id'), strings(links, 'origin_page_id')).filter((id) => !ids.includes(id));
-    if (more.length) pages.push(...await rowsOf('pages', 't.id::text = ANY($1::text[])', [[...new Set(more)]], MAX_PRE_PAGES));
+    if (more.length) pages.push(...await rowsOf('pages', 't.id = ANY($1::int[])', [[...new Set(more)]], MAX_PRE_PAGES));
     if (pages.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
     // The links between every copied page, not only those touching the targets: the read-back and the data fence read links among all of them, so a link
     // between two neighbours left out of the copy would read as a difference or a move. A page such a link names as its origin is copied too, and so on.
     for (let known = new Set(ids); pages.length > known.size;) {
       known = new Set(pages.map((p) => p.k0!));
-      const seen = new Set(links.map((l) => l.k0));
-      const extra = (await rowsOf('links', 't.from_page_id::text = ANY($1::text[]) AND t.to_page_id::text = ANY($1::text[])', [[...known]], MAX_PRE_LINKS)).filter((l) => !seen.has(l.k0));
+      // Only links not copied yet: a link read again would count twice against the size cap (and against MAX_PRE_LINKS) though it is copied once.
+      const extra = await rowsOf('links', `${between} AND NOT (t.id = ANY($2::int[]))`, [[...known], links.map((l) => l.k0)], MAX_PRE_LINKS);
       links.push(...extra);
       if (links.length > MAX_PRE_LINKS) throw new Error('preimage_too_large');
       const origins = [...new Set(strings(extra, 'origin_page_id'))].filter((id) => !known.has(id));
-      if (origins.length) pages.push(...await rowsOf('pages', 't.id::text = ANY($1::text[])', [origins], MAX_PRE_PAGES));
+      if (origins.length) pages.push(...await rowsOf('pages', 't.id = ANY($1::int[])', [origins], MAX_PRE_PAGES));
       if (pages.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
     }
     // Not comparable, and said before anything is copied further: a soft-deleted page hides its links from the typed read on both engines, and a withdrawn
@@ -165,7 +168,11 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     return { sources: bare(sources), pages: bare(pages), links: bare(links) };
   };
   try {
-    return await (within ? inSavepoint(within, read) : engine.transaction(read, { readOnly: true }));
+    const pre = await (within ? inSavepoint(within, read) : engine.transaction(read, { readOnly: true }));
+    // PGLite cannot stop a running statement and a statement can block the event loop, so the caller's timer may not fire before the read settles: a read
+    // whose last statement or commit ended past the deadline is refused here, never accepted late.
+    live();
+    return pre;
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === '57014') throw new Error('preimage_timeout'); // statement_timeout ended it
     throw error;
@@ -427,7 +434,12 @@ const samplingOff = (engine: unknown): boolean => {
 };
 
 /** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
-export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []): WriteSampler {
+/**
+ * `reserved` is shared by a sampler and its forks: it ticks when a statement that may write is sent on a reserved connection (withReservedConnection's callback) and again when it
+ * settles. The follower publishes such writes only when the callback ends (follow.ts), so the write counter (`generation`) can miss one that lands inside a sample's window; a tick
+ * between the preimage call and the read-back marks the sample moved. Kept apart from `generation`, so the sampled write's own count (`own`) never absorbs it.
+ */
+export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = [], reserved: { ticks: number } = { ticks: 0 }): WriteSampler {
   const random = o.random ?? Math.random;
   const rate = Math.min(1, Math.max(0, o.rate));
   /** Samples the pipe refused since the last one it took: the next line carries the count, so a shed sample is counted `uncomparable`, never lost as if it were not sampled. */
@@ -454,7 +466,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   const reading = new Set<{ abandoned: boolean; done: Promise<void> }>();
   /** Off the request path, and nothing in it may escape: an encode that throws (a segmented page's body getters) is one more uncomparable sample. */
   /** `own`: how much the sampled write itself moves the write counter (one follow batch; none in a transaction the follower does not see), so only a move beyond it is another write. */
-  const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, kept: Kept | undefined, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1): void => {
+  const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, kept: Kept | undefined, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1, reservedBefore?: number): void => {
     const sample = { abandoned: false, done: Promise.resolve() };
     sample.done = (async () => {
       try {
@@ -466,7 +478,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         // too, because the fence exempts the write's own target rows, which a concurrent same-process write can change (a link's context, a page's contextual-retrieval mode). The one exemption: an in-transaction putPage
         // whose fence completed and whose page was pinned just before the commit: the fence and the pin (the revision and every compared field of the page, read again here) cover its target rows, so the counter does not also decide.
         // A fence that failed marks the sample moved. Without a completed fence the counter decides, as it always did.
-        const counterMoved = before !== undefined && after !== undefined && after - before > own;
+        const counterMoved = (before !== undefined && after !== undefined && after - before > own) || (reservedBefore !== undefined && reserved.ticks !== reservedBefore);
         const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision) : undefined;
         const pinMoved = pin !== undefined && readBackText(encodeValue({ pages: [back.pages[0]], links: [] })) !== pin.text;
         const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || (pin === undefined && counterMoved);
@@ -564,6 +576,10 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     try { kept = capture(args); } catch (error) { uncomparable(name, reasonOf(error)); return run(); }
     const { encoded, text, seen } = kept;
     if (!knownOptions(name, seen)) { uncomparable(name, 'unknown_option'); return run(); }
+    // A link write whose arguments name a temporal type is never compared (temporal_state, as after the read below), so it runs unheld, with no preimage: on PGLite a
+    // temporal addLinksBatch opens its own transaction through the checkpoint guard (engine-sql/links.ts), which takes the guard's turn before this read's transaction
+    // can, while its statements wait in the hold for that read. Held, it would wait out the preimage timeout. A removal that names no type needs the copy to tell.
+    if (temporalLinkWrite(name, seen, [], { sources: [], pages: [], links: [] }, isTemporalLinkType)) { uncomparable(name, 'temporal_state'); return run(); }
     const hold = newHold();
     const close = closeHold(hold);
     let opened = false;
@@ -571,6 +587,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     const settled = registerRootHold(engine, hold, () => { overtaken = true; open(); });
     const open = (): void => { opened = true; settled(); close(); };
     const before = o.generation?.();
+    const reservedBefore = reserved.ticks;
     let value: unknown;
     try { value = rootHold.run({ engine, hold }, run); } catch (error) { open(); uncomparable(name, 'primary_write_failed'); throw error; }
     const { outcome } = watch(name, value, args, text, () => !opened);
@@ -598,12 +615,50 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       if (overtaken) { uncomparable(name, 'hold_overtaken'); return; }
       if (out.bypassed) { uncomparable(name, 'hold_bypassed'); return; }
       if (out.changed) { uncomparable(name, 'args_changed'); return; }
-      readBackAndSend(engine, name, seen, encoded, targets, pre, out.kept, before);
+      readBackAndSend(engine, name, seen, encoded, targets, pre, out.kept, before, [], undefined, 1, reservedBefore);
     });
     return value;
   };
+  /** One tick when a statement that may write is sent on a reserved connection, one more when it settles (`reserved`). */
+  const tickReserved = (out: unknown): unknown => {
+    reserved.ticks++;
+    if (isThenable(out)) { const done = (): void => { reserved.ticks++; }; out.then(done, done); }
+    return out;
+  };
+  /** `withReservedConnection`: every member of the callback's connection that may write (raw SQL with a write statement, or any other call) ticks `reserved`. */
+  const wrapReserved = (fn: Function, ctx: { engine: unknown; mayWrite: (name: string, args: unknown[]) => boolean; scope?: TxScope }): Function => function sampledReserved(this: unknown, callback: unknown, ...rest: unknown[]) {
+    // Only where writes are sampled: on Postgres (POSTGRES_SAMPLING_OFF), at rate 0 and while the shadow is off, the callback gets the caller's own connection, untouched.
+    let watched = false;
+    try { watched = typeof callback === 'function' && rate > 0 && o.active() && !samplingOff(ctx.scope ? (ctx.scope as Scope).root : ctx.engine); } catch { /* not watched */ }
+    if (!watched) return fn.call(this, callback, ...rest);
+    const conns = new WeakMap<object, object>();
+    const counted = (conn: unknown): unknown => {
+      if (!conn || typeof conn !== 'object') return conn;
+      let view = conns.get(conn);
+      if (!view) {
+        const fns = new Map<PropertyKey, { original: Function; wrapped: Function }>();
+        view = new Proxy(conn, { get: (target, prop) => {
+          const value = Reflect.get(target, prop, target) as unknown;
+          if (typeof value !== 'function') return value;
+          const hit = fns.get(prop);
+          if (hit && hit.original === value) return hit.wrapped;
+          const wrapped = (...a: unknown[]): unknown => {
+            let writes = true;
+            try { writes = prop !== 'executeRaw' || ctx.mayWrite('executeRaw', a); } catch { /* counted as a write */ }
+            if (!writes) return Reflect.apply(value as Function, target, a);
+            return tickReserved(Reflect.apply(value as Function, target, a));
+          };
+          fns.set(prop, { original: value as Function, wrapped });
+          return wrapped;
+        } });
+        conns.set(conn, view);
+      }
+      return view;
+    };
+    return fn.call(this, (conn: unknown) => (callback as (conn: unknown) => unknown)(counted(conn)), ...rest);
+  };
   return {
-    fork: () => createWriteSampler(o, unsaid),
+    fork: () => createWriteSampler(o, unsaid, reserved),
     samples: () => rate > 0,
     async settle(ms) {
       // Waits until no read-back runs, within `ms`: a tracked root task that finishes starts its read-back then (readBackAndSend), so one snapshot of `reading` would miss it.
@@ -618,6 +673,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     },
     wrap(name, fn, ctx) {
       const kind = memberKind(name);
+      if (kind === 'reserved') return wrapReserved(fn, ctx);
       if (kind !== 'mapped' && kind !== 'unmapped' && kind !== 'raw') return fn;
       return function sampledWrite(this: unknown, ...args: unknown[]) {
         const run = (): unknown => fn.apply(this, args);

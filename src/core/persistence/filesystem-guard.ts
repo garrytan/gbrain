@@ -4,29 +4,33 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import { OperationError } from '../ops/contract.ts';
 import type { SqlEngine } from './model.ts';
 import { readManagedMode, readPersistenceBrain } from './managed-mode.ts';
-import { viewedEngine } from './switches.ts';
+import { engineKey } from '../engine-key.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, recordManagedRoots, registeredManagedRootRecords, type ManagedRootRecord } from './root-registry.ts';
 import type { BrainEngine } from '../engine.ts';
 
 interface FileCapability { roots: string[]; active: boolean; }
 const active = new AsyncLocalStorage<FileCapability>();
 const managedRoots = new Map<string, Map<string, string | undefined>>();
-const datastorePaths = new WeakMap<SqlEngine, string>();
+const datastorePaths = new WeakMap<object, string>();
 /** What recording the managed roots reads: the persistence brain row, the table probe and the root bindings. */
 export type RootsEngine = SqlEngine & Pick<BrainEngine, 'hasPersistenceTable' | 'listManagedRootBindings'>;
-/** The path is recorded on the engine that connected; a read-through view (the shadow wrapper) asks for the engine it reads through. */
-export function managedFilesystemDatastorePath(engine: SqlEngine): string | undefined { return datastorePaths.get(viewedEngine(engine)); }
+/**
+ * The path is recorded on the engine that connected, keyed by the engine itself (engine-key.ts): a read-through view (the shadow wrapper), the write
+ * sampler's hold facade the wrapper runs members on (statement-hold.ts `holdFacade`, which `connect` and `initSchema` run on at a positive write sample
+ * rate) and a transaction clone all record and find the same entry.
+ */
+export function managedFilesystemDatastorePath(engine: SqlEngine): string | undefined { return datastorePaths.get(engineKey(engine)); }
 /** Record the selected engine path, never a guessed default from ambient config. */
 export async function registerManagedFilesystemEngine(engine: RootsEngine, databasePath?: string): Promise<void> {
   if (!databasePath) return;
-  datastorePaths.set(engine, databasePath);
+  datastorePaths.set(engineKey(engine), databasePath);
   if (await engine.hasPersistenceTable('persistence_brain')) await refreshManagedFilesystemRoots(engine, databasePath);
 }
 function encloses(root: string, path: string): boolean {
   const rel = relative(canonicalFilesystemPath(root), canonicalFilesystemPath(path));
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
 }
-export async function refreshManagedFilesystemRoots(engine: RootsEngine, databasePath = datastorePaths.get(viewedEngine(engine)), signal?: AbortSignal): Promise<void> {
+export async function refreshManagedFilesystemRoots(engine: RootsEngine, databasePath = datastorePaths.get(engineKey(engine)), signal?: AbortSignal): Promise<void> {
   // Mode and epoch come from one snapshot, so roots are never recorded under the epoch of a concurrent deactivation.
   const brain = await readPersistenceBrain(engine, { signal });
   if (!brain.enabled) { managedRoots.set(brain.brain_id, new Map()); return; }

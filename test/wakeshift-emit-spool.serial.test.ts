@@ -11,6 +11,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { newMirrorCounters } from '../src/shadow/mirror.ts';
+import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
+import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { encodeWakeshiftKey } from '../src/core/wakeshift/client.ts';
 import { drainWakes } from '../src/core/wakeshift/drain.ts';
@@ -215,5 +219,57 @@ describe('the spool', () => {
     const pg = await captured(() => reportEmitConnectFailure(['cron.finished', '--name', 'nightly-example', '--status', 'ok'], new Error('refused')));
     expect(pg.err).toBe('[wakeshift] could not record the nightly-example run: the brain could not be opened (refused).\n');
     expect(existsSync(join(home, '.gbrain', 'wakeshift-spool'))).toBe(false);
+  });
+});
+
+/**
+ * Outside-review finding 3 (shadow write sampler on PGLite): the engine factory wraps a brain before it connects, and at a positive write sample rate `connect`
+ * registered the datastore path against the sampler's statement-hold facade while `managedFilesystemDatastorePath` looked it up on the engine itself. A file-backed
+ * brain with sampling on then had no datastore path, so the drainer and `emit` skipped the spool and spooled cron runs sat in it.
+ * Protects: spooled cron runs are ingested and drained on a brain whose writes are sampled, as they are with sampling off (the tests above).
+ * Fails at f0d7ee6ee8: both runs stay in the spool and none is recorded.
+ */
+describe('a brain whose writes are sampled (write sample rate 1, wrapped before it connects, as the engine factory does)', () => {
+  let sampled: PGLiteEngine; let wrapped: BrainEngine; let sampledStore: string;
+  const sampledSpoolDir = () => inHome(() => cronSpoolDir(sampledStore));
+  const sampledPending = async () => { const dir = await sampledSpoolDir(); return existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.json') || f.includes('.claimed-')) : []; };
+  const sampledRuns = () => wrapped.executeRaw<{ name: string; status: string }>('SELECT name, status FROM wake_cron_runs ORDER BY id');
+
+  beforeAll(async () => {
+    sampledStore = join(home, '.gbrain', 'sampled.pglite');
+    sampled = new PGLiteEngine();
+    const sampler = createWriteSampler({ rate: 1, send: () => true, active: () => true });
+    wrapped = wrapShadowEngine(sampled, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as unknown as BrainEngine;
+    await inHome(async () => {
+      await wrapped.connect({ engine: 'pglite', database_path: sampledStore });
+      await wrapped.initSchema();
+      await registerLocalWriter(wrapped, 'stdio', { sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null });
+    });
+  }, 120_000);
+  afterAll(async () => {
+    await disposePersistenceConsumer(wrapped);
+    await wrapped.disconnect();
+  });
+  beforeEach(async () => {
+    for (const table of ['wake_subscriptions', 'wake_crons', 'wake_cron_runs']) await wrapped.executeRaw(`DELETE FROM ${table}`);
+    rmSync(await sampledSpoolDir(), { recursive: true, force: true });
+  });
+
+  test('the drainer ingests the cron runs spooled while another process held the brain', async () => {
+    await wrapped.executeRaw("INSERT INTO wake_crons (name) VALUES ('nightly-example')");
+    await inHome(() => { spoolCronRun(sampledStore, { name: 'nightly-example', status: 'ok' }); spoolCronRun(sampledStore, { name: 'nightly-example', status: 'failed' }); });
+    expect(await sampledPending()).toHaveLength(2);
+    await inHome(() => drainWakes(wrapped));
+    expect((await sampledRuns()).map(r => [r.name, r.status]).sort()).toEqual([['nightly-example', 'failed'], ['nightly-example', 'ok']]);
+    expect(await sampledPending()).toHaveLength(0);
+  });
+
+  test('a direct emit takes the leftover spooled runs before it records its own', async () => {
+    await wrapped.executeRaw("INSERT INTO wake_crons (name) VALUES ('nightly-example')");
+    await inHome(() => spoolCronRun(sampledStore, { name: 'nightly-example', status: 'failed' }));
+    const r = await captured(() => runWakeshift(wrapped, ['emit', 'cron.finished', '--name', 'nightly-example', '--status', 'ok']));
+    expect(r.err).not.toContain('could not');
+    expect((await sampledRuns()).map(x => x.status)).toEqual(['failed', 'ok']);
+    expect(await sampledPending()).toHaveLength(0);
   });
 });

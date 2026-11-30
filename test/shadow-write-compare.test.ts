@@ -20,6 +20,7 @@ import { createEngine } from '../src/core/engine-factory.ts';
 import { runShadowChild } from '../src/shadow/child.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { ensureEpoch, epochPath, readEpoch, SHADOW_ADAPTER_VERSION, withLock } from '../src/shadow/evidence-epoch.ts';
@@ -28,10 +29,13 @@ import { encodeArgs, encodeValue } from '../src/shadow/codec.ts';
 import { configDir } from '../src/core/config.ts';
 import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { createWriteSampler, PREIMAGE_TIMEOUT_MS, readPreimage } from '../src/shadow/write-capture.ts';
+import { ShadowFollower } from '../src/shadow/follower.ts';
+import { writeGeneration } from '../src/shadow/attach.ts';
+import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { plainArgs } from '../src/shadow/statement-hold.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
-import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
+import { createWriteComparer, scratchRootDefault } from '../src/shadow/write-compare-child.ts';
 import { faultsPath, readFaults } from '../src/shadow/ledger.ts';
 import { sampleWeight } from '../src/shadow/supervisor.ts';
 import { droppedWeight, ID_TARGET_WRITES, MAX_DROPPED, writeFamily, lostPath, movedOutsideFootprint, nothingToCompare, owedPath, PILOT_WRITES, pageRefs, readOwed, readWriteSnapshot, readWriteTally, recordLost, sampleQualifyingWeight, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
@@ -2126,4 +2130,156 @@ describe('the child counts only the writes this build compares', () => {
     const families: Record<string, number> = {}; for (const op of ['softDeletePages', 'stripStaleFrontmatterKeys']) families[writeFamily(op)] = (families[writeFamily(op)] ?? 0) + 1;
     expect(counts.capability_missing_by_family).toEqual(families);
   });
+});
+
+/**
+ * Outside-review findings 2 and 4 to 7 on a file-backed PGLite brain (the PGLite engine's reserved connections, checkpoint guard and single connection are what they
+ * are about; the Postgres twin samples nothing by default). Finding 1 is in test/shadow-write-order-sweep.test.ts, 3 in test/persistence-activation.test.ts and
+ * test/wakeshift-emit-spool.serial.test.ts, 8 in test/engine-swap-readiness.test.ts.
+ *
+ * Authoring gate (docs/TESTING.md): (1) protects what the sampler may do to a write and what it books: a sample another caller's write overtook is never
+ * compared (reserved connection); a temporal link batch is not held (booked temporal_state, no wait); a preimage read that ends past its 2 s deadline is
+ * preimage_timeout; a delete's links are charged once against the byte cap; the id predicates use the integer indexes. (2) Fails when each is reverted (red at
+ * f0d7ee6ee8, one test per finding, measured). (3) test/shadow-write-compare.test.ts' other scenarios never hold a reserved connection open across a sample, send a
+ * temporal batch on a checkpoint-guarded brain, delay a statement past the deadline, size a delete near the cap, or read a plan. (4) No seam: the real engine,
+ * wrapper, sampler and follower; the deadline test delays one statement as a slow one would.
+ */
+describe('write sampler review findings on a file-backed PGLite brain', () => {
+  let fileBacked: PGLiteEngine; let fileDir: string;
+  beforeAll(async () => {
+    fileDir = mkdtempSync(join(tmpdir(), 'gbrain-write-sampler-findings-'));
+    fileBacked = new PGLiteEngine(); await fileBacked.connect({ engine: 'pglite', database_path: join(fileDir, 'brain.pglite') }); await fileBacked.initSchema();
+  }, 120_000);
+  afterAll(async () => { await fileBacked.disconnect(); rmSync(fileDir, { recursive: true, force: true }); });
+  beforeEach(async () => { await resetPgliteState(fileBacked); });
+
+  const until = async (check: () => boolean, ms = 30_000): Promise<void> => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 20)); } };
+  const sink = () => ({ counters: newMirrorCounters(), offer: () => {}, active: () => true });
+  /** The file-backed brain behind a write sampler at rate 1; `inbox` is what a serving process would send the child. A follower stands for the one a serving process runs (no child, no reads). */
+  function rig(opts: { follower?: boolean } = {}) {
+    const inbox: WriteEvent[] = [];
+    const follower = opts.follower === false ? undefined : new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads in this rig'); }, close: async () => {} } as never, send: () => true, rpc: async () => { throw new Error('no child in this rig'); } });
+    const sampler = createWriteSampler({ rate: 1, generation: follower ? writeGeneration(follower) : undefined, send: (line) => { inbox.push(JSON.parse(line)); return true; }, active: () => true });
+    const wrapped = wrapShadowEngine(fileBacked, sink(), { sampleRate: 0, writes: sampler, ...(follower ? { follow: { sink: follower } } : {}) });
+    return { inbox, sampler, follower, wrapped };
+  }
+  const booked = (inbox: WriteEvent[], op: string) => inbox.filter((e) => e.op === op).map((e) => (e.outcome ? `${e.outcome}:${e.reason}` : `sample moved=${Boolean(e.moved)}`));
+
+  test('finding 2: a write another caller makes on a reserved connection between a sampled putPage and its read-back marks the sample moved, so it is uncomparable and never an unexplained difference', async () => {
+    await fillSeedFixture(fileBacked, 'member_of');
+    const slug = 'people/alice-example';
+    const { inbox, wrapped, sampler, follower } = rig();
+    // Another caller's reserved connection, open before the sampled putPage and held open past it (the follower publishes its writes only when it returns).
+    let release!: () => void; const held = new Promise<void>((r) => { release = r; });
+    let hold!: (c: { executeRaw: (sql: string, params?: unknown[]) => Promise<unknown> }) => void; const connection = new Promise<Parameters<typeof hold>[0]>((r) => { hold = r; });
+    const lane = wrapped.withReservedConnection(async (conn) => { hold(conn as never); await held; });
+    const conn = await connection;
+    await wrapped.putPage(slug, page('A Title'));
+    await conn.executeRaw(`UPDATE pages SET title = 'B Title' WHERE slug = $1`, [slug]); // after A's commit, before its read-back
+    await until(() => inbox.some((e) => e.op === 'putPage'));
+    release(); await lane; await follower!.settle(); await sampler.settle(5_000);
+    expect(booked(inbox, 'putPage')).toEqual(['sample moved=true']);
+    expect((await fileBacked.getPage(slug))?.title).toBe('B Title'); // the primary kept the later write
+    if (HAVE_ADDON) {
+      const dir = tmp(); const on = tallyOn(dir);
+      await settle(createWriteComparer({ dir, tally: on.tally, alive: () => true, load: { ok: true, addon: addon! } as never, scratchRoot: tmp() }), inbox.filter((e) => e.op === 'putPage'));
+      expect(on.counts()).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1 });
+    }
+  }, 120_000);
+
+  test('finding 4: a temporal link batch (works_at) is not held for a preimage the checkpoint guard it owns would block: it saves at once and is booked uncomparable temporal_state', async () => {
+    const runs: Array<{ n: number; followed: boolean; ms: number; added: number; outcome: string[] }> = [];
+    for (const [n, followed] of [[101, true], [1, false]] as const) {
+      const from = `people/t${n}-a`; const to = `companies/t${n}-b`;
+      await fileBacked.putPage(from, page(`A ${n}`)); await fileBacked.putPage(to, page(`B ${n}`));
+      const { inbox, wrapped, sampler } = rig({ follower: followed });
+      const links = Array.from({ length: n }, (_, i) => ({ from_slug: from, to_slug: to, link_type: i === 0 ? 'works_at' : `ref_${i}`, link_source: 'markdown', context: `c${i}` }));
+      const t0 = performance.now();
+      const added = await wrapped.addLinksBatch(links);
+      const ms = Math.round(performance.now() - t0);
+      await sampler.settle(10_000);
+      runs.push({ n, followed, ms, added, outcome: booked(inbox, 'addLinksBatch') });
+    }
+    // At f0d7ee6ee8 each of these saves took about PREIMAGE_TIMEOUT_MS and was booked preimage_timeout.
+    expect(runs.map((r) => ({ n: r.n, added: r.added, slow: r.ms >= PREIMAGE_TIMEOUT_MS * 0.75, outcome: r.outcome }))).toEqual([
+      { n: 101, added: 101, slow: false, outcome: ['uncomparable:temporal_state'] },
+      { n: 1, added: 1, slow: false, outcome: ['uncomparable:temporal_state'] },
+    ]);
+  }, 120_000);
+
+  test(`finding 5: a preimage read whose last statement ends past the ${PREIMAGE_TIMEOUT_MS} ms deadline is booked preimage_timeout, never compared`, async () => {
+    await fillSeedFixture(fileBacked, 'member_of');
+    const busy = (ms: number): void => { const end = Date.now() + ms; while (Date.now() < end) { /* a statement that blocks the event loop */ } };
+    // The preimage's final statement (the fact-overlay count of a default-source write) runs 2.25 s while the loop is blocked: the 2 s timer cannot fire, and the read's promise settles first.
+    let delayed = 0;
+    const real = fileBacked.transaction as (this: unknown, fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => Promise<unknown>;
+    const spy = spyOn(fileBacked, 'transaction').mockImplementation((function (this: unknown, fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) {
+      return real.call(this, (tx) => fn(new Proxy(tx, {
+        get: (target, prop) => {
+          const value = Reflect.get(target, prop, target);
+          if (prop !== 'executeRaw' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+          return (sql: unknown, ...rest: unknown[]) => { if (!delayed && typeof sql === 'string' && sql.includes('shadow write preimage') && sql.includes('fact_withdrawals')) { delayed++; busy(2_250); } return value.call(target, sql, ...rest); };
+        },
+      })), opts);
+    }) as never);
+    const { inbox, wrapped, sampler } = rig({ follower: false });
+    const started = Date.now();
+    try { await wrapped.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in'); } finally { spy.mockRestore(); }
+    expect(Date.now() - started).toBeGreaterThan(PREIMAGE_TIMEOUT_MS); // PGLite cannot stop a running statement: the write was held that long either way
+    await until(() => inbox.length >= 1); await sampler.settle(5_000);
+    expect(delayed).toBe(1);
+    expect(booked(inbox, 'addLink')).toEqual(['uncomparable:preimage_timeout']);
+    // Control: the same write with no delay is sent for comparison.
+    const quick = rig({ follower: false });
+    await quick.wrapped.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in');
+    await until(() => quick.inbox.length >= 1); await quick.sampler.settle(5_000);
+    expect(booked(quick.inbox, 'addLink')).toEqual(['sample moved=false']);
+  }, 120_000);
+
+  test('finding 6: deleting a page charges a link once against the preimage byte cap: 135 KB of link text is copied, 270 KB is still refused preimage_too_large', async () => {
+    const outcomes: Record<string, string> = {};
+    for (const [tag, bytes] of [['under-cap', 135_000], ['over-cap', 270_000]] as const) {
+      const a = `people/${tag}-a`; const b = `companies/${tag}-b`;
+      await fileBacked.putPage(a, page(`A ${tag}`)); await fileBacked.putPage(b, page(`B ${tag}`));
+      await fileBacked.addLink(a, b, 'x'.repeat(bytes), 'member_of');
+      const { inbox, wrapped, sampler } = rig({ follower: false });
+      await wrapped.deletePage(a);
+      await sampler.settle(10_000);
+      const sample = inbox.find((e) => e.op === 'deletePage');
+      outcomes[tag] = sample?.outcome ? `${sample.outcome}:${sample.reason}` : `copied links=${sample?.pre?.links.length}`;
+      expect(await fileBacked.getPage(a)).toBeNull(); // the write itself always goes through
+    }
+    expect(outcomes).toEqual({ 'under-cap': 'copied links=1', 'over-cap': 'uncomparable:preimage_too_large' });
+  }, 120_000);
+
+  test('finding 7: the preimage reads of a page with no links (and of one with a link) compare the integer id columns as integers, so their plans use the indexes (no Seq Scan on links or on pages by id)', async () => {
+    for (let i = 0; i < 6; i++) await fileBacked.putPage(`people/s${i}`, page(`S ${i}`));
+    await fileBacked.putPage('people/isolated', page('Isolated'));
+    await fileBacked.addLink('people/s0', 'people/s1', 'c', 'member_of');
+    await fileBacked.addLink('people/s1', 'people/s2', 'c', 'member_of');
+    await fileBacked.executeRaw('ANALYZE');
+    const sent: Array<{ sql: string; params: unknown[] }> = [];
+    const recording = Object.create(fileBacked) as BrainEngine;
+    recording.transaction = ((fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => fileBacked.transaction((tx) => fn(new Proxy(tx, {
+      get: (target, prop) => {
+        const value = Reflect.get(target, prop, target);
+        if (prop !== 'executeRaw' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+        return (sql: string, params?: unknown[]) => { sent.push({ sql, params: params ?? [] }); return value.call(target, sql, params); };
+      },
+    })), opts as never)) as never;
+    for (const [op, slug] of [['putPage', 'people/isolated'], ['deletePage', 'people/isolated'], ['deletePage', 'people/s1']] as const) await readPreimage(recording, op, [{ source: 'default', slug }]);
+    const relation = (sql: string): string => /FROM "?(\w+)"? AS t\b/.exec(sql)?.[1] ?? '?';
+    const byId = sent.filter((s) => s.sql.includes('shadow write preimage') && (relation(s.sql) === 'links' || (relation(s.sql) === 'pages' && !s.sql.slice(s.sql.lastIndexOf(' WHERE ')).includes('slug'))));
+    expect(byId.some((s) => relation(s.sql) === 'links')).toBe(true);
+    // With sequential scans disabled a plan has a Seq Scan only where no index can serve the predicate: a column cast to text.
+    await fileBacked.executeRaw('SET enable_seqscan = off');
+    try {
+      const seq: string[] = [];
+      for (const s of byId) {
+        const plan = (await fileBacked.executeRaw<Record<string, string>>(`EXPLAIN ${s.sql}`, s.params)).map((r) => r['QUERY PLAN']).join('\n');
+        if (/Seq Scan on (links|pages)/.test(plan)) seq.push(s.sql.replace(/^\/\* shadow write preimage \*\/ /, '').slice(0, 160));
+      }
+      expect(seq).toEqual([]);
+    } finally { await fileBacked.executeRaw('SET enable_seqscan = on'); }
+  }, 120_000);
 });

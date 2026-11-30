@@ -17,12 +17,20 @@ export interface StatementHold {
   draining: boolean;
   /** Nested transactions (savepoints) begun through a held view that have not settled, deferred ones included. A sampled write never closes the hold while one is open. */
   nested: number;
+  /** PGLite transactions admitted through a held view (`_dbWork.admit`) that have not settled. Admission is asynchronous (the checkpoint guard awaits the transaction ahead
+   * of it before its BEGIN reaches the driver), so while one is in flight the hold is not idle: a statement sent then is queued behind it, never sent ahead of its BEGIN. */
+  admitted: number;
+  /** True for the first microtasks after a transaction admission was deferred: with sampling off its BEGIN would not have reached the driver yet, so a statement sent
+   * then goes ahead of it, as it would with sampling off (`ADMIT_DISPATCH_MICROTASKS`). */
+  early: boolean;
   idle: Array<() => void>;
 }
 
-export const newHold = (): StatementHold => ({ closed: 0, queue: [], draining: false, nested: 0, idle: [] });
-/** No hold closed and nothing queued or being sent. */
-export const holdIdle = (h: StatementHold): boolean => h.closed === 0 && h.queue.length === 0 && !h.draining;
+export const newHold = (): StatementHold => ({ closed: 0, queue: [], draining: false, nested: 0, admitted: 0, early: false, idle: [] });
+/** No hold closed, nothing queued or being sent, and no admitted transaction in flight. */
+export const holdIdle = (h: StatementHold): boolean => h.closed === 0 && h.queue.length === 0 && !h.draining && h.admitted === 0;
+/** A statement may be sent now: as `holdIdle`, except that an admitted transaction whose BEGIN would not have reached the driver yet with sampling off (`early`) does not hold it. */
+const sendable = (h: StatementHold): boolean => h.closed === 0 && h.queue.length === 0 && !h.draining && (h.admitted === 0 || h.early);
 /** Resolves once the hold is idle. */
 export const whenIdle = (h: StatementHold): Promise<void> => (holdIdle(h) ? Promise.resolve() : new Promise<void>((resolve) => { h.idle.push(resolve); }));
 
@@ -34,6 +42,7 @@ function drain(h: StatementHold): void {
       const item = h.queue.shift()!;
       try { item.send(); } catch { /* the send reports to its own caller */ }
       if (item.pause) { setImmediate(step); return; }
+      if (h.admitted > 0 && !h.early) break; // an admitted transaction is in flight: the rest waits until it settles (`admitOn`), which drains again
     }
     h.draining = false;
     if (holdIdle(h)) for (const resolve of h.idle.splice(0)) resolve();
@@ -65,16 +74,42 @@ export function closeHoldInOrder(h: StatementHold): Promise<() => void> {
 
 /** Sends now when nothing is held or queued ahead of it, else queues the send (in its caller's async context). */
 export function sendOrQueue(h: StatementHold, send: () => void): void {
-  if (holdIdle(h)) { send(); return; }
+  if (sendable(h)) { send(); return; }
   h.queue.push({ send: AsyncResource.bind(send), pause: false });
 }
 
 /** A member that sends statements of its own (a nested transaction, a reserved connection): called now when nothing is held or queued, else called when the hold opens, in order. */
 export function deferOrRun<T>(h: StatementHold, run: () => T, pause = false): T | Promise<Awaited<T>> {
-  if (holdIdle(h)) return run();
+  if (sendable(h)) return run();
   return new Promise<Awaited<T>>((resolve, reject) => {
     h.queue.push({ send: AsyncResource.bind(() => { try { resolve(run() as Awaited<T>); } catch (error) { reject(error); } }), pause });
   });
+}
+
+/**
+ * Microtasks from a deferred `_dbWork.admit` call until, with sampling off, its BEGIN would have reached PGLite (admit's `Promise.resolve().then`, the checkpoint
+ * guard's `await prior` and probe): a statement another caller sends sooner went ahead of the BEGIN with sampling off, so it still does. Measured, not derived:
+ * 3 matches sampling off at every gap of the order sweep in test/shadow-write-order-sweep.test.ts; 2 keeps the newer value at a 1-microtask gap, 4 keeps the
+ * older at 2. A change to PGLite's admission path can move it; that sweep then fails.
+ */
+export const ADMIT_DISPATCH_MICROTASKS = 3;
+/** A PGLite transaction admitted through a held view: counted in `admitted` from the call until it settles, then the hold drains what queued behind it. */
+function admitOn(h: StatementHold, run: () => unknown): unknown {
+  if (!sendable(h) && h.admitted === 0) {
+    h.early = true;
+    let left = ADMIT_DISPATCH_MICROTASKS;
+    const tick = (): void => { if (--left > 0) queueMicrotask(tick); else h.early = false; };
+    queueMicrotask(tick);
+  }
+  const track = (): unknown => {
+    const out = run();
+    if (!out || typeof (out as { then?: unknown }).then !== 'function') return out;
+    h.admitted++;
+    const done = (): void => { h.admitted--; if (h.admitted === 0 && h.closed === 0) drain(h); };
+    (out as Promise<unknown>).then(done, done);
+    return out;
+  };
+  return deferOrRun(h, track);
 }
 
 /** A nested transaction begun through a held view: counted in `nested` from the call until it settles. */
@@ -257,7 +292,7 @@ export function holdFacade<E extends object>(raw: E, holdOf: () => StatementHold
         const work = value as { admit?: Function };
         if (typeof work.admit !== 'function') return value;
         let view = works.get(work);
-        if (!view) { view = new Proxy(work, { get: (t, p) => (p === 'admit' ? (...args: unknown[]) => { const h = ahead(); const run = () => Reflect.apply(work.admit!, t, args); return h ? deferOrRun(h, run) : run(); } : Reflect.get(t, p, t)) }); works.set(work, view); }
+        if (!view) { view = new Proxy(work, { get: (t, p) => (p === 'admit' ? (...args: unknown[]) => { const h = ahead(); const run = () => Reflect.apply(work.admit!, t, args); return h ? admitOn(h, run) : run(); } : Reflect.get(t, p, t)) }); works.set(work, view); }
         return view;
       }
       if (typeof value === 'function' && ROOT_DEFERRED.has(prop)) {
