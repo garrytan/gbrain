@@ -249,9 +249,50 @@ function neverRetried(sql: string): boolean {
 
 type Execute = <R>(sql: string, params?: unknown[]) => Promise<R[]>;
 
-/** A reserved `conn` runner for a callback inside its caller's own transaction: reads and writes run in it, transaction control and changes to its read-only mode are refused. */
+/**
+ * A statement that may still change the read-only mode once it runs, under a name the scan cannot read: any DO block
+ * (it can build a SET with EXECUTE) and any statement that calls set_config (the name can be a parameter, a column or
+ * an expression). These run under keepingReadOnlyMode. A function the statement calls by another name is not covered.
+ */
+function mayChangeTransactionModeAtRunTime(sql: string): boolean {
+  return keywordAt(sql, 0)[0] === 'DO' || /set_config/i.test(sql);
+}
+
+const READ_ONLY_MODE = "SELECT current_setting('transaction_read_only') || '/' || current_setting('default_transaction_read_only') AS mode";
+
+/**
+ * Runs one statement in a savepoint and, if it changed `transaction_read_only` or `default_transaction_read_only`,
+ * rolls back to the savepoint (which restores both) and refuses it with PgliteReservationCallerTransactionError.
+ * A statement that fails leaves the transaction aborted, as it would without the savepoint: the caller's COMMIT then
+ * rolls back, and the caller's own ROLLBACK TO SAVEPOINT still works.
+ */
+async function keepingReadOnlyMode<R>(execute: Execute, sql: string, params?: unknown[]): Promise<R[]> {
+  const mode = async () => JSON.stringify(await execute(READ_ONLY_MODE));
+  const before = await mode();
+  await execute('SAVEPOINT gbrain_conn_read_only_mode');
+  const rows = await execute<R>(sql, params);
+  if (await mode() === before) {
+    await execute('RELEASE SAVEPOINT gbrain_conn_read_only_mode');
+    return rows;
+  }
+  await execute('ROLLBACK TO SAVEPOINT gbrain_conn_read_only_mode');
+  await execute('RELEASE SAVEPOINT gbrain_conn_read_only_mode');
+  throw new PgliteReservationCallerTransactionError();
+}
+
+/**
+ * A reserved `conn` runner for a callback inside its caller's own transaction: reads and writes run in it, transaction
+ * control and changes to its read-only mode are refused, including a change made under a name only known at run time
+ * (keepingReadOnlyMode). Statements run one at a time in call order, so none lands inside another's savepoint.
+ */
 export function inCallerTransaction(execute: Execute): Execute {
-  return (sql, params) => isTransactionControl(sql) || changesTransactionMode(sql) ? Promise.reject(new PgliteReservationCallerTransactionError()) : execute(sql, params);
+  let previous: Promise<unknown> = Promise.resolve();
+  return <R,>(sql: string, params?: unknown[]) => {
+    if (isTransactionControl(sql) || changesTransactionMode(sql)) return Promise.reject(new PgliteReservationCallerTransactionError());
+    const statement = previous.then(() => mayChangeTransactionModeAtRunTime(sql) ? keepingReadOnlyMode<R>(execute, sql, params) : execute<R>(sql, params));
+    previous = statement.catch(() => {});
+    return statement;
+  };
 }
 
 /**

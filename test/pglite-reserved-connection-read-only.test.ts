@@ -159,6 +159,38 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
     expect({ conn, rows }).toEqual({ conn: ['25001'], rows: [] });
   });
 
+  for (const mode of modes.filter(candidate => !candidate.readOnly)) {
+    test(`inside ${mode.name}, a computed setting name cannot switch it to read-only either: conn is refused and the caller keeps both rows`, async () => {
+      const computed: Statement[] = [
+        ['SELECT set_config($1, $2, true)', ['transaction_read_only', 'on']],
+        ["SELECT set_config('transaction_' || 'read_only', 'on', true)"],
+        ["SELECT set_config(E'transaction\\x5fread_only', 'on', true)"],
+        ['SELECT set_config($1, $2, false)', ['default_transaction_read_only', 'on']],
+        ['SELECT set_config(name, value, true) FROM unnest($1::text[], $2::text[]) AS settings(name, value)', [['transaction_read_only'], ['on']]],
+        ["DO $$ BEGIN PERFORM set_config('transaction_' || 'read_only', 'on', true); END $$"],
+        ["/* x */ DO $$ BEGIN EXECUTE 'SET TRANSACTION READ ' || 'ONLY'; END $$"],
+      ];
+      const { conn, write, rows } = await attempt(mode, computed);
+      expect({ conn, write, rows }).toEqual({ conn: computed.map(() => REFUSED), write: 'resolved', rows: [1, 2] });
+      // The session default stays read-write, so the next transaction can still write.
+      expect(await bounded(engine.executeRaw('INSERT INTO ro_guard VALUES (3)'))).toBe('resolved');
+    });
+  }
+
+  for (const mode of modes) {
+    test(`inside ${mode.name}, a setting written by name through set_config on conn stays set for the rest of the transaction`, async () => {
+      const seen: unknown[] = [];
+      await mode.run(async db => {
+        await db.withReservedConnection(async c => {
+          await c.executeRaw('SELECT set_config(name, value, true) FROM unnest($1::text[], $2::text[]) AS settings(name, value)', [['statement_timeout'], ['3000']]);
+          await c.executeRaw("DO $$ BEGIN PERFORM set_config('gbrain.guest_note', 'z', true); END $$");
+          seen.push(...await c.executeRaw("SELECT current_setting('statement_timeout') AS timeout, current_setting('gbrain.guest_note') AS note"));
+        });
+      }).catch(() => {});
+      expect(seen).toEqual([{ timeout: '3s', note: 'z' }]);
+    });
+  }
+
   for (const mode of modes) {
     test(`inside ${mode.name}, the settings gbrain sends on conn still run`, async () => {
       const allowed: Statement[] = [
