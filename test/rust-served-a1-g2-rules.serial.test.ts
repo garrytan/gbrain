@@ -323,6 +323,66 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     expect({ outcome, calls }).toEqual({ outcome: 'AbortError', calls: 1 });
   });
 
+  test('a cancelled private-slug probe in a transaction the caller holds stops before its next batch', async () => {
+    const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
+    const ctrl = new AbortController();
+    let calls = 0;
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      calls += 1;
+      const answer = await orig(...args);
+      // The client cancels after the first batch; the cancel frame reaches the server before the next batch starts.
+      if (calls === 1) { ctrl.abort(); await Bun.sleep(100); }
+      return answer;
+    }) as never);
+    const conn = servedConnectionOf(client) as unknown as Conn;
+    const ref = await asCaller(() => conn.txn('begin', {}), BULK_CLAIM) as string;
+    let outcome: Outcome;
+    try {
+      outcome = await withRequestSignal(ctrl.signal, () => asCaller(() =>
+        settle(conn.request('call', 'readPrivateOnlySlugs', [long, { sourceIds: ['default', ...BULK] }], { txn: ref })), BULK_CLAIM));
+      // A server that keeps reading reaches the next batch at once; one that stopped stays at one call.
+      const until = Date.now() + 1000;
+      while (calls < 2 && Date.now() < until) await Bun.sleep(20);
+    } finally {
+      spy.mockRestore();
+      await asCaller(() => conn.txn('rollback', { txn: ref }), BULK_CLAIM).catch(() => undefined);
+    }
+    expect({ cancelled: outcome.code !== 'ok', calls }).toEqual({ cancelled: true, calls: 1 });
+  });
+
+  test('a private page in the trash answers the private-slug probe as a missing slug does', async () => {
+    // notes/gone is a private page in the trash: with the trash left out it is not a page the caller may read.
+    expect(await both('readPrivateOnlySlugs', [['notes/gone', 'notes/nothing', 'notes/open'], { sourceId: 'default' }], BOUND_DEFAULT, sorted))
+      .toEqual(twice(['notes/gone', 'notes/nothing']));
+  });
+
+  test('the backlinks target check bounds its slug, reads a repeated source once, and batches its pages by bytes', async () => {
+    const ghosts = Array.from({ length: 300 }, (_, i) => `ghost-${i}`);
+    const sizes: number[][] = [];
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      sizes.push([args[0].length, args[0].reduce((n, r) => n + Buffer.byteLength(r.slug, 'utf8'), 0)]);
+      return orig(...args);
+    }) as never);
+    let tooLong: unknown, repeated: unknown, wide: unknown;
+    let repeatedSizes: number[][] = [];
+    try {
+      tooLong = await both('listReferrerTargetSources', ['notes/'.padEnd(4097, 'x'), ['default']], BOUND_DEFAULT, same);
+      repeated = await both('listReferrerTargetSources', ['notes/open', Array(1024).fill('default')], BOUND_DEFAULT, same);
+      repeatedSizes = sizes.splice(0);
+      wide = await both('listReferrerTargetSources', ['notes/'.padEnd(4096, 'x'), ghosts], claim('default', ghosts), same);
+    } finally { spy.mockRestore(); }
+    expect({
+      tooLong, repeated, repeatedSizes: repeatedSizes.map(([n]) => n),
+      wide, batches: sizes.length >= 2 && sizes.every(([n, bytes]) => n <= 1024 && bytes <= 1 << 20),
+    }).toEqual({
+      tooLong: twice('permission_denied:slug_too_long'),
+      repeated: twice(['default']), repeatedSizes: [1, 1],
+      wide: twice([]), batches: true,
+    });
+  });
+
   test('the private-slug probe takes at most 64 slugs and checks the pairs in batches of at most 1024', async () => {
     const slugs = (n: number) => ['notes/open', ...Array.from({ length: n - 2 }, (_, i) => `notes/none-${i}`), 'notes/bulk'];
     const sizes: number[] = [];
