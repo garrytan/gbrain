@@ -130,21 +130,23 @@ export async function countMentionDuePages(engine: Pick<BrainEngine, 'executeRaw
 
 /**
  * How far before its count's own statement time a status row saves `counted_at` (seconds). Coverage adds the due
- * pages written at or after `counted_at` to the saved count, so a page the count could not see (its write
- * transaction began before the count and committed after it, or it was written between the count and the status
- * write) is still added while it is written no earlier than this margin before the count. `updated_at` is
- * `now()`, the start of the writing transaction; the count's snapshot cannot see a transaction that commits after
- * it. Nothing caps a whole transaction: db.ts holds one statement to a 5-minute `statement_timeout` and one idle
- * gap to a 5-minute `idle_in_transaction_session_timeout`, and both are settable. put_page and import write a page
- * in one short transaction, and a retype runs one statement per transaction, so 10 minutes covers a transaction
- * that began up to 10 minutes before the count: one statement held to the 5-minute `statement_timeout` plus 5
- * minutes of work before it, and any multi-statement transaction shorter than that.
- * A page written in the margin that the saved count already holds is counted twice, an over-count that the
- * next pass's scan of that page ends. A transaction older than the margin is not added by coverage; the next
- * pass's full count (no `updated_at` filter) finds the page. The Rust store's `MENTION_COUNT_MARGIN_US`
- * (mention_state.rs) holds the same value.
+ * pages written at or after `counted_at` to the saved count. A page written between the count and the status
+ * write is always added, margin or not (`counted_at` is never later than the count). The margin also reaches a
+ * page whose write transaction began before the count and committed after it: `updated_at` is `now()`, the start
+ * of the writing transaction, and the count's snapshot cannot see that transaction. put_page and import write a
+ * page in one short transaction, so 5 seconds covers a write transaction that was open for up to 5 seconds
+ * across the count.
+ * Two limits, both bounded:
+ * (a) Over-count: a due page written in the 5 seconds before the count that the saved count already holds is
+ *     counted twice (in `pending` and again as written since `counted_at`) until the next pass scans it.
+ * (b) Long-transaction miss: a page whose write transaction was open for more than 5 seconds across the count
+ *     is not added by coverage. The page is not lost: the next mention pass's full count (no `updated_at`
+ *     filter) finds it by its state. On a healthy or idle brain autopilot reaches that pass in about 70 minutes
+ *     at most (a full cycle's drain, every 60 minutes, and a two-interval sleep), and while the active schema
+ *     pack is unavailable, until that is fixed (docs/architecture/key-files/entity-recall.md).
+ * The Rust store's `MENTION_COUNT_MARGIN_US` (mention_state.rs) holds the same value.
  */
-export const MENTION_COUNT_MARGIN_SECONDS = 600;
+export const MENTION_COUNT_MARGIN_SECONDS = 5;
 
 /** `2026-08-10T12:00:00.000123Z`: a time with its microseconds, the text `counted_at` is read and written as. */
 const STATEMENT_TIME_US = `to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;

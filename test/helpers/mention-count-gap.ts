@@ -93,13 +93,16 @@ export const backdatedWriter: LateWriterFactory = engine => ({
   },
 });
 
-/** The seconds a write transaction began before the count: well inside the margin, and well beyond it. */
-export const LONG_TX_WITHIN_S = MENTION_COUNT_MARGIN_SECONDS / 2;
+/**
+ * The whole seconds a write transaction began before the count (the SQL takes `$1::int`): inside the margin, and
+ * beyond it. The clock is the real one, so each keeps seconds of slack from the margin.
+ */
+export const LONG_TX_WITHIN_S = Math.floor(MENTION_COUNT_MARGIN_SECONDS / 2);
 export const LONG_TX_BEYOND_S = MENTION_COUNT_MARGIN_SECONDS * 2;
 
 /** The margin in microseconds, and what the status row saves as `counted_at` for a count taken at COUNT_AT. */
 const MARGIN_US = BigInt(MENTION_COUNT_MARGIN_SECONDS) * 1_000_000n;
-export const SAVED_COUNTED_AT = '2027-01-15T07:50:00.000900Z';
+export const SAVED_COUNTED_AT = '2027-01-15T07:59:55.000900Z';
 
 /** Registers the cases on `engine()`; `longWriter` is how the long-transaction cases write their page. */
 export function defineCountGapCases(engine: () => BrainEngine, longWriter: LateWriterFactory): void {
