@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path';
 import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 import { ADAPTER_DIGESTS_PATH, collectAdapterDigests, renderAdapterDigests } from '../scripts/build-adapter-digests.ts';
 import { ADAPTER_FILE_DIGESTS } from '../src/shadow/adapter-digests.generated.ts';
-import { adapterSourceDigest, computeAdapterVersion, LEGACY_ADAPTER_VERSION, shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
+import { adapterSourceDigest, computeAdapterVersion, LEGACY_ADAPTER_VERSION, ruleTagsDigest, shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
 import { adapterIdentity, capabilitySetHash, ensureEpoch, epochPath, readEpoch, readEpochState, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
 import { SHADOW_RULE_TAGS } from '../src/shadow/rule-tags.ts';
 
@@ -43,7 +43,7 @@ const BASE_TAGS = Object.fromEntries(Object.keys(SHADOW_RULE_TAGS).map((k) => [k
 
 describe('the generated adapter digests', () => {
   test('list every adapter file on disk, with the SHA-256 of its exact bytes, and nothing else', () => {
-    const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts'].sort();
+    const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts'].sort();
     expect(ADAPTER_FILE_DIGESTS.map(([path]) => path)).toEqual(onDisk);
     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the identity under test; each digest must be that file's
     for (const [path, digest] of ADAPTER_FILE_DIGESTS) expect(digest).toBe(createHash('sha256').update(readFileSync(join(ADAPTER_ROOT, path))).digest('hex'));
@@ -53,6 +53,11 @@ describe('the generated adapter digests', () => {
   test('the committed file is exactly what the generator writes (run bun scripts/build-adapter-digests.ts if not)', () => {
     // test-reads-source-ok[generated-artifact]: freshness check of a generated file against its generator
     expect(readFileSync(ADAPTER_DIGESTS_PATH, 'utf8')).toBe(renderAdapterDigests(collectAdapterDigests()));
+  });
+
+  test('the chunk-input and store-error mappings are part of the adapter', () => {
+    const paths = ADAPTER_FILE_DIGESTS.map(([path]) => path);
+    expect(paths.includes('chunk-input.ts') && paths.includes('store-errors.ts')).toBe(true);
   });
 
   test('a store-members file missing from the digest list changes the adapter digest', () => {
@@ -98,7 +103,7 @@ describe('the computed adapter version', () => {
 
 describe('a shadow from the last hand-numbered build', () => {
   test('keeps its epoch while the adapter source and rule tags are that build\'s, and re-epochs on the first change', () => {
-    const legacy = { version: 9, sourceDigest: adapterSourceDigest(FAKE_SOURCES) };
+    const legacy = { version: 9, sourceDigest: adapterSourceDigest(FAKE_SOURCES), ruleTagsDigest: ruleTagsDigest(BASE_TAGS) };
     expect(computeAdapterVersion(FAKE_SOURCES, BASE_TAGS, legacy)).toBe('9');
     const dir = tmp();
     // The epoch a build with the hand-typed number wrote.
@@ -109,6 +114,19 @@ describe('a shadow from the last hand-numbered build', () => {
     expect(ensureEpoch(dir, inputs(adapterIdentity(1, '3', tagged)), STARTED + 2).epoch_id).not.toBe(old.epoch_id);
     const edited = computeAdapterVersion([FAKE_SOURCES[0], ['store-members/pages.ts', sha('export const b = 4;\n')]], BASE_TAGS, legacy);
     expect(edited).toMatch(/^-[0-9a-f]{16}\.rules-[0-9a-f]{8}$/);
+  });
+
+  test('a removed or renamed rule area is a change, not a kept epoch', () => {
+    const legacy = { version: 9, sourceDigest: adapterSourceDigest(FAKE_SOURCES), ruleTagsDigest: ruleTagsDigest(BASE_TAGS) };
+    const { privacy: _dropped, ...withoutPrivacy } = BASE_TAGS;
+    const renamed = { ...withoutPrivacy, privacy_rules: 'base' };
+    for (const tags of [withoutPrivacy, renamed, { ...BASE_TAGS, extra_area: 'base' }]) {
+      expect(computeAdapterVersion(FAKE_SOURCES, tags, legacy)).toMatch(/^-[0-9a-f]{16}\.rules-[0-9a-f]{8}$/);
+    }
+  });
+
+  test('the committed rule tags are still the tags the legacy build had', () => {
+    expect(ruleTagsDigest(BASE_TAGS)).toBe(LEGACY_ADAPTER_VERSION.ruleTagsDigest);
   });
 
   test('the legacy pin is a full SHA-256 and a whole number', () => {
@@ -167,7 +185,7 @@ describe('parallel branches', () => {
   /** A repository holding a copy of the shadow identity modules, the digest generator and the adapter files, at their real paths. */
   const repo = (): string => {
     const root = tmp();
-    for (const rel of ['src/shadow/adapter-identity.ts', 'src/shadow/adapter-digests.generated.ts', 'src/shadow/rule-tags.ts', 'scripts/build-adapter-digests.ts', 'src/core/rust-engine/members.ts', 'src/core/rust-engine/store-codec.ts', 'src/core/rust-engine/store-members']) {
+    for (const rel of ['src/shadow/adapter-identity.ts', 'src/shadow/adapter-digests.generated.ts', 'src/shadow/rule-tags.ts', 'scripts/build-adapter-digests.ts', 'src/core/rust-engine/members.ts', 'src/core/rust-engine/store-codec.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts', 'src/core/rust-engine/store-members']) {
       cpSync(join(REPO, rel), join(root, rel), { recursive: true });
     }
     git(root, 'init', '-q', '-b', 'main');
@@ -198,7 +216,7 @@ describe('parallel branches', () => {
   };
   const mergeClean = (root: string, a: string, b: string): void => {
     git(root, 'checkout', '-q', a);
-    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '--no-edit', '-q', b], { cwd: root, encoding: 'utf8' });
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '--no-ff', '--no-edit', '-q', b], { cwd: root, encoding: 'utf8' });
     expect({ status: r.status, conflicts: git(root, 'diff', '--name-only', '--diff-filter=U') }).toEqual({ status: 0, conflicts: '' });
   };
 
@@ -214,6 +232,23 @@ describe('parallel branches', () => {
     const merge = git(root, 'rev-parse', 'HEAD');
     const versions = [...parents, merge].map((sha) => versionAt(root, sha));
     expect(new Set(versions).size).toBe(4);
+  }, 60_000);
+
+  test('a CRLF checkout of the adapter files gets the same digests, and the generated file still checks clean', () => {
+    const root = repo();
+    const toCrlf = (rel: string): void => { const p = join(root, rel); writeFileSync(p, readFileSync(p, 'utf8').replace(/\r?\n/g, '\r\n')); };
+    for (const rel of ['src/core/rust-engine/members.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-members/pages.ts', 'src/shadow/adapter-digests.generated.ts']) toCrlf(rel);
+    expect(collectAdapterDigests(root)).toEqual(collectAdapterDigests());
+    expect(regenerate(root, true)).toBe(0);
+  }, 60_000);
+
+  test('an edit to chunk-input.ts or store-errors.ts is caught as stale, like any other adapter file', () => {
+    for (const rel of ['src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts']) {
+      const root = repo();
+      expect(regenerate(root, true)).toBe(0);
+      edit(root, rel, '\n', '\n// unregenerated change\n');
+      expect(regenerate(root, true)).toBe(1);
+    }
   }, 60_000);
 
   test('an adapter edit committed without regenerating the digests is caught', () => {

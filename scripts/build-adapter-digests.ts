@@ -10,7 +10,11 @@
  * code and as text (the text import or the code import loses its exports), and a compiled binary has no source files on
  * disk. One line per file, with a blank line between entries, so two branches that change different adapter files
  * change different, non-adjacent lines and merge with no conflict. Two branches that change the same adapter file
- * conflict here; regenerate after resolving the source.
+ * conflict here; regenerate after resolving the source. Two branches that each ADD a file can also conflict here when
+ * both names sort into the same gap; regenerate that too (the table is always rebuilt from the files on disk).
+ *
+ * Line endings do not count: a CRLF checkout (git `core.autocrlf=true`) gets the same digests as an LF one.
+ * `bun run build` runs `--check` first, so a binary cannot be built with a stale table.
  */
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -19,12 +23,15 @@ import { join, relative } from 'node:path';
 const REPO = join(import.meta.dir, '..');
 export const ADAPTER_DIGESTS_PATH = join(REPO, 'src', 'shadow', 'adapter-digests.generated.ts');
 
+const lf = (text: string): string => text.replace(/\r\n/g, '\n');
+
 /** The adapter files under `<root>/src/core/rust-engine`, as [path relative to that directory, sha256 hex], in path order. */
 export function collectAdapterDigests(root: string = REPO): Array<[string, string]> {
   const base = join(root, 'src', 'core', 'rust-engine');
   const members = readdirSync(join(base, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`);
-  const paths = [...members, 'store-codec.ts', 'members.ts'].sort();
-  return paths.map((p) => [p, createHash('sha256').update(readFileSync(join(base, p))).digest('hex')]);
+  // chunk-input.ts picks the embedding model written with each chunk; store-errors.ts maps native rejections to engine errors.
+  const paths = [...members, 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts'].sort();
+  return paths.map((p) => [p, createHash('sha256').update(lf(readFileSync(join(base, p), 'utf8'))).digest('hex')]);
 }
 
 export function renderAdapterDigests(entries: ReadonlyArray<readonly [string, string]>): string {
@@ -45,7 +52,7 @@ if (import.meta.main) {
   if (process.argv.includes('--check')) {
     let current = '';
     try { current = readFileSync(ADAPTER_DIGESTS_PATH, 'utf8'); } catch { /* missing */ }
-    if (current !== fresh) {
+    if (lf(current) !== fresh) {
       console.error(`${rel} is stale (an adapter file changed). Run: bun scripts/build-adapter-digests.ts`);
       process.exit(1);
     }

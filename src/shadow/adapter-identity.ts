@@ -4,7 +4,7 @@
  *
  * It is a SHA-256 prefix over two things, so nobody edits a shared number by hand:
  * - the adapter files: one SHA-256 per file that turns the Rust store's answers into engine results
- *   (adapter-digests.generated.ts, written by scripts/build-adapter-digests.ts and checked by the tests and
+ *   (the store members, the codec, the chunk-input and store-error mappings; adapter-digests.generated.ts, written by scripts/build-adapter-digests.ts and checked by the tests and
  *   `bun run verify`). Any byte that changes in one of those files changes the version.
  * - the rule tags (rule-tags.ts): a manual reset for a change to a comparison rule that touches no adapter file.
  *
@@ -16,12 +16,13 @@ import { ADAPTER_FILE_DIGESTS } from './adapter-digests.generated.ts';
 import { SHADOW_RULE_TAGS } from './rule-tags.ts';
 
 /**
- * The last hand-numbered adapter version and the adapter digest of the files it was pinned to. While the adapter digest
- * and the rule tags are still exactly that build's (every tag 'base'), the version stays the old number, so a shadow that
+ * The last hand-numbered adapter version, the adapter digest of the files it was pinned to and the digest of the rule
+ * tags as they stood then (every tag 'base'). While the adapter digest and the rule tags are still exactly that build's
+ * (a removed or renamed area counts as a change, not just a changed tag), the version stays the old number, so a shadow that
  * started under that number keeps its evidence epoch through this change. The first change to an adapter file or to a
  * rule tag moves the version to the computed form. Once that has happened on master, this is dead and can be removed.
  */
-export const LEGACY_ADAPTER_VERSION = { version: 47, sourceDigest: '2d38ac0667d0cdfc034c92c7022c5028919eb58687c1fd8bc9fe1fb6b6689cf2' } as const;
+export const LEGACY_ADAPTER_VERSION = { version: 47, sourceDigest: '42deb883d22eb07585c420509da89d69111097e1d7fcc41769cd825629cc986e', ruleTagsDigest: 'c7d89be875ec2f0555cc93e67ef2381b1b5216d8e8a50664ac87eaebfae00655' } as const;
 
 const byPath = (a: readonly [string, string], b: readonly [string, string]): number => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
 
@@ -44,11 +45,10 @@ export function ruleTagsDigest(tags: Readonly<Record<string, string>> = SHADOW_R
 export function computeAdapterVersion(
   digests: ReadonlyArray<readonly [string, string]> = ADAPTER_FILE_DIGESTS,
   tags: Readonly<Record<string, string>> = SHADOW_RULE_TAGS,
-  legacy: { readonly version: number; readonly sourceDigest: string } = LEGACY_ADAPTER_VERSION,
+  legacy: { readonly version: number; readonly sourceDigest: string; readonly ruleTagsDigest: string } = LEGACY_ADAPTER_VERSION,
 ): string {
   const source = adapterSourceDigest(digests);
-  const untouched = Object.values(tags).every((t) => t === 'base');
-  if (source === legacy.sourceDigest && untouched) return String(legacy.version);
+  if (source === legacy.sourceDigest && ruleTagsDigest(tags) === legacy.ruleTagsDigest) return String(legacy.version);
   return `-${source.slice(0, 16)}.rules-${ruleTagsDigest(tags).slice(0, 8)}`;
 }
 

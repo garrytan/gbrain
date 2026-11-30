@@ -3,9 +3,13 @@
 // One SHA-256 per shadow adapter file; src/shadow/adapter-identity.ts turns them into the shadow adapter version.
 
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
+  ['chunk-input.ts', 'ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5'],
+
   ['members.ts', '11aa3d97b6bda31d74fe444b31b3051dca4d48fdae6c4907b38ab7af3619b403'],
 
   ['store-codec.ts', 'dca5860d780151219d1c0f00ce42d0ed2845f9d84f4b2a5194e76b2ce0c8b9a5'],
+
+  ['store-errors.ts', 'a7025f8aff25fd3539a1a553f51b822530f85bbb0b76fd96bbe9fe96260aea1f'],
 
   ['store-members/aliases.ts', 'ee86c3b6edabb6813fc556d3a3ca76a14c6afff4cf10c73a6e41d6aae29ce2e4'],
 

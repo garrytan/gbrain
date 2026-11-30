@@ -56,7 +56,7 @@ never a pass. With no shadow running, every criterion is `missing`.
 **What opens a new evidence epoch.** Every count below belongs to one evidence epoch: the seed, the Rust addon's SHA-256,
 the comparator version, the adapter version, the capability set and the readiness policy hash. A change to any of them
 opens a new epoch, and every count, including the days of criterion 1, starts again from zero. The adapter version is
-computed from the SHA-256 of each TS adapter file (`src/core/rust-engine/store-members/`, `store-codec.ts` and `members.ts`)
+computed from the SHA-256 of each TS adapter file (`src/core/rust-engine/store-members/`, `store-codec.ts`, `members.ts`, `chunk-input.ts` and `store-errors.ts`)
 and from the shadow rule tags (`src/shadow/rule-tags.ts`), so an upgrade that changes neither keeps the epoch. The upgrade
 from the last build with a hand-typed adapter version to the first build that computes it keeps the epoch too, when
 neither the adapter files nor the rule tags changed between them.
