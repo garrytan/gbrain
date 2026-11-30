@@ -44,6 +44,8 @@ export const SHADOW_HEARTBEAT_MS = 5_000;
 /** After input ends the child drains, writes its evidence and exits; past this it flushes what it has and exits anyway (the parent's own kill timer dies with the parent). */
 export const SHADOW_CHILD_EXIT_DEADLINE_MS = 30_000;
 export { SHADOW_CHILD_EXIT_OPEN_TIMEOUT, SHADOW_CHILD_OPEN_DEADLINE_MS } from './child-exit.ts';
+/** Bytes of input lines the child holds while its store opens (it reads from the start, to see the parent leave); past it the child stops reading and the pipe backs up to the serving process, which sheds mirrored reads. */
+export const SHADOW_CHILD_EARLY_INPUT_BYTES = 4 * 1024 * 1024;
 /** Timed-out calls that may still be running at once; past it new reads are shed and the heartbeat stops, so the supervisor restarts the child. */
 export const SHADOW_CHILD_STALL_LIMIT = 4;
 /** Private relation_dirty rows a child keeps for the next flush after their append failed; past it the oldest are dropped. */
@@ -370,7 +372,26 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const epochNow = childEpoch(shadowDir, deps, load, deleted, isClient, now);
   const curEpoch = (): string | null => epochNow()?.epoch_id ?? null;
   const recordRustError = internalErrorRecorder(shadowDir, () => epochNow()?.epoch_id ?? null, now);
+  // Input is read from here on, not from the end of the open: an end of input during a long open means the serving process is gone (a short-lived CLI), and this child must not hold the store for hours.
+  // Lines read before the open ends wait here (bounded: past the bound the child stops reading and the pipe backs up) and are handled in order once the engine is open.
+  const rl = createInterface({ input: deps.input, crlfDelay: Infinity });
+  const early: string[] = []; let earlyBytes = 0;
+  let live: ((line: string) => void) | null = null;
+  let inputEnded = false; let onInputEnd = (): void => {};
+  rl.on('line', (line) => {
+    if (live) { live(line); return; }
+    early.push(line); earlyBytes += line.length;
+    if (earlyBytes > SHADOW_CHILD_EARLY_INPUT_BYTES) rl.pause();
+  });
+  rl.once('close', () => { inputEnded = true; onInputEnd(); });
+  let orphaned = false;
+  let orphanTimer: ReturnType<typeof setTimeout> | null = null;
+  if (deps.exit) {
+    onInputEnd = () => { orphanTimer = setTimeout(() => { orphaned = true; deps.exit!(SHADOW_CHILD_EXIT_OPEN_TIMEOUT); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS); };
+  }
   const opened = await openWithHeartbeat(() => openRustStore(shadowDir, deps, load, deleted, recordRustError), deps);
+  onInputEnd = () => {}; if (orphanTimer) { clearTimeout(orphanTimer); orphanTimer = null; }
+  if (orphaned) { await opened.engine?.disconnect().catch(() => {}); return 0; } // the open ended after the child gave up at its shutdown deadline: it serves nothing
   if (opened.openTimedOut) { deps.exit?.(SHADOW_CHILD_EXIT_OPEN_TIMEOUT); return 0; } // the exit status is the signal: it needs no pipe and no file
   engine = opened.engine;
   unavailable = opened.unavailable;
@@ -602,21 +623,27 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
 
   let receivedQualifying = 0; // the part of `received` that is page and link writes, counted from the same bytes as the serving process counted it (write-compare.ts sampleQualifyingWeight)
   let received = 0; // write samples read from the pipe, whole lines only (a line the exit of the serving process cut short is not one)
-  const rl = createInterface({ input: deps.input, crlfDelay: Infinity });
-  for await (const line of rl) {
-    if (!line) continue;
+  const onLine = (line: string): void => {
+    if (!line) return;
     let event: { t?: string; counters?: MirrorCounters; pid?: number; dropped?: number; id?: unknown };
-    try { event = JSON.parse(line); } catch { const w = sampleWeight(`${line}\n`); if (w > 0) { const q = sampleQualifyingWeight(`${line}\n`); received += w; receivedQualifying += q; writes.unreadable(w, q); } continue; } // a write line that cannot be read still stands for the samples its text states: settled once, as `uncomparable`
-    if (event.t === 'apply' || event.t === 'watermark' || event.t === 'depth' || event.t === 'rpc' || event.t === 'seal') { follow.handle(event as FollowEvent); continue; }
-    if (event.t === 'cancel') { follow.cancel(event.id); continue; } // at once, never through the queue: behind the call it cancels it would change nothing
-    if (event.t === 'answer') { ask.answer(event as never); continue; }
-    if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
-    if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }
-    if (event.t !== 'read' || paused) continue;
-    if (pending.length >= SHADOW_CHILD_QUEUE_BOUND) { summary.child_shed++; continue; }
+    try { event = JSON.parse(line); } catch { const w = sampleWeight(`${line}\n`); if (w > 0) { const q = sampleQualifyingWeight(`${line}\n`); received += w; receivedQualifying += q; writes.unreadable(w, q); } return; } // a write line that cannot be read still stands for the samples its text states: settled once, as `uncomparable`
+    if (event.t === 'apply' || event.t === 'watermark' || event.t === 'depth' || event.t === 'rpc' || event.t === 'seal') { follow.handle(event as FollowEvent); return; }
+    if (event.t === 'cancel') { follow.cancel(event.id); return; } // at once, never through the queue: behind the call it cancels it would change nothing
+    if (event.t === 'answer') { ask.answer(event as never); return; }
+    if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); return; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
+    if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; return; }
+    if (event.t !== 'read' || paused) return;
+    if (pending.length >= SHADOW_CHILD_QUEUE_BOUND) { summary.child_shed++; return; }
     pending.push(event as ReadEvent);
     void drain();
-  }
+  };
+  // Handle what was read during the open, in order, then follow the live input; an error in a handler ends the child's run as it did when the lines were read in a loop here.
+  for (const line of early.splice(0)) onLine(line);
+  await new Promise<void>((resolve, reject) => {
+    live = (line) => { try { onLine(line); } catch (error) { reject(error); } };
+    if (inputEnded) resolve(); else onInputEnd = resolve;
+    rl.resume();
+  });
   if (deps.exit) {
     const timer = setTimeout(() => { summary.child_shed += pending.length; writes.abandon(); flush(true); deps.exit!(0); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS);
     (timer as { unref?: () => void }).unref?.();

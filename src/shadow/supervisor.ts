@@ -125,6 +125,8 @@ export class ShadowSupervisor implements MirrorTransport {
   /** Lines handed to the pipe whose write callback has not fired (flow control and the drain wait only: Bun fires a callback before and after the bytes are really in the kernel pipe, so it never says what the child received). */
   private readonly flight = new Set<{ bytes: number; weight: number }>();
   private sampleBytes = 0;
+  /** Bytes of every line in `flight` (lines of every kind; `sampleBytes` is the part that is write samples), so a child that is not reading yet (a slow store open) cannot make the serving process hold mirrored reads without bound. */
+  private flightBytes = 0;
   /** Lines accepted but not yet handed to the pipe, in order: a sample waits here for its owed record (and every line behind it, so order holds). */
   private staged: Array<{ line: string; entry: { bytes: number; weight: number } }> = [];
   private stagedBytes = 0;
@@ -188,15 +190,17 @@ export class ShadowSupervisor implements MirrorTransport {
     if (!stdin || stdin.destroyed || !stdin.writable) return false;
     if (stdin.writableLength > this.o.maxBufferedBytes) return false;
     // Under Bun `writableLength` reads 0 and `drain` never fires while megabytes are queued, so the pipe is watched through the write callbacks. A write sample over the budget of samples still in
-    // the pipe is refused (the caller counts it `send_shed`); `write()` returning false is "queued", not "refused". Other lines (reads, follower lines, answers) are never refused for size.
+    // the pipe is refused (the caller counts it `send_shed`); `write()` returning false is "queued", not "refused". Other lines (follower lines, answers) are never refused for size; a mirrored read is, once the pipe holds more than the budget in lines that are not write samples.
     const weight = sampleWeight(line);
     if (weight > 0 && this.closing) return false; // a close is in doubt: the accepted count is fixed until one is durable; the refused sample is counted `send_shed` by the caller, like one the pipe refused
     if (weight > 0 && this.sampleBytes > this.o.maxBufferedBytes) return false;
+    // A mirrored read is a sample of the primary's traffic, never owed: once the pipe holds more than the budget in lines that are not write samples (a child that is still opening its store reads nothing, yet heartbeats, so the watchdog never clears it) the caller sheds it.
+    if (weight === 0 && this.flightBytes - this.sampleBytes > this.o.maxBufferedBytes && line.startsWith('{"t":"read"')) return false;
     // Lines wait behind a staged one, whatever they are, so order holds; behind a failing owed write that wait is bounded for lines of every kind, not for samples alone.
     if (this.staged.length > 0 && this.stagedBytes > this.o.maxStagedBytes) return false;
     const entry = { bytes: line.length, weight };
     if (weight === 0 && this.staged.length === 0) {
-      this.flight.add(entry);
+      this.flight.add(entry); this.flightBytes += entry.bytes;
       try { stdin.write(line, () => this.forget(entry)); } catch { this.forget(entry); return false; }
       return true;
     }
@@ -207,7 +211,7 @@ export class ShadowSupervisor implements MirrorTransport {
       if (this.windowOpen) windowed = true;
       else if (this.staged.length === 0 && !this.retryTimer && !this.closedRecord && !this.childExited) { if (!this.openWindow()) return false; windowed = true; }
     }
-    this.flight.add(entry); if (weight > 0) this.sampleBytes += entry.bytes;
+    this.flight.add(entry); this.flightBytes += entry.bytes; if (weight > 0) this.sampleBytes += entry.bytes;
     this.staged.push({ line, entry }); this.stagedBytes += line.length;
     this.acceptedWeight += weight; this.acceptedQualifying += sampleQualifyingWeight(line);
     if (!windowed) { if (weight === 0 && this.windowOpen) return true; this.scheduleFlush(); return true; } // a line that is no sample waits behind the window's samples for its close (order holds)
@@ -405,6 +409,7 @@ export class ShadowSupervisor implements MirrorTransport {
 
   private forget(entry: { bytes: number; weight: number }): void {
     if (!this.flight.delete(entry)) return;
+    this.flightBytes -= entry.bytes;
     if (entry.weight > 0) this.sampleBytes -= entry.bytes;
     if (this.flight.size === 0) for (const wake of [...this.drainWaiters]) wake();
   }

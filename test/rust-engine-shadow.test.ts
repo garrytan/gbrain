@@ -1227,6 +1227,24 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     h.done();
   });
 
+  test('a child that never reads (a slow open): mirrored reads are shed once the bytes in the pipe reach the bound, answers and follower lines are still accepted, and reads flow again when the pipe drains', async () => {
+    const h = harness({ maxBufferedBytes: 1_000 });
+    const read = (i: number): string => `{"t":"read","id":${i},"pad":"${'r'.repeat(80)}"}\n`; // 100 bytes
+    let accepted = 0; let refused = 0;
+    for (let i = 0; i < 500; i++) { if (h.sup.send(read(i))) accepted++; else refused++; } // 50 KB of reads offered, at once and over time
+    expect(accepted).toBeLessThanOrEqual(11); // the bound (1,000 bytes) plus the one line that crossed it
+    expect(refused).toBe(500 - accepted);
+    const held = h.children[0]!.held.reduce((n, x) => n + x.line.length, 0);
+    expect(held).toBeLessThanOrEqual(1_100);
+    expect(h.sup.send(read(999))).toBe(false); // still shed
+    expect(h.sup.send('{"t":"answer","id":1,"ok":true}\n')).toBe(true); // an answer to the child's own request is never refused for size
+    expect(h.sup.send('{"t":"apply","n":1}\n')).toBe(true); // nor is a follower line
+    expect(h.sup.send(read(1_000))).toBe(false);
+    h.children[0]!.flush(); // the child read what was in the pipe
+    expect(h.sup.send(read(1_001))).toBe(true);
+    h.done();
+  });
+
   test('a line whose write throws at the flush is still owed (the record was written first): the child books it lost; it was accepted, not refused', async () => {
     const h = harness();
     h.sup.send(sample(0));

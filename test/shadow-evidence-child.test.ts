@@ -840,12 +840,11 @@ describe('the store open: heartbeats and its own deadline', () => {
     const done = runShadowChild(dir, {
       input, writeControl: b.write, ...BASE, heartbeatMs: 20, exitDeadlineMs: 60, exit: (c) => { exits.push(c); },
       openEngine: () => ({
-        connect: async () => { await sleep(300); beatsBeforeOpen = hb(b.lines); opened = true; }, // 300 ms: five times the exit-drain deadline above
+        connect: async () => { await sleep(300); beatsBeforeOpen = hb(b.lines); opened = true; input.end(); }, // 300 ms: five times the exit-drain deadline above; the parent stays until the open is done (input that closes during the open starts the deadline, see below)
         disconnect: async () => {}, getPage: async () => ({ slug: 'a' }),
       }) as never,
     });
     input.write(read('getPage', ['a'], { slug: 'a' }));
-    input.end();
     await done;
     expect(opened).toBe(true);
     expect(beatsBeforeOpen).toBeGreaterThanOrEqual(3);
@@ -875,6 +874,27 @@ describe('the store open: heartbeats and its own deadline', () => {
     await sleep(20);
     expect(disconnected).toBe(1);
     expect(exits).toEqual([OPEN_TIMEOUT]);
+  });
+
+  test('input that closes during a slow open (the parent is gone): the exit deadline starts then, and the child exits with the reserved status near it, long before the open ends', async () => {
+    const dir = seeded();
+    const exits: Array<{ code: number; at: number }> = [];
+    let finishOpen = (): void => {}; let disconnected = 0;
+    const input = new PassThrough();
+    const started = performance.now();
+    const done = runShadowChild(dir, {
+      input, writeControl: () => {}, ...BASE, heartbeatMs: 20, openDeadlineMs: 5_000, exitDeadlineMs: 35, exit: (c) => { exits.push({ code: c, at: performance.now() - started }); },
+      openEngine: () => ({ connect: () => new Promise<void>((r) => { finishOpen = r; }), disconnect: async () => { disconnected++; } }) as never,
+    });
+    input.end(); // the short-lived parent is gone while the store is still opening
+    // gstack-timing-ok: the contract is that the exit comes at the shutdown deadline, not at the end of a long open; the open here is held until the test releases it, so only the 35 ms deadline can end the child
+    await sleep(250);
+    expect(exits.map((e) => e.code)).toEqual([OPEN_TIMEOUT]);
+    expect(exits[0]!.at).toBeLessThan(200);
+    finishOpen(); // the open ends late: the child closes the store and returns without serving
+    await done;
+    expect(disconnected).toBe(1);
+    expect(exits).toHaveLength(1);
   });
 
   test('the signal does not need the fault file: an unwritable shadow directory still ends the child with the reserved status', async () => {
