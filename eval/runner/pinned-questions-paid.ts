@@ -50,6 +50,7 @@ import { PaidArmRefusal, requirePaidArm } from './paid-arm.ts';
 import { ProbeAccounting } from './probe-accounting.ts';
 import { KEY_PATTERNS } from './q1/secret-scan.ts';
 import { comparisonFamily, pairedComparison } from './pinned-questions-stats.ts';
+import { cohenKappa as kappaOf } from './stats/agreement.ts';
 import { BENCHMARK_VERSION, RECEIPT_SCHEMA_VERSION, noModelSpend, sourceTreeIdentity, writeReceipt, type Receipt } from './receipt.ts';
 import {
   CLAIMS, DEV_SEEDS, PINNED_QUESTIONS_GENERATOR_VERSION, generatePinnedQuestionsWorld,
@@ -329,12 +330,9 @@ export interface PaidRow {
 
 /** Cohen's kappa for two binary raters from the 2x2 table; null when chance agreement is total. */
 export function cohenKappa(t: { both: number; judge_only: number; rule_only: number; neither: number }): number | null {
-  const n = t.both + t.judge_only + t.rule_only + t.neither;
-  if (n === 0) return null;
-  const po = (t.both + t.neither) / n;
-  const pj = (t.both + t.judge_only) / n, pr = (t.both + t.rule_only) / n;
-  const pe = pj * pr + (1 - pj) * (1 - pr);
-  return pe === 1 ? null : (po - pe) / (1 - pe);
+  const rows = [[t.both, true, true], [t.judge_only, true, false], [t.rule_only, false, true], [t.neither, false, false]] as const;
+  const pairs = rows.flatMap(([count, judge, rule]) => Array.from({ length: count }, () => [judge, rule] as const));
+  return kappaOf(pairs.map(([judge]) => judge), pairs.map(([, rule]) => rule)).kappa;
 }
 
 export interface Agreement { n: number; excluded_ambiguous: number; excluded_no_judge: number; both: number; judge_only: number; rule_only: number; neither: number; agreement: number | null; kappa: number | null }

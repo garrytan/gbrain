@@ -14,6 +14,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { sha256 } from './manifest.ts';
+import { cohenKappa, passesKappa, type KappaRefusal } from '../stats/agreement.ts';
 import { BatchLane, type StoredResult } from './submit.ts';
 import {
   HALF, MEMORIES, PARTICLE, READERS, STATE_DIR, MANIFEST_DIR, crossJudge, judgeArmId, loadFrozen, readJsonl, redisVerdict, strictVerdict,
@@ -121,14 +122,15 @@ export function interimDecision(z: number): { decision: 'stop-difference' | 'sto
   return { decision: 'continue', conditional_power: cp };
 }
 
-/** Cohen's kappa for two binary raters, with the confusion matrix and raw agreement beside it. */
-export function kappa(pairs: [0 | 1, 0 | 1][]): { n: number; kappa: number; agreement: number; matrix: { yy: number; yn: number; ny: number; nn: number } } {
+/**
+ * Cohen's kappa for two binary raters (label first), with the confusion matrix and raw agreement beside it. Both
+ * classes must appear among the labels, and a single-class set has no kappa, so neither can pass the gate.
+ */
+export function kappa(pairs: [0 | 1, 0 | 1][]): { n: number; kappa: number | null; agreement: number | null; refusal: KappaRefusal | null; matrix: { yy: number; yn: number; ny: number; nn: number } } {
   const m = { yy: 0, yn: 0, ny: 0, nn: 0 };
   for (const [x, y] of pairs) m[x ? (y ? 'yy' : 'yn') : (y ? 'ny' : 'nn')]++;
-  const n = pairs.length;
-  const po = (m.yy + m.nn) / n;
-  const pe = ((m.yy + m.yn) * (m.yy + m.ny) + (m.nn + m.ny) * (m.nn + m.yn)) / (n * n);
-  return { n, kappa: pe === 1 ? 1 : (po - pe) / (1 - pe), agreement: po, matrix: m };
+  const k = cohenKappa(pairs.map(([x]) => x), pairs.map(([, y]) => y), { classes: [1, 0], minPerClass: 1 });
+  return { n: k.n, kappa: k.kappa, agreement: k.po, refusal: k.refusal, matrix: m };
 }
 
 /** Redis's task-averaged accuracy (vendored compute_metrics): the mean over question types of each type's accuracy, counting only parsed verdicts. */
@@ -284,7 +286,7 @@ async function main(argv: string[]) {
       const unparsable = (verdicts.length - parsed.length) / verdicts.length;
       report[judge] = {
         controls: { ...controlsK, items: verdicts.length, unparsable_share: unparsable }, real: realK && { ...realK, labels_unparsable: labelled.length - real.length },
-        passes: controlsK.n >= 40 && controlsK.kappa >= 0.6 && !!realK && realK.n >= 40 && realK.kappa >= 0.6 && unparsable <= 0.01,
+        passes: controlsK.n >= 40 && passesKappa(controlsK, 0.6) && !!realK && realK.n >= 40 && passesKappa(realK, 0.6) && unparsable <= 0.01,
       };
     }
     write(out, 'judge-check.json', report);

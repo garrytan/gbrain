@@ -55,6 +55,7 @@ import { metering, onSlot, type MeterLine } from '../q1/cell.ts';
 import { PER_READER_JUDGE_SETTINGS } from '../q1/cells/definitions.ts';
 import { loadRS1Manifest, rs1JudgeOf } from '../q1/cells/rs1.ts';
 import { openRereadLease } from '../q1/reread-cell.ts';
+import { cohenKappa as kappaOf, weightedKappa as weightedKappaOf } from '../stats/agreement.ts';
 import { seededRandom } from '../stats/paired.ts';
 
 export const JUDGE_CHECK_SCHEMA = 'gbrain-evals/rs1-judge-check/v1';
@@ -241,31 +242,11 @@ export function buildPool(questions: readonly MemoryQuestion[], real: readonly R
 
 // ─── Agreement statistics ────────────────────────────────────────────
 
-/** Cohen's kappa on paired pass/fail labels with its large-sample 95% interval; null when there are none or chance agreement is 1. */
-export function cohenKappa(a: readonly boolean[], b: readonly boolean[]): { kappa: number | null; n: number; po: number | null; ci95: [number, number] | null } {
-  const n = a.length;
-  if (!n) return { kappa: null, n, po: null, ci95: null };
-  const po = a.filter((x, i) => x === b[i]).length / n;
-  const pa = a.filter(Boolean).length / n, pb = b.filter(Boolean).length / n;
-  const pe = pa * pb + (1 - pa) * (1 - pb);
-  if (pe >= 1) return { kappa: null, n, po, ci95: null };
-  const kappa = (po - pe) / (1 - pe);
-  const se = Math.sqrt(po * (1 - po) / (n * (1 - pe) ** 2));
-  return { kappa, n, po, ci95: [kappa - 1.959964 * se, kappa + 1.959964 * se] };
-}
+/** Cohen's kappa on paired pass/fail labels with its large-sample 95% interval; null when there are none or both raters use one class. */
+export const cohenKappa = (a: readonly boolean[], b: readonly boolean[]) => kappaOf(a, b);
 
 /** Linearly weighted kappa on the 0, 0.5 and 1 scale. */
-export function weightedKappa(a: readonly number[], b: readonly number[], cats: readonly number[] = [0, 0.5, 1]): number | null {
-  const n = a.length, k = cats.length;
-  if (!n) return null;
-  const w = (i: number, j: number) => 1 - Math.abs(i - j) / (k - 1);
-  const obs = cats.map(() => cats.map(() => 0));
-  a.forEach((x, t) => { obs[cats.indexOf(x)][cats.indexOf(b[t])] += 1 / n; });
-  const ra = obs.map(r => r.reduce((s, v) => s + v, 0)), cb = cats.map((_, j) => obs.reduce((s, r) => s + r[j], 0));
-  let po = 0, pe = 0;
-  for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) { po += w(i, j) * obs[i][j]; pe += w(i, j) * ra[i] * cb[j]; }
-  return pe >= 1 ? null : (po - pe) / (1 - pe);
-}
+export const weightedKappa = (a: readonly number[], b: readonly number[], cats: readonly number[] = [0, 0.5, 1]): number | null => weightedKappaOf(a, b, cats).kappa;
 
 /** The Wilson 95% interval for k of n. */
 export function wilson(k: number, n: number): [number, number] | null {

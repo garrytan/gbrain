@@ -108,6 +108,7 @@ import { loadBG1Manifest, OPUS, PARTICLE, SOL } from '../q1/cells/bg1.ts';
 import { bg1cRereadPlans } from '../q1/cells/bg1c.ts';
 import { bg1JudgeOf, PER_READER_JUDGE_SETTINGS, type CellDefinition } from '../q1/cells/definitions.ts';
 import { rereadCellId } from '../q1/reread-cell.ts';
+import { cohenKappa } from '../stats/agreement.ts';
 import { holmAdjusted, seededRandom } from '../stats/paired.ts';
 import { wildTest } from '../stats/wild-cluster.ts';
 import {
@@ -264,16 +265,6 @@ function subgroup(ds: readonly WorldDifference[]) {
   return { worlds: ds.length, mean: r4(t.mean), ci95: [r4(t.ci95[0]), r4(t.ci95[1])] as [number, number], note: 'unadjusted' };
 }
 
-/** Cohen's kappa of two binary raters; null when either rater is constant and they disagree on nothing to compare. */
-export function cohenKappa(pairs: ReadonlyArray<readonly [boolean, boolean]>): number | null {
-  const n = pairs.length;
-  if (!n) return null;
-  const po = pairs.filter(([a, b]) => a === b).length / n;
-  const pa = pairs.filter(([a]) => a).length / n, pb = pairs.filter(([, b]) => b).length / n;
-  const pe = pa * pb + (1 - pa) * (1 - pb);
-  return pe === 1 ? null : (po - pe) / (1 - pe);
-}
-
 /** The deterministic matcher against one judge view: every answer both scored, by matcher class, and agreement and kappa where the matcher is decisive (not unclear). */
 export function matcherAgreement(input: Pick<Bg1Input, 'questions'>, view: View) {
   const table = Object.fromEntries(MATCH_CLASSES.map(c => [c, { judged_correct: 0, judged_wrong: 0 }])) as Record<MatchClass, { judged_correct: number; judged_wrong: number }>;
@@ -285,7 +276,7 @@ export function matcherAgreement(input: Pick<Bg1Input, 'questions'>, view: View)
     if (v.match !== 'unclear') pairs.push([v.match === 'correct', judged]);
   }
   const answers = Object.values(table).reduce((s, x) => s + x.judged_correct + x.judged_wrong, 0);
-  const k = cohenKappa(pairs);
+  const k = cohenKappa(pairs.map(([a]) => a), pairs.map(([, b]) => b)).kappa;
   return { view, answers, decisive: pairs.length, agreement: pairs.length ? r4(pairs.filter(([a, b]) => a === b).length / pairs.length) : null, kappa: k === null ? null : r4(k), table };
 }
 

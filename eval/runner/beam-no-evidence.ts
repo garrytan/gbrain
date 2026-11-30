@@ -27,10 +27,12 @@ import { startPaidRun, budgetOptionsFrom } from './budget-ledger.ts';
 import { requirePaidArm } from './paid-arm.ts';
 import { ChatClient, sendsTemperature, type ChatLike } from './memory-qa/qa-v2.ts';
 import { beamManifest, DATASET_ROOT } from './memory-qa/corpus.ts';
+import { cohenKappa, passesKappa } from './stats/agreement.ts';
 
 export const ANSWER_TYPE_PROMPT_ID = 'beam-answer-type-v1';
 export const ANSWER_TYPES = ['declined', 'hedged', 'committed'] as const;
 export type AnswerType = typeof ANSWER_TYPES[number];
+export const RUBRIC_LABELS = ['good', 'bad'] as const;
 
 const PROMPT = `You label one answer to a question about a long chat history. You see only the question and the answer.
 
@@ -136,40 +138,32 @@ export function itemRows(items: Array<{ item: string; qid: string; answer: strin
   });
 }
 
-/** Cohen's kappa of two equal-length label lists. */
-export function cohenKappa<T>(a: T[], b: T[]): number {
-  if (a.length !== b.length || !a.length) throw new Error('kappa needs two non-empty lists of the same length');
-  const n = a.length;
-  const classes = [...new Set([...a, ...b])];
-  const po = a.filter((x, i) => x === b[i]).length / n;
-  const pe = classes.reduce((s, c) => s + (a.filter(x => x === c).length / n) * (b.filter(x => x === c).length / n), 0);
-  return pe === 1 ? 1 : (po - pe) / (1 - pe);
-}
-
 export interface Item { id: string; qid: string; instrument: 'rubric' | 'type'; text: string; label: string }
 export interface Gate { judge: string; gate: string; value: number; pass: boolean }
 
 /**
  * One judge's gates against the construction labels: kappa at least 0.6 (the type judges also on declined against not
- * declined), at least `minPerClass` graded items in every class, and at most 1% unparseable outputs.
+ * declined), at least `minPerClass` graded items in every class the instrument declares (a class with no items fails
+ * its gate), and at most 1% unparseable outputs. A kappa with no value, such as one over a single class, fails.
  */
-export function judgeGates(judge: string, items: Item[], grades: Map<string, string | null>, minPerClass: number, binary?: (l: string) => string): Gate[] {
+export function judgeGates(judge: string, items: Item[], grades: Map<string, string | null>, classes: readonly string[], minPerClass: number, binary?: (l: string) => string): Gate[] {
   const graded = items.filter(i => grades.get(i.id) != null);
   const unparseable = items.filter(i => grades.has(i.id) && grades.get(i.id) == null).length;
   const ungraded = items.filter(i => !grades.has(i.id)).length;
+  const kappaGate = (gate: string, label: (l: string) => string): Gate => {
+    const k = cohenKappa(graded.map(i => label(i.label)), graded.map(i => label(grades.get(i.id)!)));
+    return { judge, gate, value: k.kappa ?? NaN, pass: passesKappa(k, 0.6) };
+  };
   const gates: Gate[] = [
-    { judge, gate: 'kappa >= 0.6', value: graded.length ? cohenKappa(graded.map(i => i.label), graded.map(i => grades.get(i.id)!)) : NaN, pass: false },
-    { judge, gate: 'unparseable <= 1%', value: items.length ? unparseable / items.length : 1, pass: false },
+    kappaGate('kappa >= 0.6', l => l),
+    { judge, gate: 'unparseable <= 1%', value: items.length ? unparseable / items.length : 1, pass: (items.length ? unparseable / items.length : 1) <= 0.01 },
     { judge, gate: 'every item graded', value: ungraded, pass: ungraded === 0 },
-    ...[...new Set(items.map(i => i.label))].sort().map(c => ({ judge, gate: `graded in class ${c} >= ${minPerClass}`, value: graded.filter(i => i.label === c).length, pass: false })),
+    ...[...classes].sort().map(c => {
+      const value = graded.filter(i => i.label === c).length;
+      return { judge, gate: `graded in class ${c} >= ${minPerClass}`, value, pass: value >= minPerClass };
+    }),
   ];
-  for (const g of gates) {
-    if (g.gate === 'kappa >= 0.6') g.pass = g.value >= 0.6;
-    else if (g.gate === 'unparseable <= 1%') g.pass = g.value <= 0.01;
-    else if (g.gate.startsWith('graded in class')) g.pass = g.value >= minPerClass;
-  }
-  if (binary) gates.push({ judge, gate: 'kappa (declined vs not) >= 0.6', value: graded.length ? cohenKappa(graded.map(i => binary(i.label)), graded.map(i => binary(grades.get(i.id)!))) : NaN, pass: false });
-  for (const g of gates) if (g.gate.startsWith('kappa (declined')) g.pass = g.value >= 0.6;
+  if (binary) gates.push(kappaGate('kappa (declined vs not) >= 0.6', binary));
   return gates;
 }
 
@@ -178,7 +172,7 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 export function readItems(path: string): Item[] {
   const items = JSON.parse(readFileSync(path, 'utf8')) as Item[];
   for (const i of items) {
-    const ok = i.instrument === 'rubric' ? ['good', 'bad'].includes(i.label) : (ANSWER_TYPES as readonly string[]).includes(i.label);
+    const ok = i.instrument === 'rubric' ? (RUBRIC_LABELS as readonly string[]).includes(i.label) : (ANSWER_TYPES as readonly string[]).includes(i.label);
     if (!i.id || !i.qid || !i.text || !ok) throw new Error(`item ${i.id ?? '?'}: needs id, qid, text and a label of its instrument`);
   }
   if (new Set(items.map(i => i.id)).size !== items.length) throw new Error('item ids repeat');
@@ -245,7 +239,7 @@ export function checkReport(items: Item[], source: string, rejudgeOut: string, t
   }
   const gates: Gate[] = [
     { judge: 'rubric', gate: `rubric judge is ${RUBRIC_JUDGE}`, value: rubricJudges.size, pass: rubricJudges.size === 1 && rubricJudges.has(RUBRIC_JUDGE) },
-    ...judgeGates(RUBRIC_JUDGE, rubric, rubricGrades, 15),
+    ...judgeGates(RUBRIC_JUDGE, rubric, rubricGrades, RUBRIC_LABELS, 15),
   ];
   const judges = [...new Set(typeLabels.map(l => l.judge))].sort();
   gates.push({ judge: 'type', gate: `type judges are ${TYPE_JUDGES.join(' and ')}`, value: judges.length, pass: JSON.stringify(judges) === JSON.stringify([...TYPE_JUDGES].sort()) });
@@ -254,11 +248,11 @@ export function checkReport(items: Item[], source: string, rejudgeOut: string, t
     const g = new Map<string, string | null>();
     for (const l of typeLabels.filter(x => x.judge === judge && x.cell.startsWith('judge-check:'))) g.set(l.cell.slice('judge-check:'.length), l.label);
     perJudge.set(judge, g);
-    gates.push(...judgeGates(judge, type, g, 12, l => (l === 'declined' ? 'declined' : 'not declined')));
+    gates.push(...judgeGates(judge, type, g, ANSWER_TYPES, 12, l => (l === 'declined' ? 'declined' : 'not declined')));
   }
   const [a, b] = TYPE_JUDGES.map(j => perJudge.get(j)!);
   const both = type.filter(i => a.get(i.id) != null && b.get(i.id) != null);
-  const agreement = both.length ? { [`${TYPE_JUDGES[0]} vs ${TYPE_JUDGES[1]}`]: cohenKappa(both.map(i => a.get(i.id)!), both.map(i => b.get(i.id)!)) } : {};
+  const agreement = both.length ? { [`${TYPE_JUDGES[0]} vs ${TYPE_JUDGES[1]}`]: cohenKappa(both.map(i => a.get(i.id)!), both.map(i => b.get(i.id)!)).kappa } : {};
   return { prompt_id: ANSWER_TYPE_PROMPT_ID, prompt_sha256: ANSWER_TYPE_PROMPT_SHA256,
     items: items.map(i => ({ id: i.id, instrument: i.instrument, label: i.label, text_sha256: sha(i.text) })), gates, agreement, pass: gates.every(g => g.pass) };
 }

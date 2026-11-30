@@ -56,6 +56,7 @@ import { gzipSync } from 'node:zlib';
 import { join, resolve } from 'node:path';
 import { pairedBootstrap } from '../refresh-barrier/analyze.ts';
 import { CAUSE_IDS, TAXONOMY_VERSION, UNCLASSIFIED, classify, nightlyFailure, type Cause } from '../failure-causes/index.ts';
+import { cohenKappa } from '../stats/agreement.ts';
 import { harnessCause, readOutcomes, toolErrorCause, UPSTREAM_CAUSES, type Outcome } from './outcome.ts';
 import type { FixLedger, FixTarget } from '../sota/ledger.ts';
 
@@ -271,8 +272,9 @@ export interface Agreement {
 export function agreementStats(t: AgreementTable): AgreementStats {
   if (!t.items) return { ...t, raw: null, kappa: null, candidate_pass: null, reference_pass: null, gap: null };
   const raw = (t.both_pass + t.both_fail) / t.items, c = (t.both_pass + t.candidate_only) / t.items, r = (t.both_pass + t.reference_only) / t.items;
-  const chance = c * r + (1 - c) * (1 - r);
-  return { ...t, raw, kappa: chance === 1 ? null : (raw - chance) / (1 - chance), candidate_pass: c, reference_pass: r, gap: c - r };
+  const cells = [[t.both_pass, true, true], [t.candidate_only, true, false], [t.reference_only, false, true], [t.both_fail, false, false]] as const;
+  const pairs = cells.flatMap(([count, candidate, reference]) => Array.from({ length: count }, () => [candidate, reference] as const));
+  return { ...t, raw, kappa: cohenKappa(pairs.map(([x]) => x), pairs.map(([, y]) => y)).kappa, candidate_pass: c, reference_pass: r, gap: c - r };
 }
 
 /** A bar holds within floating-point error, so a kappa of exactly 0.6 computed as 0.5999999999999996 passes. */
