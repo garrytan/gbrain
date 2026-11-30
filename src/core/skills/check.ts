@@ -69,19 +69,22 @@ export class SkillCheckError extends Error {
 
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 
-/** Every regular file under dir (dot entries and node_modules skipped), bounded; a symlink or an oversize tree is a lint error, never followed. */
+/** Every regular file under dir (dot entries and node_modules skipped; with live, the optimizer's own top-level skillopt/ too, any case, checked only for symlinks), bounded; a symlink or an oversize tree is a lint error, never followed. */
 /** Reads each file once; contents holds those exact bytes, so lint, the secret scan and the copy all see what was hashed. */
-export function skillInventory(dir: string): { files: InventoryFile[]; lint: LintFinding[]; contents: Map<string, Buffer> } {
+export function skillInventory(dir: string, opts: { live?: boolean } = {}): { files: InventoryFile[]; lint: LintFinding[]; contents: Map<string, Buffer> } {
   const files: InventoryFile[] = [];
   const contents = new Map<string, Buffer>();
   const lint: LintFinding[] = [];
   let total = 0;
+  const symlink = (p: string) => lint.push({ code: 'skill_file_symlink', level: 'error', message: relative(dir, p) + ' is a symlink; a skill folder holds regular files only.' });
+  const links = (d: string) => { for (const ent of readdirSync(d, { withFileTypes: true })) { const p = join(d, ent.name); if (ent.isSymbolicLink()) symlink(p); else if (ent.isDirectory()) links(p); } };
   const walk = (d: string, depth: number) => {
     for (const ent of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (ent.name.startsWith('.') || ent.name === 'node_modules') continue;
       const p = join(d, ent.name);
       const rel = relative(dir, p);
-      if (ent.isSymbolicLink()) { lint.push({ code: 'skill_file_symlink', level: 'error', message: rel + ' is a symlink; a skill folder holds regular files only.' }); continue; }
+      if (opts.live && depth === 0 && isOptimizerPath(ent.name) && ent.isDirectory()) { links(p); continue; }
+      if (ent.isSymbolicLink()) { symlink(p); continue; }
       if (ent.isDirectory()) {
         if (depth >= INVENTORY_MAX_DEPTH) { lint.push({ code: 'skill_tree_too_deep', level: 'error', message: rel + ' is nested deeper than ' + INVENTORY_MAX_DEPTH + ' folders.' }); continue; }
         walk(p, depth + 1);
@@ -104,7 +107,7 @@ export function skillInventory(dir: string): { files: InventoryFile[]; lint: Lin
 
 export const inventoryHash = (files: readonly InventoryFile[]) => sha256(files.map(f => f.path + '\0' + f.sha256).join('\n'));
 /** skillopt/ holds the optimizer's own history: activate and undo never write it, so a live skill's version leaves it out. */
-export const isOptimizerPath = (p: string) => p.split(sep)[0] === 'skillopt';
+export const isOptimizerPath = (p: string) => p.split(sep)[0].toLowerCase() === 'skillopt';
 export const versionHash = (files: readonly InventoryFile[]) => inventoryHash(files.filter(f => !isOptimizerPath(f.path)));
 
 function lintSkill(dir: string, files: readonly InventoryFile[], contents: Map<string, Buffer>): { lint: LintFinding[]; name: string | null; triggers: string[]; text: string } {

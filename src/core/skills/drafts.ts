@@ -96,7 +96,7 @@ export function placeNewSkillFolder(staging: string, target: string): void {
 function replaceInPlace(staging: string, target: string, files: string[], rnd: string): void {
   files = files.filter(p => !isOptimizerPath(p));
   const keep = new Set(files);
-  const drop = skillInventory(target).files.map(f => f.path).filter(p => !keep.has(p) && !isOptimizerPath(p));
+  const drop = skillInventory(target, { live: true }).files.map(f => f.path).filter(p => !keep.has(p) && !isOptimizerPath(p));
   for (const p of [...files, ...drop]) {
     const st = (() => { try { return lstatSync(join(target, p)); } catch { return null; } })();
     if (st?.isFile() && st.nlink > 1) throw new SkillCheckError('skill_activate_conflict', join(target, p) + ' has another hard link, so replacing it would leave the other copy behind.', 'Replace the hard link with a plain copy of the file, then activate again.');
@@ -178,7 +178,7 @@ function placeUnlocked(name: string, skillsDir: string, files: readonly StagedFi
       linked = true; target = realpathSync(dest); assertWritableSkillsDir(dirname(target));
     }
     if (!statSync(target).isDirectory()) throw new SkillCheckError('skill_activate_conflict', dest + ' exists and is not a skill folder.', 'Move it aside, then activate again.');
-    const liveInv = skillInventory(target);
+    const liveInv = skillInventory(target, { live: true });
     if (liveInv.lint.some(l => l.code === 'skill_file_symlink')) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' at ' + dest + ' holds a symlink, so replacing its files could write outside the folder.', 'Replace the symlink in ' + dest + ' with a real folder or file, then activate again.');
     const liveHash = versionHash(liveInv.files);
     if (opts.expectLive === undefined || opts.expectLive === null) throw new SkillCheckError('skill_activate_conflict', 'A skill named ' + name + ' is already live at ' + dest + '.', 'To change it, start from the live copy: gbrain skills evolve ' + name + '; or save the draft under another name (change name: in its SKILL.md).');
