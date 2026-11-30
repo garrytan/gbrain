@@ -15,7 +15,7 @@ import { OperationError, opError } from '../core/ops/contract.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import { parseSkillFrontmatter } from '../core/skill-frontmatter.ts';
 import { unifiedDiff } from '../core/skillpack/diff-text.ts';
-import { checkSkill, inventoryHash, skillInventory, writeCheckReceipt, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckTarget } from '../core/skills/check.ts';
+import { checkSkill, isOptimizerPath, skillInventory, versionHash, writeCheckReceipt, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckTarget } from '../core/skills/check.ts';
 import { activateDraft, createDraft, draftsRoot, placeSkill, resolveDraft } from '../core/skills/drafts.ts';
 import { lockSkill, readVersions, snapshotSkill, undoTarget, versionFiles, type VersionEntry } from '../core/skills/versions.ts';
 import { NativeLockUnavailableError } from '../core/persistence/native-lock.ts';
@@ -27,7 +27,7 @@ const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** evolve's record, inside the draft, of the live version it copied; activate trusts it only when the undo history holds that evolve copy. */
 const EVOLVE_BASE_FILE = '.gbrain-evolve-base';
 const badName = (name: string) => new SkillCheckError('skill_check_failed', '"' + name + '" is not a skill name (lowercase letters, digits and dashes, up to 64).', 'Use the skill\'s folder name; in a draft, fix name: in its SKILL.md.');
-const FOLDER = ['--skills-dir', '--harness'] as const;
+const FOLDER = ['--skills-dir', '--harness', '--agent'] as const;
 /** v2 verbs built so far; scripts/build-public-surface.ts lists them in the stable promise. */
 export const SKILLS_LOOP_CLI = {
   check: { valued: ['--harness', '--target', '--example'], booleans: ['--json'] },
@@ -43,7 +43,8 @@ export const SKILLS_LOOP_PLANNED = ['retire', 'candidates', 'follow-dir', 'perso
 
 const HELP = 'Usage: gbrain skills <check|draft|activate|evolve|diff|undo|versions> [options]\n\n' +
   'Test a skill before it goes live, put it live, change it with a diff, and undo. No brain connection or key is needed.\n' +
-  'Folder options (activate, evolve, diff, undo, versions): --skills-dir <absolute folder> [--harness claude-code|codex];\n' +
+  'Folder options (activate, evolve, diff, undo, versions): --skills-dir <absolute folder> [--harness claude-code|codex|openclaw]\n' +
+  '[--agent <OpenClaw agent id>];\n' +
   'without --skills-dir the folder is the one gbrain skills save-dir prints.\n\n' +
   '  gbrain skills draft <name> [--description <text>] [--json]\n' +
   '        a new draft under GBRAIN_HOME/.gbrain/skill-drafts/<name>/ (SKILL.md and .gbrain-examples.json)\n' +
@@ -94,8 +95,10 @@ const short = (sha: string | null | undefined) => (sha ?? '').slice(0, 12);
 async function saveDir(vals: Record<string, string[]>, json: boolean): Promise<SaveDirAnswer> {
   const dir = vals['--skills-dir']?.[0];
   if (dir !== undefined && !isAbsolute(dir)) exitCliError(usageError('--skills-dir must be an absolute folder.', 'Pass --skills-dir <absolute folder your harness loads>, for example --skills-dir ~/.claude/skills (expanded).'), CMD, { json });
-  const harness = vals['--harness'] ? harnessOf(vals['--harness'][0]) : undefined;
-  return resolveSkillSaveDir({ ...(dir ? { skillsDir: dir } : {}), ...(harness !== undefined ? { harness } : {}), env: process.env });
+  const h = vals['--harness']?.[0];
+  const harness = h === 'openclaw' ? h : h !== undefined ? harnessOf(h) : undefined;
+  const agent = vals['--agent']?.[0];
+  return resolveSkillSaveDir({ ...(dir ? { skillsDir: dir } : {}), ...(harness !== undefined ? { harness } : {}), ...(agent ? { agent } : {}), env: process.env });
 }
 
 const refuseLinked = (dest: string) => {
@@ -103,7 +106,7 @@ const refuseLinked = (dest: string) => {
   if (link) throw new SkillCheckError('skill_activate_conflict', dest + ' is a symlink (often a skill another tool installed); gbrain does not read or replace it.', 'Save the draft under another name (change name: in its SKILL.md).');
 };
 const liveReal = (dest: string) => existsSync(dest) ? realpathSync(dest) : dest;
-const liveHashOf = (dest: string) => existsSync(dest) ? inventoryHash(skillInventory(realpathSync(dest)).files) : null;
+const liveHashOf = (dest: string) => existsSync(dest) ? versionHash(skillInventory(realpathSync(dest)).files) : null;
 const versionsAt = (name: string, dest: string) => readVersions(name, process.env).filter(e => e.dir === liveReal(dest));
 
 /** Keep the version gbrain just wrote and log the save; neither failure undoes the write, so each comes back as a note. */
@@ -153,7 +156,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       return;
     }
     const sd = await saveDir(vals, json);
-    const harness = vals['--harness'] ? harnessOf(vals['--harness'][0]) : sd.harness === 'claude-code' || sd.harness === 'codex' ? sd.harness : harnessOf();
+    const harness = sd.harness === 'claude-code' || sd.harness === 'codex' ? sd.harness : sd.harness === 'openclaw' ? null : harnessOf();
     if (sub === 'activate') {
       const draftDir = resolvePath(resolveDraft(arg, process.env));
       const baseFile = join(draftDir, EVOLVE_BASE_FILE);
@@ -178,7 +181,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       refuseLinked(dest);
       const before = existsSync(dest) ? skillInventory(realpathSync(dest)).contents : new Map<string, Buffer>();
       const after = skillInventory(draft).contents;
-      const files = [...new Set([...before.keys(), ...after.keys()])].sort().flatMap(p => {
+      const files = [...new Set([...before.keys(), ...after.keys()])].filter(p => !isOptimizerPath(p)).sort().flatMap(p => {
         const a = before.get(p)?.toString('utf8') ?? '', b = after.get(p)?.toString('utf8') ?? '';
         if (before.has(p) && after.has(p) && a === b) return [];
         return [{ path: p, status: !before.has(p) ? 'added' : !after.has(p) ? 'removed' : 'changed', diff: unifiedDiff(a, b, { oldPath: 'live/' + p, newPath: 'draft/' + p }) }];
@@ -199,8 +202,8 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       refuseLinked(dest);
       if (!existsSync(join(dest, 'SKILL.md'))) throw new SkillCheckError('skill_version_not_found', 'No live skill named ' + name + ' in ' + sd.dir + '.', 'Pass the folder that holds it with --skills-dir, or start a new skill with gbrain skills draft ' + name + '.');
       const draft = join(draftsRoot(process.env), name);
-      const liveHash = inventoryHash(skillInventory(dest).files);
-      const activated = existsSync(draft) && inventoryHash(skillInventory(draft).files) === liveHash;
+      const liveHash = versionHash(skillInventory(dest).files);
+      const activated = existsSync(draft) && versionHash(skillInventory(draft).files) === liveHash;
       if (existsSync(draft) && !activated) throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + ' and differs from the live skill.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft);
       mkdirSync(dirname(draft), { recursive: true, mode: 0o700 });
       if (!activated) try { mkdirSync(draft, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + '.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft); throw e; }

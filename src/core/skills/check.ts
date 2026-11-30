@@ -14,7 +14,7 @@
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve as resolvePath } from 'node:path';
+import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { parseSkillDoc, yamlFields } from './resolver/frontmatter.ts';
 import { scanText } from '../secret-scan.ts';
 import { loadWorkspaceAllowlist } from '../secret-scan.ts';
@@ -102,6 +102,9 @@ export function skillInventory(dir: string): { files: InventoryFile[]; lint: Lin
 }
 
 export const inventoryHash = (files: readonly InventoryFile[]) => sha256(files.map(f => f.path + '\0' + f.sha256).join('\n'));
+/** skillopt/ holds the optimizer's own history: activate and undo never write it, so a live skill's version leaves it out. */
+export const isOptimizerPath = (p: string) => p.split(sep)[0] === 'skillopt';
+export const versionHash = (files: readonly InventoryFile[]) => inventoryHash(files.filter(f => !isOptimizerPath(f.path)));
 
 function lintSkill(dir: string, files: readonly InventoryFile[], contents: Map<string, Buffer>): { lint: LintFinding[]; name: string | null; triggers: string[]; text: string } {
   const lint: LintFinding[] = [];

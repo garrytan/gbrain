@@ -16,7 +16,7 @@ import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, 
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { assertManagedFilesystemWrite } from '../persistence/filesystem-guard.ts';
 import { resolverHome } from './resolver/paths.ts';
-import { checkSkillBytes, inventoryHash, skillInventory, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckResult } from './check.ts';
+import { checkSkillBytes, inventoryHash, isOptimizerPath, skillInventory, SkillCheckError, versionHash, EXAMPLES_FILE, type CheckHarness, type CheckResult } from './check.ts';
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MANAGED_SEGMENTS = [sep + 'plugins' + sep + 'cache' + sep, sep + 'plugins' + sep + 'marketplaces' + sep, sep + 'node_modules' + sep];
@@ -94,9 +94,9 @@ export function placeNewSkillFolder(staging: string, target: string): void {
  * version history lives in the folder); dot files sit outside the inventory.
  */
 function replaceInPlace(staging: string, target: string, files: string[], rnd: string): void {
-  files = files.filter(p => p.split(sep)[0] !== 'skillopt');
+  files = files.filter(p => !isOptimizerPath(p));
   const keep = new Set(files);
-  const drop = skillInventory(target).files.map(f => f.path).filter(p => !keep.has(p) && p.split(sep)[0] !== 'skillopt');
+  const drop = skillInventory(target).files.map(f => f.path).filter(p => !keep.has(p) && !isOptimizerPath(p));
   for (const p of [...files, ...drop]) {
     const st = (() => { try { return lstatSync(join(target, p)); } catch { return null; } })();
     if (st?.isFile() && st.nlink > 1) throw new SkillCheckError('skill_activate_conflict', join(target, p) + ' has another hard link, so replacing it would leave the other copy behind.', 'Replace the hard link with a plain copy of the file, then activate again.');
@@ -180,7 +180,7 @@ function placeUnlocked(name: string, skillsDir: string, files: readonly StagedFi
     if (!statSync(target).isDirectory()) throw new SkillCheckError('skill_activate_conflict', dest + ' exists and is not a skill folder.', 'Move it aside, then activate again.');
     const liveInv = skillInventory(target);
     if (liveInv.lint.some(l => l.code === 'skill_file_symlink')) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' at ' + dest + ' holds a symlink, so replacing its files could write outside the folder.', 'Replace the symlink in ' + dest + ' with a real folder or file, then activate again.');
-    const liveHash = inventoryHash(liveInv.files);
+    const liveHash = versionHash(liveInv.files);
     if (opts.expectLive === undefined || opts.expectLive === null) throw new SkillCheckError('skill_activate_conflict', 'A skill named ' + name + ' is already live at ' + dest + '.', 'To change it, start from the live copy: gbrain skills evolve ' + name + '; or save the draft under another name (change name: in its SKILL.md).');
     if (opts.expectLive !== liveHash) throw new SkillCheckError('skill_activate_conflict', 'The live ' + name + ' changed after the draft was made (someone edited ' + dest + ').', 'Re-draft from the current live copy (gbrain skills evolve ' + name + '), then activate again.');
     prev = liveInv.files.find(f => f.path === 'SKILL.md')?.sha256 ?? null;

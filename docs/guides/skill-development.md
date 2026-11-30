@@ -187,7 +187,10 @@ gbrain skills versions weekly-report --skills-dir ~/.claude/skills --json
 ```
 
 Without `--skills-dir`, activate, evolve, diff, undo and versions use the folder
-`gbrain skills save-dir` prints (see [Where agent-saved skills go](#where-agent-saved-skills-go)).
+`gbrain skills save-dir` prints (see [Where agent-saved skills go](#where-agent-saved-skills-go));
+for an OpenClaw agent, pass `--harness openclaw --agent <id>` as you would to save-dir.
+A live skill's version leaves out its `skillopt/` folder, which activate and undo
+never touch.
 
 `check` reports a verdict:
 

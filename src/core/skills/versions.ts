@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { join } from 'node:path';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { resolverHome } from './resolver/paths.ts';
-import { inventoryHash, skillInventory, SkillCheckError } from './check.ts';
+import { inventoryHash, isOptimizerPath, skillInventory, SkillCheckError } from './check.ts';
 
 export const VERSIONS_KEEP = 20;
 export const VERSIONS_MAX_AGE_DAYS = 90;
@@ -35,12 +35,14 @@ export function readVersions(name: string, env: NodeJS.ProcessEnv): VersionEntry
   return readFileSync(p, 'utf8').split('\n').flatMap(l => { try { const e = JSON.parse(l) as VersionEntry; return typeof e.inventory_sha256 === 'string' && Array.isArray(e.files) ? [e] : []; } catch { return []; } });
 }
 
-/** The versions kept: the newest VERSIONS_KEEP distinct ones (at most five entries each on average), none older than the age limit except the newest entry. */
+/** The versions kept: the newest VERSIONS_KEEP distinct ones (the newest five entries of each), none older than the age limit except the newest entry. */
 export function pruneVersions(entries: readonly VersionEntry[], now: Date): VersionEntry[] {
   const minAt = now.getTime() - VERSIONS_MAX_AGE_DAYS * 86_400_000;
   const kept = new Set<string>();
   for (const e of [...entries].reverse()) if (kept.size < VERSIONS_KEEP) kept.add(e.inventory_sha256);
-  return entries.filter((e, i) => i === entries.length - 1 || (kept.has(e.inventory_sha256) && Date.parse(e.at) >= minAt)).slice(-VERSIONS_KEEP * 5);
+  const seen = new Map<string, number>();
+  return entries.filter((e, i) => i === entries.length - 1 || (kept.has(e.inventory_sha256) && Date.parse(e.at) >= minAt))
+    .reverse().filter(e => { const n = (seen.get(e.inventory_sha256) ?? 0) + 1; seen.set(e.inventory_sha256, n); return n <= 5; }).reverse();
 }
 
 /**
@@ -75,7 +77,8 @@ export function snapshotSkill(name: string, liveDir: string, event: VersionEvent
   const lock = acquireNativeLockSync(join(ring, '.lock'), { timeoutMs: 5000 });
   if (!lock) throw new SkillCheckError('skill_activate_conflict', 'Another gbrain is writing the undo history of ' + name + '.', 'Run the command again in a few seconds.');
   try {
-    for (const f of inv.files) {
+    const files = inv.files.filter(f => !isOptimizerPath(f.path));
+    for (const f of files) {
       const blob = join(ring, 'blobs', f.sha256);
       if (existsSync(blob)) continue;
       const tmp = blob + '.tmp-' + randomBytes(4).toString('hex');
@@ -83,9 +86,9 @@ export function snapshotSkill(name: string, liveDir: string, event: VersionEvent
       renameSync(tmp, blob);
     }
     const entry: VersionEntry = {
-      at: (extra.now ?? new Date()).toISOString(), event, dir: liveDir, inventory_sha256: inventoryHash(inv.files),
-      skill_md_sha256: inv.files.find(f => f.path === 'SKILL.md')?.sha256 ?? null,
-      files: inv.files.map(f => ({ ...f, mode: statSync(join(liveDir, f.path)).mode & 0o777 })),
+      at: (extra.now ?? new Date()).toISOString(), event, dir: liveDir, inventory_sha256: inventoryHash(files),
+      skill_md_sha256: files.find(f => f.path === 'SKILL.md')?.sha256 ?? null,
+      files: files.map(f => ({ ...f, mode: statSync(join(liveDir, f.path)).mode & 0o777 })),
       ...(extra.restored_from ? { restored_from: extra.restored_from } : {}),
     };
     const kept = pruneVersions([...readVersions(name, env), entry], extra.now ?? new Date());
