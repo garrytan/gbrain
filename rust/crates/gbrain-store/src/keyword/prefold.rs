@@ -29,10 +29,12 @@
 //! in its write's commit, so a process that opens the brain for one save (each CLI command) goes
 //! on where the last process left the walk, and a rolled-back step takes its cursor back with it.
 //! A walk that took every entry deletes the record; so do a full fold and a rebuild. A document
-//! that loses the term of the posting key the record holds (`pending::stage`) moves the record
-//! back to the largest pending posting key before it, so no removed text stays in it and the next
-//! step starts at the next live entry; deleted only when no pending key sorts before it, which
-//! starts the walk at that same entry. An edit that keeps that term keeps the record. Either way
+//! that loses the term of the posting key the record holds (`pending::stage`) deletes the record,
+//! and its write, once every touched document is staged, puts it back at the largest pending
+//! posting key before it (one scan of the pending records per write, however many documents the
+//! write drops), so no removed text stays in it and the next step starts at the next live entry;
+//! it stays deleted only when no pending key sorts before it, which starts the walk at that same
+//! entry. An edit that keeps that term keeps the record. Either way
 //! repeated edits of one document, even ones that replace every word, never send the walk back to
 //! its start.
 //!

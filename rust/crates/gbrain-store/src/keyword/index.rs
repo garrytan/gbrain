@@ -269,12 +269,13 @@ pub(crate) fn reindex_chunk(w: &mut dyn KvWrite, page_id: u64, index: u32) -> Re
 
 /// Stages the postings of chunk `(page_id, index)` from its record as `w` holds it (a write's
 /// flush; `pending.rs`). `limit` is the pending limit the write's mode keeps (`None`: none).
+/// Returns the cursor record's key when staging deleted it (`pending::stage`).
 pub(crate) fn stage_chunk(
     w: &mut dyn KvWrite,
     page_id: u64,
     index: u32,
     limit: Option<i64>,
-) -> Result<()> {
+) -> Result<Option<Vec<u8>>> {
     let postings = chunk_postings(&*w, page_id, index)?;
     pending::stage(
         w,
@@ -332,7 +333,11 @@ pub(crate) fn reindex_page(w: &mut dyn KvWrite, page_id: u64) -> Result<()> {
 
 /// Stages the postings of page `page_id` from the page as `w` holds it (a write's flush), under
 /// the pending limit `limit` (see [`stage_chunk`]).
-pub(crate) fn stage_page(w: &mut dyn KvWrite, page_id: u64, limit: Option<i64>) -> Result<()> {
+pub(crate) fn stage_page(
+    w: &mut dyn KvWrite,
+    page_id: u64,
+    limit: Option<i64>,
+) -> Result<Option<Vec<u8>>> {
     let postings = page_postings(&*w, page_id)?;
     pending::stage(
         w,

@@ -140,6 +140,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Posting>> {
 /// dropped, so a purge leaves none of the removed text in a live record. With a `limit`, a
 /// document that has no pending record while `limit` records are pending, or whose pending
 /// record would be over `STAGE_MAX_BYTES`, writes its postings at once too.
+///
+/// Returns the posting key of the pre-fold's cursor record when the document's next postings
+/// drop its term and the record was deleted ([`forget_cursor_of`]). The write's flush puts the
+/// record back once, after every touched document is staged ([`resume_cursor_before`]), so a
+/// write that drops many pending documents scans the pending records once, not once per
+/// document.
 pub(super) fn stage(
     w: &mut dyn KvWrite,
     forward: &[u8],
@@ -147,7 +153,7 @@ pub(super) fn stage(
     doc: &[u8],
     new: Vec<Posting>,
     limit: Option<i64>,
-) -> Result<()> {
+) -> Result<Option<Vec<u8>>> {
     // A document that loses a term (an edit, a purge, a delete) has its postings written at once,
     // so no removed text stays in a live record until the next fold; so has a document with more
     // than `STAGE_MAX_POSTINGS` postings, which bounds what a read decodes, and, with a `limit`, a
@@ -167,7 +173,7 @@ pub(super) fn stage(
         clear_prefolded(w, &folded, pending, doc, &kept)?;
         replace_postings(w, forward, doc, new)?;
         drop_pending(w, pending)?;
-        return resume_cursor_before(w, dropped);
+        return Ok(dropped);
     }
     match w.get(pending)? {
         Some(bytes) => {
@@ -175,7 +181,7 @@ pub(super) fn stage(
                 let dropped = forget_cursor_of(w, doc, &kept)?;
                 clear_prefolded(w, &folded, pending, doc, &kept)?;
                 w.put(pending, &encoded)?;
-                resume_cursor_before(w, dropped)?;
+                return Ok(dropped);
             }
         }
         None => {
@@ -184,14 +190,15 @@ pub(super) fn stage(
                     && w.counter_below(&keys::keyword_pending_count(), limit)?
                         .is_some()
                 {
-                    return replace_postings(w, forward, doc, new);
+                    replace_postings(w, forward, doc, new)?;
+                    return Ok(None);
                 }
                 w.put(pending, &encoded)?;
                 w.add_i64(&keys::keyword_pending_count(), 1)?;
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Deletes the pre-fold's cursor record (`prefold.rs`) when it holds a posting key of `doc` whose
@@ -224,12 +231,13 @@ fn forget_cursor_of(
     Ok(None)
 }
 
-/// After the write that made [`forget_cursor_of`] delete the cursor record at `dropped`, puts the
-/// record back at the largest posting key a pending record holds that sorts before `dropped`, so
-/// the next step starts at the first live entry after the dropped one, as it would have. The new
-/// key is a pending document's live text, never the dropped term. With no such key the record
-/// stays deleted, and the next step starts at the first entry, which is that same entry.
-fn resume_cursor_before(w: &mut dyn KvWrite, dropped: Option<Vec<u8>>) -> Result<()> {
+/// After a write's documents are staged, when one of them made [`forget_cursor_of`] delete the
+/// cursor record at `dropped`, puts the record back at the largest posting key a pending record
+/// holds that sorts before `dropped`, so the next step starts at the first live entry after the
+/// dropped one, as it would have. The new key is a pending document's live text, never a dropped
+/// term. With no such key the record stays deleted, and the next step starts at the first entry,
+/// which is that same entry. One scan of the pending records: the flush calls it once per write.
+pub(super) fn resume_cursor_before(w: &mut dyn KvWrite, dropped: Option<Vec<u8>>) -> Result<()> {
     let Some(dropped) = dropped else {
         return Ok(());
     };

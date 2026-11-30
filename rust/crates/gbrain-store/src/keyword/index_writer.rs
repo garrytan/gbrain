@@ -168,12 +168,18 @@ impl<'a> IndexingWriter<'a> {
             Upkeep::Fold => None,
             Upkeep::Prefold { .. } => Some(super::pending::SW_PENDING_LIMIT),
         };
+        // The first document that drops the cursor record's term deletes the record; it is put
+        // back once, after every document is staged, so the write scans the pending records once.
+        let mut dropped = None;
         for &(page_id, index) in &touched.chunks {
-            super::index::stage_chunk(self.inner, page_id, index, limit)?;
+            let d = super::index::stage_chunk(self.inner, page_id, index, limit)?;
+            dropped = dropped.or(d);
         }
         for &page_id in &touched.pages {
-            super::index::stage_page(self.inner, page_id, limit)?;
+            let d = super::index::stage_page(self.inner, page_id, limit)?;
+            dropped = dropped.or(d);
         }
+        super::pending::resume_cursor_before(self.inner, dropped)?;
         match upkeep {
             Upkeep::Prefold { hint, ticket } => {
                 super::prefold::step(self.inner, hint, ticket)?;

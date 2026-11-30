@@ -814,8 +814,11 @@ fn a_delete_of_many_pending_chunks_puts_the_cursor_back_with_one_scan() {
     };
     let store = indexed(open(&mem_kv(), 0));
     let folded = indexed(open(&mem_kv(), 0));
-    page(&store, "notes/p", "zebra");
-    with_fold_at(1, || page(&folded, "notes/p", "zebra"));
+    // A page the delete keeps, so the index it leaves is not empty.
+    for (slug, body) in [("notes/keep", "zebra walrus"), ("notes/p", "zebra")] {
+        page(&store, slug, body);
+        with_fold_at(1, || page(&folded, slug, body));
+    }
     let chunks: Vec<crate::chunks::ChunkInput> = (0..n)
         .map(|c| crate::chunks::ChunkInput {
             chunk_index: c as u32,
