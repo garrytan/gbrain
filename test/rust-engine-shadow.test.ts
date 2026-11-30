@@ -1310,6 +1310,87 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     h.done();
   });
 
+  // Round 3, outside-voice #3 (EMBER-seed-fu-A): the small control lines are never refused for size. Only large rpcs (replaceInterval, state, ...) count against the control room.
+  const wm = (relation?: string, reason = 'apply_shed', committedAt?: number): string => `${JSON.stringify({ t: 'watermark', valid: false, reason, ...(relation ? { relation } : {}), ...(committedAt !== undefined ? { committed_at: committedAt } : {}) })}\n`;
+  const rpcLine = (id: number, method: string, args: Record<string, unknown> = {}): string => `${JSON.stringify({ t: 'rpc', id, method, args })}\n`;
+  const heldBytes = (c: HeldPipeChild): number => c.held.reduce((n, x) => n + x.line.length, 0);
+  const backlogLines = (c: HeldPipeChild): string[] => c.writes.filter((l) => l.includes('"reason":"control_backlog"'));
+
+  test('#3: one oversized rpc spends the control room, and relationDirty, holdOwnerOnly, cancel, answer, seal and watermark lines are still accepted; a further large rpc is refused', async () => {
+    const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500 });
+    const read = (i: number): string => `{"t":"read","id":${i},"pad":"${'r'.repeat(80)}"}\n`;
+    for (let i = 0; i < 30; i++) h.sup.send(read(i));
+    expect(h.sup.send(read(99))).toBe(false); // the data budget is spent
+    expect(h.sup.send(rpcLine(1, 'replaceInterval', { rows: 'x'.repeat(2_000) }))).toBe(true); // one oversized rpc is admitted: the room was not over its bound yet
+    const small = [
+      rpcLine(2, 'relationDirty', { relation: 'tags', reason: 'owner_only_marks_unreadable', at: 1 }),
+      rpcLine(3, 'holdOwnerOnly', { relation: 'tags' }),
+      '{"t":"cancel","id":1}\n',
+      '{"t":"answer","id":7,"session":"s","ok":true}\n',
+      '{"t":"seal","db_at":"t1"}\n',
+      wm(),
+      wm('tags', 'apply_shed', 5),
+    ];
+    for (const line of small) expect(h.sup.send(line)).toBe(true);
+    const child = h.children[0]!;
+    for (const line of small) expect(child.writes).toContain(line); // each reached the pipe, not only memory
+    let rejected = '';
+    h.sup.request('relationDirty', { relation: 'links', reason: 'owner_only_marks_unreadable', at: 2 }, 5_000).catch((e: Error) => { rejected = e.message; });
+    await turn();
+    expect(rejected).toBe(''); // the reconciler's own call was not refused child_unavailable
+    expect(child.writes.some((l) => l.includes('"method":"relationDirty"') && l.includes('"links"'))).toBe(true);
+    expect(h.sup.send(rpcLine(9, 'replaceInterval', { rows: 'y' }))).toBe(false); // a large rpc still counts against the spent room
+    expect(h.sup.send(rpcLine(10, 'state'))).toBe(false);
+    h.sup.stop(); await turn(); h.done();
+  });
+
+  test('#3: small control lines cannot grow without a bound: watermark lines past the control room collapse into one pending line per relation and one whole line, which reach the child before the next line and when the pipe drains', async () => {
+    const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500 });
+    const child = (h.sup.send('{"t":"read","id":0}\n'), h.children[0]!);
+    for (let i = 0; i < 10_000; i++) expect(h.sup.send(i % 3 === 0 ? wm() : wm(i % 3 === 1 ? 'tags' : 'facts', 'apply_shed', 1_000 + i))).toBe(true); // a 4 h open: one line per batch, never refused
+    const line = wm('facts', 'apply_shed', 1_000);
+    expect(heldBytes(child)).toBeLessThanOrEqual(20 + 500 + line.length); // the read, the room and the line that crossed it, not 10,000 lines
+    expect(backlogLines(child)).toEqual([]); // nothing extra is written while no other line is accepted
+    expect(h.sup.send('{"t":"seal","db_at":"t2"}\n')).toBe(true);
+    // Before the seal, in order: one line per relation that was collapsed (the earliest committed_at, so its lag sample is not lost), then one whole invalid.
+    const tail = child.writes.slice(-4);
+    expect(tail[3]).toBe('{"t":"seal","db_at":"t2"}\n');
+    expect(tail.slice(0, 3).map((l) => JSON.parse(l))).toEqual([
+      expect.objectContaining({ t: 'watermark', valid: false, reason: 'control_backlog', relation: expect.any(String) }),
+      expect.objectContaining({ t: 'watermark', valid: false, reason: 'control_backlog', relation: expect.any(String) }),
+      { t: 'watermark', valid: false, reason: 'control_backlog' },
+    ]);
+    const facts = tail.slice(0, 3).map((l) => JSON.parse(l)).find((e) => e.relation === 'facts');
+    expect(facts).toBeDefined(); // a collapsed fact write is still a relation-level fact write for the child (criterion 7 reads it)
+    expect(backlogLines(child).length).toBe(3);
+    for (let i = 0; i < 100; i++) h.sup.send(wm()); // collapsed again: the pipe still holds more than the room
+    expect(backlogLines(child).length).toBe(3);
+    child.flush(); // the child reads: the pending whole invalid goes out once the room has space
+    const after = backlogLines(child);
+    expect(after.length).toBe(4);
+    expect(JSON.parse(after[3]!)).toEqual({ t: 'watermark', valid: false, reason: 'control_backlog' });
+    child.flush();
+    expect(h.sup.send(wm('tags'))).toBe(true);
+    expect(child.writes.at(-1)).toBe(wm('tags')); // under the room again: lines go out as they are
+    h.done();
+  });
+
+  test('#3: past maxSmallControlBytes of unread small lines the child is killed (fault control_backlog) and the line is refused, so the serving process never holds more', async () => {
+    const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500, maxSmallControlBytes: 5_000 });
+    h.sup.send('{"t":"read","id":0}\n');
+    const child = h.children[0]!;
+    let killed = 0; child.kill = () => { killed++; return true; };
+    let accepted = 0; let refusedAt = -1;
+    for (let i = 0; i < 2_000; i++) { if (h.sup.send(`{"t":"cancel","id":${i}}\n`)) accepted++; else { refusedAt = i; break; } }
+    expect(refusedAt).toBeGreaterThan(0);
+    expect(accepted).toBeGreaterThan(500 / 20); // well past the control room: small lines are not refused at 1 MiB
+    expect(heldBytes(child)).toBeLessThanOrEqual(5_000 + 20); // the hard cap
+    expect(killed).toBe(1);
+    expect(h.faults.some((f) => f.detail.startsWith('control_backlog'))).toBe(true);
+    expect(h.sup.childPid).toBeNull(); // the restart starts a new session, and every owner session starts with a full obligation
+    h.done();
+  });
+
   test('a line whose write throws at the flush is still owed (the record was written first): the child books it lost; it was accepted, not refused', async () => {
     const h = harness();
     h.sup.send(sample(0));
