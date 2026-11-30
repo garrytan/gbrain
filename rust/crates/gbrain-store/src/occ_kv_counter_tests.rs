@@ -76,39 +76,116 @@ fn a_big_endian_add_never_mixes_with_another_counter_encoding() {
     assert_eq!(be(&kv, GEN), Some(1));
 }
 
-/// With the commit log on, each commit logs the value its add produced as a put, so replaying
-/// the log gives the stored value without a new op kind.
-#[test]
-fn the_commit_log_records_a_big_endian_add_as_the_value_it_set() {
-    let kv = crate::test_support::occ_kv();
+/// A store with the commit log on and `seed` committed before the log starts.
+fn logged(seed: impl FnOnce(&mut dyn KvWrite)) -> Arc<OccKv> {
+    let kv = Arc::new(crate::test_support::occ_kv());
     kv.set_commit_clock(Arc::new(crate::SystemEnv), None)
         .unwrap();
     let mut tx = kv.begin_write().unwrap();
     commit_log::write_activation(&mut *tx, CommitPosition::new(kv.version().unwrap() + 1, 0))
         .unwrap();
+    seed(&mut *tx);
     tx.commit().unwrap();
     kv.enable_commit_log(LogSettings::default()).unwrap();
+    kv
+}
+
+/// Commits `writes` as one group commit, in this order: an exclusive write holds the pipeline while
+/// each joins the queue (bounded wait) before the next is sent, then lets them go together. Returns
+/// the log record of each, in that order.
+fn commit_in_one_batch(
+    kv: &Arc<OccKv>,
+    writes: Vec<Box<dyn KvWrite>>,
+) -> Vec<commit_log::CommitRecord> {
+    let hold = kv.begin_write_exclusive().unwrap();
+    let mut commits = Vec::new();
+    for (i, w) in writes.into_iter().enumerate() {
+        commits.push(std::thread::spawn(move || w.commit_position()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while kv.queued_commits() < i + 1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the commits never queued"
+            );
+            std::thread::yield_now();
+        }
+    }
+    drop(hold);
+    let positions: Vec<CommitPosition> = commits
+        .into_iter()
+        .map(|c| c.join().unwrap().unwrap())
+        .collect();
+    assert!(
+        positions
+            .windows(2)
+            .all(|p| p[0].sequence == p[1].sequence && p[0] < p[1]),
+        "one batch, distinct positions in queue order: {positions:?}"
+    );
+    let read = kv.snapshot().unwrap();
+    let page = commit_log::read_commit_log(&*read, None, usize::MAX).unwrap();
+    positions
+        .iter()
+        .map(|p| {
+            page.records
+                .iter()
+                .find(|r| r.position == *p)
+                .cloned()
+                .unwrap_or_else(|| panic!("no record at {p:?}"))
+        })
+        .collect()
+}
+
+/// What `records` log for `key`, in order.
+fn logged_ops(records: &[commit_log::CommitRecord], key: &[u8]) -> Vec<LogOp> {
+    records
+        .iter()
+        .flat_map(|r| r.ops.iter())
+        .filter(|(k, _)| k == key)
+        .map(|(_, op)| op.clone())
+        .collect()
+}
+
+/// `records` replayed in order on a fresh store that holds `seed`: the value of `key` there.
+fn replayed(
+    seed: impl FnOnce(&mut dyn KvWrite),
+    records: &[commit_log::CommitRecord],
+    key: &[u8],
+) -> Option<Vec<u8>> {
+    let fresh = crate::test_support::occ_kv();
+    let mut tx = fresh.begin_write().unwrap();
+    seed(&mut *tx);
+    tx.commit().unwrap();
+    for record in records {
+        let mut tx = fresh.begin_write().unwrap();
+        commit_log::apply_record(&mut *tx, record).unwrap();
+        tx.commit().unwrap();
+    }
+    fresh.snapshot().unwrap().get(key).unwrap()
+}
+
+/// With the commit log on, two big-endian adds committed in one batch each log the value their own
+/// add produced, at their own positions, so replaying the log gives the stored value without a new
+/// op kind.
+#[test]
+fn the_commit_log_records_a_big_endian_add_as_the_value_it_set() {
+    let seed = |w: &mut dyn KvWrite| w.put(GEN, &7u64.to_be_bytes()).unwrap();
+    let kv = logged(seed);
     let mut a = kv.begin_write().unwrap();
     let mut b = kv.begin_write().unwrap();
     a.add_u64_be(GEN, 1).unwrap();
     b.add_u64_be(GEN, 3).unwrap();
-    a.commit().unwrap();
-    b.commit().unwrap();
-    let read = kv.snapshot().unwrap();
-    let page = commit_log::read_commit_log(&*read, None, usize::MAX).unwrap();
-    let logged: Vec<LogOp> = page
-        .records
-        .iter()
-        .flat_map(|r| r.ops.iter())
-        .filter(|(k, _)| k == GEN)
-        .map(|(_, op)| op.clone())
-        .collect();
+    let batch = commit_in_one_batch(&kv, vec![a, b]);
     assert_eq!(
-        logged,
+        logged_ops(&batch, GEN),
         vec![
-            LogOp::Put(1u64.to_be_bytes().to_vec()),
-            LogOp::Put(4u64.to_be_bytes().to_vec())
+            LogOp::Put(8u64.to_be_bytes().to_vec()),
+            LogOp::Put(11u64.to_be_bytes().to_vec())
         ]
+    );
+    assert_eq!(be(&kv, GEN), Some(11));
+    assert_eq!(
+        replayed(seed, &batch, GEN),
+        Some(11u64.to_be_bytes().to_vec())
     );
 }
 
@@ -337,39 +414,24 @@ fn blind_add_or_remove_of_two_writers_both_commit_and_remove_at_zero() {
     assert!(d.add_i64_or_remove(GEN, -1).is_err());
 }
 
-/// With the commit log on, an add-or-remove is logged as the put or the delete it made.
+/// With the commit log on, two add-or-removes committed in one batch are logged as the put and the
+/// delete each made, at their own positions, and replaying them gives the stored state.
 #[test]
 fn the_commit_log_records_an_add_or_remove_as_the_put_or_delete_it_made() {
-    let kv = crate::test_support::occ_kv();
-    kv.set_commit_clock(Arc::new(crate::SystemEnv), None)
-        .unwrap();
-    let mut tx = kv.begin_write().unwrap();
-    commit_log::write_activation(&mut *tx, CommitPosition::new(kv.version().unwrap() + 1, 0))
-        .unwrap();
-    tx.add_i64(COUNT, 2).unwrap();
-    tx.commit().unwrap();
-    kv.enable_commit_log(LogSettings::default()).unwrap();
+    let seed = |w: &mut dyn KvWrite| w.add_i64(COUNT, 2).unwrap();
+    let kv = logged(seed);
     let mut a = kv.begin_write().unwrap();
     let mut b = kv.begin_write().unwrap();
     a.add_i64_or_remove(COUNT, -1).unwrap();
     b.add_i64_or_remove(COUNT, -1).unwrap();
-    a.commit().unwrap();
-    b.commit().unwrap();
-    let read = kv.snapshot().unwrap();
-    let page = commit_log::read_commit_log(&*read, None, usize::MAX).unwrap();
-    let logged: Vec<LogOp> = page
-        .records
-        .iter()
-        .flat_map(|r| r.ops.iter())
-        .filter(|(k, _)| k == COUNT)
-        .map(|(_, op)| op.clone())
-        .collect();
+    let batch = commit_in_one_batch(&kv, vec![a, b]);
     assert_eq!(
-        logged,
+        logged_ops(&batch, COUNT),
         vec![LogOp::Put(1i64.to_le_bytes().to_vec()), LogOp::Delete]
     );
+    assert_eq!(le(&kv, COUNT), None);
+    assert_eq!(replayed(seed, &batch, COUNT), None);
 }
-
 /// A key freed just as the deadline passed does not let a waiting admission go on after it: the
 /// admission ends `write_conflict`, as a key wait in `acquire` does. The guard frees the key past
 /// the deadline, during the wait.
