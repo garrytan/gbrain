@@ -2,7 +2,9 @@
 //!
 //! The binding runs each call of a handle that carries a deadline inside [`with_deadline`]; the store
 //! reads it with [`deadline`] where a call can wait: the row-lock queue a retried `Store::write` takes
-//! (`occ_kv.rs` `KeyLocks`) and the single-flight table a page-key wait takes (`transactions.rs`
+//! (`occ_kv.rs` `KeyLocks`), an optimistic transaction's admission wait (`OccTxn::wait_until`; when
+//! the call's deadline comes first it ends `timeout` reason `key_wait`, never `write_conflict`, see
+//! `call_deadline_first`) and the single-flight table a page-key wait takes (`transactions.rs`
 //! `take_flights`); each wait ends at the earlier of that deadline and its own. The value belongs to the one call on the one thread that installed it,
 //! never to a `Store` shared by every caller, and it is gone when the call returns. No call installs
 //! one unless multi-user mode is on, so every other path reads `None` and waits as before.

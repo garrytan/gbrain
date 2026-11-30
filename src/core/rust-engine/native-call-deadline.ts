@@ -5,8 +5,9 @@
  * The owner's own reply timer ends the caller's wait at `deadline_at`, but the store call it started kept running: a
  * multi-user write that waited for a key another writer held could still commit after its caller had its timeout. The
  * owner runs each call it dispatches inside `withNativeCallDeadline(deadline_at, ...)`; `brainWithCallDeadline`
- * (optimistic-transaction.ts) takes the earlier of this deadline and the caller's own (`callDeadline`), so in multi-user
- * mode the store's key waits end at it with `timeout` reason `key_wait` and nothing committed.
+ * and `transactionDeadlineAt` (optimistic-transaction.ts) take the earlier of this deadline and the caller's own
+ * (`callDeadline`), so in multi-user mode the store's key waits, and a transaction the call opens, end at it with
+ * `timeout` and nothing committed.
  *
  * Only the native store handle reads it: reads, Postgres statements and calls this process sends on are unchanged.
  */

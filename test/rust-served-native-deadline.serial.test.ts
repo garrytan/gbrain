@@ -196,7 +196,7 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     const original = proto.readSharedSkillSource;
     // The store's own error shape for a key wait that reached the call deadline (gbrain_store::error::TIMEOUT).
     proto.readSharedSkillSource = async () => { throw Object.assign(new Error('key_wait: waited for key 00ff past the call deadline'), { code: 'timeout' }); };
-    let err: { code?: unknown; reason?: unknown } | null = null;
+    let err = null as { code?: unknown; reason?: unknown } | null;
     try {
       await client.transaction(async (tx) => {
         const brain = servedBrainFor(tx) as { readSharedSkillSource(sourceId: string): Promise<unknown> };

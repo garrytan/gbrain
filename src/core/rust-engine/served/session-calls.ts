@@ -20,6 +20,7 @@ import { heldRowHook } from '../owner-ipc/held-row.ts';
 import { runAsOwnerClientCall } from '../fence-dispatch.ts';
 import { SERVED_TXN_CONFLICT_REASON, servedCallbackTimeout, servedProtocol, servedTransactionConflict, servedTransactionDeadline } from './errors.ts';
 import { brainWithCallDeadline, newTransactionRerun, noteLostConflict, OPTIMISTIC_TRANSACTION_RETRIES, withTransactionDeadline, withTransactionRerun, type TransactionRerun } from '../optimistic-transaction.ts';
+import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import { withNativeCallDeadline } from '../native-call-deadline.ts';
 import type { StoreBrain } from '../store.ts';
 import { restoreTail } from './framing.ts';
@@ -204,7 +205,9 @@ export function sessionCalls(ctx: SessionCallsContext) {
     } catch (error) {
       // A call the store refused `write_conflict` makes the client run the transaction again: keep the key for that rerun.
       if (open.rerun && noteLostConflict(open.rerun.state, error)) open.rerun.lostInCall = true;
-      writeFrame({ t: 'result', id, ok: false, error: encodeErr(error) }, member);
+      // A store method's native timeout keeps its reason (`key_wait`, `transaction_deadline`), as an engine member's does.
+      const sent = storeMethod !== undefined && storeErrorCode(error) === 'timeout' ? mapStoreError(error, { member }) : error;
+      writeFrame({ t: 'result', id, ok: false, error: encodeErr(sent) }, member);
     }
   };
 
