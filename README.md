@@ -765,19 +765,17 @@ Garry Tan runs Y Combinator.
 
 ## Changelog
 
-<<<<<<< HEAD
 ### 2026-11-30: Memory trust judge checked by a model panel
 
 The memory trust row links the new judge check: a blind panel of Gemini 4 Neon, Gemini 4 Carbon and GPT-6.2 Astra
 agreed with its Sonnet 5.5 claim-adoption judge on all 312 answers it scored (model-labelled). No number in the row
 changed.
-=======
+
 ### 2026-11-30: The duplicate-finder row names gbrain's automatic person links
 
 The duplicate-finder row said the shipping design doesn't auto-link people. It now says gbrain shipped with no
 automatic person links after the run, and that since v0.60.773.0 `gbrain dedupe auto --apply` links one class of person
 pairs, which the test hasn't measured.
->>>>>>> origin/main
 
 ### 2026-11-29: The first table shows each row's date; long cells move to footnotes
 
