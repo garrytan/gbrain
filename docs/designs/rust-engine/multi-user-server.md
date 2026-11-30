@@ -439,7 +439,7 @@ weights of the pages they may read and store their retrieval event for the claim
     snapshots before the first one the caller's own versions read (`getVersions` with `excludePrivate`) does not list, so
     a private draft of a page made public later does not cross.
   - `ARG_SCOPES` (served/remote-arg-scope.ts): the members whose page policy, sources or row locks come from arguments
-    the client chose run with the server's page policy and the claim's source grant (slices g0 and g1, below).
+    the client chose run with the server's page policy and the claim's source grant (slices g0, g1 and g2, below).
   - Output guards: `nextLivePageAfter` steps past pages the caller may not read (at most 1,000 steps and the read
     deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts); `readAccessMembers` answers by member id only and
     refuses the list and email forms (`member_directory_out_of_scope`).
@@ -565,8 +565,8 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   slug of more than 4096 bytes (`slug_too_long`), checks each granted source once, and reads the pages at most 1024
   refs and 1 MiB of slugs at a time, stopping when the call is cancelled.
   `listVersionReasonWriters` answers no writer, because no member maps a version id to its page: the caller then quotes
-  every remote `replaced_because`, which is stricter than in process. `readPrivateOnlySlugs` answers nothing with no
-  granted source, and adds each slug that has no page the caller may read in a granted source (a private page in the
+  every remote `replaced_because`, which is stricter than in process. `readPrivateOnlySlugs` names every slug it was given
+  when no granted source is left (nothing is readable), and otherwise adds each slug that has no page the caller may read in a granted source (a private page in the
   trash answers as a missing slug), so get_page suggests no such slug. Before any read it refuses a list of more than 64 slugs (`too_many_slugs`; in process the
   list is get_page's few fuzzy candidates) and a slug of more than 4096 bytes (`slug_too_long`). It checks the (source,
   slug) pairs at most 1024 pairs and 1 MiB of slugs at a time, so a wide grant never makes the owner build every pair
