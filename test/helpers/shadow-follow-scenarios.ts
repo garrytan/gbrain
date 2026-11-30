@@ -497,6 +497,37 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { release(); await r.close(); }
     }, 90_000);
 
+    test('a fact check stuck acquiring the Rust store still has its dirty mark applied when the call times out', async () => {
+      const r = await rig();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let stuck = false;
+      const o = (r.child as unknown as { o: { store: () => Promise<unknown> } }).o;
+      const acquire = o.store;
+      o.store = () => (stuck ? gate.then(acquire) : acquire());
+      try {
+        await ctx.primary().insertFact({ fact: 'Alice audits vendors quarterly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        try {
+          // The supervisor's request(): the pending handler is dropped and the caller gets 'timeout', the child keeps going. 1 ms stands for 1 s here.
+          const supervised = <T>(method: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> => {
+            if (method === 'factCheck') stuck = true; // from the fact check on, acquiring the store never returns
+            return Promise.race([r.rpc<T>(method, args), new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs / 1000))]);
+          };
+          const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: supervised, follower: r.follower }).run('full');
+          expect(lost.error).toContain('timeout');
+          expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        } finally { await base.close(); stuck = false; release(); }
+        await r.settle();
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { release(); await r.close(); }
+    }, 90_000);
+
     test('a primary that gains the fingerprint functions while the reconciler runs has the next facts it repairs checked', async () => {
       const dirtied: string[] = [];
       const r = await rig({ dirty: (relation) => dirtied.push(relation) });
