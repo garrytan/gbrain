@@ -530,9 +530,10 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
 - Fuzzy entity resolution. `findFuzzyEntityCandidates` stays denied for remote callers; a remote entity resolution
   checks the refusal before it reaches the fuzzy step (`refusesMember`, entities/resolve.ts), so a fact read never
   names a private page's title through a fuzzy match (`test/entity-resolve-fuzzy-refused.test.ts`).
-- Open loop evidence. A served `listOpenLoops` for a remote caller answers each loop with empty evidence, as the remote
-  `open_loops` op does (ops/loops.ts keeps the quote and the deep link for a trusted local caller), so a loop's
-  verbatim quote and message id do not cross (`test/rust-served-arg-scope-b.serial.test.ts`, both routes).
+- Open loop evidence. A served `listOpenLoops` for a remote caller answers each loop with empty evidence, no mail
+  thread id and a blank dedup key (a mail loop's key carries the thread id), as the remote `open_loops` op shows none
+  of them (ops/loops.ts keeps the quote and the deep link for a trusted local caller), so a loop's verbatim quote,
+  message id and thread id do not cross (`test/rust-served-arg-scope-b.serial.test.ts`, both routes).
 - Typed reads of the remote write path (coordinator rulings EMBER-L3-a1-hazards:1722-PST and
   EMBER-L3-g1-split:1727-PST). For a remote caller, `ARG_SCOPES` now guards nine reads that named a source or a
   principal the client chose. `getWorktreeBinding`, `readAdmissionSource` and `readSourceMembership` answer null for a
