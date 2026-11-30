@@ -32,6 +32,7 @@ provider; it does not install memory in Grok Bot.
 | No always-on machine; want memory inside your Bot only | [Local setup](#alternative-install-gbrain-inside-the-bot) below; no model API key needed for the first fact/recall test |
 | Want to keep the connection tailnet-only | Joining the Bot's runtime to your tailnet (userspace `tailscaled` with an ephemeral auth key) is possible in principle; it is advanced, not automated by gbrain, and unverified against a real Bot |
 | Want a native Grok Bot MCP plugin | Native plugin authentication is unverified and release-gated; use the supported thin CLI path until an actual Bot pilot establishes the native connection |
+| No live connection; just want Grok to know you | Copy your profile into Grok's Custom Instructions with `gbrain profile export --for grok`, and bring Grok's back with `gbrain profile import --from grok` ([paste into ChatGPT or Grok](profile.md#paste-into-chatgpt-or-grok), [presets](profile.md#presets)) |
 
 ## Grok on grok.com: add a custom connector (tested 2026-11-24)
 
