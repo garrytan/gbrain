@@ -453,6 +453,20 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      # A Postgres 17 server for test/e2e/shadow-seed-pg17.test.ts: the piece cap's transaction_timeout branch exists only on 17+.
+      postgres17:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -505,6 +519,8 @@ jobs:
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
       # The PGLite files seed and follow a PGLite primary with the real addon; the PostgreSQL files do the same
       # against the service container. Two receipt lanes, so the PostgreSQL half cannot pass on the PGLite half's receipt.
+      # The seed's PG17 file uses the postgres17 service. Its COMMIT-stall case in shadow-seed-pieces skips here: it sends SIGSTOP
+      # to a backend, which needs a server this OS user runs.
       - name: Shadow seed and follow tests (PGLite primary, then PostgreSQL primary)
         timeout-minutes: 25
         shell: bash
@@ -514,10 +530,11 @@ jobs:
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_SEED_PG17_URL: postgresql://postgres:postgres@localhost:5433/gbrain_test
         run: |
           set -euo pipefail
-          bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts
-          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=200000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts test/shadow-seed-cli.test.ts test/shadow-seed-command.test.ts test/shadow-seed-safety.test.ts test/shadow-seed-live.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts
       - name: Fail the shadow lanes when no test ran
         shell: bash
         run: |

@@ -38,6 +38,8 @@ import {
 } from './helpers/shadow-seed-live-kit.ts';
 import { withEnv } from './helpers/with-env.ts';
 
+// The shared kit throws on GBRAIN_TEST_RUST_ADDON_REQUIRED; the CI shadow lane also sets the other name, so this file checks it too.
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but the Rust addon is not built; run bun run rust:build');
 const withAddon = test.skipIf(!HAVE_ADDON);
 const SEED_ID = 'seed-live';
 

@@ -38,15 +38,15 @@ import { seedProgressPath } from '../../src/shadow/seed-progress.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { hasDatabase } from './helpers.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
-import { evidenceSuite, evTest } from '../helpers/seed-evidence.ts';
+import { evidenceSuite, evTest, evTestNeeds } from '../helpers/seed-evidence.ts';
 import { backendHoldsTransaction as holdsTransaction, Sampler, sleep } from '../helpers/seed-pg-probe.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1')) {
+  throw new Error(`the Rust addon is required here (GBRAIN_TEST_RUST_ADDON_REQUIRED or GBRAIN_TEST_REQUIRE_RUST_ADDON is 1) but ${BUILT} does not exist; run bun run rust:build`);
 }
 const PGBOUNCER_URL = process.env.GBRAIN_PGBOUNCER_URL;
 const DATA = new Set(['pages', 'links', 'tags', 'content_chunks']);
@@ -66,6 +66,25 @@ const dirs: string[] = [];
 const toRelease: number[] = [];
 
 const backendHoldsTransaction = (pid: number): Promise<boolean> => holdsTransaction(process.env.DATABASE_URL!, pid);
+
+/**
+ * True when this OS user runs the server, so a backend pid it reports is a local process this test may signal. The COMMIT
+ * stall test sends SIGSTOP to one; a server in a container (the CI service) reports pids from its own namespace, where the
+ * same number can name an unrelated host process, so there the test is skipped.
+ */
+async function canSignalBackends(url: string): Promise<boolean> {
+  const sql = postgres(url, { max: 1, onnotice: () => undefined, prepare: false, connect_timeout: 10 });
+  try {
+    const [row] = await sql.unsafe<{ pid: number | string }[]>('SELECT pg_backend_pid() AS pid');
+    const status = readFileSync(`/proc/${Number(row!.pid)}/status`, 'utf8');
+    return /^Name:\s+postgres\s*$/m.test(status) && Number(/^Uid:\s+(\d+)/m.exec(status)?.[1]) === process.getuid?.();
+  } catch {
+    return false; // no /proc entry (another namespace, or not Linux) or no server: not signalable from here
+  } finally {
+    await sql.end().catch(() => undefined);
+  }
+}
+const LOCAL_BACKENDS = hasDatabase() ? await canSignalBackends(process.env.DATABASE_URL!) : false;
 const tempDir = (): string => { const d = mkdtempSync(join(tmpdir(), 'gbrain-seed-pieces-pg-')); dirs.push(d); return d; };
 
 async function fillPages(db: BrainEngine, n = PAGES): Promise<void> {
@@ -336,8 +355,8 @@ for (const { arm, needs } of arms) {
       expect(sampler!.idleTooLong).toEqual([]);
     }, 120_000);
 
-    // A stalled COMMIT is made with SIGSTOP on the backend (the server's OS user is this user in the local setup).
-    evTest('a COMMIT that stalls on a stopped backend: the seed stops with seed_piece_timeout (cancel_unconfirmed) and never starts the next piece on it; freed, a rerun finishes', async () => {
+    // A stalled COMMIT is made with SIGSTOP on the backend, so it needs a server this OS user runs (the local setup).
+    evTestNeeds('a COMMIT that stalls on a stopped backend: the seed stops with seed_piece_timeout (cancel_unconfirmed) and never starts the next piece on it; freed, a rerun finishes', [[LOCAL_BACKENDS, 'a PostgreSQL server run by this OS user (the test sends SIGSTOP to one backend)']], async () => {
       await fillPages(engine, 10);
       const dir = tempDir();
       let pid = 0;
