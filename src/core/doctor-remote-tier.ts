@@ -54,7 +54,7 @@ export function bandChecks(bands: BandsResult, only: ReadonlySet<string> | null)
 }
 
 /** `tier` / `only` as parsed by the doctor dispatch (src/cli/commands/doctor.ts); `label` names the request in the handoff. */
-export async function runScopedRemoteDoctor(config: GBrainConfig, req: { tier?: string; only: ReadonlySet<string> | null; json: boolean; label: string; alert?: boolean }): Promise<void> {
+export async function runScopedRemoteDoctor(config: GBrainConfig, req: { tier?: string; only: ReadonlySet<string> | null; json: boolean; label: string; alert?: boolean; priority?: string }): Promise<void> {
   const { tier, only, json } = req;
   const handoff = (why: string) => {
     const out = renderCliError(opError('doctor_tier_unavailable', `The remote brain cannot answer gbrain doctor ${req.label} for this client: ${why}`,
@@ -63,6 +63,7 @@ export async function runScopedRemoteDoctor(config: GBrainConfig, req: { tier?: 
     if (out.stderr) process.stderr.write(out.stderr);
     setCliExitVerdict(out.exitCode);
   };
+  if (req.priority !== undefined && req.priority !== 'all') return handoff(`--priority ${req.priority} runs only on the brain host (the serve does not filter by priority).`);
   if (tier !== undefined && tier !== 'ops') return handoff(`only the ops tier is served remotely (the ${tier} tier runs on the brain host).`);
 
   const tools = await listRemoteTools(config);

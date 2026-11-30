@@ -30,6 +30,7 @@ import { StatementDeadlineError } from '../../core/statement-deadline.ts';
 import type { Check, DoctorReport } from '../doctor.ts';
 import { agentFix } from './check-fix.ts';
 import type { DoctorTier } from './context.ts';
+import { DOCTOR_PRIORITIES, type DoctorPriority } from '../../core/doctor-priority.ts';
 
 export const DOCTOR_TIERS: readonly DoctorTier[] = ['ops', 'quick', 'standard', 'deep'];
 /** Default `--budget-ms` for `--tier ops`; the other tiers have no overall deadline unless one is given. */
@@ -92,6 +93,15 @@ export function parseDoctorScope(args: readonly string[]): 'all' | 'brain' {
       why: 'The brain scope runs every check except the skill-file group.' } });
 }
 
+/** GST-4426: `--priority <p0|hygiene|all>` (default `all`); any other value is `invalid_params` naming the valid ones. */
+export function parseDoctorPriority(args: readonly string[]): DoctorPriority {
+  const raw = flagValue(args, '--priority') ?? 'all';
+  if ((DOCTOR_PRIORITIES as readonly string[]).includes(raw)) return raw as DoctorPriority;
+  throw opError('invalid_params', `Unknown doctor priority: ${raw}`, `Valid priorities: ${DOCTOR_PRIORITIES.join(', ')} (default all).`,
+    { fix: { argv: ['gbrain', 'doctor', '--priority', 'p0', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
+      why: 'The p0 priority reports only the security, privacy, data-loss and outage checks.' } });
+}
+
 /** `--budget-ms <n>` (a non-negative integer; 0: no overall budget), else the tier default. */
 export function parseBudgetMs(args: readonly string[], tier: DoctorTier): number | null {
   const raw = flagValue(args, '--budget-ms');
@@ -105,6 +115,7 @@ export function parseBudgetMs(args: readonly string[], tier: DoctorTier): number
 
 /** The deadline of a run starting now (call it before connecting). */
 export function startDoctorDeadline(args: readonly string[], now = Date.now()): DoctorDeadline {
+  parseDoctorPriority(args);
   const budgetMs = parseBudgetMs(args, parseDoctorTier(args));
   return { startedAt: now, budgetMs, deadlineAt: budgetMs === null ? null : now + budgetMs, explicit: flagValue(args, '--budget-ms') !== undefined };
 }
