@@ -41,6 +41,7 @@ import { isGenericEntityToken } from './entity-name-quality.ts';
 import { ALWAYS_LINKABLE_TYPES, canonicalTypeOf, linkableTypesFor, loadSourcePack, readMentionPolicy, type MentionPolicy, type PackTypes } from './mentions/policy.ts';
 import { siblingVerdict, type SiblingCandidate } from './mentions/siblings.ts';
 import { isShortCode } from './mentions/short-codes.ts';
+import { HANDLE_FRONTMATTER_KEYS } from './mentions/handle-keys.ts';
 import { bodyBlocks } from './page-body/segment-blocks.ts';
 import { OperationError } from './ops/contract.ts';
 import { retiredPageSql } from './entities/resolve.ts';
@@ -114,8 +115,7 @@ export interface GazetteerEntry {
   atOnly?: true;
 }
 
-/** Frontmatter keys that hold a person's X handle. */
-export const HANDLE_FRONTMATTER_KEYS = ['x_handle', 'twitter', 'twitter_handle', 'x'] as const;
+export { HANDLE_FRONTMATTER_KEYS };
 
 const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
 /** Values people write in a handle field when they do not know the handle. */

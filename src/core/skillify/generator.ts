@@ -9,7 +9,8 @@
  * already exists. The resolver row append is idempotent by content.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { acquireFileLock, workspaceLockPath } from '../skillpack/file-lock.ts';
 import { dirname, join } from 'path';
 import { assertLegacySkillFilesystemWrite } from '../skillpack/writer-guard.ts';
 
@@ -27,6 +28,8 @@ export interface ScaffoldPlan {
   files: Array<{ path: string; kind: 'new' | 'overwrite' | 'append'; content: string }>;
   resolverFile: string | null;
   resolverAppend: string | null; // null when row already present (idempotent)
+  /** What a scaffold outside a project layout leaves out (gskills G5): the repo test stub and the resolver row. */
+  skipped: string[];
 }
 
 export interface ScaffoldOptions {
@@ -41,6 +44,11 @@ export interface ScaffoldOptions {
   repoRoot?: string;
   /** When true, overwrite existing skill files. Per-file (D-CX-7). */
   force?: boolean;
+  /**
+   * False for a folder a harness loads by itself (~/.claude/skills, ~/.agents/skills) or skills.save_dir:
+   * only the skill's own files are planned, never a test/ stub or a resolver row. Default true.
+   */
+  projectLayout?: boolean;
 }
 
 const SKILL_NAME_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -99,6 +107,7 @@ export function planScaffold(opts: ScaffoldOptions): ScaffoldPlan {
   want(skillMdPath, skillMdTemplate(vars));
   want(scriptPath, scriptTemplate(vars));
   want(routingEvalPath, routingEvalTemplate(vars));
+  if (opts.projectLayout === false) return { files, resolverFile: null, resolverAppend: null, skipped: [testPath, 'resolver row'] };
   want(testPath, testTemplate(vars));
 
   // Resolver row — append to whichever file exists; `null` both fields
@@ -113,7 +122,7 @@ export function planScaffold(opts: ScaffoldOptions): ScaffoldPlan {
     }
   }
 
-  return { files, resolverFile, resolverAppend };
+  return { files, resolverFile, resolverAppend, skipped: [] };
 }
 
 /**
@@ -177,20 +186,59 @@ function buildResolverAppend(resolverFile: string, vars: ScaffoldVars): string {
  * Callers that want dry-run behavior should skip this call entirely
  * and just render the plan.
  */
-export function applyScaffold(plan: ScaffoldPlan): void {
-  for (const f of plan.files) assertLegacySkillFilesystemWrite(f.path);
-  if (plan.resolverFile && plan.resolverAppend !== null) assertLegacySkillFilesystemWrite(plan.resolverFile);
-  for (const f of plan.files) {
-    assertLegacySkillFilesystemWrite(f.path);
-    mkdirSync(dirname(f.path), { recursive: true });
-    writeFileSync(f.path, f.content);
-  }
+export function applyScaffold(plan: Omit<ScaffoldPlan, 'skipped'>): void {
+  writeScaffoldFiles(plan);
   if (plan.resolverFile && plan.resolverAppend !== null) {
     const current = existsSync(plan.resolverFile)
       ? readFileSync(plan.resolverFile, 'utf-8')
       : '';
     assertLegacySkillFilesystemWrite(plan.resolverFile);
     writeFileSync(plan.resolverFile, current + plan.resolverAppend);
+  }
+}
+
+/** A new file is created exclusively, so two scaffolds of one name never overwrite each other; --force overwrites. */
+function writeScaffoldFiles(plan: Omit<ScaffoldPlan, 'skipped'>): void {
+  for (const f of plan.files) assertLegacySkillFilesystemWrite(f.path);
+  if (plan.resolverFile && plan.resolverAppend !== null) assertLegacySkillFilesystemWrite(plan.resolverFile);
+  let current = '';
+  const created: string[] = [];
+  try {
+    for (const f of plan.files) {
+      current = f.path;
+      assertLegacySkillFilesystemWrite(f.path);
+      mkdirSync(dirname(f.path), { recursive: true });
+      writeFileSync(f.path, f.content, { flag: f.kind === 'new' ? 'wx' : 'w' });
+      if (f.kind === 'new') created.push(f.path);
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    for (const p of created) rmSync(p, { force: true });
+    throw new SkillifyScaffoldError(`'${current}' appeared while scaffolding (another scaffold of the same skill?). Pass --force to regenerate stubs, or edit the file directly.`, 'exists');
+  }
+}
+
+/**
+ * The CLI's apply (gskills G5): on a project path the files and the resolver row both under the skillpack workspace lock
+ * (so it serializes with skillpack installs), with the row's presence and text recomputed under the lock.
+ * Returns whether a row was appended.
+ */
+export async function applyScaffoldLocked(plan: Omit<ScaffoldPlan, 'skipped'>, skillsDir: string, vars: ScaffoldVars): Promise<boolean> {
+  if (!plan.resolverFile || plan.resolverAppend === null) {
+    writeScaffoldFiles(plan);
+    return false;
+  }
+  const lock = await acquireFileLock(workspaceLockPath(skillsDir), { code: 'skillpack_workspace_locked' });
+  try {
+    writeScaffoldFiles(plan);
+    if (detectExistingResolverRow(plan.resolverFile, vars.name)) return false;
+    const append = buildResolverAppend(plan.resolverFile, vars);
+    const current = existsSync(plan.resolverFile) ? readFileSync(plan.resolverFile, 'utf-8') : '';
+    assertLegacySkillFilesystemWrite(plan.resolverFile);
+    writeFileSync(plan.resolverFile, current + append);
+    return true;
+  } finally {
+    lock.release();
   }
 }
 

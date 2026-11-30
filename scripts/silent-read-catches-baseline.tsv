@@ -104,7 +104,7 @@ src/commands/doctor/checks/connectors.ts#connectorsHealthCheck	catch_empty	1
 src/commands/doctor/checks/consolidation-cycle.ts#checkPoolBudget	catch_empty	1	audit health-5: pool_budget answers ok "Skipped"
 src/commands/doctor/checks/consolidation-cycle.ts#checkSyncConsolidation	capability_refusal_swallowed	1
 src/commands/doctor/checks/content-quality.ts#runContentSanity	capability_refusal_swallowed	4
-src/commands/doctor/checks/content-quality.ts#runContentSanity	catch_empty	2	audit health-5: scraper_junk_pages and content_sanity_audit_recent answer ok "Skipped"
+src/commands/doctor/checks/content-quality.ts#runContentSanity	catch_empty	1	audit health-5: scraper_junk_pages and content_sanity_audit_recent answer ok "Skipped"
 src/commands/doctor/checks/content-quality.ts#runContentSanity	promise_catch_empty	2
 src/commands/doctor/checks/content-quality.ts#runFrontmatter>dbPageCountForSource	capability_refusal_swallowed	1
 src/commands/doctor/checks/content-quality.ts#runFrontmatter>dbPageCountForSource	catch_empty	1
