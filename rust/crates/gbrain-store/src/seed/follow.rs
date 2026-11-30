@@ -230,6 +230,28 @@ fn entries_in(
     failure.map_or(Ok(out), Err)
 }
 
+/// Calls `f` with the sort key and entry of every entry of `relation`, in sort order, decoding one at
+/// a time: the memory is one entry however large the relation. `f` returns false to stop. The
+/// store cannot change under a scan, so a caller that removes entries keeps their sort keys and
+/// deletes them once the scan is over.
+fn for_each_entry(
+    read: &dyn KvRead,
+    relation: &str,
+    f: &mut dyn FnMut(&[u8], Entry) -> bool,
+) -> Result<()> {
+    let prefix = digest_prefix(relation);
+    let end = prefix_end(&prefix).unwrap_or_else(|| vec![0xFF; 64]);
+    let mut failure = None;
+    read.scan(&prefix, &end, false, &mut |k, v| match Entry::decode(v) {
+        Ok(entry) => f(&k[prefix.len()..], entry),
+        Err(e) => {
+            failure = Some(e);
+            false
+        }
+    })?;
+    failure.map_or(Ok(()), Err)
+}
+
 /// The columns of `row` that a digest entry keeps.
 fn identity_of(follow: &Follow, row: &Row) -> Identity {
     follow
@@ -473,9 +495,6 @@ struct Apply<'a> {
     deleted: Vec<Identity>,
     /// The interval fences of the relation as the call found them.
     fences: Fences,
-    /// The live entries as the call found them, loaded when a row first collides, for the rows that
-    /// hold the natural key a new row takes.
-    live: Option<Vec<(Vec<u8>, Entry)>>,
 }
 
 /// A row of the call that will be stored.
@@ -504,7 +523,6 @@ impl<'a> Apply<'a> {
             unmapped: BTreeSet::new(),
             deleted: Vec::new(),
             fences: Fences::empty(relation),
-            live: None,
         })
     }
 
@@ -730,7 +748,7 @@ impl<'a> Apply<'a> {
         todo: &Todo,
         sorts: &BTreeSet<&[u8]>,
     ) -> Result<bool> {
-        for (sort, entry) in self.holders(tx, todo, sorts)? {
+        for (sort, entry) in self.holders(&*tx, todo, sorts)? {
             if self.newer(&*tx, &sort, Some(&entry))? {
                 return Ok(true);
             }
@@ -753,18 +771,19 @@ impl<'a> Apply<'a> {
     }
 
     /// The live entries, other than the call's own, that hold a unique natural key of the row.
+    ///
+    /// Found by one scan of the relation's entries that keeps the holders alone, so the memory is
+    /// the holders, not the relation. Each call scans again: an entry the call has displaced or
+    /// stored since is read as it stands now.
     fn holders(
-        &mut self,
-        tx: &mut dyn KvWrite,
+        &self,
+        tx: &dyn KvRead,
         todo: &Todo,
         sorts: &BTreeSet<&[u8]>,
     ) -> Result<Vec<(Vec<u8>, Entry)>> {
-        let held = self.held_by(&*tx, todo)?;
+        let held = self.held_by(tx, todo)?;
         if self.follow.unique.is_empty() && held.is_none() {
             return Ok(Vec::new());
-        }
-        if self.live.is_none() {
-            self.live = Some(entries_in(&*tx, self.relation, None, None, None)?);
         }
         let unique = self.follow.unique;
         let holds = |entry: &Entry| {
@@ -776,13 +795,14 @@ impl<'a> Apply<'a> {
                             .all(|col| entry.identity.get(*col) == todo.fresh.get(*col))
                 })
         };
-        Ok(self
-            .live
-            .iter()
-            .flatten()
-            .filter(|(sort, entry)| !sorts.contains(sort.as_slice()) && holds(entry))
-            .cloned()
-            .collect())
+        let mut found = Vec::new();
+        for_each_entry(tx, self.relation, &mut |sort, entry| {
+            if !sorts.contains(sort) && holds(&entry) {
+                found.push((sort.to_vec(), entry));
+            }
+            true
+        })?;
+        Ok(found)
     }
 
     /// Removes the stored rows, other than the call's own, that hold a unique natural key of
@@ -798,7 +818,7 @@ impl<'a> Apply<'a> {
         let Some(remove) = self.follow.remove else {
             return Ok(Displaced::None);
         };
-        let holders = self.holders(tx, todo, sorts)?;
+        let holders = self.holders(&*tx, todo, sorts)?;
         if holders.is_empty() {
             return Ok(Displaced::None);
         }
@@ -818,9 +838,6 @@ impl<'a> Apply<'a> {
                 self.relation,
                 std::slice::from_ref(&entry.identity),
             )?;
-        }
-        if let Some(live) = &mut self.live {
-            live.retain(|(sort, _)| !holders.iter().any(|(h, _)| h == sort));
         }
         Ok(Displaced::Some)
     }
@@ -1120,6 +1137,9 @@ fn drop_dependent_entries(tx: &mut dyn KvWrite, parent: &str, rows: &[Identity])
     drop_entries_of(tx, DEPENDENTS, parent, rows)
 }
 
+/// Deletes the digest entries of the rows of each dependent of `parent` that name one of the deleted
+/// `rows`. Each dependent is scanned once, an entry at a time, whatever the number of rows: only the
+/// sort keys of the entries that match are kept, and they are deleted once the scan is over.
 fn drop_entries_of(
     tx: &mut dyn KvWrite,
     table: &[(&str, &[Dependent])],
@@ -1130,27 +1150,71 @@ fn drop_entries_of(
         return Ok(());
     };
     for (dependent, links) in *dependents {
+        // `takes` names its parent by two columns together; the others by any one of them.
+        let together = *dependent == "synthesis_evidence" && parent == "takes";
+        let names = ParentNames::of(links, rows, together);
         let mut doomed = Vec::new();
-        for (sort, entry) in entries_in(&*tx, dependent, None, None, None)? {
-            // `takes` names its parent by two columns together; the others by any one of them.
-            let together = *dependent == "synthesis_evidence" && parent == "takes";
-            let matches = |row: &Identity| {
-                let hit = |(col, pcol): &&(&str, &str)| matches!((entry.identity.get(*col), row.get(*pcol)), (Some(a), Some(b)) if a == b);
-                if together {
-                    links.iter().all(|l| hit(&l))
-                } else {
-                    links.iter().any(|l| hit(&l))
-                }
-            };
-            if rows.iter().any(matches) {
-                doomed.push(sort);
+        for_each_entry(&*tx, dependent, &mut |sort, entry| {
+            if names.name(&entry.identity) {
+                doomed.push(sort.to_vec());
             }
-        }
+            true
+        })?;
         for sort in doomed {
             tx.delete(&digest_key(dependent, &sort))?;
         }
     }
     Ok(())
+}
+
+/// The values the deleted parent rows give the columns a dependent names its parent by.
+struct ParentNames<'a> {
+    links: &'a [(&'a str, &'a str)],
+    /// Every column pair is an alternative: per pair, the parent values of the deleted rows.
+    any: Vec<BTreeSet<&'a str>>,
+    /// All the pairs together: per deleted row that has every parent column, its values in order.
+    together: Option<BTreeSet<Vec<&'a str>>>,
+}
+
+impl<'a> ParentNames<'a> {
+    fn of(links: &'a [(&'a str, &'a str)], rows: &'a [Identity], together: bool) -> Self {
+        let value = |row: &'a Identity, pcol: &str| row.get(pcol).map(String::as_str);
+        ParentNames {
+            links,
+            any: if together {
+                Vec::new()
+            } else {
+                links
+                    .iter()
+                    .map(|(_, pcol)| rows.iter().filter_map(|row| value(row, pcol)).collect())
+                    .collect()
+            },
+            together: together.then(|| {
+                rows.iter()
+                    .filter_map(|row| links.iter().map(|(_, pcol)| value(row, pcol)).collect())
+                    .collect()
+            }),
+        }
+    }
+
+    /// Whether the entry's columns equal the parent columns of a deleted row: any one pair, or all
+    /// pairs of the same row.
+    fn name(&self, entry: &Identity) -> bool {
+        let value = |col: &str| entry.get(col).map(String::as_str);
+        match &self.together {
+            Some(rows) => self
+                .links
+                .iter()
+                .map(|(col, _)| value(col))
+                .collect::<Option<Vec<_>>>()
+                .is_some_and(|key| rows.contains(&key)),
+            None => self
+                .links
+                .iter()
+                .zip(&self.any)
+                .any(|((col, _), names)| value(col).is_some_and(|v| names.contains(v))),
+        }
+    }
 }
 
 // ---- the helpers the removers share --------------------------------------------------------

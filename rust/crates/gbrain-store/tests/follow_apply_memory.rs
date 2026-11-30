@@ -261,11 +261,26 @@ fn bench_one_page_delete() {
         .unwrap_or(500_000);
     let dir = TempDir::new("follow-apply-bench");
     let s = store_with_links(&dir, links);
+    let rss_before = resident_kb();
     let started = std::time::Instant::now();
     let (growth, result) = heap_growth(|| delete_page_7(&s));
     println!(
-        "links={links} deleted={} peak_heap_growth_bytes={growth} seconds={:.2}",
+        "links={links} deleted={} peak_heap_growth_bytes={growth} seconds={:.2} rss_kb_before={rss_before} rss_kb_after={}",
         result.deleted,
-        started.elapsed().as_secs_f64()
+        started.elapsed().as_secs_f64(),
+        resident_kb()
     );
+}
+
+/// The process's resident memory in KiB, from `/proc/self/status` (0 where there is none). It
+/// counts the store's page cache too, which the heap counter does not.
+fn resident_kb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("VmRSS:"))
+                .and_then(|l| l.split_whitespace().next()?.parse().ok())
+        })
+        .unwrap_or(0)
 }
