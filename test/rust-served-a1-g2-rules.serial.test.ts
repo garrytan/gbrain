@@ -20,7 +20,8 @@
  *      readable core page after 200 private core pages still reads, and an ordinary page is refused without a core list;
  *    - the private-slug probe takes at most 64 slugs of at most 4096 bytes each, and checks the (granted source, slug)
  *      pairs in batches of at most 1024 pairs and 1 MiB of slugs, so one call cannot make the owner build every pair of
- *      a long list and a wide grant at once, or copy one long slug across a whole batch;
+ *      a long list and a wide grant at once, or copy one long slug across a whole batch; a source named twice is read
+ *      once, a probe of more than 64 MiB of (source, slug) bytes is refused, and a cancelled call stops between batches;
  *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
  *      whose operator relaxed privacy for remote reads (and holds no member-access restriction) a private page reads as
  *      it does in process; on a brain that hides private pages it never reads.
@@ -28,7 +29,8 @@
  *    place of the sources the caller named; that admits a page id outside the grant; that hides a private page from
  *    a remote caller of a relaxed brain while in process it reads; that admits a non-core default page by id to a caller
  *    bound to another source; that refuses a readable core page that sorts after the first page of the core list; that
- *    lists the whole core set to judge one page id; or that builds the pairs of an unbounded slug list or batch.
+ *    lists the whole core set to judge one page id; that builds the pairs of an unbounded slug list or batch; that reads
+ *    a repeated source once per repeat; or that keeps reading batches for a cancelled call.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client); the local answers are the owner's own calls.
  */
@@ -42,6 +44,8 @@ import { servedConnectionOf } from '../src/core/rust-engine/served/store-returni
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { REMOTE_PRIVATE_PAGES_KEY, __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
+import { remoteArgScope } from '../src/core/rust-engine/served/remote-arg-scope.ts';
+import { withRequestSignal } from '../src/core/request-signal.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -272,6 +276,51 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       full: twice([...list].sort()),
       batches: true,
     });
+  });
+
+  test('the private-slug probe reads a repeated source once, and refuses more than 64 MiB of pairs in all', async () => {
+    const pairs: number[] = [];
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      pairs.push(args[0].length);
+      return orig(...args);
+    }) as never);
+    const absent = ['notes/none-a', 'notes/none-b', 'notes/none-c'];
+    const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
+    // 257 granted sources (none need to exist): 64 slugs of 4 KiB each then make just over 64 MiB of pairs.
+    const ghosts = Array.from({ length: 257 }, (_, i) => `ghost-${i}`);
+    let repeated: unknown;
+    let tooLarge: unknown;
+    try {
+      repeated = await both('readPrivateOnlySlugs', [absent, { sourceIds: Array(1024).fill('default') }], BOUND_DEFAULT, sorted);
+      tooLarge = await both('readPrivateOnlySlugs', [long, { sourceIds: ghosts }], claim('default', ghosts), sorted);
+    } finally { spy.mockRestore(); }
+    expect({ repeated, tooLarge, pairs: pairs.reduce((n, k) => n + k, 0) }).toEqual({
+      repeated: twice(absent),
+      tooLarge: twice('permission_denied:probe_too_large'),
+      // One pair per slug, on the frame and in the transaction.
+      pairs: 6,
+    });
+  });
+
+  test('a cancelled private-slug probe stops before its next batch', async () => {
+    const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
+    const ctrl = new AbortController();
+    let calls = 0;
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      calls += 1;
+      const answer = await orig(...args);
+      ctrl.abort();
+      return answer;
+    }) as never);
+    const scoped = remoteArgScope(owner, 'readPrivateOnlySlugs', (...args) => owner.readPrivateOnlySlugs(...(args as Parameters<RustEngine['readPrivateOnlySlugs']>)), () => true)!;
+    let outcome: string;
+    try {
+      outcome = await withRequestSignal(ctrl.signal, () => asCaller(() => scoped(long, { sourceIds: ['default', ...BULK] }), BULK_CLAIM))
+        .then(() => 'answered', (e: { name?: string }) => String(e.name));
+    } finally { spy.mockRestore(); }
+    expect({ outcome, calls }).toEqual({ outcome: 'AbortError', calls: 1 });
   });
 
   test('the private-slug probe takes at most 64 slugs and checks the pairs in batches of at most 1024', async () => {
