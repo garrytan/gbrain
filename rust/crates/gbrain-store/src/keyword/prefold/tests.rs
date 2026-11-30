@@ -566,3 +566,286 @@ fn a_killed_process_reopens_with_the_answers_of_a_full_fold() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Posting keys no document's effective postings hold (a pending document's pending record,
+/// else its forward record): a key that outlived a dropped term or a deleted document.
+fn stale_keys(store: &Store) -> usize {
+    let read = store.read().unwrap();
+    let mut found = Vec::new();
+    for kind in [
+        keys::KW_CHUNK_POSTING,
+        keys::KW_PAGE_POSTING,
+        keys::KW_TITLE_TRIGRAM,
+        keys::KW_BASENAME,
+    ] {
+        scan_prefix(&*read, &[keys::TRIGRAM, kind], false, &mut |k, _| {
+            found.push(k.to_vec());
+            true
+        })
+        .unwrap();
+    }
+    let mut n = 0;
+    for k in found {
+        let kind = k[1];
+        let len = usize::from(u16::from_be_bytes([k[2], k[3]]));
+        let (term, doc) = (&k[4..4 + len], &k[4 + len..]);
+        let id = u64::from_be_bytes(doc[..8].try_into().unwrap());
+        let (pending, forward) = if kind == keys::KW_CHUNK_POSTING {
+            let index = u32::from_be_bytes(doc[8..12].try_into().unwrap());
+            (
+                keys::chunk_pending(id, index),
+                keys::chunk_forward(id, index),
+            )
+        } else {
+            (keys::page_pending(id), keys::page_forward(id))
+        };
+        let held = match read.get(&pending).unwrap() {
+            Some(v) => super::decode(&v)
+                .unwrap()
+                .iter()
+                .any(|p| p.kind == kind && p.term == term),
+            None => read
+                .get(&forward)
+                .unwrap()
+                .is_some_and(|b| super::decode_forward(&b).contains(&(kind, term.to_vec()))),
+        };
+        n += usize::from(!held);
+    }
+    n
+}
+
+/// Folding every pending record changes no answer, and the folded index is byte for byte the
+/// index a rebuild from the pages writes.
+fn assert_full_fold_is_a_rebuild(store: &Store) {
+    let kept = answers(store, true);
+    store.write(|w| super::super::pending::fold_all(w)).unwrap();
+    assert_eq!(answers(store, true), kept, "a full fold changed an answer");
+    let folded = super::super::index::tests::postings(store);
+    store.keyword_index_rebuild().unwrap();
+    while !store.keyword_index_build_step(8).unwrap().unwrap().complete {}
+    assert_eq!(
+        super::super::index::tests::postings(store),
+        folded,
+        "a rebuild differs"
+    );
+    assert_eq!(answers(store, true), kept);
+}
+
+/// One import transaction: `n` pages from `first`, some new, some replacing pages a save staged.
+fn import(store: &Store, first: u64, n: u64) {
+    let tx = store.begin_transaction(false).unwrap();
+    for i in first..first + n {
+        page(&tx, &format!("notes/p{}", i % 40), &words(10_000 + i, 60));
+    }
+    tx.commit_transaction().unwrap();
+}
+
+/// One save that only adds words to a page (it stages), or writes a new page.
+fn save(store: &Store, k: u64) {
+    if k % 2 == 0 {
+        let n = k % 40;
+        page(
+            store,
+            &format!("notes/p{n}"),
+            &format!("{} {}", words(10_000 + n, 60), words(700 + k, 10)),
+        );
+    } else {
+        page(store, &format!("notes/n{k}"), &words(20_000 + k, 80));
+    }
+}
+
+/// An import (statements of an explicit transaction, written at once) then saves (staged and
+/// pre-folded), and saves then an import over the documents the saves left pending: after every
+/// write the keyword answers are byte for byte those of a store that folds every write (the
+/// answers the trunk gives), no key is stale and the full fold is a rebuild.
+#[test]
+fn an_import_then_saves_and_saves_then_an_import_answer_as_a_store_that_folds_every_write() {
+    for saves_first in [false, true] {
+        let store = indexed(open(&mem_kv(), 0));
+        let folded = indexed(open(&mem_kv(), 0));
+        let both = |f: &dyn Fn(&Store)| {
+            f(&store);
+            with_fold_at(1, || f(&folded));
+            assert_eq!(
+                answers(&store, false),
+                answers(&folded, false),
+                "saves first: {saves_first}"
+            );
+            assert_eq!(stale_keys(&store), 0);
+            assert_verified(&store);
+        };
+        let saves = |from: u64| {
+            for k in from..from + 30 {
+                both(&|s| save(s, k));
+            }
+        };
+        if saves_first {
+            both(&|s| import(s, 0, 40));
+            saves(0);
+            assert!(pending(&store) > 0 && prefolded_keys(&store) > 0);
+            both(&|s| import(s, 20, 40));
+        } else {
+            both(&|s| import(s, 0, 40));
+            assert_eq!(pending(&store), 0);
+            saves(0);
+        }
+        assert_eq!(answers(&store, true), answers(&folded, false));
+        assert_full_fold_is_a_rebuild(&store);
+    }
+}
+
+/// An import transaction that rolls back writes no posting: the keyword records and answers are
+/// those of the brain before the transaction, documents pending before it included.
+#[test]
+fn a_rolled_back_import_writes_no_postings() {
+    let store = indexed(open(&mem_kv(), 0));
+    for k in 0..12 {
+        save(&store, k);
+    }
+    assert!(pending(&store) > 0);
+    let before = super::super::index::tests::postings(&store);
+    let answered = answers(&store, true);
+    clear_steps();
+    let tx = store.begin_transaction(false).unwrap();
+    for i in 0..40u64 {
+        page(&tx, &format!("notes/p{i}"), &words(30_000 + i, 60));
+    }
+    tx.rollback_transaction().unwrap();
+    assert!(steps().is_empty());
+    assert_eq!(super::super::index::tests::postings(&store), before);
+    assert_eq!(answers(&store, true), answered);
+    assert_eq!(stale_keys(&store), 0);
+    assert_verified(&store);
+    save(&store, 12);
+    assert!(!steps().is_empty());
+    assert_fresh(&store);
+}
+
+/// A document partly pre-folded, re-staged twice (the second time without the words the first
+/// added) and then deleted leaves no stale key, and the keyword answers are byte for byte those
+/// of a store that folds every write, before and after a full fold.
+#[test]
+fn a_partly_pre_folded_document_re_staged_twice_then_deleted_leaves_no_stale_key() {
+    let store = indexed(open(&mem_kv(), 0));
+    let folded = indexed(open(&mem_kv(), 0));
+    let both = |f: &dyn Fn(&Store)| {
+        f(&store);
+        with_fold_at(1, || f(&folded));
+        assert_eq!(stale_keys(&store), 0);
+        assert_verified(&store);
+        assert_eq!(answers(&store, false), answers(&folded, false));
+    };
+    let base = words(1, 300);
+    both(&|s| page(s, "notes/d", &base));
+    let others = |from: u64| {
+        for k in from..from + 3 {
+            both(&|s| page(s, &format!("notes/o{k}"), &words(40_000 + k, 4)));
+        }
+    };
+    others(0);
+    let d = crate::pages::read_page(&*store.read().unwrap(), "default", "notes/d")
+        .unwrap()
+        .unwrap()
+        .id;
+    let pending_d = || {
+        store
+            .read()
+            .unwrap()
+            .get(&keys::page_pending(d))
+            .unwrap()
+            .is_some()
+    };
+    assert!(
+        pending_d() && prefolded_keys(&store) > 0,
+        "notes/d is partly pre-folded"
+    );
+    let first = format!("{base} {}", words(500, 30));
+    both(&|s| page(s, "notes/d", &first));
+    others(3);
+    let second = format!("{base} {}", words(600, 30));
+    both(&|s| page(s, "notes/d", &second));
+    others(6);
+    assert!(pending_d(), "notes/d is still pending before the delete");
+    both(&|s| s.delete_page("notes/d", None).unwrap());
+    assert_eq!(answers(&store, true), answers(&folded, false));
+    assert_full_fold_is_a_rebuild(&store);
+    assert_eq!(stale_keys(&store), 0);
+}
+
+const IMPORT_CRASH_DIR: &str = "GBRAIN_PREFOLD_IMPORT_CRASH_DIR";
+
+/// The child of the import crash test: alternates import transactions and saves on the brain in
+/// `GBRAIN_PREFOLD_IMPORT_CRASH_DIR`, printing each acknowledged transaction, until killed.
+#[test]
+#[ignore]
+fn import_crash_child() {
+    let Some(dir) = std::env::var_os(IMPORT_CRASH_DIR) else {
+        return;
+    };
+    let store =
+        indexed(Store::open_dir(std::path::Path::new(&dir), OpenOptions::default()).unwrap());
+    assert!(store.occ_stats().is_none());
+    let mut out = std::io::stdout();
+    for k in 0..10_000u64 {
+        save(&store, k);
+        import(&store, k * 7, 40);
+        writeln!(out, "@@T {k}").unwrap();
+        out.flush().unwrap();
+    }
+}
+
+/// A process killed during an import, with documents partly pre-folded by the saves between the
+/// transactions, reopens with every acknowledged transaction, no stale key, `verify` passing,
+/// and keyword answers byte for byte those of a full fold.
+#[test]
+fn a_process_killed_mid_import_reopens_with_no_stale_key() {
+    let exe = std::env::current_exe().unwrap();
+    for (run, acks) in [(0u32, 2usize), (1, 5), (2, 11)] {
+        let dir = std::env::temp_dir().join(format!(
+            "gbrain-prefold-import-crash-{}-{run}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut child = Command::new(&exe)
+            .args([
+                "keyword::prefold::tests::import_crash_child",
+                "--exact",
+                "--ignored",
+            ])
+            .args(["--nocapture", "--test-threads=1", "-q"])
+            .env(IMPORT_CRASH_DIR, &dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut seen = 0;
+        while seen < acks {
+            let line = lines.next().expect("the child ended early").unwrap();
+            if line.starts_with("@@T ") {
+                seen += 1;
+            }
+        }
+        // Killed while the next save or import runs.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let store = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+        let last = (acks as u64 - 1) * 7;
+        for i in last..last + 40 {
+            let got = crate::pages::read_page(
+                &*store.read().unwrap(),
+                "default",
+                &format!("notes/p{}", i % 40),
+            )
+            .unwrap()
+            .unwrap_or_else(|| panic!("run {run}: acknowledged page {i} was lost"));
+            let _ = got;
+        }
+        assert_eq!(stale_keys(&store), 0, "run {run}");
+        assert_verified(&store);
+        assert_full_fold_is_a_rebuild(&store);
+        assert_fresh(&store);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
