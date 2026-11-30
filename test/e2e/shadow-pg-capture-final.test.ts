@@ -80,10 +80,10 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
     const got: Record<string, unknown> = {};
     try {
       for (const [role, grant] of [[selectOnly, 'SELECT'], [deleteOnly, 'DELETE']] as const) {
-        await e.executeRaw(`CREATE ROLE ${role} LOGIN NOSUPERUSER NOBYPASSRLS`);
+        await e.executeRaw(`CREATE ROLE ${role} LOGIN PASSWORD 'pgcap-example' NOSUPERUSER NOBYPASSRLS`);
         await e.executeRaw(`GRANT ${grant} ON ${CAPTURE_IMAGES} TO ${role}`);
         await e.executeRaw(`GRANT INSERT ON ${CAPTURE_GAPS} TO ${role}`);
-        const url = new URL(urlOf(e)); url.username = role;
+        const url = new URL(urlOf(e)); url.username = role; url.password = 'pgcap-example'; // CI's Postgres checks passwords
         const as = postgres(url.toString(), { max: 1, onnotice: () => undefined });
         try {
           got[grant] = await as.begin(async (t) => scrubCapturedPages({ executeRaw: ((s: string, p?: unknown[]) => t.unsafe(s, p as never)) as never }, 'default', [SLUG], [1]))
@@ -504,10 +504,10 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
     await installCaptureHooks(e, d);
     const role = roleName('src');
     try {
-      await e.executeRaw(`CREATE ROLE ${role} LOGIN NOSUPERUSER NOBYPASSRLS`);
+      await e.executeRaw(`CREATE ROLE ${role} LOGIN PASSWORD 'pgcap-example' NOSUPERUSER NOBYPASSRLS`);
       await e.executeRaw(`GRANT DELETE ON ${CAPTURE_IMAGES} TO ${role}`);
       await e.executeRaw(`GRANT INSERT ON ${CAPTURE_GAPS} TO ${role}`);
-      const url = new URL(urlOf(e)); url.username = role;
+      const url = new URL(urlOf(e)); url.username = role; url.password = 'pgcap-example'; // CI's Postgres checks passwords
       const as = postgres(url.toString(), { max: 1, onnotice: () => undefined });
       let got: unknown;
       try {

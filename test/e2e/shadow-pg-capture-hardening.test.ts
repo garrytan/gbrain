@@ -112,12 +112,12 @@ const roleName = (tag: string): string => `pgcap_${tag}_${process.pid}_${Math.fl
   test('a NOBYPASSRLS installer on a brain with no RLS event trigger still gets row-level security on every capture table, so a role granted SELECT reads no old row', async () => {
     const e = clone!.engine;
     const installer = roleName('inst'); const reader = roleName('read');
-    await e.executeRaw(`CREATE ROLE ${installer} LOGIN NOSUPERUSER NOBYPASSRLS`);
-    await e.executeRaw(`CREATE ROLE ${reader} LOGIN NOSUPERUSER NOBYPASSRLS`);
+    await e.executeRaw(`CREATE ROLE ${installer} LOGIN PASSWORD 'pgcap-example' NOSUPERUSER NOBYPASSRLS`);
+    await e.executeRaw(`CREATE ROLE ${reader} LOGIN PASSWORD 'pgcap-example' NOSUPERUSER NOBYPASSRLS`);
     await e.executeRaw(`GRANT CREATE ON SCHEMA public TO ${installer}`);
     // The v35 event trigger turns RLS on for every new table, but only a superuser can create it: a brain migrated by a non-superuser has none.
     await e.executeRaw(`ALTER EVENT TRIGGER auto_rls_on_create_table DISABLE`);
-    const url = new URL(urlOf(e)); url.username = installer;
+    const url = new URL(urlOf(e)); url.username = installer; url.password = 'pgcap-example'; // CI's Postgres checks passwords
     const as = postgres(url.toString(), { max: 1, onnotice: () => undefined });
     try {
       // The install's table step, as the role that will own the tables (the install itself also needs to own the brain tables for its triggers).
@@ -125,7 +125,7 @@ const roleName = (tag: string): string => `pgcap_${tag}_${process.pid}_${Math.fl
       const rls = await e.executeRaw<{ name: string; on: boolean }>(`SELECT relname::text AS name, relrowsecurity AS on FROM pg_class WHERE relname = ANY($1::text[]) ORDER BY 1`, [[...CAPTURE_TABLES]]);
       await as.unsafe(`INSERT INTO ${CAPTURE_IMAGES} (rel, op, key, old) VALUES ('pages', 'U', '1', '{"compiled_truth": "private"}')`);
       await as.unsafe(`GRANT SELECT ON ${CAPTURE_IMAGES} TO ${reader}`);
-      const readerUrl = new URL(urlOf(e)); readerUrl.username = reader;
+      const readerUrl = new URL(urlOf(e)); readerUrl.username = reader; readerUrl.password = 'pgcap-example';
       const peek = postgres(readerUrl.toString(), { max: 1, onnotice: () => undefined });
       let seen: number;
       try { seen = Number(((await peek.unsafe(`SELECT count(*)::int AS n FROM ${CAPTURE_IMAGES}`)) as Array<{ n: number }>)[0]!.n); } finally { await peek.end({ timeout: 5 }); }

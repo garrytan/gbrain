@@ -241,9 +241,9 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
   test('a role that does not own the brain tables cannot install the capture, and nothing is left half-installed', async () => {
     const e = clones[1]!.engine;
     const role = `pgcap_r_${process.pid}_${Math.floor(Math.random() * 1e6)}`;
-    await e.executeRaw(`CREATE ROLE ${role} LOGIN`);
+    await e.executeRaw(`CREATE ROLE ${role} LOGIN PASSWORD 'pgcap-example'`);
     await e.executeRaw(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role}`);
-    const url = new URL(urlOf(e)); url.username = role;
+    const url = new URL(urlOf(e)); url.username = role; url.password = 'pgcap-example'; // CI's Postgres checks passwords
     const as = new PostgresEngine();
     const d = dir();
     try {

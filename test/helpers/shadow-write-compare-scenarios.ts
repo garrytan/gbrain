@@ -2423,6 +2423,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const got = await bulk(async (wrapped, root, sourceId, git, inbox) => {
         const opts = { noPull: true, noEmbed: true, noSchemaPack: true, sourceId, repoPath: root };
         await performSync(wrapped, { ...opts, concurrency: 1 } as never); // the first sync, serial on the primary
+        // The capture compares each write after its commit, so the first sync's samples can still be arriving: wait for all of them, or a late one lands after the clear below.
+        await until(() => counts(inbox).sampled >= FILES, 60_000);
         for (let i = FILES; i < 2 * FILES; i++) writeFileSync(join(root, `notes/w${i}.md`), note(i));
         git.commitAll('second');
         inbox.length = 0;
