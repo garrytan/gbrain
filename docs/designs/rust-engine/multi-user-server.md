@@ -561,16 +561,20 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
 - Six typed reads of the identity and write paths have server guards (served/remote-arg-scope.ts, both routes;
   `test/rust-served-a1-pending.serial.test.ts`). `listExactIdentityCandidates` reads only granted sources under the
   caller's page policy, and `listNameVariantCardCandidates` answers nothing outside the grant and reads under that
-  policy. `listReferrerTargetSources` answers only granted sources whose target page the caller may read.
+  policy. `listReferrerTargetSources` answers only granted sources whose target page the caller may read. It refuses a
+  slug of more than 4096 bytes (`slug_too_long`), checks each granted source once, and reads the pages at most 1024
+  refs and 1 MiB of slugs at a time, stopping when the call is cancelled.
   `listVersionReasonWriters` answers no writer, because no member maps a version id to its page: the caller then quotes
   every remote `replaced_because`, which is stricter than in process. `readPrivateOnlySlugs` answers nothing with no
-  granted source, and adds each slug that has no page row the caller may read in a granted source, so get_page
-  suggests no such slug. Before any read it refuses a list of more than 64 slugs (`too_many_slugs`; in process the
+  granted source, and adds each slug that has no page the caller may read in a granted source (a private page in the
+  trash answers as a missing slug), so get_page suggests no such slug. Before any read it refuses a list of more than 64 slugs (`too_many_slugs`; in process the
   list is get_page's few fuzzy candidates) and a slug of more than 4096 bytes (`slug_too_long`). It checks the (source,
   slug) pairs at most 1024 pairs and 1 MiB of slugs at a time, so a wide grant never makes the owner build every pair
   at once or copy one long slug across a whole batch. A source named twice is read once (each narrowed source list
   names a source once), a probe whose pairs pass 64 MiB of slugs in all is refused (`probe_too_large`), and a cancelled
-  call stops before its next batch.
+  call stops before its next batch. A call in a transaction the client holds runs under its own request signal
+  (served/session-calls.ts), which a cancel frame, the call's deadline and the connection's close abort, as on an
+  ordinary call frame.
   `readWriteVisibilityProbe` refuses a source outside the grant (`source_not_granted`) and answers its two brain-wide
   bits (`any_labelled`, `owner_only_any`) as true, so the write path runs its full page check. Residuals: the identity
   candidates still tell a write whether a hidden page holds the identity, as a write refusal does in process; and the

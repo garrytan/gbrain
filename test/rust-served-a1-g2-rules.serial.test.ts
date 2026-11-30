@@ -21,7 +21,10 @@
  *    - the private-slug probe takes at most 64 slugs of at most 4096 bytes each, and checks the (granted source, slug)
  *      pairs in batches of at most 1024 pairs and 1 MiB of slugs, so one call cannot make the owner build every pair of
  *      a long list and a wide grant at once, or copy one long slug across a whole batch; a source named twice is read
- *      once, a probe of more than 64 MiB of (source, slug) bytes is refused, and a cancelled call stops between batches;
+ *      once, a probe of more than 64 MiB of (source, slug) bytes is refused, and a cancelled call stops between batches,
+ *      on an ordinary frame and in a transaction the caller holds; a private page in the trash answers as a missing slug;
+ *    - the backlinks target check refuses a slug of more than 4096 bytes, reads a repeated source once, and reads its
+ *      pages at most 1024 refs and 1 MiB of slugs at a time, stopping when the call is cancelled;
  *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
  *      whose operator relaxed privacy for remote reads (and holds no member-access restriction) a private page reads as
  *      it does in process; on a brain that hides private pages it never reads.
@@ -30,7 +33,8 @@
  *    a remote caller of a relaxed brain while in process it reads; that admits a non-core default page by id to a caller
  *    bound to another source; that refuses a readable core page that sorts after the first page of the core list; that
  *    lists the whole core set to judge one page id; that builds the pairs of an unbounded slug list or batch; that reads
- *    a repeated source once per repeat; or that keeps reading batches for a cancelled call.
+ *    a repeated source once per repeat; that keeps reading batches for a cancelled call, in a held transaction too; that
+ *    answers a private page in the trash as a readable one; or that sends a backlinks target check unbounded.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client); the local answers are the owner's own calls.
  */
