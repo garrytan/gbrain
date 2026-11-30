@@ -4,8 +4,8 @@ Part of the store contract in [rust/README.md](../../README.md) ("The brain stor
 
 A brain's store format is the number in `FORMAT` and in the format record inside `records.redb`
 (`format_version`). A build opens the formats in `FORMAT_VERSIONS` (`addon.formatVersions`), which is
-every format from 1 to `FORMAT_VERSION` except the `allotted` ones in the registry below (formats 1 to 9, 12, 13
-and 14 today; `crates/gbrain-store/src/format.rs`). A brain at an older format is
+every format from 1 to `FORMAT_VERSION` except the `allotted` ones in the registry below (formats 1 to 9, 12, 13,
+14 and 20 today; `crates/gbrain-store/src/format.rs`). A brain at an older format is
 upgraded to `FORMAT_VERSION` when it opens, every step in one write transaction (`upgrade_format` in
 `crates/gbrain-store/src/lib.rs`); a brain at a newer format, or at a format the build does not list, is refused.
 
