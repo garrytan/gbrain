@@ -181,7 +181,7 @@ export class Reconciler {
   private stopped = false;
   /** The wait after a pass found no child (or its barrier call timed out): no pass starts until it fires; the dirty relations stay owed. */
   private childWait: ReturnType<typeof setTimeout> | null = null;
-  /** How many waits in a row; the first `state` that answers sets it to 0. */
+  /** How many waits in a row; a pass that ends without arming a wait sets it to 0, so a call after `state` that keeps timing out keeps doubling it. */
   private childFailures = 0;
   /** Passes that are waiting for `childWait` to fire. */
   private readonly waiting: Array<() => void> = [];
@@ -378,7 +378,6 @@ export class Reconciler {
       if (fromDirty) only = this.takeDirty();
       await this.o.follower?.settle();
       const barrier = await this.barrier<StateReply>('state');
-      this.childFailures = 0; // the child answered: the next wait starts at 1 s again
       const plan = await this.barrier<SeedPlan>('seedPlan');
       if (resumable && this.o.basis) { try { basis = await this.o.basis(); } catch { basis = null; } } // silent-read-ok: no basis only means this pass leaves no verified point, so the close does not seal
       passStart = Date.now();
@@ -537,6 +536,7 @@ export class Reconciler {
     const factCheckFailed = this.factCheckFailures > factCheckFailuresAtStart;
     if (!repairFailed && !probeFailed && !factCheckFailed && await this.restore(kind, passStart, verified && !marksUnread, settled) && kind === 'full' && basis !== null) this.o.onBasis?.(basis);
     if (resumable) this.progressBasis = null; // finished (or failed): no pass in progress
+    if (!this.childWait) this.childFailures = 0; // a pass that ended without a wait: the next wait starts at 1 s again
     rec.finished_at = new Date().toISOString();
     // A dirty pass whose fact check failed runs again by itself (capped backoff), and so does a dirty pass for facts
     // that failed for any other reason (a call before its fact check, its repair, its probe): its relations are queued
