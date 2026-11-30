@@ -4,13 +4,17 @@
 //! DELETE trigger on `pages` (`gbrain_owner_only_row_deleted`, src/core/access/owner-only-marks.ts) marks the page and every
 //! concept or question that names it first, and `gbrain_owner_only_lineage_strict` reads those marks. This is that record.
 //!
-//! Keys: `M owner_only_mark/pages/<page id>` -> `1`. Page ids are never reused, so a mark never names another row. The
-//! trigger's guard (a brain that never held owner-only data stores nothing) is kept: `mark_before_delete` returns before it
+//! Keys: `M owner_only_mark/pages/<page id>` -> `1`. Page ids are never reused, so a mark never names another row.
+//! `M owner_only_mark/global/<row id>` -> `1` mirrors a `('*', <row id>)` mark (`unguarded`, `row_security`, or a name this
+//! build does not know), and `M owner_only_mark/held` -> `1` is the sticky record of the SQL held flag: every point where SQL
+//! sets the flag writes it, and nothing removes it (a seed batch drops the holds its own rows wrote: the seed copies the
+//! primary's flag from its catalog instead). The trigger's guard (a brain that never held owner-only data stores nothing) is kept: `mark_before_delete` returns before it
 //! reads a link when no source is owner-only and no mark exists, and a read that finds neither takes the unmarked path.
 //!
 //! What SQL marks that this store has no table for stays unmarked: `derivation_inputs` descendants, takes and timeline rows
-//! of the page, and facts. The shadow seed records that such a mark existed, and carries the row-security and unguarded
-//! marks as flags (`seed_unported_mark`), so the held flag and `owner_only_mark_state` still see them. Nothing here marks on a link delete or a source config
+//! of the page, and facts. The shadow seed drops those rows but holds the brain for each
+//! (`hold`), and keeps every `('*', <row id>)` mark as a global key, so the held flag and `owner_only_mark_state` still see
+//! them. Nothing here marks on a link delete or a source config
 //! change, because SQL has no trigger on `links` and its sources trigger marks only a source that is deleted. The source
 //! delete (`sources::archive`) removes each page of the source through `pages::remove_page` first, and the
 //! source is still owner-only then, so each page goes through `mark_before_delete`.
@@ -30,8 +34,12 @@ fn mark_key(page_id: u64) -> Vec<u8> {
     keys::meta(&format!("{MARK}/pages/{page_id}"))
 }
 
-/// Whether any row was ever marked: once one was, the guard stays on for good (the SQL held flag).
+/// Whether any row was ever marked: once one was, the guard stays on for good (the SQL held flag). A seeded store without
+/// the mirror stamp (`unmirrored`) counts as marked: the seed that wrote it dropped marks and the held record it cannot name.
 pub(crate) fn any_marked(read: &dyn KvRead) -> Result<bool> {
+    if unmirrored(read)? {
+        return Ok(true);
+    }
     let mut found = false;
     scan_prefix(
         read,
@@ -50,28 +58,134 @@ pub(crate) fn is_marked(read: &dyn KvRead, page_id: u64) -> Result<bool> {
     Ok(read.get(&mark_key(page_id))?.is_some())
 }
 
-/// The sticky records `seed_unported_mark` leaves. Each sits under the mark prefix, so `any_marked`
-/// (the held flag) turns on with it, and nothing removes it: the follow removes page marks only.
-const UNGUARDED: &str = "owner_only_mark/global/unguarded";
-const ROW_SECURITY: &str = "owner_only_mark/global/row_security";
-const UNSEEDED: &str = "owner_only_mark/unseeded";
+const HELD: &str = "owner_only_mark/held";
+const GLOBAL: &str = "owner_only_mark/global/";
+const ROW_SECURITY: &str = "row_security";
 
-/// The shadow seed (`seed/privacy.rs`): records a mark of a table the store has no mark for. A
-/// `('*', 'unguarded')` or `('*', 'row_security')` mark sets the matching global flag (lineage reads
-/// closed); any other row (a fact, take or timeline row, or an unknown global mark) sets the unseeded
-/// flag. Either way the brain now counts as having held owner-only data.
-pub(crate) fn seed_unported_mark(tx: &mut dyn KvWrite, table: &str, row_id: &str) -> Result<()> {
-    let key = match (table, row_id) {
-        ("*", "unguarded") => UNGUARDED,
-        ("*", "row_security") => ROW_SECURITY,
-        _ => UNSEEDED,
-    };
-    tx.put(&keys::meta(key), b"1")
+/// The stamp a new seed writes (`seed.rs` `claim`): this store keeps global marks and the held record. A seeded store
+/// without it was seeded by code that dropped them, so its mark state cannot be trusted open. Not under the mark prefix,
+/// so `any_marked` does not see it.
+pub(crate) const MIRROR_STAMP: &str = "owner_only_mirror";
+
+/// A seeded store without `MIRROR_STAMP`: its seed dropped global marks and the held record, so its mark state is unknown.
+/// It reads closed and held, and every owner-only guard stays on, until a reseed.
+pub(crate) fn unmirrored(read: &dyn KvRead) -> Result<bool> {
+    Ok(read.get(&keys::meta(crate::seed::MANIFEST))?.is_some()
+        && read.get(&keys::meta(MIRROR_STAMP))?.is_none())
+}
+
+fn global_key(row_id: &str) -> Vec<u8> {
+    keys::meta(&format!("{GLOBAL}{row_id}"))
+}
+
+/// `(other, row_security)`: a global mark other than `row_security` is stored, and the `row_security` mark is. A point
+/// lookup and a scan that stops at the first other name, so a large set of global marks costs a read no more.
+pub(crate) fn global_marks(read: &dyn KvRead) -> Result<(bool, bool)> {
+    let row_security_key = global_key(ROW_SECURITY);
+    let row_security = read.get(&row_security_key)?.is_some();
+    let mut other = false;
+    scan_prefix(read, &keys::meta(GLOBAL), false, &mut |key, _| {
+        other = key != row_security_key.as_slice();
+        !other
+    })?;
+    Ok((other, row_security))
+}
+
+/// `gbrain_owner_only_read_mode()` (v328) reads lineage `closed` while any `('*', row_id)` mark exists: every concept and
+/// question then reads as owner-only. A seeded store without the mirror stamp cannot know, so it reads closed too.
+pub(crate) fn lineage_closed(read: &dyn KvRead) -> Result<bool> {
+    let (other, row_security) = global_marks(read)?;
+    Ok(other || row_security || unmirrored(read)?)
+}
+
+/// Records that the brain held owner-only data, the way `gbrain_owner_only_hold()` sets the SQL flag. Nothing removes it.
+/// `true` when this call wrote it. Under the mark prefix, so `any_marked` (and the guard) turn on with it.
+pub(crate) fn hold(tx: &mut dyn KvWrite) -> Result<bool> {
+    let key = keys::meta(HELD);
+    if tx.get(&key)?.is_some() {
+        return Ok(false);
+    }
+    tx.put(&key, b"1")?;
+    Ok(true)
+}
+
+/// The native-store marker, `M owner_only_native` -> `1`: this build made the store or opened it for writing. Outside the
+/// mark prefix, so it never turns the guard on by itself. The released builds before it stored an owner-only source
+/// without the held record (their source writers did not hold, where the Postgres sources trigger holds on every
+/// owner-only insert or update), so a store without the marker counts as one of theirs: see [`mark_native_at_open`].
+const NATIVE: &str = "owner_only_native";
+
+/// The key of the native-store marker.
+pub(crate) fn native_key() -> Vec<u8> {
+    keys::meta(NATIVE)
+}
+
+/// Every open of this build that can write (`Store::open_kv_in` on an existing store; a new store gets the marker in the
+/// transaction that makes it): a store without the native-store marker is held when any source is owner-only, the hold
+/// an older build skipped, and the marker is written in the same transaction. It fails closed: a store an older build
+/// seeded from a primary that never held for its owner-only source is held too, which hides more and shows nothing.
+/// What it cannot see: a source an older build made owner-only and turned open again (or deleted) before this build
+/// opened the store, and an older build's owner-only write to a store that already has the marker. A read-only open
+/// writes nothing; the live owner-only source keeps the guard on for as long as that handle reads.
+pub(crate) fn mark_native_at_open(kv: &dyn crate::kv::Kv) -> Result<()> {
+    let key = native_key();
+    if kv.is_read_only() || kv.snapshot()?.get(&key)?.is_some() {
+        return Ok(());
+    }
+    // Exclusive, as `upgrade_format` is: two opens at once then run one after the other, and the second sees the marker
+    // instead of losing a write conflict on it.
+    let mut tx = kv.begin_write_exclusive()?;
+    // Another handle may have marked the store between the read and this write.
+    if tx.get(&key)?.is_some() {
+        return Ok(());
+    }
+    if crate::owner_only::any_owner_only(&*tx)? {
+        hold(&mut *tx)?;
+    }
+    tx.put(&key, b"1")?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Whether the held record is stored.
+pub(crate) fn held(read: &dyn KvRead) -> Result<bool> {
+    Ok(read.get(&keys::meta(HELD))?.is_some())
+}
+
+/// The shadow seed (`seed.rs`) and the reconcile's interval rewrite (`seed/follow.rs` `replace_interval`): removes a held
+/// record the rows of one seed batch or one interval wrote, given the store did not hold when it began. The seed copies the primary's flag from its catalog before any row (`Store::seed_owner_only_held`), and
+/// that flag alone says whether the primary held: a restore with triggers off can leave an owner-only source or a mark the
+/// primary never held for. This is the one removal, and it only undoes a write of the same transaction.
+pub(crate) fn drop_seed_row_hold(tx: &mut dyn KvWrite) -> Result<()> {
+    tx.delete(&keys::meta(HELD))
+}
+
+/// The shadow seed (`seed/privacy.rs`): stores the `('*', row_id)` mark as another engine holds it. SQL holds before it
+/// writes a global mark, so this does too. `false` when the mark is already stored.
+pub(crate) fn seed_global_mark(tx: &mut dyn KvWrite, row_id: &str) -> Result<bool> {
+    hold(tx)?;
+    let key = global_key(row_id);
+    if tx.get(&key)?.is_some() {
+        return Ok(false);
+    }
+    tx.put(&key, b"1")?;
+    Ok(true)
+}
+
+/// The shadow follow (`seed/follow`): removes the global mark `row_id`, never the held record. `false` when it is not stored.
+pub(crate) fn remove_global_mark(tx: &mut dyn KvWrite, row_id: &str) -> Result<bool> {
+    let key = global_key(row_id);
+    if tx.get(&key)?.is_none() {
+        return Ok(false);
+    }
+    tx.delete(&key)?;
+    Ok(true)
 }
 
 /// The shadow seed (`seed.rs`): stores the mark of page `page_id` as another engine holds it. `false` when the page is
 /// already marked. The page itself need not exist: a mark is left by a page's hard delete.
 pub(crate) fn seed_mark(tx: &mut dyn KvWrite, page_id: u64) -> Result<bool> {
+    hold(tx)?;
     let key = mark_key(page_id);
     if tx.get(&key)?.is_some() {
         return Ok(false);
@@ -98,6 +212,7 @@ pub(crate) fn mark_before_delete(tx: &mut dyn KvWrite, page: &PageRecord) -> Res
             doomed.push(from.id);
         }
     }
+    hold(tx)?;
     for id in doomed {
         tx.put(&mark_key(id), b"1")?;
     }
@@ -117,15 +232,17 @@ pub struct ClosedLogin {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnerOnlyMarkState {
-    /// The `('*', 'unguarded')` mark. SQL writes it when a delete trigger was missing; the store marks in code on
-    /// every delete path, so no trigger can be missing and it never writes it itself. The shadow seed carries one
-    /// another engine holds (`seed_unported_mark`).
+    /// A global mark other than `row_security` is stored (`('*', 'unguarded')`, or a name this build does not know): the
+    /// store mirrors the primary's `('*', row_id)` marks (`seed_global_mark`). SQL's `readState.closed` reads only
+    /// `unguarded`; this also counts an unknown global mark, as `gbrain_owner_only_read_mode()` (v328) closes lineage reads
+    /// on any `'*'` mark, so it can only refuse more. The store writes none itself: it marks in code on every delete
+    /// path, so no trigger can be missing. A store seeded before the mirror existed reports `true`, as it cannot know.
     pub closed: bool,
-    /// The `('*', 'row_security')` mark. SQL writes it when a role whose reads row-level security limits deletes a
-    /// row; the store has no row-level security, so its marking walk reads every row and it never writes it itself.
-    /// The shadow seed carries one another engine holds.
+    /// The `('*', 'row_security')` mark is stored. SQL writes it when a role whose reads row-level security limits deletes
+    /// a row; the store has no row-level security, so it never writes it itself and only the shadow seed carries one.
     pub row_security: bool,
-    /// `gbrain_owner_only_held()`: the brain holds an owner-only source or a mark.
+    /// `gbrain_owner_only_held()`: the brain holds an owner-only source or a mark, or held one (the sticky record). A store
+    /// seeded before the mirror existed reports `true`.
     pub held: bool,
     /// `CLOSED_LOGINS_SQL` on a held brain: the logins that read `sources` but not every row of a lineage table. The
     /// store has no database logins and no row-level security: its one caller, the process that opened it, reads every
@@ -137,9 +254,12 @@ impl crate::Store {
     /// `ownerOnlyMarkTriggers()` (the store side): what the SQL member reads from `owner_only_marks` and the catalog.
     pub fn owner_only_mark_state(&self) -> Result<OwnerOnlyMarkState> {
         let read = self.read()?;
+        // A seeded store without the stamp dropped marks the store cannot name: closed and held, until a reseed.
+        let (other, row_security) = global_marks(&*read)?;
         Ok(OwnerOnlyMarkState {
-            closed: read.get(&keys::meta(UNGUARDED))?.is_some(),
-            row_security: read.get(&keys::meta(ROW_SECURITY))?.is_some(),
+            closed: unmirrored(&*read)? || other,
+            row_security,
+            // `any_marked` counts an unmirrored store, so the guard every read takes holds it too.
             held: OwnerOnlySources::read(&*read)?.guarded(),
             closed_logins: Vec::new(),
         })
@@ -188,10 +308,152 @@ mod tests {
         store.add_link(from, to, &options).unwrap();
     }
 
+    /// A page mark is stored (the held record, which a source made owner-only writes, is not one).
+    fn has_page_mark(store: &crate::Store) -> bool {
+        let mut found = false;
+        scan_prefix(
+            &*store.read().unwrap(),
+            &keys::meta(&format!("{MARK}/pages/")),
+            false,
+            &mut |_, _| {
+                found = true;
+                false
+            },
+        )
+        .unwrap();
+        found
+    }
+
     fn marked(store: &crate::Store, source: &str, slug: &str) -> bool {
         let read = store.read().unwrap();
         let page = read_page(&*read, source, slug).unwrap().unwrap();
         is_marked(&*read, page.id).unwrap()
+    }
+
+    /// A native store an older build wrote: its owner-only source was stored without the held record (the released
+    /// builds' source writers did not hold), and the store has no native-store marker. The writes are made directly, as
+    /// such a build made them.
+    fn older_build_store(owner_only: bool) -> std::sync::Arc<dyn crate::kv::Kv> {
+        older_build_store_on(crate::test_support::mem_kv(), owner_only)
+    }
+
+    fn older_build_store_on(
+        kv: std::sync::Arc<dyn crate::kv::Kv>,
+        owner_only: bool,
+    ) -> std::sync::Arc<dyn crate::kv::Kv> {
+        let store = crate::Store::open_kv(
+            kv.clone(),
+            std::sync::Arc::new(crate::env::SystemEnv),
+            crate::OpenOptions::default(),
+        )
+        .unwrap();
+        store
+            .write(|tx| {
+                let mut record =
+                    crate::sources::read_source(&*tx, crate::sources::DEFAULT_SOURCE)?.unwrap();
+                record.id = "vault".to_owned();
+                record.name = Some("Vault".to_owned());
+                record.config =
+                    serde_json::from_value(json!({ "owner_only": owner_only })).unwrap();
+                crate::put_json(tx, &crate::sources::source_key("vault"), &record)?;
+                tx.delete(&native_key())?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!held(&*store.read().unwrap()).unwrap());
+        drop(store);
+        kv
+    }
+
+    fn reopen(kv: &std::sync::Arc<dyn crate::kv::Kv>) -> crate::Store {
+        crate::Store::open_kv(
+            kv.clone(),
+            std::sync::Arc::new(crate::env::SystemEnv),
+            crate::OpenOptions::default(),
+        )
+        .unwrap()
+    }
+
+    /// A store with no native-store marker counts as an older build's: this build's open holds it when a source is
+    /// owner-only, as the Postgres sources trigger held when that source was written, so turning the source open later
+    /// keeps the brain held. A store with no owner-only source is not held, and a store this build made carries the
+    /// marker, so its owner-only sources are held only by this build's own writers.
+    #[test]
+    fn an_older_build_store_with_an_owner_only_source_is_held_when_this_build_opens_it() {
+        let open: serde_json::Map<String, Value> =
+            serde_json::from_value(json!({ "owner_only": false })).unwrap();
+        let kv = older_build_store(true);
+        let store = reopen(&kv);
+        assert!(store.update_source_config("vault", &open).unwrap());
+        assert!(
+            store.owner_only_mark_state().unwrap().held,
+            "an older build's owner-only source lost its hold once it turned open"
+        );
+        assert!(held(&*store.read().unwrap()).unwrap());
+        drop(store);
+
+        let kv = older_build_store(false);
+        let store = reopen(&kv);
+        assert!(
+            !store.owner_only_mark_state().unwrap().held,
+            "an older build's open store was held"
+        );
+        assert!(store.read().unwrap().get(&native_key()).unwrap().is_some());
+        drop(store);
+
+        // This build's store: the marker is written when it is made, so a reopen holds nothing by itself.
+        let kv = crate::test_support::mem_kv();
+        let store = reopen(&kv);
+        assert!(store.read().unwrap().get(&native_key()).unwrap().is_some());
+        drop(store);
+        let store = reopen(&kv);
+        assert!(
+            !store.owner_only_mark_state().unwrap().held,
+            "a new store was held"
+        );
+    }
+
+    /// Two writable opens of one older-build store at the same time, on the concurrent-writer engine: both read the
+    /// store before either marks it. Both opens succeed, the marker is written by one commit only, and the store is held.
+    /// An exclusive write held open here keeps every commit waiting until both opens have read the store.
+    #[test]
+    fn two_writable_opens_of_an_older_build_store_both_succeed_and_mark_it_once() {
+        let occ = std::sync::Arc::new(crate::test_support::occ_kv());
+        let kv: std::sync::Arc<dyn crate::kv::Kv> = occ.clone();
+        let kv = older_build_store_on(kv, true);
+        let stats = occ.stats();
+        let before = stats.snapshot();
+        let gate = kv.begin_write_exclusive().unwrap();
+        let opens: Vec<_> = (0..2)
+            .map(|_| {
+                let kv = kv.clone();
+                std::thread::spawn(move || {
+                    crate::Store::open_kv(
+                        kv,
+                        std::sync::Arc::new(crate::env::SystemEnv),
+                        crate::OpenOptions::default(),
+                    )
+                    .map(drop)
+                })
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(gate);
+        for open in opens {
+            open.join()
+                .unwrap()
+                .expect("a concurrent writable open failed");
+        }
+        let after = stats.snapshot();
+        assert_eq!(after.conflicts, before.conflicts, "the opens conflicted");
+        assert_eq!(
+            after.commits - before.commits,
+            1,
+            "the marker was not written once"
+        );
+        let store = reopen(&kv);
+        assert!(store.read().unwrap().get(&native_key()).unwrap().is_some());
+        assert!(held(&*store.read().unwrap()).unwrap());
     }
 
     /// The mark state: not held on a fresh store, held once a source is owner-only; never closed, no logins.
@@ -210,6 +472,121 @@ mod tests {
                 .unwrap();
         store.upsert_source(&source).unwrap();
         assert_eq!(store.owner_only_mark_state().unwrap(), state(true));
+        // The SQL flag is sticky: the source made open does not clear it.
+        let open: SourceInput =
+            serde_json::from_value(json!({ "id": "vault", "config": { "owner_only": false } }))
+                .unwrap();
+        store.upsert_source(&open).unwrap();
+        assert_eq!(store.owner_only_mark_state().unwrap(), state(true));
+    }
+
+    /// A config patch that turns an owner-only source open leaves the brain held, as the SQL sources trigger does.
+    #[test]
+    fn a_config_patch_that_opens_an_owner_only_source_keeps_the_brain_held() {
+        let store = crate::test_support::store();
+        let source: SourceInput =
+            serde_json::from_value(json!({ "id": "vault", "config": { "owner_only": true } }))
+                .unwrap();
+        store.upsert_source(&source).unwrap();
+        let patch = json!({ "owner_only": false });
+        store
+            .update_source_config("vault", patch.as_object().unwrap())
+            .unwrap();
+        assert!(store.owner_only_mark_state().unwrap().held);
+    }
+
+    /// A whole-config replacement that turns an owner-only source open leaves the brain held, as the SQL sources trigger does.
+    #[test]
+    fn whole_config_replacement_preserves_owner_only_history() {
+        let store = crate::test_support::store();
+        let source: SourceInput = serde_json::from_value(json!({ "id": "example" })).unwrap();
+        store.upsert_source(&source).unwrap();
+        let owner_only = json!({ "owner_only": true });
+        assert!(
+            store
+                .replace_source_config("example", owner_only.as_object().unwrap())
+                .unwrap()
+        );
+        assert!(
+            store
+                .replace_source_config("example", &serde_json::Map::new())
+                .unwrap()
+        );
+        assert!(store.owner_only_mark_state().unwrap().held);
+    }
+
+    /// Deleting an owner-only source holds even when it has no page to mark, as the SQL source-delete trigger does: here a
+    /// restore left the source without the held record.
+    #[test]
+    fn deleting_an_empty_owner_only_source_holds() {
+        let store = crate::test_support::store();
+        let source: SourceInput =
+            serde_json::from_value(json!({ "id": "vault", "config": { "owner_only": true } }))
+                .unwrap();
+        store.upsert_source(&source).unwrap();
+        store.write(drop_seed_row_hold).unwrap();
+        assert!(!held(&*store.read().unwrap()).unwrap());
+        assert!(store.delete_source_record("vault", false).unwrap());
+        assert!(store.owner_only_mark_state().unwrap().held);
+    }
+
+    /// A global mark reads lineage closed (`gbrain_owner_only_read_mode()`): every concept and question is owner-only under
+    /// the function form, as SQL hides it, while an ordinary page still is not. The mark removed opens the concept again.
+    #[test]
+    fn a_global_mark_hides_every_concept_under_the_function_form() {
+        let store = crate::test_support::store();
+        put(&store, "default", "notes/open", "note", json!({}));
+        put(&store, "default", "concepts/open", "concept", json!({}));
+        let hidden = |slug: &str| {
+            let read = store.read().unwrap();
+            let page = read_page(&*read, "default", slug).unwrap().unwrap();
+            OwnerOnlySources::read(&*read)
+                .unwrap()
+                .page_hidden(&*read, &page, crate::owner_only::OwnerOnlyForm::Fn)
+                .unwrap()
+        };
+        assert!(!hidden("concepts/open"));
+        for name in ["unguarded", "row_security", "a-later-name"] {
+            store.write(|tx| seed_global_mark(tx, name)).unwrap();
+            assert!(hidden("concepts/open"), "{name}");
+            assert!(!hidden("notes/open"), "{name}");
+            store.write(|tx| remove_global_mark(tx, name)).unwrap();
+            assert!(!hidden("concepts/open"), "{name}");
+        }
+    }
+
+    /// A global mark closes lineage for reads only. SQL decides delete marks with `gbrain_owner_only_lineage_strict`, which
+    /// ignores it, so deleting an open concept while a global mark is stored marks neither it nor its dependants, and the
+    /// dependant reads open again once the global mark goes.
+    #[test]
+    fn global_read_closure_does_not_create_permanent_delete_marks() {
+        let store = crate::test_support::store();
+        put(&store, "default", "concepts/input", "concept", json!({}));
+        put(
+            &store,
+            "default",
+            "concepts/output",
+            "concept",
+            json!({ "synthesized_by": "dream" }),
+        );
+        link(&store, "concepts/output", "concepts/input", "default");
+        store.write(|tx| seed_global_mark(tx, "unguarded")).unwrap();
+        store.delete_page("concepts/input", None).unwrap();
+        assert!(!has_page_mark(&store));
+        store
+            .write(|tx| remove_global_mark(tx, "unguarded"))
+            .unwrap();
+        assert!(!marked(&store, "default", "concepts/output"));
+        let read = store.read().unwrap();
+        let page = read_page(&*read, "default", "concepts/output")
+            .unwrap()
+            .unwrap();
+        assert!(
+            !OwnerOnlySources::read(&*read)
+                .unwrap()
+                .page_hidden(&*read, &page, crate::owner_only::OwnerOnlyForm::Fn)
+                .unwrap()
+        );
     }
 
     /// A hard delete of an owner-only page marks the page and the concepts that name it, and only those; a brain that holds
@@ -249,9 +626,9 @@ mod tests {
         link(&store, "concepts/from-open2", "notes/open2", "default");
 
         store.delete_page("notes/open2", None).unwrap();
-        assert!(!any_marked(&*store.read().unwrap()).unwrap());
+        assert!(!has_page_mark(&store));
         store.delete_page("notes/vault", Some("vault")).unwrap();
-        assert!(any_marked(&*store.read().unwrap()).unwrap());
+        assert!(has_page_mark(&store));
         assert!(marked(&store, "default", "concepts/from-vault"));
         assert!(!marked(&store, "default", "concepts/from-open2"));
         // The marked concept deleted in turn marks what names it (a concept built on a concept).
