@@ -10,7 +10,8 @@ use crate::test_support::{occ_store, store};
 use crate::timeline::{AddTimelineOptions, TimelineInput};
 use crate::{Store, get_json};
 
-const TOKEN: &str = "7c1e2a9e-5b3f-4d0a-9e61-0000000000a1";
+const HOLDER_A: &str = "7c1e2a9e-5b3f-4d0a-9e61-0000000000a1";
+const HOLDER_B: &str = "7c1e2a9e-5b3f-4d0a-9e61-0000000000b2";
 const LOCK: &str = "gbrain-sync:default";
 
 fn set(s: &Store, pairs: &[(&str, &str)]) {
@@ -71,7 +72,7 @@ fn acquire(s: &Store) {
             &LockAcquire {
                 holder_pid: 1,
                 holder_host: None,
-                acquisition_token: TOKEN.into(),
+                acquisition_token: HOLDER_A.into(),
                 ttl_minutes: 5.0,
                 steal_grace_seconds: 0.0,
             },
@@ -86,7 +87,7 @@ fn release(s: &Store) {
             LOCK,
             &LockHolder {
                 holder_pid: 1,
-                acquisition_token: TOKEN.into(),
+                acquisition_token: HOLDER_A.into(),
                 ttl_minutes: None,
                 max_age_seconds: None,
             },
@@ -390,7 +391,7 @@ fn a_fence_the_transaction_passed_holds_while_the_lock_is_live() {
     acquire(&s);
     let tx = s.begin_transaction(false).unwrap();
     let rows = tx
-        .sync_store_rows("lease_fence", &[json!(LOCK), json!(TOKEN)])
+        .sync_store_rows("lease_fence", &[json!(LOCK), json!(HOLDER_A)])
         .unwrap();
     assert_eq!(rows, json!([{ "?column?": 1 }]));
     assert_eq!(tx.write_context.scope(|| 0).fences.len(), 1);
@@ -423,7 +424,8 @@ fn a_stale_fence_is_refused_lease_lost_and_nothing_is_written() {
     let s = managed(store());
     set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
     acquire(&s);
-    s.write_context.record_fence(LOCK, &TOKEN.to_uppercase(), 0);
+    s.write_context
+        .record_fence(LOCK, &HOLDER_A.to_uppercase(), 0);
     put(&s, "a", "default", "A").unwrap();
     release(&s);
     let err = put(&s, "b", "default", "B").unwrap_err();
@@ -436,7 +438,7 @@ fn a_stale_fence_is_refused_lease_lost_and_nothing_is_written() {
         &LockAcquire {
             holder_pid: 2,
             holder_host: None,
-            acquisition_token: "7c1e2a9e-5b3f-4d0a-9e61-0000000000b2".into(),
+            acquisition_token: HOLDER_B.into(),
             ttl_minutes: 5.0,
             steal_grace_seconds: 0.0,
         },
@@ -450,7 +452,7 @@ fn a_stale_fence_is_refused_lease_lost_and_nothing_is_written() {
 fn a_classic_brain_still_checks_the_lease() {
     let s = store();
     acquire(&s);
-    s.write_context.record_fence(LOCK, TOKEN, 0);
+    s.write_context.record_fence(LOCK, HOLDER_A, 0);
     release(&s);
     assert_eq!(put(&s, "a", "default", "A").unwrap_err().code, LEASE_LOST);
 }
@@ -477,7 +479,7 @@ fn a_retried_run_reads_the_lease_again() {
     let s = managed(occ_store());
     set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
     acquire(&s);
-    s.write_context.record_fence(LOCK, TOKEN, 0);
+    s.write_context.record_fence(LOCK, HOLDER_A, 0);
     let (out, attempts) = retried_put(&s, &crate::jobs::lock_key(LOCK), || release(&s));
     assert_eq!(attempts, 2);
     assert_eq!(out.unwrap_err().code, LEASE_LOST);
@@ -578,7 +580,7 @@ fn a_fence_sees_its_transactions_own_acquisition() {
     let tx = s.begin_transaction(false).unwrap();
     acquire(&tx);
     let rows = tx
-        .sync_store_rows("lease_fence", &[json!(LOCK), json!(TOKEN)])
+        .sync_store_rows("lease_fence", &[json!(LOCK), json!(HOLDER_A)])
         .unwrap();
     assert_eq!(rows, json!([{ "?column?": 1 }]));
     set(&tx, &[(WRITE_SOURCES, r#"["default"]"#)]);
@@ -593,7 +595,7 @@ fn a_lock_released_while_the_run_is_open_fails_its_commit_and_the_retry_refuses(
     let s = managed(occ_store());
     set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
     acquire(&s);
-    s.write_context.record_fence(LOCK, TOKEN, 0);
+    s.write_context.record_fence(LOCK, HOLDER_A, 0);
     // The run reads no key the release writes, except the fence's own read of the lock.
     let untouched = keys::text(keys::CONFIG, &["untouched"]);
     let (out, attempts) = retried_put(&s, &untouched, || release(&s));
@@ -693,7 +695,7 @@ fn a_fence_passed_in_a_rolled_back_savepoint_is_dropped_and_a_released_one_holds
     set(&tx, &[(WRITE_SOURCES, r#"["default"]"#)]);
     let fence = |tx: &Store| {
         let rows = tx
-            .sync_store_rows("lease_fence", &[json!(LOCK), json!(TOKEN)])
+            .sync_store_rows("lease_fence", &[json!(LOCK), json!(HOLDER_A)])
             .unwrap();
         assert_eq!(rows, json!([{ "?column?": 1 }]));
     };
