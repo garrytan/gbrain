@@ -8,7 +8,7 @@ import type { PGlite, Transaction } from '@electric-sql/pglite';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { NestedTransactionUnsafeError, composablePgliteTransaction, runTransaction, setHeldStatementWarningForTest } from '../src/core/page-state/transactions.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt, endedNestedHandleIsRefused, nestedThroughOuterInsideNestedIsRefused, pageLockThroughOuterInsideNestedIsRefused, abortedHeldStatementIsNotSent, rootRollbackWithHeldStatementIsRefused } from './helpers/tx-sibling-savepoint.ts';
+import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt, endedNestedHandleIsRefused, nestedThroughOuterInsideNestedIsRefused, pageLockThroughOuterInsideNestedIsRefused, abortedHeldStatementIsNotSent, rootRollbackWithHeldStatementIsRefused, handleMethodWriteBackKeepsRouting } from './helpers/tx-sibling-savepoint.ts';
 
 let engine: PGLiteEngine;
 describe('a delete beside a nested transaction that rolls back (PGLite)', () => {
@@ -62,6 +62,16 @@ describe('a delete beside a nested transaction that rolls back (PGLite)', () => 
     expect(result.rollback).toBeInstanceOf(NestedTransactionUnsafeError);
     // without the fix: the captured rollback() resolved, then the held insert was sent and committed with no error
     expect(result.rollback === 'rolled back' && result.value !== null).toBe(false);
+  }, 30_000);
+  // sql, not query: inside a transaction the statement cache serves query and exec itself and ignores an instance override
+  const dbOf = (tx: unknown) => (tx as { db: Record<string, unknown> }).db;
+  const sendSql = (handle: Record<string, unknown>, text: string) => (handle.sql as (s: TemplateStringsArray) => Promise<unknown>)(Object.assign([text], { raw: [text] }) as unknown as TemplateStringsArray);
+  test('round 7: sql read and written back on the top-level and a nested handle keeps later statements on the right transaction', async () => {
+    // without the fix: the write lands on the connection object the nested handles share, so the top-level handle later calls the ended nested handle's method and is refused
+    await handleMethodWriteBackKeepsRouting(engine, fn => engine.transaction(fn), dbOf, 'sql', 'round-trip', sendSql);
+  }, 30_000);
+  test("round 7: sql replaced by a caller's own wrapper on the top-level and a nested handle keeps later statements on the right transaction", async () => {
+    expect(await handleMethodWriteBackKeepsRouting(engine, fn => engine.transaction(fn), dbOf, 'sql', 'override', sendSql)).toBeGreaterThan(0);
   }, 30_000);
   test('round 5 control: a write made right after a nested transaction is opened waits for it (PGLite sends at once)', async () => {
     await engine.setConfig('race.k', 'start');

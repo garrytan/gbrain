@@ -379,3 +379,48 @@ export async function rootRollbackWithHeldStatementIsRefused(engine: BrainEngine
   });
   return { rollback, held, value: await engine.getConfig('held.k') };
 }
+
+/**
+ * Round 7: a transaction handle's method read and written back (`h.unsafe = h.unsafe`), or replaced by a caller's own
+ * wrapper around it, on the top-level handle and on a nested transaction's handle, keeps every later statement on the right transaction: a nested transaction's rollback undoes only
+ * its own work, a write held beside it is kept, and the method itself still works. The write goes to that handle only,
+ * never to the connection object every nested handle of the transaction shares.
+ * `open` opens the top-level transaction; `handleOf` and `method` name the driver handle and the statement method
+ * (Postgres: `sql` and `unsafe`; PGLite: `db` and `sql`); `send` sends one statement text through that method. Returns how
+ * many statements went through the caller's wrapper.
+ */
+export async function handleMethodWriteBackKeepsRouting(engine: BrainEngine, open: (fn: (tx: BrainEngine) => Promise<void>) => Promise<unknown>,
+  handleOf: (tx: BrainEngine) => Record<string, unknown>, method: string, mode: 'round-trip' | 'override',
+  send: (handle: Record<string, unknown>, text: string) => Promise<unknown> = (handle, text) => (handle[method] as (q: string) => Promise<unknown>)(text)): Promise<number> {
+  await engine.setConfig('outer.k', 'before');
+  let wrapped = 0;
+  await open(async (tx) => {
+    const rewrite = (handle: Record<string, unknown>) => {
+      if (mode === 'round-trip') { handle[method] = handle[method]; return; }
+      const original = handle[method] as (...args: unknown[]) => unknown;
+      handle[method] = (...args: unknown[]) => { wrapped++; return original.apply(handle, args); };
+    };
+    const handle = handleOf(tx);
+    rewrite(handle);
+    await tx.transaction(async (s) => {
+      rewrite(handleOf(s)); // the same on a nested transaction's handle: it must not reach the top-level handle once this one ends
+      await s.setConfig('nested.k', 'x');
+      throw new Error('nested rolls back');
+    }).catch(() => 'rolled back');
+    await tx.transaction(async (s) => {
+      await s.setConfig('nested2.k', 'kept');
+      // the nested transaction's own handle reads the method from the connection object it shares with the top-level handle
+      await send(handleOf(s), "UPDATE config SET value = 'nested' WHERE key = 'nested2.k'");
+    });
+    const sibling = rollingBackSibling(tx, 150);
+    await wait(20);
+    await tx.unsetConfig('outer.k');
+    await sibling;
+    await send(handle, "UPDATE config SET value = 'after' WHERE key = 'nested2.k' AND value = 'nested'");
+  });
+  expect(await engine.getConfig('nested.k')).toBeNull();
+  expect(await engine.getConfig('sibling.k')).toBeNull();
+  expect(await engine.getConfig('outer.k')).toBeNull();
+  expect(await engine.getConfig('nested2.k')).toBe('after');
+  return wrapped;
+}

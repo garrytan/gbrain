@@ -13,10 +13,11 @@ import postgres from '#postgres';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { NestedTransactionUnsafeError, composablePostgresTransaction } from '../../src/core/page-state/transactions.ts';
+import type { ReservedTransactions } from '../../src/core/postgres-engine/reserved-transactions.ts';
 import { hasDatabase } from './helpers.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
-import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt, endedNestedHandleIsRefused, nestedThroughOuterInsideNestedIsRefused, pageLockThroughOuterInsideNestedIsRefused, abortedHeldStatementIsNotSent } from '../helpers/tx-sibling-savepoint.ts';
+import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt, endedNestedHandleIsRefused, nestedThroughOuterInsideNestedIsRefused, pageLockThroughOuterInsideNestedIsRefused, abortedHeldStatementIsNotSent, handleMethodWriteBackKeepsRouting } from '../helpers/tx-sibling-savepoint.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
 let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
@@ -53,6 +54,23 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
   test('round 5: a page lock taken through the captured outer engine inside a nested callback is refused', async () => { await pageLockThroughOuterInsideNestedIsRefused(engine); }, 60_000);
   test('round 5 control: a statement aborted while it is held for a nested transaction is never sent (the driver drops a cancelled unsent query and fails its transaction)', async () => {
     expect((await abortedHeldStatementIsNotSent(engine) as { code?: string } | null)?.code).toBe('57014');
+  }, 60_000);
+  const sqlOf = (tx: BrainEngine) => (tx as unknown as { sql: Record<string, unknown> }).sql;
+  const onReserved = (fn: (tx: BrainEngine) => Promise<void>) => engine.withReservedConnection(conn => (conn as unknown as ReservedTransactions).transaction(fn));
+  // controls: the pool's own transaction gives each savepoint a new driver object, so a write there never reached a nested handle
+  test('round 7 control: unsafe written back on a pool transaction keeps later savepoint statements on the right transaction', async () => {
+    await handleMethodWriteBackKeepsRouting(engine, fn => engine.transaction(fn), sqlOf, 'unsafe', 'round-trip');
+  }, 60_000);
+  test("round 7 control: unsafe replaced by a caller's own wrapper on a pool transaction keeps later savepoint statements on the right transaction", async () => {
+    expect(await handleMethodWriteBackKeepsRouting(engine, fn => engine.transaction(fn), sqlOf, 'unsafe', 'override')).toBeGreaterThan(0);
+  }, 60_000);
+  // without the fix: the write lands on the connection object the nested handles share (the reserved connection), and a
+  // later savepoint statement goes through a wrapper made for another transaction scope and is refused or held for good
+  test('round 7: unsafe read and written back on a reserved connection transaction (the persistence lane path) keeps later savepoint statements on the right transaction', async () => {
+    await handleMethodWriteBackKeepsRouting(engine, onReserved, sqlOf, 'unsafe', 'round-trip');
+  }, 60_000);
+  test("round 7: unsafe replaced by a caller's own wrapper on a reserved connection transaction (the persistence lane path) keeps later savepoint statements on the right transaction", async () => {
+    expect(await handleMethodWriteBackKeepsRouting(engine, onReserved, sqlOf, 'unsafe', 'override')).toBeGreaterThan(0);
   }, 60_000);
   test('round 5: a write made right after a nested transaction is opened waits for it', async () => {
     await engine.setConfig('race.k', 'start');

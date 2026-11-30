@@ -316,15 +316,38 @@ export function composablePostgresTransaction(handle: unknown): ReturnType<typeo
   return scopedPostgres(handle, new Scope(null, undefined));
 }
 
+/**
+ * A function a caller sets on one of this module's handles (`h.unsafe = h.unsafe`, or a caller's own wrapper around it)
+ * stays on that handle, and that handle's get returns it as it was set. Written through, it would land on the driver's
+ * connection object, which the handles of the nested transactions share, so they would call a method made for another
+ * scope, maybe one that has ended. A caller's function reaches the connection only through what it captured: a method of
+ * a handle, which is gated, or a raw connection it already held. Other values are written through, as before.
+ */
+function ownFunctions<T extends object>(): { values: Map<PropertyKey, unknown>; traps: Pick<ProxyHandler<T>, 'set' | 'deleteProperty' | 'has'> } {
+  const values = new Map<PropertyKey, unknown>();
+  return { values, traps: {
+    set(target, key, value) {
+      if (typeof value === 'function') { values.set(key, value); return true; }
+      values.delete(key);
+      return Reflect.set(target, key, value);
+    },
+    deleteProperty(target, key) { return values.delete(key) || Reflect.deleteProperty(target, key); },
+    has(target, key) { return values.has(key) || Reflect.has(target, key); },
+  } };
+}
+
 function scopedPostgres(handle: unknown, scope: Scope): ReturnType<typeof postgres> {
   const tx = handle as ReturnType<typeof postgres> & { savepoint: (...args: unknown[]) => Promise<unknown> };
+  const own = ownFunctions<typeof tx>();
   const proxy = new Proxy(tx, {
+    ...own.traps,
     apply(target, self, args) {
       return gated(scope, Reflect.apply(target as unknown as (...a: unknown[]) => unknown, self, args));
     },
     get(target, key, receiver) {
       if (key === SCOPE) return scope;
       if (key === SELF) return proxy;
+      if (own.values.has(key)) return own.values.get(key);
       if (key === 'begin' || key === 'savepoint') return (...args: unknown[]) => {
         let fn = args[args.length - 1] as (child: ReturnType<typeof postgres>) => unknown; // `savepoint(name, fn)` or `begin(fn)`
         let name = key === 'savepoint' ? args.slice(0, -1) : [];
@@ -371,10 +394,13 @@ export function composablePgliteTransaction(handle: Transaction, prepare?: (hand
 }
 
 function scopedPglite(handle: Transaction, scope: Scope): PGlite {
+  const own = ownFunctions<typeof handle>();
   const proxy = new Proxy(handle, {
+    ...own.traps,
     get(target, key) {
       if (key === SCOPE) return scope;
       if (key === SELF) return proxy;
+      if (own.values.has(key)) return own.values.get(key);
       if (key === 'transaction') return (fn: (child: PGlite) => Promise<unknown>) => openNested(scope, async child => {
         const name = `gbrain_nested_${++scope.root.names}`;
         await target.exec(`SAVEPOINT ${name}`);
