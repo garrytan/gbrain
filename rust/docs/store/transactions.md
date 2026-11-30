@@ -169,7 +169,10 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
   each other. The wait also ends `write_conflict` at the earlier of the call's and the transaction's deadlines, even when
   the key is freed after it, and an admission that waits or gives up never passes a waiter already in line for the key.
   After a wait, an admission whose snapshot still refuses ends `write_conflict`; one that passes keeps its check as
-  above. A base that holds retry keys of its own does not wait.
+  above. A base that holds retry keys of its own does not wait. The same wait comes first at a key a layer holds as a
+  raise or a big-endian add; only a key a layer set outright decides on its own value with no wait. A retry takes no
+  key once its deadline has passed, not even a free one, so a single write whose admission wait reached the call's
+  deadline ends `timeout` reason `key_wait` and commits nothing.
 - The first `write_conflict` a transaction sees dooms it: `transactionConflicted()` is true and its commit refuses.
 - A transaction that ends without committing writes nothing back and raises the id sequences it advanced in a write of
   its own, so no id is handed out twice, also after a reopen.
