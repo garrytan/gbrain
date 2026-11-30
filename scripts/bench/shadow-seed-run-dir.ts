@@ -2,8 +2,8 @@
  * The run directory of one bench variant (scripts/bench/shadow-seed-synthetic.ts): `<work-dir>/<run-id>-<variant>`,
  * holding the Rust store and the shadow directory.
  */
-import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { takeLifecycleLock } from '../../src/shadow/lifecycle-lock.ts';
 
 /**
@@ -35,12 +35,47 @@ export function claimRunOwner(workDir: string, database: string): () => Promise<
   return async () => { lock.release(); };
 }
 
-export interface Refusal { code: 'run_dir_exists' | 'run_busy'; run_id: string; owner_pid: number | null; effects: 'none'; fix: string }
+/**
+ * Pids of other live processes whose environment names `home` as GBRAIN_HOME: the seed, start and follow children of the
+ * run that made it (`runCli` sets it for each, spelled as `--work-dir` was: through a link, or relative to the process's
+ * own directory). Both sides are compared by real path; a relative value is resolved against the process's own directory.
+ * A value that cannot be resolved (its directory cannot be read, or the path no longer resolves) counts as a match while the process runs: refusing is safe, adopting is not.
+ * A value that now resolves to a different directory with the same name as the home also counts: a home's name carries the run id and a random suffix,
+ * so a process whose spelled home ends in it, through a link that was retargeted since, is that run's worker and not an unrelated one. (A fresh run
+ * exports the real path of its home, so only a worker started by an older build, through a link, can still be told apart this way.)
+ * Without /proc the workers cannot be listed, and the answer is a `resume_needs_proc` refusal rather than an empty list, so a resume is never adopted blind.
+ */
+export function workersOfHome(home: string, proc = '/proc'): number[] {
+  const want = realpathSync(home);
+  const wantName = basename(want);
+  let names: string[];
+  try { names = readdirSync(proc); } catch (e) {
+    throw Object.assign(new Error('the live processes of this host cannot be listed (no /proc), so a resume cannot tell whether the run that owns the home is still running; nothing was changed or removed'), { code: 'resume_needs_proc', cause: e });
+  }
+  const out: number[] = [];
+  for (const name of names) {
+    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+    try {
+      const value = readFileSync(`${proc}/${name}/environ`, 'latin1').split('\0').find(e => e.startsWith('GBRAIN_HOME='))?.slice('GBRAIN_HOME='.length);
+      if (!value) continue;
+      let at = value;
+      if (!isAbsolute(value)) {
+        try { at = resolve(readlinkSync(`${proc}/${name}/cwd`), value); } catch { out.push(Number(name)); continue; }
+      }
+      // A home that cannot be resolved (its link was removed or is being replaced) may still be this one: busy, unless the process has exited since.
+      try { const real = realpathSync(at); if (real === want || basename(real) === wantName || basename(at) === wantName) out.push(Number(name)); } catch { if (existsSync(`${proc}/${name}`)) out.push(Number(name)); }
+    } catch { /* gone, or not ours to read */ }
+  }
+  return out;
+}
+
+export interface Refusal { code: 'run_dir_exists' | 'run_busy' | 'resume_home_not_in_work_dir' | 'resume_home_not_bound' | 'resume_needs_proc'; run_id: string; owner_pid: number | null; effects: 'none'; fix: string }
 
 /**
  * The typed refusal of a run that found its run directory (`run_dir_exists`) or its run database (`run_busy`) in use, or
- * null for any other error. It changes nothing, so it has nothing to trace; it carries the code, the run id, the owner's
- * pid where known, `effects: none` and the fix, and never the error's text (which names paths).
+ * a resume whose home is not this benchmark's (`resume_home_not_in_work_dir`, `resume_home_not_bound`) or cannot be checked
+ * (`resume_needs_proc`), or null for any other error. It changes nothing, so it has nothing to trace; it carries the code,
+ * the run id, the owner's pid where known, `effects: none` and the fix, and never the error's text (which names paths).
  */
 export function refusalOf(e: unknown, runId: string): Refusal | null {
   const code = (e as { code?: unknown } | null)?.code;
@@ -48,6 +83,9 @@ export function refusalOf(e: unknown, runId: string): Refusal | null {
   const owner = typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? pid : null;
   if (code === 'run_dir_exists') return { code, run_id: runId, owner_pid: null, effects: 'none', fix: 'choose a run id that is not in use; nothing was changed or removed' };
   if (code === 'run_busy') return { code, run_id: runId, owner_pid: owner, effects: 'none', fix: `wait for the benchmark run${owner === null ? ' that owns it' : ` with pid ${owner}`} to finish, then retry once` };
+  if (code === 'resume_home_not_in_work_dir') return { code, run_id: runId, owner_pid: null, effects: 'none', fix: 'name a cov-* home directly inside --work-dir; nothing was changed or removed' };
+  if (code === 'resume_home_not_bound') return { code, run_id: runId, owner_pid: null, effects: 'none', fix: 'name the home whose config holds the --resume-database database; nothing was changed or removed' };
+  if (code === 'resume_needs_proc') return { code, run_id: runId, owner_pid: null, effects: 'none', fix: 'resume on a Linux host (it reads /proc to see the run\'s live processes); nothing was changed or removed' };
   return null;
 }
 

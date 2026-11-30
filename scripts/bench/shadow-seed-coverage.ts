@@ -24,8 +24,8 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { createEngine } from '../../src/core/engine-factory.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -37,7 +37,7 @@ import { Reconciler } from '../../src/shadow/reconcile.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState, shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
 import { coverageFromStatus, type Coverage } from './shadow-seed-coverage-gate.ts';
-import { claimRunOwner, refusalOf, writeTrace } from './shadow-seed-run-dir.ts';
+import { claimRunOwner, refusalOf, workersOfHome, writeTrace } from './shadow-seed-run-dir.ts';
 import { fixtureDbName, urlForDatabase } from './shadow-seed-synthetic-fixture.ts';
 
 const BENCH_VERSION = 1;
@@ -261,9 +261,11 @@ async function createRunDatabase(r: Run): Promise<{ url: string; name: string }>
   const name = `gbrain_seedbench_cov_${r.a.runId.replace(/-/g, '_')}`;
   const admin = postgres(r.a.adminUrl, { max: 1 });
   try {
-    // The drop is registered only once this run created the database: a name that already exists belongs to another run.
+    // Ownership comes before the clone: a run another run owns is refused before it creates anything, and the release is registered
+    // first so it runs after every other cleanup. The drop is registered only once this run created the database: a name that
+    // already exists belongs to another run.
+    r.cleanups.unshift(claimRunOwner(r.a.workDir, name));
     await admin.unsafe(`CREATE DATABASE "${name}" TEMPLATE "${fixture}"`);
-    r.cleanups.unshift(claimRunOwner(r.a.workDir, name)); // released after every other cleanup
     r.cleanups.push(async () => {
       const a = postgres(r.a.adminUrl, { max: 1 });
       try {
@@ -277,7 +279,9 @@ async function createRunDatabase(r: Run): Promise<{ url: string; name: string }>
 
 function makeHome(r: Run, url: string): { home: string; config: EngineConfig; dir: string } {
   mkdirSync(r.a.workDir, { recursive: true, mode: 0o700 });
-  const home = mkdtempSync(join(r.a.workDir, `cov-${r.a.runId}-`));
+  // The home is exported to every child as its real path: a link in --work-dir that is retargeted while a child runs must not change which home the child's GBRAIN_HOME names.
+  const made = mkdtempSync(join(r.a.workDir, `cov-${r.a.runId}-`));
+  const home = realpathSync(made);
   r.cleanups.push(async () => { if (r.a.keep) r.retained.push({ kind: 'directory', name: home, note: 'home, store and shadow files, kept by --keep' }); else rmSync(home, { recursive: true, force: true }); });
   mkdirSync(join(home, '.gbrain'), { recursive: true, mode: 0o700 });
   const config: EngineConfig = { engine: 'postgres', database_url: url };
@@ -338,31 +342,6 @@ function resumeRunDatabase(r: Run, name: string): { url: string; name: string } 
     } finally { await a.end({ timeout: 5 }); }
   });
   return { url: urlForDatabase(r.a.adminUrl, name), name };
-}
-
-/**
- * Pids of other live processes whose environment names `home` as GBRAIN_HOME: the seed, start and follow children of the
- * run that made it (`runCli` sets it for each, spelled as `--work-dir` was: through a link, or relative to the process's
- * own directory). Both sides are compared by real path; a relative value is resolved against the process's own directory.
- * A value that cannot be resolved (its directory cannot be read, or the path no longer resolves) counts as a match while the process runs: refusing is safe, adopting is not.
- */
-function workersOfHome(home: string): number[] {
-  const want = realpathSync(home);
-  const out: number[] = [];
-  for (const name of readdirSync('/proc')) {
-    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
-    try {
-      const value = readFileSync(`/proc/${name}/environ`, 'latin1').split('\0').find(e => e.startsWith('GBRAIN_HOME='))?.slice('GBRAIN_HOME='.length);
-      if (!value) continue;
-      let at = value;
-      if (!isAbsolute(value)) {
-        try { at = resolve(readlinkSync(`/proc/${name}/cwd`), value); } catch { out.push(Number(name)); continue; }
-      }
-      // A home that cannot be resolved (its link was removed or is being replaced) may still be this one: busy, unless the process has exited since.
-      try { if (realpathSync(at) === want) out.push(Number(name)); } catch { if (existsSync(`/proc/${name}`)) out.push(Number(name)); }
-    } catch { /* gone, or not ours to read */ }
-  }
-  return out;
 }
 
 function resumeHome(r: Run, home: string, url: string): { home: string; config: EngineConfig; dir: string } {

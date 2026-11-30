@@ -9,11 +9,14 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claimRunDir, writeTrace } from '../scripts/bench/shadow-seed-run-dir.ts';
+import { claimRunDir, workersOfHome, writeTrace } from '../scripts/bench/shadow-seed-run-dir.ts';
 import { takeLifecycleLock } from '../src/shadow/lifecycle-lock.ts';
+
+// The resume's live-worker check reads /proc, which only Linux has.
+const linuxOnly = process.platform === 'linux' ? test : test.skip;
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -110,6 +113,38 @@ describe('coverage run owner', () => {
   });
 });
 
+describe('fresh coverage run owner', () => {
+  test('a fresh run whose database another run owns is refused as run_busy before it clones anything', () => {
+    const work = workDir();
+    const db = 'gbrain_seedbench_cov_fresh1';
+    const owner = takeLifecycleLock(join(work, '.owners', db), 'bench');
+    expect(owner.ok).toBe(true);
+    try {
+      const out = join(work, 'out.json');
+      // Port 1 refuses at once: a run that cloned the database first would fail there with a connection error, not run_busy.
+      const res = spawnSync(process.execPath, [join(import.meta.dir, '..', 'scripts', 'bench', 'shadow-seed-coverage.ts'), '--database-url', 'postgresql://postgres@127.0.0.1:1/postgres', '--work-dir', work,
+        '--run-id', 'fresh1', '--out', out], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, DATABASE_URL: '' } });
+      expect(res.status).toBe(1);
+      const doc = JSON.parse(readFileSync(out, 'utf8'));
+      expect(doc.cause).toBe('run_busy');
+      expect(doc.trace).toBeNull();
+      expect(doc.refusal).toMatchObject({ code: 'run_busy', run_id: 'fresh1', owner_pid: process.pid, effects: 'none' });
+      expect(doc.retained).toEqual([]);
+    } finally {
+      if (owner.ok) owner.release();
+    }
+  });
+});
+
+describe('workersOfHome without /proc', () => {
+  test('a missing /proc is a refusal to resume, not a thrown ENOENT and not an empty answer', () => {
+    const home = workDir();
+    let caught: unknown;
+    try { workersOfHome(home, join(home, 'no-such-proc')); } catch (e) { caught = e; }
+    expect((caught as { code?: string } | undefined)?.code).toBe('resume_needs_proc');
+  });
+});
+
 describe('coverage run resume through a nested work directory', () => {
   const SCRIPT = join(import.meta.dir, '..', 'scripts', 'bench', 'shadow-seed-coverage.ts');
   const db = 'gbrain_seedbench_cov_nest1';
@@ -145,6 +180,10 @@ describe('coverage run resume through a nested work directory', () => {
       const doc = JSON.parse(readFileSync(out, 'utf8'));
       expect(doc.cause).toBe('resume_home_not_in_work_dir');
       expect(doc.retained).toEqual([]);
+      // A rejected resume changes nothing, so it has nothing to trace.
+      expect(doc.trace).toBeNull();
+      expect(doc.refusal).toMatchObject({ code: 'resume_home_not_in_work_dir', run_id: 'nest2', effects: 'none' });
+      expect(readdirSync(root).filter(n => n.startsWith('trace-'))).toEqual([]);
     } finally {
       if (owner.ok) owner.release();
     }
@@ -160,7 +199,26 @@ describe('coverage run resume through a nested work directory', () => {
     const res = resume(work, join(work, 'cov-nest1-link'), out);
     expect(res.status).toBe(1);
     expect(existsSync(join(elsewhere, 'store-and-progress'))).toBe(true);
-    expect(JSON.parse(readFileSync(out, 'utf8')).cause).toBe('resume_home_not_in_work_dir');
+    const doc = JSON.parse(readFileSync(out, 'utf8'));
+    expect(doc.cause).toBe('resume_home_not_in_work_dir');
+    expect(doc.trace).toBeNull();
+    expect(readdirSync(work).filter(n => n.startsWith('trace-'))).toEqual([]);
+  });
+
+  test('a home whose config names another database is refused without a trace, and the home stays', () => {
+    const work = workDir();
+    const home = homeIn(work, 'cov-nest1-other');
+    const out = join(work, 'out.json');
+    const res = spawnSync(process.execPath, [SCRIPT, '--database-url', admin, '--work-dir', work, '--resume-database', 'gbrain_seedbench_cov_nest9', '--resume-home', home, '--run-id', 'nest3', '--out', out],
+      { encoding: 'utf8', timeout: 60_000, env: { ...process.env, DATABASE_URL: '' } });
+    expect(res.status).toBe(1);
+    const doc = JSON.parse(readFileSync(out, 'utf8'));
+    expect(doc.cause).toBe('resume_home_not_bound');
+    expect(doc.trace).toBeNull();
+    expect(doc.refusal).toMatchObject({ code: 'resume_home_not_bound', run_id: 'nest3', effects: 'none' });
+    expect(doc.retained).toEqual([]);
+    expect(existsSync(join(home, 'store-and-progress'))).toBe(true);
+    expect(readdirSync(work).filter(n => n.startsWith('trace-'))).toEqual([]);
   });
 
   test('the owner lock is the same through a link to the work directory', () => {
@@ -197,7 +255,7 @@ describe('coverage run resume while the stopped run\'s seed child is still runni
   ];
 
   for (const [i, c] of cases.entries()) {
-    test(`killing only the bench parent leaves the seed child running, and the next run refuses to adopt its home (child home spelled as ${c.name})`, async () => {
+    linuxOnly(`killing only the bench parent leaves the seed child running, and the next run refuses to adopt its home (child home spelled as ${c.name})`, async () => {
       const db = `gbrain_seedbench_cov_busy${i + 1}`;
       const work = workDir();
       const alias = `${work}-alias`;
@@ -247,4 +305,52 @@ describe('coverage run resume while the stopped run\'s seed child is still runni
       }
     });
   }
+  linuxOnly('a seed child spelled through a link that was retargeted to another directory with the same home name still blocks the resume of the original home', async () => {
+    const db = 'gbrain_seedbench_cov_retarget1';
+    const work = workDir();
+    const other = workDir();
+    const alias = `${work}-alias`;
+    symlinkSync(work, alias);
+    dirs.push(alias);
+    const base = 'cov-retarget1-abc123';
+    const home = join(work, base);
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: `postgresql://postgres@127.0.0.1:1/${db}` }));
+    writeFileSync(join(home, 'store-and-progress'), 'the seed child\'s files');
+    // Another existing directory with the same home name: the link will point at it.
+    mkdirSync(join(other, base), { recursive: true });
+    const parentCode = `
+      const { spawn } = require('node:child_process');
+      const { takeLifecycleLock } = require(${JSON.stringify(join(import.meta.dir, '..', 'src', 'shadow', 'lifecycle-lock.ts'))});
+      if (!takeLifecycleLock(${JSON.stringify(join(work, '.owners', db))}, 'bench').ok) process.exit(3);
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: ${JSON.stringify(work)}, env: { ...process.env, GBRAIN_HOME: ${JSON.stringify(join(alias, base))} }, stdio: 'ignore' });
+      process.stdout.write(child.pid + '\\n');
+      setInterval(() => {}, 1000);
+    `;
+    const parent = spawn(process.execPath, ['-e', parentCode], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let childPid = 0;
+    try {
+      childPid = await new Promise<number>((res, rej) => { parent.stdout.once('data', d => res(Number(String(d).trim()))); parent.once('exit', code => rej(new Error(`parent exited ${code}`))); });
+      const gone = new Promise(res => parent.once('exit', res));
+      parent.kill('SIGKILL');
+      await gone;
+      // The link now resolves to a different existing directory, so the child's home path no longer has the original home's real path.
+      unlinkSync(alias);
+      symlinkSync(other, alias);
+      expect(realpathSync(join(alias, base))).not.toBe(realpathSync(home));
+      const out = join(work, 'out.json');
+      const res = spawnSync(process.execPath, [join(import.meta.dir, '..', 'scripts', 'bench', 'shadow-seed-coverage.ts'), '--database-url', 'postgresql://postgres@127.0.0.1:1/postgres', '--work-dir', work,
+        '--resume-database', db, '--resume-home', home, '--run-id', 'retarget2', '--out', out], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, DATABASE_URL: '' } });
+      expect(res.status).toBe(1);
+      expect(existsSync(join(home, 'store-and-progress'))).toBe(true);
+      expect(existsSync(join(home, '.gbrain', 'config.json'))).toBe(true);
+      const doc = JSON.parse(readFileSync(out, 'utf8'));
+      expect(doc.cause).toBe('run_busy');
+      expect(doc.refusal.owner_pid).toBe(childPid);
+      expect(doc.retained).toEqual([]);
+    } finally {
+      parent.kill('SIGKILL');
+      if (childPid > 0) { try { process.kill(childPid, 'SIGKILL'); } catch { /* gone */ } }
+    }
+  });
 });
