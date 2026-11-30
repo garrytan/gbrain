@@ -5,6 +5,8 @@ import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
+import { appliedRules } from '../access/policy.ts';
+import { folderRulesAllow, ruleCovers } from '../access/folder-rules.ts';
 import type { AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
@@ -147,10 +149,16 @@ export async function assertLabelledOnlyCreate(engine: MemberEngine & Pick<Brain
   const identities = await writerIdentities(engine, authority);
   if (!await writerLabelledOnly(engine, authority, identities)) return;
   const named = new Set(identities.flat());
-  if ((normalizeReaders(frontmatter) ?? []).some(r => named.has(r))) return;
   const folder = await folderAccessForAll(engine, identities);
-  // A rule over the slug that the writer satisfies names it; the rules covering it are read typed, and overlap is judged here.
-  if ((await engine.readSlugFolderRules(authority.sourceId, slug) ?? []).some(id => folder.satisfiedRuleIds.includes(id))) return;
+  // GST-3989: under folder rules a page is read only by whom every covering rule lists, so naming the writer in readable_by cannot let it read the page back.
+  // The rules covering the slug are read typed; the writer holds them all when each is one it satisfies.
+  const covering = await engine.readSlugFolderRules(authority.sourceId, slug) ?? [];
+  const covered = covering.length > 0;
+  if (covered ? covering.every(id => folder.satisfiedRuleIds.includes(id)) : (normalizeReaders(frontmatter) ?? []).some(r => named.has(r))) return;
+  if (covered) {
+    throw opError('access_labelled_only_unnamed', `This connection is labelled-only, and a folder rule over ${slug} leaves it out, so it could never read a page it creates there; nothing was written.`,
+      'Write the page under a folder this connection reads, or ask the user to add it to that folder rule on the brain host.');
+  }
   const reader = [...named].sort().find(p => p.startsWith('member:'))?.slice('member:'.length) ?? [...named].sort()[0] ?? 'alice-example';
   const ownerId = (await withLiveConfigRead(() => engine.getConfig(OWNER_MEMBER_KEY)).catch(() => null))?.trim();
   const ruleReaders = ownerId && ACCESS_ID_RE.test(ownerId) && ownerId !== reader ? `${reader},${ownerId}` : reader;
@@ -220,13 +228,18 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
  * GBRA-431: for the (source_id, slug) pairs among `pages`, keyed `${source_id}\u0000${slug}`, which name any page row
  * (`known`, soft-deleted rows included) and which name a live page the current remote caller can read (`readable`).
  * A slug with no live page row (never written, deleted, purged or renamed) is not readable, so a caller that must
- * fail closed keeps only `readable`. Call for remote callers only.
+ * fail closed keeps only `readable`. `accessible` is the live pages whose member-access part alone (readers and folder
+ * rules, no privacy) admits the caller, for a reader that applies its own privacy rule (the action ledger). Call for
+ * remote callers only.
  */
-export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string> }> {
-  if (pages.length === 0) return { known: new Set(), readable: new Set() };
-  const rows = await engine.readCallerPageAccess(pages, { policy: await remoteReadPolicyPart(engine) });
+export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string>; accessible: Set<string> }> {
+  if (pages.length === 0) return { known: new Set(), readable: new Set(), accessible: new Set() };
+  const policy = await remoteReadPolicyPart(engine);
+  const rows = await engine.readCallerPageAccess(pages, { policy });
+  // `accessible` is the member-access part alone: the same typed read under the 'access' policy (one read when that is already the policy).
+  const access = policy === 'access' ? rows : await engine.readCallerPageAccess(pages, { policy: 'access' });
   const key = (r: { source_id: string; slug: string }) => `${r.source_id}\u0000${r.slug}`;
-  return { known: new Set(rows.map(key)), readable: new Set(rows.filter(r => r.readable).map(key)) };
+  return { known: new Set(rows.map(key)), readable: new Set(rows.filter(r => r.readable).map(key)), accessible: new Set(access.filter(r => r.readable).map(key)) };
 }
 
 /**
@@ -362,9 +375,24 @@ export async function ownerRewriteOf(engine: BrainEngine, authority: WriteAuthor
 export interface OwnerRewrite { privacyPrivate: boolean; wholePage: boolean }
 
 /**
+ * GST-3989 design 1 (approved 2026-11-29): whether a new page a default-source member writer creates at `slug` falls under
+ * folder rules on its source that all list the writer (its member id or one of its groups), so those rules decide who
+ * reads it and defaultSourceWriterReaders leaves it unstamped. Outside every rule, or under a rule that leaves the writer
+ * out, it is false and the page stays the writer's alone.
+ */
+export async function defaultSourceWriterFolderShared(engine: BrainEngine, authority: WriteAuthority, sourceId: string, slug: string, writer: string | null): Promise<boolean> {
+  if (!writer) return false;
+  const rules = await appliedRules(engine, sourceId);
+  const covering = rules.filter(r => ruleCovers(slug, r.prefix));
+  if (!covering.length || covering.some(r => r.covers_derived === false)) return false;
+  return folderRulesAllow(slug, rules, await memberIdentityFor(engine, authority));
+}
+
+/**
  * GST-2051: the readers a page written by a default-source member writer (defaultSourceMemberWriter) keeps when its content
  * names none: the stored page's readers when it has them, else the writer alone for a page this write creates, unless
- * the writer is the brain owner (GST-2059), whose new pages stay shared. An existing page with no readers stays as it
+ * the writer is the brain owner (GST-2059), whose new pages stay shared, or the page lands under folder rules that list
+ * the writer (defaultSourceWriterFolderShared), which then decide its readers. An existing page with no readers stays as it
  * is. Only ever narrows: a page naming readers is left to the caller. `ownerRewrite` (GST-2091, ownerRewriteOf): first keep the
  * stored labels the owner's own whole-page rewrite leaves out (ownerWriteKeepsLabels).
  */

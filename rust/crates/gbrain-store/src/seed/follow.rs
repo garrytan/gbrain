@@ -952,12 +952,18 @@ impl Store {
         self.write_as(seed_trust(), |tx| {
             let mut apply = Apply::new(relation, generation)?;
             apply.begin(tx, seed_id)?;
+            // The interval copies a snapshot, not a primary write: like a seed batch, it holds nothing the store did not
+            // already hold. The reconcile copies the primary's flag on its own (`holdOwnerOnly`).
+            let held_before = crate::owner_only_marks::held(&*tx)?;
             for (sort, _) in entries_in(&*tx, relation, lo.as_deref(), hi.as_deref(), None)? {
                 if !given.contains(&sort) {
                     apply.delete(tx, &sort, &Identity::new(), false)?;
                 }
             }
             apply.upsert_all(tx, rows, &digests)?;
+            if !held_before {
+                crate::owner_only_marks::drop_seed_row_hold(tx)?;
+            }
             // The fence of this read stands in for the tombstones inside the interval.
             fences::lift_in(tx, relation, lo.as_deref(), hi.as_deref(), generation)?;
             apply

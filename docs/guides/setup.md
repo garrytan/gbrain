@@ -26,14 +26,15 @@ Before it writes anything, setup resolves and prints:
 | Source | `--source`, else `GBRAIN_SOURCE`, else unpinned (the server uses the brain's default source). |
 | Transport | Local stdio: the harness starts `<launcher> serve --surface <surface>`, plus `--advertise verbs` on a new Claude Code registration that chose no surface. |
 | Launcher | `--gbrain-bin`, else the absolute `gbrain` on `PATH` (GUI-launched hosts inherit no `PATH`, so a bare name is never written). |
-| Surface | `--surface` (with `--advertise` to narrow its listing), else `GBRAIN_SURFACE`, else the surface already registered, else the harness default: Claude Code `starter`, listing only the seven memory verbs, `correct` and `request_tools` (`--advertise verbs`); Codex `full`, listed whole, because Codex does not reload its tool list and never calls a tool `request_tools` unlocks. A chosen surface is listed in full and recorded as pinned (`surface_origin: explicit` in the Codex receipt); an existing Claude Code registration keeps its surface and listing. A Codex entry that follows the default (`surface_origin: default`) moves with it on a re-run, and setup prints the move and the line that keeps the old entry; `gbrain setup codex --surface starter --advertise verbs` pins the old registration. `gbrain config set mcp.default_surface_<claude_code\|codex\|hermes> full\|starter` turns one harness's default (the activation and rollback knob; `config unset` restores the shipped default). |
+| Surface | `--surface` (with `--advertise` to narrow its listing), else `GBRAIN_SURFACE`, else the surface already registered, else the harness default: Claude Code `starter`, listing only the seven memory verbs, `correct` and `request_tools` (`--advertise verbs`); Codex `full`, listed whole, because Codex does not reload its tool list and never calls a tool `request_tools` unlocks. A chosen surface is listed in full and recorded as pinned (`surface_origin: explicit` in the Codex receipt); an existing Claude Code registration keeps its surface and listing. An adopted plain `<gbrain> serve` entry keeps the surface it served: `mcp_surface`, else `full`. A Codex entry that follows the default (`surface_origin: default`) moves with it on a re-run, and setup prints the move and the line that keeps the old entry; `gbrain setup codex --surface starter --advertise verbs` pins the old registration. `gbrain config set mcp.default_surface_<claude_code\|codex\|hermes> full\|starter` turns one harness's default (the activation and rollback knob; `config unset` restores the shipped default). |
 | Owner | Who owns the MCP name now: nobody, this setup (its receipt), or the gbrain Claude Code or Codex plugin (setup then adds hooks only). |
 
 It refuses with a coded error, before any write, when the target is not safe:
 a hosted brain is already connected (`setup_hosted_connection`: setup never
 creates a second, local brain), or another owner holds the target
 (`setup_owner_conflict`: a live PGLite server it did not register, an entry it
-did not write, another install's receipt, or the `bootstrap harness` lane;
+did not write (a plain `<gbrain> serve` entry of this install, as
+`claude mcp add gbrain -- <gbrain> serve` writes, is adopted instead and kept on `--remove`), another install's receipt, or the `bootstrap harness` lane;
 for Codex also the bootstrap Codex hook lane on an event setup would wire).
 Each code's fix is in [setup refusals](repair.md#setup-refusals).
 
@@ -281,6 +282,63 @@ a brain setup cannot read refuses (`setup_serves_unreadable`).
 `gbrain access serves several --members ...` does the labelling alone (preview, then
 `--yes`); without `--source` it labels `GBRAIN_SOURCE`, then `sources.default`, and the
 directory it runs from never decides where member keys write.
+
+### A brand-new brain for a team
+
+To start a new brain for a team, let setup lay it out in one run:
+
+```bash
+gbrain setup claude-code --template team --members alice-example,bob-example --groups eng:alice-example
+# preview first; add --yes to apply. Works on codex too.
+```
+
+It works the same on a repo-less brain (the default keyless one: rules live in the
+database) and on a repo-backed one (rules are committed to `.gbrain/access.yml`).
+With `--yes` it adds the owner (`--owner`, default your login name) and each
+member, marks each member labelled-only, adds group `team` (everyone) and one
+`team-<name>` group per `--groups` entry, writes these folder rules, wires your own
+Claude Code or Codex as the owner (below), and issues one key per member last:
+
+| Folder | Who reads it |
+|---|---|
+| `people/<id>/` | that person only, the owner included |
+| `team/` | everyone on the team |
+| `groups/<name>/` | the owner and that group |
+| anything else | the owner, plus the members a page names in `readable_by` |
+
+A page a member writes into a folder whose rule lists them (`team/`, their group's
+folder, their own) is read by everyone that rule names, and keeps no label of its own:
+if you later remove or narrow that rule, those pages follow what is left. A labelled-only
+member cannot create a page under a rule that leaves them out. Anywhere else the page
+is labelled for its writer, so it stays theirs until they name more readers. The brain
+host's own CLI still reads every page. The run ends with who reads what and the next
+steps: hand each key over (below), and check a key with
+`gbrain access check --token member-<id>`.
+
+A team brain is one always-on server. On the keyless PGLite brain, only one process
+can hold the brain, so setup also issues the owner a key
+(`member-keys/<owner>.key`) and wires your Claude Code or Codex over HTTP with it
+(`gbrain bootstrap harness --token-file`). Start `gbrain serve --http` (or
+`gbrain mcp expose`) on this computer and keep it running: your agent and every
+member connect to it. When a second computer will run gbrain on this brain, move it
+to Postgres first (`gbrain migrate --to postgres`). On a Postgres brain setup ties
+your harness entry to the owner over stdio instead. Where OpenClaw or Hermes is
+installed, or a Claude Code chat-channel plugin is enabled, setup refuses the HTTP wiring (`setup_team_unbound`), because the sessions
+they start for other people would inherit the owner's key. An earlier `gbrain setup`
+connection of this install under the same name, hooks included, is removed and replaced
+by the HTTP one, and `--no-instructions` carries through to it. A brain chosen with
+`--brain` or `GBRAIN_BRAIN_ID` keeps the stdio wiring.
+
+It only sets up brand-new brains. Before it writes anything it checks that the brain
+holds no pages (soft-deleted ones count), no facts or page history, that no source
+folder holds notes a sync would import, and that no member, group, owner, folder rule
+or credential bound to no member exists beyond its own. Any of these refuses with
+`team_template_not_fresh`, lists every problem and writes nothing, not even the
+harness entry. To share a brain that already holds notes, label it with `--members`
+as above. `--guests`, `--transcripts`, `--shape` and `--history` are refused
+with `--template team`, and so is a `--source` other than `default` on a brand-new
+brain, or a source that is neither `default` nor federated. `gbrain access team` runs the brain part alone (`--owner-key` adds the
+owner's key).
 
 ### A member's key into their harness
 

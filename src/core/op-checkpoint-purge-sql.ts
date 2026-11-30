@@ -11,6 +11,7 @@ import { FENCE_CANDIDATE_OP, FENCE_SCAN_OP } from './fence-repair/census-store.t
 import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted-op.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
+import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 
 // Delete stale parents; the op_checkpoint_paths FK (ON DELETE CASCADE)
 // drops their child rows automatically. The FK also guarantees no child
@@ -23,6 +24,7 @@ export const PURGE_STALE_CHECKPOINTS_SQL = `WITH deleted AS (
            AND op<>'connector-db-cursor'
            AND op<>'stuck-recovery-resolution'
            AND op<>'sync-admission'
+           AND op<>'${TRUST_SCAN_CHECKPOINT.op}'
            AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
            AND op<>'purge-deleted-park'

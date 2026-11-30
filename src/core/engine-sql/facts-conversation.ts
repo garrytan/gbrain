@@ -22,7 +22,10 @@ export type { ConversationPageEntry } from '../facts/conversation-publication.ts
 export type { SourceWindow } from '../page-body/derivations.ts';
 
 /** The SQL predicate (on alias `f`) of a derived row the free conversation relink linked. */
-export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND COALESCE(f.context, '') LIKE '%entity relinked from %'`;
+/** Context note the people promote writes on the facts it moves (people/moves.ts); a promoted fact carries its derived row like a relinked one. */
+export const PROMOTE_NOTE = 'entity promoted from candidate';
+export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'
+  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')`;
 /** Context marker `gbrain repair conversation-labels` appends to the rows it retires. */
 export const LABEL_RETIRED_MARKER = 'retired: conversation-labels';
 

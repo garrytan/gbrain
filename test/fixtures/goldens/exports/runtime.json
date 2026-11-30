@@ -1008,6 +1008,7 @@
         "listKeysReadingSource",
         "listKnownBeliefSubjectKeys",
         "listKnownEdgeProposals",
+        "listKnownNames",
         "listLabelFactCandidates",
         "listLabelledOnlyMemberIds",
         "listLabelledPages",
@@ -3650,6 +3651,7 @@
         "listKeysReadingSource",
         "listKnownBeliefSubjectKeys",
         "listKnownEdgeProposals",
+        "listKnownNames",
         "listLabelFactCandidates",
         "listLabelledOnlyMemberIds",
         "listLabelledPages",
@@ -5336,8 +5338,10 @@
         "applyOpenAICompatConfig",
         "applyResolveAuth",
         "authToHeaders",
+        "batchLaneEligibility",
         "capBatchItems",
         "chat",
+        "chatOnBatchLane",
         "chunk",
         "configureGateway",
         "configureGatewayIfUninitialized",
@@ -5451,13 +5455,15 @@
         "unregisterGuardrailProvider"
       ],
       "./core/model-pricing": [
+        "ANTHROPIC_BATCH_MULT",
         "ANTHROPIC_CACHE_READ_MULT",
         "ANTHROPIC_CACHE_READ_MULT_OVERRIDES",
         "ANTHROPIC_CACHE_WRITE_5M_MULT",
         "ANTHROPIC_LONG_PROMPT_THRESHOLD_TOKENS",
         "CANONICAL_PRICING",
         "canonicalLookup",
-        "priceAtPromptSize"
+        "priceAtPromptSize",
+        "pricingForRoute"
       ],
       "./core/skillopt": [
         "READ_ONLY_BRAIN_TOOLS",

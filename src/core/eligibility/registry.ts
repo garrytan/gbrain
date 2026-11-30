@@ -30,9 +30,9 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   get_chunks: 'filtered', get_timeline: 'filtered', takes_list: 'filtered', takes_search: 'filtered',
   assemble_evidence: 'filtered', check_claims: 'labeled',
   entity: 'labeled', synthesize: 'labeled', think: 'labeled',
-  household_due: 'labeled',
+  household_due: 'labeled', at_risk: 'labeled',
   search_by_image: 'labeled', list_pages: 'labeled', find_pages: 'labeled', volunteer_context: 'filtered',
-  get_versions: 'labeled', get_raw_data: 'labeled', resolve_slugs: 'labeled', whois: 'labeled',
+  get_versions: 'labeled', get_raw_data: 'labeled', resolve_slugs: 'labeled', whois: 'labeled', known_names: 'labeled',
   get_recent_salience: 'labeled', find_anomalies: 'labeled', get_recent_transcripts: 'labeled',
   find_orphans: 'labeled', traverse_graph: 'labeled', get_links: 'labeled', get_backlinks: 'labeled', rank_entities: 'labeled',
   wanted_pages: 'labeled', get_tags: 'labeled', get_ingest_log: 'labeled',
@@ -57,6 +57,8 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   policy_check: 'text_free', agent_policy: 'text_free', capabilities: 'text_free',
   // L2: ledger totals carry counterparty names agents wrote, so a floored connection is refused rather than served them.
   ledger: 'labeled',
+  get_action: 'labeled',
+  ledger_entries: 'labeled',
   onboarding_status: 'text_free',
   // Job proposals cite page slugs (an email slug carries its subject) and count rows the floor would hide: refused under a floor.
   propose_jobs: 'labeled',

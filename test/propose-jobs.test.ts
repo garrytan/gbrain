@@ -243,6 +243,25 @@ describe('gbrain propose (repo-less PGLite)', () => {
     await engine.executeRaw('DELETE FROM config WHERE key = $1', [FIRST_SESSION_KEY]);
   });
 
+  test('bulk senders count each thread once when one thread lists several qualifying senders', async () => {
+    const slugs = [1, 2, 3].map(d => `email/digest-${d}`);
+    for (const [i, slug] of slugs.entries()) await page(engine, slug, { type: 'email', title: `Subject ${slug}`, account: 'me@example.com', date: day(-1 - i), senders: ['digest@acme-example.com', 'digest-team@acme-example.com'],
+      participants: ['digest@acme-example.com', 'digest-team@acme-example.com', 'me@example.com'], labels: ['INBOX'] }, '# Mail', 'mail');
+    try {
+      const bulk = (await proposeJobs(engine, { days: 7, now: NOW, resolver: { home } })).jobs.find(j => j.signal === 'bulk_senders')!;
+      expect(bulk.count).toBe(4);
+      expect(bulk.estimate.units).toBe(7);
+    } finally {
+      for (const s of slugs) await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [s]);
+    }
+  });
+
+  test('a meeting series with no occurrence in the next 7 days is not offered as a job', async () => {
+    const r = await proposeJobs(engine, { days: 7, now: new Date(NOW.getTime() + 2 * 86_400_000), resolver: { home } });
+    expect(r.jobs.map(j => j.signal)).not.toContain('meeting_prep');
+    expect(r.quiet).toContain('meeting_prep');
+  });
+
   test('a sender the owner wrote to long ago is never a bulk sender', async () => {
     const r = await proposeJobs(engine, { days: 7, now: NOW, resolver: { home } });
     expect(r.jobs.find(j => j.signal === 'bulk_senders')!.cites.some(c => c.slug.startsWith('email/alice'))).toBe(false);
@@ -260,11 +279,14 @@ describe('gbrain propose (repo-less PGLite)', () => {
       return out.text;
     };
 
-    test('no job line before a Google source has synced', async () => {
+    test('no mail or calendar job line before a Google source has synced; a job from archived conversations still rides', async () => {
       await freshInstall();
       await engine.executeRaw(`UPDATE sources SET last_sync_at = NULL WHERE id = 'mail'`, []);
       expect(await refreshProposalCache(engine, { now: NOW })).toMatchObject({ signal: 'waiting_on_you' });
-      expect(await section('s-nosync')).not.toContain('propose');
+      const text = await section('s-nosync');
+      expect(text).not.toContain('people are waiting on you');
+      expect(text).not.toContain('owe a reply');
+      expect(text).toContain('in more than one agent');
     });
 
     test('session start runs no detector: the section reads only the cached job', async () => {

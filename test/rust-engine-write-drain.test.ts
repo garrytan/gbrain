@@ -71,3 +71,76 @@ describe('Rust engine writer gate: admitted writes', () => {
     expect(await brain.engine.getPage('gate/held')).not.toBeNull();
   }, 60_000);
 });
+
+/** A promise that settles only when `open` is called, for holding a write's call open. */
+function gate(): { wait: Promise<void>; open: () => void } {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => { open = resolve; });
+  releases.push(open);
+  return { wait, open };
+}
+
+describe('Rust engine writer gate: a waiting transaction reserves admission', () => {
+  withAddon('a write admitted after a transaction began waiting does not keep it waiting', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    const root = brain.engine as never as { _runAdmitted(member: string, run: () => Promise<unknown>): Promise<unknown> };
+    const first = gate();
+    const late = gate();
+    const a = root._runAdmitted('setConfig', () => first.wait);
+    expect(await within(a, 20)).toBe('pending');
+    const tx = brain.engine.transaction(async () => undefined);
+    expect(await within(tx, 20)).toBe('pending');
+    const b = root._runAdmitted('setConfig', () => late.wait);
+    try {
+      first.open();
+      // Before the reservation, b counted as in flight and the transaction waited for it as well: still pending here.
+      expect(await within(tx, 2_000)).toBe('resolved');
+    } finally {
+      late.open();
+      await Promise.allSettled([a, b, tx]);
+    }
+    expect(await within(b, 2_000)).toBe('resolved');
+  }, 30_000);
+
+  withAddon('writes admitted after a transaction began waiting run after it, and reads do not wait', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    const root = brain.engine as never as { _runAdmitted(member: string, run: () => Promise<unknown>): Promise<unknown>; _writeWouldWait(member: string | null): Promise<void> | null };
+    const first = gate();
+    const order: string[] = [];
+    const a = root._runAdmitted('setConfig', () => first.wait);
+    expect(await within(a, 20)).toBe('pending');
+    const tx = brain.engine.transaction(async (engine) => { await engine.putPage('gate/tx', NOTE); order.push('tx'); });
+    expect(await within(tx, 20)).toBe('pending');
+    // The owner socket keeps a queued write back while the transaction waits; a queued read still runs.
+    expect(root._writeWouldWait('setConfig')).not.toBeNull();
+    expect(root._writeWouldWait('getPage')).toBeNull();
+    const later = brain.engine.putPage('gate/later', { ...NOTE, source_path: 'later.md' } as never).then(() => { order.push('later'); });
+    expect(await within(brain.engine.getPage('gate/none'), 2_000)).toBe('resolved');
+    expect(await within(later, 20)).toBe('pending');
+    first.open();
+    expect(await within(Promise.all([a, tx, later]), 5_000)).toBe('resolved');
+    expect(order).toEqual(['tx', 'later']);
+    expect(await brain.engine.getPage('gate/later')).not.toBeNull();
+  }, 30_000);
+
+  withAddon('a waiting transaction never holds back a write made inside a write it waits for', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    const root = brain.engine as never as { _runAdmitted(member: string, run: () => Promise<unknown>): Promise<unknown> };
+    const go = gate();
+    // The nested write runs inside the counted write `outer`: if the transaction's reservation held it back, `outer`
+    // would never end and the transaction would wait for it forever.
+    const outer = root._runAdmitted('setConfig', async () => {
+      await go.wait;
+      return within(root._runAdmitted('setConfig', async () => 'nested'), 2_000);
+    });
+    expect(await within(outer, 20)).toBe('pending');
+    const tx = brain.engine.transaction(async () => undefined);
+    expect(await within(tx, 20)).toBe('pending');
+    go.open();
+    expect(await outer).toBe('resolved');
+    expect(await within(tx, 2_000)).toBe('resolved');
+  }, 30_000);
+});

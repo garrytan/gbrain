@@ -1,4 +1,5 @@
 import type { SlugStoreScrubber } from '../engine-sql/purge-slug-stores.ts';
+import { sweepPeopleStores } from '../people/purge.ts';
 
 export type { SlugStoreScrubber };
 
@@ -22,6 +23,7 @@ export async function scrubPurgedSlugStores(
 ): Promise<Record<string, number>> {
   if (!slugs.length) return {};
   const { removed, secretStore } = await engine.deletePurgedSlugStoreRows(sourceId, slugs, { ifPresent: opts.ifPresent });
+  for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;
   if (secretStore) {
     const onPages = [...opts.secretOccurrences ?? [], ...(await pageSecretOccurrences(engine, opts.pageIds ?? [])).map(o => o.id)];
     const secrets = await (await import('../secret-store/store.ts')).purgeSecretsForSlugs(engine, sourceId, slugs, onPages);

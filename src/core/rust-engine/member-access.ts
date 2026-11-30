@@ -465,6 +465,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listQuestionEvidenceFacts', 'listSchemaPackSourceOverrides', 'probeSlugSources', 'readGuestDeleteCheck',
   'readGuestPromotionKept', 'readGuestRefPages', 'readLastSyncJob', 'readPageFileAliases',
   'readPageTombstoneSourcePath', 'readSharedSkillPackRow', 'selectClaimableLaneHead',
+  // The managed write path's file-claim reads: two typed members (store-members/file-claims.ts) that only read.
+  'listFileClaimCandidates', 'readSourceMaxPageId',
 ]);
 
 

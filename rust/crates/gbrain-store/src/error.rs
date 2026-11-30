@@ -79,6 +79,14 @@ pub const UNMODELED_INPUT: &str = "unmodeled_input";
 /// its read before this error returned.
 pub const SNAPSHOT_CANCELLED: &str = "snapshot_cancelled";
 
+/// A write to a row of a managed brain that its writer's scope does not cover (`write_scope.rs`,
+/// the SQL engines' `managed_writer_guard` trigger). The message is JSON
+/// `{message, table, constraint, detail}`; nothing was written.
+pub const MANAGED_WRITER_GUARD: &str = "managed_writer_guard";
+/// A write whose transaction passed a drain lease fence while the lock expired, was released or
+/// was taken by another holder (`write_scope.rs`). The message is the lock id; nothing was written.
+pub const LEASE_LOST: &str = "lease_lost";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError {
     pub code: &'static str,

@@ -35,7 +35,7 @@ const STATE = { version: SHADOW_STATE_VERSION, enabled: true, started_at: 'state
 const RESULT = { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
 const store = (): FollowStore => ({
   replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
-  relationEntries: async () => [], allocatorCheck: async () => [], allocatorAdvance: async () => [], factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
+  relationEntries: async () => [], allocatorCheck: async () => [], allocatorAdvance: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
   seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never,
 });
 const rpc = (id: number, method: string, args: Record<string, unknown> = {}) => ({ t: 'rpc' as const, id, method, args });
@@ -172,7 +172,8 @@ describe('a sealed close', () => {
     expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
     expect(count()).toBe(1);
     // The first full pass the new owner settles samples the waiting write from its commit, next to the old owner's sample.
-    await b.ask('watermark', { valid: true, since: 5_500 });
+    // That pass started after the promotion: a promoted owner holds a full obligation, as a new owner session does.
+    await b.ask('watermark', { valid: true, since: 6_500 });
     expect(count()).toBe(2);
     expect(lagP99(readFollowerFile(dir)!.lag.epoch)!).toBeGreaterThanOrEqual(6_000 - 900);
     expect(readFollowerFile(dir)!.pending_lag).toBeUndefined();
@@ -1038,5 +1039,121 @@ describe('lostWriteRecorder: a lost write the serving process could not record a
     rec.stop();
     expect(size(dir)).toBeGreaterThan(0);
     expect(rec.pending()).toBeNull();
+  });
+});
+
+// Guards for any later change to how the follow child orders its work (a priority lane for the reconcile calls). They pin the
+// order today's single chain gives, so a change that answers control calls sooner must keep every one of these cuts. They
+// pass on the code as it is: they are guards, not tests written to fail first.
+describe('guard: the follow child\'s one ordered chain', () => {
+  /** A child on a store whose calls wait for a gate, so a test decides when each queued item ends. */
+  function gated(dir: string) {
+    const gates = new Map<string, () => void>();
+    const log: string[] = [];
+    const hold = (name: string): Promise<void> => { log.push(`${name}:start`); return new Promise<void>((resolve) => { gates.set(name, () => { log.push(`${name}:end`); resolve(); }); }); };
+    const waits = new Set<string>();
+    const maybeHold = async (name: string): Promise<void> => { if (waits.has(name)) await hold(name); else log.push(name); };
+    const lines: Array<Record<string, unknown>> = [];
+    const base = store();
+    const child = new FollowChild({
+      dir, owner: () => true, writeControl: (l) => lines.push(JSON.parse(l)), now: () => 1_000,
+      store: async () => ({
+        ...base,
+        seedPlan: async () => { await maybeHold('seedPlan'); return base.seedPlan(); },
+        replaceRelationRows: async (...a: Parameters<FollowStore['replaceRelationRows']>) => { await maybeHold(`apply-${String(a[2])}`); return RESULT; },
+      } as FollowStore),
+    });
+    const release = async (name: string): Promise<void> => { gates.get(name)!(); for (let i = 0; i < 50; i++) await Promise.resolve(); };
+    const settle = async (): Promise<void> => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+    return { child, log, lines, waits, release, settle };
+  }
+  const applyGen = (generation: number) => ({ ...apply(900), generation });
+
+  async function validSession(o: { waits?: string[] } = {}) {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    writeShadowState(dir, STATE);
+    const g = gated(dir);
+    g.child.handle(rpc(1, 'watermark', { valid: true, since: 1_500 }));
+    await g.child.pending();
+    for (const w of o.waits ?? []) g.waits.add(w);
+    return { dir, ...g };
+  }
+
+  test('a seal queued after a control call stands, and one queued before it is voided by it, as the chain orders them', async () => {
+    for (const order of ['control call, then seal', 'seal, then control call'] as const) {
+      const s = await validSession();
+      if (order === 'control call, then seal') { s.child.handle(rpc(2, 'state')); s.child.handle({ t: 'seal', db_at: 'mark-1' }); } else { s.child.handle({ t: 'seal', db_at: 'mark-1' }); s.child.handle(rpc(2, 'state')); }
+      await s.child.close();
+      expect({ order, sealOnDisk: readFollowerFile(s.dir)!.seal !== undefined }).toEqual({ order, sealOnDisk: order === 'control call, then seal' });
+    }
+  });
+
+  test('a control call already running when the seal arrives ends first; the seal is applied after it and stands', async () => {
+    const s = await validSession({ waits: ['seedPlan'] });
+    s.child.handle(rpc(2, 'seedPlan'));
+    await s.settle();
+    s.child.handle({ t: 'seal', db_at: 'mark-1' });
+    await s.settle();
+    expect(s.log).toEqual(['seedPlan:start']);
+    expect(readFollowerFile(s.dir)!.seal).toBeUndefined(); // the seal has not run: it waits behind the call in flight
+    await s.release('seedPlan');
+    await s.child.close();
+    expect(s.lines.find((l) => l.id === 2)).toMatchObject({ ok: true });
+    expect(readFollowerFile(s.dir)!.seal).toBeDefined(); // the call's own revoke came first; the seal came after it
+  });
+
+  test('close waits for everything queued before it, so the last write of the file holds their effects', async () => {
+    const s = await validSession({ waits: ['apply-7'] });
+    s.child.handle(applyGen(7));
+    await s.settle();
+    let closed = false;
+    const closing = s.child.close().then(() => { closed = true; });
+    await s.settle();
+    expect(closed).toBe(false);
+    await s.release('apply-7');
+    await closing;
+    expect(readFollowerFile(s.dir)!.applied_rows).toBe(1);
+  });
+
+  test('an exclusive read runs after everything queued before it and before everything queued after it, and gives nothing when the change count moved', async () => {
+    const s = await validSession({ waits: ['seedPlan'] });
+    const stamp = (await (async () => { s.child.handle(rpc(3, 'barrier')); await s.child.pending(); return (s.lines.find((l) => l.id === 3) as { value: { stamp: number } }).value.stamp; })());
+    s.child.handle(rpc(4, 'seedPlan'));
+    await s.settle();
+    let readGate!: () => void;
+    const value = s.child.exclusive(stamp, async () => { s.log.push('read:start'); await new Promise<void>((resolve) => { readGate = resolve; }); s.log.push('read:end'); return 'seen'; });
+    s.child.handle(applyGen(8)); // queued after the read
+    await s.settle();
+    expect(s.log).toEqual(['seedPlan:start']); // neither the read nor the later apply has started
+    await s.release('seedPlan');
+    await s.settle();
+    expect(s.log).toEqual(['seedPlan:start', 'seedPlan:end', 'read:start']); // the read, not the apply, is next
+    readGate();
+    expect(await value).toBe('seen');
+    await s.child.pending();
+    expect(s.log).toEqual(['seedPlan:start', 'seedPlan:end', 'read:start', 'read:end', 'apply-8']);
+    // The apply moved the change count: a read holding the old stamp is not run.
+    let ran = false;
+    expect(await s.child.exclusive(stamp, async () => { ran = true; return 'late'; })).toBeNull();
+    expect(ran).toBe(false);
+  });
+
+  test('at the end of input a seal queued last is applied before the child ends, after the applies queued before it', async () => {
+    const s = await validSession({ waits: ['apply-9'] });
+    s.child.handle(applyGen(9));
+    s.child.handle({ t: 'seal', db_at: 'mark-1' });
+    await s.settle();
+    let ended = false;
+    const closing = s.child.close().then(() => { ended = true; });
+    await s.settle();
+    expect(ended).toBe(false); // the child does not end while the apply and the seal behind it are queued
+    expect(readFollowerFile(s.dir)!.seal).toBeUndefined(); // the apply still holds the chain
+    await s.release('apply-9');
+    await closing;
+    const file = readFollowerFile(s.dir)!;
+    expect(file.applied_rows).toBe(1);
+    expect(file.seal).toBeDefined();
+    expect(file.seal_outcome).toMatchObject({ outcome: 'sealed' });
   });
 });

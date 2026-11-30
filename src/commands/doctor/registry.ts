@@ -198,6 +198,7 @@ import { managedSyncBlockedEntry } from './checks/managed-sync-blocked.ts';
 import { syncAdmissionEntry } from './checks/sync-admission.ts';
 import { topologyRecoveryStoppedEntry } from './checks/topology-recovery-stopped.ts';
 import { atomHeldFailedEntry } from './checks/atom-holds.ts';
+import { modelBatchesStuckEntry } from './checks/model-batches.ts';
 import { extractionInputTruncatedEntry } from './checks/extraction-input.ts';
 import { derivationUnpricedModelEntry } from './checks/derivation-pricing.ts'; // PR 4 (Wave B incremental derivation, transcripts)
 import {
@@ -381,6 +382,8 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   runtimeBuildSkewEntry,
   cliSocketRefusalsEntry,
   atomHeldFailedEntry,
+  // #9820: the opt-in Anthropic batch route's unconfirmed, quarantined, expired or unapplied batches (read-only).
+  modelBatchesStuckEntry,
   extractionInputTruncatedEntry,
   derivationUnpricedModelEntry,
   ghostPagesEntry,

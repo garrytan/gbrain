@@ -1036,6 +1036,7 @@
           "listKeysReadingSource: (sourceId: string) => Promise<MemberKeyReadingRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownEdgeProposals: (fromPageId: number, linkType: string, evidenceHashes: string[]) => Promise<KnownEdgeProposalRow[]>",
+          "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
           "listLabelFactCandidates: (sourceIds: string[], slug: string | null, args: LabelFactArgs) => Promise<LabelFactCandidateRow[]>",
           "listLabelledOnlyMemberIds: () => Promise<string[]>",
           "listLabelledPages: (sourceIds: string[], after: number, ids: number[] | null, timeoutMs: number) => Promise<LabelledPageRow[]>",
@@ -4481,6 +4482,7 @@
           "listKeysReadingSource: (sourceId: string) => Promise<MemberKeyReadingRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownEdgeProposals: (fromPageId: number, linkType: string, evidenceHashes: string[]) => Promise<KnownEdgeProposalRow[]>",
+          "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
           "listLabelFactCandidates: (sourceIds: string[], slug: string | null, args: LabelFactArgs) => Promise<LabelFactCandidateRow[]>",
           "listLabelledOnlyMemberIds: () => Promise<string[]>",
           "listLabelledPages: (sourceIds: string[], after: number, ids: number[] | null, timeoutMs: number) => Promise<LabelledPageRow[]>",
@@ -6993,6 +6995,13 @@
       },
       {
         "kind": "function",
+        "name": "batchLaneEligibility",
+        "signature": [
+          "(modelStr: string) => { ok: true; apiKey: string; modelId: string; } | { ok: false; reason: string; }"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "capBatchItems",
         "signature": [
           "(texts: string[], maxItems: number) => string[][]"
@@ -7003,6 +7012,13 @@
         "name": "chat",
         "signature": [
           "(opts: ChatOpts) => Promise<ChatResult>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "chatOnBatchLane",
+        "signature": [
+          "(opts: ChatOpts, laneFetch: typeof fetch) => Promise<ChatResult>"
         ]
       },
       {
@@ -7400,12 +7416,15 @@
         "kind": "interface",
         "members": [
           "cacheWriteTtl?: \"5m\" | \"1h\" | undefined",
+          "deferSettle?: boolean | undefined",
           "estimatedInputTokens?: number | undefined",
           "kind: \"decide\" | \"embedding\" | \"rerank\" | \"chat\" | \"transcription\" | \"multimodal\"",
           "maxInputTokens?: number | undefined",
           "maxOutputTokens?: number | undefined",
           "model: string",
-          "operation: string"
+          "onAdmitted?: ((reservationIds: readonly string[]) => void) | undefined",
+          "operation: string",
+          "route?: \"batch\" | undefined"
         ],
         "name": "AIInvocation"
       },
@@ -7438,6 +7457,8 @@
       {
         "kind": "interface",
         "members": [
+          "defer?: ((usage: AIInvocationUsage | null) => Promise<void>) | undefined",
+          "reservationIds?: readonly string[] | undefined",
           "settle: (usage: AIInvocationUsage | null) => Promise<void>"
         ],
         "name": "AIInvocationPermit"
@@ -7952,6 +7973,13 @@
     "./core/model-pricing": [
       {
         "kind": "variable",
+        "name": "ANTHROPIC_BATCH_MULT",
+        "signature": [
+          "0.5"
+        ]
+      },
+      {
+        "kind": "variable",
         "name": "ANTHROPIC_CACHE_READ_MULT",
         "signature": [
           "0.1"
@@ -8008,6 +8036,13 @@
         "name": "ModelPricing"
       },
       {
+        "kind": "type",
+        "name": "PricingRoute",
+        "signature": [
+          "\"sync\" | \"batch\""
+        ]
+      },
+      {
         "kind": "function",
         "name": "canonicalLookup",
         "signature": [
@@ -8019,6 +8054,13 @@
         "name": "priceAtPromptSize",
         "signature": [
           "(pricing: ModelPricing, inputTokens: number | null | undefined) => ModelPricing"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "pricingForRoute",
+        "signature": [
+          "(pricing: ModelPricing, route: PricingRoute) => ModelPricing"
         ]
       }
     ],
@@ -9487,6 +9529,7 @@
           "listKeysReadingSource: (sourceId: string) => Promise<MemberKeyReadingRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownEdgeProposals: (fromPageId: number, linkType: string, evidenceHashes: string[]) => Promise<ContradictionsCycleSql.KnownEdgeProposalRow[]>",
+          "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
           "listLabelFactCandidates: (sourceIds: string[], slug: string | null, args: LabelFactArgs) => Promise<LabelFactCandidateRow[]>",
           "listLabelledOnlyMemberIds: () => Promise<string[]>",
           "listLabelledPages: (sourceIds: string[], after: number, ids: number[] | null, timeoutMs: number) => Promise<LabelledPageRow[]>",
@@ -14375,6 +14418,7 @@
           "cliHints?: { name?: string; aliases?: string[]; positional?: string[]; stdin?: string; hidden?: boolean; } | undefined",
           "cliOnly?: { argv: readonly string[]; } | undefined",
           "description: string",
+          "effect?: \"read\" | \"brain\" | \"outside\" | undefined",
           "handler: (ctx: OperationContext, params: Record<string, unknown>) => Promise<unknown>",
           "idempotent?: boolean | undefined",
           "localOnly?: boolean | undefined",
@@ -14382,6 +14426,7 @@
           "name: string",
           "outputRedaction: OutputRedactionPolicy",
           "params: Record<string, ParamDef>",
+          "policyVerb?: \"other\" | \"send\" | \"publish\" | \"spend\" | \"delete\" | \"sign_up\" | \"call\" | \"book\" | \"cancel\" | \"dispute\" | \"submit\" | \"return\" | \"use\" | \"renew\" | \"remind\" | undefined",
           "publishGateKey?: \"mcp.publish_skills\" | \"mcp.publish_advisor\" | \"mcp.publish_memory_settings\" | \"mcp.publish_wakeshift\" | undefined",
           "requiredScopes?: readonly string[] | undefined",
           "scope?: \"read\" | \"write\" | \"agent\" | \"admin\" | \"sources_admin\" | \"users_admin\" | undefined",
@@ -15643,6 +15688,7 @@
           "listKeysReadingSource: (sourceId: string) => Promise<accessSetupImpl.MemberKeyReadingRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownEdgeProposals: (fromPageId: number, linkType: string, evidenceHashes: string[]) => Promise<contradictionsCycleImpl.KnownEdgeProposalRow[]>",
+          "listKnownNames: (opts: knownNamesImpl.KnownNamesStatementOpts) => Promise<knownNamesImpl.KnownNamesRow[]>",
           "listLabelFactCandidates: (sourceIds: string[], slug: string | null, args: labelRepairImpl.LabelFactArgs) => Promise<labelRepairImpl.LabelFactCandidateRow[]>",
           "listLabelledOnlyMemberIds: () => Promise<string[]>",
           "listLabelledPages: (sourceIds: string[], after: number, ids: number[] | null, timeoutMs: number) => Promise<privateLabelScansImpl.LabelledPageRow[]>",

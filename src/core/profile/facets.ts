@@ -7,8 +7,11 @@
  */
 
 export const PROFILE_METRIC_PREFIX = 'profile.';
-/** size takes an item (size.shoe); every other facet stands alone. */
-export const PROFILE_FACETS = ['size', 'brand', 'diet', 'allergy', 'style', 'constraint', 'schedule', 'household', 'other'] as const;
+/**
+ * size takes an item (size.shoe); every other facet stands alone. instruction holds how you want an assistant to answer
+ * (the "how to respond" box of ChatGPT and Grok custom instructions), kept apart from style, which is your own taste.
+ */
+export const PROFILE_FACETS = ['size', 'brand', 'diet', 'allergy', 'style', 'constraint', 'schedule', 'household', 'instruction', 'other'] as const;
 export type ProfileFacet = (typeof PROFILE_FACETS)[number];
 /** Facets saved private unless the call names a visibility or share. */
 export const PRIVATE_BY_DEFAULT_FACETS: readonly ProfileFacet[] = ['allergy'];

@@ -23,6 +23,7 @@ import { policyInForce, READINESS_POLICY, type ReadinessPolicy } from '../src/co
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { appendWriteUsage, QUALIFYING_WRITE_OPS, readQualifyingWrites, WRITE_METER, writeBar, writeUsageDir } from '../src/shadow/write-bar.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { PILOT_WRITES } from '../src/shadow/write-compare.ts';
 import { wrapShadowEngine, type ShadowSink } from '../src/shadow/wrapper.ts';
 
 const DAY = 86_400_000;
@@ -48,7 +49,7 @@ const FIVE_DAY_POLICY: ReadinessPolicy = {
   overrides: [{ ...READINESS_POLICY.overrides![0]!, shadow_min: { kind: 'days', days: 5 }, expires: '2026-12-09T08:00:00.000Z' }],
 };
 const criterionFor = (policy: ReadinessPolicy) => (d: ShadowStatus, now: Date) =>
-  evaluateReadiness(d, now, policyInForce(policy, null, now).policy).criteria.find(c => c.n === 5)!;
+  evaluateReadiness(d, now, policyInForce(policy, null, now, { managed: false })).criteria.find(c => c.n === 5)!;
 const criterion5 = criterionFor(FIVE_DAY_POLICY);
 
 describe('the per-brain write bar', () => {
@@ -192,7 +193,14 @@ describe('qualifying writes are counted from the brain\'s own call counts, sampl
     expect(got.by_day).toEqual({ '2026-12-03': 10, '2026-12-04': 3 });
     expect(got.in_transaction_by_day).toEqual({});
     expect(got.first_seen).toBe('2026-12-03T10:00:00.000Z');
-    expect([...QUALIFYING_WRITE_OPS]).toEqual(['putPage', 'deletePage', 'addLink', 'addLinksBatch', 'removeLink']);
+    expect([...QUALIFYING_WRITE_OPS]).toEqual([
+      'putPage', 'deletePage', 'addLink', 'addLinksBatch', 'removeLink',
+      'refreshPageBody', 'setEmotionalWeightBatch', 'removeLinksByPagesAndSource',
+      'markPagesExtractedBatch', 'markPagesAttendanceBlocked', 'setPageEmbeddingSignature',
+    ]);
+    // W counts exactly the writes criterion 5 compares.
+    expect([...QUALIFYING_WRITE_OPS]).toEqual([...PILOT_WRITES]);
+    expect(WRITE_METER).toBe(3);
   });
 
   test('the shadow wrapper notes each qualifying write call, however few reads it mirrors', async () => {
@@ -206,6 +214,15 @@ describe('qualifying writes are counted from the brain\'s own call counts, sampl
     await wrapped.getPage('a');
     await (wrapped as unknown as { putRawData: (...a: unknown[]) => Promise<void> }).putRawData('a', 's', {});
     expect(noted).toEqual(['putPage', 'putPage', 'addLinksBatch']);
+  });
+  test('the shadow wrapper notes the six compared writes the meter-2 counter missed', async () => {
+    const noted: string[] = [];
+    const six = ['refreshPageBody', 'setEmotionalWeightBatch', 'removeLinksByPagesAndSource', 'markPagesExtractedBatch', 'markPagesAttendanceBlocked', 'setPageEmbeddingSignature'];
+    const stub = Object.fromEntries([['kind', 'pglite'], ...six.map((op) => [op, async () => 0])]) as unknown as BrainEngine;
+    const sink: ShadowSink = { counters: {} as never, offer: () => undefined, active: () => true, noteWrite: (op: string) => { noted.push(op); } };
+    const wrapped = wrapShadowEngine(stub, sink, { sampleRate: 0 }) as unknown as Record<string, () => Promise<unknown>>;
+    for (const op of six) await wrapped[op]!();
+    expect(noted).toEqual(six);
   });
 });
 
@@ -374,6 +391,20 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
     expect(h.by_day).toEqual({ [daysAgo(1).slice(0, 10)]: 7 });
     expect(h.unmarked_by_day).toEqual({});
     expect(writeBar(h, 14, NOW)).toMatchObject({ covered_days: 14, writes_in_window: 7 });
+  });
+
+  test('a line the meter-2 counter wrote reads as unmarked and leaves criterion 5 closed: that counter missed six of the compared writes', () => {
+    const dir = fresh();
+    for (let n = 6; n >= 0; n--) appendWriteUsage(dir, { ts: daysAgo(n), epoch_id: 'e1', ops: ops(100) });
+    // An older process still serving: its counter counted putPage, deletePage, addLink, addLinksBatch and removeLink only.
+    mkdirSync(writeUsageDir(dir), { recursive: true });
+    appendFileSync(join(writeUsageDir(dir), `${daysAgo(2).slice(0, 10)}.jsonl`), JSON.stringify({ ts: daysAgo(2, 11), epoch_id: 'e1', meter: 2, ops: ops(1) }) + '\n');
+    const h = readQualifyingWrites(dir, NOW)!;
+    expect(h.unmarked_by_day).toEqual({ [daysAgo(2).slice(0, 10)]: 1 });
+    expect(Object.values(h.by_day).reduce((a, b) => a + b, 0)).toBe(700);
+    const row = criterion5(status(h, 1000), NOW);
+    expect(row.state).toBe('missing');
+    expect(row.detail).toContain('earlier gbrain write counter');
   });
 
   test('an unmarked line after a marked one holds criterion 5 missing until it leaves the window', () => {

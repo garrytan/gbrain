@@ -12,7 +12,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { appliedRules } from './policy.ts';
-import { SERVES_DERIVED_KEY, SERVES_KEY, SERVES_SINCE_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
+import { OWNER_MEMBER_KEY, SERVES_DERIVED_KEY, SERVES_KEY, SERVES_SINCE_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 
 export { SERVES_KEY };
 
@@ -30,6 +30,24 @@ export async function brainServes(engine: Pick<BrainEngine, 'getConfig' | 'listA
   const [explicit, derived, since] = await Promise.all([engine.getConfig(SERVES_KEY), engine.getConfig(SERVES_DERIVED_KEY), engine.getConfig(SERVES_SINCE_KEY)]);
   const policy = servesPolicyFrom({ [SERVES_KEY]: explicit ?? undefined, [SERVES_DERIVED_KEY]: derived ?? undefined });
   return { serves: policy.several ? 'several' : 'one', from: policy.from, enabled_members: members, since: since?.trim() || null };
+}
+
+/**
+ * whoami's `shared`: true when anyone besides the owner can hold a credential here, that is an enabled member other than
+ * the owner member, or a live token or OAuth client bound to one (GBRA-108 ruling d). Read-only; a brain that names no
+ * owner member counts every enabled member.
+ */
+export async function brainShared(engine: Pick<BrainEngine, 'getConfig' | 'listActiveAccessMembers' | 'listActiveAccessTokenRows' | 'listActiveOauthClientRows'>): Promise<boolean> {
+  const owner = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim() || '';
+  // Typed engine reads, not raw SQL: the Rust engine serves all three and refuses raw SQL, so whoami answers the same
+  // on both engines.
+  if ((await engine.listActiveAccessMembers()).some(id => id !== owner)) return true;
+  const boundToOther = (row: Record<string, unknown>): boolean => {
+    const member = row.member_id;
+    return typeof member === 'string' && member !== owner;
+  };
+  if ((await engine.listActiveAccessTokenRows()).some(boundToOther)) return true;
+  return (await engine.listActiveOauthClientRows()).some(boundToOther);
 }
 
 export interface PeopleFolder { source: string; prefix: string; pages: number }

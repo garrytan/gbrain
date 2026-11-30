@@ -23,16 +23,16 @@ when_to_use: "Use when the user asks: \"create a skill\", \"new skill\", \"impro
 This skill guarantees:
 - New skill follows conformance standard (frontmatter + required sections)
 - MECE check: no overlap with existing skills' triggers
-- Manifest.json updated
-- RESOLVER.md updated with routing entry
-- Skill passes conformance tests (`bun test test/skills-conformance.test.ts`) and `bun run check:skill-health` (no drift from the CLI, SKILL.md within 16 KB, description within 1 KB)
+- Saved in the folder `gbrain skills save-dir` names, and recorded with `gbrain skills saved`
+- In a `project` or `gbrain_repo` folder: manifest.json and RESOLVER.md updated with a routing entry
+- In the gbrain repo: passes conformance tests (`bun test test/skills-conformance.test.ts`) and `bun run check:skill-health` (no drift from the CLI, SKILL.md within 16 KB, description within 1 KB)
 - Improving a skill follows the update ladder (CONTRIBUTING.md, "Changing a skill"): fix it below the skill first, then edit the existing line instead of appending
 
 ## Phases
 
 1. **Identify the gap.** What capability is missing? What user intent has no skill?
 2. **MECE check.** Review `skills/manifest.json` and `skills/RESOLVER.md`. Does any existing skill already cover this? If so, extend it instead of creating a new one.
-3. **Create SKILL.md.** Use this template:
+3. **Pick the folder.** `gbrain skills save-dir --harness <claude-code|codex|openclaw> --skill {skill-name} --saver skill-creator --json` gives `dir` and `scope` (OpenClaw: add `--agent <id>`). Create `{dir}/{skill-name}/SKILL.md` with this template:
 
 ```yaml
 ---
@@ -71,13 +71,13 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 {GBrain operations used, with descriptions}
 ```
 
-4. **Add to manifest.** Update `skills/manifest.json` with name, path, description.
-5. **Add to resolver.** Update `skills/RESOLVER.md` with routing entry in the appropriate category.
-6. **Verify.** Run `bun test test/skills-conformance.test.ts` to confirm the new skill passes.
+4. **Index it, only when `scope` is `project` or `gbrain_repo`.** Add name, path and description to that folder's manifest.json (if it has one) and a routing row to its RESOLVER.md or AGENTS.md. A harness folder loads skills by itself: add nothing there.
+5. **Verify, in the gbrain repo only.** Run `bun test test/skills-conformance.test.ts` to confirm the new skill passes.
+6. **Record the save.** `gbrain skills saved {dir}/{skill-name} --saver skill-creator` (also after improving a skill in place).
 
 ## Output Format
 
-New `skills/{name}/SKILL.md` file + updated manifest + updated resolver.
+New `{dir}/{name}/SKILL.md` (plus manifest and resolver updates in a project folder) and one save-log line.
 
 ## When it fails
 
@@ -85,11 +85,13 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 
 - `bun test test/skills-conformance.test.ts` fails: the new SKILL.md lacks a required section (Contract, Anti-Patterns, Output Format, When it fails) or frontmatter; add it and re-run.
 - `gbrain check-resolvable` reports the skill unreachable: add the RESOLVER row in a fitting category, then re-run.
+- `skill_save_dir_unresolved`: no folder applies; ask the user where skills should live, then pass `--skills-dir <folder>`.
+- `skill_save_invalid` from `skills saved`: SKILL.md lacks frontmatter with a `name`; fix it and record again.
 
 ## Anti-Patterns
 
 - Creating a skill that overlaps with an existing one (violates MECE)
 - Skipping the MECE check against existing skills
 - Creating a skill without triggers in frontmatter
-- Not updating manifest.json and RESOLVER.md
+- Not updating manifest.json and RESOLVER.md in a project folder, or writing them into a harness folder
 - Creating a skill without an Anti-Patterns section

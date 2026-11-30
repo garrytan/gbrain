@@ -1,6 +1,6 @@
 /**
  * The read-only swap plan (`gbrain engine swap --to rust --plan`, PR S5a; docs/designs/RUST_ENGINE.md "Swap and the way
- * back"). Nothing here writes: one read of the refresh journal and the shadow status; the caller passes the
+ * back"). Nothing here writes: it reads the refresh journal, the storage mode and the shadow status; the caller passes the
  * environment and service definitions by name and the free disk space.
  *
  * Order: the managed-storage gate and then the refresh gate (row L7-1) run before any readiness criterion is read,
@@ -24,7 +24,7 @@ import type { Rpc } from './verify.ts';
 import { capabilityReport, estimateWritePause, type CapabilityReport, type WritePauseEstimate } from './capability.ts';
 import { swapBlockers, type SwapBlocker } from './gates.ts';
 import { policyInForce, READINESS_POLICY, type PolicyInForce, type ReadinessPolicy } from './policy.ts';
-import { managedStorageError, refreshUnsettledError, type ManagedRefusalStage, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
+import { evidenceEpochChangedError, managedStorageError, refreshUnsettledError, type ManagedRefusalStage, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
 
 /** Environment variables that can select the current engine or its database (names only; values are never read out). */
 export const ENGINE_SELECTING_ENV = ['GBRAIN_DATABASE_URL', 'DATABASE_URL', 'GBRAIN_HOME', 'GBRAIN_BRAIN_ID'] as const;
@@ -88,6 +88,9 @@ export interface WayBack {
 export interface SwapPlanInputs {
   /** The shadow status document (S3); null when no shadow runs for this brain. */
   readShadowStatus?: (engine: BrainEngine) => Promise<ShadowStatus | null>;
+  /** The evidence epoch id the shadow's epoch file names now (null: none). Synchronous by type (a value, never a promise),
+   * so the re-check after the last storage-mode query cannot wait and nothing can run between it and the verdict. */
+  readEpochId?: () => string | null;
   /** Engine-selecting variable names set on this machine (the caller reads the environment, by name only). */
   envNames?: string[];
   services?: ServiceDefinition[];
@@ -273,7 +276,8 @@ export const MANAGED_RUST_LOSSES: readonly string[] = [
   'A managed connector sync of a Google, meetings, Slack, iMessage or Apple Contacts source (gbrain sync of that source) stops before it asks the provider for anything (RUST_ENGINE.md conflict row 74a): those kinds still read and write their receipts, items and cursors through raw SQL, so on a Rust brain the sync refuses engine_capability_missing (raw_sql) before the sync lock, the provider and any write (persistence/connector-kind-stop.ts), and nothing is fetched, admitted or written. A GitHub connector source syncs on a Rust brain as on PGLite. PGLite and Postgres run every kind. Owner: lane LM, due 2026-12-18.',
 ];
 
-/** The plan hash binds what a run would act on, never volatile readings (time, free space). */
+/** The plan hash binds what a run would act on and the readiness policy in force (`PolicyInForce.hash`: an override
+ * applying or expiring changes it), never volatile readings (time, free space). */
 function planHash(p: Omit<SwapPlan, 'plan_hash' | 'seed'>): string {
   const bound = {
     to: p.to, from: p.from, verdict: p.verdict, reason: p.reason,
@@ -286,18 +290,37 @@ function planHash(p: Omit<SwapPlan, 'plan_hash' | 'seed'>): string {
   return createHash('sha256').update(JSON.stringify(bound)).digest('hex').slice(0, 16);
 }
 
-/** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage` when this build's Rust engine cannot hold a managed brain or the managed-swap switch is off, `refresh_unsettled`) before reading any criterion. */
+/** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage` when this build's Rust engine cannot hold a managed brain or the managed-swap switch is off, `refresh_unsettled`) before reading any criterion.
+ * The storage mode is read again after the settled-status wait (up to SWAP_SETTLE_WAIT_MS) and after every other await
+ * the plan makes: managed storage turned on during the wait refuses (or, where a managed brain may swap, it reads as
+ * managed), so the override's minimum is never granted from the read made before it. That query is the last thing the
+ * plan awaits. The status (a file) and the storage mode (a row) share no snapshot, so the epoch file is read once more
+ * after it, synchronously: a different epoch id refuses `evidence_epoch_changed` (retryable), so the plan never judges a
+ * superseded epoch. The verdict is then computed with no wait, from the one status read it judges (the newest it read). */
 export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs = {}): Promise<SwapPlan> {
-  const managed = await assertNotManaged(engine, deps.managedSwapEnv);
+  await assertNotManaged(engine, deps.managedSwapEnv);
   await assertRefreshesSettled(engine);
-  const now = deps.now ?? new Date();
-  const inForce = policyInForce(deps.policy ?? READINESS_POLICY, await engine.readPersistenceBrainId(), now);
   const status = await readSettledStatus(engine, deps);
   const seed = await seedBlock(engine, status?.seed, deps.readGapEvidence);
   const evidence: GapEvidence = seed.gaps.source === 'fresh'
     ? { source: 'fresh', total: seed.gaps.total ?? 0, summary: Object.entries(seed.gaps.by_gap).map(([g, n]) => `${g} ${n}`).join(', '), observed_at: seed.gaps.observed_at ?? '' }
     : { source: 'unknown', error: seed.gaps.fresh_error ?? 'unknown' };
-  const readiness = evaluateReadiness(status, now, inForce.policy, evidence);
+  const brainId = await engine.readPersistenceBrainId();
+  const capability_report = capabilityReport(String(engine.kind));
+  const write_pause = await estimateWritePause(engine);
+  const blockers = await swapBlockers(engine, { remoteMcpConfigured: !!deps.remoteMcpConfigured, rustServes: deps.rustServes });
+  const way_back = await wayBack(engine);
+  const managedNow = await assertNotManaged(engine, deps.managedSwapEnv);
+  // No await from here to the return: the storage mode just read and the epoch id below hold at the verdict.
+  if (deps.readEpochId) {
+    const before = status?.epoch_id ?? null;
+    const after = deps.readEpochId();
+    if (after !== before) throw evidenceEpochChangedError(before, after);
+  }
+  const now = deps.now ?? new Date();
+  // The minimum in force for this brain, from the managed mode just read: the override never applies to a managed brain.
+  const inForce = policyInForce(deps.policy ?? READINESS_POLICY, brainId, now, { managed: managedNow !== null });
+  const readiness = evaluateReadiness(status, now, inForce, evidence);
   const base: Omit<SwapPlan, 'plan_hash' | 'seed'> = {
     schema_version: 1,
     to: 'rust',
@@ -311,12 +334,12 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
     routes: { env: [...(deps.envNames ?? [])], services: [...(deps.services ?? [])] },
     disk: deps.disk ?? { path: '', free_bytes: null },
     policy: { text: inForce.text, hash: inForce.hash, override: inForce.override, brain_ref: inForce.brain_ref },
-    capability_report: capabilityReport(String(engine.kind)),
-    write_pause: await estimateWritePause(engine),
-    blockers: await swapBlockers(engine, { remoteMcpConfigured: !!deps.remoteMcpConfigured, rustServes: deps.rustServes }),
-    way_back: await wayBack(engine),
+    capability_report,
+    write_pause,
+    blockers,
+    way_back,
     collation: collationReport(String(engine.kind), status?.fingerprints?.probe ?? null),
-    ...(managed ? { managed_known_losses: [...MANAGED_RUST_LOSSES] } : {}),
+    ...(managedNow ? { managed_known_losses: [...MANAGED_RUST_LOSSES] } : {}),
   };
   return { ...base, seed, plan_hash: planHash(base) };
 }

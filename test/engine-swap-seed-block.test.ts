@@ -24,8 +24,9 @@ beforeAll(async () => {
 afterAll(async () => { await engine.disconnect(); });
 
 /**
- * The inputs the before-fixture was made with (test/fixtures/engine-swap/plan-before-seed-block.json, made on
- * rust-engine/main bef5f01ba2; criterion 5 carries the write bar text of PR 10749, and the policy is ruling B1).
+ * The inputs the before-fixture was made with (test/fixtures/engine-swap/plan-before-seed-block.json, remade from the
+ * plan the sync 23 merge tree makes with these inputs, the seed key dropped; criterion 5 carries the write bar text of
+ * PR 10749 and master's compared-write list, and the policy is ruling B1 under master's managed-storage guard).
  */
 const inputs = (read?: GapEvidenceReader): SwapPlanInputs => ({
   readShadowStatus: async () => readinessReadyFor(), now: new Date('2026-12-01T00:00:00Z'),

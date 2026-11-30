@@ -95,7 +95,7 @@ Keys are byte strings compared byte by byte. The first byte is the tag.
 
 | Tag | Records | Owner |
 |---|---|---|
-| `M` | meta: format record, id counters (`M next_<name>`), chunk stats, per-page segment chunk views (`M chunk_segment_view/<page id>`), per-page search timelines (`M page_search_timeline/<page id>`), owner-only marks (`M owner_only_mark/pages/<page id>`) | core |
+| `M` | meta: format record, id counters (`M next_<name>`), chunk stats, per-page segment chunk views (`M chunk_segment_view/<page id>`), per-page search timelines (`M page_search_timeline/<page id>`), owner-only marks (`M owner_only_mark/pages/<page id>`, `M owner_only_mark/global/<name>`, the held record `M owner_only_mark/held`), the seed record `M owner_only_mirror` and the native-store marker `M owner_only_native` | core |
 | `C` | config | core |
 | `S` | sources | core |
 | `P` / `I` | page by `(source, slug)` / page id to page key | core (pages) |
@@ -2011,20 +2011,24 @@ and write provenance on content rows, and the trust records.
   [the put write path map](../research/rust-put-write-path.md#trust-hook).
 - **Write trust context (built, store side):** `gbrain_store::write_trust` holds the six trust settings
   (`gbrain.write_trust_tier`, `gbrain.write_origin`, `gbrain.write_trust_promotion`, `gbrain.write_trust_backfill`,
-  `gbrain.write_trust_keep`, `gbrain.write_open_facts`) on the open store, as text, with `set_config` /
-  `current_setting(name, true)` semantics. Brain methods: `applyWriteTrust(names, values)`,
+  `gbrain.write_trust_keep`, `gbrain.write_open_facts`), the three attribution settings, `gbrain.guest_note` and the
+  three managed writer scope settings (`gbrain.write_sources`, `gbrain.git_protocol`, `gbrain.topology_change`) on the
+  open store, as text, with `set_config` / `current_setting(name, true)` semantics. Every `Store::write` run reads the
+  scope settings and the drain lease fences the transaction passed, and refuses a write outside them as the
+  `managed_writer_guard` trigger does (`write_scope.rs`). Brain methods: `applyWriteTrust(names, values)`,
   `readWriteTrust(names)` (`(string | null)[]`) and `clearWriteTrust()`. The fence reads (`listFenceFactRows`,
   `listFenceRetireCandidates`) take the writer's tier and the opened ids from it (`Store::fence_context`);
   `trust::stamp` will take `Store::write_trust()` once the writers stamp. See
   [`rust/docs/store/write_trust.md`](../../rust/docs/store/write_trust.md).
 - **Hook (built):** the Rust engine's `applyTransactionSettings` and `readTransactionSettings`
-  (`store-members/transactions.ts`) route the six names to `applyWriteTrust` / `readWriteTrust` on the
-  transaction's store. The attribution and source-scope names (`gbrain.write_sources`, `gbrain.write_request`,
-  `gbrain.write_principal_kind`, `gbrain.write_principal_id`, `gbrain.git_protocol`) stay on the transaction in
-  TypeScript. The transaction calls `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback
-  restores both halves. Any other name refuses with `engine_capability_missing` (`setting=<name>` in the detail).
-  Contract: [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. The trust half of
-  `setWriteContext` will call the same store methods.
+  (`store-members/transactions.ts`) route the thirteen names above to `applyWriteTrust` / `readWriteTrust` on the
+  transaction's store. `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on the transaction in
+  TypeScript. `markTopologyChange` (`store-members/topology-store.ts`) sets `gbrain.topology_change` to `on` there.
+  The transaction calls `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback
+  restores both halves. Any other custom `gbrain.*` name that no schema SQL reads, and `plan_cache_mode`, stay on the transaction; the
+  other names refuse with `engine_capability_missing` (`setting=<name>` in the detail).
+  Contract: [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. `setWriteContext`
+  (`store-members/write-context.ts`) sets the scope, attribution and trust settings through the same hook.
 - **One writer rule:** the store admits one write transaction at a time (`kv.begin_write()` holds the writer), and
   each transaction's handle has its own context, which starts empty. Two transactions opened together run one after
   the other and never read each other's settings; the shared store never reads a transaction's settings. Pinned by

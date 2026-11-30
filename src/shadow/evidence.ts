@@ -18,10 +18,13 @@
  *   - every rust_error (error, timeout, addon_unavailable) in the epoch's last 7 days is unresolved; only a new epoch clears it.
  *   - until the stable rerun exists, every inconclusive mismatch on an exactness comparison (exactness.ts) counts as
  *     unexplained, as does a `diff` (which will mean "diverged after rerun"); stale does not.
+ *   - a mismatch while a relation was dirty (`stale`, reason `relation_dirty`) is not compared at all: not a match, not
+ *     unexplained, it never makes a search arm's field present, and on a read under excludePrivate it leaves the privacy question open.
  *   - child.panics = `rust_internal_error` faults plus SIGABRT child exits; child.faults = child_exit + spawn_failed.
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { effectiveShadowMin, policyInForce, READINESS_POLICY } from '../core/engine-swap/policy.ts';
 import type { ShadowOutcome } from './classify.ts';
 import { readEpoch, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
 import { exactnessArm, RANKED_PRIVATE_EXCEPTION, SHADOW_KEYWORD_RANKER } from './exactness.ts';
@@ -32,7 +35,7 @@ import { readEpochUsage } from './usage.ts';
 
 /** Successful comparisons each operation class used in the epoch needs. An engineering default, not a measured bound. */
 export const MIN_SUCCESSFUL_PER_OP = 100;
-/** Criterion 1's duration (readiness.ts MIN_SHADOW_DAYS); callers pass the duration their policy gives. */
+/** Criterion 1's default duration (policy.ts READINESS_POLICY.shadow_min); callers pass the duration their policy gives. */
 export const DEFAULT_READINESS_DAYS = 14;
 export const RUST_ERROR_RULE = 'every rust_error (error, timeout, addon_unavailable) in the last 7 days of the epoch counts as unresolved; only a new epoch clears it';
 export const PANICS_LABEL = 'panics or internal errors (conservative)';
@@ -43,6 +46,8 @@ export interface EvidenceStatus {
   reads?: {
     ops: Array<{ op: string; successful: number; minimum: number }>;
     capability_missing_7d: number;
+    /** The capability_missing rows of the last 7 days by reason: the capability, or `<capability>:<refusal>` for a served member's named refusal. Never dropped silently. */
+    uncomparable_by_reason: Record<string, number>;
     rust_error_unresolved_7d: number;
     diverged_unexplained_7d: number;
   };
@@ -60,6 +65,11 @@ export interface EvidenceStatus {
     epoch_started_at: string;
     readiness_days: number;
     earliest_ready_at: string;
+    /** Set with a date shorter than the 14-day default when it does not apply to every brain (EvidenceOptions.readinessNote). */
+    readiness_note?: string;
+    /** The expiry of a shortened date's override (EvidenceOptions.readinessUntil); set only with that date. The text never
+     * rounds the time up to it, since the brain is not ready then. */
+    readiness_until?: string;
     min_successful_per_op: number;
     rust_error_rule: string;
     panics_label: string;
@@ -92,9 +102,35 @@ export interface EvidenceOptions {
   epoch?: EpochManifest | null;
   /** Days of shadowing criterion 1 needs; default 14. */
   readinessDays?: number;
+  /** When those days stop applying (a dated override): days that end at or after it give the 14-day default instead. */
+  readinessUntil?: string;
+  /** Printed with a date that uses fewer than the 14-day default (`evidence.readiness_note`): the override's scope when the
+   * mode `start` recorded is managed storage, which the override does not cover. */
+  readinessNote?: string;
 }
 
-/** The outcomes that settle the privacy question of a private read: a completed comparison with an outcome (`stale` is the lagged mismatch). `order_diff` settles only because the child's judge (child.ts) turns any non-clean privacy verdict into `inconclusive` or `privacy_diverged` before it can be written. Not `inconclusive`, `capability_missing`, `error`, `timeout`, `addon_unavailable`. */
+/** The label of a shortened earliest READY date when `start` recorded managed storage: the override is scoped to
+ * brains without managed mode (policy.ts `policyInForce`), and the swap refuses a managed brain. */
+export const MANAGED_READINESS_NOTE = 'applies only to brains without managed mode';
+
+/**
+ * Criterion 1's minimum for the earliest READY date in `status` and the saved report: the one the swap plan applies
+ * (policy.ts `policyInForce`), so the date and the plan agree. The plan reads the storage mode live and refuses a
+ * managed brain before criterion 1, so this is the minimum an unmanaged brain gets, whatever mode `start` recorded.
+ * While an override is in force its days carry its expiry: days that end at or after it give 14 instead. When `start`
+ * recorded managed storage (`recordedManaged` true), a shortened date carries MANAGED_READINESS_NOTE.
+ */
+export function swapReadinessMinimum(now: Date, recordedManaged?: boolean | null): Pick<EvidenceOptions, 'readinessDays' | 'readinessUntil' | 'readinessNote'> {
+  const inForce = policyInForce(READINESS_POLICY, null, now, { managed: false });
+  const min = effectiveShadowMin(inForce.policy, now);
+  const until = inForce.override?.applies && !min.expired ? inForce.override.expires : undefined;
+  return {
+    readinessDays: min.required ? min.days : 0, ...(until ? { readinessUntil: until } : {}),
+    ...(recordedManaged === true ? { readinessNote: MANAGED_READINESS_NOTE } : {}),
+  };
+}
+
+/** The outcomes that settle the privacy question of a private read: a completed comparison with an outcome (`stale` is the lagged mismatch; a `stale` row with reason `relation_dirty` is not compared and settles nothing; `diff` is the plain one and `order_diff` the reordered one). Each is booked for a private read only when its privacy check judged every extra Rust row: child.ts `judge` turns an incomplete one into `inconclusive`, reason `privacy_check_incomplete`, and a rerun that still differs with an incomplete check closes `skipped:privacy_check_incomplete`, never `differed`. Any non-clean privacy verdict is `inconclusive` or `privacy_diverged` before it can be written. Not `inconclusive`, `capability_missing`, `error`, `timeout`, `addon_unavailable`. */
 export const PRIVACY_SETTLING_OUTCOMES = ['match', 'order_diff', 'collation_order', 'diff', 'privacy_diverged', 'stale'] as const satisfies readonly ShadowOutcome[];
 
 const COMPARED = new Set(['match', 'order_diff', 'diff', 'stale', 'inconclusive', 'collation_order']);
@@ -105,6 +141,7 @@ interface ReadFold {
   collation: Map<string, number>;
   ops: Set<string>;
   capability_missing_7d: number;
+  uncomparable_by_reason: Record<string, number>;
   rust_error_unresolved_7d: number;
   diverged_unexplained_7d: number;
   compared: number;
@@ -118,7 +155,7 @@ interface ReadFold {
 /** Folds the epoch's ledger rows one file at a time; null when a ledger file cannot be read whole. */
 function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | null {
   const fold: ReadFold = {
-    matches: new Map(), collation: new Map(), ops: new Set(), capability_missing_7d: 0, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0,
+    matches: new Map(), collation: new Map(), ops: new Set(), capability_missing_7d: 0, uncomparable_by_reason: {}, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0,
     compared: 0, ranking_differences: {}, privacy_rows: 0, privacy_unsettled_7d: 0, arms: { trigram: { compared: 0, bad: 0 }, keyword_title: { compared: 0, bad: 0 } },
   };
   const root = ledgerDir(dir);
@@ -141,20 +178,29 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     const unexplained = arm !== null && ((r.outcome === 'diff' && diffCounts) || (r.outcome === 'inconclusive' && r.rerun !== 'matched'));
     const leak = r.outcome === 'privacy_diverged'; // a row the caller may not read is never explained: criterion 3 fails with criterion 6
     if (accepted) fold.ranking_differences[r.op] = (fold.ranking_differences[r.op] ?? 0) + 1;
-    if (COMPARED.has(r.outcome)) fold.compared++;
+    // A mismatch while a relation was dirty (stale, reason relation_dirty) is not a comparison: the store was known to differ.
+    const knownStale = r.outcome === 'stale' && r.reason === 'relation_dirty';
+    const compared = COMPARED.has(r.outcome) && !knownStale;
+    if (compared) fold.compared++;
     if (r.outcome === 'privacy_diverged') fold.privacy_rows++;
     // The privacy question of a read made under excludePrivate is open by default, and only an ALLOWLIST settles it: a row of such a read settles it when a rerun completed
     // (matched or differed), or when its outcome is one that completed a comparison (PRIVACY_SETTLING_OUTCOMES) and no rerun is pending or skipped. Everything else is open,
     // whatever reason it carries or lacks, including an outcome nobody has written yet. A reason alone also opens it (older rows without the private-read marker).
-    const settled = rerunDone || ((PRIVACY_SETTLING_OUTCOMES as readonly string[]).includes(r.outcome) && r.rerun !== 'pending' && !r.rerun?.startsWith('skipped:'));
+    // A relation_dirty row is not compared (above), so it settles no privacy question either: the store was known to differ, and a privacy check can say clean without identifying every row.
+    const settled = rerunDone || (!knownStale && (PRIVACY_SETTLING_OUTCOMES as readonly string[]).includes(r.outcome) && r.rerun !== 'pending' && !r.rerun?.startsWith('skipped:'));
     const open = r.private_read === true && !settled;
     if (recent && !rerunDone && (open || (r.outcome === 'inconclusive' && (r.reason?.startsWith('privacy_check_') || r.rerun?.startsWith('skipped:privacy_check_'))))) fold.privacy_unsettled_7d++;
     if (r.outcome === 'match' || r.outcome === 'collation_order') fold.matches.set(r.op, (fold.matches.get(r.op) ?? 0) + 1);
     if (r.outcome === 'collation_order') fold.collation.set(r.op, (fold.collation.get(r.op) ?? 0) + 1);
-    if (recent && r.outcome === 'capability_missing') fold.capability_missing_7d++;
+    if (recent && r.outcome === 'capability_missing') {
+      fold.capability_missing_7d++;
+      const why = typeof r.reason === 'string' && r.reason ? r.reason : 'unknown';
+      fold.uncomparable_by_reason[why] = (fold.uncomparable_by_reason[why] ?? 0) + 1;
+    }
     if (recent && RUST_ERRORS.has(r.outcome)) fold.rust_error_unresolved_7d++;
     if (recent && (unexplained || leak)) fold.diverged_unexplained_7d++;
-    if ((arm === 'trigram' || arm === 'keyword_title') && COMPARED.has(r.outcome)) {
+    // A stale row (behind or dirty) says the store differed when it was read: it is no evidence for or against a search arm.
+    if ((arm === 'trigram' || arm === 'keyword_title') && compared && r.outcome !== 'stale') {
       fold.arms[arm].compared++;
       if (unexplained) fold.arms[arm].bad++;
     }
@@ -202,7 +248,6 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   const epoch = o.epoch === undefined ? readEpoch(o.dir) : o.epoch;
   if (!epoch) return {};
   const out: EvidenceStatus = {};
-  const days = o.readinessDays ?? DEFAULT_READINESS_DAYS;
   const usageLines = readEpochUsage(o.dir, epoch.epoch_id);
   const fold = usageLines === null ? null : foldLedger(o.dir, epoch, now);
   const usage: Record<string, OpUsage> = {};
@@ -219,7 +264,9 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
     lacking = ops.filter((r) => r.successful < r.minimum).map((r) => `${r.op} ${r.successful}/${r.minimum}`);
     if (ops.length > 0) {
       out.reads = {
-        ops, capability_missing_7d: fold.capability_missing_7d, rust_error_unresolved_7d: fold.rust_error_unresolved_7d,
+        ops, capability_missing_7d: fold.capability_missing_7d,
+        uncomparable_by_reason: Object.fromEntries(Object.entries(fold.uncomparable_by_reason).sort(([a], [b]) => (a < b ? -1 : 1))),
+        rust_error_unresolved_7d: fold.rust_error_unresolved_7d,
         diverged_unexplained_7d: fold.diverged_unexplained_7d,
       };
     }
@@ -238,9 +285,14 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   const mean = (pick: (l: { vector: number; primary: number; overlap: number }) => number): number => recall!.reduce((n, l) => n + pick(l), 0) / recall!.length;
   if (recall && recall.length >= RECALL_MIN_SAMPLES) out.search = { ...out.search, vector_recall_at_10: mean((l) => l.vector), primary_recall_at_10: mean((l) => l.primary) };
   const started = Date.parse(epoch.started_at);
+  const asked = o.readinessDays ?? DEFAULT_READINESS_DAYS;
+  const until = o.readinessUntil === undefined ? null : Date.parse(o.readinessUntil);
+  const days = until !== null && (!Number.isFinite(until) || started + asked * DAY_MS >= until) ? DEFAULT_READINESS_DAYS : asked;
   out.evidence = {
     epoch_id: epoch.epoch_id, epoch_started_at: epoch.started_at, readiness_days: days,
-    earliest_ready_at: new Date(started + days * DAY_MS).toISOString(), min_successful_per_op: MIN_SUCCESSFUL_PER_OP,
+    earliest_ready_at: new Date(started + days * DAY_MS).toISOString(),
+    ...(o.readinessNote && days < DEFAULT_READINESS_DAYS ? { readiness_note: o.readinessNote } : {}),
+    ...(until !== null && days < DEFAULT_READINESS_DAYS ? { readiness_until: new Date(until!).toISOString() } : {}), min_successful_per_op: MIN_SUCCESSFUL_PER_OP,
     rust_error_rule: RUST_ERROR_RULE, panics_label: PANICS_LABEL, ops_lacking_samples: lacking, usage, collation_order: collation,
     ...(epoch.build ? { build: epoch.build } : {}),
     recall_samples: recall?.length ?? 0, recall_unavailable: recall === null, ...(recall?.length ? { vector_overlap_with_primary: mean((l) => l.overlap) } : {}),
@@ -254,7 +306,20 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
 export function renderEvidenceStatus(s: EvidenceStatus): string[] {
   const e = s.evidence;
   if (!e) return ['  evidence epoch: none yet (the shadow child opens one when it starts on a seeded store); read, search and child evidence are missing'];
-  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${e.earliest_ready_at.slice(0, 10)} (${e.readiness_days} days after the start, if every other criterion passes)`];
+  // The text rounds the time up to the next whole minute, so no reader runs the plan before the days end; the JSON keeps it
+  // exact. When rounding up reaches the override's expiry, the brain is not ready at the rounded time, so the text prints
+  // the exact time to the millisecond instead (HH:MM:SS.mmm; days that end at or after the expiry already give the 14-day
+  // date). Rounding up to the second could reach the expiry too (07:59:59.999 to 08:00:00), so no rounding is used there.
+  const exact = Date.parse(e.earliest_ready_at);
+  const rounded = Math.ceil(exact / 60_000) * 60_000;
+  const until = e.readiness_until === undefined ? null : Date.parse(e.readiness_until);
+  const keepSeconds = until !== null && rounded >= until;
+  const ready = new Date(keepSeconds ? exact : rounded).toISOString();
+  const note = e.readiness_note ? `; ${e.readiness_note}` : '';
+  // In that last minute the window is short, so the text names when the override ends too.
+  const end = keepSeconds ? new Date(until!).toISOString() : '';
+  const ends = keepSeconds ? `; the ${e.readiness_days}-day override ends ${end.slice(0, 10)} ${end.slice(11, 23)} UTC, then 14 days apply` : '';
+  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${ready.slice(0, 10)} ${ready.slice(11, keepSeconds ? 23 : 16)} UTC (${e.readiness_days} days after the start, if every other criterion passes${ends}${note})`];
   const b = e.build;
   lines.push(b ? `  build: commit ${b.gbrain_commit ?? 'unknown (unstamped build)'}, gbrain ${b.gbrain_version}, addon target ${b.addon_target ?? 'unknown'}` : '  build: not recorded (the epoch began before the build fields; consumers treat it as unknown)');
   if (!s.reads) lines.push('  reads: no evidence (no operation class used yet, or the ledger or usage files cannot be read)');
@@ -266,6 +331,8 @@ export function renderEvidenceStatus(s: EvidenceStatus): string[] {
     }
     lines.push(`  unresolved rust_error in the last 7 days: ${s.reads.rust_error_unresolved_7d} (${e.rust_error_rule})`);
     lines.push(`  unexplained diverged in the last 7 days: ${s.reads.diverged_unexplained_7d}; capability_missing in the last 7 days: ${s.reads.capability_missing_7d}`);
+    const why = Object.entries(s.reads.uncomparable_by_reason ?? {}).map(([k, n]) => `${k} ${n}`);
+    if (why.length) lines.push(`    capability_missing by reason: ${why.join(', ')}`);
     lines.push(`    rule: ${e.unexplained_rule}`);
     const ranked = Object.entries(e.ranking_differences).map(([op, n]) => `${op} ${n}`);
     lines.push(`  ranking differences accepted under that exception (reported, not unexplained): ${ranked.length ? ranked.join(', ') : 'none'}`);

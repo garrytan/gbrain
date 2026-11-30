@@ -625,6 +625,34 @@ export class BudgetTracker {
     }
   }
 
+  /**
+   * Hold a known USD amount against the cap, such as a queued batch request's
+   * worst case, which this tracker never settles: the hold stays outstanding
+   * until the tracker is discarded, because the answer is paid for and settled
+   * outside this run. Throws BudgetExhausted (reason 'cost') when the hold
+   * would pass the cap; uncapped trackers hold nothing.
+   */
+  holdUsd(usd: number, modelId: string, label: string): BudgetReservation | undefined {
+    this.assertRuntime(modelId);
+    if (this.opts.maxCostUsd === undefined) return undefined;
+    const after = this.cumulativeUsd + this.outstandingUsd + usd;
+    if (after > this.opts.maxCostUsd) {
+      throw this.costExhausted(
+        `${this.opts.label}: projected cost $${after.toFixed(4)} exceeds --max-cost $${this.opts.maxCostUsd.toFixed(2)} ` +
+          `(cumulative $${this.cumulativeUsd.toFixed(4)} + outstanding $${this.outstandingUsd.toFixed(4)} + this hold $${usd.toFixed(4)})`,
+        this.opts.maxCostUsd, modelId,
+      );
+    }
+    const reservation = `r${++this.nextReservation}` as BudgetReservation;
+    this.outstanding.set(reservation, usd);
+    this.outstandingUsd += usd;
+    appendAuditLine(this.auditPath, {
+      schema_version: 1, ts: new Date().toISOString(), event: 'hold', label: this.opts.label, kind: 'chat', model: modelId,
+      sub_label: label, reservation, projected_cost_usd: usd, cumulative_cost_usd: this.cumulativeUsd, max_cost_usd: this.opts.maxCostUsd,
+    });
+    return reservation;
+  }
+
   /** The cost-cap BudgetExhausted; a derived cap's exhaustion is logged to E11 (A4). */
   private costExhausted(message: string, cap: number, modelId: string): BudgetExhausted {
     this.fireExhausted();

@@ -3831,6 +3831,32 @@
         ],
         "flagOnScopes": []
       },
+      "listKnownNames#person": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
+      },
+      "listKnownNames#remote": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
+      },
       "listLinkSources#default": {
         "flagOffLanes": [
           "pool"
@@ -9585,7 +9611,7 @@
       }
     },
     "static": {
-      "callSites": 36,
+      "callSites": 37,
       "directMethods": {
         "_searchKeywordCJK": 1,
         "countChunklessPagesWithContent": 1,
@@ -9607,6 +9633,7 @@
         "listChunklessPagesWithContent": 1,
         "listCorpusSample": 1,
         "listEmbeddingStateRows": 1,
+        "listKnownNames": 1,
         "listLinkSources": 1,
         "listPages": 1,
         "listPrefixSampledPages": 1,
@@ -10637,6 +10664,7 @@
         "listKeysReadingSource": "none",
         "listKnownBeliefSubjectKeys": "none",
         "listKnownEdgeProposals": "none",
+        "listKnownNames": "direct",
         "listLabelFactCandidates": "none",
         "listLabelledOnlyMemberIds": "none",
         "listLabelledPages": "none",

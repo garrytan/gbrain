@@ -27,8 +27,15 @@ import { join } from 'node:path';
 import { readJsonlStrict } from './ledger.ts';
 import type { UsageLine } from './usage.ts';
 
-/** The gbrain-path writes the bar counts. The sync-import members join this list when their comparison lands. */
-export const QUALIFYING_WRITE_OPS: ReadonlySet<string> = new Set(['putPage', 'deletePage', 'addLink', 'addLinksBatch', 'removeLink']);
+/**
+ * The gbrain-path writes the bar counts: every write criterion 5 compares (PILOT_WRITES in write-compare.ts), so the
+ * compared count and W count the same writes. The sync-import members join this list when their comparison lands.
+ */
+export const QUALIFYING_WRITE_OPS: ReadonlySet<string> = new Set([
+  'putPage', 'deletePage', 'addLink', 'addLinksBatch', 'removeLink',
+  'refreshPageBody', 'setEmotionalWeightBatch', 'removeLinksByPagesAndSource',
+  'markPagesExtractedBatch', 'markPagesAttendanceBlocked', 'setPageEmbeddingSignature',
+]);
 
 export const WRITE_BAR_CAP = 1_000;
 export const WRITE_BAR_FLOOR = 100;
@@ -37,8 +44,13 @@ export const WRITE_HISTORY_DAYS = 14;
 
 const DAY_MS = 86_400_000;
 
-/** The marker on each write-usage line a counter that also counts the warm transaction's writes appends. */
-export const WRITE_METER = 2;
+/**
+ * The marker on each write-usage line this counter appends. 2 marked the counter that also counts the warm
+ * transaction's writes; 3 marks the one that also counts refreshPageBody, setEmotionalWeightBatch,
+ * removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and setPageEmbeddingSignature.
+ * A line with a lower marker may read too low, so it reads as unmarked.
+ */
+export const WRITE_METER = 3;
 
 export const writeUsageDir = (shadowDir: string): string => join(shadowDir, 'write-usage');
 

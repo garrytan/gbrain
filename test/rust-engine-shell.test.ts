@@ -23,6 +23,7 @@ import { connectOwner, installOwnerClient, ownerConnectionFor } from '../src/cor
 import { ownerLockPath, ownerSocketPath } from '../src/core/rust-engine/owner-ipc/protocol.ts';
 import { tryAcquireNativeLock } from '../src/core/persistence/native-lock.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { WRITE_SCOPE_SETTINGS } from '../src/core/rust-engine/store-members/write-scope.ts';
 
 /** A store that opens and closes and does nothing else: the lifecycle tests need no real brain. */
 class FakeBrain {
@@ -464,7 +465,7 @@ describe('Rust transaction settings: the names the shell keeps', () => {
   });
 
   test('every gbrain setting schema SQL reads is one the store keeps or one the shell refuses', () => {
-    const kept = [...setNames('TRUST_SETTINGS'), ...setNames('SCOPE_SETTINGS')];
+    const kept = [...setNames('TRUST_SETTINGS'), ...WRITE_SCOPE_SETTINGS, ...setNames('SCOPE_SETTINGS')];
     const refusedNames = setNames('SCHEMA_READ_SETTINGS');
     expect(kept.length).toBeGreaterThan(0);
     expect(refusedNames.length).toBeGreaterThan(0);

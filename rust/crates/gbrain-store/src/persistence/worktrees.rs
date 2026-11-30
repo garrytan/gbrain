@@ -46,6 +46,7 @@ use serde_json::{Value, json};
 mod release;
 pub(crate) use release::add_persistence_counters_in;
 pub use release::{CounterDelta, ReleaseRead};
+pub(crate) use release::{brain_managed_in, is_brain_mode_key};
 
 /// `persistence_worktrees.state` CHECK.
 const WORKTREE_STATES: &[&str] = &["active", "draining", "recovering", "retired"];
