@@ -28,7 +28,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import postgres from '#postgres';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -42,7 +42,7 @@ import { relationRead, runSeed, SeedBudgetError, type SeedTarget } from '../../s
 import { runPieceSeed, SeedStop, type PieceTarget } from '../../src/shadow/seed-pieces.ts';
 import { createFixtureDatabase, fixtureDbName, loadFixture, PROFILES, probeFixture, urlForDatabase, withFixtureBuildLock, copiedRows, type Profile } from './shadow-seed-synthetic-fixture.ts';
 import { startBackendSampler, startDelayProxy, startMemorySampler, startPgbouncer, type BackendSample, type MemorySample } from './shadow-seed-synthetic-net.ts';
-import { claimRunDir, refusalOf, writeTrace, type Refusal } from './shadow-seed-run-dir.ts';
+import { claimRunDir, ownedDirAt, refusalOf, removeOwnedDir, resolveWorkDir, writeTrace, type Refusal } from './shadow-seed-run-dir.ts';
 
 const BENCH_VERSION = 1;
 const DEFAULT_ADMIN_URL = 'postgresql://postgres@127.0.0.1:5545/postgres';
@@ -302,9 +302,17 @@ const runDirOf = (a: Args, variant: string): string => join(a.workDir, `${a.runI
 
 /** Created exclusively before its cleanup is registered: a run never removes a directory it did not create. A run directory that exists is refused before the fixture is touched. */
 function claimVariantDir(c: RunContext): void {
+  // The work directory is resolved to its real path first, and the run directory is created under it. Its identity is taken at once, so the cleanup removes it only while it is still that directory.
+  c.a.workDir = resolveWorkDir(c.a.workDir);
   const runDir = runDirOf(c.a, c.variant);
   claimRunDir(runDir);
-  c.cleanups.push(async () => { if (!c.a.keep) rmSync(runDir, { recursive: true, force: true }); else c.retained.push({ kind: 'directory', name: runDir, note: 'store and progress, kept by --keep' }); });
+  const owned = ownedDirAt(runDir, c.a.workDir);
+  if (!owned) throw Object.assign(new Error(`${runDir} was replaced right after it was made; nothing was removed`), { code: 'unsafe_dir' });
+  c.cleanups.push(async () => {
+    if (c.a.keep) { c.retained.push({ kind: 'directory', name: runDir, note: 'store and progress, kept by --keep' }); return; }
+    const out = removeOwnedDir(owned);
+    if (out.refused) c.retained.push({ kind: 'directory', name: runDir, note: `not removed (${out.refused}): it is no longer the directory this run made, or it cannot be checked, so it was left as it is` });
+  });
 }
 
 async function runVariant(c: RunContext): Promise<Record<string, unknown>> {

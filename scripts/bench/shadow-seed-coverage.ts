@@ -24,7 +24,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { createEngine } from '../../src/core/engine-factory.ts';
@@ -37,7 +37,7 @@ import { Reconciler } from '../../src/shadow/reconcile.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState, shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
 import { coverageFromStatus, type Coverage } from './shadow-seed-coverage-gate.ts';
-import { claimRunOwner, refusalOf, workersOfHome, writeTrace } from './shadow-seed-run-dir.ts';
+import { claimRunOwner, createOwnedDir, ownedDirAt, refusalOf, removeOwnedDir, resolveWorkDir, workersOfHome, writeTrace, type OwnedDir } from './shadow-seed-run-dir.ts';
 import { fixtureDbName, urlForDatabase } from './shadow-seed-synthetic-fixture.ts';
 
 const BENCH_VERSION = 1;
@@ -277,12 +277,24 @@ async function createRunDatabase(r: Run): Promise<{ url: string; name: string }>
   return { url: urlForDatabase(r.a.adminUrl, name), name };
 }
 
+/**
+ * The cleanup of a directory this run made: kept by --keep, or removed only while it is still the directory that was made
+ * (same device and inode, not a link, real path inside the real work directory). Otherwise it is left as it is and named in `retained`.
+ */
+function cleanupOwnedDir(r: Run, owned: OwnedDir, keptNote: string): () => Promise<void> {
+  return async () => {
+    if (r.a.keep) { r.retained.push({ kind: 'directory', name: owned.path, note: keptNote }); return; }
+    const out = removeOwnedDir(owned);
+    if (out.refused) r.retained.push({ kind: 'directory', name: owned.path, note: `not removed (${out.refused}): it is no longer the directory this run made, or it cannot be checked, so it was left as it is` });
+  };
+}
+
 function makeHome(r: Run, url: string): { home: string; config: EngineConfig; dir: string } {
-  mkdirSync(r.a.workDir, { recursive: true, mode: 0o700 });
-  // The home is exported to every child as its real path: a link in --work-dir that is retargeted while a child runs must not change which home the child's GBRAIN_HOME names.
-  const made = mkdtempSync(join(r.a.workDir, `cov-${r.a.runId}-`));
-  const home = realpathSync(made);
-  r.cleanups.push(async () => { if (r.a.keep) r.retained.push({ kind: 'directory', name: home, note: 'home, store and shadow files, kept by --keep' }); else rmSync(home, { recursive: true, force: true }); });
+  // The work directory was resolved to its real path before the owner lock was taken, and the home is made under it and never resolved again: a link that is
+  // retargeted, or a home swapped for a link, while a child runs cannot change which directory GBRAIN_HOME names or which one the cleanup removes.
+  const owned = createOwnedDir(r.a.workDir, `cov-${r.a.runId}-`);
+  const home = owned.path;
+  r.cleanups.push(cleanupOwnedDir(r, owned, 'home, store and shadow files, kept by --keep'));
   mkdirSync(join(home, '.gbrain'), { recursive: true, mode: 0o700 });
   const config: EngineConfig = { engine: 'postgres', database_url: url };
   writeFileSync(join(home, '.gbrain', 'config.json'), `${JSON.stringify(config)}\n`, { mode: 0o600 });
@@ -351,8 +363,15 @@ function resumeHome(r: Run, home: string, url: string): { home: string; config: 
   const refuse = (code: string): never => { throw Object.assign(new Error(`--resume-home ${home} is not a home this benchmark made for ${r.a.resumeDatabase ?? 'this database'} (a cov-* directory directly inside the work directory whose config names the database); nothing was changed or removed`), { code }); };
   let real = home;
   let direct = false;
-  try { real = realpathSync(home); direct = realpathSync(dirname(real)) === realpathSync(r.a.workDir) && basename(real).startsWith('cov-'); } catch { /* a home or work directory that is not there is not this run's */ }
-  if (!direct) refuse('resume_home_not_in_work_dir');
+  let owned: OwnedDir | null = null;
+  try {
+    real = realpathSync(home);
+    const work = realpathSync(r.a.workDir);
+    direct = realpathSync(dirname(real)) === work && basename(real).startsWith('cov-');
+    // The identity the cleanup checks before it removes the home: taken here, from the resolved path, without following links.
+    if (direct) owned = ownedDirAt(real, work);
+  } catch { /* a home or work directory that is not there is not this run's */ }
+  if (!direct || !owned) refuse('resume_home_not_in_work_dir');
   let bound = false;
   try { bound = JSON.parse(readFileSync(join(real, '.gbrain', 'config.json'), 'utf8'))?.database_url === url; } catch { /* not a benchmark home */ }
   if (!bound) refuse('resume_home_not_bound');
@@ -360,8 +379,8 @@ function resumeHome(r: Run, home: string, url: string): { home: string; config: 
   // The owner lock is the bench parent's: it dies with the parent while a seed child it started goes on. A home that a
   // live process still works on is that run's, whoever holds the lock, so it is refused before any cleanup is registered.
   const worker = workersOfHome(home)[0];
-  if (worker !== undefined) throw Object.assign(new Error(`a process (pid ${worker}) of the run that owns ${home} is still running; nothing was changed or removed`), { code: 'run_busy', ownerPid: worker });
-  r.cleanups.push(async () => { if (r.a.keep) r.retained.push({ kind: 'directory', name: home, note: 'home, store and shadow files, kept by --keep' }); else rmSync(home, { recursive: true, force: true }); });
+  if (worker !== undefined) throw Object.assign(new Error(`a process (pid ${worker}) that is, or may be, of the run that owns ${home} is still running; nothing was changed or removed`), { code: 'run_busy', ownerPid: worker });
+  r.cleanups.push(cleanupOwnedDir(r, owned!, 'home, store and shadow files, kept by --keep'));
   const config: EngineConfig = { engine: 'postgres', database_url: url };
   process.env.GBRAIN_HOME = home;
   process.env.GBRAIN_RUST_ENGINE_ADDON = ADDON;
@@ -611,8 +630,12 @@ async function runRefusal(r: Run): Promise<Record<string, unknown>> {
 async function runSentinel(r: Run): Promise<Record<string, unknown>> {
   r.stage = 'sentinel';
   const sentinel = `SENTINEL-${randomBytes(6).toString('hex')}`;
-  const dir = mkdtempSync(join(r.a.workDir, `sentinel-${r.a.runId}-`));
-  r.cleanups.push(async () => { rmSync(dir, { recursive: true, force: true }); });
+  const owned = createOwnedDir(r.a.workDir, `sentinel-${r.a.runId}-`);
+  const dir = owned.path;
+  r.cleanups.push(async () => {
+    const out = removeOwnedDir(owned);
+    if (out.refused) r.retained.push({ kind: 'directory', name: dir, note: `not removed (${out.refused}): it is no longer the directory this run made, or it cannot be checked, so it was left as it is` });
+  });
   const message = `connection failed: postgresql://bench:${sentinel}@10.9.8.7:5432/brain password=${sentinel} row=(${sentinel})`;
   const store = async (method: string): Promise<never> => { throw Object.assign(new Error(message), { method }); };
   const cases: Array<[string, Reconciler]> = [
@@ -643,6 +666,8 @@ async function main(): Promise<number> {
   let result: Record<string, unknown>;
   let code = 0;
   try {
+    // The real path of the work directory comes first: the owner lock and every directory this run makes or removes live under it.
+    a.workDir = resolveWorkDir(a.workDir);
     result = a.mode === 'coverage' ? await runCoverage(r) : a.mode === 'refusal' ? await runRefusal(r) : await runSentinel(r);
     if (result.ok === false) code = 1;
   } catch (e) {

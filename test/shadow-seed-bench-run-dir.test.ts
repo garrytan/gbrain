@@ -5,14 +5,16 @@
  * remove what it created.
  * Regression it catches: a run that reused an existing `<run-id>-<variant>` directory (a store kept with --keep, or
  * another run's live store) and removed it when it failed; a coverage resume (scripts/bench/shadow-seed-coverage.ts)
- * that another run owns and that removed that run's home when it failed.
+ * that another run owns and that removed that run's home when it failed; a home directory swapped for a link to another
+ * directory between its creation and its cleanup, whose cleanup then removed the other directory; a resume that read an
+ * unreadable, empty or missing /proc as "no live worker" and removed a home a seed child was still using.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claimRunDir, workersOfHome, writeTrace } from '../scripts/bench/shadow-seed-run-dir.ts';
+import { claimRunDir, createOwnedDir, removeOwnedDir, resolveWorkDir, workersOfHome, writeTrace } from '../scripts/bench/shadow-seed-run-dir.ts';
 import { takeLifecycleLock } from '../src/shadow/lifecycle-lock.ts';
 
 // The resume's live-worker check reads /proc, which only Linux has.
@@ -142,6 +144,178 @@ describe('workersOfHome without /proc', () => {
     let caught: unknown;
     try { workersOfHome(home, join(home, 'no-such-proc')); } catch (e) { caught = e; }
     expect((caught as { code?: string } | undefined)?.code).toBe('resume_needs_proc');
+  });
+
+  test('a /proc that cannot be listed (not a directory) is the same refusal', () => {
+    const home = workDir();
+    const notADir = join(home, 'proc-file');
+    writeFileSync(notADir, 'x');
+    expect(codeOf(() => workersOfHome(home, notADir, { platform: 'linux', selfPid: 4242 }))).toBe('resume_needs_proc');
+  });
+});
+
+/** The code of the error `fn` throws, or null when it returns. */
+function codeOf(fn: () => unknown): string | null {
+  try { fn(); } catch (e) { return (e as { code?: string }).code ?? 'no_code'; }
+  return null;
+}
+
+describe('workersOfHome scans a /proc it can trust', () => {
+  const SELF = 4242;
+  const opts = { platform: 'linux', selfPid: SELF };
+  /** Stands for the home of the fake /proc, which is made together with it. */
+  const HOME = '@home';
+
+  /** A fake /proc: one dir per pid, each with a stat file (so the process exists) and an environ naming `GBRAIN_HOME`. */
+  function fakeProc(procs: Array<{ pid: number; home?: string; environ?: 'unreadable'; stat?: boolean | string }>): { proc: string; home: string } {
+    const root = workDir();
+    const home = join(root, 'cov-fake-abc123');
+    mkdirSync(home, { recursive: true });
+    const proc = join(root, 'proc');
+    mkdirSync(proc);
+    for (const p of [{ pid: SELF, stat: true }, ...procs]) {
+      const d = join(proc, String(p.pid));
+      mkdirSync(d);
+      if (p.stat !== false) writeFileSync(join(d, 'stat'), typeof p.stat === 'string' ? p.stat : `${p.pid} (x) S 1\n`);
+      // A directory in place of the file makes the read fail with EISDIR for any user, root included.
+      if (p.environ === 'unreadable') mkdirSync(join(d, 'environ'));
+      else if (p.home !== undefined) writeFileSync(join(d, 'environ'), `PATH=/bin\0GBRAIN_HOME=${p.home === HOME ? home : p.home}\0`);
+      else writeFileSync(join(d, 'environ'), 'PATH=/bin\0');
+    }
+    return { proc, home };
+  }
+
+  test('a live pid whose environment cannot be read counts as a possible worker, and a pid that already exited is skipped', () => {
+    const { proc, home } = fakeProc([{ pid: 300, environ: 'unreadable' }, { pid: 301, stat: false, environ: 'unreadable' }]);
+    expect(workersOfHome(home, proc, opts)).toEqual([300]);
+  });
+
+  test('a pid that exited between the listing and the read (its directory is empty) is skipped, and a confirmed worker is listed before an unreadable one', () => {
+    const { proc, home } = fakeProc([{ pid: 100, environ: 'unreadable' }, { pid: 200, home: HOME }, { pid: 301, stat: false, environ: 'unreadable' }]);
+    expect(workersOfHome(home, proc, opts)).toEqual([200, 100]);
+  });
+
+  test('a kernel thread and a zombie have no environment to read and cannot be workers, so they do not block a resume', () => {
+    // Real /proc stat lines: the state follows the closing parenthesis of the name, and the flags field has PF_KTHREAD (0x200000) set for a kernel thread.
+    const { proc, home } = fakeProc([
+      { pid: 2, environ: 'unreadable', stat: '2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 1\n' },
+      { pid: 77, environ: 'unreadable', stat: '77 (a (b) c) Z 1 77 77 0 -1 4227084 0 0 0 0 0 0 0 0 20 0 1 0 1\n' },
+      { pid: 300, environ: 'unreadable', stat: '300 (bun) S 1 300 300 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1\n' },
+    ]);
+    expect(workersOfHome(home, proc, opts)).toEqual([300]);
+  });
+
+  test('a readable environment that names another home is not a worker', () => {
+    const other = join(workDir(), 'cov-other-ffffff');
+    mkdirSync(other);
+    const { proc, home } = fakeProc([{ pid: 300, home: other }]);
+    expect(workersOfHome(home, proc, opts)).toEqual([]);
+  });
+
+  test('a /proc that does not list the scanner\'s own pid is not a real /proc: the answer is unknown, not empty', () => {
+    const { proc, home } = fakeProc([{ pid: 300, home: HOME }]);
+    rmSync(join(proc, String(SELF)), { recursive: true });
+    expect(codeOf(() => workersOfHome(home, proc, opts))).toBe('resume_needs_proc');
+  });
+
+  test('an empty /proc is the same refusal', () => {
+    const { proc, home } = fakeProc([]);
+    rmSync(join(proc, String(SELF)), { recursive: true });
+    expect(codeOf(() => workersOfHome(home, proc, opts))).toBe('resume_needs_proc');
+  });
+
+  test('on a host that is not Linux the workers cannot be listed, even when a /proc looks complete', () => {
+    const { proc, home } = fakeProc([]);
+    expect(workersOfHome(home, proc, opts)).toEqual([]);
+    expect(codeOf(() => workersOfHome(home, proc, { platform: 'darwin', selfPid: SELF }))).toBe('resume_needs_proc');
+    expect(codeOf(() => workersOfHome(home, proc, { platform: 'win32', selfPid: SELF }))).toBe('resume_needs_proc');
+  });
+});
+
+describe('a bench directory is removed only while it is still the one this run made', () => {
+  /** A work directory, an outside directory the cleanup must never touch, and the run's made directory. */
+  function setup(): { work: string; outside: string } {
+    const root = workDir();
+    const work = resolveWorkDir(join(root, 'work'));
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'precious'), 'not the bench\'s to remove');
+    return { work, outside };
+  }
+
+  test('the work directory is resolved to its real path, and created when it is missing', () => {
+    const root = workDir();
+    mkdirSync(join(root, 'real'));
+    symlinkSync(join(root, 'real'), join(root, 'link'));
+    expect(resolveWorkDir(join(root, 'link', 'nested'))).toBe(join(realpathSync(root), 'real', 'nested'));
+    expect(existsSync(join(root, 'real', 'nested'))).toBe(true);
+  });
+
+  test('a directory made and removed normally is removed', () => {
+    const { work } = setup();
+    const made = createOwnedDir(work, 'cov-ok-');
+    expect(made.path.startsWith(`${work}/cov-ok-`)).toBe(true);
+    writeFileSync(join(made.path, 'file'), 'x');
+    expect(removeOwnedDir(made)).toEqual({ removed: true, refused: null });
+    expect(existsSync(made.path)).toBe(false);
+  });
+
+  test('a directory that is already gone is not an error and not reported as retained', () => {
+    const { work } = setup();
+    const made = createOwnedDir(work, 'cov-gone-');
+    rmSync(made.path, { recursive: true });
+    expect(removeOwnedDir(made)).toEqual({ removed: false, refused: null });
+  });
+
+  test('a made directory swapped for a link between its creation and its resolution never registers the link\'s target', () => {
+    const { work, outside } = setup();
+    let made: ReturnType<typeof createOwnedDir> | null = null;
+    let code: string | null = null;
+    try {
+      made = createOwnedDir(work, 'cov-swap-', { afterCreate: p => { rmSync(p, { recursive: true }); symlinkSync(outside, p); } });
+    } catch (e) { code = (e as { code?: string }).code ?? null; }
+    // What the run's cleanup does with whatever was registered.
+    if (made) removeOwnedDir(made);
+    expect(existsSync(join(outside, 'precious'))).toBe(true);
+    expect(code).toBe('unsafe_dir');
+    expect(made).toBeNull();
+  });
+
+  test('a directory replaced by a link to an outside directory before the cleanup is refused, reported, and the outside directory stays', () => {
+    const { work, outside } = setup();
+    const made = createOwnedDir(work, 'cov-link-');
+    rmSync(made.path, { recursive: true });
+    symlinkSync(outside, made.path);
+    const out = removeOwnedDir(made);
+    expect(out.removed).toBe(false);
+    expect(out.refused).toBe('not_the_directory_this_run_made');
+    expect(existsSync(join(outside, 'precious'))).toBe(true);
+    expect(realpathSync(made.path)).toBe(realpathSync(outside));
+  });
+
+  test('another directory at the same path (a different inode) is refused and stays', () => {
+    const { work } = setup();
+    const made = createOwnedDir(work, 'cov-ino-');
+    renameSync(made.path, `${made.path}-moved`);
+    mkdirSync(made.path);
+    writeFileSync(join(made.path, 'someone-elses'), 'x');
+    const out = removeOwnedDir(made);
+    expect(out).toEqual({ removed: false, refused: 'not_the_directory_this_run_made' });
+    expect(existsSync(join(made.path, 'someone-elses'))).toBe(true);
+    expect(existsSync(`${made.path}-moved`)).toBe(true);
+  });
+
+  test('the same directory reached through a path whose real path leaves the work directory is refused and stays', () => {
+    const { work } = setup();
+    const made = createOwnedDir(work, 'cov-out-');
+    writeFileSync(join(made.path, 'mine'), 'x');
+    // The work directory is moved and a link left in its place: the path is unchanged, the inode too, but the real path is elsewhere.
+    const moved = `${work}-moved`;
+    renameSync(work, moved);
+    symlinkSync(moved, work);
+    const out = removeOwnedDir(made);
+    expect(out).toEqual({ removed: false, refused: 'outside_the_work_directory' });
+    expect(existsSync(join(moved, made.path.slice(work.length + 1), 'mine'))).toBe(true);
   });
 });
 
