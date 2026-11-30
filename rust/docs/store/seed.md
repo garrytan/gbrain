@@ -54,14 +54,17 @@ The store's own writers (`upsert_source` when it creates the source or sets a co
 when it inserts an owner-only source (the trigger also runs `BEFORE INSERT`), an attach that takes another source's name
 refuses before it holds (the unique name index rolls the SQL UPDATE and its hold back), and deleting an owner-only source holds even when the source has no page, as
 the source-delete trigger does. The released builds before these writers held stored owner-only sources without the
-record, so a store counts as theirs when it lacks the native-store marker `M owner_only_native`, which this build writes
-when it makes a store and on every open (`owner_only_marks::mark_native_at_open`).
+record, so a store counts as theirs when its native-store marker `M owner_only_native` is absent or `1`; this build writes
+`2` when it makes a store and on the open that checks an older one (`owner_only_marks::mark_native_at_open`).
+v0.60.789.0 wrote `1` on every store it opened, even one whose owner-only source was already open, so `1` is not trusted: it
+runs the same check as no marker, once, and the open then rewrites it as `2`. Every native store that build opened and that
+holds a page or a fact is therefore held after the upgrade (the accepted cost of not trusting a marker that proves nothing).
 That open holds the store when any source is owner-only, or when no seed made it and it already holds a page or a fact (an
 older build kept pages and facts with no record of whether an owner-only source once held them), in the transaction that
 writes the marker, so a source an older build made owner-only keeps the brain held after this build turns it open. It fails
 closed: a store an older build seeded from a primary that never held for its owner-only source, or an older native store
 that never held owner-only data at all, is held too, which hides more and shows nothing. It cannot see an older
-build's owner-only write to a store that already has the marker. A read-only open writes nothing, so it cannot record the
+build's owner-only write to a store that already has marker `2`. A read-only open writes nothing, so it cannot record the
 hold: that handle reads the store as held for as long as it is open (an in-memory assumption, like the member-access flag
 a scan could not store), and the next writable open records it. A reconcile interval rewrite copies a snapshot, not a
 primary write, so like a seed batch it removes a held record its own rows wrote when the store was not held. A relation

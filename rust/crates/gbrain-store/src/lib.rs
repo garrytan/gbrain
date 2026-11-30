@@ -389,7 +389,10 @@ impl Store {
                 } else {
                     put_json(&mut *tx, &keys::meta("format"), &fresh)?;
                     // This build's store: its own source writers hold (`owner_only_marks::mark_native_at_open`).
-                    tx.put(&owner_only_marks::native_key(), b"1")?;
+                    tx.put(
+                        &owner_only_marks::native_key(),
+                        owner_only_marks::NATIVE_VERSION,
+                    )?;
                     seed(&mut *tx, &*env, &options)?;
                     tx.commit()?;
                     (fresh, true)

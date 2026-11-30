@@ -258,24 +258,42 @@ pub(crate) fn hold(tx: &mut dyn KvWrite) -> Result<bool> {
     Ok(true)
 }
 
-/// The native-store marker, `M owner_only_native` -> `1`: this build made the store or opened it for writing. Outside the
+/// The native-store marker, `M owner_only_native`: this build made the store or opened it for writing. Outside the
 /// mark prefix, so it never turns the guard on by itself. The released builds before it stored an owner-only source
 /// without the held record (their source writers did not hold, where the Postgres sources trigger holds on every
 /// owner-only insert or update), so a store without the marker counts as one of theirs: see [`mark_native_at_open`].
+///
+/// The value is a version. v0.60.789.0 wrote `1` on every store it opened, including one whose owner-only source was
+/// already open, so a `1` proves nothing about the hold and is checked again; this build writes
+/// [`NATIVE_VERSION`], `2`, once that check has run (or when it made the store).
 const NATIVE: &str = "owner_only_native";
+
+/// The marker value of a store that has had the older-store check ([`mark_native_at_open`]).
+pub(crate) const NATIVE_VERSION: &[u8] = b"2";
 
 /// The key of the native-store marker.
 pub(crate) fn native_key() -> Vec<u8> {
     keys::meta(NATIVE)
 }
 
+/// Whether a stored marker value is this build's or a later one: only `1` (v0.60.789.0) and no marker need the check. A
+/// value that is not a number counts as old, so the check runs and the marker is rewritten.
+fn native_current(value: Option<Vec<u8>>) -> bool {
+    value
+        .and_then(|v| String::from_utf8(v).ok())
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v >= 2)
+}
+
 /// Every open of this build (`Store::open_kv_in` on an existing store; a new store gets the marker in the transaction that
-/// makes it): a store without the native-store marker is held when any source is owner-only, or when it already holds a
-/// page or a fact and no seed made it ([`older_native_data`]). Both are the hold an older build skipped: its source writers
-/// did not hold, and it kept pages and facts with no way to say which ones an owner-only source once held. A writable open
-/// records the hold and the marker in one transaction. It fails closed: a store an older build seeded from a primary that
-/// never held for its owner-only source, or one that never held owner-only data at all, is held too, which hides more and
-/// shows nothing. What it cannot see: an older build's owner-only write to a store that already has the marker.
+/// makes it): a store whose native-store marker is absent or `1` is held when any source is owner-only, or when it already
+/// holds a page or a fact and no seed made it ([`older_native_data`]). Both are the hold an older build skipped: its
+/// source writers did not hold, and it kept pages and facts with no way to say which ones an owner-only source once held.
+/// v0.60.789.0 is one of those builds: it wrote `1` over a formerly owner-only source that was open already, so `1` runs
+/// the same check as no marker. A writable open records the hold and the marker `2` in one transaction. It fails closed: a
+/// store an older build seeded from a primary that never held for its owner-only source, or one that never held
+/// owner-only data at all, is held too, which hides more and shows nothing. What it cannot see: an older build's
+/// owner-only write to a store that already has marker `2`.
 ///
 /// A read-only open writes nothing, so the hold it cannot record is returned instead: `true` means this handle must read
 /// the store as held ([`AssumedHeldRead`], applied by `Store::read`), and the next writable open records it. A store this
@@ -283,7 +301,7 @@ pub(crate) fn native_key() -> Vec<u8> {
 pub(crate) fn mark_native_at_open(kv: &dyn crate::kv::Kv) -> Result<bool> {
     let key = native_key();
     let snapshot = kv.snapshot()?;
-    if snapshot.get(&key)?.is_some() {
+    if native_current(snapshot.get(&key)?) {
         return Ok(false);
     }
     if kv.is_read_only() {
@@ -294,13 +312,13 @@ pub(crate) fn mark_native_at_open(kv: &dyn crate::kv::Kv) -> Result<bool> {
     // instead of losing a write conflict on it.
     let mut tx = kv.begin_write_exclusive()?;
     // Another handle may have marked the store between the read and this write.
-    if tx.get(&key)?.is_some() {
+    if native_current(tx.get(&key)?) {
         return Ok(false);
     }
     if native_hold_needed(&*tx)? {
         hold(&mut *tx)?;
     }
-    tx.put(&key, b"1")?;
+    tx.put(&key, NATIVE_VERSION)?;
     tx.commit()?;
     Ok(false)
 }
@@ -913,6 +931,141 @@ mod tests {
             assert_eq!(held(&*store.read().unwrap()).unwrap(), expect, "{what}");
             assert!(store.read().unwrap().get(&native_key()).unwrap().is_some());
         }
+    }
+
+    /// A native store as v0.60.789.0 left it: it writes the marker `1` even when a formerly owner-only source is open
+    /// already, and it never wrote the held record for that source. The writes are made directly, as that build made
+    /// them: a page, a source that was owner-only and is open now, marker `1`, no held record.
+    fn v789_store(page: bool) -> std::sync::Arc<dyn crate::kv::Kv> {
+        let kv = crate::test_support::mem_kv();
+        let store = reopen(&kv);
+        if page {
+            put(&store, "default", "notes/heron", "note", json!({}));
+        }
+        store
+            .write(|tx| {
+                let mut record =
+                    crate::sources::read_source(&*tx, crate::sources::DEFAULT_SOURCE)?.unwrap();
+                record.id = "vault".to_owned();
+                record.name = Some("Vault".to_owned());
+                record.config = serde_json::from_value(json!({ "owner_only": false })).unwrap();
+                crate::put_json(tx, &crate::sources::source_key("vault"), &record)?;
+                tx.put(&native_key(), b"1")?;
+                tx.delete(&keys::meta(HELD))
+            })
+            .unwrap();
+        assert!(!held(&*store.read().unwrap()).unwrap());
+        drop(store);
+        kv
+    }
+
+    /// v0.60.789.0 wrote the native marker `1` on a store that already held pages, with its owner-only source made
+    /// public and no held record. This build must not trust that marker: its open runs the older-store check once, holds
+    /// the brain, and rewrites the marker as `2`, so the second open does not check again. A store with nothing in it is
+    /// not held, and a store this build made carries `2` from the start.
+    #[test]
+    fn a_store_v0_60_789_opened_is_held_by_the_older_store_check() {
+        let kv = v789_store(true);
+        let store = reopen(&kv);
+        assert!(
+            store.owner_only_mark_state().unwrap().held,
+            "a v0.60.789.0 store with pages was not held"
+        );
+        assert!(held(&*store.read().unwrap()).unwrap());
+        assert_eq!(
+            store.read().unwrap().get(&native_key()).unwrap().as_deref(),
+            Some(&b"2"[..])
+        );
+        drop(store);
+
+        // A v0.60.789.0 store with nothing in it has nothing to hold; it still moves to marker `2`.
+        let kv2 = v789_store(false);
+        let store = reopen(&kv2);
+        assert!(
+            !store.owner_only_mark_state().unwrap().held,
+            "an empty v0.60.789.0 store was held"
+        );
+        assert_eq!(
+            store.read().unwrap().get(&native_key()).unwrap().as_deref(),
+            Some(&b"2"[..])
+        );
+        drop(store);
+
+        let kv3 = crate::test_support::mem_kv();
+        let store = reopen(&kv3);
+        put(&store, "default", "notes/heron", "note", json!({}));
+        assert_eq!(
+            store.read().unwrap().get(&native_key()).unwrap().as_deref(),
+            Some(&b"2"[..]),
+            "a store this build made does not carry marker 2"
+        );
+        drop(store);
+        let store = reopen(&kv3);
+        assert!(
+            !store.owner_only_mark_state().unwrap().held,
+            "a store this build made, with a page, was held"
+        );
+        drop(store);
+        // The check ran once: a hold cleared by hand on the checked store stays cleared on the next open.
+        let store = reopen(&kv);
+        store.write(|tx| tx.delete(&keys::meta(HELD))).unwrap();
+        drop(store);
+        let store = reopen(&kv);
+        assert!(
+            !store.owner_only_mark_state().unwrap().held,
+            "the older-store check ran again on marker 2"
+        );
+    }
+
+    /// The first open of a v0.60.789.0 store may be read-only: it writes nothing, so the hold it cannot record is
+    /// assumed, a non-owner read in the closed form is refused as on a held brain, and no byte of the files changes.
+    #[test]
+    fn a_store_v0_60_789_opened_read_only_is_held_and_unchanged() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("v789-read-only-{}", std::process::id()))
+            .join("brain");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = crate::Store::open_dir(&dir, Default::default()).unwrap();
+        put(
+            &store,
+            "default",
+            "notes/heron",
+            "note",
+            json!({ "visibility": "world" }),
+        );
+        store
+            .write(|tx| {
+                tx.put(&native_key(), b"1")?;
+                tx.delete(&keys::meta(HELD))
+            })
+            .unwrap();
+        store.close();
+        let files = || -> Vec<(String, Vec<u8>)> {
+            let mut out: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| {
+                    let path = e.unwrap().path();
+                    (
+                        path.file_name().unwrap().to_string_lossy().into_owned(),
+                        std::fs::read(&path).unwrap(),
+                    )
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let before = files();
+        let store = crate::Store::open_dir_read_only(&dir).unwrap();
+        let held_now = store.owner_only_mark_state().unwrap().held;
+        store.close();
+        let unchanged = before == files();
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        assert!(
+            held_now,
+            "a v0.60.789.0 store opened read-only was not held"
+        );
+        assert!(unchanged, "a read-only open changed a file");
     }
 
     /// Removes what an older native build's store lacks: the native-store marker and the held record.

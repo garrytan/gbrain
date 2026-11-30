@@ -95,8 +95,8 @@ are kept as `M owner_only_mark/global/<name>`; `closed` is any global mark but `
 the brain holds an owner-only source or a mark, and stays true once it has: like SQL's flag, a sticky
 `M owner_only_mark/held` record is written wherever SQL's trigger sets it (a source write, a whole config replacement
 included, whose config is owner-only, a mark) and nothing removes it. A seed takes the record from the primary's catalog
-flag only (`seed.md`). A store with no `M owner_only_native` marker counts as an older build's, whose source writers did
-not hold: the first open of this build that can write holds it when any source is owner-only (`seed.md`). A store seeded by older code reports `closed` and `held` as true until it is reseeded, and its
+flag only (`seed.md`). A store whose `M owner_only_native` marker is absent or `1` (v0.60.789.0 wrote `1` even over an open formerly owner-only source) counts as an older build's, whose source writers did
+not hold: the first open of this build that can write holds it when any source is owner-only or it holds pages or facts (`seed.md`). A store seeded by older code reports `closed` and `held` as true until it is reseeded, and its
 read guard is on.
 
 Any global mark (`unguarded`, `row_security` or a name this build does not know), or a seeded store without the
