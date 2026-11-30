@@ -4,6 +4,7 @@
 use crate::env::{Env, iso, parse_iso};
 use crate::error::{Result, SOURCE_NOT_FOUND, StoreError};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
+use crate::owner_only::owner_only_config;
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -310,7 +311,11 @@ impl Store {
             None => None,
         };
         self.write(|tx| {
-            let mut record = match read_source(&*tx, &input.id)? {
+            let existing = read_source(&*tx, &input.id)?;
+            // The sources trigger (`BEFORE INSERT OR UPDATE OF config`) holds when the row is new or its config is set,
+            // and the new config is owner-only: an old owner-only config holds nothing.
+            let sets_config = existing.is_none() || input.config.is_some();
+            let mut record = match existing {
                 Some(existing) => existing,
                 None => SourceRecord {
                     id: input.id.clone(),
@@ -345,6 +350,9 @@ impl Store {
             if let Some(config) = &input.config {
                 record.config = config.clone();
             }
+            if sets_config && owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(&record.id), &record)?;
             Ok(SourceRow::from(record))
         })
@@ -360,6 +368,10 @@ impl Store {
             };
             for (key, value) in patch {
                 record.config.insert(key.clone(), value.clone());
+            }
+            // The sources trigger holds on the new config only: opening an owner-only source holds nothing.
+            if owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
             }
             put_json(tx, &source_key(id), &record)?;
             Ok(true)
@@ -539,9 +551,13 @@ impl Store {
             record
                 .config
                 .insert("slug_root_mode".into(), Value::String(mode));
+            // The checkpoint's UPDATE sets `config`, so the sources trigger holds when the new config is owner-only.
             record.last_commit = input.commit.clone();
             record.last_sync_at_us = Some(self.env.now_micros());
             record.newest_content_at_us = newest_live_page_us(&*tx, &input.source_id)?;
+            if owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(&input.source_id), &record)?;
             Ok(serde_json::json!({ "advanced": true, "pinnedSlugMode": null }))
         })

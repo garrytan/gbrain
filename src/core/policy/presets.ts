@@ -5,7 +5,8 @@
  * levels.json rule), and level 2 drafts and never sends, pays or calls.
  */
 import { AGENT_VERBS, type AgentVerb } from '../agent-verbs.ts';
-import type { PolicyDecision, PolicyRule } from './fence.ts';
+import { policyDigest, type PolicyDecision, type PolicyRule } from './fence.ts';
+import type { PolicyApproval } from './store.ts';
 
 /** The levels.json fields presets read, from garrytan/gskills at this commit. */
 export const GSKILLS_LEVELS = {
@@ -47,4 +48,30 @@ export const DEFAULT_PRESET = 'ask-all';
 
 export function findPreset(name: string): PolicyPreset | undefined {
   return POLICY_PRESETS.find(p => p.name === name);
+}
+
+/** A preset's version: the digest prefix of its rules, so a changed mapping is a new version. */
+export function presetVersion(preset: PolicyPreset): string {
+  return policyDigest(preset.rules).slice(0, 12);
+}
+
+const RANK: Record<PolicyDecision, number> = { deny: 3, ask: 2, allow: 1 };
+
+/**
+ * Decision J: a preset's rules with the served policy's user rules layered over them. User rules are every approved
+ * rule that did not come from the previous preset (all of them on an approval written before presets were layered),
+ * and they are kept; where a user rule and a preset rule share an id, the stricter decision stays.
+ */
+export function layerPreset(preset: PolicyPreset, approval: Pick<PolicyApproval, 'rules' | 'preset'> | null): { rules: PolicyRule[]; preset: NonNullable<PolicyApproval['preset']>; user: number } {
+  const fromPreset = new Set(approval?.preset?.rule_ids ?? []);
+  const rules = (approval?.rules ?? []).filter(r => !fromPreset.has(r.id));
+  const ids: string[] = [];
+  for (const r of preset.rules) {
+    const clash = rules.findIndex(u => u.id === r.id);
+    if (clash === -1) rules.push(r);
+    else if (RANK[r.decision] > RANK[rules[clash]!.decision]) rules[clash] = r;
+    else continue;
+    ids.push(r.id);
+  }
+  return { rules, preset: { name: preset.name, version: presetVersion(preset), rule_ids: ids }, user: rules.length - ids.length };
 }

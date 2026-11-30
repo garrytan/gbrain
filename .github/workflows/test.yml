@@ -24,6 +24,14 @@ on:
         type: boolean
         default: false
         required: false
+      # The macOS cells (docs/ci-event-parity.md#macos-runners) run on a dispatch whose pull request's diff can
+      # change macOS behavior (scripts/ci-macos-scope.sh); this runs them whatever the diff. full-ci sets it for a
+      # pull request labelled macos-validation.
+      macos:
+        description: Run the macOS cells (native-locks darwin, security-regressions macos-26) whatever the diff
+        type: boolean
+        default: false
+        required: false
       # Diagnostic modes (docs/TESTING.md#stress-gate, docs/TESTING.md#race-hunt):
       # either one runs only its lane, never the full suite, and its result never
       # opens, updates or closes an issue.
@@ -123,6 +131,7 @@ jobs:
       reuse: ${{ steps.reuse.outputs.reuse }}
       reuse-source-run-id: ${{ steps.reuse.outputs.source_run_id }}
       unit: ${{ steps.unit.outputs.unit }}
+      macos: ${{ steps.macos.outputs.macos }}
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -131,6 +140,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/ci-native-scope.sh
+            scripts/ci-macos-scope.sh
             scripts/ci-manifest-diff.sh
             scripts/ci-convergence-scope.sh
             scripts/select-e2e.ts
@@ -146,6 +156,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/ci-native-scope.sh
+            scripts/ci-macos-scope.sh
             scripts/ci-manifest-diff.sh
             scripts/ci-convergence-scope.sh
             scripts/select-e2e.ts
@@ -213,6 +224,54 @@ jobs:
           fi
           echo "native scope: $scope"
           echo "native=$scope" >> "$GITHUB_OUTPUT"
+      # Named exception (docs/ci-event-parity.md#macos-runners): the macOS cells (native-locks' darwin-arm64 and
+      # darwin-x64, security-regressions' macos-26) wait on GitHub's five shared macOS runners. A pull request's
+      # cheap tier never runs them. A full-ci dispatch runs them when the macos input or native_only is set, or when
+      # its open pull request's diff can change macOS behavior (scripts/ci-macos-scope.sh); a dispatch with no single
+      # open pull request, a moved head or an unreadable file list runs them. A master push runs them unless it
+      # reuses a full run whose macOS cells all passed; the merge queue and the nightly Test schedule always run them.
+      - id: macos
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          REF_NAME: ${{ github.ref_name }}
+          FORCE: ${{ (inputs.macos == true || inputs.native_only == true) && 'true' || '' }}
+          REUSE: ${{ steps.reuse.outputs.reuse }}
+          SOURCE: ${{ steps.reuse.outputs.source_run_id }}
+        run: |
+          set -euo pipefail
+          macos=run
+          if [ "$EVENT" = pull_request ]; then
+            macos=skip
+          elif [ "$EVENT" = workflow_dispatch ] && [ -z "$FORCE" ]; then
+            if number=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF_NAME&state=open&per_page=2" --jq 'if length == 1 then .[0].number else "" end') \
+              && [[ "$number" =~ ^[0-9]+$ ]] \
+              && pr=$(gh api "repos/$REPO/pulls/$number" --jq '"\(.head.sha) \(.changed_files)"'); then
+              read -r head changed <<< "$pr"
+              if [ "$head" = "$GITHUB_SHA" ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
+                && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
+                && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] \
+                && [ "$(gh api "repos/$REPO/pulls/$number" --jq '"\(.head.sha) \(.changed_files)"')" = "$pr" ]; then
+                # The head is read again after the list, so a push in between runs the cells. A renamed file is judged by its old path too.
+                macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || macos=run
+                echo "pull request #$number at $head: $changed changed files"
+              fi
+            fi
+          elif [ "$EVENT" = push ] && [ "$REUSE" = true ] && [[ "$SOURCE" =~ ^[0-9]+$ ]]; then
+            if jobs=$(gh api --paginate "repos/$REPO/actions/runs/$SOURCE/jobs?filter=latest&per_page=100" --jq '.jobs[] | [.name, .conclusion // ""] | @tsv'); then
+              passed=$(printf '%s\n' "$jobs" | awk -F '\t' '
+                $1 ~ /^security-regressions \(macos-26, / { k["security"] = 1; if ($2 != "success") bad = 1 }
+                $1 ~ /^native-locks \/ darwin-arm64 \// { k["arm64"] = 1; if ($2 != "success") bad = 1 }
+                $1 ~ /^native-locks \/ darwin-x64 \// { k["x64"] = 1; if ($2 != "success") bad = 1 }
+                END { print (length(k) == 3 && !bad) ? "yes" : "no" }')
+              if [ "$passed" = yes ]; then macos=skip; fi
+              echo "reused run $SOURCE: macOS cells all passed: $passed"
+            fi
+          fi
+          echo "macOS cells: $macos"
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
       # Named exception (docs/TESTING.md#event-parity): a pull request runs the
       # managed-sync convergence gate only when scripts/ci-convergence-scope.sh
       # selects its diff (persistence, sync, projections, storage, the harness
@@ -250,9 +309,9 @@ jobs:
           set -euo pipefail
           census=run
           if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -lt 3000 ] \
-            && files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename') \
+            && files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
             && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$CHANGED_FILES" ] \
-            && [ "$(printf '%s\n' "$files" | bun scripts/select-e2e.ts --classify-only --changed-files -)" = DOC_ONLY ]; then
+            && [ "$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bun scripts/select-e2e.ts --classify-only --changed-files -)" = DOC_ONLY ]; then
             census=skip
           fi
           echo "enumeration and census tests: $census"
@@ -351,11 +410,12 @@ jobs:
         os: [ubuntu-latest, macos-26, windows-latest]
         bun: ['1.4.4']
         # Event parity: every supported Bun version on every OS, with one named
-        # exception (docs/ci-event-parity.md#macos-runners): the macos-26 cell is left
-        # out of a pull request's cheap tier and of a master push that reuses
-        # a passed full run of its exact tree. The full-ci dispatch, every
-        # other push, the nightly and the merge queue run it.
-        exclude: ${{ fromJSON((github.event_name == 'pull_request' || needs.changes.outputs.reuse == 'true') && '[{"os":"macos-26"}]' || '[]') }}
+        # exception (docs/ci-event-parity.md#macos-runners): the macos-26 cell runs only
+        # where the changes job selects the macOS cells: never in a pull request's cheap
+        # tier, on a full-ci dispatch whose diff can change macOS behavior (or with
+        # macos: true), on a master push unless its reused run's macOS cells all passed,
+        # and always in the nightly and the merge queue.
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || needs.changes.outputs.macos != 'run') && '[{"os":"macos-26"}]' || '[]') }}
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1312,7 +1372,7 @@ jobs:
   # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   native-locks:
     needs: [changes, dynamic-ci]
-    if: ${{ !cancelled() && needs.dynamic-ci.outputs.native-locks != 'false' && needs.changes.result == 'success' && needs.changes.outputs.reuse != 'true' && ((github.event_name != 'pull_request' || needs.changes.outputs.native-scope != 'smoke') && (github.event_name != 'workflow_dispatch' || (inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    if: ${{ !cancelled() && needs.dynamic-ci.outputs.native-locks != 'false' && needs.changes.result == 'success' && (needs.changes.outputs.reuse != 'true' || needs.changes.outputs.macos == 'run') && ((github.event_name != 'pull_request' || needs.changes.outputs.native-scope != 'smoke') && (github.event_name != 'workflow_dispatch' || (inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     uses: ./.github/workflows/native-locks.yml
     # statuses: the darwin-x64 cells' diag/native-heartbeat/<cell> commit statuses (native-locks.yml); actions: read for its
     # heartbeat-finalize job, which reads the run's job conclusions.
@@ -1322,6 +1382,8 @@ jobs:
       statuses: write
     with:
       scope: ${{ needs.changes.outputs.native-scope }}
+      # A reusing master push runs only the darwin cells (its reused run covered the rest); otherwise the macOS step decides.
+      darwin: ${{ needs.changes.outputs.reuse == 'true' && 'only' || needs.changes.outputs.macos }}
 
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): a pull request (cheap
   # tier) calls it only when its diff can change persistence or managed sync, and
@@ -1418,9 +1480,15 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-browsers-${{ runner.os }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
-      - name: Install the pinned Chromium browser and OS dependencies (bounded, retried once)
+      # No --with-deps: the runner image already has every library the headless
+      # shell loads, so that flag only apt-installed nine optional CJK, Thai and
+      # X11 font packages the suite never renders, and an Ubuntu mirror outage
+      # held it for the whole budget (2026-11-29). A library missing from a
+      # future image fails the first launch with Playwright's own list of what
+      # to install.
+      - name: Install the pinned Chromium browser (bounded, retried once)
         timeout-minutes: 10
-        run: bun scripts/ci-bounded-run.ts --idle-s 120 --total-s 560 --retry-s 10 --hint "an apt mirror or browser CDN stall; this normally takes 15-50s" -- bunx playwright install --with-deps --only-shell chromium
+        run: bun scripts/ci-bounded-run.ts --idle-s 120 --total-s 560 --retry-s 10 --hint "a browser CDN stall; this normally takes 15-50s" -- bunx playwright install --only-shell chromium
       - name: Save the pinned Chromium browser
         if: steps.playwright-browsers.outputs.cache-hit != 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3

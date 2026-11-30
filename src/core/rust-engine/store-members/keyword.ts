@@ -38,7 +38,7 @@ import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 import { dateMicros, whereFields } from './search-filters.ts';
 
 type Row = Record<string, unknown>;
@@ -116,7 +116,9 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   if (o.where) out.where = whereFields(member, o.where);
   if ((o.exclude_slugs as string[] | undefined)?.length) out.excludeSlugs = (o.exclude_slugs as string[]).map(String);
   if (pageGrain && o.keywordPhrase === true) out.phrase = true;
-  const policy = storePagePolicy(member, o.excludePrivate, { callerReaders: true });
+  // `countKeywordPages` also takes the caller's record (CALLER_RECORD), as the other shadow-compared reads that return no
+  // page rows do (links, timeline); the other members serve a caller's readers only.
+  const policy = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' ? CALLER_RECORD : { callerReaders: true });
   if (policy) out.excludePrivate = policy;
   if (requiresSafeChunks(opts)) out.requireSafeChunks = true;
   if (o.minTrust) out.minTrust = String(o.minTrust);
@@ -209,6 +211,7 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
   } else {
     options.handles = slugHandles(query, true) ?? [];
   }
+  await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
   return Number(await storeCall({ member: 'countKeywordPages' }, () => brain.countKeywordPages(query, options)));
 };
 

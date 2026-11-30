@@ -178,5 +178,22 @@
       "contract_version": 1
     }
   ],
-  "contract_version": 1
+  "contract_version": 1,
+  "first_value": {
+    "setup_migrations": {
+      "applied": [
+        "0.11.0",
+        "0.14.0",
+        "0.22.4",
+        "0.28.0",
+        "0.53.0"
+      ],
+      "pending": []
+    },
+    "memory_check": {
+      "status": "passed",
+      "elapsed_ms": "{{ELAPSED_MS}}",
+      "check_brain_deleted": true
+    }
+  }
 }

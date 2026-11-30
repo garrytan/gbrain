@@ -48,7 +48,7 @@ const FIVE_DAY_POLICY: ReadinessPolicy = {
   overrides: [{ ...READINESS_POLICY.overrides![0]!, shadow_min: { kind: 'days', days: 5 }, expires: '2026-12-09T08:00:00.000Z' }],
 };
 const criterionFor = (policy: ReadinessPolicy) => (d: ShadowStatus, now: Date) =>
-  evaluateReadiness(d, now, policyInForce(policy, null, now).policy).criteria.find(c => c.n === 5)!;
+  evaluateReadiness(d, now, policyInForce(policy, null, now, { managed: false })).criteria.find(c => c.n === 5)!;
 const criterion5 = criterionFor(FIVE_DAY_POLICY);
 
 describe('the per-brain write bar', () => {

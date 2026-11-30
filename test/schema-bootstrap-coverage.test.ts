@@ -1336,6 +1336,8 @@ const COLUMN_EXEMPTIONS = new Set<string>([
   // GST-3127 (v330): entity_identity_reviews is a migration-only table (v325; no CREATE TABLE in the schema blob)
   // and no blob index, view or trigger reads evidence, so there is no forward reference; the chain adds it.
   'entity_identity_reviews.evidence',
+  // #9906 (v347): same table and reason; no blob index, view or trigger reads git_export.
+  'entity_identity_reviews.git_export',
 ]);
 
 test('every ALTER TABLE ADD COLUMN in MIGRATIONS is covered by applyForwardReferenceBootstrap (column-only class)', async () => {

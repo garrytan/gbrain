@@ -33,6 +33,8 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'rules.confirmed.approval.', prefix: true, reason: 'the owner\'s approval of a correction that has not finished yet (rules/confirm.ts), under the reserved rules.confirmed. prefix; written only by gbrain rules approve, refused to config set' },
   { key: 'correct.receipt.', prefix: true, reason: 'one receipt per correction (rules/correct.ts): which step a correct call reached and what is next; written only by correct, gbrain rules approve and retire' },
   { key: 'policy.approved.', prefix: true, reason: 'the owner-approved agent policy record per scope (policy/store.ts); written only by an owner-confirmed gbrain policy command, refused to config set' },
+  { key: 'policy.enforcement', reason: 'the enforcement mode with the owner\'s proof (policy/enforcement.ts); written only by an owner-confirmed gbrain policy enforce under withReservedConfigWrite, refused to config set' },
+  { key: 'policy.approval.', prefix: true, reason: 'one held or approved agent action per approval id (policy/approvals.ts); written by the policy guard and gbrain policy approve under withReservedConfigWrite, refused to config set' },
   { key: 'transcripts.archive.pinned_timezone.', prefix: true, reason: 'the timezone the conversation archive pinned for a source on its first run (transcripts/archive.ts); a hand edit would re-slice every archived day' },
   { key: 'transcripts.archive.audience.', prefix: true, reason: 'the audience (personal or shared) the conversation archive last ran under per source (transcripts/archive.ts); it decides when earlier pages are kept to the owner' },
   { key: 'transcripts.archive.rescope_capped.', prefix: true, reason: 'the number of archive folders when the owner-only re-scope passed the per-source rule limit and kept the whole conversations/ folder to the owner instead (transcripts/archive.ts); status and doctor report it' },
@@ -40,6 +42,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'transcripts.archive.backfill_state', reason: 'whether the maintenance pass has finished backfilling older conversation days (transcripts/archive-maintenance.ts); a hand edit would stop or restart the backfill' },
   { key: 'transcripts.archive.last_read.', prefix: true, reason: 'what the last conversation archive run read from each reader per source (transcripts/archive.ts): status and doctor report it as of that run instead of reading every session again' },
   { key: 'transcripts.archive.index_pending.', prefix: true, reason: 'days whose conversation archive day index still has to be written (transcripts/archive.ts); the next run retries them' },
+  { key: 'at_risk.candidates', reason: 'the at_risk candidate cache (household/at-risk.ts): slugs, dates and stored readers of live household records with a watermark; rebuilt by household writes, serve start and a stale read, so a hand edit is overwritten' },
   { key: 'onboarding.first_session', reason: 'the first-session suggestion record (onboard/first-session.ts): reservations, delivered sessions and the stop; written only through its compare-and-set, and a hand edit would re-arm or miscount the suggestion' },
   { key: 'onboarding.install_receipt', reason: 'the install receipt gbrain setup writes when it creates a brain (onboard/setup-history.ts): whether the history import may be offered and what it decided; a hand edit would offer the import on a brain setup did not create' },
   { key: 'learning.keyless_thin_contacts', reason: 'on a keyless brain, the number of thin pages the owner has recent contact with and what filling them would cost, as the last learning_derive pass counted them (learning/derive.ts); learned reads it, so a hand edit would misreport the note' },
@@ -92,6 +95,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
  */
 export const ENUMERATED_TEMPLATE_PREFIXES: readonly { prefix: string; reason: string }[] = [
   { prefix: 'shared_skills.inventory.', reason: 'inventoryLimitKey(name): the four shared_skills.inventory.* leaves are registered' },
+  { prefix: 'propose.minutes_per_unit.', reason: 'minutesKey(signal): one leaf per PROPOSE_SIGNALS entry is registered in config-runtime-keys.ts' },
 ];
 
 export interface UnresolvedConfigRead {
@@ -108,6 +112,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/commands/config.ts', expr: 'key', why: 'gbrain config get <key>: the operator names the key' },
   { file: 'src/core/rust-engine/store-members/managed-sync-orphans.ts', expr: 'key', why: P },
   { file: 'src/core/heal-audit.ts', expr: 'key', why: P },
+  { file: 'src/core/people/candidates.ts', expr: 'key', why: P },
   { file: 'src/commands/decide/probe-query.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/keyword-plan.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/sync-config-keys.ts', expr: 'key', why: P },

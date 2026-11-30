@@ -12,18 +12,21 @@ import { validateSlug } from '../../utils.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { PAGE_ROWS_CALLER, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
 const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted', 'excludePrivate', 'resolveAlias', 'requireUnambiguous',
   'requireLiveSource', 'preserveExactIdentity'] as const;
 
 /**
  * The store scope of a page read: `excludePrivate` becomes the page policy (`privatePagesFilterForCaller('p')`, with the
- * caller's reader identity and private-readable grant), under which a hidden page reads as missing.
+ * caller's reader identity and private-readable grant), under which a hidden page reads as missing. `getPage` and
+ * `listPages` pass `PAGE_ROWS_CALLER`, the opt-in of the shadow-compared page reads (private-provenance.ts): they also
+ * serve a remote caller's plain record on an unrestricted brain and refuse every other caller by name.
  */
-function pageScope(member: string, opts: object | undefined, allowed: readonly string[], ignored: readonly string[] = []): Record<string, unknown> {
+function pageScope(member: string, opts: object | undefined, allowed: readonly string[], ignored: readonly string[] = [],
+  policyOpts: PagePolicyOpts = { callerReaders: true }): Record<string, unknown> {
   const scope = takeOptions(member, opts, allowed, ignored);
-  if ('excludePrivate' in scope) scope.excludePrivate = storePagePolicy(member, scope.excludePrivate, { callerReaders: true }) ?? null;
+  if ('excludePrivate' in scope) scope.excludePrivate = storePagePolicy(member, scope.excludePrivate, policyOpts) ?? null;
   return scope;
 }
 
@@ -34,15 +37,26 @@ export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOpt
 };
 
 /**
- * `readPolicyOpts` (get_write_attribution) also passes `requireSafeChunks` and `takesHoldersAllowList`. The SQL page
- * read (page-state/snapshot.ts) reads neither: they fence chunk and take reads, not the page row. The store ignores
- * them too.
+/**
+ * `getPage` reads the snapshot (pglite-engine.ts `getPage` → page-state/snapshot.ts). `excludePrivate` is the page
+ * policy the snapshot SQL adds (`privatePagesFilterForCaller('p')`); a caller whose policy is wider than the store's
+ * refuses (private-provenance.ts). `readPolicyOpts` (get_write_attribution) also passes `requireSafeChunks` and
+ * `takesHoldersAllowList`; the SQL page read reads neither (they fence chunk and take reads, not the page row), and the
+ * store ignores them too. The snapshot's withdrawals and the source's `*` purges are overlaid on the text as PGLite
+ * does (snapshot-overlay.ts), but a read under `excludePrivate` still refuses (`withdrawal_overlay`) when the snapshot
+ * names either: the shadow compares that read against a primary the store's ledger rows may not match. A read without
+ * `excludePrivate` returns the overlaid text.
  */
 const GET_PAGE_UNREAD = ['requireSafeChunks', 'takesHoldersAllowList'] as const;
 
 export const getPage: StoreMember<[slug: string, opts?: GetPageOpts], Page | null> = async (brain, slug, opts) => {
-  const scope = pageScope('getPage', opts, READ_SCOPE, GET_PAGE_UNREAD);
+  const scope = pageScope('getPage', opts, READ_SCOPE, GET_PAGE_UNREAD, PAGE_ROWS_CALLER);
+  const excludePrivate = (scope.excludePrivate ?? undefined) as StorePrivacyPolicy | undefined;
+  await refuseUnmodelledLineage(brain, 'getPage', excludePrivate, { slug });
   const snapshot: StoreSnapshot | null = await storeCall({ member: 'getPage', slug }, () => brain.readPageSnapshot(slug, scope));
+  if (excludePrivate && snapshot !== null && ((snapshot.withdrawals ?? []).length > 0 || (snapshot.globalPurges?.count ?? 0) > 0)) {
+    refuseMember('getPage', 'excludePrivate on a page with withdrawals or purges: the shadow does not compare the overlaid text', 'withdrawal_overlay');
+  }
   return snapshot === null ? null : (await overlayStoreSnapshot(storeNormalizer(brain), { ...snapshot, page: toGetPage(snapshot.page) })).page;
 };
 
@@ -119,8 +133,11 @@ function listColumns(page: Page, keepFrontmatter = false): Page {
 
 export const listPages: StoreMember<[filters?: PageFilters], Page[]> = async (brain, filters) => {
   // The store reads whole pages; `listColumnsOnly` keeps PGLite's list projection of each (listColumns), and `omitBodies`
-  // (#10302, household scans) the same projection with the frontmatter kept.
-  const { listColumnsOnly, omitBodies, ...options } = pageScope('listPages', filters, LIST_FILTERS);
+  // (#10302, household scans) the same projection with the frontmatter kept. `excludePrivate` is the page policy of
+  // engine-sql/pages.ts (`privatePagesFilterForCaller('p')`); a caller whose policy is wider than the store's refuses
+  // (private-provenance.ts).
+  const { listColumnsOnly, omitBodies, ...options } = pageScope('listPages', filters, LIST_FILTERS, [], PAGE_ROWS_CALLER);
+  await refuseUnmodelledLineage(brain, 'listPages', (options.excludePrivate ?? undefined) as StorePrivacyPolicy | undefined);
   const pages: Page[] = await storeCall({ member: 'listPages' }, () => brain.listPages(options));
   return pages.map((page) => (listColumnsOnly === true ? listColumns(toListPage(page))
     : omitBodies === true ? listColumns(toListPage(page), true) : toListPage(page)));

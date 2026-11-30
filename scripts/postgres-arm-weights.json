@@ -1457,8 +1457,6 @@
   "test/engine-parity/backlinks-hidden-target.test.ts": 7102,
   "test/oauth-refresh-grace-9364.test.ts": 5999,
   "test/large-pages/segmented-get-cross-cut-withdrawal.test.ts": 25130,
-  "test/belief-ledger-restore.test.ts": 146022,
-  "test/cli-page-writes.test.ts": 190783,
   "test/conversation-facts-soft-expire-10443.test.ts": 5546,
   "test/engine-parity/import-command.test.ts": 13403,
   "test/shared-skills-import-closure.test.ts": 121776

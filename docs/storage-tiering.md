@@ -328,6 +328,29 @@ snapshot is reflected. A later withdrawal does not rewrite an already-created
 historical export. Re-import is still subject to the current withdrawal ledger;
 do not restore an old database over committed withdrawal intent.
 
+Export writes no signed storage link it recognizes. A link whose query carries
+an expiring token or signature (a Supabase `/object/sign/` or image-transform
+link, absolute or relative, an S3, R2 or B2 presigned URL, a native B2
+`?Authorization=` link, a Google Cloud Storage, Azure SAS or CDN signed URL) is
+written as the object's stable reference instead: `supabase://<bucket>/<path>`,
+`s3://<bucket>/<key>` or `gs://<bucket>/<key>` (with its `versionId`,
+`generation` or Azure `snapshot` when the link pinned one), the form
+`gbrain files upload` records, or the link without its query string when no
+bucket can be read from it. A link that carries a percent-encoded signed link in
+its own query (an image proxy's `?url=`) loses its query too. A link ends at
+whitespace, a quote, an angle bracket, a bracket, `|` or `,`, and a trailing
+`.`, `,`, `;`, `:` or `!` stays outside it, so table cells and sentences keep
+their shape. Where a link has no clean end (a relative link, a parenthesis,
+bracket or backslash escape inside it, a JSON `\u0026`), only the value of each
+credential parameter is replaced, with `REDACTED`, and the rest stays as
+written. This covers page bodies, titles, tags, timelines, fact claims,
+frontmatter, `.raw` sidecar values and keys (two keys that come out the same
+get `~2`, `~3` and so on), and `gbrain profile export`. Export prints how many links it replaced. When someone
+needs to open the object, `gbrain files signed-url <path>` makes a fresh link.
+A fact claim rewritten this way reads differently from the stored claim, so if
+you forget that fact after exporting, importing that older export brings it
+back; export again after forgetting facts.
+
 All planned paths are staged privately before destination publication. Duplicate
 slugs across sources, same-source aliases, case/Unicode aliases, page/sidecar and
 file-prefix conflicts refuse without publishing files. Export sources separately

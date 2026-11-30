@@ -1,5 +1,5 @@
 /**
- * The synthetic household (agent platform plan, H1): invented people and 40 household records, written through
+ * The synthetic household (agent platform plan, H1): invented people and 41 household records, written through
  * household_add and household_mark, with the ranking a person computed by hand for AS_OF. No real household: every
  * name is invented (household-example). Used by test/household-*.test.ts and by scripts/synthetic-household.ts,
  * which seeds a fresh brain for W1's cross-harness check.
@@ -20,7 +20,7 @@ export const PEOPLE: Array<{ slug: string; role: 'adult' | 'child' | 'helper' | 
 
 export type AddCall = { kind: string; title: string } & Record<string, unknown>;
 
-/** The 40 household_add calls, in order. The comments carry the hand computation for AS_OF (window 7). */
+/** The 41 household_add calls, in order. The comments carry the hand computation for AS_OF (window 7). */
 export const RECORDS: AddCall[] = [
   // In the due window. score = state (overdue 50, at_risk 30, upcoming 10) - min(days_left, 14) + kind weight.
   { kind: 'bill', title: 'Water bill', due: '2026-11-28', recurs: 'monthly', amount: 60, currency: 'USD' }, // -3 overdue: 50+3+6 = 59
@@ -61,6 +61,7 @@ export const RECORDS: AddCall[] = [
   { kind: 'credit', title: 'Airline voucher', due: '2027-06-30' }, // ok
   { kind: 'credit', title: 'Gift card', due: '2027-12-31' }, // ok
   { kind: 'bill', title: 'Streaming plan', due: '2026-12-20', recurs: 'monthly' }, // ok
+  { kind: 'renewal', title: 'Music service', cancel_by: '2026-12-28', renews_on: '2026-12-29', recurs: 'yearly', amount: 120, currency: 'USD' }, // 27 (lead 7): ok
   { kind: 'deadline', title: 'Old form', due: '2026-11-01' }, // submitted below: done, ok
   { kind: 'supply', title: 'Old supply', cadence: '30d', last_done: '2026-10-01' }, // archived below: left out
   { kind: 'birthday', title: 'Old birthday', on: '01-05' }, // archived below: left out
@@ -82,10 +83,10 @@ export const EXPECTED_DUE = [
   'Water bill', 'Permission slip', 'Field trip form', 'Electric bill', 'Winter boots return', 'Internet bill', 'Milk', 'Coffee beans',
   'Library books', 'Dog food', 'Car service', 'Bob birthday', 'Store credit', 'Dentist cleaning', 'Alice birthday', 'Toothpaste',
 ];
-export const EXPECTED_COUNTS = { overdue: 2, at_risk: 12, upcoming: 2, ok: 21, unknown: 1, invalid: 0 };
+export const EXPECTED_COUNTS = { overdue: 2, at_risk: 12, upcoming: 2, ok: 22, unknown: 1, invalid: 0 };
 /** Records that stay adults only: money, returns and everything about the child. */
 export const ADULTS_ONLY = ['Water bill', 'Field trip form', 'Electric bill', 'Winter boots return', 'Internet bill', 'Store credit', 'Gym membership', 'Rent',
-  'Phone bill', 'Insurance', 'Robin birthday', 'Robin checkup', 'Lamp return', 'Airline voucher', 'Gift card', 'Streaming plan'];
+  'Phone bill', 'Insurance', 'Robin birthday', 'Robin checkup', 'Lamp return', 'Airline voucher', 'Gift card', 'Streaming plan', 'Music service'];
 
 export type Call = (op: string, params: Record<string, unknown>) => Promise<any>;
 

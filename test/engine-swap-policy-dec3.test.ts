@@ -35,7 +35,7 @@ function doc(startedAt: string, now: Date): ShadowStatus {
   };
 }
 const criterion1 = (d: ShadowStatus, now: Date, brainId: string | null) =>
-  evaluateReadiness(d, now, policyInForce(READINESS_POLICY, brainId, now).policy).criteria.find(c => c.n === 1)!;
+  evaluateReadiness(d, now, policyInForce(READINESS_POLICY, brainId, now, { managed: false })).criteria.find(c => c.n === 1)!;
 
 describe('the opt-in short shadow: 2 days for every opt-in brain until the end of Dec 13 PST', () => {
   test('the shipped override is the B1 ruling: 2 days for every opt-in brain until the end of Dec 13 PST', () => {
@@ -50,7 +50,7 @@ describe('the opt-in short shadow: 2 days for every opt-in brain until the end o
   test('a brain that is not the owner\'s gets 2 days too, and so does a brain with no persistence identity', () => {
     const now = new Date('2026-12-03T17:00:00Z');
     for (const id of [OWNER, ANOTHER, null]) {
-      const p = policyInForce(READINESS_POLICY, id, now);
+      const p = policyInForce(READINESS_POLICY, id, now, { managed: false });
       expect({ id, applies: p.override?.applies, days: p.policy.shadow_min }).toEqual({ id, applies: true, days: { kind: 'days', days: 2, expires: END_OF_DEC_13_PST } });
       expect(p.text).toContain('2 days');
     }
@@ -64,8 +64,8 @@ describe('the opt-in short shadow: 2 days for every opt-in brain until the end o
   test('the override ends at the end of Dec 13 PST: 14 days stand from that instant on', () => {
     const last = new Date(Date.parse(END_OF_DEC_13_PST) - 1);
     const after = new Date(END_OF_DEC_13_PST);
-    expect(policyInForce(READINESS_POLICY, ANOTHER, last).override?.applies).toBe(true);
-    const p = policyInForce(READINESS_POLICY, ANOTHER, after);
+    expect(policyInForce(READINESS_POLICY, ANOTHER, last, { managed: false }).override?.applies).toBe(true);
+    const p = policyInForce(READINESS_POLICY, ANOTHER, after, { managed: false });
     expect(p.override).toMatchObject({ applies: false, why: 'expired' });
     // Three days in the epoch pass at the last instant of Dec 13 PST and fail one millisecond later, against 14 days.
     const three = new Date(Date.parse(END_OF_DEC_13_PST) - 3 * 86_400_000).toISOString();
@@ -74,7 +74,7 @@ describe('the opt-in short shadow: 2 days for every opt-in brain until the end o
     expect(late.state).toBe('fail');
     expect(late.detail).toContain('of 14 days');
     // Late on Dec 13 PST (still Dec 13 locally, already Dec 14 in UTC) the override still applies.
-    expect(policyInForce(READINESS_POLICY, ANOTHER, new Date('2026-12-14T07:30:00Z')).override?.applies).toBe(true);
+    expect(policyInForce(READINESS_POLICY, ANOTHER, new Date('2026-12-14T07:30:00Z'), { managed: false }).override?.applies).toBe(true);
   });
 
   test('every other criterion still gates: a 3-day epoch with a lagging follower fails criterion 1', () => {
@@ -82,7 +82,7 @@ describe('the opt-in short shadow: 2 days for every opt-in brain until the end o
     const d = doc('2026-12-01T00:00:00Z', now);
     d.follower!.lag_ms_p99_epoch = 90_000;
     expect(criterion1(d, now, ANOTHER).state).toBe('fail');
-    expect(evaluateReadiness(d, now, policyInForce(READINESS_POLICY, ANOTHER, now).policy).verdict).toBe('NOT READY');
+    expect(evaluateReadiness(d, now, policyInForce(READINESS_POLICY, ANOTHER, now, { managed: false })).verdict).toBe('NOT READY');
   });
 });
 

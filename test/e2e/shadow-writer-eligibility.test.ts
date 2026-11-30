@@ -359,7 +359,7 @@ d('writer observations on Postgres', () => {
     const comparable = Math.max(100, Math.round(14 * (10 * days) / Math.min(14, Math.max(1, Math.ceil((AT.getTime() - firstSeen.getTime()) / 86_400_000)))));
     const doc = { write_comparisons: { state: 'measured', sample_rate: 1, comparable, unexplained_difference: 0, uncomparable: 0, capability_missing: 0,
       qualifying_writes: { by_day, first_seen: firstSeen.toISOString() } }, eligibility: ev } as unknown as ShadowStatus;
-    return evaluateReadiness(doc, AT, policyInForce(READINESS_POLICY, null, AT).policy).criteria.find(c => c.n === 5)!;
+    return evaluateReadiness(doc, AT, policyInForce(READINESS_POLICY, null, AT, { managed: false })).criteria.find(c => c.n === 5)!;
   };
 
   test('an old writer the evidence names is not an unclaimed one: once this version counted after it, the write bar opens', async () => {

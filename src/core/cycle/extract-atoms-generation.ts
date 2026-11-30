@@ -26,10 +26,10 @@ import { relativeEscapesRoot } from '../path-confine.ts';
  * additively, stays provisional (`pending:<hash>`) and retires nothing. A held result changes nothing and is logged.
  */
 export async function publishUnmanagedAtoms(engine: BrainEngine, sourceId: string, item: ExtractAtomsItem, atoms: ReadonlyArray<{ slug: string; content: string }>,
-  links: LinkBatchInput[], opts: { partial: boolean; runId: string; originLabel: string }) {
+  links: LinkBatchInput[], opts: { partial: boolean; runId: string; originLabel: string; embed?: boolean }) {
   const { key, context, locator } = atomGenerationOrigin(sourceId, item);
   context.links = links;
-  context.embed = isAvailable('embedding');
+  context.embed = opts.embed !== false && isAvailable('embedding'); // #9820: a batch pickup spends nothing new; the embedding backfill embeds its atoms
   const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: atoms.map(atom => markdownItem(atom.slug, atom.content)),
     input: { pin: atomInputPin(item), size: Buffer.byteLength(item.content) }, partial: opts.partial, context, runId: opts.runId, locator });
   for (const complete of context.postCommit ?? []) {

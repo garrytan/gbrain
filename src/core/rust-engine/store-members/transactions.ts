@@ -26,6 +26,7 @@ import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
 import { validateSlug } from '../../utils.ts';
 import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
+import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, type CloneCalls } from '../clone-calls.ts';
 import { capabilityMissing } from '../errors.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { RustStore, StoreBrain } from '../store.ts';
@@ -164,17 +165,21 @@ interface BoundEngine extends RustEngine {
   _heldPageKeys: HeldPageKeys | null;
   /** Serializes the savepoints opened on this clone, so sibling savepoints never interleave on the layer stack. */
   _savepoints: Promise<unknown>;
+  /** Nested transactions started on this clone that have not settled, counted from the call (before their savepoint opens). */
+  _nestedPending: { count: number };
+  /** The served calls made on this clone (rust-engine/clone-calls.ts). */
+  _cloneCalls: CloneCalls;
 }
 
 /** A clone of `parent` whose served members run on the transaction's store handle. */
 function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: HeldPageKeys): BoundEngine {
-  // The shadow seed and a store snapshot copy into or out of the engine's own store, never through a transaction's handle.
+  // The shadow seed, a store snapshot, the restore members and the engine swap work on the engine's own store, never through a transaction's handle.
   const refuseSeed = (member: string) => async (): Promise<never> => { throw capabilityMissing('transactions', member); };
   const store: RustStore = {
     brain: scope.brain, close: async () => undefined,
     importRelation: refuseSeed('importRelation'), replaceRelationRows: refuseSeed('replaceRelationRows'), replaceInterval: refuseSeed('replaceInterval'),
     relationDigest: refuseSeed('relationDigest'), relationEntries: refuseSeed('relationEntries'), allocatorCheck: refuseSeed('allocatorCheck'), allocatorAdvance: refuseSeed('allocatorAdvance'),
-    factFingerprints: refuseSeed('factFingerprints'), seedPlan: refuseSeed('seedPlan'),
+    factFingerprints: refuseSeed('factFingerprints'), seedPlan: refuseSeed('seedPlan'), holdOwnerOnly: refuseSeed('holdOwnerOnly'),
     // A snapshot copies the whole store at one committed generation, so it never runs through a transaction's handle either.
     snapshotTo: refuseSeed('snapshotTo'), snapshotCancel: () => { throw capabilityMissing('transactions', 'snapshotCancel'); },
     // The restore census and quarantine run on the restored store's own handle (gbrain backup restore), never inside a transaction.
@@ -186,6 +191,8 @@ function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: Held
     _txScope: { value: scope, writable: false, enumerable: false },
     _heldPageKeys: { value: held, writable: false, enumerable: false },
     _savepoints: { value: Promise.resolve(), writable: true, enumerable: false },
+    _nestedPending: { value: { count: 0 }, writable: false, enumerable: false },
+    _cloneCalls: { value: newCloneCalls(), writable: false, enumerable: false },
     openStore: {
       value(member: string): RustStore {
         if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member });
@@ -209,17 +216,32 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
   engine._savepoints = new Promise<void>((resolve) => { finished = resolve; });
   // Counted from the call, its wait for a sibling included: the transaction never commits while it is pending.
   scope.pendingChildren++;
+  const siblings = engine._nestedPending;
+  siblings.count++;
   try {
     await previous.catch(() => undefined);
+    if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
+    // A write that started on this clone before this call must not land inside the savepoint (clone-calls.ts).
+    await cloneWritesSettled(engine);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     const settings = new Map(scope.settings);
     const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
     const depth: number = await storeCall({ member: 'transaction' }, () => brain.savepoint());
     return await withHeldPageKeys(engine._heldPageKeys, async (held) => {
+      const inner = boundEngine(engine, scope, held);
+      // A nested transaction `fn` started and left unsettled may not have opened its savepoint yet, so neither the
+      // rollback nor the release below sees it: it would open later, outside this savepoint, and its writes would commit
+      // with the transaction. The transaction must not commit then, as when the store refuses the rollback or release.
+      const leftPending = () => {
+        if (inner._nestedPending.count > 0) scope.savepointRollbackFailed ??= new Error('a nested transaction was still pending when its parent ended');
+      };
       let value: T;
       try {
-        value = await fn(asEngine(boundEngine(engine, scope, held)));
+        value = await fn(asEngine(inner));
       } catch (error) {
+        leftPending();
+        // A call `fn` made and left pending ends inside this savepoint, so the rollback drops its writes.
+        await settleLeftCalls(scope, inner);
         try {
           await brain.rollbackSavepoint(depth);
         } catch (rollbackError) {
@@ -227,12 +249,17 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
           // still in the transaction, so it must not commit. The caller still gets the original error.
           scope.savepointRollbackFailed ??= rollbackError;
         }
-        // ROLLBACK TO SAVEPOINT restores the settings too; a name first set inside reads '' (its placeholder stays).
+        // ROLLBACK TO SAVEPOINT restores the settings too; a name first set inside reads '' (its placeholder stays), and a
+        // name never set still reads null. A restore the store refuses leaves the savepoint's trust in the transaction,
+        // so the transaction must not commit.
         scope.settings.clear();
         for (const [name, kept] of settings) scope.settings.set(name, kept);
-        await brain.applyWriteTrust([...TRUST_SETTINGS], trust.map((value) => value ?? '')).catch(() => undefined);
+        await restoreWriteTrust(brain, trust).catch((restoreError: unknown) => { scope.savepointRollbackFailed ??= restoreError; });
         throw error;
       }
+      leftPending();
+      // A call `fn` made and left pending ends inside this savepoint, so the release keeps its writes.
+      await settleLeftCalls(scope, inner);
       try {
         await storeCall({ member: 'transaction' }, () => brain.releaseSavepoint(depth));
       } catch (releaseError) {
@@ -245,8 +272,30 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     });
   } finally {
     scope.pendingChildren--;
+    siblings.count--;
     finished();
   }
+}
+
+/**
+ * Waits for the calls a nested transaction's callback left pending on its clone before its savepoint ends, unless the
+ * whole transaction already must roll back (`savepointRollbackFailed`): then nothing it holds can commit, and a call
+ * queued behind a nested transaction that never ends would otherwise keep the transaction from ever ending.
+ */
+async function settleLeftCalls(scope: RustTransactionScope, inner: BoundEngine): Promise<void> {
+  if (scope.savepointRollbackFailed === undefined) await cloneCallsSettled(inner);
+}
+
+/**
+ * Writes back the trust settings a savepoint rollback must restore: each name whose value changed since `saved` was
+ * read. A name set before gets its value back; a name first set inside gets '' (Postgres keeps its placeholder); a name
+ * still unset is left alone, so it reads null.
+ */
+async function restoreWriteTrust(brain: StoreBrain, saved: ReadonlyArray<string | null>): Promise<void> {
+  const names = [...TRUST_SETTINGS];
+  const now: Array<string | null> = await brain.readWriteTrust(names);
+  const changed = names.flatMap((name, index) => ((now[index] ?? null) === (saved[index] ?? null) ? [] : [[name, saved[index] ?? ''] as const]));
+  if (changed.length) await brain.applyWriteTrust(changed.map(([name]) => name), changed.map(([, value]) => value));
 }
 
 export const transaction = async function transaction<T>(this: RustEngine, brain: StoreBrain, fn: TransactionFn<T>, opts?: TransactionOptions): Promise<T> {

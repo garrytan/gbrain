@@ -1021,6 +1021,40 @@
     }
   },
   {
+    "name": "correct",
+    "description": "Only when the user corrects a wrong fact or asks for a standing rule: saves the rule and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Anything else to save: call remember. Branch on state and next.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "rule": {
+          "type": "string",
+          "description": "The rule, in the user's words."
+        },
+        "fact_id": {
+          "type": "string",
+          "description": "The wrong fact."
+        },
+        "corrected_fact": {
+          "type": "string",
+          "description": "The right fact."
+        },
+        "entity": {
+          "type": "string",
+          "description": "Subject slug."
+        },
+        "receipt_id": {
+          "type": "string",
+          "description": "Alone: that receipt's status."
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "title": "correct",
+      "idempotentHint": true
+    }
+  },
+  {
     "name": "cancel_job",
     "description": "Cancel a waiting, active or delayed job you may manage. Needs admin scope.",
     "inputSchema": {
@@ -1179,7 +1213,7 @@
         },
         "query": {
           "type": "string",
-          "description": "Also search pages (results[])."
+          "description": "Search pages and rank facts."
         },
         "budget_tokens": {
           "type": "number",
@@ -1281,6 +1315,52 @@
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": true
+    }
+  },
+  {
+    "name": "household_due",
+    "description": "Household items overdue, at risk or coming up (bills, supplies, birthdays, school dates, returns, credits), ranked, each with a reason, its slug and a proposed action. Every action needs the user's yes: never buy, pay, book, call or send without it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "window_days": {
+          "type": "number",
+          "description": "Days ahead (default 7)."
+        },
+        "kinds": {
+          "type": "array",
+          "description": "Only these kinds.",
+          "items": {
+            "type": "string",
+            "enum": [
+              "supply",
+              "birthday",
+              "bill",
+              "deadline",
+              "appointment",
+              "return",
+              "credit"
+            ]
+          }
+        },
+        "include": {
+          "type": "string",
+          "description": "Default due.",
+          "enum": [
+            "at_risk",
+            "due",
+            "all"
+          ]
+        },
+        "as_of": {
+          "type": "string",
+          "description": "YYYY-MM-DD (default today)."
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "readOnlyHint": true
     }
   },
   {
