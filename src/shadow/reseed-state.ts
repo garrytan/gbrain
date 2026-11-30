@@ -21,7 +21,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, writeFile
 import { join } from 'node:path';
 import { shellQuote, type Action } from '../core/agent-output.ts';
 import { flushDirectory, flushFile } from '../core/fs-durable.ts';
-import { readSeedRecord, seedRecordPath } from './seed.ts';
+import { readSeedRecord, SEED_RECORD_UNREADABLE_STEP, seedRecordPath } from './seed.ts';
 import { readShadowState, writeSampleRate } from './state.ts';
 
 export const RESEED_COMMAND = 'gbrain engine shadow reseed';
@@ -68,7 +68,7 @@ export interface Facts {
 }
 
 /** Why there is no plan to run: `suggestion` is the prose next step (its commands rendered by shellQuote from argv), `fix` the structured one. */
-export type RefusalFound = { reason: 'no_seed' | 'partial_store' | 'store_symlink' | 'seed_store_missing'; message: string; suggestion: string; fix: Action };
+export type RefusalFound = { reason: 'no_seed' | 'partial_store' | 'store_symlink' | 'seed_store_missing' | 'seed_record_unreadable'; message: string; suggestion: string; fix: Action };
 export type Found = { ok: true; facts: Facts } | ({ ok: false } & RefusalFound);
 
 /** `$GBRAIN_HOME/.gbrain/shadow/<brain>/...`: the shadow code never shows an absolute path of the machine. */
@@ -166,11 +166,8 @@ const noSeed = (key: string): RefusalFound => {
   };
 };
 
-function partial(key: string, dir: string): RefusalFound {
-  const unreadable = existsSync(seedRecordPath(dir));
-  const message = unreadable
-    ? `seed.json in ${shown(key)} cannot be read, so this is not a finished seed`
-    : `the Rust store in ${shown(key)} has no seed.json, so it is a partial seed that never finished`;
+function partial(key: string): RefusalFound {
+  const message = `the Rust store in ${shown(key)} has no seed.json, so it is a partial seed that never finished`;
   return {
     reason: 'partial_store', message,
     suggestion: `${shown(key)} was left by a seed that stopped. Run ${shellQuote(RESTART_ARGV)} (add --budget-minutes <n> to raise the time limit), then run ${shellQuote(PLAN_ARGV)}.`,
@@ -178,6 +175,17 @@ function partial(key: string, dir: string): RefusalFound {
       consent: ['destructive'],
       then: userStep(PLAN_ARGV, 'Prints the reseed plan once the seed has finished; writes nothing.', 'Then ask for the reseed plan.', { actor: 'agent' }),
     }),
+  };
+}
+
+/** seed.json exists and cannot be read: `seed --restart` refuses a layout with a seed.json, so a restart is not the way out. */
+function unreadableRefusal(key: string): RefusalFound {
+  const message = `seed.json in ${shown(key)} cannot be read, so this is not a finished seed`;
+  return {
+    reason: 'seed_record_unreadable', message,
+    suggestion: `${SEED_RECORD_UNREADABLE_STEP} The shadow directory is ${shown(key)}. Nothing is changed until then.`,
+    fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, docs: DOCS, why: message,
+      user_message: `The seed record (seed.json) in the shadow directory cannot be read. Can you restore it from a backup, or move both store/ and seed.json out of the shadow directory yourself (the store is kept, never deleted) and then run gbrain engine shadow seed? Nothing was changed.` },
   };
 }
 
@@ -214,7 +222,10 @@ export function gather(brain: { key: string; dir: string }): Found {
     return { ok: true, facts: { phase, oldSeedId: journal.old_seed_id, newSeedId, shadowWasOn: journal.shadow_was_on, settings: journal.settings, journal } };
   }
   const seed = readSeedRecord(brain.dir);
-  if (!seed) return { ok: false, ...(existsSync(join(brain.dir, 'store')) || existsSync(seedRecordPath(brain.dir)) ? partial(brain.key, brain.dir) : noSeed(brain.key)) };
+  if (!seed) {
+    if (existsSync(seedRecordPath(brain.dir))) return { ok: false, ...unreadableRefusal(brain.key) };
+    return { ok: false, ...(existsSync(join(brain.dir, 'store')) ? partial(brain.key) : noSeed(brain.key)) };
+  }
   const link = symlinkIn(brain.dir);
   if (link) return { ok: false, ...linkRefusal(brain.key, link) };
   const settings = state ? { sample_rate: state.sample_rate, write_sample_rate: writeSampleRate(state), queue_bound: state.queue_bound } : null;

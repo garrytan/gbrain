@@ -110,6 +110,9 @@ export interface SeedRecord {
 
 export const RESEED_STEPS = 'gbrain engine shadow reseed --plan (it prints the steps and a plan_hash), then gbrain engine shadow reseed --yes --expect <plan_hash> (the old store is moved aside, never deleted, and shadow mode is turned on again if it was on)';
 
+/** What to do when seed.json exists and cannot be read: nothing deletes the store, and neither `seed --restart` nor `reseed` can act on it. */
+export const SEED_RECORD_UNREADABLE_STEP = 'Restore seed.json from a backup, or move both store/ and seed.json out of the shadow directory yourself (the store is kept, never deleted), then run gbrain engine shadow seed.';
+
 export interface SeedOptions {
   primaryEngine: string;
   /** The storage mode the caller read before the snapshot; recorded in `seed.json` as is. */

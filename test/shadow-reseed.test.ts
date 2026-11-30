@@ -187,6 +187,31 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
     }, { seed: false });
   });
 
+  test('a seed.json that cannot be read is refused with its own reason, and neither it nor seed --restart sends the user to the other', async () => {
+    await inCase(async c => {
+      writeFileSync(join(c.dir, 'seed.json'), '{ not json');
+      const before = snapshot(c.dir);
+      expect(await c.run(['reseed', '--plan', '--json'])).toBe(1);
+      const text = c.err.join('\n');
+      const env = JSON.parse(c.out.join('\n')) as { reason: string; suggestion: string; fix?: { argv?: string[]; user_message?: string } };
+      expect(env.reason).toBe('seed_record_unreadable');
+      expect(text).toContain('seed_record_unreadable');
+      expect(text).not.toContain('partial_store');
+      expect(`${text}${JSON.stringify(env)}`).not.toContain('--restart');
+      expect(env.suggestion).toContain('backup');
+      expect(env.suggestion).toContain('gbrain engine shadow seed');
+      expect(snapshot(c.dir)).toEqual(before);
+      // seed --restart refuses this layout too, and its text points at the same manual step, not back at the reseed.
+      c.err.length = 0;
+      expect(await c.run(['seed', '--restart'])).toBe(1);
+      const restart = c.err.join('\n');
+      expect(restart).toContain('seed.json');
+      expect(restart).toContain('backup');
+      expect(restart).not.toContain('reseed --plan');
+      expect(snapshot(c.dir)).toEqual(before);
+    });
+  });
+
   test('a store another process holds refuses with store_held when shadow mode is off, before anything moves', async () => {
     await inCase(async c => {
       const before = snapshot(c.dir);

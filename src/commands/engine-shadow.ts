@@ -28,7 +28,7 @@ import { renderEvidenceStatus } from '../shadow/evidence.ts';
 import { renderFollowStatus } from '../shadow/follow-status.ts';
 import { readManagedStorage, storageLine, type ManagedStorageRecord } from '../shadow/managed-gate.ts';
 import {
-  DEFAULT_SEED_BATCH_ROWS, DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, RESEED_STEPS, runSeed, SEED_BUDGET_ENV, seedRecordPath,
+  DEFAULT_SEED_BATCH_ROWS, DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, RESEED_STEPS, runSeed, SEED_BUDGET_ENV, SEED_RECORD_UNREADABLE_STEP, seedRecordPath,
   SeedBudgetError, writeSeedRecord, type SeedRecord, type SeedTarget,
 } from '../shadow/seed.ts';
 import { SeedReadsLimitedError } from '../shadow/seed-reads.ts';
@@ -709,6 +709,11 @@ async function seed(
   const existing = readSeedRecord(brain.dir);
   // --restart deletes a store, so any seed.json blocks it, even one this build cannot read (damaged, or from a newer release).
   const marker = existing !== null || (opts.restart && existsSync(seedRecordPath(brain.dir)));
+  if (existing === null && marker) {
+    // A seed.json this build cannot read: neither this command nor a reseed can act on it, so the way out is the user's.
+    err(`engine shadow: seed.json exists in the shadow directory and cannot be read. ${SEED_RECORD_UNREADABLE_STEP} Nothing was changed.`);
+    return 1;
+  }
   if (opts.reseed || marker) {
     const restartNote = opts.restart && marker ? '--restart only clears a partial store that a stopped seed left; this seed finished (seed.json exists). ' : '';
     err(`engine shadow: ${existing ? `already seeded (${existing.seed_id}, finished ${existing.finished_at}). ` : ''}${restartNote}${RESEED_STEP}`);
