@@ -414,6 +414,54 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
+    // A fact written straight to the primary, behind the follower, leaves coverage valid while the store lacks it. A full pass
+    // finds its interval different, then the fact check fails before the follow child runs it, so the child cannot say the
+    // stale facts are not covered: only the reconciler can.
+    test('a full pass whose fact check cannot read the primary\'s fingerprints takes coverage away until a later full pass repairs and checks the fact', async () => {
+      const r = await rig();
+      try {
+        await ctx.primary().insertFact({ fact: 'Hugo files expenses biweekly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const refusing = spyOn(fingerprints, 'sqlFingerprints').mockRejectedValue(Object.assign(new Error('refused'), { code: 'fp_read_refused' }));
+        try {
+          expect((await r.reconciler.run('full')).error).toBe('fact_fingerprint:fp_read_refused');
+        } finally { refusing.mockRestore(); }
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(again.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a full pass whose fact check call times out before the child answers takes coverage away until a later full pass repairs and checks the fact', async () => {
+      const r = await rig();
+      try {
+        await ctx.primary().insertFact({ fact: 'Iris renews licences yearly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        try {
+          // The call never reaches the child, as a call the supervisor gave up on after its timeout.
+          const timingOut = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+            if (method === 'factCheck') throw new Error('timeout');
+            return r.rpc<T>(method, args);
+          };
+          const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: timingOut, follower: r.follower }).run('full');
+          expect(lost.error).toBe('fact_fingerprint:failed');
+        } finally { await base.close(); }
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(again.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
     test('a primary that gains the fingerprint functions while the reconciler runs has the next facts it repairs checked', async () => {
       const dirtied: string[] = [];
       const r = await rig({ dirty: (relation) => dirtied.push(relation) });
