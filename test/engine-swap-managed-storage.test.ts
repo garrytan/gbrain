@@ -12,7 +12,7 @@
  * The epoch re-check (docs/guides/engine-swap.md#evidence_epoch_changed): (1) protects the swap gate from a false READY
  * judged on a superseded evidence epoch, on a brain whose managed storage turned on after the last storage-mode check,
  * or on an older status than one the plan read. (2) Fails when a new epoch that opens during the last storage-mode check
- * still gives a plan, when any awaited read follows that check (managed storage turned on during it gets the 5-day
+ * still gives a plan, when any awaited read follows that check (managed storage turned on during it gets the 2-day
  * minimum), or when a later same-epoch status the plan read is dropped for an earlier one. (3) No existing test
  * changes the epoch or the storage mode between the status read and the verdict. (4) The epoch opens and managed
  * storage turns on inside the brain's own queries (the engine's executeRaw), so the order is the real one.
@@ -166,7 +166,7 @@ describe(`engine swap refuses a brain that uses managed storage (${kind})`, () =
   });
 
   // The plan waits up to a minute for settled shadow status after its first storage-mode check. Managed storage turned
-  // on during that wait must still refuse: the 5-day minimum is never granted from the check made before the wait.
+  // on during that wait must still refuse: the 2-day minimum is never granted from the check made before the wait.
   test('managed storage turned on during the settled-status wait is refused with managed_storage', async () => {
     const run = await swapPlan(engine, true, () => engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
     expect(run.statusReads).toBe(1);

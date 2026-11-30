@@ -86,6 +86,8 @@ export interface StageResult {
   decision_id?: string; write_mode?: ArchiveRunResult['write_mode']; sessions_admitted: number; sessions_imported: number; days_written: number;
   days_unchanged: number; days_accepted: number; held: Array<{ harness: string; day: string; code: string }>;
   errors: Array<{ code: string; harness: string; day?: string }>; deferred_sessions: number; receipts: string[]; links: LinksEffect | null;
+  /** Conversation pages (every part) this stage wrote or found unchanged, so a recall check can tell this import's sessions from older ones. */
+  slugs: string[];
   budget: { budget_ms: number; used_ms: number; stopped_at_deadline: boolean }; lock_retries: number; resume?: Action;
 }
 
@@ -400,7 +402,7 @@ async function importStage(engine: BrainEngine, opts: RunHistoryOpts, s: {
   const base: StageResult = {
     version: 1, stage, status: 'nothing_found', exit: 0, source_id: sourceId, from: window.from, to: window.to, preview_id: window.preview_id,
     ...(decisionId ? { decision_id: decisionId } : {}), sessions_admitted: files.length, sessions_imported: 0, days_written: 0, days_unchanged: 0,
-    days_accepted: 0, held: [], errors: [], deferred_sessions: 0, receipts: [], links: null,
+    days_accepted: 0, held: [], errors: [], deferred_sessions: 0, receipts: [], links: null, slugs: [],
     budget: { budget_ms: opts.budgetMs ?? Math.max(0, opts.deadlineAtMs - started), used_ms: 0, stopped_at_deadline: false }, lock_retries: 0,
   };
   if (!files.length) {
@@ -429,6 +431,8 @@ async function importStage(engine: BrainEngine, opts: RunHistoryOpts, s: {
     if (d.status === 'held') base.held.push({ harness: d.harness, day: d.day, code: d.code ?? 'held' });
   }
   base.write_mode = run.write_mode;
+  base.slugs = [...new Set(run.days.filter(d => d.harness !== 'index' && d.slug && (d.status === 'written' || d.status === 'unchanged' || d.status === 'kept'))
+    .flatMap(d => [d.slug!, ...Array.from({ length: Math.max(0, (d.parts ?? 1) - 1) }, (_, i) => d.slug + '-p' + (i + 2))]))];
   base.days_written = run.written;
   base.days_unchanged = run.unchanged;
   base.days_accepted = run.accepted;
@@ -475,7 +479,7 @@ function consumedResult(claim: Extract<DecisionClaim, { kind: 'consumed' }>, sou
   return {
     version: 1, stage: claim.stage, status: 'consumed', exit: 0, source_id: sourceId, from: r?.from ?? '', to: r?.to ?? '', preview_id: r?.preview_id ?? '', decision_id: id,
     sessions_admitted: 0, sessions_imported: r?.sessions_imported ?? 0, days_written: 0, days_unchanged: 0, days_accepted: 0, held: [], errors: [], deferred_sessions: 0,
-    receipts: [], links: null, budget: { budget_ms: 0, used_ms: 0, stopped_at_deadline: false }, lock_retries: 0,
+    receipts: [], links: null, slugs: [], budget: { budget_ms: 0, used_ms: 0, stopped_at_deadline: false }, lock_retries: 0,
   };
 }
 
@@ -518,7 +522,8 @@ async function linksEffect(engine: BrainEngine, run: ArchiveRunResult, opts: Run
 
 export type CardStatus = 'measured' | 'off' | 'unavailable';
 export interface CardRow { key: 'conversations' | 'harnesses' | 'projects' | 'links' | 'people' | 'companies'; value: number | null; status: CardStatus; reason?: string; by_harness?: Record<string, number> }
-export interface CardQuestion { text: string; harness: string; day: string; project?: string; cross_harness: boolean; from: 'decision_line' | 'title' }
+/** `query` is the words a session would search to answer the question (the decision topic, else the project); setup's recall check runs it. */
+export interface CardQuestion { text: string; harness: string; day: string; project?: string; query?: string; cross_harness: boolean; from: 'decision_line' | 'title' }
 export interface HistoryCard { version: 1; source_id: string; rows: CardRow[]; questions: CardQuestion[]; no_history: boolean }
 
 const DECISION_RE = /\b(decided|agreed|chose|settled on|going with|switched to|switch to)\b([^.\n]{6,160})/i;
@@ -584,8 +589,8 @@ async function cardQuestions(engine: BrainEngine, sourceId: string, harness: str
     const where = project ? ' (project ' + project + ')' : '';
     const base = { harness: h, day, ...(project ? { project } : {}), cross_harness: h !== harness };
     const topic = (p.lead ?? '').split('\n').map(decisionTopic).find((t): t is string => !!t);
-    if (topic) decisions.push({ ...base, text: 'What did I decide in ' + harnessLabel(h) + ' on ' + day + ' about "' + topic + '"?' + where, from: 'decision_line' });
-    else titles.push({ ...base, text: 'What did I work on in ' + harnessLabel(h) + ' on ' + day + '?' + where, from: 'title' });
+    if (topic) decisions.push({ ...base, query: topic, text: 'What did I decide in ' + harnessLabel(h) + ' on ' + day + ' about "' + topic + '"?' + where, from: 'decision_line' });
+    else titles.push({ ...base, ...(project ? { query: project } : {}), text: 'What did I work on in ' + harnessLabel(h) + ' on ' + day + '?' + where, from: 'title' });
   }
   const all = [...decisions, ...titles];
   const picked: CardQuestion[] = [];

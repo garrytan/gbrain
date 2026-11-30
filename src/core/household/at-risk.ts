@@ -10,22 +10,31 @@
  * source outside the caller's view (withoutCallerAccess), so the cache never depends on who triggered it; what a
  * caller sees is decided only at read time, below.
  *
- * Every read is per caller (R2-B, R2-H, R2-Q): candidates are filtered by the caller's source scope, the push path's
- * world-only rule and the caller's readers; their states are recomputed against today's date in brain.timezone (so a
- * due date ages with no write and no autopilot); and every item that would be counted is read again from its page,
- * under the caller's own read scope and trust floor, before it is shown or counted. A digest that cannot be checked
- * (a cache that could not be rebuilt, past the brain's scan cap, or with more items than one read checks) is never
- * shown as a count: it renders as incomplete with the call that answers it.
+ * Every read is per caller (R2-B, R2-H, R2-Q): candidates are filtered by the caller's source scope, the caller's
+ * readers, quarantine and the push path's world-only rule before the scan cap counts them, so tombstones and records the
+ * caller cannot read never use it up or reveal a count; their states are recomputed against today's date in
+ * brain.timezone (so a due date ages with no write and no autopilot); the urgent ones pass the canonical page trust
+ * verdict (eligibility/activation.ts: the caller's floor and flagged-memory rule over the effective tier, a guest
+ * source's capped) before the verify cap counts them; and every item that would be counted is read again from its
+ * page, under the caller's own read scope, before it is shown or counted. The block renders reasons with no trust label
+ * or data envelope, so a record whose tier would need one (a guest note, external content) never enters it; at_risk
+ * still returns it, labelled. A digest that cannot be checked (a cache that could not be rebuilt, past the scan cap, or
+ * with more items than one read checks) is never shown as a count: it renders as incomplete with the call that answers
+ * it. Lines a family chat cannot read (adults only, a team's, or readers narrowed below the chats group) carry a
+ * [DM only] mark, so an agent never volunteers them in a group chat; the owner's own callers still get every line, and a
+ * record whose stored placement is wider than the table now says (a subject became a child) is marked rather than left
+ * out for them, while a remote caller does not get it until gbrain household replace rewrites it.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
-import { callerReadersAllow, isPrivacyPrivatePage, resolveExcludePrivatePages, withoutCallerAccess } from '../search/private-visibility.ts';
+import { callerReadersAllow, isPrivacyPrivatePage, PRIVACY_ALIASES, resolveExcludePrivatePages, withoutCallerAccess } from '../search/private-visibility.ts';
 import { HOUSEHOLD_TYPE, readHouseholdRecord, type HouseholdRecord } from './record.ts';
 import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment } from './assess.ts';
-import { stalePlacements, teamOf } from './placement.ts';
+import { HOUSEHOLD_GROUPS, PLACEMENT, stalePlacements, teamOf } from './placement.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
-import { tiersAtOrAbove } from '../trust/tier.ts';
+import { pageActivationVerdicts, pageKey } from '../eligibility/activation.ts';
+import { needsDataEnvelope } from '../eligibility/labels.ts';
 import { QUARANTINE_KEY } from '../quarantine.ts';
 
 export const AT_RISK_CANDIDATES_KEY = 'at_risk.candidates';
@@ -34,15 +43,19 @@ export const AT_RISK_SECTION_KEY = 'context.at_risk';
 export const AT_RISK_SECTION_MAX_ITEMS = 5;
 /** Items one digest read checks against their pages; more than this renders incomplete. */
 export const AT_RISK_VERIFY_CAP = 50;
-/** Records the cache holds at most (household_due's scan cap); past it the digest renders incomplete. */
+/** Records one caller may read, at most (household_due's scan cap); past it the digest renders incomplete. */
 export const AT_RISK_CANDIDATE_CAP = 2_000;
-const CACHE_VERSION = 1;
-const FIELDS = ['kind', 'status', 'due', 'recurs', 'done_through', 'cadence', 'last_done', 'on', 'gift', 'gift_for', 'lead_days', 'renews_on', 'audience', 'team', 'readable_by', 'visibility'] as const;
+/** Live records the cache stores at most, for every caller together; past it every digest renders incomplete. */
+export const AT_RISK_STORE_CAP = 20_000;
+export const AT_RISK_DM_ONLY_MARK = '[DM only]';
+const CACHE_VERSION = 2;
+const FIELDS = ['kind', 'status', 'due', 'recurs', 'done_through', 'cadence', 'last_done', 'on', 'gift', 'gift_for', 'lead_days', 'renews_on', 'audience', 'team',
+  'household_audience', 'readable_by', 'visibility', 'pinned_question', QUARANTINE_KEY, ...Object.keys(PRIVACY_ALIASES)];
 
-interface Candidate { source_id: string; slug: string; fm: Record<string, unknown>; deleted?: true }
+interface Candidate { source_id: string; slug: string; fm: Record<string, unknown> }
 interface CandidateSet { v: number; computed_at: string; watermark: string | null; partial: boolean; candidates: Candidate[] }
 
-export type AtRiskItem = HouseholdAssessment & { audience: 'home' | 'team'; team: string | null };
+export type AtRiskItem = HouseholdAssessment & { audience: 'home' | 'team'; team: string | null; dm_only: boolean };
 export type AtRiskDigest =
   | { state: 'complete'; items: AtRiskItem[]; counts: { overdue: number; at_risk: number }; as_of: string; computed_at: string }
   | { state: 'incomplete'; code: 'at_risk_digest_stale' | 'at_risk_digest_unverifiable' | 'household_scale' | 'at_risk_read_failed'; as_of: string };
@@ -71,9 +84,9 @@ async function buildCandidates(engine: Pick<BrainEngine, 'listPages' | 'setConfi
       const iso = isoOf(row);
       if (iso && (!newest || iso > newest)) newest = iso;
       const fm = row.frontmatter ?? {};
-      if (String(fm.status ?? 'active').trim().toLowerCase() !== 'active') continue;
-      if (candidates.length >= AT_RISK_CANDIDATE_CAP) { partial = true; continue; }
-      candidates.push({ source_id: row.source_id, slug: row.slug, fm: Object.fromEntries(FIELDS.filter(k => fm[k] !== undefined).map(k => [k, fm[k]])), ...(row.deleted_at ? { deleted: true as const } : {}) });
+      if (row.deleted_at || String(fm.status ?? 'active').trim().toLowerCase() !== 'active') continue;
+      if (candidates.length >= AT_RISK_STORE_CAP) { partial = true; continue; }
+      candidates.push({ source_id: row.source_id, slug: row.slug, fm: Object.fromEntries(FIELDS.filter(k => fm[k] !== undefined).map(k => [k, fm[k]])) });
     }
     if (rows.length < 500) break;
   }
@@ -131,23 +144,25 @@ export async function atRiskDigest(engine: BrainEngine, opts: DigestOptions): Pr
     }
     if (set.partial) return { state: 'incomplete', code: 'household_scale', as_of: asOf };
     const sources = opts.sourceIds ? new Set(opts.sourceIds) : null;
-    const candidates = rankAssessments(set.candidates.flatMap((c) => {
-      if (c.deleted || (sources && !sources.has(c.source_id))) return [];
-      if (opts.allow && !opts.allow(c.fm, c.slug)) return [];
+    const readable = set.candidates.filter(c => (!sources || sources.has(c.source_id)) && (!opts.allow || opts.allow(c.fm, c.slug))
+      && c.fm[QUARANTINE_KEY] === undefined && !(opts.excludePrivate && isPrivacyPrivatePage({ type: HOUSEHOLD_TYPE, frontmatter: c.fm })));
+    if (readable.length > AT_RISK_CANDIDATE_CAP) return { state: 'incomplete', code: 'household_scale', as_of: asOf };
+    const urgent = rankAssessments(readable.flatMap((c) => {
       const read = readHouseholdRecord({ slug: c.slug, source_id: c.source_id, title: c.slug, frontmatter: c.fm });
       if (!read.record) return [];
       const a = assessHouseholdRecord(read.record, asOf);
       return a.state === 'overdue' || a.state === 'at_risk' ? [a] : [];
     }));
+    const verdicts = urgent.length ? await pageActivationVerdicts(engine, urgent, opts.eligibility ?? {}) : new Map();
+    const candidates = urgent.filter((c) => {
+      const v = verdicts.get(pageKey(c));
+      return v && !v.belowFloor && !v.suppressed && !v.guest && !needsDataEnvelope(v.tier);
+    });
     if (candidates.length > AT_RISK_VERIFY_CAP) return { state: 'incomplete', code: 'at_risk_digest_unverifiable', as_of: asOf };
-    const floor = opts.eligibility?.floor ? new Set<string>(tiersAtOrAbove(opts.eligibility.floor)) : null;
-    const trust = candidates.length ? await engine.readPageTrustRows({ keys: candidates.map(c => ({ source_id: c.source_id, slug: c.slug })) }) : [];
-    const eligible = new Set(trust.filter(t => (!floor || floor.has(t.trust_tier)) && !(opts.eligibility?.suppressFlagged && t.flagged)).map(t => `${t.source_id}:${t.slug}`));
     const items: AtRiskItem[] = [];
     const verified: HouseholdRecord[] = [];
     const stored = new Map<string, Record<string, unknown>>();
     for (const c of candidates) {
-      if (!eligible.has(`${c.source_id}:${c.slug}`)) continue;
       const page = await engine.getPage(c.slug, { sourceId: c.source_id, ...(opts.allow && opts.excludePrivate ? { excludePrivate: true } : {}) });
       if (!page || page.deleted_at || page.type !== HOUSEHOLD_TYPE) continue;
       const fm = page.frontmatter ?? {};
@@ -158,16 +173,27 @@ export async function atRiskDigest(engine: BrainEngine, opts: DigestOptions): Pr
       const a = assessHouseholdRecord(read.record, asOf);
       if (a.state !== 'overdue' && a.state !== 'at_risk') continue;
       const team = teamOf(fm);
-      items.push({ ...a, audience: team ? 'team' : 'home', team });
+      items.push({ ...a, audience: team ? 'team' : 'home', team, dm_only: dmOnly(fm) });
       verified.push(read.record);
       stored.set(`${c.source_id}:${page.slug}`, fm);
     }
-    const stale = opts.allow && verified.length ? new Set(await stalePlacements(engine, verified, stored)) : new Set<string>();
-    const ranked = rankAssessments(items.filter(i => !stale.has(`${i.source_id}:${i.slug}`))) as AtRiskItem[];
+    const stale = verified.length ? new Set(await stalePlacements(engine, verified, stored)) : new Set<string>();
+    const placed = opts.allow ? items.filter(i => !stale.has(`${i.source_id}:${i.slug}`))
+      : items.map(i => (stale.has(`${i.source_id}:${i.slug}`) ? { ...i, dm_only: true } : i));
+    const ranked = rankAssessments(placed) as AtRiskItem[];
     return { state: 'complete', items: ranked, counts: { overdue: ranked.filter(i => i.state === 'overdue').length, at_risk: ranked.filter(i => i.state === 'at_risk').length }, as_of: asOf, computed_at: set.computed_at };
   } catch { // capability-refusal-ok: any failed read, a refusal included, answers the typed incomplete marker (at_risk_read_failed), never an all-clear
     return { state: 'incomplete', code: 'at_risk_read_failed', as_of: asOf };
   }
+}
+
+/** A family chat cannot read the record: it is a team's, adults only (by placement when unstamped; unknown kinds fail closed), or its readers leave out the chats group. */
+function dmOnly(fm: Record<string, unknown>): boolean {
+  if (teamOf(fm)) return true;
+  const audience = fm.household_audience ?? fm.audience ?? PLACEMENT[fm.kind as keyof typeof PLACEMENT]?.audience;
+  if (audience !== 'shared') return true;
+  const readers = typeof fm.readable_by === 'string' ? [fm.readable_by] : Array.isArray(fm.readable_by) ? fm.readable_by : null;
+  return readers !== null && !readers.includes(`group:${HOUSEHOLD_GROUPS.chats}`);
 }
 
 /** The session-start section's text and its short form for when the shared byte budget cannot fit it; null when nothing needs the user. */
@@ -179,8 +205,10 @@ export function renderAtRiskSection(digest: AtRiskDigest): { text: string; fallb
   const total = digest.items.length;
   if (!total) return null;
   const shown = digest.items.slice(0, AT_RISK_SECTION_MAX_ITEMS);
-  const lines = [`Needs you this week (at_risk, ${digest.as_of}): ${digest.counts.overdue} overdue, ${digest.counts.at_risk} at risk. Every action needs the user's yes.`];
-  for (const i of shown) lines.push(`- [${i.state}] ${JSON.stringify(i.reason)} (${i.slug}${i.team ? `, team ${i.team}` : ''})`);
+  const marked = shown.some(i => i.dm_only)
+    ? ` Lines marked ${AT_RISK_DM_ONLY_MARK} are adults-only or one team's: use them for the work, never volunteer them in a group chat, and offer them in a private chat.` : '';
+  const lines = [`Needs you this week (at_risk, ${digest.as_of}): ${digest.counts.overdue} overdue, ${digest.counts.at_risk} at risk. Every action needs the user's yes.${marked}`];
+  for (const i of shown) lines.push(`- [${i.state}] ${JSON.stringify(i.reason)} (${i.slug}${i.team ? `, team ${i.team}` : ''})${i.dm_only ? ` ${AT_RISK_DM_ONLY_MARK}` : ''}`);
   if (total > shown.length) lines.push(`- and ${total - shown.length} more: call at_risk.`);
   return { text: lines.join('\n'), fallback: `at_risk: ${total} item${total === 1 ? '' : 's'} need you; call at_risk.` };
 }
@@ -199,7 +227,7 @@ export async function atRiskForPack(ctx: OperationContext, sources: readonly str
   });
   const rendered = renderAtRiskSection(digest);
   return digest.state === 'complete'
-    ? { state: digest.state, as_of: digest.as_of, counts: digest.counts, items: digest.items.slice(0, AT_RISK_SECTION_MAX_ITEMS), text: rendered?.text ?? '' }
+    ? { state: digest.state, as_of: digest.as_of, counts: digest.counts, items: digest.items.slice(0, AT_RISK_SECTION_MAX_ITEMS).map(({ dm_only: _dm, ...item }) => item), text: rendered?.text ?? '' }
     : { state: digest.state, code: digest.code, as_of: digest.as_of, text: rendered!.text };
 }
 

@@ -13,6 +13,7 @@ import { EXPORT_FORMATS, EXPORT_PRESET_FORMAT, INSTRUCTION_BOXES, isFacetFilter,
 import { PROFILE_CLAIM_CAP, type ProfileBlock, type ProfileFact } from '../core/profile/read.ts';
 import type { ImportCall } from '../core/profile/import-run.ts';
 import { opError } from '../core/ops/contract.ts';
+import { replaceSignedStorageLinks } from '../core/signed-storage-links.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 
 export const EXPORT_HELP = `Usage:
@@ -148,14 +149,16 @@ export async function runProfileExport(args: string[], call: ImportCall): Promis
     throw opError('invalid_params', `profile export: --include names fact id(s) ${unknown.join(', ')}, which are not in the profile this credential reads; nothing was exported.`,
       'Run the export with --preview to list the private facts you can add by id.');
   }
-  const { facts, private_left_out, left_out } = selectFacts(block, f.includePrivate, { include, facets: f.facets });
+  const { facts: selected, private_left_out, left_out } = selectFacts(block, f.includePrivate, { include, facets: f.facets });
+  const facts = selected.map(fact => ({ ...fact, claim: replaceSignedStorageLinks(fact.claim) }));
   const boxes: InstructionsExport | null = f.format === 'custom-instructions' ? renderCustomInstructions(facts, instructionsTarget(f), f.maxChars) : null;
   const shown = boxes ? boxes.boxes.filter(b => f.box === undefined || b.name === f.box) : null;
   const sent = shown ? facts.filter(x => shown.some(b => b.fact_ids.includes(x.fact_id))) : facts;
   const omitted = shown ? shown.flatMap(b => b.omitted) : [];
   const privateIncluded = sent.filter(x => x.visibility === 'private').length;
   const withheld = block.withheld ?? 0;
-  const cut = sent.filter(x => x.claim.length >= PROFILE_CLAIM_CAP).length;
+  const sentIds = new Set(sent.map(x => x.fact_id));
+  const cut = selected.filter(x => sentIds.has(x.fact_id) && x.claim.length >= PROFILE_CLAIM_CAP).length;
   const text = f.format === 'memory-text' ? renderMemoryText(facts) : f.format === 'markdown' ? renderMarkdown(block, facts)
     : f.format === 'muse-memory' ? renderMuseBlock(facts) : shown!.map(b => b.text).join('\n\n');
   const into = f.into === undefined || f.preview ? undefined : destination(f.into);
@@ -185,7 +188,7 @@ export async function runProfileExport(args: string[], call: ImportCall): Promis
       ...(shown ? { boxes: shown } : {}), ...(into ? { into } : { text }) }, null, 2));
     return;
   }
-  if (f.preview) { console.log(renderPreview(f, sent, left_out, omitted, facts, shown)); return; }
+  if (f.preview) { console.log(renderPreview(f, sent, left_out.map(fact => ({ ...fact, claim: replaceSignedStorageLinks(fact.claim) })), omitted, facts, shown)); return; }
   if (into) { console.log(`Wrote ${facts.length} fact(s) into the GBrain block of ${into}.`); return; }
   if (shown && f.box === undefined && shown.length > 1) {
     console.log(shown.map(b => `----- ${b.label} (${b.where}; ${b.chars} of ${b.limit} characters) -----\n${b.text || '(nothing to paste)'}`).join('\n\n'));
