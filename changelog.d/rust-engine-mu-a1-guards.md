@@ -9,6 +9,7 @@
 - Promoting a guest note on a served Rust brain now works when the note's page was soft-deleted, and a guest note's reference pages read for a remote caller show only pages that caller may read.
 - When the brain refuses a guest marks read, the read now fails with that refusal instead of showing guest words with no guest mark.
 - A remote fact read no longer names a private page's title through a fuzzy entity match.
+- A remote open-loops read on a served Rust brain no longer returns a loop's verbatim quote or message id, which only a local caller sees.
 
 ### Changed
 - Four reads are now refused for remote callers: `getPageTimestamps`, `getTakeEmbeddings`, `resolveSlugWithAliasDetailed` and `searchKeywordChunks`. Local callers keep the read treatment they had for these reads.

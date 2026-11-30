@@ -527,6 +527,9 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
 - Fuzzy entity resolution. `findFuzzyEntityCandidates` stays denied for remote callers; a remote entity resolution
   checks the refusal before it reaches the fuzzy step (`refusesMember`, entities/resolve.ts), so a fact read never
   names a private page's title through a fuzzy match (`test/entity-resolve-fuzzy-refused.test.ts`).
+- Open loop evidence. A served `listOpenLoops` for a remote caller answers each loop with empty evidence, as the remote
+  `open_loops` op does (ops/loops.ts keeps the quote and the deep link for a trusted local caller), so a loop's
+  verbatim quote and message id do not cross (`test/rust-served-arg-scope-b.serial.test.ts`, both routes).
 - Residual (fail-closed while the A1 lock holds): `PAGE_ID_GUARDS` check the caller's page policy, not the claim's
   source grant, so a readable page id in a source outside the grant passes the guard. Only the owner is admitted while
   a1-arg-guards.tsv has rows; slice g2 adds the grant check and keeps the default-source exception of the core block.
