@@ -92,13 +92,21 @@ Pass the full suite to /ship as `--lane test='bun run test'` and push early, so 
 
 CI splits the Bun suite into 24 shards by the per-file times in `test/timings.json` and runs them as six jobs of four concurrent `bun test --shard` processes (`scripts/test-shards.ts --job`), each job with a 15-minute limit. Bun shards whole files, so one slow file can't be split, and a file the timings don't list counts as a median file. When you add a test file that takes more than a minute, or a shard job nears 10 minutes, refresh the timings from a CI run's `tested-files-*` reports with `bun scripts/test-timings.ts` (its header has the commands).
 
+/ship's reviewers leave out bulk records with no settings change when they sit in a `records/` folder at any depth
+under a results folder: `review_exclude_paths` in `.gstack/ship-policy.json` matches `docs/benchmarks/*/**/records/**`.
+Put a results pull request's per-question answers, judgments, rows and transcripts there and it needs no exclusion
+pull request first. Keep receipts, run configs, lease files, the write-up and recount scripts outside `records/`, so
+they stay in review; gstack also keeps code, config-named files such as `manifest.json` and any file a program names by
+its full path in review wherever they sit. Data elsewhere, such as a new dataset under `eval/data/`, still needs its
+own pattern, landed before the pull request that adds it, because /ship reads the policy from the base branch.
+
 ### Versions and the changelog
 
 A pull request never edits `VERSION`, the `version` in `package.json` or a released section of CHANGELOG.md. It adds its changelog entry as `changelog.d/<branch-slug>.md`: the entry text only, with no `## [x]` heading, opened with `bump: minor` or `bump: major` front matter only when the change warrants more than a patch. [changelog.d/README.md](changelog.d/README.md) has the format, and /ship writes the file in its changelog step. Write a fragment's links from the repository root, as in CHANGELOG.md, because the release copies its text into CHANGELOG.md unchanged and `scripts/check-links.py` checks fragment links from the root. `.gstack/ship-policy.json` sets `merge: direct`, `changelog_fragments`, `bump: patch` and `land.merged_checks`.
 
 Each pull request merges at its own green head. A GitHub ruleset on main requires one check, CI's `merge-gate` job, which runs after every job the merge waits on and fails unless each one succeeded, so a failed, cancelled or skipped job blocks the merge; it doesn't require the branch to be up to date with main. After /ship writes its receipt, run `gstack-ship-queue ready --pr <n> --no-screen` at that head; the merge is then `gstack-ship-queue land --pr <n> --pin <sha> --allow-repo-commands`, which merges that exact commit or nothing. When main has moved past the pull request's merge base, land builds the pin merged onto main's tip in a throwaway worktree and runs the policy's `land.merged_checks` there: `bun run validate` and `bun eval/runner/prereg.ts`, which took 3.4 minutes together in one timed run, and land stops either one at 15 minutes. Run land as a background command or with a timeout of at least 40 minutes, because a land that is killed partway leaves the land lock held, and every other land refuses with `QUEUE_LAND_LOCKED` until the same land command runs again. Land compares the merged tree's `bun.lock` and `package.json` dependencies with those of the checkout it runs from, so run it from a checkout at main's `bun.lock` with `bun install` done. It merges only when both checks pass, so a branch that is behind main doesn't have to merge main and rerun CI before it lands, unless it changes dependencies. It refuses with `QUEUE_LAND_MERGED_CHECKS` when a check fails, `QUEUE_LAND_NOT_CLEAN` on a conflict, or `QUEUE_NOT_READY` when the dependencies differ; then merge main into the branch, fix what the refusal names, and ship and report the new head. The checks are repo commands, so land runs them only with `--allow-repo-commands` and never under `--dry-run`. They don't run the unit suite or the typecheck, so CI, which runs on every push to main, stays the full check of what landed. A results pull request whose counted runs ran from commits on its own branch still merges by hand as a merge commit, so those commits stay in main's history, and it carries a fragment like any other.
 
-A release follows each merge, and the agent whose pull request just merged cuts it. A release pull request needs no /ship receipt and no `ready` record, because land checks that its head is exactly the release stamp of its merge base.
+Releases are batched: cut one when `changelog.d` on main holds three or more fragments, or once a fragment has waited a day since its pull request merged, whichever comes first, and fold every waiting fragment into it. The agent whose merge brings the count to three cuts it; otherwise the next agent to land a pull request after the day has passed cuts it, or the maintainer does in the daily pass. A release pull request needs no /ship receipt and no `ready` record, because land checks that its head is exactly the release stamp of its merge base.
 
 1. **Stamp and push the release branch.** From a checkout of this repository, preview with `gstack-release-stamp open --base main --dry-run`, which pushes nothing, then run it with `gh` switched off, so it stops after the push:
 
@@ -236,6 +244,12 @@ Maintain the dated source list in [comparison-systems.md](docs/comparison-system
 When a claim changes, keep the old result identifiable and explain the new evidence. Keep changelog dates, attribution, audit identifiers and unfinished work intact while making their descriptions easier to read.
 
 ## Changelog
+
+### 2026-11-29: Batched releases and a review exclusion for results folders
+
+"Versions and the changelog" cuts a release when three fragments wait or one has waited a day, instead of after every
+merge. "Test lanes and CI" says /ship's reviewers leave out bulk records in a `records/` folder under any results folder,
+so a results pull request that uses one no longer needs an exclusion pull request first.
 
 ### 2026-11-22: The BEAM bridge and LongMemEval's judge retire on OpenAI on 2027-01-14
 

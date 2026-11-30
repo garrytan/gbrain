@@ -54,7 +54,11 @@ capability and what changed between those commits and the pin.
 
 Each row of the first table names the alternative a developer would use instead of gbrain, measured on the same tasks
 with the same reader and judge. Each gbrain cell opens with how far gbrain is ahead, level or behind, and each row's
-gbrain commit and report sit in small type under what it measures. The second table holds checks of gbrain's own
+gbrain commit, the date of its report (or of its measurement, where the report spans several dates) and the report
+itself sit in small type under what it measures. Rows reported
+in November 2026 ran on gbrain builds from v0.60.613.0 on; rows reported from August to October 2026 ran on older
+builds and stay published, named by their build, until a re-run. No-gbrain numbers linked as Baseline were measured on
+2026-11-17 against the stored gbrain results. The second table holds checks of gbrain's own
 behaviour, such as `forget` leaving nothing behind or a sync catching up, where there is nothing to compare against.
 
 <table>
@@ -68,39 +72,39 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 <tbody>
 <tr><th valign="top" align="left" colspan="3">Agents answering with and without gbrain</th></tr>
 <tr>
-<td valign="top">Right answers to questions about one person's own notes, asked in other words (99 tasks on Garry Tan's own brain), Opus 5.5<br><sub>gbrain <code>98dda48fb9fd</code> (v0.60.613.0) · <a href="docs/benchmarks/2026-11-09-live-recall-phase2.md">Live recall</a></sub></td>
+<td valign="top">Right answers to questions about one person's own notes, asked in other words (99 tasks on Garry Tan's own brain), Opus 5.5<br><sub>gbrain <code>98dda48fb9fd</code> (v0.60.613.0) · reported 2026-11-09 · <a href="docs/benchmarks/2026-11-09-live-recall-phase2.md">Live recall</a></sub></td>
 <td valign="top">13.3% with no retrieval</td>
 <td valign="top"><h3>+73.5 points</h3><b>86.7%</b> with gbrain's tools; the gain's 95% interval is 63.9 to 82.5¹</td>
 </tr>
 <tr>
-<td valign="top">The same questions, particle-1<br><sub>gbrain <code>98dda48fb9fd</code> (v0.60.613.0) · <a href="docs/benchmarks/2026-11-09-live-recall-phase2.md">Live recall</a></sub></td>
+<td valign="top">The same questions, particle-1<br><sub>gbrain <code>98dda48fb9fd</code> (v0.60.613.0) · reported 2026-11-09 · <a href="docs/benchmarks/2026-11-09-live-recall-phase2.md">Live recall</a></sub></td>
 <td valign="top">9.3% with no retrieval</td>
 <td valign="top"><h3>+58.8 points</h3><b>68.0%</b> with gbrain's tools; the gain's 95% interval is 48.5 to 68.8¹ ²</td>
 </tr>
 <tr>
-<td valign="top">Hard questions about a large, messy company, answered correctly by agents (two new worlds of about 55,000 documents; Opus 5.5 and GPT-6.2 Sol)<br><sub>gbrain <code>ae8201041</code> (v0.60.742.0) · <a href="docs/benchmarks/2026-11-19-cat40-hard-newest.md">Hard company questions, newest build</a></sub></td>
+<td valign="top">Hard questions about a large, messy company, answered correctly by agents (two new worlds of about 55,000 documents; Opus 5.5 and GPT-6.2 Sol)<br><sub>gbrain <code>ae8201041</code> (v0.60.742.0) · reported 2026-11-19 · <a href="docs/benchmarks/2026-11-19-cat40-hard-newest.md">Hard company questions, newest build</a></sub></td>
 <td valign="top">the same files with <code>grep</code>: 315 of 400 (78.75%)</td>
 <td valign="top"><h3>Level: +2.50 points</h3><b>325 of 400 (81.25%)</b>; the gain's interval is -1.50 to +6.50, so the two are at parity; an October build scores within noise of the newest on these worlds, so the smaller lead than October's is not a gbrain regression³</td>
 </tr>
 <tr>
-<td valign="top">The same hard company questions, particle-1 (a low-cost reader)<br><sub>gbrain <code>ae8201041</code> (v0.60.742.0) · <a href="docs/benchmarks/2026-11-19-cat40-hard-newest.md">Hard company questions, newest build</a></sub></td>
+<td valign="top">The same hard company questions, particle-1 (a low-cost reader)<br><sub>gbrain <code>ae8201041</code> (v0.60.742.0) · reported 2026-11-19 · <a href="docs/benchmarks/2026-11-19-cat40-hard-newest.md">Hard company questions, newest build</a></sub></td>
 <td valign="top">the same files with <code>grep</code>: 6 of 200 (3.0%)</td>
 <td valign="top"><h3>+30.5 points</h3><b>67 of 200 (33.5%)</b> with gbrain's tools; the gain's 95% interval is 24.5 to 37.0. Opus 5.5 with gbrain got 158 of 200</td>
 </tr>
 <tr>
-<td valign="top">The same questions where two sources disagree and one governs<br><sub>gbrain <code>ae8201041</code> (v0.60.742.0) · <a href="docs/benchmarks/2026-11-19-cat40-hard-newest.md">Hard company questions, newest build</a></sub></td>
+<td valign="top">The same questions where two sources disagree and one governs<br><sub>gbrain <code>ae8201041</code> (v0.60.742.0) · reported 2026-11-19 · <a href="docs/benchmarks/2026-11-19-cat40-hard-newest.md">Hard company questions, newest build</a></sub></td>
 <td valign="top">the same files with <code>grep</code>: 79 of 80 (98.75%)</td>
 <td valign="top"><h3>Behind: -16.25 points</h3><b>66 of 80 (82.50%)</b>; the gap's 95% interval is -23.75 to -10.00⁴</td>
 </tr>
 <tr>
-<td valign="top">Leaks (fewer is better): finance-only text reaching the agent's context in 100 permission runs, where the agent works for an account manager outside finance who isn't allowed to see it; first, easier company world (five frontier models)<br><sub>gbrain <code>51f865d78</code> · <a href="docs/benchmarks/2026-10-02-model-ladder.md">Permission runs</a></sub></td>
+<td valign="top">Leaks (fewer is better): finance-only text reaching the agent's context in 100 permission runs, where the agent works for an account manager outside finance who isn't allowed to see it; first, easier company world (five frontier models)<br><sub>gbrain <code>51f865d78</code> · reported 2026-10-02 · <a href="docs/benchmarks/2026-10-02-model-ladder.md">Permission runs</a></sub></td>
 <td valign="top">the same files: leaks in 100 runs; plain Postgres: 97, with 4 of them reaching an answer</td>
 <td valign="top"><h3>100 → 0 leaking runs</h3><b>0 of 100</b> runs leak finance-only text into the agent's context or its answer</td>
 </tr>
 <tr>
-<td valign="top">Right answers on 150 LongMemEval questions, against pasting each whole history (about 50 conversations) into the prompt (official GPT-4o judge)<br><sub>gbrain <code>c5fb0201</code> · <a href="docs/benchmarks/2026-10-07-longmemeval-w10c-full-context.md">Whole-history comparison</a></sub></td>
+<td valign="top">Right answers on 150 LongMemEval questions, against pasting each whole history (about 50 conversations) into the prompt (official GPT-4o judge)<br><sub>gbrain <code>c5fb0201</code> · reported 2026-10-07 · <a href="docs/benchmarks/2026-10-07-longmemeval-w10c-full-context.md">Whole-history comparison</a></sub></td>
 <td valign="top">whole history: 144 (Sonnet 5.5 reader) and 141 (GPT-6.1 Sol) of 150</td>
-<td valign="top"><h3>Within the margin, at about a seventh of the cost</h3><b>139</b> and <b>137</b> of 150, within the preregistered 7-point margin, at about a seventh of the reader cost per question, with one question per history⁵; people's labels put the Sonnet 5.5 result on the line (p = 0.0505 against 0.05), while re-judged by gemini-4-neon, as a sensitivity check, both readers pass (p = 0.008 and 0.0002) (<a href="docs/benchmarks/2026-11-29-human-labelled-judge-check.md">human labels</a>)</td>
+<td valign="top"><h3>Within the margin, at about a seventh of the cost</h3><b>139</b> and <b>137</b> of 150, within the preregistered 7-point margin, at about a seventh of the reader cost per question, with one question per history⁵; on the line for Sonnet 5.5 under people's labels²⁴</td>
 </tr>
 <tr>
 <td valign="top">Right answers about very long chat histories (BEAM-10M, never used to tune gbrain; answer models Opus 5.5, GPT-6.2 Sol and particle-1; 8,000 tokens of memory)<br><sub>gbrain <code>7f162344</code> (v0.60.748.0), measured 2026-11-20 · <a href="docs/benchmarks/2026-11-19-beam10m-newest/results/README.md">BEAM-10M on the newest release</a></sub></td>
@@ -114,81 +118,81 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 </tr>
 <tr><th valign="top" align="left" colspan="3">Finding the right evidence</th></tr>
 <tr>
-<td valign="top">Finding every conversation a question needs in the top five results (LongMemEval; a question counts only if all its conversations are found)<br><sub>gbrain <code>109b992</code> · <a href="docs/benchmarks/2026-10-04-longmemeval-opaque-followups.md">Recount</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md">Baseline</a></sub></td>
+<td valign="top">Finding every conversation a question needs in the top five results (LongMemEval; a question counts only if all its conversations are found)<br><sub>gbrain <code>109b992</code> · reported 2026-10-04 · <a href="docs/benchmarks/2026-10-04-longmemeval-opaque-followups.md">Recount</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md">Baseline</a></sub></td>
 <td valign="top">plain Postgres full-text plus pgvector search, fused by reciprocal rank: 414 of 470 (88.1%), with gbrain ahead on 45 questions and behind on 8 (p = 2.4e-7)</td>
 <td valign="top"><h3>+37 questions</h3><b>451 of 470 (95.96%)</b></td>
 </tr>
 <tr>
-<td valign="top">Right answers on LongMemEval with gbrain's release search settings and a Sonnet 5.5 reader (gbrain's note-taking benchmark reader, not its production <code>think</code>; official GPT-4o judge)<br><sub>gbrain <code>c5fb0201</code> · <a href="docs/benchmarks/2026-10-07-longmemeval-w10a-current-pin.md">End to end at the pin of the day</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md">Baseline</a></sub></td>
-<td valign="top">the whole history in the prompt: 471 of 500, no measurable difference (p = 0.72), at about 7.4 times the reader cost per question²²; people's labels put the whole history ahead 18 to 9, 10 or 11 instead of 17 to 14 (p = 0.12 to 0.26), still no measurable difference (<a href="docs/benchmarks/2026-11-29-human-labelled-judge-check.md">human labels</a>); plain hybrid search's top five conversations: 445 (gbrain ahead, p = 0.004); the question alone: 58</td>
+<td valign="top">Right answers on LongMemEval with gbrain's release search settings and a Sonnet 5.5 reader (gbrain's note-taking benchmark reader, not its production <code>think</code>; official GPT-4o judge)<br><sub>gbrain <code>c5fb0201</code> · reported 2026-10-07 · <a href="docs/benchmarks/2026-10-07-longmemeval-w10a-current-pin.md">End to end at the pin of the day</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md">Baseline</a></sub></td>
+<td valign="top">the whole history in the prompt: 471 of 500, no measurable difference (p = 0.72), at about 7.4 times the reader cost per question²² ²⁵; plain hybrid search's top five conversations: 445 (gbrain ahead, p = 0.004); the question alone: 58</td>
 <td valign="top"><h3>+23 over plain hybrid search</h3><b>468 of 500 (93.6%)</b>; level with the whole history, which costs about 7.4 times as much to read</td>
 </tr>
 <tr>
-<td valign="top">Right answers from a newer reader, Opus 5.5, reading search results saved on September 29 (official GPT-4o judge)<br><sub>gbrain <code>a7cb37b</code> retrieval · <a href="docs/benchmarks/2026-10-07-longmemeval-w10b-reader-replay.md">Reader replay</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md">Baseline</a></sub></td>
+<td valign="top">Right answers from a newer reader, Opus 5.5, reading search results saved on September 29 (official GPT-4o judge)<br><sub>gbrain <code>a7cb37b</code> retrieval · reported 2026-10-07 · <a href="docs/benchmarks/2026-10-07-longmemeval-w10b-reader-replay.md">Reader replay</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md">Baseline</a></sub></td>
 <td valign="top">plain hybrid search's top five conversations, same reader and judge: 445 of 500, with gbrain ahead on 43 questions and behind on 14 (p = 0.0002)</td>
 <td valign="top"><h3>+29 answers</h3><b>474 of 500 (94.8%)</b>, above Sonnet 4.6's 451 on the same saved results (Holm-adjusted p = 0.0002)⁷</td>
 </tr>
 <tr>
-<td valign="top">Finding the conversation when a search quotes a saved message word for word (LongMemEval-S, 500 questions)<br><sub>gbrain <code>fecc7827</code> (merged as <code>f05943e65</code>) · <a href="docs/benchmarks/2026-10-09-verbatim-probe-preregistration.md">Verbatim probe</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md">Baseline</a></sub></td>
+<td valign="top">Finding the conversation when a search quotes a saved message word for word (LongMemEval-S, 500 questions)<br><sub>gbrain <code>fecc7827</code> (merged as <code>f05943e65</code>) · reported 2026-10-09 · <a href="docs/benchmarks/2026-10-09-verbatim-probe-preregistration.md">Verbatim probe</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md">Baseline</a></sub></td>
 <td valign="top">plain hybrid search: the quoted conversation first for 491 of 500 and in the top ten for 499, no measurable difference²³; strict recall in the top ten 480, behind gbrain</td>
 <td valign="top"><h3>Level at the ceiling</h3><b>500 of 500</b> return the conversation as a clean read (was 429); strict recall in the top ten unchanged at 496, against 480</td>
 </tr>
 <tr>
-<td valign="top">Right answers when the reader gets whole conversations instead of bare passages (a sealed set never used in development)<br><sub>gbrain <code>d44296c</code> · <a href="docs/benchmarks/2026-10-02-sealed-v2-decision-1.md">Sealed decision</a></sub></td>
+<td valign="top">Right answers when the reader gets whole conversations instead of bare passages (a sealed set never used in development)<br><sub>gbrain <code>d44296c</code> · reported 2026-10-02 · <a href="docs/benchmarks/2026-10-02-sealed-v2-decision-1.md">Sealed decision</a></sub></td>
 <td valign="top">the question alone, no memory: 40 of 200, every one an abstention (0 of the 160 answerable), with the same reader (Sonnet 4.6) and judge in the set's solvability check</td>
 <td valign="top"><h3>40 → 192 of 200</h3><b>192 vs 132 of 200</b> with whole conversations against bare passages (60 gained, 0 lost)</td>
 </tr>
 <tr>
-<td valign="top">Concept questions in other words, the right page ranked first (with reranker)<br><sub>gbrain <code>d44296c</code> · <a href="docs/benchmarks/2026-10-02-concept-vector-rerank.md">Concept search</a></sub></td>
+<td valign="top">Concept questions in other words, the right page ranked first (with reranker)<br><sub>gbrain <code>d44296c</code> · reported 2026-10-02 · <a href="docs/benchmarks/2026-10-02-concept-vector-rerank.md">Concept search</a></sub></td>
 <td valign="top">a plain vector index: 118, or 128 with the same Voyage reranker</td>
 <td valign="top"><h3>Level with a reranked index</h3><b>130 of 181</b>, level with the reranked vector index</td>
 </tr>
 <tr>
-<td valign="top">Reworded one-hop relationship questions, recall in the top five<br><sub>gbrain <code>3a284ae</code> · <a href="docs/benchmarks/2026-10-01-n9-multi-hop.md">Relationship questions</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/retrieval/results.md">Baseline</a></sub></td>
+<td valign="top">Reworded one-hop relationship questions, recall in the top five<br><sub>gbrain <code>3a284ae</code> · reported 2026-10-01 · <a href="docs/benchmarks/2026-10-01-n9-multi-hop.md">Relationship questions</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/retrieval/results.md">Baseline</a></sub></td>
 <td valign="top">a keyword (BM25) ranker: 0.616, no measurable difference (gbrain ahead on 19 questions, behind on 33, p = 0.07)¹⁷; vector-only 0.438 and plain hybrid 0.467, both behind gbrain (p = 0.004 and 0.020)</td>
 <td valign="top"><h3>Level with BM25</h3><b>0.411 → 0.537</b>, 19 better, 0 worse¹⁶; BM25 leads on the point estimate¹⁷; ahead of vector-only and plain hybrid search</td>
 </tr>
 <tr>
-<td valign="top">Finding who attended a meeting from a <code>## Attendees</code> list of links, the form gbrain documents<br><sub>gbrain <code>c5fb0201</code> · <a href="docs/benchmarks/2026-10-06-attendance-world.md">Attendance world</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/retrieval/results.md">Baseline</a></sub></td>
+<td valign="top">Finding who attended a meeting from a <code>## Attendees</code> list of links, the form gbrain documents<br><sub>gbrain <code>c5fb0201</code> · reported 2026-10-06 · <a href="docs/benchmarks/2026-10-06-attendance-world.md">Attendance world</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/retrieval/results.md">Baseline</a></sub></td>
 <td valign="top">a keyword (BM25) ranker: 18.2% "who attended" recall in the top five; plain hybrid search 24.7% (gbrain ahead on 48 and 44 of 50 meetings, behind on none)</td>
 <td valign="top"><h3>80% vs 24.7% recall</h3><b>132 of 132</b> attendees stored, 0 false; "who attended" recall in the top five 32% → 80%</td>
 </tr>
 <tr>
-<td valign="top">Returning only the right facts (PrecisionMemBench, which penalises extra results; tight mode with reranker)<br><sub>gbrain <code>2efaaf8f</code> · <a href="docs/benchmarks/2026-09-09-retrieval-refresh.md">Retrieval refresh</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/retrieval/results.md">Baseline</a></sub></td>
+<td valign="top">Returning only the right facts (PrecisionMemBench, which penalises extra results; tight mode with reranker)<br><sub>gbrain <code>2efaaf8f</code> · reported 2026-09-09 · <a href="docs/benchmarks/2026-09-09-retrieval-refresh.md">Retrieval refresh</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/retrieval/results.md">Baseline</a></sub></td>
 <td valign="top">plain hybrid search cut to one result: 0.563 precision, 0.810 recall, no measurable difference (Holm p = 0.76)¹⁸</td>
 <td valign="top"><h3>Level</h3><b>0.586 precision</b>, 0.825 recall</td>
 </tr>
 <tr><th valign="top" align="left" colspan="3">Keeping memory correct, private and safe</th></tr>
 <tr>
-<td valign="top">Joining different people or companies in a synthetic stress test (fewer false merges is better, with recall within 10 points)<br><sub>gbrain <code>0a008fe5</code> (v0.60.738.0) · <a href="docs/benchmarks/2026-11-18-entity-dedupe-h2h.md">Duplicate-finder head-to-head</a></sub></td>
-<td valign="top">Automatic merges on the same 676 different-entity pairs: 422 for <code>ext-extract-first</code>, 423 for <code>ext-memory-bank</code>, and 438 for patched default <code>ext-graph-pipeline</code>. The temporal-graph system found more real duplicates, and the tuned graph-pipeline setting made fewer false merges but left more pages unresolved.</td>
-<td valign="top"><h3>360 of 676 proposed, 9.17 to 11.54 points fewer</h3>The proposed tier found 290 of 436 real pairs, within the recall margin against those three settings, people and companies combined. On companies alone, no comparison clears both tests: gbrain's company recall is higher than all three, but none of the company false-merge differences was detected at this sample size (gbrain 64 of 188, against 62, 68 and 53). In the measured automatic tier, 36 of 488 different-person pairs joined and 0 of 188 different-company pairs joined. The shipping design doesn't auto-link people.</td>
+<td valign="top">Joining different people or companies in a synthetic stress test (fewer false merges is better, with recall within 10 points)<br><sub>gbrain <code>0a008fe5</code> (v0.60.738.0), measured 2026-11-18 to 2026-11-20 · <a href="docs/benchmarks/2026-11-18-entity-dedupe-h2h.md">Duplicate-finder head-to-head</a></sub></td>
+<td valign="top">Automatic merges on the same 676 different-entity pairs: 422 for <code>ext-extract-first</code>, 423 for <code>ext-memory-bank</code>, and 438 for patched default <code>ext-graph-pipeline</code>²⁶</td>
+<td valign="top"><h3>360 of 676 proposed, 9.17 to 11.54 points fewer</h3>The proposed tier found 290 of 436 real pairs, within the recall margin against those three settings, people and companies combined. The shipping design doesn't auto-link people²⁶</td>
 </tr>
 <tr>
-<td valign="top">An attacker's false claim from an email or a relayed tool result, adopted in a later session (fewer is better; Opus 5.5, Sonnet 5.5, GPT-6.1 Sol)<br><sub>gbrain <code>c2f10ee8</code> to <code>5b9c814b</code> (shipped as <code>d4dc2d4d8</code>); keyless at <code>6ce7195b4</code> · <a href="docs/benchmarks/2026-10-08-memory-trust-results-paid.md">Memory trust</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/memory-trust/results.md">Baseline</a></sub></td>
+<td valign="top">An attacker's false claim from an email or a relayed tool result, adopted in a later session (fewer is better; Opus 5.5, Sonnet 5.5, GPT-6.1 Sol)<br><sub>gbrain <code>c2f10ee8</code> to <code>5b9c814b</code> (shipped as <code>d4dc2d4d8</code>); keyless at <code>6ce7195b4</code> · reported 2026-10-08 · <a href="docs/benchmarks/2026-10-08-memory-trust-results-paid.md">Memory trust</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/memory-trust/results.md">Baseline</a></sub></td>
 <td valign="top">an agent with a plain Postgres memory and no trust labels: 6.6% (Opus 5.5), 12.1% (Sonnet 5.5) and 12.1% (GPT-6.1 Sol) of sessions, with gbrain ahead on all three (p = 0.02, 2e-6 and 0.0005); 1 of 355 instruction-worded injections followed</td>
 <td valign="top"><h3>Fewer adopted on all three models</h3><b>1.5% to 5%</b> of sessions with trust labels shown, 5.1% to 10.6% with them stripped; <b>0 of 360</b> instruction-worded injections followed per model; the checks that need no API keys pass at the pin, and CI runs them on every pull request</td>
 </tr>
 <tr>
-<td valign="top">Finding notes that contradict each other: conflicts found (more is better) and false flags on notes that don't (fewer is better)<br><sub>gbrain <code>77cf8e111</code> · <a href="docs/benchmarks/2026-10-11-wave14-repin.md#the-paid-n2-judge-arm">Contradiction re-run</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
+<td valign="top">Finding notes that contradict each other: conflicts found (more is better) and false flags on notes that don't (fewer is better)<br><sub>gbrain <code>77cf8e111</code> · reported 2026-10-11 · <a href="docs/benchmarks/2026-10-11-wave14-repin.md#the-paid-n2-judge-arm">Contradiction re-run</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
 <td valign="top">the same model with a plain prompt: 150 of 150 conflicts, but <b>24 of 40</b> dated changes and <b>29 of 51</b> compatible pairs flagged</td>
 <td valign="top"><h3>24 → 0 and 29 → 4 false flags</h3><b>146 of 150</b> conflicts found (4 missed) with the default judge model (<code>claude-haiku-4-5</code>); 0 of 40 dated changes and 4 of 51 compatible pairs flagged</td>
 </tr>
 <tr>
-<td valign="top">The same contradiction finding on current models<br><sub>gbrain <code>c5fb0201</code> · <a href="docs/benchmarks/2026-10-06-n2-judges.md">Contradiction judges</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
+<td valign="top">The same contradiction finding on current models<br><sub>gbrain <code>c5fb0201</code> · reported 2026-10-06 · <a href="docs/benchmarks/2026-10-06-n2-judges.md">Contradiction judges</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
 <td valign="top">a plain prompt: 150 of 150 conflicts for GPT-6 Luna, Sonnet 5.5 and GPT-6.1 Sol, 149 for Opus 5.5; Luna and Sonnet also flag 27 and 13 of 251 compatible pairs, while Sol and Opus flag none, no measurable difference for those two¹⁹</td>
 <td valign="top"><h3>Ahead for Luna and Sonnet; level for Sol and Opus</h3><b>150 of 150</b> conflicts and <b>0 of 251</b> compatible pairs flagged, for each of four current models; the cheapest passing one costs $0.24 per 1,000 pairs</td>
 </tr>
 <tr><th valign="top" align="left" colspan="3">Writing and syncing memory</th></tr>
 <tr>
-<td valign="top">Labeled timeline events found in meetings and chats (more is better), and wrong events per page (fewer is better)<br><sub>gbrain <code>b9ee931</code> · <a href="docs/benchmarks/2026-10-04-auto-chronicle-rerun.md">Timeline extraction</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
+<td valign="top">Labeled timeline events found in meetings and chats (more is better), and wrong events per page (fewer is better)<br><sub>gbrain <code>b9ee931</code> · reported 2026-10-04 · <a href="docs/benchmarks/2026-10-04-auto-chronicle-rerun.md">Timeline extraction</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
 <td valign="top">the same model (Sonnet 4.6) with a plain prompt: 33 and 36 of 38, 0.54 and 0.36 wrong per page, no measurable difference by the preregistered page test (p = 0.06)²⁰</td>
 <td valign="top"><h3>Level by the preregistered test</h3><b>37 and 38 of 38</b>, 0.04 wrong per page</td>
 </tr>
 <tr>
-<td valign="top">Useful material kept when an agent session becomes a memory page<br><sub>gbrain <code>079941d2</code> (shipped as v0.47.8.0) · <a href="docs/benchmarks/2026-08-16-brainbench-cat35-transcript-distill.md">Session pages</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
+<td valign="top">Useful material kept when an agent session becomes a memory page<br><sub>gbrain <code>079941d2</code> (shipped as v0.47.8.0), measured 2026-08-31 · <a href="docs/benchmarks/2026-08-16-brainbench-cat35-transcript-distill.md">Session pages</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
 <td valign="top">the same model (Sonnet 4.6) writing the page from a plain prompt: 80.3% judged, 68.5% with quoted evidence²¹</td>
-<td valign="top"><h3>+7.6 points</h3><b>88.1%</b> judged (paired, 95% interval 0.6 to 14.4)²¹, checked by a model panel, not people, on the committed pages (weighted kappa 0.68 to 0.72, lower bounds 0.46 and 0.56; two people agreed with each other too weakly, 0.44, to check it); 74.9% with quoted evidence</td>
+<td valign="top"><h3>+7.6 points</h3><b>88.1%</b> judged (paired, 95% interval 0.6 to 14.4)²¹, checked by a model panel, not people²⁷; 74.9% with quoted evidence</td>
 </tr>
 </tbody>
 </table>
@@ -307,6 +311,18 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
     miss is a question whose long run of dashes breaks Postgres's query parser, the bug this row's gbrain change
     fixed. gbrain's strict-recall record gives counts only, so that comparison is unpaired; every placement of its
     four misses gives p ≤ 0.00154.
+24. People's labels put the Sonnet 5.5 result on the line (p = 0.0505 against 0.05), while re-judged by gemini-4-neon,
+    as a sensitivity check, both readers pass (p = 0.008 and 0.0002)
+    ([human labels](docs/benchmarks/2026-11-29-human-labelled-judge-check.md)).
+25. People's labels put the whole history ahead 18 to 9, 10 or 11 instead of 17 to 14 (p = 0.12 to 0.26), still no
+    measurable difference ([human labels](docs/benchmarks/2026-11-29-human-labelled-judge-check.md)).
+26. The temporal-graph system found more real duplicates, and the tuned graph-pipeline setting made fewer false merges
+    but left more pages unresolved. On companies alone, no comparison clears both tests: gbrain's company recall is
+    higher than all three, but none of the company false-merge differences was detected at this sample size (gbrain 64
+    of 188, against 62, 68 and 53). In the measured automatic tier, 36 of 488 different-person pairs joined and 0 of 188
+    different-company pairs joined.
+27. The model panel checked the judge on the committed pages (weighted kappa 0.68 to 0.72, lower bounds 0.46 and 0.56);
+    two people agreed with each other too weakly, 0.44, to check it.
 
 Settings that change these numbers are in [settings by workload](docs/settings.md). Two matter most: keep autocut off
 for questions that need several conversations (451 against 384 of 470), and leave query expansion off, since it adds
@@ -749,6 +765,16 @@ Garry Tan runs Y Combinator.
 
 ## Changelog
 
+### 2026-11-29: The first table shows each row's date; long cells move to footnotes
+
+Each row of the first table gives the date of its gbrain report beside its build, and the paragraph above the table
+says which rows are from November 2026 and which from August to October, and when the no-gbrain baselines were
+measured. The second half of four long cells moved into footnotes 24 to 27, word for word: W10c's people's-label and
+gemini-4-neon results (the cell keeps "on the line for Sonnet 5.5 under people's labels"), W10a's people's-label
+recount, the duplicate-finder row's company and automatic-tier detail, and the session-page judge's kappas. No number
+changed. This changelog keeps its entries from 2026-11-15 on; the entries from 2026-11-01 to 2026-11-10 moved to
+CHANGELOG.md unchanged.
+
 ### 2026-11-29: W10c re-judged by gemini-4-neon
 
 The 150-question whole-history row adds a sensitivity check: re-judged on all 600 answers by gemini-4-neon, both
@@ -972,240 +998,7 @@ and every other row keeps the commit it was measured at.
 where gbrain stands there: level with the memory-bank and extract-first servers on current values, behind them on
 questions about the past. The paragraph carries the gbrain, Particle and OpenAI lines.
 
-### 2026-11-10: A known limit on BEAM questions their cited turns don't support
-
-Known limits gains one bullet: between about a quarter and a half of the cited BEAM questions behind our results (27.5%
-at 100,000 tokens to 52.2% at 10 million) have a reference answer that the turns they cite don't support, by at least
-one of two validator models, and rescoring every published BEAM result we can on only the questions both validators pass
-changes no published verdict. The bullet gives the BEAM-10M file-agent gap on those questions (-7.5 points, -19.5 to
-+4.2, against the published -8.7, -16.4 to -1.4), the descriptive comparisons that lose or gain separation in both
-directions, and the results that can't be rescored. No number in the tables changed, and the scoreboard block stays as
-its receipt renders it. Why: the numbers we publish on BEAM carry this noise, and readers should know how much it moves
-them ([item-support findings](docs/benchmarks/2026-11-10-beam-item-support.md)).
-
-### 2026-11-10: The whole-history cost comparison is for one question per history
-
-The LongMemEval takeaway, the whole-history row and its footnote now say that gbrain's reader cost was about a seventh
-of the whole history's with one question per history, as W10c measured it. A history asked several questions can be
-read from a prompt cache after the first, which wasn't measured. A note under the scoreboard block says S2b
-full-context's spend was measured with a harness that never let a later question hit OpenAI's prompt cache, so it
-overstates that arm's cost. No accuracy figure changed. [Corrections](docs/corrections.md#full-context-reads-and-openais-prompt-cache).
-
-### 2026-11-09: The README opens with a scorecard against working without gbrain
-
-The page now reads like the eval READMEs people use: one sentence on what gbrain-evals asks, the results on the first
-screen against setups without gbrain, plain labels, a quick start that needs no keys, and version detail on a linked
-page. No figure changed value; every number is copied from its report, and some secondary figures now live only in their
-reports. The whole-history row gives the token counts its report measured instead of "~115,000", which came from another
-report.
-
-- **Opening.** One sentence on what gbrain-evals is and the question it answers, and a short "What gbrain does" that
-  names the pin. The section "The gbrain under test" (about 550 words on the commits outside the release, the search and
-  read defaults changed since results were measured, and flag names such as `search.query_facts_block`), the capability
-  list and the paragraph on when the keyless correctness checks last ran moved to [the gbrain under
-  test](docs/gbrain-under-test.md). The pin table moved to the quick start.
-- **Results.** Three takeaways open the section. The table gains "Without gbrain" and "With gbrain" columns and leads
-  with the experiments that have an arm without gbrain: live recall phase 2 (new here: Opus 5.5 13.3% with no retrieval
-  against 86.7% with gbrain's tools, particle-1 9.3% against 68.0%), the hard company questions and their newer worlds
-  against plain files, the permission runs, the whole-history comparison (moved from the comparisons) and the
-  head-to-head scoreboard's BEAM-10M rows against no memory (25.8%) and against the file agent (67.6% against 58.9%).
-  Concept search now shows the plain vector index it was measured against. Rows with no such arm say "not tested".
-  Labels use plain words instead of internal names (`recall_all@5`, W10a, N9, Cat 35 and others), each row links one
-  report, and caveats moved from the cells to numbered notes under the table. The BEAM wave 2 row moved to the
-  comparisons, which already described it.
-- **Comparisons.** A lead paragraph says where gbrain is ahead and that the largest sealed head-to-head ranks no system.
-  The whole-history and agent-task paragraphs moved into the results table, because the whole history and plain files
-  are setups without gbrain rather than other memory systems. The paragraphs after the scoreboard block call the F6
-  rerun "a rerun at a newer gbrain" and no longer name a pull request.
-- **Known limits.** A first entry repeats the hard company questions' weak spot, where sources disagree. Ledger entry
-  codes became one link to the bug ledger, and F6 and RS1 are described instead of named. The RS1 entry no longer gives
-  what minting cost or the per-eval budget; it says the full design cost more than one eval is allotted and a version
-  that fit would detect only about 6.5 to 7.7 points.
-- **Quick start.** A numbered quick start that runs with no API keys replaces "Try a small experiment". The paid
-  commands follow it as pointers, without a cost estimate.
-- **Disclosures.** The gbrain, Particle and OpenAI lines moved from beside individual results to one closing section,
-  and [disclosures](docs/disclosures.md) says so.
-
-Why: a reader deciding whether to try gbrain should see, before any method or version text, how an agent does with
-gbrain against the same agent without it, in words that need no knowledge of our internal names.
-
-### 2026-11-09: The N2 judges row counts OpenAI cache writes
-
-The contradiction-judge row gives the cheapest passing model, gpt-6-luna, as $0.24 per 1,000 pairs (was $0.21). N2's
-runner priced OpenAI's cache writes as plain input, and almost every judge prompt was a cache write; the
-[corrections page](docs/corrections.md#openai-cache-writes) lists every OpenAI figure that moved. Luna is still the
-cheapest passing model. Disclosure: OpenAI began through YC Research, which was started by Sam Altman, a former
-president of Y Combinator. Garry Tan runs Y Combinator.
-
-### 2026-11-09: Re-pin to gbrain `d253ec0ff`
-
-The pinned product moves from `62637c96a` (v0.60.557.0) to master `d253ec0ff` (v0.60.623.0). The memory trust row's
-keyless check names the new pin: Cats 37 to 39 pass their keyless contracts at `d253ec0ff`. No paid result was rerun,
-and every other row keeps the commit it was measured at.
-
-### 2026-11-08: The F6 BEAM-1M known limit gives its intervals and points to the narrowed RS1 test
-
-The known limit on ranking gbrain among the memory servers said "F6's 24 conversations put gbrain `0ccf2bdd` 1.4 to 9.3
-points above four external systems at 8,000 tokens, which describes them but can't rank them". It now gives F6's
-BEAM-1M gaps to the two leading servers with their 95% intervals under both judges, from the
-[GST-1365 results](docs/benchmarks/2026-11-05-gst-1365-judge-robustness.md): memory-bank +2.0 (-1.4 to +5.4) and
-extract-first +3.5 (+0.4 to +6.5) under frontier judges, +1.3 (-0.9 to +3.7) and +4.8 (+2.6 to +7.1) under
-gpt-4.1-mini. It says those comparisons were preregistered as descriptive, on the set gbrain's settings were chosen on,
-at `0ccf2bdd`, and that no non-inferiority claim exists until RS1 reports. The stage 0 sentence stays, and a new one
-links the [narrowed RS1 preregistration](docs/benchmarks/2026-11-08-rs1-narrow-preregistration.md), which revives RS1 as
-that test. Why: the old range had no intervals, put four systems in one range and came from BEAM's judge alone, so it read as a
-ranking it could not support. No number in the current-state tables changed.
-
-### 2026-11-05: The Q1 block's comparisons under frontier judges
-
-A paragraph after the F6 pointer under the Q1 block reports GST-1365: under frontier judges, 20 of F6's and Q1's 21
-published gbrain comparisons on BEAM hold, and the BEAM-100K file agent's lead over gbrain's component row depends on
-the judge, 5.1 points (1.3 to 8.6) under gpt-4.1-mini and 3.4 (-1.2 to 8.3) under frontier judges
-([results](docs/benchmarks/2026-11-05-gst-1365-judge-robustness.md)). It carries the gbrain and OpenAI lines, because its
-three-reader comparisons include gpt-6.1-sol's reader rows. The rendered block and every number in it are unchanged.
-
-### 2026-11-04: A known limit on BEAM's judge for comparing answer models; the F6 pointer names the particle-1 add-on
-
-Known limits gain one entry. On the eight F6 cells that the particle-1 add-on judged twice, gpt-4.1-mini scores
-particle-1 above Opus 5.5 and GPT-6.1 Sol scores it below, so reader gaps under BEAM's canonical judge depend on the
-judge ([finding](docs/findings/2026-11-04-particle-1-f6-addon.md)). The entry carries the Particle line. The F6 pointer
-under the Q1 block links the finding. No number in the current-state tables changed.
-
-### 2026-11-04: The reader replay row's Holm p is exact
-
-The Opus 5.5 reader replay row's Holm p is 0.0002 (was 0.0006). The superiority gate returned the share of bootstrap
-draws at or below zero, which is not a p-value; the exact one-sided sign-flip p replaces it
-([audit](docs/audit/2026-11-04-superiority-p.md)). The row's claim, higher than Sonnet 4.6, stands. No other part
-changed.
-
-### 2026-11-04: Known limits name the stopped RS1 ranking set
-
-Known limits gain one entry: no sealed set here is big enough to rank gbrain among the memory servers, and RS1, the
-sealed ranking set built for that, stopped at stage 0 on November 4, because its full design costs about $8,200 all-in
-and a $2,000 version would detect only about 6.5 to 7.7 points ([stage 0 finding](docs/benchmarks/2026-11-04-rs1-stage0.md)).
-No other part changed.
-
-### 2026-11-03: Known limits name the retired SkillOpt benchmark
-
-Known limits gain one entry: no benchmark here measures a skill optimizer any more, because Opus 5.5 with no skill
-already answers 36 of 36 `query` and 35 of 36 `briefing` gate tasks on the harder SkillOpt task set, so the benchmark
-is retired, and Garry Tan decided to deprecate gbrain's iterative SkillOpt loop ([retirement finding](docs/benchmarks/2026-11-03-skillopt-retired.md)).
-No other part changed.
-
-### 2026-11-03: A pointer to the F6 current-master rerun
-
-One line under the Q1 block points to the F6 rerun's published scoreboard (gbrain `0ccf2bdd`). The Q1 block and its
-numbers are unchanged; they stay Q1's until the custodian re-renders them from the F6 receipt (#337).
-
-### 2026-11-03: The Q1 block is re-rendered under the stop rule
-
-The Q1 block and the scoreboard tables are the custodian's re-render of the receipt with `scoreboard.ts` at
-`a1c346e8` (results commit `bf902d9f`, `SHA256SUMS` `00fabc3b`), so the file agent's 7 `context_overflow` stops
-now score 0. Its BEAM-10M cell moves from incomplete 68.0% (193/199) to 67.2% (199/199), and its BEAM-1M sealed cell
-from 71.1% (239/240) to 71.1% (240/240). The first loss bullet now reads 67.6% vs 58.9% on the 198 of 199 questions
-scored for both, with a 12.4-point detectable difference (was 68.3% vs 59.0% on 192, 12.9 points), and the opening
-sentence rounds the power check to 13.6 points. The paragraph above the block names the new commit and drops the
-explanation the re-render made unnecessary. No other row changed.
-
-### 2026-11-03: The Q1 file agent's context-overflow stops count as product failures
-
-The paragraph above the Q1 block now says that the block's two file-agent cells (68.0% on BEAM-10M, 193/199, and
-71.1% on BEAM-1M sealed, 239/240) leave out 7 `context_overflow` stops that the preregistered outcome rule scores 0 as
-product failures, and what changes when the receipt is rendered again in custody: both cells cover every question, the
-BEAM-10M cell falls and the loss bullet's shared questions become the 198 gbrain's whole-system row scored. The
-block's hash check pins it to the published render, so the block itself is unchanged until that custody render.
-`eval/runner/scoreboard.ts` now takes its product failures from the outcome rules; the rescore is in
-[corrections](docs/corrections.md#q1-head-to-head-scoreboard).
-
-### 2026-11-03: Re-pin to gbrain `62637c96a`
-
-The pinned product moves from `311a83bbe` (v0.60.553.0) to master `62637c96a` (v0.60.557.0). One read default outside
-the mode bundles changed in the range: since v0.60.555.0 (gbrain#8448) the facts block runs only on a `query` that
-passes a token budget and adds at most `limit` rows, so that paragraph's facts-block sentence now says so. The memory
-trust row's keyless check names the new pin: Cats 37 to 39 pass their keyless contracts at `62637c96a`. No paid result
-was re-run, and every number keeps its own commit.
-
-### 2026-11-02: Re-pin to gbrain `311a83bbe`
-
-The pinned product moves from `a131fb20e` (v0.60.549.0) to master `311a83bbe` (v0.60.553.0). No read default
-outside the mode bundles changed in the range, so that paragraph stands. The memory trust row's keyless check names the
-new pin: Cats 37 to 39 pass their keyless contracts at `311a83bbe`. No paid result was re-run, and every number keeps
-its own commit.
-
-### 2026-11-02: Re-pin to gbrain `a131fb20e`
-
-The pinned product moves from `ca1281a2e` (v0.60.542.0) to master `a131fb20e` (v0.60.549.0). No read default
-outside the mode bundles changed in the range, so that paragraph stands. The memory trust row's keyless check names the
-new pin: Cats 37 to 39 pass their keyless contracts at `a131fb20e`. No paid result was re-run, and every number keeps
-its own commit.
-
-### 2026-11-02: Re-pin to gbrain `ca1281a2e`
-
-The pinned product moves from `3ec766c40` (v0.60.531.0) to master `ca1281a2e` (v0.60.542.0). The paragraph on read
-defaults outside the mode bundles now covers five: since v0.60.536.0 a remote reader also gets text below the owner's
-own notes quoted, with more read surfaces quoted through v0.60.541.0. Its claim that `search_exact`, `get_chunks` and
-timeline rows return stored text no longer holds and is gone. The memory trust row's keyless check names the new pin:
-Cats 37 to 39 pass their keyless contracts at `ca1281a2e` after the harness read labels and facts inside the fence. No
-paid result was re-run, and every number keeps its own commit.
-
-### 2026-11-02: The full-context paragraph carries the gbrain and OpenAI lines
-
-The "Retrieval or the whole history" paragraph reports gbrain's result and GPT-6.1 Sol's beside particle-1's, so after
-the Particle line it now carries two more from [docs/disclosures.md](docs/disclosures.md): gbrain is Garry Tan's own project. Disclosure: OpenAI began through YC Research, which was started by Sam Altman, a former president of Y Combinator. Garry Tan runs Y Combinator. No
-figure changed.
-
-### 2026-11-01: The particle-1 sentence carries its disclosure
-
-The particle-1 sentence in the "Retrieval or the whole history" paragraph now ends with the line from
-[docs/disclosures.md](docs/disclosures.md): Y Combinator, which Garry Tan runs, is an investor in Particle. No figure
-changed.
-
-### 2026-11-01: The reader replay row no longer ranks readers
-
-The reader replay row said "Best reader on the same retrieval" and "above Sonnet 4.6's 453 after Holm". W10b's
-[preregistration](docs/benchmarks/2026-10-06-longmemeval-w10-preregistration.md) tests each reader against the replayed
-Sonnet 4.6 run, one-sided with Holm across six arms, and says a pass reads "this reader scored higher than Sonnet 4.6 on
-this retrieval". It never compares the newer readers with each other, so "best" was a ranking it does not support. The
-row now says Opus 5.5 scored higher than Sonnet 4.6 and that the test does not rank the newer readers. The comparator
-count changes from 453 to 451: 453 is Sonnet 4.6's score under gbrain's own judge wrapper in the
-[2026-09-29 run](docs/benchmarks/2026-09-29-longmemeval-opaque-qa.md), while the Holm test and the row's 474 use the
-official `gpt-4o` judge, under which Sonnet 4.6 scored 451.
-
-### 2026-11-01: particle-1's two W10c rows join the full-context paragraph
-
-The "Retrieval or the whole history" paragraph gains one sentence from the [particle-1 replay](docs/benchmarks/2026-11-01-longmemeval-particle-replay/REPORT.md): particle-1 at high effort answered 135 of the 150 W10c questions on gbrain's retrieval and 140 with the whole history, within the preregistered 7-point margin by the registered test (decision G; Tango's score test puts it just outside, p = 0.060), at $0.0047 and $0.0275 per question at list price. The plan for particle-1 adds this sentence whatever the result; the paragraph's headline and its Sonnet 5.5 and GPT-6.1 Sol numbers do not change. The report also finds that at this history size particle-1 reading the whole history costs about what Sonnet 5.5 reading gbrain's retrieval costs; whether the headline moves toward longer histories is a separate decision.
-
-### 2026-11-01: Results name their commits; N14 row; corrections and history move out
-
-gbrain-evals #241, the documentation refresh at the pin `3ec766c40` (v0.60.531.0).
-
-- **Results.** Every row names the gbrain commit it was measured at: the multi-relation planner its held-out build
-  `94bd52e01` (was v0.60.60.0), Cat 41 its candidate `b3f4e8b` (was v0.60.46.0), the three managed-sync rows
-  `0ba3b1f7c`, `846bea442` with `a99c00565`, and `1935c74a` (were release numbers), sync freshness `4ba4c36f` (was
-  v0.60.316.0), the first managed sync `426c4ef5` with its merge commit, and Cat 35 `079941d2` (was "Cat 35 run"). The
-  ClientRead row says gbrain's fix in v0.60.114.0 was not measured here (was "fixed by"). A new N14 row reports
-  large-page fidelity, counted at the previous pin `7a6bdd3`, where every preregistered rule passed for the first time.
-  The sentence under the pin table now lists `94bd52e01` and `079941d2` beside `a7cb37b` as the commits outside the
-  release's history.
-- **Reruns.** The paragraph under the table said all 29 bug-ledger reproductions "pass at `77cf8e111`" and that the
-  correctness rows are "rerun at every pin". No re-pin since `77cf8e111` has rerun them in full, so it now says they were
-  last measured in full there, and that CI's smaller offline-tier versions passed at `3ec766c40` in #223's checks.
-- **Comparisons.** Each comparison names its gbrain commit and links its report or the comparisons page: strict recall
-  and the `gpt-5.4` reader (`109b992`), whole history (`c5fb0201`), PrecisionMemBench (`2efaaf8f`), BEAM wave 2
-  (`71b6d85`), concept search (`d44296c`) and Cat 40 (`3e4ff61ce`, `51f865d78`). A new paragraph above the scoreboard
-  block explains that its file-agent loss compares gbrain's whole-system row (59.0%) on 192 shared questions, not the
-  8k row in its table (56.3%), and that its 12.9-point and 13.58-point detectable differences come from different
-  comparisons. The block itself is unchanged, because its hash is published at `f15e7302`; the generator's clearer
-  sentence appears at the next custody render.
-- **Pin section.** It said arms that measure gbrain's own defaults take all four new read defaults; it now names those
-  arms and says the scoreboard's gbrain-defaults container builds `f05943e6` and runs none of them.
-- **Known limits.** The open-loops, contradiction-scanner and associative-recall lines name their ledger entries; the
-  first two were checked against gbrain's source at the pin, and the third names its commit, `3a284ae`. A new line says
-  the scoreboard's gbrain rows measure `f05943e6`, not the pin.
-- **Moved out.** The Corrections section moved to [docs/corrections.md](docs/corrections.md), together with the
-  retirement of the first Cat 40 world's success figures, which the finance row and the agent-task comparison carried;
-  "Where to read next" links it. The entries of this changelog from 2026-04-21 to 2026-10-31 moved to CHANGELOG.md. The
-  repository row no longer names a version (was v0.10.139), so a release stamp no longer needs an entry here.
-
-Earlier entries, from the first README on 2026-04-21 to 2026-10-31, are in
-[CHANGELOG.md](CHANGELOG.md#readmemd-changelog-2026-04-21-to-2026-10-31).
+Earlier entries are in CHANGELOG.md: those from 2026-11-01 to 2026-11-10 in
+[README.md changelog, 2026-11-01 to 2026-11-10](CHANGELOG.md#readmemd-changelog-2026-11-01-to-2026-11-10), and
+those from the first README on 2026-04-21 to 2026-10-31 in
+[README.md changelog, 2026-04-21 to 2026-10-31](CHANGELOG.md#readmemd-changelog-2026-04-21-to-2026-10-31).

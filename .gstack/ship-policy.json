@@ -64,6 +64,7 @@
     "docs/benchmarks/2026-11-24-person-isolation/**/*.json",
     "docs/benchmarks/2026-11-23-weekly-outcome-line/pilot/**/answers.ndjson",
     "docs/benchmarks/2026-11-23-weekly-outcome-line/pilot/**/judgments.ndjson",
-    "docs/benchmarks/2026-11-23-weekly-outcome-line/pilot/**/rows.ndjson"
+    "docs/benchmarks/2026-11-23-weekly-outcome-line/pilot/**/rows.ndjson",
+    "docs/benchmarks/*/**/records/**"
   ]
 }
