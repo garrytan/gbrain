@@ -20,7 +20,7 @@
  * Records carry codes, counts and ids, never a key, a value, a path of the brain's content or an error message.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { BACKUP_ARCHIVE_MAX_BYTES } from '../core/backup/archive.ts';
 import { flushDirectory } from '../core/fs-durable.ts';
@@ -148,8 +148,10 @@ const takeLock = (dir: string, now: number): (() => void) | null => takeFileLock
  * yet, so the one real lock excludes a drill that has not run before. A missing shadow root is taken the way a first seed
  * takes it (`takeDrillLockForSeed`): the delete then removes everything under the root, so a first seed that started
  * beside a delete holding no lock would lose the store it was writing. The caller's `done(true)` after the shadow is
- * deleted releases the lock and only then removes the drills directory (`stop` leaves it), so the lock is held until
- * nothing a drill admits on is left. Null: a drill, seed, reseed or delete holds the lock.
+ * deleted removes everything in the drills directory except the lock files while the lock is still held, then releases the
+ * lock, then removes the drills directory and the root with plain (non-recursive) removals (`stop` leaves them). A first
+ * seed that takes the lock between the release and those removals keeps its lock file: the removal of a directory that
+ * holds it fails and the directory stays. Null: a drill, seed, reseed or delete holds the lock.
  */
 export function takeDrillLockForDelete(dir: string, now: number = Date.now()): ((deleted: boolean) => void) | null {
   const asSeed = (): ((deleted: boolean) => void) | null => {
@@ -167,11 +169,22 @@ export function takeDrillLockForDelete(dir: string, now: number = Date.now()): (
   }
   if (!release) return null;
   return deleted => {
+    if (deleted) clearDrillsExceptLocks(dir);
     release!();
     if (!deleted) return;
-    rmSync(drillsDir(dir), { recursive: true, force: true });
+    try { rmdirSync(drillsDir(dir)); } catch { /* a new taker's lock appeared: the directory stays */ } // silent-read-ok: a directory that is not empty is not ours to remove
     try { rmdirSync(dir); } catch { /* a new run's files appeared: they stay */ }
   };
+}
+
+/** Removes every entry of the drills directory but the two lock files, while the caller holds the drill lock. */
+function clearDrillsExceptLocks(dir: string): void {
+  let names: string[];
+  try { names = readdirSync(drillsDir(dir)); } catch { return; } // silent-read-ok: no drills directory means nothing to clear
+  for (const name of names) {
+    if (name === 'drill.lock' || name === 'drill.lock.takeover') continue;
+    rmSync(join(drillsDir(dir), name), { recursive: true, force: true });
+  }
 }
 
 /**

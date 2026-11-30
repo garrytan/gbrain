@@ -12,13 +12,14 @@
  * seed lock that is a no-op because the shadow root is missing, so two first seeds write one store.
  * The reseed side (pausing between the renames) is in test/shadow-reseed-recovery.test.ts.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { runEngineShadow } from '../src/commands/engine-shadow.ts';
 import { takeDrillLockForDelete, takeDrillLockForSeed } from '../src/shadow/drill.ts';
+import * as fileLock from '../src/shadow/file-lock.ts';
 import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
@@ -338,6 +339,34 @@ describe('the first seed takes a real lock where no shadow root exists yet', () 
     expect(seed).not.toBeNull();
     expect(takeDrillLockForDelete(root)).toBeNull();
     seed!();
+  });
+
+  // The seed takes its lock in the gap between the delete's lock release and its directory removal: the delete must neither
+  // remove the seed's lock file nor let a second delete in.
+  test('a first seed that takes the lock while a delete releases its own keeps its lock file', () => {
+    const root = join(tmp(), 'shadow', 'brain');
+    mkdirSync(join(root, 'drills'), { recursive: true });
+    writeFileSync(join(root, 'drills', 'history.jsonl'), '{}\n');
+    writeFileSync(join(root, 'seed.json'), '{}');
+    const original = fileLock.takeFileLock;
+    let calls = 0;
+    let seed: (() => void) | null = null;
+    const spy = spyOn(fileLock, 'takeFileLock').mockImplementation((lockFile, takeoverFile, now) => {
+      const release = original(lockFile, takeoverFile, now);
+      if (++calls !== 1 || !release) return release;
+      return () => { release(); seed = takeDrillLockForSeed(root); };
+    });
+    try {
+      const done = takeDrillLockForDelete(root)!;
+      expect(done).not.toBeNull();
+      rmSync(join(root, 'seed.json'));
+      done(true);
+      expect(seed).not.toBeNull(); // the injection ran: a seed took the lock right after the delete's release
+      expect(existsSync(join(root, 'drills', 'drill.lock'))).toBe(true);
+      expect(existsSync(join(root, 'drills', 'history.jsonl'))).toBe(false); // the delete still cleared what it owned
+      expect(takeDrillLockForDelete(root)).toBeNull();
+      seed!();
+    } finally { spy.mockRestore(); }
   });
 
   test('a seed that wrote something keeps the shadow root', () => {
