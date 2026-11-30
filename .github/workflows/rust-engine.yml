@@ -432,6 +432,24 @@ jobs:
           GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
         run: bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- bun test --timeout=60000 test/rust-engine-transaction-lifetime.test.ts
+      # A derived-link write on a cloned engine (a served write's view) waits for the root's earlier writes and joins its
+      # transaction, as the root does. Same ownership rule as above: a missing addon is an error here, and the next step
+      # fails the lane when no test ran.
+      - name: A derived-link write on a cloned Rust engine keeps the root's write order
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-store derived-links-on-clone -- bun test --timeout=60000 test/rust-engine-derived-links-on-clone.test.ts
+      # A read by a capitalized slug on a Rust brain whose source has a world `*` purge resolves the lowercase page, as on
+      # PGLite. Same ownership rule as above: a missing addon is an error here, and the next step fails the lane when no
+      # test ran.
+      - name: A capitalized slug read on a Rust brain with a purge resolves the lowercase page
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-store spelling-probe-purge -- bun test --timeout=60000 test/rust-engine-spelling-probe-purge.test.ts
       - name: Fail the withdrawn-lead lane when no test ran
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-store
