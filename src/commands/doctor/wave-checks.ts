@@ -348,8 +348,8 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
   {
     id: 'atom_provenance_drift', resolution: 'repair', registration: 'doctor.ts',
     hostOnly: 'Retiring stale atoms is a host-side, explicit-only repair.',
-    count: d => Number(d.drifted ?? 0),
-    impact: 'Some atoms reference a source page that is gone or was edited, and still surface in search with a quote no current page contains',
+    count: d => Number(d.retirable ?? d.drifted ?? 0),
+    impact: 'Some atoms reference a source page that is gone, or was edited and extracted again, and still surface in search with a quote no current page contains',
     run: async engine => (await import('./checks/extraction-sync.ts')).computeAtomProvenanceDriftCheck(engine),
   },
   {
@@ -456,6 +456,14 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
     count: d => Number(d.drifted ?? 0),
     impact: 'Some closed commitment loops still have an active commitment fact, so recall keeps the finished promise',
     run: async (engine, scope) => (await import('./checks/loop-facts.ts')).loopFactsDriftCheck(engine, scope.sourceIds),
+  },
+  {
+    id: 'people_promotions_pending', resolution: 'operator', registration: 'wave',
+    hostOnly: 'People candidates and promote receipts are for the brain owner on the host only.',
+    count: d => Number(d.pending ?? 0),
+    impact: 'Some people promotes stopped before they finished and hold their candidate until finished or released',
+    instruction: 'On the brain host, finish each with the `gbrain people promote <candidate> --expect <digest>` command doctor prints, or release it with `gbrain people undo <receipt>` (docs/guides/people-from-chats.md#unsettled-promotes).',
+    run: async (engine, scope) => (await import('./checks/people-promotions.ts')).peoplePromotionsPendingCheck(engine, scope.sourceIds),
   },
   {
     id: 'ontology_facts_fenced', resolution: 'repair', registration: 'wave',

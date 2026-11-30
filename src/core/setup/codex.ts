@@ -37,7 +37,7 @@ import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { ownedEntryFingerprint } from '../bootstrap/adopted-connections.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { codexConfigPath } from '../bootstrap/host-specs.ts';
-import { appendCodexTomlTable, prependCodexTomlTopLevelInt, readCodexTomlTable, removeCodexTomlTable, removeCodexTomlTopLevelInt, type CodexTomlValue } from '../bootstrap/codex-toml.ts';
+import { appendCodexTomlTable, prependCodexTomlTopLevelInt, readCodexTomlTable, removeCodexTomlTable, removeCodexTomlTopLevelInt, replaceCodexTomlTable, type CodexTomlValue } from '../bootstrap/codex-toml.ts';
 import {
   CODEX_SETUP_EVENTS,
   CODEX_SETUP_LANE_TOKEN,
@@ -51,8 +51,8 @@ import {
 import { stdioServeArgv } from '../mcp-registration.ts';
 import { withStdioMember } from '../stdio-member-flag.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
-import { SetupAbortInjected, type SetupConsent, type SetupStep } from './claude-code.ts';
-import { ensureHookLauncher, hookLauncherPath } from './hook-launcher.ts';
+import { isPlainServeEntryOf, SetupAbortInjected, type SetupConsent, type SetupStep } from './claude-code.ts';
+import { ensureHookLauncher, hookLauncherPath, launcherStdioCommand } from './hook-launcher.ts';
 
 export const CODEX_SETUP_RECEIPT_VERSION = 2;
 
@@ -80,6 +80,8 @@ export interface CodexSetupReceipt {
   gbrain_home_env?: string;
   launcher: string;
   source_id: string | null;
+  /** GST-4069: the brain the table pins with GBRAIN_BRAIN_ID (absent: the session's directory picks it). */
+  brain_id?: string;
   surface: McpSurface;
   /**
    * I1: `explicit` when --surface (or GBRAIN_SURFACE) chose the surface or setup adopted an entry it did not write;
@@ -112,6 +114,8 @@ export interface CodexSetupPlan {
   brainHome: string;
   gbrainHomeEnv?: string;
   sourceId: string | null;
+  /** GST-4069: GBRAIN_BRAIN_ID in the table, so its sessions open this brain wherever they start; unset leaves it to the session's directory. */
+  brainId?: string;
   surface: McpSurface;
   /** `serve --advertise`; null lists the whole surface. */
   advertise: McpSurface | null;
@@ -131,8 +135,8 @@ export interface CodexInspection {
   receiptPath: string;
   prior: CodexSetupReceipt | null;
   hostedReceipt: { mcp_url?: string } | null;
-  /** stdioMember: the --stdio-member of an entry setup owns (current or owned), which a rewrite carries forward. */
-  mcp: { state: 'absent' | 'current' | 'owned' | 'remote' | 'unowned'; url?: string; stdioMember?: string };
+  /** stdioMember: the --stdio-member of an entry setup owns (current or owned), which a rewrite carries forward. adoptable: a plain `gbrain serve` table of this install that another tool wrote (isPlainServeEntryOf in claude-code.ts). */
+  mcp: { state: 'absent' | 'current' | 'owned' | 'remote' | 'adoptable' | 'unowned'; url?: string; stdioMember?: string };
   /** Events already wired by gbrain's bootstrap Codex lane (token-owned). */
   otherLaneEvents: string[];
   /** Owned events whose group the user edited: preserved, never rewritten. */
@@ -193,12 +197,14 @@ export const CODEX_FORWARDED_PROVIDER_ENV: readonly string[] = [
   'VOYAGE_API_KEY', 'ZHIPUAI_API_KEY',
 ];
 
-export function desiredCodexMcpEntry(plan: Pick<CodexSetupPlan, 'launcher' | 'brainHome' | 'surface' | 'advertise' | 'gbrainHomeEnv' | 'sourceId' | 'stdioMember'>): Record<string, CodexTomlValue> {
+export function desiredCodexMcpEntry(plan: Pick<CodexSetupPlan, 'launcher' | 'brainHome' | 'surface' | 'advertise' | 'gbrainHomeEnv' | 'sourceId' | 'brainId' | 'stdioMember'>, platform: NodeJS.Platform = process.platform, bash?: () => string | null): Record<string, CodexTomlValue> {
   const env: Record<string, string> = {};
   if (plan.gbrainHomeEnv) env.GBRAIN_HOME = plan.gbrainHomeEnv;
   if (plan.sourceId) env.GBRAIN_SOURCE = plan.sourceId;
+  if (plan.brainId) env.GBRAIN_BRAIN_ID = plan.brainId;
   // Codex starts stdio servers in the session's directory, so serve starts through the launcher too (#8426).
-  return { command: hookLauncherPath(plan.brainHome), args: stdioServeArgv(plan.launcher, plan.surface, plan.advertise, plan.stdioMember), ...(Object.keys(env).length ? { env } : {}),
+  const start = launcherStdioCommand(hookLauncherPath(plan.brainHome), platform, bash);
+  return { command: start.command, args: [...start.args, ...stdioServeArgv(plan.launcher, plan.surface, plan.advertise, plan.stdioMember)], ...(Object.keys(env).length ? { env } : {}),
     env_vars: [...CODEX_FORWARDED_PROVIDER_ENV] };
 }
 
@@ -240,7 +246,8 @@ export function inspectCodexSetup(plan: CodexSetupPlan): CodexInspection {
   const mcp: CodexInspection['mcp'] = entry === undefined ? { state: 'absent' }
     : entryFp === desired ? withStdioMember({ state: 'current' }, entry)
       : typeof (entry as Record<string, unknown>)?.url === 'string' ? { state: 'remote', url: (entry as Record<string, string>).url }
-        : prior && [prior.entry_hash, prior.pending_entry_hash].includes(entryFp) ? withStdioMember({ state: 'owned' }, entry) : { state: 'unowned' };
+        : prior && [prior.entry_hash, prior.pending_entry_hash].includes(entryFp) ? withStdioMember({ state: 'owned' }, entry)
+          : !prior?.entry_hash && isPlainServeEntryOf(entry, { launcher: plan.launcher, gbrainHomeEnv: plan.gbrainHomeEnv }) ? { state: 'adoptable' } : { state: 'unowned' };
 
   const census = codexHookCensus(paths.hooksPath);
   const groups = desiredGroups(plan);
@@ -333,7 +340,8 @@ export async function applyCodexSetup(
     const mcpDone = opts.pluginOwner !== null || found.mcp.state === 'current';
     const consentSame = prior?.consent !== undefined && consentValues(prior.consent) === consentValues(consent);
     const originSame = prior?.surface_origin === plan.surfaceOrigin;
-    if (prior?.status === 'installed' && consentSame && originSame && mcpDone && found.hooksCurrent && found.trustCurrent && found.grace.state !== 'absent' && !opts.brainCreated) {
+    const brainSame = (prior?.brain_id ?? null) === (opts.pluginOwner ? null : plan.brainId ?? null);
+    if (prior?.status === 'installed' && consentSame && originSame && brainSame && mcpDone && found.hooksCurrent && found.trustCurrent && found.grace.state !== 'absent' && !opts.brainCreated) {
       steps.push({ step: 'receipt', action: 'keep', detail: `${paths.receiptPath} already records this install` });
       steps.push({ step: 'mcp', action: opts.pluginOwner ? 'skip' : 'keep', detail: opts.pluginOwner ? `the '${opts.pluginOwner}' plugin serves '${plan.name}'` : `[mcp_servers.${plan.name}] in ${paths.configPath} is current` });
       steps.push({ step: 'hooks', action: 'keep', detail: plan.events.length ? `${plan.events.join(', ')} in ${paths.hooksPath} are current` : 'no hooks wanted' });
@@ -345,11 +353,11 @@ export async function applyCodexSetup(
     const receipt: CodexSetupReceipt = {
       harness: 'codex', connection: 'local-stdio', setup_receipt_version: CODEX_SETUP_RECEIPT_VERSION, status: 'prepared',
       name: plan.name, gbrain_home: plan.brainHome, ...(plan.gbrainHomeEnv ? { gbrain_home_env: plan.gbrainHomeEnv } : {}),
-      launcher: plan.launcher, source_id: plan.sourceId, surface: plan.surface, ...(plan.surfaceOrigin ? { surface_origin: plan.surfaceOrigin } : {}),
+      launcher: plan.launcher, source_id: plan.sourceId, ...(plan.brainId && !opts.pluginOwner ? { brain_id: plan.brainId } : {}), surface: plan.surface, ...(plan.surfaceOrigin ? { surface_origin: plan.surfaceOrigin } : {}),
       ...(plan.advertise ? { advertise: plan.advertise } : {}),
       config_path: paths.configPath, hooks_path: paths.hooksPath,
       entry_hash: prior?.entry_hash ?? null, pending_entry_hash: opts.pluginOwner ? null : desiredHash,
-      ...(prior?.mcp_adopted ? { mcp_adopted: true } : {}),
+      ...(prior?.mcp_adopted || found.mcp.state === 'adoptable' ? { mcp_adopted: true } : {}),
       ...(opts.pluginOwner ? { mcp_plugin: opts.pluginOwner } : {}),
       hooks: { owned: prior?.hooks.owned ?? {}, pending: want, edited: found.edited },
       trust: { owned: prior?.trust.owned ?? {}, pending: prior?.trust.pending ?? {}, edited: prior?.trust.edited ?? {} },
@@ -372,12 +380,14 @@ export async function applyCodexSetup(
       if (!prior?.entry_hash && !prior?.pending_entry_hash) receipt.mcp_adopted = true;
       steps.push({ step: 'mcp', action: 'keep', detail: `[mcp_servers.${plan.name}] in ${paths.configPath} is current${receipt.mcp_adopted ? ' (adopted: it was already there, so --remove keeps it)' : ''}` });
     } else {
-      if (found.mcp.state === 'owned' && removeCodexTomlTable(paths.configPath, ['mcp_servers', plan.name]) === 'unlocatable') {
-        throw new Error(`[mcp_servers.${plan.name}] in ${paths.configPath} is setup's but was re-rendered in a shape setup cannot rewrite safely; remove that table by hand, then run setup again.`);
+      const adopt = found.mcp.state === 'adoptable', replace = found.mcp.state === 'owned' || adopt;
+      const comment = `gbrain setup (${plan.name}): owned by fingerprint; \`gbrain setup codex --remove\` deletes it while unchanged`;
+      if (replace && replaceCodexTomlTable(paths.configPath, ['mcp_servers', plan.name], desired, comment) === 'unlocatable') {
+        throw new Error(`[mcp_servers.${plan.name}] in ${paths.configPath} is ${adopt ? 'a plain gbrain serve table' : 'setup\'s'} but was rendered in a shape setup cannot rewrite safely; remove that table by hand, then run setup again.`);
       }
-      appendCodexTomlTable(paths.configPath, ['mcp_servers', plan.name], desired, `gbrain setup (${plan.name}): owned by fingerprint; \`gbrain setup codex --remove\` deletes it while unchanged`);
-      delete receipt.mcp_adopted;
-      steps.push({ step: 'mcp', action: 'write', detail: `[mcp_servers.${plan.name}] in ${paths.configPath}` });
+      if (!replace) appendCodexTomlTable(paths.configPath, ['mcp_servers', plan.name], desired, comment);
+      if (adopt) receipt.mcp_adopted = true; else if (found.mcp.state !== 'owned') delete receipt.mcp_adopted;
+      steps.push({ step: 'mcp', action: 'write', detail: `[mcp_servers.${plan.name}] in ${paths.configPath}${adopt ? ' (adopted: it was a plain gbrain serve table of this install, now started through the launcher; --remove keeps it)' : ''}` });
     }
     if (!opts.pluginOwner) receipt.entry_hash = desiredHash;
     receipt.pending_entry_hash = null;
@@ -506,7 +516,7 @@ export async function removeCodexSetup(receipt: CodexSetupReceipt, receiptPath: 
       steps.push({ step: 'mcp', action: 'skip', detail: `the '${receipt.mcp_plugin}' plugin serves '${receipt.name}'; setup wrote no table` });
     } else if (entry === undefined) {
       steps.push({ step: 'mcp', action: 'skip', detail: `no [mcp_servers.${receipt.name}] in ${receipt.config_path}` });
-    } else if (receipt.mcp_adopted && entryFp === receipt.entry_hash) {
+    } else if (receipt.mcp_adopted && [receipt.entry_hash, receipt.pending_entry_hash].includes(entryFp)) {
       preserved.push({ kind: 'mcp', reason: 'adopted' });
       steps.push({ step: 'mcp', action: 'preserve', detail: `[mcp_servers.${receipt.name}] existed before setup ran; kept` });
     } else if ([receipt.entry_hash, receipt.pending_entry_hash].includes(entryFp)) {

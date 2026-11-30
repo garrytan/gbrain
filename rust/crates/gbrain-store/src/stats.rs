@@ -695,7 +695,8 @@ impl Store {
             if page.compiled_truth.is_null() {
                 continue;
             }
-            let body_len = page.compiled_truth.chars().count() + page.timeline.chars().count();
+            // #9895: thin by the developed body alone, as the SQL engines measure it.
+            let body_len = page.compiled_truth.chars().count();
             if (body_len as f64) >= input.thin_threshold {
                 continue;
             }
@@ -907,5 +908,32 @@ mod segmented_tests {
         let rows = store.list_enrich_candidates(&input).unwrap();
         let slugs: Vec<&str> = rows.iter().map(|r| r["slug"].as_str().unwrap()).collect();
         assert_eq!(slugs, ["inline"]);
+    }
+
+    #[test]
+    fn a_long_timeline_does_not_make_a_thin_stub_ineligible() {
+        let store = crate::test_support::store();
+        let input = PageInput {
+            page_type: "person".into(),
+            title: "stub".into(),
+            compiled_truth: "Stub page.".into(),
+            timeline: "- **2026-01-01** | Imported attribution.\n"
+                .repeat(30)
+                .into(),
+            ..PageInput::default()
+        };
+        store
+            .put_page("stub", &input, &PutPageOptions::default())
+            .unwrap();
+        let input = EnrichInput {
+            types: vec!["person".into()],
+            thin_threshold: 400.0,
+            order: "inbound-links".into(),
+            limit: 50.0,
+            ..EnrichInput::default()
+        };
+        let rows = store.list_enrich_candidates(&input).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["body_len"], 10);
     }
 }

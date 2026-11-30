@@ -41,6 +41,15 @@ export function rustMultiuserOfOwner(ownerCapabilities: readonly string[], env: 
   return ownerCapabilities.includes(OWNER_MULTIUSER_HELLO_CAP) || rustMultiuserFromEnv(env);
 }
 
+/**
+ * True when the owner's hello says its store runs in multi-user mode; the client's own environment switch does not count.
+ * The hello lists the owner engine's capabilities, and a Rust store in multi-user mode adds `multi_writer` to them (an
+ * owner from before OWNER_MULTIUSER_HELLO_CAP lists only that), so either one says multi-user.
+ */
+export function ownerStoreMultiuserOf(ownerCapabilities: readonly string[]): boolean {
+  return ownerCapabilities.includes(OWNER_MULTIUSER_HELLO_CAP) || ownerCapabilities.includes('multi_writer');
+}
+
 /** True for a config value that turns multi-user mode on (`true` or `1`), as the store reads it. */
 export function rustMultiuserConfigOn(value: string | null | undefined): boolean {
   return value === 'true' || value === '1';

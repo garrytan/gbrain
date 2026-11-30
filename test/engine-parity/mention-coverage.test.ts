@@ -8,16 +8,24 @@
  *    coverage on a linkable type and `type_not_linkable` on another; get_backlinks with `group: "page"` returns it; a
  *    search whose query names an entity, and an entity-names lookup whose entity has referrers, emit the
  *    `mention_index` notice for it.
- *    The coverage counts a private page of a source like any live page (a count, never a slug), and a remote caller
- *    who reads world pages only gets the same paged backlinks as PGLite, with the private referrer absent.
+ *    The coverage counts a private page of a source like any live page for a local caller (a count, never a slug); a
+ *    remote caller who reads world pages only leaves out the private pages it cannot read (6 live pages, 4 it may
+ *    read), and gets the same paged backlinks as PGLite, with the private referrer absent. The status-row branches
+ *    for that caller are compared in test/engine-parity/mention-coverage-private.test.ts.
  *  - Regression: the Rust arm refused the read (raw SQL), so the card's references failed to `read_failed`, the
  *    paged backlinks call failed, and search and entity-names dropped the notice on a Rust brain.
  *  - Why existing coverage misses it: the mentions tests run PGLite only and seed status rows through executeRaw;
  *    no parity case reads coverage.
- *  - Seam: none. Real engines, typed methods only (no executeRaw: D18). No mention pass runs (the Rust store keeps
- *    no pass state), so only the no-row branch is compared here; the status-row branches (the saved count, the
- *    written-since count and the recount's compare-and-set) are pinned per engine by
- *    test/mention-coverage-members.test.ts.
+ *    With a saved count, the written-since bound coverage passes is the stored counted_at to the microsecond, so a
+ *    page written before the count in the same millisecond is not counted again (it is already in the saved count).
+ *  - Regression (same-millisecond): coverage cut counted_at to whole milliseconds, so the bound moved up to 999 us
+ *    before the count and the Rust arm read pending 6 where PGLite read 5 when a write and the count shared a
+ *    millisecond (mention-coverage-private "a saved count above 0"). The exact 0.4 ms case runs per engine with
+ *    SQL-set times in test/mentions-coverage-same-ms.test.ts and test/e2e/mentions-coverage-same-ms.test.ts.
+ *  - Seam: none, except one Proxy that records the bound coverage passes to countMentionDueSince and forwards the
+ *    call unchanged. Real engines, typed methods only (no executeRaw: D18). No mention pass runs; status rows are
+ *    written with writeMentionIndexStatus, the member the pass writes them with. The other status-row branches (the
+ *    recount's compare-and-set) are pinned per engine by test/mention-coverage-members.test.ts.
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -28,7 +36,7 @@ import { operations } from '../../src/core/operations.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { readMentionCoverage } from '../../src/core/mentions/coverage.ts';
-import { MENTION_EXTRACTOR_VERSION } from '../../src/core/mentions/pass.ts';
+import { INDEX_VERSION_STAMP, MENTION_EXTRACTOR_VERSION } from '../../src/core/mentions/pass.ts';
 import { buildEntityCard } from '../../src/core/verbs/entity-card.ts';
 import { lookupEntityNames } from '../../src/core/verbs/entity-names.ts';
 
@@ -60,6 +68,7 @@ async function seed(engine: BrainEngine, backend: Parameters<typeof createSource
 }
 
 const PENDING_DEFAULT = { state: 'pending' as const, pending_pages: 4, last_pass_at: null, degraded: true as const };
+const PENDING_DEFAULT_COUNTED = { ...PENDING_DEFAULT, last_pass_at: '2026-01-01T00:00:00.000Z' };
 
 function ctxFor(engine: BrainEngine, notices: Notice[]): OperationContext {
   return { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',
@@ -144,6 +153,43 @@ describe('engine parity: mention-index coverage', () => {
   );
 
   parityTest(
+    'the written-since bound is the saved count time to the microsecond, so a page written before the count is not counted again',
+    { methods: ['putPage', 'softDeletePage', 'setPageAliases', 'writeMentionIndexStatus', 'readMentionIndexStatus', 'countMentionDueSince'] },
+    async (engine: BrainEngine, backend) => {
+      await seed(engine, backend);
+      // The pass counted the 4 live pages of `default`, none scanned, after the last write.
+      await engine.writeMentionIndexStatus('default', { state: 'pending', pending: 4, lastPassAt: '2026-01-01T00:00:00.000Z', error: null,
+        bumpGeneration: false, fingerprint: `h;${INDEX_VERSION_STAMP}`, setFingerprint: true });
+      const bounds: string[] = [];
+      const spy = new Proxy(engine, {
+        get(target, prop) {
+          if (prop === 'countMentionDueSince') {
+            return (sourceId: string, since: string, ...rest: unknown[]) => {
+              bounds.push(since);
+              return (target.countMentionDueSince as (...a: unknown[]) => Promise<number>)(sourceId, since, ...rest);
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const coverage = await readMentionCoverage(spy, ['default']);
+      const countedAt = (await engine.readMentionIndexStatus(['default']))[0]?.counted_at;
+      const bound = bounds[0] ?? '';
+      const out = {
+        coverage,
+        calls: bounds.length,
+        microsecond: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(bound),
+        boundIsSavedCountTime: bound === countedAt,
+        dueAtBound: await engine.countMentionDueSince('default', bound, MENTION_EXTRACTOR_VERSION),
+      };
+      // A bound cut to the millisecond moves before the count: a page written earlier in that millisecond counts twice.
+      expect(out).toEqual({ coverage: PENDING_DEFAULT_COUNTED, calls: 1, microsecond: true, boundIsSavedCountTime: true, dueAtBound: 0 });
+      return out;
+    },
+  );
+
+  parityTest(
     'a private page counts in the live-page count and the written-since count exactly like any live page',
     { methods: ['putPage', 'softDeletePage', 'setPageAliases', 'addLinksBatch', 'countLivePagesInSource', 'countMentionDueSince', 'readMentionIndexStatus'] },
     async (engine: BrainEngine, backend) => {
@@ -166,7 +212,7 @@ describe('engine parity: mention-index coverage', () => {
   );
 
   parityTest(
-    'a world-only remote caller gets the same paged backlinks as a local one, minus the private referrer, and the same coverage',
+    'a world-only remote caller gets the same paged backlinks as a local one, minus the private referrer, and coverage over the pages it may read',
     { methods: ['putPage', 'softDeletePage', 'setPageAliases', 'addLinksBatch', 'listReferrerTargetSources', 'countReferrerRows', 'readReferrerRows'] },
     async (engine: BrainEngine, backend) => {
       await seed(engine, backend);
@@ -184,7 +230,8 @@ describe('engine parity: mention-index coverage', () => {
       expect(out.remote.slugs).toEqual(['notes/one', 'notes/two']);
       expect([out.local.total, out.remote.total]).toEqual([3, 2]);
       expect(JSON.stringify(out.remote)).not.toContain('secret');
-      expect(out.remote.coverage).toEqual({ ...PENDING_DEFAULT, pending_pages: 6 });
+      expect(out.local.coverage).toEqual({ ...PENDING_DEFAULT, pending_pages: 6 });
+      expect(out.remote.coverage).toEqual({ ...PENDING_DEFAULT, pending_pages: 4 });
       expect(out.notices).toEqual({ local: ['mention_index'], remote: ['mention_index'] });
       return out;
     },

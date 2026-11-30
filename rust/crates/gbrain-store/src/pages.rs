@@ -1536,10 +1536,25 @@ fn cmp_updated(a: &PageRecord, b: &PageRecord) -> Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
+/// The `bodyGeneration` of a page snapshot: a segmented page's live body generation, which read
+/// pins and restores of the page read (page-state/snapshot.ts). An inline page's snapshot has no
+/// such key, as in PGLite.
+pub(crate) fn add_body_generation(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    fields: &mut Map<String, Value>,
+) -> Result<()> {
+    if let Some((generation, _)) = crate::page_body::segmented_reference(read, page.id)? {
+        fields.insert("bodyGeneration".into(), json!(generation));
+    }
+    Ok(())
+}
+
 impl Store {
     /// `readPageSnapshot(slug, opts)`: `{page, tags, revision, sourceIncarnation, withdrawals}`
     /// (with `globalPurges` and `globalPurgeRows` when the source has a `*` tombstone,
-    /// `page_withdrawals.rs`) or `None` when the page is not visible in the scope.
+    /// `page_withdrawals.rs`, and `bodyGeneration` when the page is segmented) or `None` when the
+    /// page is not visible in the scope.
     pub fn read_page_snapshot(&self, slug: &str, scope: &ReadScope) -> Result<Option<Value>> {
         let read = self.read()?;
         let slug = slug.to_lowercase();
@@ -1564,6 +1579,7 @@ impl Store {
                 &page.slug,
                 scope.exclude_private.is_some(),
             )?);
+            add_body_generation(&*read, &page, fields)?;
         }
         Ok(Some(snapshot))
     }
@@ -1578,7 +1594,8 @@ impl Store {
         self.write(|tx| Ok(put_page_in(tx, &*self.env, slug, input, options)?.to_page()))
     }
 
-    /// `listPages(filters)`. Scans every page.
+    /// `listPages(filters)`. Sorted by `updated_at` with no type, tag or slug filter it walks the
+    /// updated-order lookup (`keyed_index.rs`); otherwise it scans every page.
     pub fn list_pages(&self, filters: &PageFilters) -> Result<Vec<Value>> {
         let limit = filters.limit.filter(|l| *l > 0).unwrap_or(100);
         let offset = filters.offset.unwrap_or(0);
@@ -1608,33 +1625,93 @@ impl Store {
             .collect();
         // One snapshot serves the page scan and the family columns.
         let read = self.read()?;
+        let matches = |p: &PageRecord| {
+            (filters.include_deleted || p.deleted_at_us.is_none())
+                && filters.page_type.as_ref().is_none_or(|t| &p.page_type == t)
+                && filters.tag.as_ref().is_none_or(|t| p.tags.contains(t))
+                && sources
+                    .as_ref()
+                    .is_none_or(|s| s.contains(p.source_id.as_str()))
+                && filters
+                    .slug_prefix
+                    .as_ref()
+                    .is_none_or(|x| p.slug.starts_with(x.as_str()))
+                && !excluded.iter().any(|x| p.slug.starts_with(x))
+                && filters
+                    .slug_after
+                    .as_ref()
+                    .is_none_or(|x| p.slug.as_str() > x.as_str())
+                && match &after {
+                    None => true,
+                    Some((ts, None)) => p.updated_at_us > *ts,
+                    Some((ts, Some(slug))) => {
+                        p.updated_at_us > *ts
+                            || (p.updated_at_us == *ts && p.slug.as_str() > slug.as_str())
+                    }
+                }
+        };
+        // Sorted by updated_at with no type, tag or slug filter: walk the updated-order lookup
+        // (`keyed_index.rs`) and stop at offset + limit kept rows, the same rows in the same order.
+        let newest_first = !matches!(
+            filters.sort.as_deref(),
+            Some("updated_asc" | "created_desc" | "slug")
+        );
+        let by_updated = newest_first || filters.sort.as_deref() == Some("updated_asc");
+        // Under the test switch (`keyed_index::FULL_SCAN`) the walk is skipped entirely, so the
+        // comparison tests check it against this member's own scan, sort and slice below.
+        if by_updated
+            && !crate::keyed_index::full_scan()
+            && filters.page_type.is_none()
+            && filters.tag.is_none()
+            && filters.slug_prefix.is_none()
+            && excluded.is_empty()
+            && filters.slug_after.is_none()
+        {
+            let want = offset.saturating_add(limit);
+            let floor = after.as_ref().map(|(ts, _)| *ts);
+            let mut kept: Vec<PageRecord> = Vec::new();
+            let mut failure = None;
+            if want > 0 {
+                crate::keyed_index::walk_pages_by_updated(
+                    &*read,
+                    newest_first,
+                    if newest_first { None } else { floor },
+                    &mut |page| {
+                        // Newest first, every later page is older still: past the floor nothing matches.
+                        if newest_first && floor.is_some_and(|ts| page.updated_at_us < ts) {
+                            return Ok(false);
+                        }
+                        if !matches(&page) {
+                            return Ok(true);
+                        }
+                        if let Some(policy) = &filters.exclude_private {
+                            match page_hidden(&*read, &page, policy) {
+                                Ok(true) => return Ok(true),
+                                Ok(false) => {}
+                                Err(e) => {
+                                    failure = Some(e);
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        kept.push(page);
+                        Ok(kept.len() < want)
+                    },
+                )?;
+            }
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            return kept
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(|page| page.to_page_with_columns(&*read))
+                .collect();
+        }
         let mut pages: Vec<PageRecord> = all_pages(&*read)?
             .into_iter()
-            .filter(|p| {
-                (filters.include_deleted || p.deleted_at_us.is_none())
-                    && filters.page_type.as_ref().is_none_or(|t| &p.page_type == t)
-                    && filters.tag.as_ref().is_none_or(|t| p.tags.contains(t))
-                    && sources
-                        .as_ref()
-                        .is_none_or(|s| s.contains(p.source_id.as_str()))
-                    && filters
-                        .slug_prefix
-                        .as_ref()
-                        .is_none_or(|x| p.slug.starts_with(x.as_str()))
-                    && !excluded.iter().any(|x| p.slug.starts_with(x))
-                    && filters
-                        .slug_after
-                        .as_ref()
-                        .is_none_or(|x| p.slug.as_str() > x.as_str())
-                    && match &after {
-                        None => true,
-                        Some((ts, None)) => p.updated_at_us > *ts,
-                        Some((ts, Some(slug))) => {
-                            p.updated_at_us > *ts
-                                || (p.updated_at_us == *ts && p.slug.as_str() > slug.as_str())
-                        }
-                    }
-            })
+            .filter(|p| matches(p))
             .collect();
         if let Some(policy) = &filters.exclude_private {
             let mut kept = Vec::with_capacity(pages.len());
@@ -1676,11 +1753,13 @@ impl Store {
             .count() as u64)
     }
 
-    /// `lockPageKeys(keys)`: one process owns the brain, and each store call is one transaction
-    /// that serializes with every other one it conflicts with (`occ_kv`), so every key a call
-    /// touches is already held for that call. The store has no transaction that spans calls, so
-    /// there is nothing more to hold. The call checks that the keys are well formed.
+    /// `lockPageKeys(keys)`: each store call is one transaction that serializes with every other one it
+    /// conflicts with (`occ_kv`), so every key a call touches is already held for that call. Holding keys
+    /// across calls is skipped while explicit transactions hold the writer (`serialized_transactions`), which
+    /// this fn asserts. The call checks that the keys are well formed.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (single flight, `page_keys_are_held_single_flight_so_a_slug_is_created_once`): the keys are held in the brain's single-flight table until the transaction ends.
     pub fn lock_page_keys(&self, keys: &[PageKey]) -> Result<()> {
+        self.assert_serialized_transactions("lockPageKeys")?;
         for key in keys {
             validate_slug(&key.slug)?;
             if key.source_id.is_empty() || key.source_id.contains('\0') {
@@ -2187,6 +2266,13 @@ impl Store {
         self.write(|tx| crate::version_prune::prune_holding(tx, &*self.env, page_id))
     }
 
+    /// `pruneInlineVersionsById(page, versionIds)` (#9737, `gbrain pages prune-history`): deletes exactly the inline
+    /// versions the approved plan named, marks the history it cut and answers how many it deleted
+    /// (`version_prune::prune_inline_by_id`).
+    pub fn prune_inline_versions_by_id(&self, spec: &PruneByIdSpec) -> Result<u64> {
+        self.write(|tx| crate::version_prune::prune_inline_by_id(tx, &*self.env, spec))
+    }
+
     /// `readLatestVersionIdAtTier(pageId, tier)`: the page's newest version whose snapshot tier is
     /// `tier`, or none (`SELECT id FROM page_versions WHERE page_id = $1 AND trust_tier = $2 ORDER BY
     /// id DESC LIMIT 1`). A version keeps the page's tier as `trust::stamp` stored it, where no tier
@@ -2345,6 +2431,22 @@ pub struct VersionReasonStamp {
     /// Versions with an id over this one take the reason.
     pub after_version_id: i64,
     pub reason: String,
+}
+
+/// `pruneInlineVersionsById`'s page argument and the versions it names (`src/core/engine-sql/version-prune.ts`, #9737).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneByIdSpec {
+    pub page_id: i64,
+    pub source_id: String,
+    pub slug: String,
+    /// The type a `--type` plan selected; `None` is no type fence.
+    #[serde(default, rename = "type")]
+    pub page_type: Option<String>,
+    /// Also spare the page's newest `keep` versions (of any storage); `None` spares none.
+    #[serde(default)]
+    pub keep: Option<i64>,
+    pub version_ids: Vec<i64>,
 }
 
 /// The version records of one page, in id order.

@@ -63,35 +63,33 @@ export const OWNER_IPC_CALLBACK_KEYS: ReadonlySet<string> = new Set([
  * until it is added. A local caller sends every forwarded member as before.
  */
 export const OWNER_IPC_REMOTE_HAND_READS: ReadonlySet<string> = new Set([
-  'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent',
-  'countEmbeddingHeldPages', 'countKeywordPages', 'countOnboardSignal', 'countPagesBy',
-  'countPendingProjectionPages', 'countStaleChunks', 'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction',
-  'countStaleTakes', 'countUnconsolidatedFacts', 'discoverOntologyDimensions', 'findAnomalies', 'findByTitleFuzzy',
-  'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages', 'findOntologyConflicts', 'findOrphanPages',
-  'findPages', 'findPagesByTitles', 'findTrajectory', 'generatedPagesIn', 'getAdjacencyBoosts', 'getAllConfig',
-  'getAllSlugs', 'getBacklinkCounts', 'getBacklinks', 'getCalibrationCurve', 'getCalleesOf', 'getCallersOf',
-  'getChunkPage', 'getChunkReuseRows', 'getChunkWindows', 'getChunks', 'getChunksWithEmbeddings', 'getConfig',
-  'getConfigValues', 'getContentFlagsByPageIds', 'getContradictionCacheEntry', 'getDreamVerdict', 'getEdgesByChunk',
-  'getEffectiveDates', 'getEmbeddingsByChunkIds', 'getFactsHealth', 'getFile', 'getHealth', 'getIngestLog',
-  'getLastSeen', 'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getPageTimestamps',
-  'getRawData', 'getRecentSalience', 'getSalienceScores', 'getScorecard', 'getSince', 'getSource',
-  'getSourceStrictness', 'getStats', 'getTags', 'getTakeEmbeddings', 'getTimeline', 'getTimelineForDate',
-  'getUnverifiedExtractionPageIds', 'getVersions', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages',
-  'isFolderRestricted', 'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources',
-  'listChunklessPagesWithContent', 'listConfigKeys', 'listCorpusSample', 'listEmbeddingStateRows',
-  'listEnrichCandidates', 'listEntityKeyRows', 'listEvalCandidates', 'listEvalCaptureFailures', 'listFactsByEntity',
-  'listFactsBySession', 'listFactsKeyset', 'listFactsSince', 'listFilesForPage', 'listIdentityDecisions',
-  'listLinkSources', 'listPages', 'listPrefixSampledPages', 'listRestrictedIdentityMembers', 'listSourceLocalPaths',
-  'listStaleChunks', 'listStaleFrontmatterKeyPages', 'listStalePagesForExtraction', 'listStaleTakes',
-  'listSupersessions', 'listTakes', 'livePageIdsAt', 'loadContradictionsTrend', 'pageCollapseFacts',
-  'pagesLinkingTo', 'projectionRebuildProgress', 'readCycleLocks', 'readEmbeddingStateCounts',
-  'readHeldCoverageRows', 'readLedgerSource', 'readLocalWriterRow', 'readManagedModeRows', 'readManifest',
-  'readPageSnapshot', 'readPageSnapshotsBatch', 'readPersistenceBrainId', 'readProjectionReadiness',
-  'readProjectionReadinessGeneration', 'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings',
-  'relationalChainHop', 'relationalFanout', 'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias',
-  'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordChunks',
-  'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles', 'searchVector', 'slugsEndingIn',
-  'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths', 'traversePathsDetailed',
+  'aliasCanonicalRefs', 'cosinesByChunkIds', 'countChunklessPagesWithContent', 'countEmbeddingHeldPages',
+  'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countPendingProjectionPages', 'countStaleChunks',
+  'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction', 'countStaleTakes', 'countUnconsolidatedFacts',
+  'discoverOntologyDimensions', 'findAnomalies', 'findByTitleFuzzy', 'findCandidateDuplicates', 'findDuplicatePage',
+  'findDuplicatePages', 'findOntologyConflicts', 'findOrphanPages', 'findPages', 'findPagesByTitles',
+  'findTrajectory', 'generatedPagesIn', 'getAdjacencyBoosts', 'getAllSlugs', 'getBacklinkCounts', 'getBacklinks',
+  'getCalibrationCurve', 'getCalleesOf', 'getCallersOf', 'getChunkPage', 'getChunkWindows', 'getChunks',
+  'getChunksWithEmbeddings', 'getConfig', 'getConfigValues', 'getContentFlagsByPageIds', 'getEdgesByChunk',
+  'getEffectiveDates', 'getEmbeddingsByChunkIds', 'getFactsHealth', 'getHealth', 'getIngestLog', 'getLastSeen',
+  'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getPageTimestamps', 'getRawData',
+  'getRecentSalience', 'getSalienceScores', 'getScorecard', 'getSince', 'getSource', 'getSourceStrictness',
+  'getStats', 'getTags', 'getTakeEmbeddings', 'getTimeline', 'getTimelineForDate', 'getUnverifiedExtractionPageIds',
+  'getVersions', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages', 'isFolderRestricted',
+  'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources', 'listChunklessPagesWithContent', 'listConfigKeys',
+  'listCorpusSample', 'listEmbeddingStateRows', 'listEnrichCandidates', 'listEntityKeyRows',
+  'listEvalCaptureFailures', 'listFactsByEntity', 'listFactsBySession', 'listFactsKeyset', 'listFactsSince',
+  'listFilesForPage', 'listIdentityDecisions', 'listKnownNames', 'listLinkSources', 'listPages', 'listPrefixSampledPages',
+  'listRestrictedIdentityMembers', 'listSourceLocalPaths', 'listStaleChunks', 'listStaleFrontmatterKeyPages',
+  'listSupersessions', 'listTakes', 'livePageIdsAt', 'loadContradictionsTrend', 'pageCollapseFacts', 'pagesLinkingTo',
+  'projectionRebuildProgress', 'readCycleLocks', 'readEmbeddingStateCounts', 'readHeldCoverageRows',
+  'readLedgerSource', 'readLocalWriterRow', 'readManagedModeRows', 'readManifest', 'readPageSnapshot',
+  'readPageSnapshotsBatch', 'readPersistenceBrainId', 'readProjectionReadiness', 'readProjectionReadinessGeneration',
+  'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings', 'relationalChainHop', 'relationalFanout',
+  'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed',
+  'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes',
+  'searchTakesVector', 'searchTitles', 'searchVector', 'slugsEndingIn', 'supersedingPageSlugs', 'traverseGraph',
+  'traversePaths', 'traversePathsDetailed',
 ]);
 
 /**
@@ -169,6 +167,8 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'matchHeadStems',
   // ... and a remote recall naming an entity checks the pool's entity pairs for namesakes before it ranks.
   'listPoolEntityPairs',
+  // ... and a remote recall reads the whole rows of its ranked fact ids under the same pool policy (#10225's second read).
+  'listPooledFactRows',
   // ... and a remote query that matches facts dates their evidence under its read policy (readAdmittedPageDateFields).
   'readAdmittedPageDateFields',
   // ... and stamps the claims its matched facts supersede by reading the typed claim facts held on its result pages.
@@ -193,7 +193,8 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // served-arg-reads-entity, served-arg-reads-facts, served-arg-reads-search, served-arg-reads-relaxed (served, both routes):
   // the reads whose scope comes from arguments the client chose: the entity card and identity list, the fact recall and
   // dedup reads, the exact-phrase rescan, the relational name lookups, open loops, pinned questions and the page-lead
-  // overlay's global purges. Each answers at in-process parity; none is server-guarded yet (test/fixtures/served-member-lists/a1-arg-guards.tsv).
+  // overlay's global purges. A server guard sets the scope of the group-A reads (served/remote-arg-scope.ts ARG_SCOPES);
+  // each other read answers at in-process parity with no server guard (test/fixtures/served-member-lists/a1-arg-guards.tsv).
   'countInboundLinks', 'countUncomparableFacts', 'countWorldFacts', 'findExactBasenameCandidates', 'listCallOffCueFacts',
   'listCorePageRows', 'listEntityIdentityRows', 'listExactRescanChunks', 'listFactHoldingRefs', 'listFactSourcePages',
   'listGlobalPurgeWithdrawals', 'listLivePageTitles', 'listNameVariantCandidates', 'listNearestFacts', 'listOpenLoops',
@@ -247,6 +248,19 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   getJob: 'returns the whole job row, the private queue owner token included, before the owner fence and the redaction',
   hasChunkImageVectors: 'an existence test over every chunk of the brain, private pages included, with no privacy argument',
   listGoogleSourceMembers: 'the Google account of every source and bound member ids across the brain, with no scope',
+  // Lane L3 slice h0 (ruling EMBER-L3-a1-hand): hand reads that read the whole brain with no scope a server can narrow.
+  getAllConfig: 'the whole config table of the brain, across every caller; a remote read\'s config snapshot falls back to per-key reads when it is refused (config-snapshot.ts)',
+  // Hand reads that read across every caller with no scope a server can narrow, and that no remote operation reaches
+  // (lane L3 slice h0: the call graph from every remote-reachable operation, without name fallbacks, and the served flow trace).
+  batchLoadEmotionalInputs: 'emotional-weight inputs of any page the client names, private pages included, with no privacy or source filter',
+  getChunkReuseRows: 'the chunk reuse rows of an import, an internal of the import path; no remote operation reads them',
+  getContradictionCacheEntry: 'a cached contradiction verdict over two chunks, keyed by hashes, with no page binding; no remote operation reads it',
+  getDreamVerdict: 'a dream-cycle verdict for a host file path; no remote operation reads it',
+  getFile: 'a stored file row by host storage path, with no page-policy check; no remote operation reads it',
+  listEvalCandidates: 'the captured queries of every caller; no remote operation reads them',
+  listStalePagesForExtraction: 'the extraction backlog across every page, private ones included; no remote operation reads it',
+  listStaleTakes: 'the stale takes across every page, private ones included; no remote operation reads them',
+  sumStaleChunkChars: 'a maintenance sum over every stale chunk, private pages included; no remote operation reads it',
 };
 
 /**

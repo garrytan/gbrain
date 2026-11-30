@@ -6,7 +6,7 @@ These maps describe what the Rust port of gbrain must keep exactly: the CLI (com
 
 | Repo | Commit | Notes |
 |---|---|---|
-| `garrytan/gbrain` (reference) | `master` `8bbfd0b5e8` | VERSION `0.60.733.0`. Key numbers, cli.md and data/ refreshed to master `116d737413` (VERSION `0.60.769.0`) on 2026-11-24. |
+| `garrytan/gbrain` (reference) | `master` `8bbfd0b5e8` | VERSION `0.60.733.0`. Key numbers, cli.md, brain-engine.md, background-jobs.md, brain-format.md, this file and data/ are facts refreshed to master `d97ddd139c` (2026-11-29, VERSION `0.60.786.0`). New or changed facts cite `d97ddd139c`. Line numbers for facts that did not change keep the older pins `8bbfd0b5e8` and `116d737413`. mcp.md keeps its own pin. |
 | `garrytan/gbrain-evals` (parity oracle) | `cd447b3ae` ("Release v0.10.237") | pins gbrain at `6ce7195b44a0`, not `#master` |
 
 The root `CLAUDE.md` in gbrain describes roughly v0.41. Where it disagrees with the code, these maps follow the code.
@@ -15,23 +15,23 @@ The root `CLAUDE.md` in gbrain describes roughly v0.41. Where it disagrees with 
 
 | File | What it covers |
 |---|---|
-| [cli.md](cli.md) | All 237 public CLI commands. Part A: op-backed commands, argv parsing, global flags, agent contract v1 (`--json` documents, notices, error envelope), exit codes. Part B: the 136 CLI-only commands by category. Part C: which commands agents and evals use. |
+| [cli.md](cli.md) | All 252 public CLI commands. Part A: op-backed commands, argv parsing, global flags, agent contract v1 (`--json` documents, notices, error envelope), exit codes. Part B: the 149 CLI-only command records by category. Part C: which commands agents and evals use. |
 | [mcp.md](mcp.md) | All 186 MCP tools at `8bbfd0b5e8` (188 at `116d737413`; data/ has the current list): transports (stdio, OAuth HTTP), scopes, surfaces, publish gates, wire shapes, the full tool table, JSON schemas for the verbs and starter surfaces, MEMORY_VERBS and the qm-memory-provider contract, and which tools agents and evals use. |
 | [brain-format.md](brain-format.md) | The markdown brain: directory layout, frontmatter fields and YAML rules, compiled truth vs timeline, facts/takes/links fences, slugs, wikilinks and backlinks, import/sync/export, content hash, annotated fixture pages. |
 | [agent-and-eval-usage.md](agent-and-eval-usage.md) | How gbrain-evals touches gbrain (library imports, CLI argv, MCP calls, the HTTP protocol v1 seam) and how gbrain's own skills and instructions use the CLI and MCP. |
-| [data/](data/) | Machine-readable snapshots: the operation manifest (206 ops), `tools/list` output per surface (non-strict and strict), the public-surface lists (commands, flags, MCP params, exit codes, config keys), and captured MCP error envelopes. Regenerate with `bun docs/research/rust-engine/scripts/dump-contract-data.ts <gbrain-checkout> docs/research/rust-engine/data`. |
+| [data/](data/) | Machine-readable snapshots: the operation manifest (224 ops), `tools/list` output per surface (non-strict and strict), the public-surface lists (commands, flags, MCP params, exit codes, config keys), and captured MCP error envelopes. Regenerate with `bun docs/research/rust-engine/scripts/dump-contract-data.ts <gbrain-checkout> docs/research/rust-engine/data`. |
 
 ## Key numbers
 
 | Surface | Count | Source |
 |---|---|---|
-| Operations (single source for CLI and MCP) | 206 | `src/core/operation-manifest.generated.ts` |
-| Public CLI commands / flags | 237 / 652 | `docs/contracts/public-surface.json` (CI-enforced) |
-| CLI-only command records | 136 | `src/cli/command-table.ts` |
-| MCP tools (not `cliOnly`) | 188 | public-surface `mcp-tool` |
-| MCP tools an HTTP client can ever see | 178 | 188 minus 10 `localOnly` ops |
-| Verbs / starter surfaces | 7 / 41 | `src/mcp/surface.ts` |
-| Error codes / distinct exit values | 773 / 17 (724 codes exit 1) | `src/core/error-catalogue.ts` |
+| Operations (single source for CLI and MCP) | 224 | `src/core/operation-manifest.generated.ts` |
+| Public CLI commands / flags | 252 / 661 | `docs/contracts/public-surface.json` (CI-enforced) |
+| CLI-only command records | 149 | `src/cli/command-table.ts` |
+| MCP tools (not `cliOnly`) | 205 | public-surface `mcp-tool` |
+| MCP tools an HTTP client can ever see | 195 | 205 minus 10 `localOnly` ops |
+| Verbs / starter surfaces | 7 / 43 | `src/mcp/surface.ts` |
+| Error codes / distinct exit values | 873 / 17 (821 codes exit 1) | `src/core/error-catalogue.ts` |
 | gbrain-evals files importing gbrain as a library | 131 (plus 116 path-based `src/` imports in 68 files) | agent-and-eval-usage.md section 1a |
 
 ## Contract risks
@@ -49,7 +49,7 @@ These are the places where a Rust port can break agents or evals without a compi
 9. **JSON on a pipe.** Op-backed commands print human output unless `--json` is passed. The four `code-*` commands switch to JSON automatically when stdout is not a TTY. Several CLI-only commands print JSON without a declared `--json` contract, so the stdout guard does not protect them. ([cli.md](cli.md) A.3.4, B.4.3)
 10. **Parser quirks.** Excess positionals are dropped silently. Global flags are stripped even after `--`. `--flag false` consumes the value. Nine names are both an op and a CLI-only command, and the CLI-only one wins. ([cli.md](cli.md) A.7.4)
 11. **Single-writer storage drives the CLI design.** While `gbrain serve` holds the PGLite lock, many commands delegate over an IPC socket. The Rust storage choice decides whether that protocol is part of the port. ([cli.md](cli.md) B.4.2)
-12. **Host-specific commands.** `autopilot` installers (launchd, systemd, cron), `upgrade` (Bun self-update with Sigstore checks), `check-update`, `hook` (exact `git` output), `pglite-repair` and `reinit-pglite` have no direct Rust equivalent. ([cli.md](cli.md) B.4.1)
+12. **Host-specific commands.** `autopilot` installers (launchd, systemd, cron), `upgrade` (Bun self-update with Sigstore checks), `check-update`, `engine install rust` (downloads a platform addon and checks its attestation), the Rust `backup` and restore path (managed `.gbrain/brain.rust` only), `hook` (exact `git` output), `pglite-repair` and `reinit-pglite` have no direct Rust equivalent. ([cli.md](cli.md) B.4.1)
 
 ## Open questions for Garry
 
@@ -60,7 +60,7 @@ These are the places where a Rust port can break agents or evals without a compi
 5. **Known oddities: keep or fix?** Examples: silent drop of excess positionals, `String(date)` for date-valued tags (timezone-dependent), `note` as the default type for files without frontmatter, three `.raw/` sidecar layouts, exit 15 documented but never emitted, and three cliOnly ops listed in `docs/TOOL_CATALOG.md`.
 6. **MCP protocol versions.** Accept the SDK 1.32.1 list (`2025-11-25` back to `2024-10-07`) and echo the client's version, as the TypeScript server does today?
 7. **Legacy bearer HTTP transport** (`src/mcp/http-transport.ts`). It has no production caller, only tests. Drop it and re-point those tests at the OAuth transport?
-8. **Moving target.** gbrain `master` moves fast. It advanced 3 commits (to `9f1d54232d`) while this research ran; those commits did not change `public-surface.json` or the operation manifest. Which gbrain commit is the parity baseline, and how often do we re-sync these maps?
+8. **Moving target.** gbrain `master` moves fast and changes the public surface often (252 commands and 205 MCP tools at `d97ddd139c`). Which gbrain commit is the parity baseline, and how often do we re-sync these maps?
 9. **Library contract.** gbrain-evals imports 31 `package.json` `exports` entries and 100 non-exported `src/` paths. Is any part of that a contract the Rust project must keep (for example through a TypeScript wrapper), or is it eval-internal?
 
 ## Method and limits
@@ -68,4 +68,4 @@ These are the places where a Rust port can break agents or evals without a compi
 - Five parallel research passes read the source with `file:line` citations. Handler-free modules (operation manifest, tool-defs, surface, callable, dispatch with a stub engine) were imported with Bun to produce the data files and the MCP error envelopes.
 - The gbrain CLI itself was not executed: it requires Bun >= 1.4.4 and the research host had 1.3.14. CLI JSON examples come from tests, golden fixtures and code literals, not live captures.
 - No test suites were run. Engine-method columns in the large tables are from reading handlers and are marked as heuristics where they are.
-- Line numbers refer to gbrain `8bbfd0b5e8`. The key numbers above were recomputed at `116d737413` by importing the operation manifest, `src/cli/command-table.ts` and `docs/contracts/public-surface.json`. Re-check them after gbrain moves.
+- Line numbers refer to gbrain `8bbfd0b5e8`, except for facts that changed. Those cite `d97ddd139c`. The key numbers above were recomputed at `d97ddd139c` by importing the operation manifest, `src/cli/command-table.ts` and `docs/contracts/public-surface.json`. The HTTP-visible count is the non-`cliOnly` ops (205) minus the `localOnly` ones (10). Re-check them after gbrain moves.

@@ -19,9 +19,8 @@
  */
 import type { BrainEngine, TakeHit } from '../engine.ts';
 import type { SearchResult } from '../types.ts';
-import { loadConfigSnapshot } from '../config-snapshot.ts';
 import { answerableK, answerableQuestion, reduceAnswerable } from '../ai/decide/answerable.ts';
-import { pickDecideConfig, readDecideConfig, type DecideConfig } from '../ai/decide/config.ts';
+import { loadDecideSnapshot, pickDecideConfig, readDecideConfig, type DecideConfig } from '../ai/decide/config.ts';
 import { hasTypesafeKey, runDecide } from '../ai/decide/index.ts';
 import { packShape } from '../ai/decide/pack.ts';
 import { driftReason, resolveSlotPolicy, type SlotPolicy } from '../ai/decide/policy.ts';
@@ -152,7 +151,7 @@ export async function startThinkDecide(
   opts: { question: string; remote?: boolean; sourceId?: string; withTrajectory?: boolean },
   regexIntent: Intent,
 ): Promise<ThinkDecide | undefined> {
-  const snapshot = pickDecideConfig(await loadConfigSnapshot(engine).catch(() => null));
+  const snapshot = pickDecideConfig(await loadDecideSnapshot(engine).catch(() => null));
   if (!snapshot) return undefined;
   const cfg = readDecideConfig(snapshot);
   if (cfg.slots.intent.mode === 'off' && cfg.slots.answerable.mode === 'off') return undefined;

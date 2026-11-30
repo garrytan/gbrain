@@ -1,5 +1,5 @@
 //! The managed connector sync's statements (`runSyncStatement`, `src/core/engine-sql/managed-connector-statements.ts`;
-//! row 70): the source row and lease reads a connector sync starts with, the page-purge probe, the managed-connector
+//! row 74): the source row and lease reads a connector sync starts with, the page-purge probe, the managed-connector
 //! checkpoint and retry-pointer rows of the run's keys, the pending ledger's request read, the connector state row and its
 //! lease-guarded upsert, and the strict-source probe of git-door.ts. Slice 2 adds the sweep's reads: the retry blocker, the
 //! retained publication, the outstanding receipts by row id, the withdrawal mirror probe and the releasable held receipts

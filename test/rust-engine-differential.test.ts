@@ -74,6 +74,25 @@ async function liveIn(engine: BrainEngine, slug: string, sources: string[]): Pro
   return out;
 }
 
+/**
+ * The links a page owns as the store keeps them, link_kind and resolution_type included (getLinks does not return
+ * them). PGLite answers readBeliefStateRows; the Rust engine serves it from its store but refuses it as a member, so
+ * the scenario asks the store directly.
+ */
+async function storedLinks({ engine, backend }: Arm, slug: string): Promise<unknown> {
+  const state = backend === 'rust'
+    ? await (engine as unknown as { openStore(member: string): { brain: { readBeliefStateRows(args: unknown): Promise<{ links: Array<Record<string, unknown>>; endpoints: Array<Record<string, unknown>> }> } } })
+      .openStore('differential').brain.readBeliefStateRows({ sourceId: 'default', slugs: [slug], pageIds: [], knownFp: {}, visibility: { honorAliases: false, entityPrivacy: false } })
+    : await engine.readBeliefStateRows({
+      sourceId: 'default', slugs: [slug], pageIds: [], knownFp: {}, knownCounts: null, knownPages: [], knownEntitySlugs: [], suppressed: false, planModePrev: null,
+    }) as { links: Array<Record<string, unknown>>; endpoints: Array<Record<string, unknown>> };
+  const slugOf = new Map((state.endpoints ?? []).map((e) => [Number(e.id), String(e.slug)]));
+  return (state.links ?? []).map((l) => ({
+    from: slugOf.get(Number(l.f)), to: slugOf.get(Number(l.t)), link_type: l.link_type, link_source: l.link_source,
+    context: l.context, link_kind: l.link_kind ?? null, resolution_type: l.resolution_type ?? null,
+  })).sort((a, b) => String(a.to).localeCompare(String(b.to)));
+}
+
 /** Steps run in order and stop at the first throw, which is the scenario's outcome. */
 const scenarios: Scenario[] = [
   // 1. scope of delete, soft delete and restore
@@ -452,6 +471,149 @@ const scenarios: Scenario[] = [
       out.push(await engine.restorePage('empty/p', { sourceId: '' }));
       out.push(await liveIn(engine, 'empty/p', ['default', 'work']));
       return out;
+    },
+  },
+
+  // 8. link_kind and resolution_type on a batch write are stored, not refused
+  {
+    name: 'addLinksBatch stores link_kind and resolution_type, and a value outside their allowed set is rejected',
+    expect: 'equal',
+    run: async (arm) => {
+      const { engine } = arm;
+      for (const slug of ['kind/from', 'kind/plain', 'kind/ner', 'kind/bare']) await engine.putPage(slug, NOTE);
+      const batch = [
+        { from_slug: 'kind/from', to_slug: 'kind/plain', link_type: 'mentions', context: 'c1', link_source: 'mentions', link_kind: 'plain', resolution_type: 'unqualified' as const },
+        { from_slug: 'kind/from', to_slug: 'kind/ner', link_type: 'works_at', context: 'c2', link_source: 'mentions', link_kind: 'typed_ner', resolution_type: 'qualified' as const },
+        { from_slug: 'kind/from', to_slug: 'kind/bare', link_type: 'cites', context: 'c3', link_source: 'manual' },
+      ];
+      const first = await outcomeOf(() => engine.addLinksBatch(batch));
+      const replay = await outcomeOf(() => engine.addLinksBatch(batch));
+      // PGLite names a check violation by its SQL state and the Rust engine by its typed code, so compare only that the
+      // write was rejected for the value (not refused as an unsupported option).
+      const rejectedForValue = (o: Outcome) => 'threw' in o && o.threw !== 'engine_capability_missing';
+      const badKind = rejectedForValue(await outcomeOf(() => engine.addLinksBatch([{ from_slug: 'kind/from', to_slug: 'kind/bare', link_type: 'bad', link_kind: 'nonsense' }])));
+      const badResolution = rejectedForValue(await outcomeOf(() => engine.addLinksBatch([{ from_slug: 'kind/from', to_slug: 'kind/bare', link_type: 'bad', resolution_type: 'nonsense' as never }])));
+      return { first, replay, badKind, badResolution, stored: await storedLinks(arm, 'kind/from'), read: await engine.getLinks('kind/from') };
+    },
+  },
+
+  // 9. an import's chunk write: upsertChunks with sealChunkerVersion (import-file.ts, page-state/projections.ts)
+  {
+    name: 'an import write (deleteChunks, then upsertChunks with sealChunkerVersion and the page id) stamps the chunker version',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const put = await engine.putPage('seal/import', NOTE);
+      await engine.sealChunks('seal/import', [text(0, 'old alpha'), text(1, 'old beta'), text(2, 'old gamma')]);
+      const before = await engine.getPageSealState(put.id);
+      await engine.deleteChunks('seal/import');
+      await engine.upsertChunks('seal/import', [text(0, 'alpha'), text(1, 'beta')], { sealChunkerVersion: 3, pageId: put.id });
+      const chunks = (await engine.getChunks('seal/import', { includeUnsealed: true })).map((c) => c.chunk_text);
+      return { before, after: await engine.getPageSealState(put.id), chunks };
+    },
+  },
+  {
+    // The caller's own stamp after a deferSeal write is the next scenario (setChunkerVersion).
+    name: 'upsertChunks with sealChunkerVersion and no page id stamps the version; with deferSeal it leaves the version to the caller',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const plain = await engine.putPage('seal/plain', NOTE);
+      await engine.upsertChunks('seal/plain', [text(0, 'alpha')], { sealChunkerVersion: 3 });
+      const deferred = await engine.putPage('seal/deferred', NOTE);
+      await engine.upsertChunks('seal/deferred', [text(0, 'alpha')], { sealChunkerVersion: 3, pageId: deferred.id, deferSeal: true });
+      return {
+        plain: await engine.getPageSealState(plain.id), deferred: await engine.getPageSealState(deferred.id),
+        chunks: (await engine.getChunks('seal/deferred', { includeUnsealed: true })).map((c) => c.chunk_text),
+      };
+    },
+  },
+  // 10. the import's own chunker version stamp: setChunkerVersion (import-file.ts)
+  {
+    name: 'an import that defers the seal stamps the chunker version itself with setChunkerVersion',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const put = await engine.putPage('stamp/import', NOTE);
+      await engine.upsertChunks('stamp/import', [text(0, 'alpha'), text(1, 'beta')], { sealChunkerVersion: 3, pageId: put.id, deferSeal: true });
+      const deferred = await engine.getPageSealState(put.id);
+      const result = await engine.setChunkerVersion('stamp/import', 3);
+      return { deferred, result: result ?? null, stamped: await engine.getPageSealState(put.id) };
+    },
+  },
+  {
+    name: 'inside a transaction, deleteChunks, a deferSeal upsertChunks and setChunkerVersion commit together, as an import runs them',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const put = await engine.putPage('stamp/tx', NOTE);
+      await engine.sealChunks('stamp/tx', [text(0, 'old')]);
+      const before = await engine.getPageSealState(put.id);
+      await engine.transaction(async (tx) => {
+        await tx.deleteChunks('stamp/tx');
+        await tx.upsertChunks('stamp/tx', [text(0, 'new alpha'), text(1, 'new beta')], { sealChunkerVersion: 8, pageId: put.id, deferSeal: true });
+        await tx.setChunkerVersion('stamp/tx', 8, { sourceId: 'default' });
+      });
+      const chunks = (await engine.getChunks('stamp/tx', { includeUnsealed: true })).map((c) => c.chunk_text);
+      return { before, after: await engine.getPageSealState(put.id), chunks };
+    },
+  },
+  {
+    name: 'setChunkerVersion stamps the page of the named source only, and no source means the default source',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const def = await engine.putPage('stamp/scope', NOTE);
+      const work = await engine.putPage('stamp/scope', NOTE, { sourceId: 'work' });
+      const states = async () => ({ default: await engine.getPageSealState(def.id), work: await engine.getPageSealState(work.id) });
+      const before = await states();
+      await engine.setChunkerVersion('stamp/scope', 5, { sourceId: 'work' });
+      const afterWork = await states();
+      await engine.setChunkerVersion('stamp/scope', 6);
+      const afterDefault = await states();
+      await engine.setChunkerVersion('stamp/scope', 7, { sourceId: '' });
+      const afterEmpty = await states();
+      await engine.setChunkerVersion('stamp/scope', 0, { sourceId: 'default' });
+      return { before, afterWork, afterDefault, afterEmpty, zero: await states() };
+    },
+  },
+  {
+    name: 'setChunkerVersion stamps a soft-deleted page (read back after restore), and a missing page changes nothing',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const put = await engine.putPage('stamp/deleted', NOTE);
+      await engine.softDeletePage('stamp/deleted', { sourceId: 'default' });
+      await engine.setChunkerVersion('stamp/deleted', 4, { sourceId: 'default' });
+      const whileDeleted = await engine.getPageSealState(put.id);
+      await engine.restorePage('stamp/deleted', { sourceId: 'default' });
+      const missing = await outcomeOf(() => engine.setChunkerVersion('stamp/nobody', 4));
+      const missingSource = await outcomeOf(() => engine.setChunkerVersion('stamp/deleted', 9, { sourceId: 'nowhere' }));
+      return { whileDeleted, restored: await engine.getPageSealState(put.id), missing, missingSource };
+    },
+  },
+  {
+    name: 'setChunkerVersion rejects a version that is not a smallint integer and the page keeps its version; a negative one is stored',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const put = await engine.putPage('stamp/bad', NOTE);
+      await engine.setChunkerVersion('stamp/bad', 2);
+      // PGLite names the cast failure by its SQL state and the Rust engine by its typed code, so compare only that the
+      // write was rejected for the value (not refused as an unsupported member).
+      const rejected = (o: Outcome) => 'threw' in o && o.threw !== 'engine_capability_missing';
+      const fraction = rejected(await outcomeOf(() => engine.setChunkerVersion('stamp/bad', 1.5)));
+      const tooLarge = rejected(await outcomeOf(() => engine.setChunkerVersion('stamp/bad', 40000)));
+      const negative = await outcomeOf(() => engine.setChunkerVersion('stamp/bad', -1));
+      const afterNegative = await engine.getPageSealState(put.id);
+      await engine.setChunkerVersion('stamp/bad', 2);
+      return { fraction, tooLarge, negative, afterNegative, kept: await engine.getPageSealState(put.id) };
+    },
+  },
+  {
+    name: 'upsertChunks with sealChunkerVersion and another page\'s id is refused, and nothing is written',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const target = await engine.putPage('seal/target', NOTE);
+      const other = await engine.putPage('seal/other', NOTE);
+      const refused = await outcomeOf(() => engine.upsertChunks('seal/target', [text(0, 'alpha')], { sealChunkerVersion: 3, pageId: other.id }));
+      return {
+        refused: 'threw' in refused && refused.threw !== 'engine_capability_missing', state: await engine.getPageSealState(target.id),
+        chunks: (await engine.getChunks('seal/target', { includeUnsealed: true })).length,
+      };
     },
   },
 ];

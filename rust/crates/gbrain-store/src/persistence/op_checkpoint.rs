@@ -521,6 +521,7 @@ const NEVER_PURGED: &[&str] = &[
     "derived-origin-park",
     "owed-page-purge",
     "managed-sync-failure",
+    "trust_scan",
 ];
 
 /// The ops kept while their source incarnation lives: the Git sync holds and their records, the plain-directory agreement rows (`PLAIN_DIRECTORY_AGREED_OP`), the
@@ -1160,6 +1161,11 @@ mod tests {
             "999",
             json!({ "deleted_at": "2026-01-01T00:00:00Z" }),
         );
+        put(
+            "trust_scan",
+            "v1",
+            json!([{ "detector_version": 2, "ids": {} }]),
+        );
 
         // Nothing is seven days old yet.
         assert_eq!(store.purge_stale_checkpoints(7.0).unwrap(), 0);
@@ -1201,6 +1207,7 @@ mod tests {
                 "managed-sync-manifest/manifest-1",
                 "sync-hold/live",
                 "sync-hold-summary/counted",
+                "trust_scan/v1",
             ]
         );
         let mut paths = 0;

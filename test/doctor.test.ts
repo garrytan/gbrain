@@ -836,6 +836,9 @@ describe('v0.32.4 — sync_freshness check', () => {
       // sources carry no ownership receipt, so the owned-content read finds none.
       readDoctorSources: async (variant: string) => (variant === 'freshness' ? rows : []),
       listOwnedContentRows: async () => [],
+      // The typed reads doctor-raw moved off executeRaw: no sync job was ever queued, no source adopted a read-only pack.
+      readLastSyncJob: async () => null,
+      listAdoptedSkillPackSourceIds: async () => [],
     };
   }
 
@@ -1013,6 +1016,9 @@ describe('v0.41.27.0 — sync_freshness git short-circuit', () => {
       // sources carry no ownership receipt, so the owned-content read finds none.
       readDoctorSources: async (variant: string) => (variant === 'freshness' ? rows : []),
       listOwnedContentRows: async () => [],
+      // The typed reads doctor-raw moved off executeRaw: no sync job was ever queued, no source adopted a read-only pack.
+      readLastSyncJob: async () => null,
+      listAdoptedSkillPackSourceIds: async () => [],
     };
   }
   function agoMs(ms: number): Date {
@@ -1277,6 +1283,9 @@ describe('v0.41.32.0 — commit-relative staleness', () => {
       // sources carry no ownership receipt, so the owned-content read finds none.
       readDoctorSources: async (variant: string) => (variant === 'freshness' ? rows : []),
       listOwnedContentRows: async () => [],
+      // The typed reads doctor-raw moved off executeRaw: no sync job was ever queued, no source adopted a read-only pack.
+      readLastSyncJob: async () => null,
+      listAdoptedSkillPackSourceIds: async () => [],
     };
   }
   function agoMs(ms: number): Date { return new Date(Date.now() - ms); }
@@ -1958,6 +1967,9 @@ describe('sync_freshness — clone-unavailable content-lag fallback', () => {
       // sources carry no ownership receipt, so the owned-content read finds none.
       readDoctorSources: async (variant: string) => (variant === 'freshness' ? rows : []),
       listOwnedContentRows: async () => [],
+      // The typed reads doctor-raw moved off executeRaw: no sync job was ever queued, no source adopted a read-only pack.
+      readLastSyncJob: async () => null,
+      listAdoptedSkillPackSourceIds: async () => [],
     };
   }
   function agoMs(ms: number): Date { return new Date(Date.now() - ms); }

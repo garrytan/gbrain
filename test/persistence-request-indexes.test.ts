@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { PERSISTENCE_SYNC_RUN_INDEXES, PERSISTENCE_SCHEMA_STATEMENTS } from '../src/core/persistence/schema.ts';
+import { PERSISTENCE_REQUEST_ONLINE_INDEXES, PERSISTENCE_SYNC_RUN_INDEXES, PERSISTENCE_SCHEMA_STATEMENTS } from '../src/core/persistence/schema.ts';
 import { readRequestIndexStates } from '../src/core/persistence/checkpoint-validation.ts';
 import { requestGrowthCheck, requestIndexesCheck } from '../src/commands/doctor/checks/persistence-requests.ts';
 import { runRepair, resolveRepairScope, REPAIR_KINDS } from '../src/core/repair/core.ts';
@@ -46,8 +46,8 @@ test('#5762 gbrain repair request-indexes rebuilds a dropped index inline on PGL
   const scope = await resolveRepairScope(engine);
   expect(await runRepair(ctx(), requestIndexesRepair, scope, { apply: false })).toMatchObject({ affected: 1, sample: [`(brain):${NAMES[1]}`], cost: { lifetime_ids: 0, embedding_pages: 0 } });
   expect(await runRepair(ctx(), requestIndexesRepair, scope, { apply: true })).toMatchObject({ applied: 1, complete: true });
-  // #6511/#6757/#7649/#8707: the online-built set is the checkpoint pair, the purge slug, request-id and foreground-commit indexes, the failed-writes replay-id and slug-sequence indexes, and the byte-order slug index (v334).
-  expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(['valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid']);
+  // #6511/#6757/#7649/#8707: the online-built set is the checkpoint pair, the purge slug, request-id and foreground-commit indexes, the failed-writes replay-id and slug-sequence indexes, the byte-order slug index (v350), #10605's created and committed-seen indexes, and v345's pass and atom-run indexes.
+  expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(PERSISTENCE_REQUEST_ONLINE_INDEXES.map(() => 'valid'));
   expect(await runRepair(ctx(), requestIndexesRepair, scope, { apply: true })).toMatchObject({ affected: 0, applied: 0 });
 }, 60_000);
 

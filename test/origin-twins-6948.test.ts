@@ -20,7 +20,7 @@ import { testBackends } from './helpers/test-backends.ts';
 import { dropOriginIndex } from './helpers/origin-index.ts';
 
 const page = (id: number, slug: string, over: Partial<OriginClaimant> = {}): OriginClaimant =>
-  ({ id, slug, revision: '1', body_hash: 'same', fm_id: null, private: false, restricted: false, trust_tier: 'owner', ...over });
+  ({ id, slug, revision: '1', body_hash: 'same', fm_id: null, private: false, guarded: false, restricted: false, trust_tier: 'owner', ...over });
 const decide = (sourcePath: string, claimants: OriginClaimant[], fileId: string | null | undefined = null, occupied: string[] = []) =>
   decideOriginTwins({ sourcePath, claimants, fileId, slugPathOccupied: slug => occupied.includes(slug) });
 const reason = (v: ReturnType<typeof decide>) => v.verdict === 'hold' ? v.reason : 'resolve';

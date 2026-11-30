@@ -7,9 +7,11 @@ member	reason
 accessTokenLive	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
 closedLoopWithActiveFact	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
 codeChunksExist	ruling A default
+countAbandonedTakes	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countAccessFolderDrift	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countAccessReaderDrift	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countActiveConversationFacts	ruling A default
+countAppliedTakeGrades	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countArchivedEmbeddingWork	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 countAtomExtractionBacklog	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countAtomFacts	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
@@ -25,6 +27,7 @@ countCodeChunkPages	reached remotely only through run_doctor, which crosses whol
 countCompactedCallerRefusals	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countCompanyPages	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 countConnectorCheckpointsKeyed	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
+countContextualCoverage	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countConversationFactsOutsideWindows	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 countConversationPagesToExtract	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 countConversationPipelinePages	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
@@ -219,6 +222,9 @@ hasLabelledOnlyMemberAmong	ruling A default
 hasLiveFileBackedPage	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
 hasLiveSegmentedPage	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 hasMcpLogRowsPastWindow	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
+hasNewQuestionFacts	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
+hasNewQuestionPages	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
+hasOAuthBoundSourceColumn	owner process only: the persistence graduation drain (persistence/graduation-drain.ts) reads it as the owner before a source moves stores; no remote-callable operation reaches it
 hasOverdueWatchdogSuspect	ruling A default
 hasPendingAutoChronicleRow	ruling A default
 hasPendingFactsExtraction	ruling A default
@@ -229,6 +235,7 @@ hasRearmableTargets	ruling A default
 hasSegmentStorage	ruling A default
 hasSegmentedHistory	ruling A default
 hasSegmentedPage	ruling A default
+hasSharedSkillPack	owner process only: the ghost-page scan (ghost-pages.ts sharedPackMemberGhost) runs under gbrain repair as the owner; no remote-callable operation reaches it
 hasStaleSegmentChunks	ruling A default
 hasStoredVectors	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 hasSubagentToolExecution	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
@@ -251,6 +258,7 @@ isDrainClockPast	jobs and maintenance only: a worker, cycle phase or embedding m
 isFactEntityUnbacked	ruling A default
 isFactPurged	ruling A default
 isFactWithdrawn	ruling A default
+isSharedSkillPackMember	write path and owner repair only: the knowledge guard (shared-skills/knowledge-guard.ts) reads it while a write is prepared or a ghost page is repaired; a remote caller's write crosses whole and runs on the server, or is refused
 isSourceClaimed	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 linkRelationshipKeysForOrigin	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
 linkRelationshipKeysForPages	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
@@ -274,9 +282,11 @@ listActiveFactIdsOfPage	ruling A default
 listActiveFactsForEntity	no caller in src outside the engine and its tests: no operation reaches it
 listActiveOauthClientRows	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listActivePositionedFactIds	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
+listActiveSourceConfigs	owner process only: the process resolves its own federated source scope (source-resolver.ts liveSourceRows) before it serves any operation; no remote-callable operation reaches it
 listActiveSourceIds	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listActiveWorktreeRefreshRows	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listAdminClientRows	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+listAdoptedSkillPackSourceIds	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listAgentSessionTakeCandidates	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 listAliasCandidatePages	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listAliasDuePages	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
@@ -357,6 +367,7 @@ listCoveredSources	reached remotely only through run_doctor, which crosses whole
 listCredentialMemberBindings	ruling A default
 listCredentialResealHoldRows	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listDanglingFederatedReads	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
+listDanglingOAuthClients	owner process only: the persistence graduation drain (persistence/graduation-drain.ts) reads it as the owner before a source moves stores; no remote-callable operation reaches it
 listDateBulletPages	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 listDeadFactsAbsorbJobsByKeys	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
 listDeletedPageSlugsWithActiveFacts	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
@@ -392,6 +403,8 @@ listEventProjectionRows	ruling A default
 listExpirableFactIdsOfDeletedPage	ruling A default
 listExpiredArchivedSources	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listExpiredFactIds	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
+listExpiredPageIds	purge_deleted_pages and owner code only: that operation is localOnly and cliOnly, so the MCP dispatch refuses it for a remote caller
+listExpiredPages	purge_deleted_pages and owner code only: that operation is localOnly and cliOnly, so the MCP dispatch refuses it for a remote caller
 listExpiringOriginPages	purge_deleted_pages and owner code only: that operation is localOnly and cliOnly, so the MCP dispatch refuses it for a remote caller
 listExportPageKeys	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 listExportWithdrawals	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
@@ -433,6 +446,7 @@ listFileClaimCandidates	local owner code only: the managed reconcile and purge f
 listFileRowsForVerify	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 listFileTombstones	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 listForcedCutSeqs	ruling A default
+listForeignHostBindings	owner process only: the persistence graduation drain (persistence/graduation-drain.ts) reads it as the owner before a source moves stores; no remote-callable operation reaches it
 listFreshExtractionOutcomes	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listFreshnessTargets	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listFrontmatterAliasNorms	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
@@ -446,6 +460,9 @@ listGitEffectsCarryingReason	write path only: a write or purge operation reads i
 listGitGapNewestPages	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listGitImageHoldCounts	no caller in src outside the engine and its tests: no operation reaches it
 listGitPushHoldRows	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
+listGraduationEffectRecoveries	owner process only: the persistence graduation drain (persistence/graduation-drain.ts) reads it as the owner before a source moves stores; no remote-callable operation reaches it
+listGraduationPendingRequests	owner process only: the persistence graduation drain (persistence/graduation-drain.ts) reads it as the owner before a source moves stores; no remote-callable operation reaches it
+listGraduationTopologyRecoveries	owner process only: the persistence graduation drain (persistence/graduation-drain.ts) reads it as the owner before a source moves stores; no remote-callable operation reaches it
 listGuardedTakeRows	ruling A default
 listGuestNotes	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
 listGuestSourceIds	ruling A default
@@ -582,6 +599,7 @@ listOversizedPages	reached remotely only through run_doctor, which crosses whole
 listOversizedStaleFacts	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listOverwriteCandidates	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 listOverwriteLivePages	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
+listOwedExpiredPages	purge_deleted_pages and owner code only: that operation is localOnly and cliOnly, so the MCP dispatch refuses it for a remote caller
 listOwedPurgeRecords	purge_deleted_pages and owner code only: that operation is localOnly and cliOnly, so the MCP dispatch refuses it for a remote caller
 listOwnLinkIds	ruling A default
 listOwnedContentRows	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
@@ -635,6 +653,7 @@ listPendingSegmentedProjections	ruling A default
 listPendingTakeProposals	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
 listPersistentWriterContention	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listPhantomFactRows	ruling A default
+listPreviewHashCheckpoints	owner process only: the recovery-resolution replay (persistence/recovery-resolve.ts, gbrain repair) reads it as the owner; no remote-callable operation reaches it
 listPrivateQueueHealth	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listPrivilegedDcrClients	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listProducerVersionRows	ruling A default
@@ -642,6 +661,7 @@ listProjectedFenceRows	run_doctor and write path only: run_doctor crosses whole 
 listProjectionDrainPreview	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
 listProposeTakesCandidatePages	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listProvenAttributionTargets	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
+listPublishedQuestionAnswers	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
 listPurgeCarrierVersions	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
 listPurgeClaimFacts	ruling A default
 listPurgeClaimTakes	ruling A default
@@ -661,6 +681,11 @@ listPurgedPageRevisions	write path only: a write or purge operation reads it; a 
 listPurgedTakeRows	ruling A default
 listQualifiedSymbolNames	ruling A default
 listQuarantinedSlugs	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
+listQuestionCandidatePages	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
+listQuestionEvidenceFacts	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
+listQuestionEvidenceJoin	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
+listQuestionEvidenceTakes	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
+listQuestionEvidenceTimeline	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
 listQueueWedgeCounts	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listQueuedPageProjections	ruling A default
 listQueuedPagePurges	ruling A default
@@ -684,6 +709,7 @@ listRecordedFenceItemKeys	ruling A default
 listRecordedHaltReasons7d	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listRecordedTombstones	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listRedactedFactCandidates	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
+listRederiveHeldConceptIds	purge_deleted_pages and owner code only: that operation is localOnly and cliOnly, so the MCP dispatch refuses it for a remote caller
 listRefusalBreakerRows	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listRejectedDeclarationPages	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 listRejectedTakeProposalClaims	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
@@ -713,6 +739,7 @@ listRulePagesReadByNobody	reached remotely only through run_doctor, which crosse
 listRunningClaimOwners	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listRunningRequestStalls	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listSafeChunksPending	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
+listSchemaPackSourceOverrides	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listScraperJunkCandidates	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listSegmentChunkRows	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listSegmentedLabelPages	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
@@ -879,6 +906,7 @@ lockHeldConcept	owner process only: a gbrain command, a job worker or cycle phas
 lockLegacyAccessTokens	ruling A default
 lockLiveConceptMembers	ruling A default
 lockLivePagesByKey	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
+lockQuestionEvidenceRows	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
 lockSegmentedGenerationPage	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
 lockSharedSkillBrainId	ruling A default
 lockSourceForUpdate	ruling A default
@@ -908,6 +936,7 @@ probeNoopEmbeddingSettle	ruling A default
 probeProjectionWindowCandidates	ruling A default
 probePurgeDerivations	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
 probeRetypeRows	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
+probeSlugSources	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 probeTornPages	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 probeUntypedPathPrefix	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 purgeSubjectPageLive	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
@@ -1076,7 +1105,10 @@ readGitImageHoldCountRows	reached remotely only through run_doctor, which crosse
 readGlobalMaintenanceDeaths	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readGraduationGateRow	ruling A default
 readGroupSpendTotals	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readGuestDeleteCheck	write path only: refuseRemoteGuestDelete (guests/admission.ts) reads it inside a delete; a remote caller's delete crosses whole and runs on the server, or is refused
 readGuestDeleteRow	ruling A default
+readGuestPromotionKept	owner process only: promote_guest_note (guests/promote.ts) is owner-only, refused for any other caller; no remote-callable read reaches it
+readGuestRefPages	write path only: the guest stamp (guests/stamp-readable.ts readableGuestRefs) reads it on a guest-marked result; a remote caller reaches it only through an operation that crosses whole, or it is refused
 readGuestSourceRow	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readHandoverRow	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readHeadBlockerRows	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
@@ -1116,6 +1148,7 @@ readLastCompletedJobAt	ruling A default
 readLastContradictionsPromptVersion	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 readLastFailedGlobalMaintenanceJob	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readLastFinishedJobAt	ruling A default
+readLastSyncJob	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readLastUndoneHandoverId	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readLatestBeliefCoverage	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 readLatestCatalogProvenanceAudit	ruling A default
@@ -1219,6 +1252,7 @@ readPageDatabaseOnlyReason	ruling A default
 readPageEmbeddingBudget	ruling A default
 readPageExtractionReceipt	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readPageExtractionWatermark	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
+readPageFileAliases	write path and owner repair only: the knowledge guard (shared-skills/knowledge-guard.ts) reads it while a write is prepared or a ghost page is repaired; a remote caller's write crosses whole and runs on the server, or is refused
 readPageFileOrigin	run_doctor, think save and take paths and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote think forces save and take off; a remote caller's write crosses whole and runs on the server, or is refused
 readPageFolderRulesAllowed	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
 readPageHiddenFromWriter	ruling A default
@@ -1242,6 +1276,7 @@ readPageSlugInSource	run_doctor and write path only: run_doctor crosses whole an
 readPageStampTimes	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readPageTierRef	ruling A default
 readPageTierRows	ruling A default
+readPageTombstoneSourcePath	write path and owner repair only: the knowledge guard (shared-skills/knowledge-guard.ts) reads it while a write is prepared or a ghost page is repaired; a remote caller's write crosses whole and runs on the server, or is refused
 readPageTruthLead	ruling A default
 readPageVersionEdition	ruling A default
 readPageVersionRow	ruling A default
@@ -1269,6 +1304,8 @@ readPurgePageBody	ruling A default
 readPurgeReceiptSourcePath	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
 readPurgeReplaySchema	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 readPurgeSourceLocalPath	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readQuestionEvidenceClock	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
+readQuestionPageRow	pinned-question reads, refused on Rust by name (rust-engine/question-stops.ts: PAGE_GENERATION_STOP or PIN_STORE_STOP) or reached only after such a refusal; the owner's questions command and refresh are the callers, and a remote questions_list, questions_status or context_pack pinned field stops at the same refusal (the pack's catch drops it)
 readQueueDivergence	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readQueueFamilyStats	ruling A default
 readQueueHealthSignals	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
@@ -1321,6 +1358,7 @@ readServerEncoding	ruling A default
 readSessionCursor	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readSharedSkillDeliveryBatch	ruling A default
 readSharedSkillMember	ruling A default
+readSharedSkillPackRow	owner process only: skillpack publication and migration (shared-skills/publication.ts, migration.ts) read it as the owner; no remote-callable operation reaches it
 readSharedSkillPolicyRow	ruling A default
 readSharedSkillRevision	ruling A default
 readSharedSkillServingEpoch	ruling A default

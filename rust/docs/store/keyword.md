@@ -46,15 +46,19 @@ engines do.
 
 ### Visibility
 
-`excludePrivate`, `requireSafeChunks`, `minTrust` and `suppressFlagged` are served by every keyword member except
+`excludePrivate`, `requireSafeChunks`, `minTrust` and `suppressFlagged` are served by every keyword member of the store except
 `findByTitleFuzzy`, as `buildVisibilityClause` (`src/core/search/sql-ranking.ts`) adds them, before any rank, limit
 or count. The policy is part of every statement of a member (the matching and rare-term arms, the handles retry and
 the fallback arms), so a hidden page never takes a result slot and a limit counts only visible pages:
 
 - `excludePrivate`: the TS member sends the store page policy (`storePagePolicy`), and the page filter drops a page
-  `facts/privacy.rs` `page_hidden` hides (`privatePagesFilterForCaller('p')`). A caller whose record holds only a
-  reader identity and a private-readable grant is served with both (the `callerReaders` opt-in); any other caller
-  whose policy differs (folder grants, lineage, an owner read) refuses.
+  `facts/privacy.rs` `page_hidden` hides (`privatePagesFilterForCaller('p')`). Only `countKeywordPages` serves a caller
+  beyond the no-caller policy: a record of only a reader identity and a private-readable grant (the `callerReaders`
+  opt-in) and a remote caller's plain record on an unrestricted brain (the `callerRecord` opt-in). It refuses a caller
+  record on a restricted brain (`folder_rules_unseeded`) and, under the lineage form, while a global owner-only mark
+  stands (`owner_only_closed`). `searchKeyword` and `searchTitles` refuse any caller whose policy differs (folder
+  grants, lineage, an owner read, a reader identity), and `searchKeywordChunks` and `searchKeywordPages` refuse a truthy
+  `excludePrivate` outright.
 - `requireSafeChunks`, which an `excludePrivate` read asks for unless it says otherwise (`requireSafeChunks ??
   excludePrivate`, `requiresSafeChunks`): the page filter drops a page whose `chunker_version` is short of
   `SAFE_FENCE_CHUNKER_VERSION` or not recorded (`safeChunksFilter('p')`).
@@ -87,10 +91,22 @@ engine serves no source delete yet, so a page is deleted by `deletePage`, `delet
 
 `ownerOnlyMarkTriggers` (doctor's `owner_only_marks_triggers`, `owner_only_marks.rs` `owner_only_mark_state`) reads the
 state the SQL member reads from the triggers, the marks and the catalog. No trigger is ever missing: the store marks in
-code on every delete path, so `ensure` has nothing to create. It never writes the SQL `*` marks (`unguarded`, a delete
+code on every delete path, so `ensure` has nothing to create. It never writes the SQL `*` marks itself (`unguarded`, a delete
 trigger was missing; `row_security`, a delete by a login whose reads row-level security limits), so `closed` and
-`rowSecurity` are false. `held` is true while the brain holds an owner-only source or a mark; SQL's held flag also
-stays set after the last owner-only source is turned off with nothing deleted, which no doctor message prints. The
+`rowSecurity` are false unless the shadow seed copied a global mark from the primary (`seed.md`, `owner_only_marks`: they
+are kept as `M owner_only_mark/global/<name>`; `closed` is any global mark but `row_security`). `held` is true while
+the brain holds an owner-only source or a mark, and stays true once it has: like SQL's flag, a sticky
+`M owner_only_mark/held` record is written wherever SQL's trigger sets it (a source write, a whole config replacement
+included, whose config is owner-only, a mark) and nothing removes it. A seed takes the record from the primary's catalog
+flag only (`seed.md`). A store with no `M owner_only_native` marker counts as an older build's, whose source writers did
+not hold: the first open of this build that can write holds it when any source is owner-only (`seed.md`). A store seeded by older code reports `closed` and `held` as true until it is reseeded, and its
+read guard is on.
+
+Any global mark (`unguarded`, `row_security` or a name this build does not know), or a seeded store without the
+`M owner_only_mirror` record, closes lineage for every read, as SQL's `gbrain_owner_only_read_mode()` returns `closed`
+for any `'*'` mark: every concept and question counts as owner-only lineage, whatever its provenance. The closure
+is for reads only: a delete decides its marks by the strict lineage, which ignores global marks as SQL's
+`gbrain_owner_only_lineage_strict` does, so a global mark never writes a permanent page mark. The
 store has no database logins and no row-level security, so no login reads lineage closed (`closedLogins`) or cannot
 add marks (`deniedLogins`), and its marks need no held flag a data copy could drop (`unflagged` is false). `role` is
 `postgres`, the role PGLite reports, which only the fix line of a missing trigger prints.
@@ -125,8 +141,8 @@ exists, every
 write handle chain in `lib.rs` `write_chain`): `K` chunk records mark the chunk; `P` page records mark the page, with
 the record stored before the statement's first write of the key; `M page_search_timeline/<id>`, `b 0x05 page_id` and
 `E page_id ...` mark the page. Other keys mark nothing. The flush at the end of each OCC attempt or bound statement
-resolves the touched set and rebuilds each touched document's postings through the inner handle
-(`keyword/index.rs` `reindex_chunk`, `reindex_page`). The wrapper forwards `allocate`, `raise_counter`, `add_i64` and
+resolves the touched set and stages each touched document's postings through the inner handle
+(`keyword/index.rs` `stage_chunk`, `stage_page`; pending records below). The wrapper forwards `allocate`, `raise_counter`, `add_i64` and
 `counter_below`, and so must every wrapper inside it.
 
 The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
@@ -138,10 +154,28 @@ The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
 | `R 0x03 len trigram page_id` | empty: one raw pg_trgm trigram of the page's title (`trgm.rs`, CRC-compacted for multibyte characters), soft-deleted pages included |
 | `R 0x04 len basename page_id` | empty: the page's slug basename, for the handle arm (a basename over 65,535 bytes has none) |
 | `R 0x05 page_id chunk_index`, `R 0x06 page_id` | the forward record: the postings the document owns, `kind(1) len(2) text` each |
+| `R 0x07 page_id chunk_index`, `R 0x08 page_id` | a pending record (store format 13): the document's whole posting set as the last write left it, `kind(1) len(2) text vlen(2) value` each; a write that removes a term, or leaves the document with more than 512 postings, writes the postings instead |
+| `R 0x09` | the pending count: how many pending records exist (an `add_i64` counter) |
 
 The postings are the output of the same `chunk_vector` and page vector code the scan reads, so the store has one
 tokenizer. A vector past the tsvector size cap has no postings and matches nothing, as in the scan. A reindex deletes
 the postings the forward record lists and the new vector lacks, and writes only the entries that changed.
+
+Pending records (`keyword/pending.rs`, store format 13). The postings are keyed by text, so rewriting one page's
+postings used to put or delete a few hundred keys spread over the whole record file, and the copy-on-write tree
+rewrote one leaf per key before the write's disk sync. A write instead stages each touched document. It writes the
+document's pending record, unless the document's effective postings already equal the new set, and adds one to the
+pending count for a new record. Only a write that adds terms or changes positions stages. A write that removes a term
+the stored postings hold (an edit, a purge, a delete) writes the document's postings at once and drops its pending
+record, so no removed text stays in a live keyword record. A document with more than 512 postings
+(`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 64 pending records of 512 postings) is not staged
+either: its write goes to the postings at once. A document's effective postings are its pending set when it has one, else its
+postings. The write that brings the count to 64 also folds every pending record into the postings and forward
+records (a reindex, as above) and deletes the pending records, in the same transaction. Every reader of the postings
+(`Postings::read`, the basename and title-trigram reads) drops the pending documents from the posting lists and adds
+their pending entries, so each member answers exactly as when every write rewrote its postings. A build batch writes a
+document's postings directly and drops its pending record. `verify` checks a pending document's set against the set
+rebuilt from its records, and the pending count against the number of pending records.
 
 The postings serve a read when the state in its snapshot is complete and of `INDEX_VERSION`, and
 `GBRAIN_RUST_KEYWORD_SCAN=1` is not set. A member reads the postings of every lexeme of its match, rank and phrase
@@ -239,13 +273,17 @@ compares the full result bytes, and `writes` times durable `put_page` calls and 
 ## The vector cache
 
 The store keeps no `search_vector`, so each member rebuilds a chunk's or a page's vector from its text. Rebuilt
-vectors go into a process-wide cache (`keyword/vector_cache.rs`):
+vectors go into a cache that each open brain owns (`keyword/vector_cache.rs`):
 
 - The key is the exact input: the text search configuration (`english`), the vector kind (chunk, sealed page vector,
   trigger page vector), and every text the vector is built from, each with its byte length. A vector is a pure function
   of its key, so a hit is always the vector a rebuild gives. No write clears the cache; it is safe for a store bound to a
-  transaction and across stores in one process.
-- The bound is `VECTOR_CACHE_BYTES`, 64 MiB of keys and vectors (an estimate of their heap size). The cache keeps two
+  transaction.
+- One cache per `Store`, made when the brain opens and shared with the stores of its transactions and its keyword index
+  builder; another brain open in the same process has its own. `Store::write` and the search members open the store's
+  cache for the call (a thread-local scope, as the write trust context is opened); a rebuild outside a store call is not
+  cached.
+- The bound is `VECTOR_CACHE_BYTES`, 64 MiB of keys and vectors per open brain (an estimate of their heap size). The cache keeps two
   generations: a hit in the older one moves to the newer one; when the newer one holds half the bound, the older one is
   dropped. An entry larger than half the bound is not cached. A rebuild that fails (a vector over the size limit) is not
   cached.
@@ -366,7 +404,8 @@ answers that check: the ids, ascending, whose page frontmatter holds every key, 
 the keyword and vector filters. Like the SQL (`SELECT p.id FROM pages p WHERE p.id = ANY($1)` plus the containment
 clauses), it reads every page row, a soft-deleted one included.
 
-The core BM25 member (`store-members/search.ts`) is gone; its napi method and `Store::search_keyword` stay, unused.
+The core BM25 member (`store-members/search.ts`) is gone. Since store format 14 its napi method `searchKeyword` and
+`Store::search_keyword` answer as `searchKeywordArm(query, query, opts)`, and the BM25 word postings they read are gone.
 
 ## CJK queries
 

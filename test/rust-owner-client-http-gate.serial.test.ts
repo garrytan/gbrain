@@ -4,15 +4,19 @@
  * client (owner-ipc), with no store of its own to open a principal session in. A member's calls from such a process
  * cross the owner socket as hand reads (owner-ipc/routes.ts OWNER_IPC_REMOTE_HAND_READS), which the brain server does
  * not yet scope by itself, so a member key stays out here until it does (ruled 2026-11-28); members get in on the
- * process that owns the store (rust-serve-http*.serial.test.ts).
+ * process that owns the store (rust-serve-http*.serial.test.ts). Without the gate, another member's key got in here
+ * with no session.
  *
  * Mode: this process sets GBRAIN_RUST_MULTIUSER=1 in-run (after the preload) and spawns the owner with it; the test
  * asserts the child owns a multi-user store and this engine is its client with `brainMultiuser` true.
  *
- * 1. Protects: on an owner's client, the owner's own key gets in; another member's key and an unbound key are refused
- *    `permission_denied` with the session message and read nothing, on both HTTP surfaces.
+ * 1. Protects: on an owner's client, the owner's own key gets in and still reads the owner's private page and a page
+ *    only the owner may read (the owner's calls keep the caller record the dispatcher builds, and the dispatcher still
+ *    refuses an audience inside tool arguments or a malformed one in request metadata); another member's key and
+ *    an unbound key are refused `permission_denied` with the session message and read nothing, on both HTTP surfaces.
  * 2. Fails on: a gate that only looks for a local store or a served client (an owner's client then serves every key
- *    with no session at all).
+ *    with no session at all); a gate that admits the owner through an empty session (the owner's calls then cross the
+ *    owner socket with no caller record and see only world pages, and skip the dispatcher's audience checks).
  * 3. Existing coverage: rust-served-http-owner-gate.serial.test.ts covers a served client of a brain server.
  * 4. Seam: none below HTTP: a real owner process, a real owner socket, the real apps.
  */
@@ -34,6 +38,8 @@ const describeAddon = HAVE_ADDON ? describe : describe.skip;
 
 const saved = process.env.GBRAIN_RUST_MULTIUSER;
 const BODY = 'Owner client gate canary nine.';
+const PRIVATE_BODY = 'Owner client private canary ten.';
+const READERS_BODY = 'Owner client readers canary eleven.';
 let dir = '';
 let child: ChildProcess | undefined;
 let childReady: { role?: unknown; multiuser?: unknown } = {};
@@ -42,10 +48,10 @@ let http: Server;
 let servePort = 0;
 let transport: { port?: number; stop(force?: boolean): unknown } | undefined;
 
-async function call(port: number, bearer: string, name: string, args: Record<string, unknown>) {
+async function call(port: number, bearer: string, name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) {
   const response = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST',
     headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } }) });
   const text = await response.text();
   let body: { result?: { isError?: boolean; content?: Array<{ text: string }> } } = {};
   try { body = JSON.parse(text.startsWith('event:') ? text.split('\ndata: ')[1]!.split('\n')[0]! : text); } catch { /* not JSON */ }
@@ -61,7 +67,7 @@ describeAddon('the owner-only gate on an HTTP server that is the owner\'s client
     const addon = await loadRustArmAddon();
     dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-client-gate-'));
     child = spawn(process.execPath, [join(import.meta.dir, 'helpers', 'rust-multiuser-owner-child.ts'), dir, rustArmAddonPath()],
-      { env: { ...process.env, CHILD_BODY: BODY }, stdio: ['pipe', 'pipe', 'pipe'] });
+      { env: { ...process.env, CHILD_BODY: BODY, CHILD_PRIVATE_BODY: PRIVATE_BODY, CHILD_READERS_BODY: READERS_BODY }, stdio: ['pipe', 'pipe', 'pipe'] });
     let err = '';
     child.stderr!.on('data', d => { err += d; });
     childReady = await new Promise((resolve, reject) => {
@@ -108,13 +114,30 @@ describeAddon('the owner-only gate on an HTTP server that is the owner\'s client
       expect(r.text).toContain(BODY);
     });
 
+    test(`${surface}: the owner's key reads the owner's private page and a page only the owner may read`, async () => {
+      for (const [slug, body] of [['notes/private', PRIVATE_BODY], ['notes/owner-only', READERS_BODY]] as const) {
+        const r = await call(port(), 'secret-owner', 'get_page', { slug });
+        expect({ slug, status: r.status, isError: r.isError, code: r.code }).toEqual({ slug, status: 200, isError: false, code: undefined });
+        expect(r.text).toContain(body);
+      }
+    });
+
+    test(`${surface}: the owner's calls still have their audience checked, in the arguments and in request metadata`, async () => {
+      const inArgs = await call(port(), 'secret-owner', 'get_page', { slug: 'notes/private', _meta: { on_behalf_of: ['owner-example'] } });
+      expect({ isError: inArgs.isError, code: inArgs.code }).toEqual({ isError: true, code: 'on_behalf_of_in_arguments' });
+      expect(inArgs.text).not.toContain(PRIVATE_BODY);
+      const badMeta = await call(port(), 'secret-owner', 'get_page', { slug: 'notes/private' }, { on_behalf_of: [] });
+      expect({ isError: badMeta.isError, code: badMeta.code }).toEqual({ isError: true, code: 'on_behalf_of_invalid_audience' });
+      expect(badMeta.text).not.toContain(PRIVATE_BODY);
+    });
+
     test(`${surface}: another member's key and an unbound key are refused with the session message and read nothing`, async () => {
       for (const bearer of ['secret-alice', 'secret-unbound']) {
-        for (const [tool, args] of [['get_page', { slug: 'notes/hello' }], ['whoami', {}]] as const) {
+        for (const [tool, args] of [['get_page', { slug: 'notes/hello' }], ['get_page', { slug: 'notes/private' }], ['get_page', { slug: 'notes/owner-only' }], ['whoami', {}]] as const) {
           const r = await call(port(), bearer, tool, args);
           expect({ bearer, tool, isError: r.isError, code: r.code }).toEqual({ bearer, tool, isError: true, code: 'permission_denied' });
           expect(r.text).toContain('cannot open a multi-user session on this brain');
-          expect(r.text).not.toContain(BODY);
+          for (const body of [BODY, PRIVATE_BODY, READERS_BODY]) expect(r.text).not.toContain(body);
         }
       }
     });

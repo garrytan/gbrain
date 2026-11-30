@@ -25,8 +25,7 @@ import { normalizeRelationalRerankPin } from '../relational-rerank-pin.ts';
 import { recordSearchTelemetry } from '../telemetry.ts';
 import { resolveEffectiveRecency, resolveEffectiveSalience } from './effective-modes.ts';
 import { resolveHardExcludes } from '../source-boost.ts';
-import { loadConfigSnapshot } from '../../config-snapshot.ts';
-import { pickDecideConfig } from '../../ai/decide/config.ts';
+import { loadDecideSnapshot, pickDecideConfig } from '../../ai/decide/config.ts';
 import { decideKnobsPart, resolveDecideSearchContext } from '../decide-stage.ts';
 
 /** What prepareSemanticCache hands the wrapper when result caching is available. */
@@ -139,7 +138,7 @@ export async function prepareSemanticCache(
 
   // Cache key carries the column + provider so different embedding spaces
   // never collide on the same `(source_id, query_text)` row.
-  const decideSnapshot = pickDecideConfig(await loadConfigSnapshot(engine));
+  const decideSnapshot = pickDecideConfig(await loadDecideSnapshot(engine));
   const decideCtx = decideSnapshot ? await resolveDecideSearchContext(engine, decideSnapshot, {
     rerankerModel: resolvedForCache.reranker_model, rerankerEnabled: resolvedForCache.reranker_enabled, decide: opts?.decide,
   }).catch(() => undefined) : undefined;

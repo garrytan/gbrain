@@ -1,5 +1,5 @@
 /**
- * Engine parity: a managed connector retry approval whose transaction runs again (row 70, slice S5), on every engine arm
+ * Engine parity: a managed connector retry approval whose transaction runs again (row 74, slice S5), on every engine arm
  * (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1, managed with
  * GBRAIN_TEST_RUST_MANAGED=1, multi-user with GBRAIN_TEST_RUST_MU_ARM=env|config).
  *

@@ -17,6 +17,7 @@ import { INCOMPLETE_SYNC_RECEIPT_SQL, checkpointRetryCommand, findIncompleteSync
 import { persistenceOperations } from '../src/core/ops/persistence.ts';
 import { printManagedSyncDiagnostic } from '../src/commands/sync-diagnostics.ts';
 import { WRITE_ERROR_CODES } from '../src/core/persistence/types.ts';
+import { PERSISTENCE_REQUEST_ONLINE_INDEXES } from '../src/core/persistence/schema.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { stampByCheckpoint } from './helpers/pass-fold.ts';
@@ -312,15 +313,11 @@ test('#5762 the hint names one of three index states and keeps the saved process
 });
 
 test('#5762 a dropped index reads as missing and the hint then names the rebuild command', async () => each(async engine => {
-  // #6511, #6757, #7649 and #8707 added the purge slug, request-id, foreground-commit, replay-id and slug-sequence indexes, and v350 the byte-order slug index, to the online-built set; the default read lists them after the checkpoint pair.
-  expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(['valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid']);
+  // #6511, #6757, #7649 and #8707 added the purge slug, request-id, foreground-commit, replay-id and slug-sequence indexes to the online-built set, v350 the byte-order slug index, #10605 the created and committed-seen indexes, and v345 the pass and atom-run indexes; the default read lists them after the checkpoint pair.
+  expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(PERSISTENCE_REQUEST_ONLINE_INDEXES.map(() => 'valid'));
   await engine.executeRaw('DROP INDEX persistence_requests_sync_run_committed');
   try {
-    expect(await readRequestIndexStates(engine)).toEqual([{ name: 'persistence_requests_sync_run_open', state: 'valid' },
-      { name: 'persistence_requests_sync_run_committed', state: 'missing' }, { name: 'persistence_requests_slug_intent', state: 'valid' },
-      { name: 'persistence_requests_request_id', state: 'valid' }, { name: 'persistence_requests_foreground_committed', state: 'valid' },
-      { name: 'persistence_requests_replay_id', state: 'valid' }, { name: 'persistence_requests_slug_sequence', state: 'valid' },
-      { name: 'persistence_requests_source_slug_c', state: 'valid' }]);
+    expect(await readRequestIndexStates(engine)).toEqual(PERSISTENCE_REQUEST_ONLINE_INDEXES.map(index => ({ name: index.name, state: index.name === 'persistence_requests_sync_run_committed' ? 'missing' as const : 'valid' as const })));
   } finally {
     const { PERSISTENCE_SYNC_RUN_COMMITTED_INDEX_SQL } = await import('../src/core/persistence/schema.ts');
     await engine.executeRaw(PERSISTENCE_SYNC_RUN_COMMITTED_INDEX_SQL);

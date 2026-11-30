@@ -63,6 +63,11 @@ struct ReviewRecord {
     /// fingerprint was kept (a record written before the column existed reads as none).
     #[serde(default)]
     evidence: Option<Vec<String>>,
+    /// `Some("never")`: a database decision built on private or owner-only evidence (`gbrain people
+    /// reject|hold`) that no reconcile commits to git. A record written before the column reads none,
+    /// and none is not written, so older records keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git_export: Option<String>,
 }
 
 impl ReviewRecord {
@@ -123,6 +128,9 @@ pub struct DecisionInput {
     /// Stored when it is not empty, else none.
     #[serde(default)]
     pub evidence: Option<Vec<String>>,
+    /// None or `"never"` (the column's check).
+    #[serde(default)]
+    pub git_export: Option<String>,
 }
 
 /// `applyIdentityDecisions(input)`.
@@ -346,6 +354,7 @@ impl Store {
                     "entity_id": r.entity_id, "canonical": canonical, "decided_by": r.decided_by,
                     "decided_at": timestamptz_text(r.decided_at_us), "origin": r.origin,
                     "home_source_id": r.home_source_id, "git_blob": r.git_blob, "evidence": r.evidence,
+                    "git_export": r.git_export,
                 })
             })
             .collect();
@@ -403,6 +412,11 @@ impl Store {
                 .chain(texts.iter().filter_map(|t| t.as_deref()))
                 .chain(d.evidence.iter().flatten().map(String::as_str)),
             )?;
+            if d.git_export.as_deref().is_some_and(|g| g != "never") {
+                return Err(StoreError::invalid(format!(
+                    "{MEMBER}: git_export must be null or never"
+                )));
+            }
             if !matches!(d.verdict.as_str(), "same" | "different") {
                 return Err(StoreError::invalid(format!(
                     "{MEMBER}: verdict must be same or different"
@@ -451,6 +465,7 @@ impl Store {
                     home_source_id: d.home_source_id.clone(),
                     git_blob: d.git_blob.clone(),
                     evidence: d.evidence.clone().filter(|e| !e.is_empty()),
+                    git_export: d.git_export.clone(),
                 };
                 put_json(tx, &review_key(&d.decision_id), &rec)?;
             }
@@ -620,6 +635,7 @@ mod tests {
             home_source_id: None,
             git_blob: None,
             evidence: None,
+            git_export: None,
         };
         let rows = vec![
             ("a".to_string(), rec("same", Some("e"))),
@@ -637,6 +653,14 @@ mod tests {
         });
         let rec: ReviewRecord = serde_json::from_value(old).unwrap();
         assert_eq!(rec.evidence, None);
+        assert_eq!(rec.git_export, None);
+        // None is not written back, so the record keeps its bytes.
+        assert!(
+            serde_json::to_value(&rec)
+                .unwrap()
+                .get("git_export")
+                .is_none()
+        );
     }
 
     #[test]

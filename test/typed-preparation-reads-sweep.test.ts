@@ -201,6 +201,30 @@ describe('a store a preparer opens through its bounded view keeps the preparatio
   }
 });
 
+describe('the group publish store a managed sync opens through its bounded view keeps the preparation deadline (Postgres)', () => {
+  // A managed sync reads its pending import checkpoints through groupPublishStore (persistence/import-mutations.ts);
+  // the store's statement replaced a raw one the engineReads view bounded.
+  const mark = 'SELECT fingerprint,completed_keys FROM op_checkpoints WHERE op=$1';
+  const run = async (e: BrainEngine) => (await e.groupPublishStore()).readImportCheckpoints('import', ['a']);
+
+  test('without a deadline the store sends its statement as before', async () => {
+    const fake = makeFakeSql();
+    await run(boundedReads(fakeEngine(fake), startClaimPhase())).catch(() => undefined);
+    expect(fake.statements().some(s => s.text.includes(mark))).toBe(true);
+  });
+
+  for (const [view, opts] of views) {
+    test(`${view}: the store's read past the budget is refused before its statement is sent`, async () => {
+      const fake = makeFakeSql();
+      const reads = boundedReads(fakeEngine(fake), startClaimPhase(Date.now() - 2_000, undefined, 1_000), opts);
+      const error = await run(reads).then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(PreparationDeadlineError);
+      expect((error as PreparationDeadlineError).sqlstate).toBeNull();
+      expect(fake.statements().filter(s => s.text.includes(mark))).toEqual([]);
+    });
+  }
+});
+
 describe('the page database-only checks keep the preparation deadline through the page preparer view (Postgres, row 64)', () => {
   // isMirrorOnlyPage and isUnboundSourcePage read the page's marker through the typed readPageDatabaseOnlyReason, which
   // replaced their raw statement on the bounded view; the page preparer's plain view (no engineReads) still bounds it.

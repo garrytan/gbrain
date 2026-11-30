@@ -29,7 +29,7 @@ import { CR_MODES, type CRMode } from '../types.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import { privateFactSources, privateReadableSources, currentCallerAccess } from './private-visibility.ts';
 import { loadConfigSnapshot, type BulkConfigReader } from '../config-snapshot.ts';
-import { pickDecideConfig } from '../ai/decide/config.ts';
+import { pickDecideConfig, readDecideKeys } from '../ai/decide/config.ts';
 import { getRecipe } from '../ai/recipes/index.ts';
 import { engineRerankerModel } from '../ai/engine-gateway.ts';
 // #3657 seam: the runtime/mode-bundle reranker default has ONE code home
@@ -1012,7 +1012,7 @@ export function attributeKnob<K extends keyof ModeBundle>(
  * reorder or add a knob without bumping a constant — a hash collision would
  * mean stale cache rows silently reading the wrong shape.
  */
-export const KNOBS_HASH_VERSION = 31;
+export const KNOBS_HASH_VERSION = 32;
 
 /**
  * v0.36 (D8 / CDX-2) — second-arg context for the cache key. The
@@ -1737,7 +1737,7 @@ export async function loadSearchModeConfig(
     if (overrideValues[i] !== undefined) configMap[key] = overrideValues[i];
   });
 
-  const decide = pickDecideConfig(snapshot);
+  const decide = pickDecideConfig(snapshot ?? await readDecideKeys(engine));
   return {
     mode,
     overrides: loadOverridesFromConfig(configMap),

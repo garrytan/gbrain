@@ -30,13 +30,19 @@ import { corpusSpoolDir, parseWbFileName } from '../core/context/corpus-segments
 import { freezeSessionSource, resolveCorpusFileSource } from '../core/context/corpus-source.ts';
 import { loadCoreBlock } from '../core/core-memory.ts';
 import { opError } from '../core/ops/contract.ts';
-import { coreTrustIdentity, learnedLineFromEngine } from '../core/context/openclaw-core.ts';
+import { atRiskLineFromEngine, coreTrustIdentity, learnedLineFromEngine } from '../core/context/openclaw-core.ts';
 import type { TurnContextResult } from '../core/context/turn-context.ts';
 import { attachBrief, briefEnabled, resetBriefLedger, sessionStartBrief, SESSION_BRIEF_CUTOFF_MS, withBriefDeadline } from '../core/context/proactive-brief.ts';
 import { proactiveEligibility } from '../core/eligibility/registry.ts';
 import { readHotMemorySessionOnly } from '../core/facts/meta-hook.ts';
 import { fitSessionStartSections, type SessionStartSection } from '../core/context/session-start-sections.ts';
 import type { FirstSessionLane } from '../core/onboard/first-session.ts';
+
+/** The at_risk session-start section for the local (owner's) hook, or null when it is off or nothing needs the user. */
+async function atRiskSessionSection(engine: BrainEngine, sourceId: string): Promise<SessionStartSection | null> {
+  const rendered = await (await import('../core/household/at-risk.ts')).atRiskOwnerSection(engine, sourceId);
+  return rendered ? { name: 'at_risk', text: rendered.text, fallback: rendered.fallback } : null;
+}
 
 /** Tighter entity-card fan-out on the PUSH path (eng 4A): the server budget
  * can't absorb the pull path's 8-card ceiling on a cold cache. */
@@ -109,7 +115,8 @@ export function makeContextPackIpcHandler(
       // The OpenClaw lane reads the pressure gate on the same fetch; it checks remember's availability itself.
       const pressure = await readPressureGate(engine, true).catch(() => null);
       const learned = await learnedLineFromEngine(engine, sessionSource);
-      const base = { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, ...(pressure ? { pressure } : {}), ...(learned ? { learned } : {}) };
+      const atRisk = req.atRisk === true && opts.firstSessionLane === 'owner' ? await atRiskLineFromEngine(engine, sessionSource) : null;
+      const base = { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, ...(pressure ? { pressure } : {}), ...(learned ? { learned } : {}), ...(atRisk ? { atRisk } : {}) };
       if (identity !== null && identity === req.coreIdentity) return { ...base, coreTrust: { identity, unchanged: true } };
       const core = await coreForSession(engine, sessionSource);
       return { ...base, ...(core ? { core } : {}), ...(core && identity !== null ? { coreTrust: { identity, unchanged: false } } : {}) };
@@ -220,6 +227,13 @@ export function makeContextPackIpcHandler(
       };
     }
 
+    const isSessionStart = typeof req.trigger === 'string' && req.trigger.startsWith('session-start');
+    const wantsSections = isSessionStart && Array.isArray(req.sections);
+    // Onboarding PR 2: the first-session section is reserved before assembly and seeds the transport's budget answer, so a
+    // cold assembly that runs past the budget still delivers it; it counts only after the hook's receipt, as before.
+    const first = wantsSections && req.sections!.includes('first_session') ? await firstSessionFor(engine, req, sessionSource, sessionId, opts.firstSessionLane) : null;
+    const firstSections = first?.section ? fitSessionStartSections([first.section]).kept : [];
+    if (progress && first) progress.assembled = { text: '', pointers: [], factsCount: 0, mode: 'pack', sections: firstSections, firstSession: first.state };
     const result = await assembleContextPack(engine, {
       sourceId: sessionSource,
       entities,
@@ -238,6 +252,10 @@ export function makeContextPackIpcHandler(
         ? { checkpointLinks: (await getCheckpointManifest(engine, sessionSource, null, sessionId)) ?? [] }
         : {}),
     });
+    if (first) {
+      result.sections = firstSections;
+      result.firstSession = first.state;
+    }
     // The transport's backstop returns this pack if the work below runs past it (core lands on it when it arrives).
     if (progress) progress.assembled = result;
     const core = typeof req.trigger === 'string' && req.trigger.startsWith('session-start') ? await coreForSession(engine, sessionSource) : null;
@@ -255,14 +273,9 @@ export function makeContextPackIpcHandler(
         ...(result.degradedReason ? {} : { lastWakeAt: new Date().toISOString() }),
       });
     }
-    // Wave 5 D5 "Before you start" (default off): SessionStart only, after the
-    // pack, inside what is left of a request-start cutoff. A compaction or
-    // /clear re-entry is a context reset, so the session's ledger starts over.
-    const isSessionStart = typeof req.trigger === 'string' && req.trigger.startsWith('session-start');
     // Named sections (onboarding PR 2): a hook that declares `sections` composes them itself under one shared byte
     // budget in priority order and acknowledges the first-session section; an older hook keeps the learned line in the text.
     const sections: SessionStartSection[] = [];
-    const wantsSections = isSessionStart && Array.isArray(req.sections);
     // Nightly learning: one count line per session (a compaction re-entry is the same session, so it gets none).
     if (isSessionStart && req.trigger !== 'session-start:compact') {
       const learned = await learnedLineFromEngine(engine, sessionSource);
@@ -270,10 +283,14 @@ export function makeContextPackIpcHandler(
       else if (learned) result.text = result.text ? `${learned.text}\n\n${result.text}` : learned.text;
     }
     if (wantsSections) {
-      if (req.sections!.includes('first_session')) {
-        const first = await firstSessionFor(engine, req, sessionSource, sessionId, opts.firstSessionLane);
-        if (first.section) sections.push(first.section);
-        result.firstSession = first.state;
+      if (first?.section) sections.push(first.section);
+      // Three-features PR 1: what needs the user this week (on unless context.at_risk is off). Only the owner's lane gets it
+      // (a member-bound, read-only or HTTP binding gets nothing pushed, as with first_session); the push path is world-only
+      // (no private pages), reads only the session's source and the proactive trust floor, and every counted item is read
+      // again before it is shown.
+      if (req.sections!.includes('at_risk') && opts.firstSessionLane === 'owner') {
+        const atRisk = await atRiskSessionSection(engine, sessionSource).catch(() => null);
+        if (atRisk) sections.push(atRisk);
       }
       // C2: confirmed standing rules, only while the owner switched them on (rules.session_start, off until the eval passes).
       if (req.sections!.includes('standing_rules')) {
@@ -283,6 +300,9 @@ export function makeContextPackIpcHandler(
       }
       result.sections = fitSessionStartSections(sections).kept;
     }
+    // Wave 5 D5 "Before you start" (default off): SessionStart only, after the
+    // pack, inside what is left of a request-start cutoff. A compaction or
+    // /clear re-entry is a context reset, so the session's ledger starts over.
     if (isSessionStart && await briefEnabled(engine)) {
       if (req.trigger === 'session-start:compact' || req.trigger === 'session-start:clear') resetBriefLedger(sessionSource, sessionId ?? undefined);
       const clock = { now: Date.now(), stopAt: startedAt + SESSION_BRIEF_CUTOFF_MS };

@@ -57,6 +57,12 @@ pub struct TerminalRules {
     pub page_removal_operations: Vec<String>,
     /// `CONNECTOR_RETRY_LINEAGE_MAX_DEPTH`.
     pub connector_lineage_max_depth: u32,
+    /// `SYNC_PAGE_WRITE_KIND_LIST` of persistence/supersession-sql.ts (GST-3450): the intent kinds of a
+    /// managed-sync page import or delete.
+    pub sync_page_write_kinds: Vec<String>,
+    /// `PAGE_CONTENT_WRITE_LIST` of persistence/supersession-sql.ts (GST-3450): the caller operations that
+    /// publish or remove a page's content.
+    pub page_content_writes: Vec<String>,
 }
 
 /// The arguments of `readTerminalFailureGroups`.
@@ -328,7 +334,32 @@ impl<'a> Journal<'a> {
                 && c.intent
                     .as_object()
                     .is_some_and(|o| !o.contains_key("kind")))
+            || self.page_content_settled(r, c, r_kind, rules)
             || self.connector_retry(r, c, r_kind, rules)
+    }
+
+    /// GST-3450: a refused managed-sync page import or delete (`r_kind` one of the sync page write kinds) is
+    /// settled by a later committed write of the page's content: a caller page write or removal, or a request
+    /// bound to a worktree (a sync import or delete; never a database-only job such as take extraction). On the
+    /// checkpoint slug only a sync page write counts. A compacted request keeps no intent, so has no kind.
+    fn page_content_settled(
+        &self,
+        r: &Request,
+        c: &Request,
+        r_kind: Option<&str>,
+        rules: &TerminalRules,
+    ) -> bool {
+        let sync_kind = |kind: Option<&str>| {
+            kind.is_some_and(|k| rules.sync_page_write_kinds.iter().any(|known| known == k))
+        };
+        r.operation == "submit_job"
+            && c.state == "committed"
+            && (rules.page_content_writes.contains(&c.operation)
+                || (c.operation == "submit_job"
+                    && !extra_is_null(c, "worktree_id")
+                    && (r.slug != "__managed_sync_checkpoint__"
+                        || sync_kind(intent_kind(c).as_deref()))))
+            && sync_kind(r_kind)
     }
 
     /// `connectorRetrySql(r, c, rKind)`.
@@ -447,6 +478,9 @@ struct Receipt<'a> {
     r: &'a Request,
     in_window: bool,
     resolved: bool,
+    /// GST-3450: a committed write of the page's content superseded it (or its pass was superseded): it is
+    /// history, so it leaves the last-24-hours and daily counts.
+    settled: bool,
     historical_build: bool,
 }
 
@@ -466,12 +500,16 @@ impl Totals {
                     .push((r.sequence, r.request_id.clone(), r.slug.clone()));
             }
         }
-        if terminal && ended > now - DAY_US {
+        if terminal && !row.settled && ended > now - DAY_US {
             self.n_24h += 1;
         }
         for (i, day) in self.days.iter_mut().enumerate() {
             let i = i as i64;
-            if terminal && ended <= now - (i + 1) * DAY_US && ended > now - (i + 2) * DAY_US {
+            if terminal
+                && !row.settled
+                && ended <= now - (i + 1) * DAY_US
+                && ended > now - (i + 2) * DAY_US
+            {
                 *day += 1;
             }
         }
@@ -546,13 +584,19 @@ impl Store {
                 continue;
             }
             let c = columns(r, &q.rules);
-            let resolved = !c.has_recovery
-                && (!journal.superseding(r, &q.rules).is_empty()
-                    || r.error_code.as_deref() == Some(q.rules.sync_pass_superseded.as_str()));
+            let superseding = if c.has_recovery {
+                Vec::new()
+            } else {
+                journal.superseding(r, &q.rules)
+            };
+            let pass_superseded = !c.has_recovery
+                && r.error_code.as_deref() == Some(q.rules.sync_pass_superseded.as_str());
+            let resolved = !superseding.is_empty() || pass_superseded;
             let receipt = Receipt {
                 r,
                 in_window: c.has_recovery || ended > now - q.window_days.saturating_mul(DAY_US),
                 resolved,
+                settled: pass_superseded || superseding.iter().any(|l| l.state == "committed"),
                 historical_build: historical_by_build(&c, r, &q.rules),
             };
             let key = Key {
@@ -726,6 +770,8 @@ mod tests {
             "syncPassSuperseded": "p", "legacyPublicationPrefix": "l", "grandfatherRetired": "g", "fixedKnockOn": "1.0.0",
             "fixedFenceUnrenderable": "1.0.0", "connectorKinds": ["connector_v2_import"], "pageRemovalOperations": [],
             "connectorLineageMaxDepth": 2,
+            "syncPageWriteKinds": ["managed_sync_import", "managed_sync_delete"],
+            "pageContentWrites": ["put_page", "edit_page", "append_page", "delete_page", "purge_page"],
         }))
         .unwrap();
         let (a, b, c) = (
@@ -781,5 +827,75 @@ mod tests {
             !journal.connector_retry(&refused, &far, kind, &short),
             "a longer chain fails closed"
         );
+    }
+
+    fn all_rules() -> TerminalRules {
+        serde_json::from_value(json!({
+            "syncKnockOnOrigin": "k", "legacyCancelMessages": [], "legacyCancelPatterns": [], "earlierPageRefusal": "e",
+            "syncPassSuperseded": "p", "legacyPublicationPrefix": "l", "grandfatherRetired": "g", "fixedKnockOn": "1.0.0",
+            "fixedFenceUnrenderable": "1.0.0", "connectorKinds": [], "pageRemovalOperations": ["delete_page", "purge_page"],
+            "connectorLineageMaxDepth": 2,
+            "syncPageWriteKinds": ["managed_sync_import", "managed_sync_delete"],
+            "pageContentWrites": ["put_page", "edit_page", "append_page", "delete_page", "purge_page"],
+        }))
+        .unwrap()
+    }
+
+    /// A request of the page `s` (sequence `n`, its own digest) with the given fields.
+    fn on_page(n: u64, extra: Value) -> Request {
+        let mut fields = json!({ "sequence": n, "id": n.to_string(), "request_id": format!("b0000000-0000-4000-8000-{n:012}"), "digest": format!("d{n}") });
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        request(fields)
+    }
+
+    #[test]
+    fn a_later_committed_write_of_the_page_settles_a_refused_sync_import() {
+        let rules = all_rules();
+        let refused = on_page(1, json!({ "intent": { "kind": "managed_sync_import" } }));
+        let settled_by = |later: Request| {
+            let all = [refused.clone(), later];
+            Journal::new(&all).superseding(&all[0], &rules).len() == 1
+        };
+        let worktree = "11111111-1111-4111-8111-111111111111";
+        // A later sync import (bound to a worktree) and a caller page write settle it.
+        let sync = json!({ "state": "committed", "intent": { "kind": "managed_sync_import" }, "worktree_id": worktree });
+        assert!(settled_by(on_page(2, sync)));
+        assert!(settled_by(on_page(
+            2,
+            json!({ "state": "committed", "operation": "edit_page" })
+        )));
+        // A database-only job (no worktree), a tag write, and an uncommitted sync import do not.
+        let take = json!({ "state": "committed", "intent": { "kind": "managed_maintenance_takes_reextract" }, "worktree_id": null });
+        assert!(!settled_by(on_page(2, take)));
+        assert!(!settled_by(on_page(
+            2,
+            json!({ "state": "committed", "operation": "add_tag" })
+        )));
+        let queued = json!({ "state": "queued", "intent": { "kind": "managed_sync_import" }, "worktree_id": worktree });
+        assert!(!settled_by(on_page(2, queued)));
+        // A refused row of another kind (a take extraction) is not settled by a sync write.
+        let other = on_page(
+            1,
+            json!({ "intent": { "kind": "managed_maintenance_takes_reextract" } }),
+        );
+        let all = [
+            other,
+            on_page(2, json!({ "state": "committed", "operation": "put_page" })),
+        ];
+        assert!(Journal::new(&all).superseding(&all[0], &rules).is_empty());
+        // On the checkpoint slug only a sync page write settles: a plain worktree job does not.
+        let checkpoint = on_page(
+            1,
+            json!({ "slug": "__managed_sync_checkpoint__", "intent": { "kind": "managed_sync_import" } }),
+        );
+        let job = on_page(
+            2,
+            json!({ "slug": "__managed_sync_checkpoint__", "state": "committed", "intent": { "kind": "managed_sync_checkpoint" }, "worktree_id": worktree }),
+        );
+        let all = [checkpoint, job];
+        assert!(Journal::new(&all).superseding(&all[0], &rules).is_empty());
     }
 }

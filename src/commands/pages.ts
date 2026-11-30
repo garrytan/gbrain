@@ -5,12 +5,13 @@
  * `pages unsearchable` (#6696 B3) lists embedding-state rows; its body is pages-unsearchable.ts.
  * `pages ghosts [--source <id>] [--json]` (#6696 B5, pages-ghosts.ts) lists ghost pages, read-only.
  * `pages status <slug...> [--source <id>] [--json]` (#7179, pages-status.ts) says whether each page is searchable and why, read-only.
+ * `pages prune-history` (#9737, pages-prune-history.ts) removes saved versions from pages' history, preview first.
  * Manual escape hatch alongside the autopilot purge phase. Hard-deletes pages
  * whose `deleted_at` is older than the cutoff; cascades to content_chunks,
  * page_links, chunk_relations via existing FKs.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates } from '../core/persistence/purge-deleted.ts';
+import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
 import { PURGE_PARK_LIMIT } from '../core/persistence/purge-parks.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { consentGate } from '../core/consent-cli.ts';
@@ -21,7 +22,7 @@ const SOFT_DELETE_TTL_HOURS_DEFAULT = 72;
 
 export { PAGES_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
 
-export interface PurgeArgs { olderThanHours: number; dryRun: boolean; json: boolean; retryParked: boolean }
+export interface PurgeArgs { olderThanHours: number; dryRun: boolean; json: boolean; retryParked: boolean; approvalId?: string }
 
 /**
  * Strict `purge-deleted` arguments (#6114): exactly `--dry-run`, `--json`,
@@ -40,11 +41,13 @@ export function parsePurgeArgs(args: readonly string[]): PurgeArgs {
     const n = parseInt(raw, 10);
     olderThanHours = raw.endsWith('d') ? n * 24 : n;
   }
-  return { olderThanHours, dryRun: args.includes('--dry-run'), json: args.includes('--json'), retryParked: args.includes('--retry-parked') };
+  const at = args.findIndex(a => a === '--approval-id' || a.startsWith('--approval-id='));
+  const approvalId = at < 0 ? undefined : args[at]!.includes('=') ? args[at]!.slice('--approval-id='.length) : args[at + 1];
+  return { olderThanHours, dryRun: args.includes('--dry-run'), json: args.includes('--json'), retryParked: args.includes('--retry-parked'), ...(approvalId ? { approvalId } : {}) };
 }
 
 async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<void> {
-  const { olderThanHours, dryRun, json, retryParked } = parsePurgeArgs(args);
+  const { olderThanHours, dryRun, json, retryParked, approvalId } = parsePurgeArgs(args);
   // #6741: one selector for the preview, the consent and the run (selectPurgeCandidates): the same cutoff, rename
   // holds, writer state and parks; --retry-parked puts the parked pages the cutoff selects back among the candidates.
   // GST-2689: the preview reads ahead what the run's carry does (forecastCarry, read-only), so it lists the parked origins
@@ -85,17 +88,22 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     }
     return;
   }
-  const authorized = await consentGate(purgeConsentRequest(selection.count, olderThanHours, json, args, retryParked, retried, selection.sync_unreviewed), { json });
+  const authorized = await consentGate(purgeConsentRequest(selection.count, olderThanHours, json, args, retryParked, retried, selection.sync_unreviewed, approvalId ? ['--approval-id', approvalId] : []), { json });
   if (!authorized) return;
+  // GST-4183: this command skips the op wrapper, so it asks the enforced policy itself, with the exact page set.
+  const approved = await guardPurgeSet({ engine, remote: false } as never,
+    { older_than_hours: olderThanHours, ...(retryParked ? { retry_parked: true } : {}), ...(approvalId ? { approval_id: approvalId } : {}) }, selection);
 
-  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: notHeld(forecast) });
+  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only) });
+  const unapproved = approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {};
   if (json) {
-    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs,
+    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...unapproved,
       ...(result.capacity_deferred ? { capacity_deferred: result.capacity_deferred } : {}), ...(result.blocked.length ? { blocked: result.blocked } : {}) }, null, 2));
     if (result.error) setCliExitVerdict(1);
     return;
   }
   for (const b of result.blocked) console.error(`Not purged: ${b.source_id}/${b.slug}: ${b.reason}`);
+  for (const p of approved.needs_approval) console.error(`Not purged: ${p}: soft-deleted after the approval was requested; run the command again to request a new approval`);
   if (result.error) setCliExitVerdict(1);
   if (result.count === 0) {
     console.log(`No pages to purge (older than ${olderThanHours}h).`);
@@ -126,6 +134,17 @@ Subcommands:
                                     Mirror of the autopilot purge phase. On a managed brain a
                                     page whose purge failed ${PURGE_PARK_LIMIT} times is parked;
                                     --retry-parked tries each parked page once more.
+  prune-history <slug> | --prefix <p> | --type <t> | --all [--source <id>]
+        (--keep N | --older-than 72h|30d | --version <id>...) [--json] [--yes --expect <plan_hash>]
+                                    Remove saved versions from pages' history (what get_versions
+                                    returns). --keep keeps each page's newest N; --older-than only
+                                    takes versions saved before then (combines with --keep);
+                                    --version names exact versions of one <slug>. Without --yes it
+                                    previews the pages, counts, dates and plan_hash and changes
+                                    nothing; --yes --expect <plan_hash> applies that exact plan.
+                                    The live page never changes. agent_policy pages, deleted pages
+                                    and segmented versions keep their history. A pruned version
+                                    can't be restored.
   unsearchable --source <id> [--state <state>] [--limit N] [--json]
                                     Read-only: pages search cannot fully see, one row per
                                     page and embedding state (pending, keyword_only,
@@ -158,6 +177,7 @@ export async function runPages(engine: BrainEngine, args: string[]): Promise<voi
     case 'unsearchable': return (await import('./pages-unsearchable.ts')).runPagesUnsearchable(engine, args.slice(1));
     case 'ghosts': return (await import('./pages-ghosts.ts')).runPagesGhosts(engine, args.slice(1));
     case 'status': return (await import('./pages-status.ts')).runPagesStatus(engine, args.slice(1));
+    case 'prune-history': return (await import('./pages-prune-history.ts')).runPruneHistory(engine, args.slice(1));
     case undefined:
       printUsage();
       return;

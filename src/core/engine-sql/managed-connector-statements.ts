@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 
 /**
- * The managed connector sync's statements (row 70): the reads and writes a GitHub connector sync sends while it starts and
+ * The managed connector sync's statements (row 74): the reads and writes a GitHub connector sync sends while it starts and
  * loads (connector-sync.ts `beginConnectorSync` / `load`, connector-state.ts, git-door.ts `sourceCanonicalGit`). They join
  * `SYNC_STATEMENTS` (managed-sync-store.ts), so callers send them with `syncRows` and the Rust member `runSyncStatement`
  * answers them by name (rust/crates/gbrain-store/src/persistence/managed_connector_store.rs).

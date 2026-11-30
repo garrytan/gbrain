@@ -1,5 +1,5 @@
 /**
- * Engine parity: the managed connector sync's start-up and sweep statements on a Rust brain (row 70, slices S1 to S4).
+ * Engine parity: the managed connector sync's start-up and sweep statements on a Rust brain (row 74, slices S1 to S4).
  *
  * Every case lifts the `managed_persistence` hold on its own Rust test engine (rust-managed.ts `liftManagedHold`), then runs
  * the named statements a connector sync sends while it starts and loads (src/core/engine-sql/managed-connector-statements.ts)
@@ -22,7 +22,7 @@
  *    worktree, a held item's failed receipt (the retry pointer is written once, for a failed receipt with a checkpoint key
  *    only), and the hold retry request (keys as sent, then the sorted distinct union; cleared keys go, an empty request goes).
  *  - Regression: these reads and writes went through `executeRaw`, which the Rust engine refuses, so no managed connector
- *    sync could start on a Rust brain (row 70 of MANAGED_RUST_LOSSES).
+ *    sync could start on a Rust brain (row 74 of MANAGED_RUST_LOSSES).
  *  - Why existing coverage misses it: the connector suites run PGLite and Postgres only, and the managed sync parity cases
  *    (managed-sync-on-rust.test.ts) run a Git sync, which sends none of these statements.
  *  - Seam: real engines; the per-call view is the connector's own (connector-sync.ts `connectorCallView`); no fault hooks.

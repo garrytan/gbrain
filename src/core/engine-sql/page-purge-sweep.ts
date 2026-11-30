@@ -40,6 +40,17 @@ export async function deletePurgedPageTrustProposals(engine: Raw, sourceId: stri
       OR (target_table='takes' AND target_id=ANY($4::bigint[])) OR (related_table='takes' AND related_id=ANY($4::bigint[]))) RETURNING 1`, [sourceId, pageId, factIds, takeIds])).length;
 }
 
+/**
+ * #9820: a batch answer for the page loses its text. The page's batch items that still hold an answer or wait on one are discarded
+ * (an applied item keeps its state) and every stored answer body is cleared; a text-free marker keeps the attempt's accounting until
+ * its batch settles. How many items. Writes model_batch_items; run it in the purge transaction. A Rust brain has no batch ledger (the
+ * batch route needs raw SQL), so its twin answers 0.
+ */
+export async function discardPurgedPageBatchItems(engine: Raw, sourceId: string, pageId: number): Promise<number> {
+  return (await engine.executeRaw(`UPDATE model_batch_items SET state=CASE WHEN state='applied' THEN state ELSE 'discarded' END, result_body=NULL, updated_at=now()
+    WHERE source_id=$1 AND origin_kind='page' AND origin_key=$2 AND (result_body IS NOT NULL OR state IN ('queued','in_batch','succeeded','publishing')) RETURNING 1`, [sourceId, String(pageId)])).length;
+}
+
 /** The page's held writes (every hold of the slug in the source); their ids as text, in id order. Writes write_gate_holds; run it in the purge transaction. */
 export async function deletePurgedPageHolds(engine: Raw, sourceId: string, slug: string, pageId: number | null = null): Promise<string[]> {
   // The holds kept for another page are noted in the same statement (write-gate-binding.ts noteKeptHoldsCte), once the notes

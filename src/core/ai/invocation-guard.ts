@@ -9,6 +9,15 @@ export interface AIInvocation {
   cacheWriteTtl?: '5m' | '1h';
   /** The input tokens the request is estimated at, for meters when the provider reports no usage. */
   estimatedInputTokens?: number;
+  /** `batch`: the call is an Anthropic batch, billed at the batch rate (model-pricing.ts pricingForRoute). */
+  route?: 'batch';
+  /** Called once the guards admit the call, with the ids of the spend-meter holds they took (mcp_spend_reservations). */
+  onAdmitted?: (reservationIds: readonly string[]) => void;
+  /**
+   * On success, leave spend-meter holds open at their maximum instead of settling them at the call's usage: a batch is
+   * billed a day later, and the caller settles each hold by id at the actual cost then. Other guards settle as usual.
+   */
+  deferSettle?: boolean;
 }
 export interface AIInvocationUsage {
   inputTokens: number;
@@ -16,7 +25,17 @@ export interface AIInvocationUsage {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
 }
-export interface AIInvocationPermit { settle(usage: AIInvocationUsage | null): Promise<void> }
+export interface AIInvocationPermit {
+  settle(usage: AIInvocationUsage | null): Promise<void>;
+  /** The spend-meter holds this permit took. */
+  reservationIds?: readonly string[];
+  /** Keep those holds open (counted at their maximum) for a later settle by id; a permit without it settles instead. */
+  defer?(usage: AIInvocationUsage | null): Promise<void>;
+}
+
+function settleOrDefer(permit: AIInvocationPermit, usage: AIInvocationUsage | null): Promise<void> {
+  return permit.defer ? permit.defer(usage) : permit.settle(usage);
+}
 export type AIInvocationGuard = (call: AIInvocation) => Promise<AIInvocationPermit>;
 const guards = new AsyncLocalStorage<AIInvocationGuard>();
 const refused = new WeakSet<object>();
@@ -36,7 +55,9 @@ export function withAIInvocationGuard<T>(guard: AIInvocationGuard, run: () => Pr
     try { inner = await guard(call); }
     // #9086: nothing was dispatched, so release the outer hold at zero usage instead of keeping it as unknown.
     catch (error) { await outer.settle({ inputTokens: 0, outputTokens: 0 }); throw error; }
-    return { settle: async usage => { await outer.settle(usage); await inner.settle(usage); } };
+    return { settle: async usage => { await outer.settle(usage); await inner.settle(usage); },
+      reservationIds: [...outer.reservationIds ?? [], ...inner.reservationIds ?? []],
+      defer: async usage => { await settleOrDefer(outer, usage); await settleOrDefer(inner, usage); } };
   }, run);
 }
 export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>): Promise<T> {
@@ -145,13 +166,14 @@ async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: 
     if (typeof error === 'object' && error !== null) refused.add(error);
     throw error;
   }
+  call.onAdmitted?.(permit.reservationIds ?? []);
   let result: T;
   try { result = await run(); }
   catch (error) { await permit.settle(rejected?.(error) ?? null); throw error; }
   let measured: AIInvocationUsage | null;
   try { measured = await usage(result); }
   catch (error) { await permit.settle(null); throw error; }
-  await permit.settle(measured);
+  await (call.deferSettle ? settleOrDefer(permit, measured) : permit.settle(measured));
   return result;
 }
 

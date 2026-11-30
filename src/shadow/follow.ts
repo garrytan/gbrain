@@ -18,9 +18,52 @@ import type { Invalidation, InvalidationSink } from './invalidations.ts';
 import { mergeItems, publishItems } from './invalidations.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind, PageRef, WRITE_MAP, type Target, type WriteSpec } from './write-map.ts';
+import { JOURNAL_MEMBER_STATEMENTS } from './write-capture.ts';
+
+/**
+ * Persistence-journal members the follower does not treat as a write it cannot describe (an `invalid` item). Named one by
+ * one: a member is exempt only when it is on this list. Each sends only the statements listed for it in
+ * JOURNAL_MEMBER_STATEMENTS (write-capture.ts), and what those statements write is published as relation items instead:
+ * a table the store copies goes relation-dirty (a dirty pass re-reads it), and a table it does not copy (the journal's
+ * counters, requests and effects) changes nothing. A statement the parser cannot read, or one that writes anything but a
+ * named table, makes the member an ordinary unmapped write again. Every other unmapped member still publishes `invalid`.
+ */
+export const JOURNAL_BOOKKEEPING_MEMBERS: readonly string[] = [
+  'declarePersistence', 'lockPersistenceCounters', 'completeWriteRow', 'insertPublicationEffects',
+  'completeEffectRow', 'setEffectTransactionLimits', 'lockEffectGuard', 'lockEffectClaimRow',
+];
+const JOURNAL_ALLOWED: ReadonlySet<string> = new Set(JOURNAL_BOOKKEEPING_MEMBERS);
+
+/** The relation items for what `statements` write, or null when any cannot be read or writes something unnamed. */
+export function journalWriteItems(statements: readonly string[] | undefined): Invalidation[] | null {
+  if (!statements?.length) return null;
+  const items: Invalidation[] = [];
+  for (const sql of statements) {
+    let writes; try { writes = sqlWrites(sql); } catch { return null; }
+    for (const w of writes) {
+      if (w.kind !== 'relation') return null;
+      items.push({ kind: 'relation', relation: w.relation, reason: 'journal_bookkeeping' });
+    }
+  }
+  return mergeItems(items);
+}
+
+const journalCache = new Map<string, Invalidation[] | null>();
+/** What an allow-listed journal member publishes instead of `invalid`; null for every other member. */
+export function journalItems(name: string): Invalidation[] | null {
+  if (!JOURNAL_ALLOWED.has(name)) return null;
+  if (!journalCache.has(name)) journalCache.set(name, journalWriteItems(JOURNAL_MEMBER_STATEMENTS.get(name)));
+  return journalCache.get(name)!;
+}
 
 export interface FollowOptions {
   sink: InvalidationSink;
+  /**
+   * Whether writes are captured; default the shadow sink's `active()`. attach.ts keeps capture on through the close, after
+   * the supervisor stopped, so a write a later before-disconnect callback makes still reaches the closed follower and is
+   * recorded as lost (no seal is taken over it).
+   */
+  active?: () => boolean;
 }
 
 /** Items collected inside one open transaction (or reserved connection). */
@@ -44,6 +87,8 @@ const MAX_TARGETS = 200;
 const KEY_COLUMNS: Record<string, string[]> = {
   config: ['key'], synthesis_evidence: ['synthesis_page_id', 'take_page_id', 'take_row_num'],
   chronicle_page_state: ['source_id', 'page_id', 'content_hash', 'extractor_version'],
+  link_relationships: ['from_page_id', 'to_page_id', 'link_type', 'scope'],
+  fact_purges: ['source_id', 'visibility', 'subject', 'fact_hash'],
 };
 
 const isThenable = (value: unknown): value is Promise<unknown> => !!value && typeof (value as { then?: unknown }).then === 'function';
@@ -119,7 +164,10 @@ async function resolveTargets(engine: any, targets: Target[]): Promise<Invalidat
   return items;
 }
 
-/** Plans a non-late write before its call. Never rejects: any failure is the relation-level answer. */
+/**
+ * Plans a non-late write before its call. Never rejects: any failure is the relation-level answer. A write whose rows need a query is read before its call
+ * only outside a transaction; inside one it is relation-level (`pre_read_busy`), so no savepoint read runs and no call of the transaction waits for one.
+ */
 function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[]): Invalidation[] | Promise<Invalidation[]> {
   const fallback = (reason: string): Invalidation[] => relationItems(spec.tables, reason);
   try {
@@ -133,9 +181,10 @@ function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[]): Invalidatio
         ? { kind: 'rows', relation: t.relation, selector: t.sel as Record<string, string>, before_keys: null }
         : { kind: 'relation', relation: t.relation, reason: 'relation_level' });
     }
-    // Inside a transaction a failed pre-read would abort it and fail the caller's write: it runs in a nested transaction (a savepoint).
-    const read = ctx.inTransaction ? ctx.engine.transaction((savepoint: unknown) => resolveTargets(savepoint, targets)) as Promise<Invalidation[]> : resolveTargets(ctx.engine, targets);
-    return read.catch(() => fallback('pre_read_failed'));
+    if (!ctx.inTransaction) return resolveTargets(ctx.engine, targets).catch(() => fallback('pre_read_failed'));
+    // Inside a transaction there is no pre-read: a savepoint read could roll back a statement sent beside it (a store handle's), and the calls it held
+    // could change their values before they were sent. The written tables get a table-level recheck instead.
+    return fallback('pre_read_busy');
   } catch {
     return fallback('plan_failed');
   }
@@ -168,6 +217,8 @@ export function followWrite(ctx: FollowContext, name: string, fn: Function): Fun
     const call = () => fn.apply(ctx.engine, args);
     if (!collecting(ctx)) return call();
     const kind = memberKind(name);
+    const journal = kind === 'unmapped' ? journalItems(name) : null;
+    if (journal) return track(ctx, call, journal, () => [], journal);
     if (kind !== 'mapped') {
       const item: Invalidation = { kind: 'invalid', reason: `${kind === 'schema' ? 'schema_change' : 'unmapped_write'}:${name}` };
       return track(ctx, call, [item], () => [], [item]);
@@ -203,6 +254,16 @@ export function followRaw(ctx: FollowContext, fn: Function): Function {
 }
 
 /**
+ * A batch with a `pre_read_busy` table goes whole: every row item becomes relation-level too. The follower applies row items at
+ * once and leaves a busy table to a later pass, so a row whose parent row that table holds (a tag of a page the transaction
+ * created) would reach the store before its parent and be refused.
+ */
+function wholeIfBusy(items: Invalidation[]): Invalidation[] {
+  if (!items.some((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')) return items;
+  return items.map((i): Invalidation => (i.kind === 'rows' ? { kind: 'relation', relation: i.relation, reason: 'pre_read_busy' } : i));
+}
+
+/**
  * Runs `run` with a fresh frame under `ctx.frame`. A transaction drops its items when it rejects; a reserved
  * connection keeps them (its statements may have committed on their own). On success the items go to the parent frame
  * or, for the outermost scope, out as one batch.
@@ -213,7 +274,7 @@ export function followScope(ctx: FollowContext, keepOnReject: boolean, run: (fra
   const flush = (): void => {
     try {
       if (frame.parent) frame.parent.items.push(...frame.items);
-      else publishItems(ctx.follow.sink, frame.items);
+      else publishItems(ctx.follow.sink, wholeIfBusy(frame.items));
     } catch { /* fail open */ }
   };
   let out: unknown;

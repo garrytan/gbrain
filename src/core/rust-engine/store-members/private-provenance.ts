@@ -10,8 +10,10 @@
  * serves a fresh record of only a reader identity and a private-readable grant: the entity gate judges by both, and the
  * provenance page by the identity only on the caller's own member page (`memberPage`, the member-page case of
  * privateProvenanceFilterUnderPolicy; the other form has none), plus a labelled-only grant (callerReference: the store keeps a fact
- * to the caller's own member page). Any other caller (an audience, a lineage or owner read, a relaxed remote read) refuses with
- * `engine_capability_missing`; so does every fact policy under access.members_read_lineage (RUST_ENGINE.md row 32e-b-4).
+ * to the caller's own member page, and with lineage to a provenance page that names it) and a member's lineage read
+ * (`provenanceLineage`: the first form's lineage case judges the provenance page by the member's lineage; the second form's
+ * provenance part is the plain one, so lineage changes only its labelled-only conjunct and its entity gate; RUST_ENGINE.md row
+ * 32e-b-4). Any other caller (an audience, an owner's lineage read, a relaxed remote read) refuses with `engine_capability_missing`.
  *
  * A page read under `excludePrivate` (pageReadFilter, src/core/search/read-policy-sql.ts) adds the page policy
  * `privatePagesFilterForCaller('p')` instead, which the entity gate of the fact policy applies to its entity page;
@@ -67,7 +69,8 @@ import { MEMBER_PAGE_PREFIX } from '../../access/principals.ts';
 import { ownerOnlyFactSql, ownerOnlyPageSql, ownerOnlyTakeSql, ownerOnlyTimelineSql } from '../../access/owner-only.ts';
 import type { HybridSearchOpts, PostFusionOpts } from '../../search/hybrid.ts';
 import type { PageReadScope } from '../../types.ts';
-import { refuseMember } from './common.ts';
+import type { StoreBrain } from '../store.ts';
+import { refuseMember, storeCall } from './common.ts';
 import { accessDerivationOn, accessSelfCheckMismatch, selfChecked } from '../access-self-check.ts';
 import { validQualifiedRuleId } from '../../access/folder-rules.ts';
 
@@ -103,6 +106,18 @@ export interface StorePrivacyPolicy {
   callerRecord?: boolean;
   /** A local owner's fact policy with privacy off: the provenance page is judged with no privacy part. */
   provenancePrivacyOff?: boolean;
+  /**
+   * A member's fact read with `access.members_read_lineage` on. true: the text holds the lineage case of
+   * privateProvenanceFilterUnderPolicy (the caller's own member page by its identity, any other `memory/members/` page by the empty
+   * identity, every other page by `lineageAccessSql` judged as an origin and the privacy part). false: the plain provenance part
+   * (privateFactFilterForCaller). Absent: no lineage (`provenance_lineage` in privacy.rs).
+   */
+  provenanceLineage?: boolean;
+  /**
+   * The owner lineage read's fact policy (GST-2490, the opt-in off, no audience): a provenance page that is neither
+   * `memberPage` nor another member page is judged by `identity` under the owner read rule (`lineageAccessSql`).
+   */
+  ownerLineage?: boolean;
   /**
    * The labelled-only conjunct (`labelledOnlySql`): the page names one of `identity` or has a folder rule in `satisfiedRuleIds`
    * (`LabelledOnly` in privacy.rs). `lineage`: access.members_read_lineage is on, so a derived page also passes when every
@@ -255,9 +270,9 @@ function storePrivacyPolicyRendered(
       ...(folders.satisfiedRuleIds.length && validRules ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
       ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
     };
-    // A labelled-only grant rides in the reference record and the flags (callerReference). A lineage read refuses: the fact policy
-    // under lineage judges every provenance page by the member's lineage, which the store does not model (row 32e-b-4).
-    const reference = access.lineage && !access.owner ? null : callerReference();
+    // A labelled-only grant and a member's lineage read ride in the reference record and the flags (callerReference): the canonical
+    // text is rendered under the same lineage record as the caller's own, so a text match is the proof (row 32e-b-4).
+    const reference = callerReference();
     if (!reference) return undefined;
     const records: Array<Partial<CallerAccess>> = [{ ...readers, ...reference.record, hidePrivate: true, restricted: !open }];
     if (folders.satisfiedRuleIds.length || folders.folderCoverage.length) records.push({ ...readers, ...folders, ...reference.record, hidePrivate: true, restricted: !open });
@@ -276,7 +291,19 @@ function storePrivacyPolicyRendered(
         // A local owner reading with privacy off renders no privacy part on the provenance page either.
         const provenancePrivacyOff = record.owner === true && !canonical.includes(privateSnapshotFilterFragment('pp'));
         const withFolders = 'satisfiedRuleIds' in record || 'folderCoverage' in record;
-        return { ...factPolicyFlags(canonical), ...readers, ...(withFolders ? stored : {}), ...(judged ? { memberPage } : {}), ...(provenancePrivacyOff ? { provenancePrivacyOff: true } : {}), ...reference.flags, ...(record.lineage ? { ownerRead: true } : {}) };
+        // A member's lineage read (never an owner record: its text holds no lineage reference). The lineage case of the first form
+        // is read off the canonical text; the second form has none.
+        const lineage = record.lineage === true && record.owner !== true;
+        const lineageCase = form.memberCase && canonical.includes(`CASE WHEN starts_with(pp.slug, '${MEMBER_PAGE_PREFIX}') THEN`);
+        const lineageFlags = lineage ? { provenanceLineage: lineageCase, callerRecord: true } : {};
+        // The owner's own lineage read (the owner record with lineage, GST-2490). The first form judges the provenance page by
+        // the owner read rule, served as `ownerLineage`. The second form's provenance part is the plain no-caller fragment:
+        // only its entity gate reads the owner's lineage, so it is served as `ownerRead` with `provenanceLineage` false
+        // (the provenance page judged with no identity), never `ownerLineage`.
+        const ownerLineageFlags = record.lineage === true && record.owner === true
+          ? (form.memberCase ? { ownerRead: true, ownerLineage: true } : { ownerRead: true, provenanceLineage: false })
+          : {};
+        return { ...factPolicyFlags(canonical), ...readers, ...(withFolders ? stored : {}), ...(judged ? { memberPage } : {}), ...(provenancePrivacyOff ? { provenancePrivacyOff: true } : {}), ...reference.flags, ...lineageFlags, ...ownerLineageFlags };
       }
     }
     return undefined;
@@ -419,13 +446,111 @@ function factPolicyFlags(sql: string): StorePrivacyPolicy {
 }
 
 /**
+ * How a page family opts in to callers. `callerReaders` serves a reader identity and a private-readable grant;
+ * `callerRecord` also serves a remote caller's record, and only on an unrestricted brain: the shadow seed does not copy
+ * folder rules or the pages' folder-rule stamps, so on a restricted brain the store would show a member a page the
+ * primary hides (any caller policy refuses there, `folder_rules_unseeded`). `pageRows` marks a read whose rows are pages:
+ * the shadow judges a returned `visibility: private` page as a leak, so a caller with a private-readable grant refuses
+ * (`private_grant`) instead of pausing the shadow on a page the grant lets it read.
+ */
+export interface PagePolicyOpts {
+  callerReaders?: boolean;
+  callerRecord?: boolean;
+  pageRows?: boolean;
+  /** A family whose fragment never reads the caller's readers (`world` mark policy): served as a record with no readers. */
+  noReaders?: boolean;
+  fragment?: StorePageFragment;
+  renderedIn?: { record: CallerAccess | null };
+  /**
+   * The store the read runs on holds no folder rules of its own: a shadow store seeded from a primary (the seed copies no
+   * folder rules, pending coverage or folder-rule stamps; see `storeFoldersUnseeded`). With it set, `callerRecord` and
+   * `pageRows` refuse as described above. A brain whose folder rules are the store's own (a served Rust brain) leaves it
+   * unset and serves those callers from the store's flag and rules.
+   */
+  unseeded?: boolean;
+}
+
+/**
+ * Whether `brain` is a store seeded from a primary that holds none of the primary's folder rules: the shadow's store sets
+ * `foldersUnseeded` when it opens one. Any other store (the primary Rust brain, served or not) keeps its own rules.
+ */
+export function storeFoldersUnseeded(brain: object): boolean {
+  return (brain as { foldersUnseeded?: unknown }).foldersUnseeded === true;
+}
+
+/** `base` with the unseeded gate of `brain` (a read that opts in to `callerRecord` or `pageRows` passes it to storePagePolicy). */
+export function pageReadOpts(brain: object, base: PagePolicyOpts): PagePolicyOpts {
+  return storeFoldersUnseeded(brain) ? { ...base, unseeded: true } : base;
+}
+
+/** The opt-in of the shadow-compared page reads (getPage, listPages): readers, records, and page rows. */
+export const PAGE_ROWS_CALLER: PagePolicyOpts = { callerReaders: true, callerRecord: true, pageRows: true };
+/** The opt-in of the shadow-compared reads that return no page rows (links, timeline, keyword counts). */
+export const CALLER_RECORD: PagePolicyOpts = { callerReaders: true, callerRecord: true };
+
+/**
+ * On a store seeded without the primary's folder rules (`unseeded`), a caller record on a restricted brain refuses
+ * (`folder_rules_unseeded`: the store would show a member a page the primary hides, so a shadow sample would read as a
+ * leak), and so does a caller with a private-readable grant on a read of page rows (`private_grant`: the shadow judges a
+ * returned `visibility: private` page as a leak). A store that keeps its own rules never refuses here.
+ */
+/**
+ * Whether a restricted caller's text that equals the baseline rendered under its own remote policy (renderForStoreCaller)
+ * must still be judged as a caller record on a store seeded without folder rules. The served baseline keeps the caller's
+ * remote policy, so a remote caller record renders it too; on an unseeded store such a record refuses
+ * (`folder_rules_unseeded`, refuseUnseededCaller) unless its text is the no-caller policy itself, as master's
+ * storePageTextPolicy judged it (`withoutCallerAccess`). A store that keeps its own rules never takes this branch.
+ */
+function unseededRecordAtBaseline(access: CallerAccess, opts: PagePolicyOpts, text: string): boolean {
+  if (!opts.unseeded || !opts.callerRecord || access.restricted === false) return false;
+  return text !== normalizeConceptInputs(withoutCallerAccess(() => privatePagesFilterForCaller('p')));
+}
+
+function refuseUnseededCaller(member: string, access: CallerAccess, opts: PagePolicyOpts): void {
+  if (!opts.unseeded) return;
+  if (opts.callerRecord && access.restricted !== false) {
+    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  }
+  if (opts.pageRows && access.privateReadableSources.length > 0) {
+    refuseMember(member, 'excludePrivate for a caller with a private-readable grant: the shadow reads its private pages as a leak', 'private_grant');
+  }
+}
+
+/**
+ * Refuses a read under the lineage form of the owner-only rule (`ownerOnly: 'fn'`, the `gbrain_owner_only_lineage` call)
+ * when the store cannot judge it the way the SQL does. A global `('*', 'unguarded')` or `('*', 'row_security')` mark
+ * (copied by the shadow seed) makes the SQL read every derived row and synthesized concept or question as owner-only,
+ * which the store does not do (`owner_only_closed`). `rowLineage` reads also need each row's own recorded inputs (timeline
+ * rows), which the store keeps for no row, so they serve only a brain that never held owner-only data
+ * (`owner_only_lineage`). The closed form hides every page while the guard is on, the store included, so it needs
+ * neither. The state is one read before the member's own read: a mark or owner-only source added between the two can
+ * only make the primary hide more, a diff, never a false match.
+ */
+export async function refuseUnmodelledLineage(
+  brain: StoreBrain,
+  member: string,
+  policy: StorePrivacyPolicy | undefined,
+  opts: { slug?: string; rowLineage?: boolean } = {},
+): Promise<void> {
+  if (policy?.ownerOnly !== 'fn') return;
+  const state: { closed?: boolean; rowSecurity?: boolean; held?: boolean } =
+    await storeCall({ member, slug: opts.slug }, () => brain.ownerOnlyMarkState());
+  if (state.closed !== false || state.rowSecurity !== false) {
+    refuseMember(member, 'excludePrivate while a global owner-only mark closes lineage: the store does not read lineage closed', 'owner_only_closed');
+  }
+  if (opts.rowLineage && state.held !== false) {
+    refuseMember(member, 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage', 'owner_only_lineage');
+  }
+}
+
+/**
  * The store policy for a page read (`pageReadFilter`'s `excludePrivate`), or undefined when the read does not ask for
  * it. The read's page alias is `p`; a caller whose `privatePagesFilterForCaller('p')` is not the no-caller one refuses.
  */
 export function storePagePolicy(
   member: string,
   excludePrivate: unknown,
-  opts: { callerReaders?: boolean } = {},
+  opts: PagePolicyOpts = {},
 ): StorePrivacyPolicy | undefined {
   if (!excludePrivate) return undefined;
   return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { ...opts, fragment: 'caller' });
@@ -445,9 +570,11 @@ export function storePagePolicy(
 export function storePageTextPolicy(
   member: string,
   rendered: () => string,
-  opts: { callerReaders?: boolean; noReaders?: boolean; fragment?: StorePageFragment; renderedIn?: { record: CallerAccess | null } } = {},
+  opts: PagePolicyOpts = {},
 ): StorePrivacyPolicy {
-  if (!accessDerivationOn()) return storePageTextPolicyRendered(member, rendered, opts);
+  // A store seeded without folder rules (a shadow's) is judged here, never by the store's derivation: the derivation does
+  // not know the store holds none of the primary's rules, so it would serve a caller record this file refuses.
+  if (!accessDerivationOn() || opts.unseeded) return storePageTextPolicyRendered(member, rendered, opts);
   const labelled = opts.fragment ? PAGE_FRAGMENTS[opts.fragment] : undefined;
   const at = opts.renderedIn;
   checkFragment(member, 'page_text', rendered, labelled && at
@@ -461,7 +588,7 @@ export function storePageTextPolicy(
 function storePageTextPolicyRendered(
   member: string,
   rendered: () => string,
-  opts: { callerReaders?: boolean; noReaders?: boolean },
+  opts: PagePolicyOpts,
 ): StorePrivacyPolicy {
   const openFlag = currentCallerAccess().restricted === false ? { open: true } : {};
   const policy = judgeWidenedCaller<StorePrivacyPolicy>(callerReaders => {
@@ -469,12 +596,21 @@ function storePageTextPolicyRendered(
     const open = access.restricted === false;
     const text = normalizeConceptInputs(rendered());
     const baseline = renderForStoreCaller(open ? { restricted: false } : {}, () => privatePagesFilterForCaller('p'));
-    if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(baseline);
+    if (text === normalizeConceptInputs(baseline) && !unseededRecordAtBaseline(access, opts, text)) return pagePolicyFlags(baseline);
+    refuseUnseededCaller(member, access, opts);
     // The remote read floor (remoteReadFloorSql for a caller with no labelled-only record) is the no-caller page policy
     // without its pending-coverage and unreadable-state clauses. The store judges it as a caller record with no readers,
     // grants or coverage: a page that names readers fails, and a pending prefix hides nothing (privacy.rs caller_record).
     const floor = renderForStoreCaller({ hidePrivate: true, ...(open ? { restricted: false } : {}) }, () => privatePagesFilterFragment('p'));
     if (text === normalizeConceptInputs(floor)) return { ...pagePolicyFlags(floor), identity: [], privateReadableSources: [], callerRecord: true };
+    // The remote owner's read floor (an unbound owner connection's sources_not_readable test, remoteReadFloorSql): the same
+    // floor without the owner-only test, since the owner reads its own owner-only pages. The flags read off it carry
+    // `owner_only` off, which is what the text applies.
+    if (access.owner) {
+      const ownerFloor = renderForStoreCaller({ hidePrivate: true, owner: true, restricted: !open,
+        ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) }, () => privatePagesFilterFragment('p'));
+      if (text === normalizeConceptInputs(ownerFloor)) return { ...pagePolicyFlags(ownerFloor), identity: [], privateReadableSources: [], callerRecord: true };
+    }
     // The remote read floor under a caller record that holds pending folder prefixes, and that of a labelled-only caller: the plain
     // fragment (ANDed, for a labelled-only caller, with its conjunct: remoteReadFloorSql), which reads no identity of the member-access
     // part. Rendered with the caller's record, it hides a page under a pending prefix of the record, so the prefixes are sent with
