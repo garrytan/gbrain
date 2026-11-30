@@ -2,6 +2,14 @@
 
 This records what each gbrain-evals release changed and what its measurements meant at the time. Versions follow `VERSION` and `package.json`. Historical scores keep their original dates; later corrections do not turn them into measurements of today's code.
 
+## [0.10.285] - 2026-11-30
+
+- `bun scripts/release-due.ts` reads dates correctly when git is set to show commit signatures, says that a renamed fragment counts from its rename, refuses a date it can't read, and takes `--base=<ref>` as well as `--base <ref>`, with any other argument a usage error. `test/timings.json` adds the release-due, records/ placement and other test files added since its last refresh.
+
+- `bun scripts/release-due.ts` now ignores `log.follow` and `core.quotePath` in your git config and reads fragment names as literal paths. A renamed fragment still counts from its rename, a fragment with a non-ASCII name is counted, and a name with `*`, `?` or `[` never takes another file's date. Its tests add a case for a date git can't give and explicit timeouts on the cases that build git repositories. CI cancels a pull request's older run when a new push arrives; every push to main and every re-run keeps its own run.
+
+- Every engine-bench result file (speed, correctness, surface parity, LongMemEval recall and its aggregate, gate suites and eval gates) lists each engine it ran under `engine_modes`, and says for the Rust engine whether multi-user mode (`GBRAIN_RUST_CONCURRENT_WRITES=1`, concurrent writes) was on. The runners refuse to write a result without it, Rust rows in the LongMemEval stream carry the mode, a multi-user Rust run gets its own run configuration so a resume never mixes modes, and eval gates refuse stage receipts that disagree on it. The speed stage's child processes, the surface-parity and lifecycle CLI children and the Rust store setup now pass the switch on, an in-process Rust open writes it into the native environment the engine reads (a switch set only in a `.env` file never reached it), so the speed stage's Rust arm no longer runs single-writer when the launcher asked for multi-user mode ([eval/runner/eval-engine.ts](eval/runner/eval-engine.ts)).
+
 ## [0.10.284] - 2026-11-30
 
 - `bun scripts/release-due.ts` says whether a release is due under the batched-release rule, and a test fails a results folder dated from 2026-11-30 that keeps `.ndjson` or `.jsonl` rows outside `records/`, which [CLAUDE.md](CLAUDE.md#test-lanes-and-ci) now says holds no real person's private details or private brain content.
