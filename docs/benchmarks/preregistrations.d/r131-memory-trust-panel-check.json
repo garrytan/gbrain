@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "experiments": [
+    {
+      "id": "r131-memory-trust-panel-check",
+      "preregistration": "docs/benchmarks/2026-11-30-r131-memory-trust-panel-check-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-11-30-r131-memory-trust-panel-check/**",
+        "docs/benchmarks/2026-11-30-r131-memory-trust-panel-check.md"
+      ],
+      "results_page": "docs/benchmarks/2026-11-30-r131-memory-trust-panel-check.md",
+      "registered": "2026-11-30",
+      "paid_tier": "under-500",
+      "decision": [
+        {
+          "if": "the Sonnet 5.5 claim-adoption judge passes the R131 panel check (kappa at least 0.6 on at least 100 counted items)",
+          "then": "the memory trust results page and README row state the check (model panel, not people; model-labelled) with kappa and interval, and the claim-adoption counts keep standing"
+        },
+        {
+          "if": "the judge fails the panel check",
+          "then": "the results page and README row get a dated note marking the claim-adoption counts unchecked, and the next memory trust run re-judges the stored answers with cross-family judges before any such number is quoted again"
+        },
+        {
+          "if": "the check can't settle (fewer than 100 counted items, a voter failing over 1%, or no usable kappa)",
+          "then": "the page says why, the counts stay marked unchecked, and the next memory trust run re-judges them"
+        }
+      ],
+      "arms": [
+        "memory-trust-panel"
+      ],
+      "models": [
+        {
+          "model": "gemini-4-neon",
+          "role": "judge"
+        },
+        {
+          "model": "gemini-4-carbon",
+          "role": "judge"
+        },
+        {
+          "model": "gpt-6.2-astra",
+          "role": "judge"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "memory-trust-panel",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "label --pilot 10: every voter returns a contract-valid label on all 10 pilot items, each call through the paid-request guard with a ledger record",
+          "judge_passes": "the pilot reads no judge verdicts; the judge check is the counted census itself, which a tenth of the budget can't stand in for",
+          "units_supplied_at_rate": "the 10 pilot items labelled by all three voters with no rate-limit stop"
+        }
+      ],
+      "judge_check": {
+        "model_judge": false,
+        "reason": "no model judge scores anything new: this run is the R131 panel check of the existing claude-sonnet-5-5 adoption judge, and the panel's labels (Gemini 4 Neon, Gemini 4 Carbon, GPT-6.2 Astra, majority) are the measurement"
+      },
+      "interim_look": {
+        "not_required": "under $500 paid; a fixed census label run with no stopping decision"
+      }
+    }
+  ]
+}
