@@ -218,13 +218,15 @@ that reason.
 
 `activate` always runs the check again (a receipt left in the draft folder is never
 trusted) and refuses a failing draft. It copies only the files that check read
-(never the dot files), keeping a script's executable bit, into a staging folder
+(never the dot files), keeping a script's executable bit and an owner-only file's
+mode, into a staging folder
 beside the destination, then renames that folder into place; a folder that
 appears at the destination meanwhile is a conflict, never replaced. It refuses
 to write into a plugin or marketplace folder, a managed brain checkout, or a
 folder you cannot write. A name that is already live is replaced only from a
-draft `gbrain skills evolve` made, and only while the live skill still matches
-the copy evolve took. Replacing rewrites each checked file over the live one (a
+draft `gbrain skills evolve` made in `GBRAIN_HOME/.gbrain/skill-drafts/<name>/`,
+and only while the live skill still matches the copy evolve took or the version
+that draft last put live, so the draft can be edited and activated again. Replacing rewrites each checked file over the live one (a
 temporary file, then a rename), removes the files the new version dropped,
 leaves the folder's dot files and `skillopt/` history alone, refuses a live
 folder that holds a symlink or a hard-linked file, and restores every file it

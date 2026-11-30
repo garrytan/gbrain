@@ -155,15 +155,17 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
     const sd = await saveDir(vals, json);
     const harness = vals['--harness'] ? harnessOf(vals['--harness'][0]) : sd.harness === 'claude-code' || sd.harness === 'codex' ? sd.harness : harnessOf();
     if (sub === 'activate') {
-      const baseFile = join(resolveDraft(arg, process.env), EVOLVE_BASE_FILE);
+      const draftDir = resolvePath(resolveDraft(arg, process.env));
+      const baseFile = join(draftDir, EVOLVE_BASE_FILE);
       const base = existsSync(baseFile) ? readFileSync(baseFile, 'utf8').trim() : null;
       const expectLiveFor = (name: string) => {
         const dest = join(sd.dir, name);
-        if (!existsSync(dest) || !base) return null;
-        return versionsAt(name, dest).some(e => e.event === 'evolve-base' && e.inventory_sha256 === base) ? base : null;
+        if (!existsSync(dest) || !base || draftDir !== join(draftsRoot(process.env), name)) return null;
+        return versionsAt(name, dest).some(e => (e.event === 'evolve-base' || e.event === 'activated') && e.inventory_sha256 === base) ? base : null;
       };
       const r = await activateDraft(arg, { skillsDir: sd.dir, harness, env: process.env, expectLiveFor, lock: name => lockSkill(name, process.env) });
       const w = afterWrite(r.name, r.live_dir, sd, 'gbrain-activate', { prev_skill_md_sha256: r.prev_skill_md_sha256, check: r.check });
+      if (base && draftDir === join(draftsRoot(process.env), r.name)) writeFileSync(baseFile, liveHashOf(r.live_dir) + '\n', { mode: 0o600 });
       out({ ...r, recorded: w.recorded, cursor: w.cursor, notes: w.notes }, json, r.event + ' ' + r.name + ' at ' + r.live_dir + ' (check: ' + r.check.verdict + ')' + [...r.advisories.map(a => '\nadvisory: ' + a), ...w.notes.map(n => '\nnote: ' + n)].join(''));
       return;
     }

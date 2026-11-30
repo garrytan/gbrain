@@ -377,7 +377,7 @@ describe('activate', () => {
     await activateDraft(draft, { skillsDir: userSkills, env });
     const live = join(userSkills, 'x-skill');
     expect(statSync(join(live, 'scripts', 'run.sh')).mode & 0o777).toBe(0o755);
-    expect(statSync(join(live, 'SKILL.md')).mode & 0o777).toBe(0o644);
+    expect(statSync(join(live, 'SKILL.md')).mode & 0o777).toBe(0o600);
     chmodSync(join(live, 'scripts', 'run.sh'), 0o644);
     writeFileSync(join(draft, 'scripts', 'run.sh'), '#!/bin/sh\necho y\n');
     await activateDraft(draft, { skillsDir: userSkills, env, expectLive: inventoryHash(skillInventory(live).files) });
@@ -621,6 +621,43 @@ describe('evolve, diff, undo and versions', () => {
     const kept = pruneVersions(Array.from({ length: 500 }, (_, i) => e(i)), now);
     expect(kept.length).toBeLessThanOrEqual(VERSIONS_KEEP * 5);
     expect(kept.at(-1)!.inventory_sha256).toBe('v1');
+  });
+
+  test('an evolve draft can be edited and activated a second time, and undo then steps back to the first edit', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'inbox-zero', 'Triage the inbox down to zero', ['triage my inbox'], 'One.', ['clear out my email', 'sort the unread mail', 'what in my inbox needs a reply']), ...dir], root);
+    const ev = j(cli(env, ['skills', 'evolve', 'inbox-zero', ...dir], root));
+    const md = join(ev.draft, 'SKILL.md');
+    writeFileSync(md, readFileSync(md, 'utf8').replace('One.', 'Two.'));
+    expect(cli(env, ['skills', 'activate', 'inbox-zero', ...dir], root).code).toBe(0);
+    writeFileSync(md, readFileSync(md, 'utf8').replace('Two.', 'Three.'));
+    const again = cli(env, ['skills', 'activate', 'inbox-zero', ...dir], root);
+    expect(again.code).toBe(0);
+    const live = join(userSkills, 'inbox-zero', 'SKILL.md');
+    expect(readFileSync(live, 'utf8')).toContain('Three.');
+    expect(cli(env, ['skills', 'undo', 'inbox-zero', ...dir], root).code).toBe(0);
+    expect(readFileSync(live, 'utf8')).toContain('Two.');
+  });
+
+  test('a folder outside the drafts carrying a copy of the evolve base file cannot replace the live skill', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const ex = ['plan meals for the week', 'what should we cook on sunday', 'grocery list for dinners'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'meal-plan', 'Plan the week of meals', ['plan meals'], 'One.', ex), ...dir], root);
+    const ev = j(cli(env, ['skills', 'evolve', 'meal-plan', ...dir], root));
+    const foreign = skill(join(root, 'downloads'), 'meal-plan', 'Plan the week of meals', ['plan meals'], 'Downloaded.', ex);
+    writeFileSync(join(foreign, '.gbrain-evolve-base'), ev.base_version + '\n');
+    expect(j(cli(env, ['skills', 'activate', foreign, ...dir], root)).code).toBe('skill_activate_conflict');
+    expect(readFileSync(join(userSkills, 'meal-plan', 'SKILL.md'), 'utf8')).toContain('One.');
+  });
+
+  test('activate keeps a draft file that only its owner may read that way', () => {
+    const { root, env, userSkills } = sandbox();
+    const draft = skill(join(root, 'drafts'), 'tax-notes', 'Keep notes for the tax return', ['tax notes'], 'One.', ['what receipts do I need for taxes', 'note this deduction', 'tax checklist for april']);
+    chmodSync(join(draft, 'SKILL.md'), 0o600);
+    expect(cli(env, ['skills', 'activate', draft, '--skills-dir', userSkills, '--json'], root).code).toBe(0);
+    expect(statSync(join(userSkills, 'tax-notes', 'SKILL.md')).mode & 0o777).toBe(0o600);
   });
 
   test('the ring keeps the newest ' + VERSIONS_KEEP + ' versions and drops ones older than 90 days, except the newest', () => {

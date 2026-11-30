@@ -139,7 +139,7 @@ export async function activateDraft(draftArg: string, opts: { skillsDir: string;
   if (!existsSync(draft)) throw new SkillCheckError('skill_check_failed', 'No draft at ' + draft + '.', 'Create one with gbrain skills draft <name>, or pass the draft folder.');
   const { result: receipt, contents: bytes } = await checkSkillBytes(draft, { harness: opts.harness ?? null, env: opts.env, extraDirs: [resolvePath(opts.skillsDir)] });
   if (receipt.verdict === 'fail' || !receipt.name || !NAME_RE.test(receipt.name)) throw new SkillCheckError('skill_check_failed', 'The check failed: ' + [...receipt.lint.filter(l => l.level === 'error').map(l => l.code), ...(receipt.privacy.secrets.length ? ['secret_found'] : [])].join(', ') + '.', 'Fix the draft and run gbrain skills check ' + draft + ' --json.');
-  const files = receipt.inventory.map(f => ({ path: f.path, data: bytes.get(f.path)!, mode: (statSync(join(draft, f.path)).mode & 0o755) | 0o644 }));
+  const files = receipt.inventory.map(f => ({ path: f.path, data: bytes.get(f.path)!, mode: (statSync(join(draft, f.path)).mode & 0o755) | 0o600 }));
   const placed = placeSkill(receipt.name, opts.skillsDir, files, receipt.inventory_sha256, { expectLive: opts.expectLive ?? opts.expectLiveFor?.(receipt.name), writeThrough: opts.writeThrough, lock: opts.lock });
   const advisories = [
     ...receipt.overlap.filter(o => o.score >= 0.75 || o.stolen.length).map(o => 'overlaps ' + o.skill + ' (' + o.score + (o.stolen.length ? ', takes ' + o.stolen.length + ' of its phrases' : '') + ')'),

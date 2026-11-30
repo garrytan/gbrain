@@ -34,7 +34,7 @@ This skill guarantees:
 3. **Check.** `gbrain skills check {skill-name} --harness <claude-code|codex> --json`. `fail`: fix what `lint` and `privacy` list. `overlap`: the named skill covers this, so evolve it (step 6) unless the user wants both. Misses (`trigger 2`, `example 1`) do not route to the draft: reword triggers or description.
 4. **Activate.** `gbrain skills activate {skill-name} --harness <h> --json` (`--skills-dir <folder>` when the user named one) checks again, puts it live (`live_dir`) and records the save.
 5. **Index it, only in a `project` or `gbrain_repo` folder** (`gbrain skills save-dir --json` shows the `scope`). Add name, path and description to that folder's manifest.json (if it has one) and a routing row to its RESOLVER.md or AGENTS.md. A harness folder loads skills by itself: add nothing there. In the gbrain repo, run `bun test test/skills-conformance.test.ts`.
-6. **Improve a skill.** `gbrain skills evolve {skill-name} --json` copies the live skill into a draft; edit it, show the user `gbrain skills diff {skill-name}`, then check (old triggers must still route) and activate. If it got worse, `gbrain skills undo {skill-name}`; `gbrain skills versions {skill-name}` lists what is kept.
+6. **Improve a skill.** `gbrain skills evolve {skill-name} --json` copies the live skill into a draft; edit it, check it (old triggers must still route; fix what it lists first), then show the user `gbrain skills diff {skill-name}` and activate. If it got worse, `gbrain skills undo {skill-name}`; `gbrain skills versions {skill-name}` lists what is kept.
 
 ## Output Format
 
