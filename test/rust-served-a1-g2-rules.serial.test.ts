@@ -1,0 +1,214 @@
+/**
+ * The g2 rules of the served argument scope (multi-user lane L3, slice g2; coordinator rulings EMBER-L3-noclaim:1809-PST
+ * item 1 and EMBER-L3-served-findings:1824-PST): a remote caller's member call is answered within the source grant of
+ * its member claim, from the arguments it sent, under the brain's remote read policy, and a call that names no granted
+ * source gets the closed answer (what a caller with no readable source gets).
+ *
+ * Mode: each block runs on one route that turns multi-user mode on: `env` sets GBRAIN_RUST_MULTIUSER=1 in-run (after the
+ * preload), as the other served files do; `config` leaves it unset and writes the brain's own config row
+ * engine.rust.multiuser = true before the owner opens.
+ *
+ * 1. Protects (both served routes: an ordinary call frame and a call in a transaction the caller holds):
+ *    - a call with no member claim reads nothing and says no more than a caller with no readable source learns: the
+ *      unscoped-read probe answers "nothing readable" (true), and a page read answers no page;
+ *    - a source argument is narrowed to the grant, never replaced by it: the unscoped-read probe judges the sources the
+ *      caller named (a granted source with no page is not readable), an empty source list on an open loop list reads no
+ *      loop, as it does in process, and a list left out reads the grant;
+ *    - a page-id read refuses a page in a source outside the claim's grant even when the page policy lets the caller read
+ *      it, except a default-source page for a caller with no allowlist (the core block a bound caller reads in process);
+ *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
+ *      whose operator relaxed privacy for remote reads (and holds no member-access restriction) a private page reads as
+ *      it does in process; on a brain that hides private pages it never reads.
+ * 2. Fails on: a server that answers a call with no claim as "your sources hold readable pages"; that reads the grant in
+ *    place of the sources the caller named; that admits a page id outside the grant; or that hides a private page from
+ *    a remote caller of a relaxed brain while in process it reads.
+ * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
+ *    client); the local answers are the owner's own calls.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
+import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
+import { withRemoteCaller } from '../src/core/remote-caller.ts';
+import { REMOTE_PRIVATE_PAGES_KEY, __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
+import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
+
+const HAVE_ADDON = existsSync(rustArmAddonPath());
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
+const describeAddon = HAVE_ADDON ? describe : describe.skip;
+
+const saved = process.env.GBRAIN_RUST_MULTIUSER;
+const TOKEN = 'g2-rules-owner-token';
+const NOTE = (title: string, body: string, frontmatter: Record<string, unknown> = {}) => ({ type: 'note', title, compiled_truth: body, timeline: '', frontmatter }) as never;
+let dir = '';
+let owner: RustEngine;
+let listener: ServedListener;
+let client: RustEngine;
+const ids: Record<string, number> = {};
+
+type Conn = {
+  request(kind: 'call', member: string, args: unknown[], opts?: { txn?: string }): Promise<unknown>;
+  txn(op: 'begin' | 'rollback', opts: { txn?: string }): Promise<unknown>;
+};
+type Outcome = { code: string; reason?: string; value: unknown };
+const settle = (p: Promise<unknown>): Promise<Outcome> =>
+  p.then(value => ({ code: 'ok', value }), (e: { code?: string; reason?: string; message?: string }) => ({ code: e.code ?? String(e.message), reason: e.reason, value: null }));
+/** A world-only remote caller: no identity, so a private page reads only where the brain's policy lets it. */
+const WORLD = { identity: [], audience: null, audienceIdentities: [] };
+const asCaller = <T,>(fn: () => Promise<T>, claim: MemberClaim | null) =>
+  withRemoteCaller(true, () => withCallerAccess(WORLD as never, () => withMemberClaim(claim, fn)));
+
+/** The member sent under `claim` on an ordinary frame and inside a transaction the caller holds. */
+async function sendMember(member: string, args: unknown[], claim: MemberClaim | null): Promise<{ frame: Outcome; txn: Outcome }> {
+  const conn = servedConnectionOf(client) as unknown as Conn;
+  const frame = await asCaller(() => settle(conn.request('call', member, args)), claim);
+  const ref = await asCaller(() => conn.txn('begin', {}), claim) as string;
+  try {
+    return { frame, txn: await asCaller(() => settle(conn.request('call', member, args, { txn: ref })), claim) };
+  } finally { await asCaller(() => conn.txn('rollback', { txn: ref }), claim).catch(() => undefined); }
+}
+
+type Row = Record<string, unknown>;
+type Pick = (v: unknown) => unknown;
+const same: Pick = v => v;
+const field = (...keys: string[]): Pick => v => (Array.isArray(v) ? (v as Row[]).map(r => keys.map(k => String(r[k])).join(':')).sort() : v);
+const sorted: Pick = v => (Array.isArray(v) ? [...(v as string[])].sort() : v);
+const count: Pick = v => (Array.isArray(v) ? v.length : v);
+const view = (out: Outcome, pick: Pick): unknown => (out.code === 'ok' ? pick(out.value) : `${out.code}:${out.reason}`);
+const both = async (member: string, args: unknown[], claim: MemberClaim | null, pick: Pick) => {
+  const { frame, txn } = await sendMember(member, args, claim);
+  return { frame: view(frame, pick), txn: view(txn, pick) };
+};
+const twice = (answer: unknown) => ({ frame: answer, txn: answer });
+
+const claim = (sourceId: string, allowedSources: string[] | null): MemberClaim => ({ clientId: 'g2-client', sourceId, allowedSources });
+/** A caller granted three sources, one of them (`spare`) with no page. */
+const WIDE = claim('default', ['default', 'team', 'spare']);
+/** A caller bound to one source, with no allowlist. */
+const BOUND_DEFAULT = claim('default', null);
+const BOUND_TEAM = claim('team', null);
+/** A caller whose allowlist leaves `default` out. */
+const TEAM_LIST = claim('team', ['team', 'spare']);
+const PROBE_OPTS = { facts: false, excludePrivate: true };
+const VARIANTS = { types: ['note'], slugPatterns: [], probes: ['open', 'secret'], limit: 20 };
+const SLUGS = ['notes/open', 'notes/secret'];
+
+for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of the served argument scope (${route} route)`, () => {
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), `gbrain-g2-rules-${route}-`));
+    if (route === 'env') process.env.GBRAIN_RUST_MULTIUSER = '1';
+    else {
+      delete process.env.GBRAIN_RUST_MULTIUSER;
+      const seed = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir });
+      await seed.connect({ engine: 'rust', database_path: dir } as never);
+      await seed.setConfig(RUST_MULTIUSER_CONFIG_KEY, 'true');
+      await seed.disconnect();
+    }
+    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: {
+      verify: {
+        verify: async (_engine, t) => { if (t !== TOKEN) throw new Error('Invalid token'); return { principal: { kind: 'legacy_token', id: 'owner' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null }; },
+        ownerIds: async () => new Set(['owner']),
+      },
+    } });
+    await owner.connect({ engine: 'rust', database_path: dir } as never);
+    expect(owner.multiuser).toBe(true);
+    await createRustSource(owner, 'team', {});
+    await createRustSource(owner, 'spare', {});
+    await owner.putPage('notes/open', NOTE('Open', 'Open text.'), { sourceId: 'default' });
+    await owner.putPage('notes/secret', NOTE('Secret', 'Private text.', { visibility: 'private' }), { sourceId: 'default' });
+    await owner.putPage('notes/team', NOTE('Team', 'Team text.'), { sourceId: 'team' });
+    for (const [key, slug, sourceId] of [['open', 'notes/open', 'default'], ['team', 'notes/team', 'team']] as const) {
+      ids[key] = Number((await owner.getPage(slug, { sourceId }))!.id);
+    }
+    for (const sourceId of ['default', 'team']) {
+      await owner.upsertOpenLoop({ sourceId, dedupKey: `loop-${sourceId}`, loopType: 'unanswered_inbound', summary: `A ${sourceId} loop`, evidence: [], detector: 'manual' });
+    }
+    __resetPrivateVisibilityCacheForTests();
+    listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
+    client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, served: { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: TOKEN } });
+    await client.connect({ engine: 'rust', database_path: dir } as never);
+  }, 120_000);
+
+  afterAll(async () => {
+    await client?.disconnect().catch(() => undefined);
+    await listener?.close().catch(() => undefined);
+    await owner?.disconnect().catch(() => undefined);
+    __resetPrivateVisibilityCacheForTests();
+    if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a call with no member claim gets the closed answer: nothing readable, no page, on both routes', async () => {
+    expect({
+      probe: await both('readSourcesNotReadable', [['default'], PROBE_OPTS], null, same),
+      page: await both('getPage', ['notes/open', { sourceId: 'default' }], null, same),
+    }).toEqual({ probe: twice(true), page: twice(null) });
+  });
+
+  test('a source argument is narrowed to the grant, never replaced by it, on both routes', async () => {
+    const local = {
+      spare: await owner.readSourcesNotReadable(['spare'], PROBE_OPTS),
+      none: field('source_id')(await owner.listOpenLoops({ sourceIds: [] })),
+    };
+    // The local answers are the in-process ones the remote caller must match: a source with no page reads nothing, and an
+    // empty source list reads no loop.
+    expect(local).toEqual({ spare: true, none: [] });
+    expect({
+      'probe of a granted source with no page': await both('readSourcesNotReadable', [['spare'], PROBE_OPTS], WIDE, same),
+      'probe of a source outside the grant': await both('readSourcesNotReadable', [['nowhere'], PROBE_OPTS], WIDE, same),
+      'probe of a granted source with a page': await both('readSourcesNotReadable', [['default'], PROBE_OPTS], BOUND_DEFAULT, same),
+      'loops of an empty source list': await both('listOpenLoops', [{ sourceIds: [] }], WIDE, field('source_id')),
+      'loops of a list partly outside the grant': await both('listOpenLoops', [{ sourceIds: ['team', 'nowhere'] }], WIDE, field('source_id')),
+      'loops with the list left out': await both('listOpenLoops', [{}], WIDE, field('source_id')),
+    }).toEqual({
+      'probe of a granted source with no page': twice(local.spare),
+      'probe of a source outside the grant': twice(true),
+      'probe of a granted source with a page': twice(false),
+      'loops of an empty source list': twice(local.none),
+      'loops of a list partly outside the grant': twice(['team']),
+      'loops with the list left out': twice(['default', 'team']),
+    });
+  });
+
+  test('a page-id read refuses a page outside the claim\'s grant, except the default core block of a caller with no allowlist', async () => {
+    const REFUSED = 'permission_denied:read_out_of_scope';
+    expect({
+      'a team page, caller bound to default': await both('readPageDateFieldsByIds', [[ids.team]], BOUND_DEFAULT, count),
+      'a default page, caller whose allowlist leaves default out': await both('readPageDateFieldsByIds', [[ids.open]], TEAM_LIST, count),
+      'a default page, caller bound to team with no allowlist': await both('readPageDateFieldsByIds', [[ids.open]], BOUND_TEAM, count),
+      'a team page, caller granted team': await both('readPageDateFieldsByIds', [[ids.team]], WIDE, count),
+      'a team page, no claim': await both('readPageDateFieldsByIds', [[ids.team]], null, count),
+    }).toEqual({
+      'a team page, caller bound to default': twice(REFUSED),
+      'a default page, caller whose allowlist leaves default out': twice(REFUSED),
+      'a default page, caller bound to team with no allowlist': twice(1),
+      'a team page, caller granted team': twice(1),
+      'a team page, no claim': twice(REFUSED),
+    });
+  });
+
+  test('the page policy is the brain\'s remote read policy: a relaxed brain reads a private page as in process, a strict one never', async () => {
+    const reads = async () => ({
+      variants: await both('listNameVariantCardCandidates', ['default', VARIANTS, { excludePrivate: false }], BOUND_DEFAULT, field('slug')),
+      slugs: await both('listReadablePageSlugs', ['default', SLUGS, { sourceId: 'default', excludePrivate: false }, 10], BOUND_DEFAULT, sorted),
+      asked: await both('listReadablePageSlugs', ['default', SLUGS, { sourceId: 'default', excludePrivate: true }, 10], BOUND_DEFAULT, sorted),
+    });
+    const strict = await reads();
+    await owner.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
+    __resetPrivateVisibilityCacheForTests();
+    let relaxed: unknown;
+    try { relaxed = await reads(); } finally {
+      await owner.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'hidden');
+      __resetPrivateVisibilityCacheForTests();
+    }
+    expect({ strict, relaxed }).toEqual({
+      strict: { variants: twice(['notes/open']), slugs: twice(['notes/open']), asked: twice(['notes/open']) },
+      // A client that asks for the private floor still gets it.
+      relaxed: { variants: twice(['notes/open', 'notes/secret']), slugs: twice(SLUGS), asked: twice(['notes/open']) },
+    });
+  });
+});
