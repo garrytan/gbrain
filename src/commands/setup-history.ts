@@ -28,8 +28,10 @@ export interface HistoryStageSummary { stage: 'latest' | 'range'; status: string
 export interface HistoryOutcome {
   version: 1; status: HistoryStatus; reason?: string; stages: HistoryStageSummary[]; sessions_found: number | null; sessions_imported: number; no_history: boolean;
   decision: { id: string; stage: 'latest' | 'range'; sessions: number; expires_at: string; accept_argv: string[]; decline_argv: string[] } | null;
-  card: unknown; error?: { code: string; message: string }; exit: 0 | 1 | 10; lines: string[];
+  card: unknown; recall?: HistoryRecall; error?: { code: string; message: string }; exit: 0 | 1 | 10; lines: string[];
 }
+/** A6: whether one imported session came back for a card question's search (`gbrain query`), the read a new session makes. */
+export interface HistoryRecall { status: 'passed' | 'not_found' | 'failed'; query: string; slug?: string }
 
 /** Parses the history flags; a string is the exit-2 refusal, returned before anything is written. */
 export function parseHistoryFlags(args: string[], value: (flag: string) => string | undefined, harness: string | undefined, stdioMember?: string): HistoryFlags | string {
@@ -123,7 +125,7 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
     o.status = r.doc.status;
     if (r.doc.exit === 10) o.exit = 10;
     if (r.doc.status === 'partial' && r.doc.resume) o.lines.push('History import stopped at its time budget; the rest waits: ' + shellQuote(r.doc.resume.argv));
-    if (r.doc.status === 'accepted') o.lines.push('History import accepted; the brain publishes it shortly (receipts: ' + r.doc.receipts.join(', ') + ').');
+    if (r.doc.status === 'accepted') o.lines.push('History import accepted and pending: the brain publishes it shortly (receipts: ' + r.doc.receipts.join(', ') + '); it is not recallable until then.');
     return r;
   };
   const offer = (stage: 'latest' | 'range'): Child => child(ctx.launcher, 'preview', ['--stage', stage, '--offer', ...dirArgs], deadline);
@@ -172,9 +174,27 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
   }
   if (o.sessions_imported > 0 || o.status === 'nothing_found') {
     const card = child(ctx.launcher, 'card', ['--harness', harness], deadline);
-    if (card.ok) { o.card = card.doc; o.no_history = card.doc.no_history === true; o.lines.unshift(...(card.doc.lines as string[] ?? [])); }
+    if (card.ok) {
+      o.card = card.doc;
+      o.no_history = card.doc.no_history === true;
+      const lines = card.doc.lines as string[] ?? [];
+      const query = (card.doc.questions as Array<{ query?: string }> ?? []).find(q => q.query)?.query;
+      if (query && o.status !== 'accepted') o.recall = recallCheck(ctx.launcher, query, deadline);
+      o.lines.unshift(...(!o.recall ? lines : o.recall.status === 'passed'
+        ? [lines[0]!, 'Recall check: passed: ' + shellQuote(['gbrain', 'query', query!]) + ' returned ' + o.recall.slug + ', a session this import added.', ...lines.slice(1)]
+        : [lines[0]!, 'Recall check: ' + shellQuote(['gbrain', 'query', query!]) + (o.recall.status === 'failed' ? ' failed' : ' returned none of the imported sessions')
+          + ', so setup does not claim a new session can recall them yet.']));
+    }
   }
   return o;
+}
+
+function recallCheck(launcher: string, query: string, deadline: number): HistoryRecall {
+  const run = bunSpawnSync([launcher, '--brain', 'host', 'query', query, '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: process.env, timeout: Math.max(0, deadline - Date.now()) + CHILD_GRACE_MS });
+  let hits: Array<{ slug?: string }> = [];
+  try { const doc = JSON.parse(run.stdout?.toString() ?? ''); hits = Array.isArray(doc) ? doc : doc.results ?? []; } catch { /* no hits */ }
+  const slug = hits.map(hit => hit.slug).find(s => typeof s === 'string' && s.startsWith('conversations/'));
+  return slug ? { status: 'passed', query, slug } : { status: run.exitCode === 0 ? 'not_found' : 'failed', query };
 }
 
 /** Adds the offer to the first-run decisions bundle, after brain_shape; nothing is imported until the user answers. */

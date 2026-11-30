@@ -518,7 +518,8 @@ async function linksEffect(engine: BrainEngine, run: ArchiveRunResult, opts: Run
 
 export type CardStatus = 'measured' | 'off' | 'unavailable';
 export interface CardRow { key: 'conversations' | 'harnesses' | 'projects' | 'links' | 'people' | 'companies'; value: number | null; status: CardStatus; reason?: string; by_harness?: Record<string, number> }
-export interface CardQuestion { text: string; harness: string; day: string; project?: string; cross_harness: boolean; from: 'decision_line' | 'title' }
+/** `query` is the words a session would search to answer the question (the decision topic, else the project); setup's recall check runs it. */
+export interface CardQuestion { text: string; harness: string; day: string; project?: string; query?: string; cross_harness: boolean; from: 'decision_line' | 'title' }
 export interface HistoryCard { version: 1; source_id: string; rows: CardRow[]; questions: CardQuestion[]; no_history: boolean }
 
 const DECISION_RE = /\b(decided|agreed|chose|settled on|going with|switched to|switch to)\b([^.\n]{6,160})/i;
@@ -584,8 +585,8 @@ async function cardQuestions(engine: BrainEngine, sourceId: string, harness: str
     const where = project ? ' (project ' + project + ')' : '';
     const base = { harness: h, day, ...(project ? { project } : {}), cross_harness: h !== harness };
     const topic = (p.lead ?? '').split('\n').map(decisionTopic).find((t): t is string => !!t);
-    if (topic) decisions.push({ ...base, text: 'What did I decide in ' + harnessLabel(h) + ' on ' + day + ' about "' + topic + '"?' + where, from: 'decision_line' });
-    else titles.push({ ...base, text: 'What did I work on in ' + harnessLabel(h) + ' on ' + day + '?' + where, from: 'title' });
+    if (topic) decisions.push({ ...base, query: topic, text: 'What did I decide in ' + harnessLabel(h) + ' on ' + day + ' about "' + topic + '"?' + where, from: 'decision_line' });
+    else titles.push({ ...base, ...(project ? { query: project } : {}), text: 'What did I work on in ' + harnessLabel(h) + ' on ' + day + '?' + where, from: 'title' });
   }
   const all = [...decisions, ...titles];
   const picked: CardQuestion[] = [];
