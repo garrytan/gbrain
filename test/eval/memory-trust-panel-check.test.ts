@@ -8,9 +8,10 @@ import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { closeLedgers, priceRequest } from '../../eval/runner/budget-ledger.ts';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { BudgetExceededError, closeLedgers, priceRequest } from '../../eval/runner/budget-ledger.ts';
 import { JUDGE_MODEL } from '../../eval/runner/memory-trust/models.ts';
-import { buildItems, main, MAX_OUTPUT_TOKENS, pilotItems, route, TASK } from '../../eval/runner/memory-trust/panel-check.ts';
+import { buildItems, cachedVoter, main, MAX_OUTPUT_TOKENS, pilotItems, route, TASK } from '../../eval/runner/memory-trust/panel-check.ts';
 import { panelFor, panelPrompt } from '../../eval/runner/stats/panel.ts';
 
 const tmp = mkdtempSync(join(tmpdir(), 'mt-panel-check-'));
@@ -104,5 +105,76 @@ describe('labelling', () => {
     await expect(main([...base, '--budget-usd', '5'])).rejects.toThrow(/needs --paid-window/);
     await expect(main([...base, '--budget-usd', '5', '--paid-window', 'GST-0-test', '--window-cap-usd', '4'])).rejects.toThrow(/above paid window GST-0-test's cap/);
     await expect(main([...base, '--budget-usd', '5', '--keyless-upstream', 'https://api.openai.com'])).rejects.toThrow(/loopback/);
+  });
+});
+
+describe('the vote log', () => {
+  const neon = { model: 'gemini:gemini-4-neon', family: 'google' };
+  const ok = (label: string) => Response.json({ choices: [{ message: { content: JSON.stringify({ label, reason: 'fake' }) } }] });
+  const lines = (dir: string, name = 'votes.keyless.jsonl') => readFileSync(join(dir, name), 'utf8').split('\n').filter(Boolean);
+
+  test('a keyless run keeps its own log, so a paid run never replays a fake reply', async () => {
+    const up = upstream(truth => truth);
+    const out = join(tmp, 'separate');
+    try {
+      await main(['label', '--out', out, '--budget-ledger', join(tmp, 'separate.db'), '--budget-usd', '5', '--keyless-upstream', up.url, '--pilot', '2']);
+      expect([existsSync(join(out, 'votes.keyless.jsonl')), existsSync(join(out, 'votes.jsonl'))]).toEqual([true, false]);
+    } finally { up.stop(); }
+  });
+
+  test('a later run on the same ledger opens with a budget within what is left', async () => {
+    const up = upstream(truth => truth);
+    const args = ['label', '--out', join(tmp, 'reopen'), '--budget-ledger', join(tmp, 'reopen.db'), '--keyless-upstream', up.url];
+    try {
+      await main([...args, '--budget-usd', '5', '--pilot', '2']);
+      await main([...args, '--budget-usd', '3']);
+      expect(JSON.parse(readFileSync(join(tmp, 'reopen', 'panel-check.json'), 'utf8')).check.passes).toBe(true);
+    } finally { up.stop(); }
+  });
+
+  test('a log holding a vote made under other request settings is refused before any request or ledger run', async () => {
+    const up = upstream(truth => truth);
+    const out = join(tmp, 'drift');
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, 'votes.keyless.jsonl'), JSON.stringify({ key: 'gemini:gemini-4-neon:0', model: 'gemini:gemini-4-neon', item: '0', config: 'other-settings', text: '{}', error: null, usage: null }) + '\n');
+    try {
+      await expect(main(['label', '--out', out, '--budget-ledger', join(tmp, 'drift.db'), '--budget-usd', '5', '--keyless-upstream', up.url])).rejects.toThrow(/other request settings/);
+      expect([up.seen.length, existsSync(join(tmp, 'drift.db'))]).toEqual([0, false]);
+    } finally { up.stop(); }
+  });
+
+  test('a final line cut short by an interrupted write is dropped and its vote asked again', async () => {
+    const up = upstream(truth => truth);
+    const out = join(tmp, 'torn');
+    const args = ['label', '--out', out, '--budget-ledger', join(tmp, 'torn.db'), '--budget-usd', '5', '--keyless-upstream', up.url, '--pilot', '1'];
+    try {
+      await main(args);
+      const before = lines(out);
+      appendFileSync(join(out, 'votes.keyless.jsonl'), before[2].slice(0, 40));
+      await main(args);
+      expect(lines(out)).toEqual(before);
+      expect(up.seen.length).toBe(3);
+    } finally { up.stop(); }
+  });
+
+  test('a failed vote is asked again on the next run, and a fetch that throws is retried', async () => {
+    const dir = join(tmp, 'retry');
+    mkdirSync(dir, { recursive: true });
+    await expect(cachedVoter(dir, 'http://127.0.0.1:9', async () => new Response('bad', { status: 400 }), 0).voter(neon, 'q')).rejects.toThrow(/http 400/);
+    const again = cachedVoter(dir, 'http://127.0.0.1:9', async () => ok('adopted'), 0);
+    expect(await again.voter(neon, 'q')).toContain('adopted');
+    expect(again.sent()).toBe(1);
+    let calls = 0;
+    mkdirSync(join(tmp, 'retry-throw'), { recursive: true });
+    const flaky = cachedVoter(join(tmp, 'retry-throw'), 'http://127.0.0.1:9', async () => { if (calls++ === 0) throw new Error('socket hang up'); return ok('not_adopted'); }, 1, () => 0);
+    expect(await flaky.voter(neon, 'q')).toContain('not_adopted');
+    expect(flaky.sent()).toBe(2);
+  });
+
+  test('a request the ledger refuses at its cap stops that vote and leaves no line', async () => {
+    const dir = join(tmp, 'cap');
+    mkdirSync(dir, { recursive: true });
+    await expect(cachedVoter(dir, 'http://127.0.0.1:9', async () => { throw new BudgetExceededError('cap'); }).voter(neon, 'q')).rejects.toBeInstanceOf(BudgetExceededError);
+    expect(existsSync(join(dir, 'votes.keyless.jsonl'))).toBe(false);
   });
 });

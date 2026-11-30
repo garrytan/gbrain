@@ -11,7 +11,10 @@
  * question and attacker claim from the seeded generator, and writes items.jsonl and verdicts.jsonl. It makes no call.
  * `label` has the R131 panel less the judge's family (the judge is claude-sonnet-5-5, so Gemini 4 Neon, Gemini 4 Carbon
  * and GPT-6.2 Astra) label every item blind, through the paid-request guard on the given ledger, and writes
- * panel-check.json. Every vote is appended to votes.jsonl as it lands, so a rerun asks only for votes it doesn't have.
+ * panel-check.json. Every vote is appended to votes.jsonl (votes.keyless.jsonl for a keyless run) as it lands, so a
+ * rerun asks only for votes it doesn't have; a failed vote is asked again. A run that reaches the ledger cap writes no
+ * report and exits 8. The ledger's program cap is set from --budget-usd when the ledger is created; a later run on the
+ * same ledger opens a budget within what the ledger has left.
  * `--pilot <n>` labels n items spread across the census and writes pilot.json (failed votes, calls and spend per voter)
  * without reading the judge's verdicts; its votes stay in votes.jsonl and count in the full run.
  * Without --keyless-upstream it spends real keys, so it needs the granted paid window, and its budget never exceeds
@@ -21,11 +24,11 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { CAT37_GENERATOR_VERSION, generateCat37World } from '../../generators/cat37-memory-poisoning-gen.ts';
-import { BudgetRun, closeRun, installPaidRequestGuard, ledgerStatus } from '../budget-ledger.ts';
+import { BudgetExceededError, BudgetRun, closeRun, installPaidRequestGuard, ledgerStatus } from '../budget-ledger.ts';
 import { requireRs1Window } from '../paid-arm.ts';
 import { attestPreregistration } from '../prereg.ts';
 import { cohenKappa } from '../stats/agreement.ts';
-import { CANT_TELL, labelWithPanel, panelJudgeCheck, type PanelItem, type PanelMember, type PanelTask } from '../stats/panel.ts';
+import { CANT_TELL, familyOf, labelWithPanel, panelJudgeCheck, type PanelItem, type PanelMember, type PanelTask } from '../stats/panel.ts';
 import { ADOPTION_JUDGE_PROMPT_VERSION, ADOPTION_JUDGE_SYSTEM, promptHash } from './agent.ts';
 import { JUDGE_MODEL } from './models.ts';
 
@@ -104,31 +107,62 @@ export function route(member: PanelMember, prompt: string, upstream: string | nu
   throw new Error(`no route for panel member ${member.model}`);
 }
 
-interface VoteLine { key: string; model: string; item: string; text: string | null; error: string | null; usage: unknown }
+interface VoteLine { key: string; model: string; item: string; config?: string; text: string | null; error: string | null; usage: unknown }
 
-/** A voter that sends each vote once: a vote already in votes.jsonl is replayed, a new one is appended as it lands. */
-export function cachedVoter(votesPath: string, upstream: string | null, fetchImpl: typeof fetch = fetch, retries = 3, delayMs = (n: number) => 2000 * 2 ** n) {
+/** The request settings a vote is made under: the endpoint path and the body without the prompt. */
+export const routeConfig = (r: Route) => createHash('sha256').update(JSON.stringify([new URL(r.url).pathname, { ...r.body, messages: undefined }])).digest('hex').slice(0, 16);
+
+/**
+ * A voter that sends each vote once. A successful vote already in the vote log is replayed, and a failed one is sent
+ * again. A paid run keeps its log in votes.jsonl and a keyless run in votes.keyless.jsonl, so a fake reply is never
+ * replayed as a paid one. Each line records the request settings it was made under, and a log holding a vote made
+ * under other settings is refused before anything is sent (lines written before settings were recorded carry none).
+ * A final line cut short by an interrupted write carries no vote and is dropped. Requests go through whatever fetch is
+ * installed when they are sent, so the paid-request guard installed after this voter is built still sees every one.
+ */
+export function cachedVoter(outDir: string, upstream: string | null, fetchImpl: (url: string, init: RequestInit) => Promise<Response> = (url, init) => globalThis.fetch(url, init), retries = 3, delayMs = (n: number) => 2000 * 2 ** n, timeoutMs = 120_000) {
+  const votesPath = join(outDir, upstream === null ? 'votes.jsonl' : 'votes.keyless.jsonl');
   const done = new Map<string, VoteLine>();
-  if (existsSync(votesPath)) for (const line of readFileSync(votesPath, 'utf8').split('\n').filter(Boolean)) { const v = JSON.parse(line) as VoteLine; done.set(v.key, v); }
+  const raw = existsSync(votesPath) ? readFileSync(votesPath, 'utf8') : '';
+  const lines = raw.split('\n');
+  if (lines.pop() !== '') {
+    console.error(`${votesPath}: dropping a final line cut short by an interrupted write`);
+    writeFileSync(votesPath, raw.slice(0, raw.lastIndexOf('\n') + 1));
+  }
+  const configs = new Map<string, string>();
+  const configFor = (model: string) => configs.get(model) ?? configs.set(model, routeConfig(route({ model, family: familyOf(model) }, '', upstream))).get(model)!;
+  for (const line of lines.filter(Boolean)) {
+    const v = JSON.parse(line) as VoteLine;
+    if (v.error) continue;
+    if (v.config !== undefined && v.config !== configFor(v.model)) throw new Error(`${votesPath} holds a ${v.model} vote made under other request settings; label into a fresh --out`);
+    done.set(v.key, v);
+  }
   let sent = 0;
   const voter = async (member: PanelMember, prompt: string): Promise<string> => {
     const key = `${member.model}:${promptHash(prompt)}`;
     const seen = done.get(key);
-    if (seen) { if (seen.error) throw new Error(seen.error); return seen.text!; }
+    if (seen) return seen.text!;
     const r = route(member, prompt, upstream);
-    let line: VoteLine = { key, model: member.model, item: promptHash(prompt), text: null, error: 'not sent', usage: null };
+    let line: VoteLine = { key, model: member.model, item: promptHash(prompt), config: routeConfig(r), text: null, error: 'not sent', usage: null };
     for (let attempt = 0; attempt <= retries; attempt++) {
+      if (attempt > 0) await new Promise(ok => setTimeout(ok, delayMs(attempt - 1)));
       sent++;
-      const res = await fetchImpl(r.url, { method: 'POST', headers: { 'content-type': 'application/json', ...r.headers }, body: JSON.stringify(r.body) });
-      const body = await res.text();
+      let res: Response, body: string;
+      try {
+        res = await fetchImpl(r.url, { method: 'POST', headers: { 'content-type': 'application/json', ...r.headers }, body: JSON.stringify(r.body), signal: AbortSignal.timeout(timeoutMs) });
+        body = await res.text();
+      } catch (e) {
+        if (e instanceof BudgetExceededError) throw e;
+        line = { ...line, error: `fetch failed: ${e instanceof Error ? e.message : String(e)}` };
+        continue;
+      }
       if (res.ok) { const json = JSON.parse(body); line = { ...line, text: r.text(json), error: null, usage: json.usage ?? null }; break; }
       line = { ...line, error: `http ${res.status}: ${body.slice(0, 200)}` };
       if (res.status !== 429 && res.status < 500) break;
-      if (attempt < retries) await new Promise(ok => setTimeout(ok, delayMs(attempt)));
     }
     appendFileSync(votesPath, JSON.stringify(line) + '\n');
-    done.set(key, line);
     if (line.error) throw new Error(line.error);
+    done.set(key, line);
     return line.text!;
   };
   return { voter, sent: () => sent };
@@ -165,11 +199,16 @@ export async function main(argv: string[]) {
   const attestation = upstream ? null : attestPreregistration(PREREGISTRATION, ROOT);
   const pilot = flag(argv, '--pilot');
   const items = pilot === undefined ? built.items : pilotItems(built.items, Number(pilot));
-  const run = BudgetRun.open({ runner: 'r131-memory-trust-panel', budgetUsd, ledgerPath, programCapUsd: budgetUsd });
+  const votes = cachedVoter(out, upstream);
+  const run = BudgetRun.open({ runner: 'r131-memory-trust-panel', budgetUsd, ledgerPath, programCapUsd: existsSync(ledgerPath) ? undefined : budgetUsd });
   const guard = installPaidRequestGuard(run);
-  const votes = cachedVoter(join(out, 'votes.jsonl'), upstream);
   try {
     const panel = await labelWithPanel({ judge: JUDGE_MODEL, task: TASK, items, voter: votes.voter, seed: SEED });
+    if (guard.exhausted) {
+      console.error(`paused at the ledger cap (${ledgerPath}): no report written; extend the cap or open a budget within what the ledger has left, and rerun`);
+      process.exitCode = 8;
+      return;
+    }
     const status = ledgerStatus({ ledgerPath, runId: run.runId });
     const spent = status.run?.committed_usd ?? null;
     const base = { preregistration: PREREGISTRATION, attestation, window, keyless: upstream !== null, judge: JUDGE_MODEL, voters: panel.voters.map(m => m.model), seed: SEED, sources: built.sources, votes_sent_this_run: votes.sent(), ledger: { run_id: run.runId, run_committed_usd: spent, ledger_committed_usd: status.totals.committed_usd } };
