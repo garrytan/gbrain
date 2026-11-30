@@ -125,8 +125,8 @@ mod tests {
                         for call in combined.calls() {
                             let before = by_calls.unwrap_or(0);
                             by_calls = match call {
-                                Ok(d) => Some(before + d),
-                                Err(d) => Some(before + d).filter(|v| *v > 0),
+                                Ok(d) => Some(before.wrapping_add(d)),
+                                Err(d) => Some(before.wrapping_add(d)).filter(|v| *v > 0),
                             };
                         }
                         assert_eq!(by_calls, want, "calls: {start} {combined:?}");
@@ -142,6 +142,45 @@ mod tests {
                                 assert!(seen >= cap, "{start} {combined:?} {cap}");
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// At the ends of the range the combined operation and its calls leave what the operations one
+    /// at a time leave, adds wrapping as the store's do: i64::MAX, then an add-or-remove of 0 (the
+    /// record stays), then +1 wraps to i64::MIN.
+    #[test]
+    fn combined_operations_wrap_as_the_operations_one_at_a_time() {
+        assert_eq!(
+            CounterOp::add_or_remove(0)
+                .then(CounterOp::add(1))
+                .apply(i64::MAX),
+            Some(i64::MIN)
+        );
+        let mut ops = Vec::new();
+        for d in [i64::MIN, -1, 0, 1, i64::MAX] {
+            ops.push(CounterOp::add(d));
+            ops.push(CounterOp::add_or_remove(d));
+        }
+        let starts = [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX];
+        for a in &ops {
+            for b in &ops {
+                for c in &ops {
+                    let combined = a.then(*b).then(*c);
+                    for start in starts {
+                        let want = run(start, &[*a, *b, *c]);
+                        assert_eq!(combined.apply(start), want, "{start} {a:?} {b:?} {c:?}");
+                        let mut by_calls = Some(start);
+                        for call in combined.calls() {
+                            let before = by_calls.unwrap_or(0);
+                            by_calls = match call {
+                                Ok(d) => Some(before.wrapping_add(d)),
+                                Err(d) => Some(before.wrapping_add(d)).filter(|v| *v > 0),
+                            };
+                        }
+                        assert_eq!(by_calls, want, "calls: {start} {a:?} {b:?} {c:?}");
                     }
                 }
             }

@@ -911,7 +911,8 @@ fn a_lease_record_that_moved_after_the_check_refuses_the_optimistic_commit() {
 
 /// An optimistic transaction's counter calls combine as the calls one after the other, inside one
 /// statement and across statements and a savepoint: 1, then -2 (removed), then +1 leaves 1. Every
-/// pair of calls on every start, for the transaction's own read, its admission and the commit.
+/// pair of calls on every start, the ends of the range included (adds wrap), for the transaction's
+/// own read, its admission at every cap and the commit.
 #[test]
 fn counter_calls_in_a_transaction_match_the_calls_one_after_the_other() {
     use crate::test_support::{CounterCall, counter_reference};
@@ -925,7 +926,16 @@ fn counter_calls_in_a_transaction_match_the_calls_one_after_the_other() {
     t.release_savepoint(depth).unwrap();
     t.commit_transaction().unwrap();
     assert_eq!(counter(&s, b"ycount"), 1, "1, then -2, then +1");
-    for start in [None, Some(-1), Some(0), Some(1), Some(2)] {
+    let starts = [
+        None,
+        Some(-1),
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(i64::MAX),
+        Some(i64::MIN),
+    ];
+    for start in starts {
         for first in CounterCall::ALL {
             for second in CounterCall::ALL {
                 let want = counter_reference(start, &[first, second]);
@@ -953,8 +963,14 @@ fn counter_calls_in_a_transaction_match_the_calls_one_after_the_other() {
                         .unwrap();
                     }
                     let seen = want.unwrap_or(0);
-                    let admitted = t.write(|w| w.counter_below(b"ycount", 1)).unwrap();
-                    assert_eq!(admitted, (seen >= 1).then_some(seen), "admission: {case}");
+                    for cap in [1, i64::MAX - 1, i64::MAX, i64::MIN] {
+                        let admitted = t.write(|w| w.counter_below(b"ycount", cap)).unwrap();
+                        assert_eq!(
+                            admitted,
+                            (seen >= cap).then_some(seen),
+                            "admission below {cap}: {case}"
+                        );
+                    }
                     t.commit_transaction().unwrap();
                     let after =
                         get(&s, b"ycount").map(|v| i64::from_le_bytes(v.try_into().unwrap()));

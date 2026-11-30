@@ -308,13 +308,14 @@ impl CounterCall {
     }
 }
 
-/// The counter after `calls` run one at a time on `start` (`None`: no record).
+/// The counter after `calls` run one at a time on `start` (`None`: no record); adds wrap, as the
+/// store's do.
 pub(crate) fn counter_reference(start: Option<i64>, calls: &[CounterCall]) -> Option<i64> {
     calls.iter().fold(start, |value, call| {
         let before = value.unwrap_or(0);
         match *call {
-            CounterCall::Add(d) => Some(before + d),
-            CounterCall::AddOrRemove(d) => Some(before + d).filter(|v| *v > 0),
+            CounterCall::Add(d) => Some(before.wrapping_add(d)),
+            CounterCall::AddOrRemove(d) => Some(before.wrapping_add(d)).filter(|v| *v > 0),
         }
     })
 }

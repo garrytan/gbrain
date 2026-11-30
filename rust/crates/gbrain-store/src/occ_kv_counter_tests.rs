@@ -109,6 +109,9 @@ fn commit_in_one_batch(
             );
             std::thread::yield_now();
         }
+        // The count goes up just before the send, under the sender's lock: taking the lock waits
+        // until the send is done, so the next commit queues behind this one.
+        drop(kv.shared.sender.lock().unwrap());
     }
     drop(hold);
     let positions: Vec<CommitPosition> = commits
@@ -439,12 +442,12 @@ fn the_commit_log_records_an_add_or_remove_as_the_put_or_delete_it_made() {
 fn a_key_freed_after_the_deadline_does_not_let_the_admission_go_on() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
+    use std::time::{Duration, Instant};
     let kv = crate::test_support::occ_kv();
     let mut seed = kv.begin_write().unwrap();
     seed.add_i64(COUNT, 3).unwrap();
     seed.commit().unwrap();
     let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
     let (free_it, freed_rx) = mpsc::channel::<()>();
     let (freed, freed_ack) = mpsc::channel::<()>();
     let freed_ack = std::sync::Mutex::new(freed_ack);
@@ -453,17 +456,23 @@ fn a_key_freed_after_the_deadline_does_not_let_the_admission_go_on() {
     std::thread::scope(|sc| {
         let (kv, calls) = (&kv, calls.clone());
         let admission = sc.spawn(move || {
+            // The deadline starts on this thread, just before the call, so the wait begins before
+            // it whatever the load.
+            let deadline = Instant::now() + Duration::from_millis(500);
             let mut w = kv.begin_write().unwrap();
             w.set_key_wait_guard(
                 std::sync::Arc::new(move || {
                     // The first ask comes before the wait; the second during it.
                     if calls.fetch_add(1, Ordering::SeqCst) == 1 {
                         std::thread::sleep(
-                            deadline + std::time::Duration::from_millis(20)
-                                - std::time::Instant::now(),
+                            (deadline + Duration::from_millis(20))
+                                .saturating_duration_since(Instant::now()),
                         );
-                        free_it.lock().unwrap().send(()).unwrap();
-                        freed_ack.lock().unwrap().recv().unwrap();
+                        let _ = free_it.lock().unwrap().send(());
+                        let _ = freed_ack
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(30));
                     }
                     false
                 }),
@@ -471,10 +480,12 @@ fn a_key_freed_after_the_deadline_does_not_let_the_admission_go_on() {
             );
             crate::call_context::with_deadline(Some(deadline), || w.counter_below(COUNT, 64))
         });
-        freed_rx.recv().unwrap();
+        // Bounded: an admission that never asked a second time has ended already.
+        let asked = freed_rx.recv_timeout(Duration::from_secs(30)).is_ok();
         drop(holder);
-        freed.send(()).unwrap();
+        let _ = freed.send(());
         let got = admission.join().unwrap();
+        assert!(asked, "the wait never asked the guard during the wait");
         assert_eq!(got.map_err(|e| e.code), Err(WRITE_CONFLICT));
     });
 }
@@ -506,6 +517,32 @@ fn an_admission_does_not_pass_a_waiter_in_line_for_a_free_key() {
         kv.shared.locks.leave_line(&mut table, COUNT, 0);
     }
     let mut after = kv.begin_write().unwrap();
+    assert_eq!(after.counter_below(COUNT, 64).unwrap(), None);
+}
+
+/// A transaction whose wait guard already answers true does not wait, and does not go on ahead of
+/// an owner waiting in line for a key nobody holds any more either: its admission ends
+/// `write_conflict` at once, as at a held key.
+#[test]
+fn an_admission_that_gives_up_does_not_pass_a_waiter_in_line() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    {
+        let mut table = kv.shared.locks.table.lock().unwrap();
+        kv.shared.locks.join_line(&mut table, COUNT, 0);
+    }
+    let mut w = kv.begin_write().unwrap();
+    w.set_key_wait_guard(std::sync::Arc::new(|| true), None);
+    let got = w.counter_below(COUNT, 64);
+    assert_eq!(got.map_err(|e| e.code), Err(WRITE_CONFLICT));
+    {
+        let mut table = kv.shared.locks.table.lock().unwrap();
+        kv.shared.locks.leave_line(&mut table, COUNT, 0);
+    }
+    let mut after = kv.begin_write().unwrap();
+    after.set_key_wait_guard(std::sync::Arc::new(|| true), None);
     assert_eq!(after.counter_below(COUNT, 64).unwrap(), None);
 }
 
@@ -543,8 +580,8 @@ fn seed_counter(kv: &OccKv, start: Option<i64>) {
 /// One writer's adds and add-or-removes of one counter, combined into one pending operation, leave
 /// what the calls leave one after the other: an add after an add-or-remove that took the counter to
 /// zero or below starts from the removed record (1, then -2, then +1 leaves 1, not a removed
-/// record). Every sequence of up to three calls on every start, for the writer's own read, its
-/// admission and the committed value.
+/// record). Every sequence of up to three calls on every start, the ends of the range included
+/// (adds wrap), for the writer's own read, its admission at every cap and the committed value.
 #[test]
 fn combined_counter_calls_match_the_calls_one_after_the_other() {
     use crate::test_support::{CounterCall, counter_reference};
@@ -571,11 +608,20 @@ fn combined_counter_calls_match_the_calls_one_after_the_other() {
     w.add_i64(COUNT, 1).unwrap();
     w.commit().unwrap();
     assert_eq!(le(&kv, COUNT), Some(1), "1, then -2, then +1");
-    for start in [None, Some(-1), Some(0), Some(1), Some(2)] {
+    let starts = [
+        None,
+        Some(-1),
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(i64::MAX),
+        Some(i64::MIN),
+    ];
+    for start in starts {
         for calls in &sequences {
             let want = counter_reference(start, calls);
             let seen = want.unwrap_or(0);
-            for cap in [1, 2] {
+            for cap in [1, 2, i64::MAX - 1, i64::MAX, i64::MIN] {
                 seed_counter(&kv, start);
                 let mut w = kv.begin_write().unwrap();
                 for call in calls {
