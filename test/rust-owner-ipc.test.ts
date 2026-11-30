@@ -770,7 +770,10 @@ describe('the writer gate on the owner socket', () => {
       snapshotStore: async () => { ran.push('snapshotStore'); return { state: 'completed' }; },
       snapshotStatus: async () => { ran.push('snapshotStatus'); return { state: 'unknown' }; },
     };
-    const owner = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
+    // A Rust owner writes a whole operation through its persistence journal; a client refuses one to an owner that does
+    // not report it (requireOwnerJournal, owner-ipc/whole-op.ts; 'a Rust owner whose engine does not report
+    // persistence_journal' below), so this stand-in reports it.
+    const owner = { kind: 'rust', capabilities: new Set<string>(['persistence_journal']) } as unknown as BrainEngine;
     const server = await serveOwnerEngine(owner, join(dir, 'owner.sock'), { writerGate, wholeOperations });
     if (!server) throw new Error('no socket');
     const { engine, close } = await clientOf(server.socketPath);

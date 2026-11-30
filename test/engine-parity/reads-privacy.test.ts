@@ -25,6 +25,7 @@ import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
+import { recordDerivationInputs } from '../../src/core/facts/derivation-inputs.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
@@ -408,6 +409,28 @@ describe('private pages, owner-only pages and other sources across the reads and
       return { vector, canonical, aliases };
     },
   );
+
+  // ownerOnlyTimelineAllowedSql: a row on an open page whose recorded inputs reach an owner-only page (an enrichment fanned
+  // a vault meeting onto it) is hidden from a served read, and a plain row on the same page stays. The Rust store applies
+  // the row's own test (timeline.rs get_timeline); before, it served the derived row (it tested only the row's pages).
+  parityTest(
+    'getTimeline: excludePrivate in a served brain hides a row whose recorded inputs reach an owner-only page and keeps the plain row',
+    { methods: ['getTimeline', 'addTimelineEntry', 'recordDerivationEdges'] },
+    async (engine, backend) => {
+      const seeded = await seedBrain(engine, backend);
+      await engine.addTimelineEntry('notes/open', { date: '2024-03-06', summary: 'fanned from the vault' });
+      const fanned = (await engine.getTimeline('notes/open', { sourceId: 'default' })).find((e) => e.summary === 'fanned from the vault')!;
+      await recordDerivationInputs(engine, { table: 'timeline_entries', id: String(fanned.id), sourceId: 'default' },
+        [{ table: 'pages', id: String(seeded.ids.get('vault:notes/vault')!) }]);
+      const summaries = async (opts: Record<string, unknown>) =>
+        (await engine.getTimeline('notes/open', { sourceId: 'default', ...opts } as never)).map((e) => e.summary).sort();
+      const plain = await summaries({});
+      const served = await inBrainScope(backend, () => summaries({ excludePrivate: true }));
+      expect(plain).toEqual(['event of notes/open', 'fanned from the vault']);
+      expect(served).toEqual(['event of notes/open']);
+      return { plain, served };
+    },
+  );
 });
 
 /**
@@ -525,10 +548,10 @@ describe('the Rust arm serves each member and returns exactly the pages PGLite l
     for (const r of READERS) {
       const served = await inBrainScope('rust', () => r.run(engine, seeded, { excludePrivate: true }))
         .catch((e: unknown) => ({ refused: namedRefusalOf(e) ?? (e as Error).message }));
-      // This brain holds an owner-only source, so the lineage form of getTimeline needs the timeline-row lineage the store
-      // does not keep: the member refuses under its own name rather than serve a row the SQL would hide.
-      const expected = r.member === 'getTimeline' ? { refused: 'owner_only_lineage' } : visibleView(r);
-      expect({ member: r.member, served }).toEqual({ member: r.member, served: expected });
+      // getTimeline serves the lineage form too: the store applies each row's own owner-only test (timeline.rs
+      // get_timeline, OwnerOnlySources::row_hidden). Only a store seeded without the primary's rows refuses it
+      // (owner_only_lineage, test/rust-engine-private-reads.test.ts).
+      expect({ member: r.member, served }).toEqual({ member: r.member, served: visibleView(r) });
       const closed = await r.run(engine, seeded, { excludePrivate: true });
       expect({ member: r.member, closed }).toEqual({ member: r.member, closed: [] });
     }

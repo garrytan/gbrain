@@ -82,6 +82,16 @@ export function markFoldersUnseeded(brain: StoreBrain): void {
   (brain as { foldersUnseeded?: boolean }).foldersUnseeded = true;
 }
 
+/**
+ * `derived` (a handle made from `from`: a deadline handle, an optimistic transaction's handle) with `from`'s
+ * `foldersUnseeded` mark. A native handle made from a marked one is a new object, so the mark is copied, never lost: a
+ * shadow store read through it must still refuse the callers it cannot judge.
+ */
+export function carryFoldersUnseeded<T extends StoreBrain>(from: StoreBrain, derived: T): T {
+  if ((from as { foldersUnseeded?: unknown }).foldersUnseeded === true && derived !== from) markFoldersUnseeded(derived);
+  return derived;
+}
+
 /** The napi `Brain`: every method returns a promise and rejects with an `Error` carrying a `code`. */
 export interface StoreBrain {
   readonly isOpen: boolean;

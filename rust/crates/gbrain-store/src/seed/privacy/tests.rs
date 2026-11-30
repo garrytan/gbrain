@@ -223,7 +223,12 @@ fn a_new_seed_writes_the_mirror_stamp_and_an_old_seed_reads_closed_and_held() {
         (
             sources.guarded(),
             sources
-                .fact_hidden(&*read, crate::owner_only::OwnerOnlyForm::Closed, 1, "default")
+                .fact_hidden(
+                    &*read,
+                    crate::owner_only::OwnerOnlyForm::Closed,
+                    1,
+                    "default",
+                )
                 .unwrap(),
         )
     };

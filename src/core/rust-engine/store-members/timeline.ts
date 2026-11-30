@@ -51,14 +51,17 @@ function timelineOptions(brain: StoreBrain, opts: TimelineOpts | undefined): Rec
 
 /**
  * Under the lineage form of the owner-only rule, the SQL also hides a row whose own recorded inputs reach owner-only data
- * (`ownerOnlyTimelineAllowedSql`: `derivation_inputs` and the row's `owner_only_marks`). The store keeps neither for a
- * timeline row (owner_only.rs, owner_only_marks.rs), so it serves that form only on a brain that holds no owner-only
- * data (no owner-only source and no mark, a mark the seed dropped included: the SQL guard is off and the row test hides
- * nothing); otherwise it refuses (`refuseUnmodelledLineage`, `rowLineage`).
+ * (`ownerOnlyTimelineAllowedSql`: `derivation_inputs` and the row's `owner_only_marks`). A store that keeps its own rows
+ * applies that test itself (timeline.rs get_timeline, `OwnerOnlySources::row_hidden`). A store seeded from a primary
+ * (`foldersUnseeded`, the shadow's) holds neither for a timeline row: the seed copies no `derivation_inputs` and drops
+ * every mark that is not a page's (seed/privacy.rs). So there the member serves that form only on a brain that holds no
+ * owner-only data (no owner-only source and no mark, a mark the seed dropped included: the SQL guard is off and the row
+ * test hides nothing); otherwise it refuses (`refuseUnmodelledLineage`, `rowLineage`). A global mark that closes lineage
+ * refuses on every store (`owner_only_closed`).
  */
 export const getTimeline: StoreMember<[slug: string, opts?: TimelineOpts], TimelineEntry[]> = async (brain, slug, opts) => {
   const scope = timelineOptions(brain, opts);
-  await refuseUnmodelledLineage(brain, 'getTimeline', scope.excludePrivate ?? undefined, { slug, rowLineage: true });
+  await refuseUnmodelledLineage(brain, 'getTimeline', scope.excludePrivate ?? undefined, { slug, rowLineage: storeFoldersUnseeded(brain) });
   const rows: TimelineEntry[] = await storeCall({ member: 'getTimeline', slug }, () => brain.getTimeline(slug, scope));
   return rows.map((row) => toTimelineEntry(row));
 };

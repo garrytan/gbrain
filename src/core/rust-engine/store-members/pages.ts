@@ -29,7 +29,13 @@ const UNREAD_POLICY_KEYS = ['requireSafeChunks', 'takesHoldersAllowList'] as con
 function pageScope(member: string, opts: object | undefined, allowed: readonly string[], ignored: readonly string[] = [],
   policy: PagePolicyOpts = { callerReaders: true }): Record<string, unknown> {
   const scope = takeOptions(member, opts, allowed, ignored);
-  if ('excludePrivate' in scope) scope.excludePrivate = storePagePolicy(member, scope.excludePrivate, policy) ?? null;
+  // No policy (`excludePrivate` false, as a local caller's readPolicyOpts sends it) sends the store what a read with no
+  // `excludePrivate` at all sends: no key.
+  if ('excludePrivate' in scope) {
+    const excludePrivate = storePagePolicy(member, scope.excludePrivate, policy);
+    if (excludePrivate) scope.excludePrivate = excludePrivate;
+    else delete scope.excludePrivate;
+  }
   return scope;
 }
 

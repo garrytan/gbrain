@@ -494,6 +494,18 @@ export const CALLER_RECORD: PagePolicyOpts = { callerReaders: true, callerRecord
  * leak), and so does a caller with a private-readable grant on a read of page rows (`private_grant`: the shadow judges a
  * returned `visibility: private` page as a leak). A store that keeps its own rules never refuses here.
  */
+/**
+ * Whether a restricted caller's text that equals the baseline rendered under its own remote policy (renderForStoreCaller)
+ * must still be judged as a caller record on a store seeded without folder rules. The served baseline keeps the caller's
+ * remote policy, so a remote caller record renders it too; on an unseeded store such a record refuses
+ * (`folder_rules_unseeded`, refuseUnseededCaller) unless its text is the no-caller policy itself, as master's
+ * storePageTextPolicy judged it (`withoutCallerAccess`). A store that keeps its own rules never takes this branch.
+ */
+function unseededRecordAtBaseline(access: CallerAccess, opts: PagePolicyOpts, text: string): boolean {
+  if (!opts.unseeded || !opts.callerRecord || access.restricted === false) return false;
+  return text !== normalizeConceptInputs(withoutCallerAccess(() => privatePagesFilterForCaller('p')));
+}
+
 function refuseUnseededCaller(member: string, access: CallerAccess, opts: PagePolicyOpts): void {
   if (!opts.unseeded) return;
   if (opts.callerRecord && access.restricted !== false) {
@@ -560,7 +572,9 @@ export function storePageTextPolicy(
   rendered: () => string,
   opts: PagePolicyOpts = {},
 ): StorePrivacyPolicy {
-  if (!accessDerivationOn()) return storePageTextPolicyRendered(member, rendered, opts);
+  // A store seeded without folder rules (a shadow's) is judged here, never by the store's derivation: the derivation does
+  // not know the store holds none of the primary's rules, so it would serve a caller record this file refuses.
+  if (!accessDerivationOn() || opts.unseeded) return storePageTextPolicyRendered(member, rendered, opts);
   const labelled = opts.fragment ? PAGE_FRAGMENTS[opts.fragment] : undefined;
   const at = opts.renderedIn;
   checkFragment(member, 'page_text', rendered, labelled && at
@@ -582,7 +596,7 @@ function storePageTextPolicyRendered(
     const open = access.restricted === false;
     const text = normalizeConceptInputs(rendered());
     const baseline = renderForStoreCaller(open ? { restricted: false } : {}, () => privatePagesFilterForCaller('p'));
-    if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(baseline);
+    if (text === normalizeConceptInputs(baseline) && !unseededRecordAtBaseline(access, opts, text)) return pagePolicyFlags(baseline);
     refuseUnseededCaller(member, access, opts);
     // The remote read floor (remoteReadFloorSql for a caller with no labelled-only record) is the no-caller page policy
     // without its pending-coverage and unreadable-state clauses. The store judges it as a caller record with no readers,

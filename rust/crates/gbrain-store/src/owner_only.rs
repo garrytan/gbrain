@@ -33,7 +33,7 @@ use std::collections::HashSet;
 use crate::Result;
 use crate::facts::concept_inputs;
 use crate::facts::read_fact;
-use crate::generations::lineage_reaches;
+use crate::generations::{has_inputs, lineage_reaches};
 use crate::kv::KvRead;
 use crate::owner_only_marks::{any_marked, is_marked, is_row_marked, timeline_rows};
 use crate::pages::{PageRecord, read_page_by_id};
@@ -205,6 +205,27 @@ impl OwnerOnlySources {
             return Ok(true);
         }
         self.derived_from_owner_only(read, table, &id_text)
+    }
+
+    /// `ownerOnlyTimelineSql(alias, form)` (and the take form) for a caller that is not the owner: the row's own
+    /// owner-only test; its page is tested apart. The closed form hides every row while the brain holds an owner-only
+    /// source or a mark. The function form hides a row that is marked or derived (by its recorded inputs) from an
+    /// owner-only row, and, while a global mark reads lineage closed, any row with a recorded input (v328's `closed`
+    /// mode, which counts every row with a recorded input as owner-only).
+    pub(crate) fn row_hidden(
+        &self,
+        read: &dyn KvRead,
+        form: OwnerOnlyForm,
+        table: &str,
+        id: u64,
+    ) -> Result<bool> {
+        match form {
+            OwnerOnlyForm::Off => Ok(false),
+            OwnerOnlyForm::Closed => Ok(self.guarded()),
+            OwnerOnlyForm::Fn => Ok(self.guarded()
+                && ((self.closed && has_inputs(read, table, &id.to_string())?)
+                    || self.row_lineage(read, table, id, None)?)),
+        }
     }
 
     /// `ownerOnlyPageSql(alias, form)` for a caller that is not the owner.

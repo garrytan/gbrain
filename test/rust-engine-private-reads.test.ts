@@ -161,11 +161,12 @@ describe('the page, link, timeline and keyword-count reads under excludePrivate 
         expect({ op: read.op, kind, code: got.code }).toEqual({ op: read.op, kind, code: 'engine_capability_missing' });
       }
     }
+    // Master also refused link paging (`page`) and the temporal policy (`temporal`) here. This branch's link members serve
+    // both (store-members/links.ts readLinks; test/engine-parity/link-read-options.test.ts compares them with PGLite), so
+    // only the top-level timeline options still refuse.
     const refused: Array<[string, () => Promise<unknown>, string]> = [
       ['getTimeline', () => rust.getTimeline(OPEN, { minTrust: 'unknown' } as never), 'minTrust'],
       ['getTimeline', () => rust.getTimeline(OPEN, { suppressFlagged: true } as never), 'suppressFlagged'],
-      ['getLinks', () => rust.getLinks(HUB, { page: { limit: 1 } } as never), 'page'],
-      ['getBacklinks', () => rust.getBacklinks(OPEN, { temporal: { mode: 'present' } } as never), 'temporal'],
     ];
     for (const [op, run, option] of refused) {
       const got = await refusal(run);
@@ -283,10 +284,14 @@ describe('a read with no private-page policy sends the store what it sent before
   };
   const members = STORE_MEMBERS as unknown as Record<string, (b: never, ...a: unknown[]) => Promise<unknown>>;
   const LOCAL = { excludePrivate: false, requireSafeChunks: false };
+  // The store call as this branch's members sent it before the private-read change: the link and timeline reads always
+  // send `excludePrivate` (null with no policy) and getTimeline its eligibility fields (master's members left both out);
+  // the page reads send no `excludePrivate` key with no policy.
   const CASES: Array<[string, unknown[], unknown[]]> = [
-    ['getLinks', [HUB, { sourceId: 'default' }], [['getLinks', HUB, { sourceId: 'default' }]]],
-    ['getBacklinks', [OPEN, { sourceIds: ['default', 'other'] }], [['getBacklinks', OPEN, { sourceIds: ['default', 'other'] }]]],
-    ['getTimeline', [OPEN, { limit: 5, sourceId: 'default' }], [['getTimeline', OPEN, { limit: 5, sourceId: 'default' }]]],
+    ['getLinks', [HUB, { sourceId: 'default' }], [['getLinks', HUB, { sourceId: 'default', excludePrivate: null }]]],
+    ['getBacklinks', [OPEN, { sourceIds: ['default', 'other'] }], [['getBacklinks', OPEN, { sourceIds: ['default', 'other'], excludePrivate: null }]]],
+    ['getTimeline', [OPEN, { limit: 5, sourceId: 'default' }], [['getTimeline', OPEN,
+      { limit: 5, sourceId: 'default', excludePrivate: null, eligibleOnly: false, minTrust: null, suppressFlagged: false }]]],
     ['getPage', [OPEN, { sourceId: 'default' }], [['readPageSnapshot', OPEN, { sourceId: 'default' }]]],
     ['listPages', [{ limit: 10, sort: 'slug' }], [['listPages', { limit: 10, sort: 'slug' }]]],
   ];
@@ -505,6 +510,8 @@ describe('a page with a withdrawal or a purge: the Rust brain overlays them, so 
     { rowNum: 2, claim: kept, kind: 'fact', confidence: 1, visibility: 'world', notability: 'high', active: true },
   ] as never)}\n\nMore prose.`;
   const GONE_CLAIM: Record<string, string> = { [WITHDRAWN]: 'Withdrawn world claim', [PURGED]: 'Globally purged claim' };
+  /** The claim as a live fence row (`| n | claim |`): PGLite's overlay keeps a withdrawn row struck through (`~~claim~~`). */
+  const liveRow = (claim: string) => new RegExp(`\\|\\s*${claim}\\s*\\|`);
   let dir3 = '';
   let primary3: PGLiteEngine;
   let rust3: RustEngine;
@@ -530,12 +537,12 @@ describe('a page with a withdrawal or a purge: the Rust brain overlays them, so 
     rmSync(dir3, { recursive: true, force: true });
   });
 
-  withAddon('getPage answers the same text as PGLite with and without excludePrivate, and neither shows the forgotten claim', async () => {
+  withAddon('getPage answers the same text as PGLite with and without excludePrivate, and neither shows the forgotten claim as live', async () => {
     for (const slug of [WITHDRAWN, PURGED]) {
       for (const opts of [{ excludePrivate: true }, undefined]) {
         const [served, expected] = [await rust3.getPage(slug, opts), await primary3.getPage(slug, opts)];
         expect({ slug, opts, text: served?.compiled_truth }).toEqual({ slug, opts, text: expected?.compiled_truth });
-        expect(served?.compiled_truth).not.toContain(GONE_CLAIM[slug]!);
+        expect(served?.compiled_truth).not.toMatch(liveRow(GONE_CLAIM[slug]!));
       }
     }
   });
@@ -652,10 +659,12 @@ describe('owner-only marks the store does not judge: a private read under the li
 });
 
 describe('caller records the store cannot judge refuse by name (no addon)', () => {
-  // A recording brain stands in for the store: the refusal comes before any store read.
-  const recording = () => {
+  // A recording brain stands in for the store: the refusal comes before any store read. It is marked as the shadow's
+  // seeded copy (`foldersUnseeded`, as src/shadow/child.ts opens it): on this branch a store that keeps its own folder
+  // rules (a served multi-user brain) judges these callers itself, which the last case here checks.
+  const recording = (unseeded = true) => {
     const calls: string[] = [];
-    const brain = new Proxy({}, { get: (_t, prop) => async () => {
+    const brain = new Proxy({}, { get: (_t, prop) => prop === 'foldersUnseeded' ? unseeded : async () => {
       calls.push(String(prop));
       return prop === 'ownerOnlyMarkState' ? { closed: false, rowSecurity: false, held: false } : prop === 'readPageSnapshot' ? null : prop === 'countKeywordPages' ? 0 : [];
     } });
@@ -698,6 +707,13 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     test(`${member}: a caller with a private-readable grant reads the store (no page rows to misjudge)`, async () => {
       const brain = recording();
       expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args)))).toBe('served');
+    });
+  }
+  for (const [member, args] of CALLS) {
+    test(`${member}: a store that keeps its own folder rules (no foldersUnseeded mark) judges the same record itself`, async () => {
+      const own = recording(false);
+      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(own.brain, ...args)))).toBe('served');
+      expect(own.calls.length).toBeGreaterThan(0);
     });
   }
 });
