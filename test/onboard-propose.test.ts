@@ -198,6 +198,13 @@ describe('gbrain onboard --propose', () => {
     expect(r.exit).toBe(0);
   }, 120_000);
 
+  test('a held lock other than the source\'s own sync lease is a failure, not sync_running', async () => {
+    await fresh();
+    await addGoogle(tmp('onboard-propose-google-'));
+    const r = await run(await opts(tmp('onboard-propose-none-'), { sync: async () => { throw new LockUnavailableError('gbrain-cycle'); } }));
+    expect(stage(r, 'google')).toMatchObject({ status: 'failed' });
+  }, 120_000);
+
   test('a partial import from a decision names a retry with the decision\'s own window and history folder', async () => {
     const dir = await fresh();
     await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '1');
