@@ -10,10 +10,10 @@
 //!
 //! Keys: none of its own. It reads the source and page records, and the path attach rewrites one.
 
-use crate::error::Result;
+use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::facts::privacy::access_readers;
 use crate::pages::all_pages;
-use crate::sources::{read_source, source_key};
+use crate::sources::{all_sources, read_source, source_key};
 use crate::{Store, put_json};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -101,7 +101,8 @@ impl Store {
     /// Attaches a working tree to an existing source (`sources add --path` on a path-less row):
     /// sets `local_path`, replaces the name when `name` is given, and sets `config.federated` when
     /// `federated` is given. Every other field and config key is kept. Returns whether the source
-    /// exists; an unknown id changes nothing. Mirrors `attachSourcePath`.
+    /// exists; an unknown id changes nothing. A name another source has refuses `constraint_violation` and writes
+    /// nothing, as the unique name index fails the SQL UPDATE. Mirrors `attachSourcePath`.
     pub fn attach_source_path(
         &self,
         source_id: &str,
@@ -113,14 +114,30 @@ impl Store {
             let Some(mut record) = read_source(&*tx, source_id)? else {
                 return Ok(false);
             };
-            record.local_path = Some(local_path.to_owned());
             if let Some(name) = name {
+                // The unique name index fails the SQL UPDATE when another source has the name, and the failure rolls
+                // the whole statement back, the sources trigger's hold with it: refuse before anything is written.
+                if all_sources(&*tx)?
+                    .iter()
+                    .any(|s| s.id != source_id && s.name.as_deref() == Some(name))
+                {
+                    return Err(StoreError::new(
+                        CONSTRAINT_VIOLATION,
+                        format!("a source named \"{name}\" already exists"),
+                    ));
+                }
                 record.name = Some(name.to_owned());
             }
+            record.local_path = Some(local_path.to_owned());
             if let Some(federated) = federated {
                 record
                     .config
                     .insert("federated".into(), Value::Bool(federated));
+            }
+            // `attachSourcePath` names `config` in its SET list even with no federated flag, so the sources trigger
+            // (`UPDATE OF config`) runs on every attach and holds when the config is owner-only.
+            if crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
             }
             put_json(tx, &source_key(source_id), &record)?;
             Ok(true)
