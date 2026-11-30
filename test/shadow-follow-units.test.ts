@@ -714,3 +714,57 @@ describe('relation-level writes in the readiness evidence', () => {
     expect(sent.find((l) => l.t === 'watermark')).toEqual({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 4_242 });
   });
 });
+
+/**
+ * A fact check that fails must not leave coverage valid. A full pass can start with a valid watermark, find a facts
+ * interval that differs from the primary, and lose the fingerprint check of the facts it would repair. The interval is
+ * left unrewritten (reconcile.ts `interval`), so the store still holds the stale facts, and a watermark that stays valid
+ * over them lets watermark-gated reads accept those facts until some later pass repairs them.
+ *
+ * Protects: the user-visible outcome that reads gated on the coverage watermark stop trusting the store as soon as a
+ * fact check fails, and trust it again only after a pass that starts later settles the facts.
+ * Regression it catches: the factCheck error path that answers the failure but leaves `coverage_watermark.valid` true.
+ * Needs no production seam: it drives the follow child through its request channel against a fake store.
+ * Why the existing scenarios do not: their watermark is already invalid when the check fails (a table-level write
+ * dirtied it first), so they cannot tell an invalidation from one that was already there.
+ */
+describe('a failed fact fingerprint check', () => {
+  /** A child whose session started at 1_000, whose watermark a pass starting at 1_500 made valid, at clock 2_000. */
+  function coveredChild(dir: string, over: Partial<FollowStore>) {
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    const made = childOn(dir, over, true, () => clock);
+    made.child.handle(rpc(1, 'watermark', { valid: true, since: 1_500 }));
+    clock = 2_000;
+    return { ...made, advance: (to: number) => { clock = to; } };
+  }
+  const watermarkOf = (dir: string) => buildFollowStatus(dir, STATE).follower.coverage_watermark;
+
+  test('invalidates coverage, so reads gated on the watermark stop accepting the stale facts, until a later pass settles them', async () => {
+    const dir = tmp();
+    const { child, lines, advance } = coveredChild(dir, { factFingerprints: async () => { throw Object.assign(new Error('refused'), { code: 'store_refused' }); } });
+    await child.close();
+    expect(watermarkOf(dir)).toMatchObject({ valid: true, invalidated_reason: null }); // the starting point: covered
+    child.handle(rpc(2, 'factCheck', { texts: ['Dana reviews budgets monthly.'], sql: [['a', 'b']] }));
+    await child.close();
+    expect(lines.at(-1)).toMatchObject({ t: 'resp', id: 2, ok: false, error: { code: 'store_refused' } }); // the check was lost, not answered
+    expect(watermarkOf(dir)).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+    // A pass that starts after the failed check repairs and checks the facts again: coverage returns only then.
+    advance(3_000);
+    child.handle(rpc(3, 'watermark', { valid: true, since: 1_800 })); // started before the failure: refused
+    await child.close();
+    expect(watermarkOf(dir).valid).toBe(false);
+    child.handle(rpc(4, 'watermark', { valid: true, since: 3_500 }));
+    await child.close();
+    expect(watermarkOf(dir)).toMatchObject({ valid: true, invalidated_reason: null });
+  });
+
+  test('leaves coverage valid when the check succeeds', async () => {
+    const dir = tmp();
+    const { child, lines } = coveredChild(dir, {});
+    child.handle(rpc(2, 'factCheck', { texts: ['Dana reviews budgets monthly.'], sql: [['a', 'b']] }));
+    await child.close();
+    expect(lines.at(-1)).toMatchObject({ t: 'resp', id: 2, ok: true, value: { checked: 1 } });
+    expect(watermarkOf(dir)).toMatchObject({ valid: true, invalidated_reason: null });
+  });
+});
