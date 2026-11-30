@@ -86,7 +86,7 @@ use crate::error::{
     INVALID_STATE, READ_ONLY_TRANSACTION, Result, SOURCE_CHANGED, SOURCE_NOT_FOUND, STORE_CLOSED,
     STORE_CORRUPT, StoreError, WRITE_CONFLICT,
 };
-use crate::kv::{CounterCheck, Kv, KvRead, KvWrite};
+use crate::kv::{CounterCheck, CounterGuard, Kv, KvRead, KvWrite};
 use crate::write_origin::WriteOrigin;
 use crate::{Store, keys, sources};
 
@@ -539,9 +539,9 @@ pub struct PageKeyHint {
 struct Layer {
     writes: BTreeMap<Vec<u8>, LayerOp>,
     locks: BTreeSet<HeldKey>,
-    /// Admission checks (`counter_below`) kept by this layer: `(key, bound)`, handed to the base when
-    /// the layer merges into it (optimistic mode).
-    guards: Vec<(Vec<u8>, i64)>,
+    /// Admission checks (`counter_below`) kept by this layer, handed to the base when the layer
+    /// merges into it (optimistic mode).
+    guards: Vec<(Vec<u8>, CounterGuard)>,
     /// What the layer's statements say about themselves for the commit record (multi-user mode):
     /// kept and dropped with the layer's writes.
     meta: CommitMeta,
@@ -997,38 +997,32 @@ impl State {
                 _ => None,
             };
         }
-        // The value after them passes exactly when the base's value plus a shift does, unless a
-        // floor (a removed record reads as zero) alone keeps it at the cap.
-        let shifted = combined.as_ref().and_then(|c| {
-            let pending = c.below_shift(cap)?;
-            Some((c, cap.checked_sub(pending)?))
-        });
-        let Some((combined, base_cap)) = shifted else {
-            // A key a layer set outright, a floor at the cap, or a shift out of range: decide on
-            // the value itself, which `get` gives with the layers applied (a read).
+        let Some(combined) = combined else {
+            // A key a layer set outright (its value is the layers' own) or holds in another
+            // encoding: decide on the value itself, which `get` gives with the layers applied.
             let value = decode_le_i64(self.get(key)?.as_deref())?;
             return Ok((value >= cap).then_some(value));
         };
-        let combined = combined.clone();
+        // The base decides on the exact value its own writes and then the layers' leave, after
+        // the same wait as any admission, and gives the check that keeps the decision.
         let base = self.base.as_mut().ok_or_else(closed)?;
-        match base.counter_check(key, base_cap)? {
-            CounterCheck::Refused(value) => {
-                // The base read the value to refuse it, so the exact value decides.
-                let total = combined.apply(value).unwrap_or(0);
-                Ok((total >= cap).then_some(total))
-            }
-            CounterCheck::Admitted { bound } => {
+        match base.counter_check(key, &combined, cap)? {
+            CounterCheck::Refused(value) => Ok(Some(value)),
+            CounterCheck::Admitted { guard } => {
+                let Some(guard) = guard else {
+                    return Ok(None);
+                };
                 let layer = match self.statement.as_mut() {
                     Some(layer) => Some(layer),
                     None => self.savepoints.last_mut(),
                 };
                 match layer {
-                    Some(layer) => layer.guards.push((key.to_vec(), bound)),
+                    Some(layer) => layer.guards.push((key.to_vec(), guard)),
                     None => self
                         .base
                         .as_mut()
                         .ok_or_else(closed)?
-                        .add_guard(key, bound)?,
+                        .add_guard(key, guard)?,
                 }
                 Ok(None)
             }
@@ -1057,8 +1051,8 @@ impl State {
             self.apply_base(&key, op)?;
         }
         let base = self.base.as_mut().ok_or_else(closed)?;
-        for (key, bound) in layer.guards {
-            base.add_guard(&key, bound)?;
+        for (key, guard) in layer.guards {
+            base.add_guard(&key, guard)?;
         }
         Ok(())
     }

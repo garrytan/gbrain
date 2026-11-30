@@ -83,7 +83,7 @@ use crate::commit_log::{
 };
 use crate::counter_op::CounterOp;
 use crate::error::{Result, STORE_CLOSED, STORE_CORRUPT, StoreError, TIMEOUT, WRITE_CONFLICT};
-use crate::kv::{CounterCheck, IdRange, KeyWaitGuard, Kv, KvRead, KvWrite};
+use crate::kv::{CounterCheck, CounterGuard, IdRange, KeyWaitGuard, Kv, KvRead, KvWrite};
 use crate::redb_kv::{RedbKv, reject_reserved};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -618,8 +618,8 @@ enum Msg {
 struct Request {
     snapshot: u64,
     reads: Vec<(Vec<u8>, Vec<u8>)>,
-    /// Commit-time checks: the latest committed value of the key must be <= the bound.
-    guards: Vec<(Vec<u8>, i64)>,
+    /// Commit-time checks: the latest committed value of the key must pass the guard.
+    guards: Vec<(Vec<u8>, CounterGuard)>,
     /// The transaction read the commit sequence (`KvWrite::observe_sequence`): any commit accepted
     /// after its snapshot refuses it.
     observes_sequence: bool,
@@ -962,9 +962,9 @@ impl Pipeline {
         if req.observes_sequence && (req.snapshot < self.version || !resolved.is_empty()) {
             return Err(conflict(&[]));
         }
-        for (key, bound) in &req.guards {
+        for (key, guard) in &req.guards {
             let current = self.current(key, resolved, latest)?;
-            if decode_i64(current.as_deref())? > *bound {
+            if !guard.holds(decode_i64(current.as_deref())?) {
                 return Err(conflict(key));
             }
         }
@@ -1410,7 +1410,7 @@ struct OccTxn {
     registered: u64,
     reads: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
     writes: BTreeMap<Vec<u8>, Op>,
-    guards: Vec<(Vec<u8>, i64)>,
+    guards: Vec<(Vec<u8>, CounterGuard)>,
     /// Set by `observe_sequence` (see `Request::observes_sequence`).
     observes_sequence: std::cell::Cell<bool>,
     meta: CommitMeta,
@@ -1792,11 +1792,13 @@ impl KvWrite for OccTxn {
     }
 
     fn counter_below(&mut self, key: &[u8], cap: i64) -> Result<Option<i64>> {
-        match self.counter_check(key, cap)? {
+        match self.counter_check(key, &CounterOp::add(0), cap)? {
             CounterCheck::Refused(value) => Ok(Some(value)),
-            CounterCheck::Admitted { bound } => {
+            CounterCheck::Admitted { guard } => {
                 // Accepted: commit only checks that the latest value still passes.
-                self.add_guard(key, bound)?;
+                if let Some(guard) = guard {
+                    self.add_guard(key, guard)?;
+                }
                 Ok(None)
             }
         }
@@ -1807,28 +1809,35 @@ impl KvWrite for OccTxn {
         self.wait_deadline = deadline;
     }
 
-    fn counter_check(&mut self, key: &[u8], cap: i64) -> Result<CounterCheck> {
-        let shift = match self.writes.get(key) {
-            None => Some(0),
-            Some(Op::Add(d)) => Some(*d),
-            // The value after it passes exactly when the value before plus a shift does, unless its
-            // floor (a removed record reads as zero) alone keeps it at the cap.
-            Some(Op::AddOrRemove(c)) => c.below_shift(cap),
-            Some(_) => None,
-        };
-        let pending = match shift {
-            Some(d) => d,
-            None => {
-                // A key this transaction set outright, or held at the cap by a floor: a plain
-                // read decides.
+    fn counter_check(&mut self, key: &[u8], then: &CounterOp, cap: i64) -> Result<CounterCheck> {
+        let own = match self.writes.get(key) {
+            None => CounterOp::add(0),
+            Some(Op::Add(d)) => CounterOp::add(*d),
+            Some(Op::AddOrRemove(c)) => c.clone(),
+            Some(Op::Put(_) | Op::Delete) => {
+                // A key this transaction set outright: its own value decides, with no read.
                 let value = decode_i64(self.get(key)?.as_deref())?;
-                return Ok(if value >= cap {
-                    CounterCheck::Refused(value)
+                let after = then.apply(value).unwrap_or(0);
+                return Ok(if after >= cap {
+                    CounterCheck::Refused(after)
                 } else {
-                    CounterCheck::Admitted { bound: i64::MAX }
+                    CounterCheck::Admitted { guard: None }
+                });
+            }
+            Some(Op::Max(_) | Op::AddBe(_)) => {
+                // Another counter encoding at the key: after the same wait, a plain read decides.
+                self.wait_lock(key)?;
+                let value = decode_i64(self.get(key)?.as_deref())?;
+                let after = then.apply(value).unwrap_or(0);
+                return Ok(if after >= cap {
+                    CounterCheck::Refused(after)
+                } else {
+                    CounterCheck::Admitted { guard: None }
                 });
             }
         };
+        // Everything this write and the caller put on the key, as one exact operation.
+        let op = own.then(then);
         // A retried transaction that holds the key read it: this transaction waits until that
         // one commits, so its add cannot make the holder lose again, and it does not take the key
         // itself, so the writers behind it do not queue for it one by one.
@@ -1843,11 +1852,7 @@ impl KvWrite for OccTxn {
             }
         };
         // The value this write leaves on it, exactly (adds wrap, as at commit).
-        let after = match self.writes.get(key) {
-            Some(Op::Add(d)) => seen.wrapping_add(*d),
-            Some(Op::AddOrRemove(c)) => c.apply(seen).unwrap_or(0),
-            _ => seen,
-        };
+        let after = op.apply(seen).unwrap_or(0);
         if after >= cap {
             if waited {
                 // The holder changed the key after this snapshot: the refusal would fail at
@@ -1859,19 +1864,10 @@ impl KvWrite for OccTxn {
             self.record(key.to_vec(), key_successor(key));
             return Ok(CounterCheck::Refused(after));
         }
-        // Commit checks the latest value against a bound only where the shift gives this decision
-        // without wrapping; elsewhere the admission is a read of the value like any other.
-        let bound = cap
-            .checked_sub(1)
-            .and_then(|c| c.checked_sub(pending))
-            .filter(|_| seen.checked_add(pending).is_some_and(|t| t < cap));
-        match bound {
-            Some(bound) => Ok(CounterCheck::Admitted { bound }),
-            None => {
-                self.record(key.to_vec(), key_successor(key));
-                Ok(CounterCheck::Admitted { bound: i64::MAX })
-            }
-        }
+        // Commit applies the same operation to the latest value and checks it again.
+        Ok(CounterCheck::Admitted {
+            guard: Some(CounterGuard { op, cap }),
+        })
     }
 
     fn snapshot_sequence(&self) -> Option<u64> {
@@ -1911,10 +1907,8 @@ impl KvWrite for OccTxn {
         Ok(true)
     }
 
-    fn add_guard(&mut self, key: &[u8], bound: i64) -> Result<()> {
-        if bound != i64::MAX {
-            self.guards.push((key.to_vec(), bound));
-        }
+    fn add_guard(&mut self, key: &[u8], guard: CounterGuard) -> Result<()> {
+        self.guards.push((key.to_vec(), guard));
         Ok(())
     }
 

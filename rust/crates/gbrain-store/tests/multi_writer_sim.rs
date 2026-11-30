@@ -57,7 +57,7 @@ use gbrain_sim::seed::seeds;
 use gbrain_sim::{CrashMode, Cx, FaultPlan, Scheduler, SimDisk, SimFile, SimRng, Step, Task};
 use gbrain_store::commit_log::{self, CommitPosition, LogOp};
 use gbrain_store::error::WRITE_CONFLICT;
-use gbrain_store::kv::CounterCheck;
+use gbrain_store::kv::{CounterCheck, CounterGuard, CounterOp};
 use gbrain_store::occ_kv::OccKv;
 use gbrain_store::redb_kv::RedbKv;
 use gbrain_store::{Env, FileBackend, Kv, KvWrite, Store, StoreError};
@@ -1369,9 +1369,14 @@ impl KvWrite for RecWrite {
         self.blind(key);
         self.inner.counter_below(key, cap)
     }
-    fn counter_check(&mut self, key: &[u8], cap: i64) -> Result<CounterCheck, StoreError> {
+    fn counter_check(
+        &mut self,
+        key: &[u8],
+        then: &CounterOp,
+        cap: i64,
+    ) -> Result<CounterCheck, StoreError> {
         self.blind(key);
-        self.inner.counter_check(key, cap)
+        self.inner.counter_check(key, then, cap)
     }
     fn snapshot_sequence(&self) -> Option<u64> {
         self.inner.snapshot_sequence()
@@ -1386,9 +1391,9 @@ impl KvWrite for RecWrite {
         }
         Ok(moved)
     }
-    fn add_guard(&mut self, key: &[u8], bound: i64) -> Result<(), StoreError> {
+    fn add_guard(&mut self, key: &[u8], guard: CounterGuard) -> Result<(), StoreError> {
         self.blind(key);
-        self.inner.add_guard(key, bound)
+        self.inner.add_guard(key, guard)
     }
 }
 

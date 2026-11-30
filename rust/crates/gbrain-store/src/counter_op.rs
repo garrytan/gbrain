@@ -8,7 +8,7 @@
 /// record when the value is zero or less (a removed record reads as zero). An add is merged into
 /// the call after it, which is exact, so every call but the last removes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CounterOp {
+pub struct CounterOp {
     steps: Vec<(i64, bool)>,
 }
 
@@ -51,31 +51,6 @@ impl CounterOp {
         value
     }
 
-    /// For an admission below `cap`: the delta `d` such that the counter after this operation is
-    /// below `cap` when the value before it plus `d` is (a removed record counts as zero), so it
-    /// can be admitted without a read. The operation is `max(value + d, floor)` while no add
-    /// wraps; `None` when the floor alone keeps it at or above `cap`, or when working out `d` or
-    /// the floor would wrap: then the value decides, and a read is needed. The caller checks the
-    /// shifted value without wrapping too (`counter_check`).
-    pub(crate) fn below_shift(&self, cap: i64) -> Option<i64> {
-        let mut add = 0i64;
-        let mut floor: Option<i64> = None;
-        for &(delta, remove) in &self.steps {
-            add = add.checked_add(delta)?;
-            floor = match floor {
-                Some(m) => Some(m.checked_add(delta)?),
-                None => None,
-            };
-            if remove {
-                floor = Some(floor.map_or(0, |m| m.max(0)));
-            }
-        }
-        match floor {
-            Some(m) if m >= cap => None,
-            _ => Some(add),
-        }
-    }
-
     /// The same update as calls of `add_i64` (`Ok`) and `add_i64_or_remove` (`Err`), in order.
     pub(crate) fn calls(&self) -> Vec<std::result::Result<i64, i64>> {
         self.steps
@@ -106,7 +81,7 @@ mod tests {
         out
     }
 
-    /// Composition, the admission shift and the call form agree with the operations one at a time,
+    /// Composition and the call form agree with the operations one at a time,
     /// for every triple of small adds and add-or-removes on every small start.
     #[test]
     fn combined_operations_match_the_operations_one_at_a_time() {
@@ -128,18 +103,6 @@ mod tests {
                             };
                         }
                         assert_eq!(by_calls, want, "calls: {start} {combined:?}");
-                        for cap in -2..=3 {
-                            let seen = want.unwrap_or(0);
-                            if let Some(d) = combined.below_shift(cap) {
-                                assert_eq!(
-                                    start + d < cap,
-                                    seen < cap,
-                                    "{start} {combined:?} {cap}"
-                                );
-                            } else {
-                                assert!(seen >= cap, "{start} {combined:?} {cap}");
-                            }
-                        }
                     }
                 }
             }

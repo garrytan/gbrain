@@ -149,18 +149,20 @@ pub trait KvWrite: KvRead + Send {
         Ok((value >= cap).then_some(value))
     }
 
-    /// [`KvWrite::counter_below`] without keeping the commit-time check: a refusal is a recorded read, as
-    /// there; an admission returns the bound the latest committed value must stay at or under for it to
-    /// hold, and the caller hands that bound back with [`KvWrite::add_guard`] when the admission is kept.
-    /// Only an optimistic explicit transaction's statement layers use it (`transactions.rs`): a layer that
-    /// is dropped must leave no check behind. A store that holds its writer needs no check, so the default
-    /// bound is `i64::MAX`.
-    fn counter_check(&mut self, key: &[u8], cap: i64) -> Result<CounterCheck> {
+    /// [`KvWrite::counter_below`] on the value this write leaves on `key` with `then` applied after
+    /// it (a caller's own pending counter updates), without keeping the commit-time check: a refusal
+    /// is a recorded read, as there, and gives that value; an admission returns the check the latest
+    /// committed value must pass for it to hold, and the caller hands it back with
+    /// [`KvWrite::add_guard`] when the admission is kept. Only an optimistic explicit transaction's
+    /// statement layers use it (`transactions.rs`): a layer that is dropped must leave no check
+    /// behind. A store that holds its writer needs no check, so the default keeps none.
+    fn counter_check(&mut self, key: &[u8], then: &CounterOp, cap: i64) -> Result<CounterCheck> {
         let value = decode_i64(self.get(key)?)?;
-        Ok(if value >= cap {
-            CounterCheck::Refused(value)
+        let after = then.apply(value).unwrap_or(0);
+        Ok(if after >= cap {
+            CounterCheck::Refused(after)
         } else {
-            CounterCheck::Admitted { bound: i64::MAX }
+            CounterCheck::Admitted { guard: None }
         })
     }
 
@@ -184,20 +186,40 @@ pub trait KvWrite: KvRead + Send {
     }
 
     /// Keeps a commit-time check from [`KvWrite::counter_check`]: the commit fails with `write_conflict`
-    /// when the latest committed value of `key` is above `bound`. A store that holds its writer ignores it.
-    fn add_guard(&mut self, key: &[u8], bound: i64) -> Result<()> {
-        let _ = (key, bound);
+    /// unless the latest committed value of `key` passes `guard`. A store that holds its writer ignores it.
+    fn add_guard(&mut self, key: &[u8], guard: CounterGuard) -> Result<()> {
+        let _ = (key, guard);
         Ok(())
     }
 }
 
+pub use crate::counter_op::CounterOp;
+
 /// What [`KvWrite::counter_check`] decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CounterCheck {
-    /// The counter is at or over the cap; the value seen.
+    /// The counter is at or over the cap; the value it was decided on.
     Refused(i64),
-    /// Under the cap; the commit-time bound to keep with [`KvWrite::add_guard`].
-    Admitted { bound: i64 },
+    /// Under the cap; the commit-time check to keep with [`KvWrite::add_guard`] (`None`: the
+    /// decision cannot go stale).
+    Admitted { guard: Option<CounterGuard> },
+}
+
+/// The commit-time check of a kept admission: the commit fails with `write_conflict` unless the
+/// counter's latest committed value (earlier writes of the same batch included), with `op`
+/// applied, is still below `cap`. `op` is the admitted write's own counter updates at the time of
+/// the admission, so the check is exact for every value, wrapping adds included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CounterGuard {
+    pub(crate) op: CounterOp,
+    pub(crate) cap: i64,
+}
+
+impl CounterGuard {
+    /// True when the admission still holds on `value`.
+    pub(crate) fn holds(&self, value: i64) -> bool {
+        self.op.apply(value).unwrap_or(0) < self.cap
+    }
 }
 
 /// The counter under `key` (8-byte little-endian i64, 0 when absent).
