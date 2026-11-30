@@ -177,9 +177,10 @@ What moves the pending records into the postings depends on the store (`lib.rs` 
   posting keys holds its pending value: its full forward record is put and its pending record dropped
   (`drop_pending`). A retirement that costs more than the whole budget runs in a step that put no key, so no record
   waits forever. The step writes the cursor record in the same commit: after the last key it visited, or deleted
-  when the walk took every entry. A full fold and a rebuild delete it too, and a document that loses the term of the
-  posting key it holds deletes it, so no removed text stays in it; an edit that keeps that term keeps the record, so
-  repeated edits of one document never send the walk back to its start. Because the cursor
+  when the walk took every entry. A full fold and a rebuild delete it too. A document that loses the term of the posting key
+  it holds moves it back to the largest pending posting key before it (deleted when there is none), so no removed text
+  stays in it and the next step starts at the next live entry; an edit that keeps that term keeps the record. Repeated
+  edits of one document, even ones that replace every word, never send the walk back to its start. Because the cursor
   is a record, a process that opens the brain for each save goes on where the last one stopped. The `Store` keeps a
   decode cache and the waiting retirements (`PrefoldHint`); the cache is checked byte for byte against the records
   the write reads, each waiting retirement is checked against the record before it runs, and both are dropped when

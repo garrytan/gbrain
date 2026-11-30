@@ -161,17 +161,19 @@ pub(super) fn stage(
         || (limit.is_some() && encoded.len() > STAGE_MAX_BYTES)
         || folded.iter().any(|(k, t)| !kept.contains(&(*k, &t[..])))
     {
-        forget_cursor_of(w, doc, &kept)?;
+        let dropped = forget_cursor_of(w, doc, &kept)?;
         clear_prefolded(w, &folded, pending, doc, &kept)?;
         replace_postings(w, forward, doc, new)?;
-        return drop_pending(w, pending);
+        drop_pending(w, pending)?;
+        return resume_cursor_before(w, dropped);
     }
     match w.get(pending)? {
         Some(bytes) => {
             if decode(&bytes)? != new {
-                forget_cursor_of(w, doc, &kept)?;
+                let dropped = forget_cursor_of(w, doc, &kept)?;
                 clear_prefolded(w, &folded, pending, doc, &kept)?;
                 w.put(pending, &encoded)?;
+                resume_cursor_before(w, dropped)?;
             }
         }
         None => {
@@ -192,17 +194,17 @@ pub(super) fn stage(
 
 /// Deletes the pre-fold's cursor record (`prefold.rs`) when it holds a posting key of `doc` whose
 /// term the document's next postings (`kept`) drop, so a document that loses a term keeps none
-/// of it in that record either; the next step starts at the first pending entry. An edit that
-/// keeps the cursor's term (added words, moved words) keeps the record, so repeated edits of one
-/// document never send the walk back to its start.
+/// of it in that record either, and returns the deleted key for [`resume_cursor_before`]. An
+/// edit that keeps the cursor's term (added words, moved words) keeps the record, so repeated
+/// edits of one document never send the walk back to its start.
 fn forget_cursor_of(
     w: &mut dyn KvWrite,
     doc: &[u8],
     kept: &std::collections::BTreeSet<(u8, &[u8])>,
-) -> Result<()> {
+) -> Result<Option<Vec<u8>>> {
     let key = keys::keyword_prefold_cursor();
     let Some(at) = w.get(&key)? else {
-        return Ok(());
+        return Ok(None);
     };
     let ours = match (super::index::record_doc(&at), super::index::doc_of(doc)) {
         (Some((chunk, of)), Some(this)) => chunk == (doc.len() == 12) && of == this,
@@ -215,8 +217,63 @@ fn forget_cursor_of(
     });
     if ours && !term.is_some_and(|t| kept.contains(&t)) {
         w.delete(&key)?;
+        return Ok(Some(at));
     }
-    Ok(())
+    Ok(None)
+}
+
+/// After the write that made [`forget_cursor_of`] delete the cursor record at `dropped`, puts the
+/// record back at the largest posting key a pending record holds that sorts before `dropped`, so
+/// the next step starts at the first live entry after the dropped one, as it would have. The new
+/// key is a pending document's live text, never the dropped term. With no such key the record
+/// stays deleted, and the next step starts at the first entry, which is that same entry.
+fn resume_cursor_before(w: &mut dyn KvWrite, dropped: Option<Vec<u8>>) -> Result<()> {
+    let Some(dropped) = dropped else {
+        return Ok(());
+    };
+    let mut best: Option<Vec<u8>> = None;
+    let mut failed = None;
+    let mut key = Vec::new();
+    for kind in [KW_CHUNK_PENDING, KW_PAGE_PENDING] {
+        scan_prefix(&*w, &[keys::TRIGRAM, kind], false, &mut |k, v| {
+            // A pending key: tag, kind, the document.
+            let doc = &k[2..];
+            let mut at = 0;
+            while at < v.len() {
+                let posting = (|| {
+                    let kind = take(v, &mut at, 1)?[0];
+                    let len = take_u16(v, &mut at)?;
+                    let term = take(v, &mut at, len)?;
+                    let vlen = take_u16(v, &mut at)?;
+                    take(v, &mut at, vlen)?;
+                    Ok::<_, StoreError>((kind, term))
+                })();
+                let (kind, term) = match posting {
+                    Ok(p) => p,
+                    Err(e) => {
+                        failed = Some(e);
+                        return false;
+                    }
+                };
+                key.clear();
+                key.extend_from_slice(&[keys::TRIGRAM, kind]);
+                key.extend_from_slice(&(term.len() as u16).to_be_bytes());
+                key.extend_from_slice(term);
+                key.extend_from_slice(doc);
+                if key < dropped && best.as_ref().is_none_or(|b| key > *b) {
+                    best = Some(key.clone());
+                }
+            }
+            true
+        })?;
+        if let Some(e) = failed.take() {
+            return Err(e);
+        }
+    }
+    match best {
+        Some(at) => w.put(&keys::keyword_prefold_cursor(), &at),
+        None => Ok(()),
+    }
 }
 
 /// Deletes the posting keys the pre-fold wrote for the document's pending terms (`prefold.rs`)

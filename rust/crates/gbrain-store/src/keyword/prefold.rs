@@ -28,10 +28,13 @@
 //! record of its own (`R 0x0A`, [`keys::keyword_prefold_cursor`]) that each step reads and writes
 //! in its write's commit, so a process that opens the brain for one save (each CLI command) goes
 //! on where the last process left the walk, and a rolled-back step takes its cursor back with it.
-//! A walk that took every entry deletes the record; so do a full fold, a rebuild, and a document
-//! that loses the term of the posting key the record holds (`pending::stage`), so no removed text
-//! stays in it. An edit that keeps that term keeps the record, so repeated edits of one document
-//! never send the walk back to its start.
+//! A walk that took every entry deletes the record; so do a full fold and a rebuild. A document
+//! that loses the term of the posting key the record holds (`pending::stage`) moves the record
+//! back to the largest pending posting key before it, so no removed text stays in it and the next
+//! step starts at the next live entry; deleted only when no pending key sorts before it, which
+//! starts the walk at that same entry. An edit that keeps that term keeps the record. Either way
+//! repeated edits of one document, even ones that replace every word, never send the walk back to
+//! its start.
 //!
 //! Why one walk of every pending key in key order: a fold puts the keys of many documents in key
 //! order, so neighbouring keys share leaves. Taking documents one at a time spread about 240 keys
