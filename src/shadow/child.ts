@@ -216,6 +216,8 @@ export async function scoreWithReruns(env: RecallEnv, event: ReadEvent, args: un
 /** The result of opening the Rust store: the engine, or why there is none (`unavailable`), and whether the open gave up waiting. */
 interface OpenedStore {
   engine: ShadowEngine | null; unavailable: Classification | null; openTimedOut: boolean;
+  /** True when the store admission refused the open (busy, seed changed, store or seed absent): this child then names no evidence epoch. */
+  refused: boolean;
   /** True once a takeover was refused because the seed changed since the first open: no later open can succeed in this child. */
   seedChanged: () => boolean;
 }
@@ -226,8 +228,8 @@ async function openRustStore(
   deleted: () => boolean, recordRustError: (where: string, error: unknown) => void, startSeedId: string | null,
 ): Promise<OpenedStore> {
   const never = (): boolean => false;
-  if (!load.ok) return { engine: null, unavailable: { outcome: 'addon_unavailable', reason: `${load.code}:${load.reason}` }, openTimedOut: false, seedChanged: never };
-  if (deleted()) return { engine: null, unavailable: { outcome: 'error', reason: 'shadow_dir_deleted' }, openTimedOut: false, seedChanged: never };
+  if (!load.ok) return { engine: null, unavailable: { outcome: 'addon_unavailable', reason: `${load.code}:${load.reason}` }, openTimedOut: false, refused: false, seedChanged: never };
+  if (deleted()) return { engine: null, unavailable: { outcome: 'error', reason: 'shadow_dir_deleted' }, openTimedOut: false, refused: false, seedChanged: never };
   let engine: ShadowEngine | null = null;
   let openTimedOut = false;
   // Every open that can take ownership, this first one and a takeover later, runs under the store admission lock and the seed check.
@@ -256,7 +258,7 @@ async function openRustStore(
       rmSync(shadowDir, { recursive: true, force: true });
       throw Object.assign(new Error('shadow directory deleted while opening'), { code: 'shadow_dir_deleted' });
     }
-    return { engine, unavailable: null, openTimedOut, seedChanged: guard.changed };
+    return { engine, unavailable: null, openTimedOut, refused: false, seedChanged: guard.changed };
   } catch (error) {
     recordRustError('open', error);
     // A lock that stayed held is not a verdict on the store, and a seed that changed while the store opened is one a new child
@@ -265,9 +267,11 @@ async function openRustStore(
     // (its progress file exists): the new seed may be back for the next child. With no reseed the brain was never seeded, so
     // the child stays up with no engine, keeps heartbeating and answers `unavailable`.
     const code = (error as { code?: unknown } | null)?.code;
+    const absent = code === 'store_absent' || code === 'seed_absent';
     if (code === 'store_admission_busy' || code === 'seed_changed') openTimedOut = true;
-    else if ((code === 'store_absent' || code === 'seed_absent') && existsSync(journalPath(shadowDir))) openTimedOut = true;
-    return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, seedChanged: guard.changed };
+    else if (absent && existsSync(journalPath(shadowDir))) openTimedOut = true;
+    const refused = code === 'store_admission_busy' || code === 'seed_changed' || absent;
+    return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, refused, seedChanged: guard.changed };
   }
 }
 
@@ -288,16 +292,17 @@ function createWedgeWatch(pending: () => Promise<unknown>, track: (chain: Promis
  * child is the owner of the Rust store: a client of another process's owner reads answers from an addon whose digest
  * the owner handshake does not carry, so it cannot name an epoch and its rows and counts carry none (fail closed).
  * Without a seed or a writable manifest there is no epoch either. The role is checked on every use, so a client that
- * takes over opens (or joins) the epoch for its own addon from then on.
+ * takes over opens (or joins) the epoch for its own addon from then on. A child whose store admission was refused (`barred`) is
+ * no owner of the seed it read, so it never publishes or replaces a manifest.
  */
 function childEpoch(
   shadowDir: string, deps: ShadowChildDeps, load: Awaited<ReturnType<RustEngineAddonLoaderFn>>,
-  deleted: () => boolean, isClient: () => boolean, now: () => number, seed: SeedRecord | null,
+  deleted: () => boolean, barred: () => boolean, now: () => number, seed: SeedRecord | null,
 ): () => EpochManifest | null {
   let epoch: EpochManifest | null = null;
   let epochTried = false;
   return () => {
-    if (isClient()) return null;
+    if (barred()) return null;
     if (!epochTried) {
       epochTried = true;
       if (seed && !deleted()) { // a deleted shadow directory must not be recreated by the manifest
@@ -348,16 +353,16 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const deleted = (): boolean => !existsSync(shadowDir) || (hadState && !existsSync(shadowStatePath(shadowDir)));
   const isClient = (): boolean => (engine as { ownerRole?: string | null } | null)?.ownerRole === 'client';
   // Read once: the evidence epoch names this seed, and the store's first admission must find the same one.
-  const startSeed = readSeedRecord(shadowDir);
-  const epochNow = childEpoch(shadowDir, deps, load, deleted, isClient, now, startSeed);
+  const startSeed = readSeedRecord(shadowDir); let refused = false; // refused: the store admission refused this child, so it names no evidence epoch
+  const epochNow = childEpoch(shadowDir, deps, load, deleted, () => isClient() || refused, now, startSeed);
   const curEpoch = (): string | null => epochNow()?.epoch_id ?? null;
   const recordRustError = internalErrorRecorder(shadowDir, () => epochNow()?.epoch_id ?? null, now);
   const opened = await openRustStore(shadowDir, deps, load, deleted, recordRustError, startSeed?.seed_id ?? null);
   engine = opened.engine;
   unavailable = opened.unavailable;
-  openTimedOut = opened.openTimedOut;
+  openTimedOut = opened.openTimedOut; refused = opened.refused;
 
-  epochNow(); // the role is known now: an owner (or a child with no engine) opens its epoch before the first row
+  epochNow(); // the role is known now: an owner (or a child whose store did not open for another reason) opens its epoch before the first row
 
   // The follower (apply lines and reconcile calls) works on the same Rust store; it exists once the engine is open.
   const rustEngine = engine as unknown as { storeFor?: (member: string) => Promise<FollowStore>; ownerRole?: string | null } | null;

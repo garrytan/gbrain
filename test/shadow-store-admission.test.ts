@@ -21,6 +21,7 @@ import { runEngineShadow } from '../src/commands/engine-shadow.ts';
 import { takeDrillLockForDelete, takeDrillLockForSeed } from '../src/shadow/drill.ts';
 import * as fileLock from '../src/shadow/file-lock.ts';
 import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
+import { epochPath } from '../src/shadow/evidence-epoch.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { journalPath } from '../src/shadow/reseed-state.ts';
 import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
@@ -371,6 +372,35 @@ describe('the shadow child opens the store only through admission', () => {
     input.end();
     await done;
   });
+
+  // The evidence manifest belongs to the seed's owner. A child refused admission names no epoch, so it never replaces the manifest.
+  test('a child refused with seed_changed leaves the evidence manifest of the new seed byte for byte as it was', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('new'));
+    const first = await openOnce(dir); // the owner of the new seed publishes its manifest
+    expect(first.opened).toBe(1);
+    const manifest = readFileSync(epochPath(dir), 'utf8');
+    writeSeedRecord(dir, seedRecord('old')); // a child that read the old seed starts now
+    let refusal: unknown = null;
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, writeControl: () => {}, ...BASE,
+      openEngine: (_addon, _path, admit) => ({
+        async connect() {
+          writeSeedRecord(dir, seedRecord('new')); // the reseed finishes before this child's open is admitted
+          try { (await admit())(); refusal = 'none'; } catch (e) { refusal = (e as { code?: string }).code; throw e; }
+        },
+        async disconnect() {},
+      }) as never,
+    });
+    await waitUntil(() => refusal !== null);
+    expect(refusal).toBe('seed_changed');
+    input.end();
+    await done;
+    expect(readFileSync(epochPath(dir), 'utf8')).toBe(manifest);
+  });
+
 });
 
 real('the shadow child with the real addon', () => {
