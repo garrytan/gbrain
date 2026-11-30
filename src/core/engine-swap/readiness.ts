@@ -363,8 +363,12 @@ function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check 
     const min = effectiveShadowMin(policy, now);
     const bar = writeBar(history, min.required ? min.days : DEFAULT_SHADOW_MIN_DAYS, now);
     // Lines an earlier counter wrote may undercount W (it missed the warm transaction's writes), and a low W lowers the bar: no evidence until they leave the window.
+    // A known unexplained difference still fails: only the bar is untrusted, not the comparisons.
+    const untrusted = (detail: string): Check => (unexplained > 0
+      ? { state: 'fail', detail: `${unexplained} unexplained differences; the write bar is not judged: ${detail.replace(/^no evidence: /, '')}` }
+      : { state: 'missing', detail });
     if (bar.unmarked_in_window > 0) {
-      return { state: 'missing', detail: `no evidence: ${bar.unmarked_in_window} write-count line(s) in the ${bar.window_days}-day window came from an earlier gbrain write counter that could undercount, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once those lines are older than the window` };
+      return untrusted(`no evidence: ${bar.unmarked_in_window} write-count line(s) in the ${bar.window_days}-day window came from an earlier gbrain write counter that could undercount, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once those lines are older than the window`);
     }
     // A process of that earlier build that writes only in the warm transaction leaves no line at all, but the writer evidence still sees it write.
     const oldWriter = r.peek<string | null>('eligibility.old_counter_last_seen');
@@ -372,7 +376,7 @@ function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check 
     const firstAt = history.first_seen ? Date.parse(history.first_seen) : Number.NaN;
     const windowStart = Date.parse(new Date(now.getTime() - (bar.window_days - 1) * 86_400_000).toISOString().slice(0, 10));
     if (Number.isFinite(oldAt) && oldAt >= windowStart && !(oldAt < firstAt)) {
-      return { state: 'missing', detail: `no evidence: a gbrain process of an earlier build, whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window` };
+      return untrusted(`no evidence: a gbrain process of an earlier build, whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
     }
     const how = describeWriteBar(bar);
     const fails: string[] = [];

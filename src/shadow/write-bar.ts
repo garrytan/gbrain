@@ -74,17 +74,20 @@ export function readQualifyingWrites(shadowDir: string, now: Date = new Date()):
   const out: QualifyingWrites = { by_day: {}, first_seen: null, in_transaction_by_day: {}, unmarked_by_day: {} };
   if (!existsSync(dir)) return out;
   const oldest = new Date(now.getTime() - (WRITE_HISTORY_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
-  const all: WriteUsageLine[] = [];
+  // Only the window's lines are kept; an older line only moves `first_seen`.
+  const recent: WriteUsageLine[] = [];
   for (const name of readdirSync(dir).sort()) {
     if (!name.endsWith('.jsonl')) continue;
     const lines = readJsonlStrict<WriteUsageLine>(join(dir, name));
     if (lines === null) return null;
-    for (const l of lines) if (l && typeof l.ts === 'string' && l.ops && typeof l.ops === 'object') all.push(l);
+    for (const l of lines) {
+      if (!l || typeof l.ts !== 'string' || !l.ops || typeof l.ops !== 'object') continue;
+      if (l.meter === WRITE_METER && (out.first_seen === null || l.ts < out.first_seen)) out.first_seen = l.ts;
+      if (l.ts.slice(0, 10) >= oldest) recent.push(l);
+    }
   }
-  for (const l of all) if (l.meter === WRITE_METER && (out.first_seen === null || l.ts < out.first_seen)) out.first_seen = l.ts;
-  for (const l of all) {
+  for (const l of recent) {
     const day = l.ts.slice(0, 10);
-    if (day < oldest) continue;
     if (l.meter !== WRITE_METER) {
       // Before the first marked line an unmarked line is history this counter replaced; at or after it, an older process is still counting.
       if (out.first_seen === null || l.ts >= out.first_seen) out.unmarked_by_day![day] = (out.unmarked_by_day![day] ?? 0) + 1;

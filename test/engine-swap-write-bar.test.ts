@@ -243,6 +243,21 @@ describe('the warm single-write transaction counts its writes on the meter', () 
     expect(log).toEqual(['putPage']);
   });
 
+  test('a class sink counts on itself, with its own receiver, inside the warm transaction too', async () => {
+    class CountingSink implements ShadowSink {
+      readonly counters = {} as never;
+      count = 0;
+      offer(): void { /* reads are not the subject here */ }
+      active(): boolean { return true; }
+      noteWrite(): void { this.count++; }
+    }
+    const sink = new CountingSink();
+    const wrapped = wrapShadowEngine(laneStub([]), sink, { sampleRate: 0 });
+    await wrapped.putPage('direct', {} as never);
+    await inLane(wrapped, async (t) => { await t.putPage('warm', {} as never); });
+    expect(sink.count).toBe(2);
+  });
+
   test('a sink that does not count writes leaves the reserved connection unwrapped', async () => {
     const conn = { transaction: async () => undefined };
     const stub = { kind: 'postgres', withReservedConnection: async (cb: (c: unknown) => unknown) => cb(conn) } as unknown as BrainEngine;
@@ -289,6 +304,18 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
     expect(criterion5(status(h, 840), NOW).state).toBe('pass');
   });
 
+  test('a marked line older than the window still sets first_seen, and its counts stay out of W', () => {
+    const dir = fresh();
+    appendWriteUsage(dir, { ts: daysAgo(30), epoch_id: 'e0', ops: ops(500) });
+    unmarked(dir, daysAgo(20), 9); // older than the window and after the first marked line: out of the window, so not counted
+    appendWriteUsage(dir, { ts: daysAgo(1), epoch_id: 'e1', ops: ops(7) });
+    const h = readQualifyingWrites(dir, NOW)!;
+    expect(h.first_seen).toBe(daysAgo(30));
+    expect(h.by_day).toEqual({ [daysAgo(1).slice(0, 10)]: 7 });
+    expect(h.unmarked_by_day).toEqual({});
+    expect(writeBar(h, 14, NOW)).toMatchObject({ covered_days: 14, writes_in_window: 7 });
+  });
+
   test('an unmarked line after a marked one holds criterion 5 missing until it leaves the window', () => {
     const dir = fresh();
     for (let n = 6; n >= 0; n--) appendWriteUsage(dir, { ts: daysAgo(n), epoch_id: 'e1', ops: ops(100) });
@@ -333,6 +360,16 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
       const h = readQualifyingWrites(fresh(), NOW)!;
       expect(h.first_seen).toBeNull();
       expect(criterion5(withOld(h, 5000, daysAgo(0, 9)), NOW).state).toBe('missing');
+    });
+
+    test('a known unexplained difference still fails while the bar is untrusted', () => {
+      const h = sparse();
+      const known = withOld(h, 100, daysAgo(1, 9));
+      known.write_comparisons!.unexplained_difference = 1;
+      const row = criterion5(known, NOW);
+      expect(row.state).toBe('fail');
+      expect(row.detail).toContain('1 unexplained differences; the write bar is not judged');
+      expect(row.detail).toContain('earlier build');
     });
 
     test('the check opens once that time is older than the window', () => {
