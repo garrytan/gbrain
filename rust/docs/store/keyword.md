@@ -90,9 +90,20 @@ engine serves no source delete yet, so a page is deleted by `deletePage`, `delet
 state the SQL member reads from the triggers, the marks and the catalog. No trigger is ever missing: the store marks in
 code on every delete path, so `ensure` has nothing to create. It never writes the SQL `*` marks itself (`unguarded`, a delete
 trigger was missing; `row_security`, a delete by a login whose reads row-level security limits), so `closed` and
-`rowSecurity` are false unless the shadow seed carried one from the primary (`seed.md`, `owner_only_marks`). The seed
-also records any mark it drops (a fact, take or timeline row), so `held` turns on with it. `held` is true while the brain holds an owner-only source or a mark; SQL's held flag also
-stays set after the last owner-only source is turned off with nothing deleted, which no doctor message prints. The
+`rowSecurity` are false unless the shadow seed copied a global mark from the primary (`seed.md`, `owner_only_marks`: they
+are kept as `M owner_only_mark/global/<name>`; `closed` is any global mark but `row_security`). `held` is true while
+the brain holds an owner-only source or a mark, and stays true once it has: like SQL's flag, a sticky
+`M owner_only_mark/held` record is written wherever SQL's trigger sets it (a source write, a whole config replacement
+included, whose config is owner-only, a mark) and nothing removes it. A seed takes the record from the primary's catalog
+flag only (`seed.md`). A store with no `M owner_only_native` marker counts as an older build's, whose source writers did
+not hold: the first open of this build that can write holds it when any source is owner-only (`seed.md`). A store seeded by older code reports `closed` and `held` as true until it is reseeded, and its
+read guard is on.
+
+Any global mark (`unguarded`, `row_security` or a name this build does not know), or a seeded store without the
+`M owner_only_mirror` record, closes lineage for every read, as SQL's `gbrain_owner_only_read_mode()` returns `closed`
+for any `'*'` mark: every concept and question counts as owner-only lineage, whatever its provenance. The closure
+is for reads only: a delete decides its marks by the strict lineage, which ignores global marks as SQL's
+`gbrain_owner_only_lineage_strict` does, so a global mark never writes a permanent page mark. The
 store has no database logins and no row-level security, so no login reads lineage closed (`closedLogins`) or cannot
 add marks (`deniedLogins`), and its marks need no held flag a data copy could drop (`unflagged` is false). `role` is
 `postgres`, the role PGLite reports, which only the fix line of a missing trigger prints.

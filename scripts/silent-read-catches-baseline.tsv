@@ -679,7 +679,6 @@ src/core/audit/self-upgrade-audit.ts#readAllSelfUpgrades	catch_empty	1
 src/core/autopilot-heartbeat.ts#readAutopilotHeartbeat	catch_empty	1
 src/core/autopilot-heartbeat.ts#readDaemonStaleAfter	catch_empty	1
 src/core/autopilot-lock.ts#readProcessCommand	catch_empty	1
-src/core/autopilot-paths.ts#autopilotPauseReason	catch_empty	1
 src/core/autopilot-paths.ts#readInstallIdRecord	catch_empty	1
 src/core/backfill-base.ts#clearBackfillCheckpoint	capability_refusal_swallowed	1
 src/core/backfill-base.ts#clearBackfillCheckpoint	catch_empty	1
@@ -2153,3 +2152,5 @@ src/shadow/reconcile.ts#Reconciler.tick	catch_empty	1	added on the shadow follow
 src/shadow/seed.ts#readSeedRecord	catch_empty	1	added on the shadow seed branch (rust-engine/shadow-s3) before it merged this guard; known debt, fix by a typed degraded marker
 src/shadow/state.ts#readShadowState	catch_empty	1	shadow mode code written before master added this guard; known debt, fix by a typed degraded marker
 src/core/source-resolver.ts#pickSoleNonDefaultSource	catch_empty	1	the sole-source read is a typed engine member now; the handler is unchanged from the raw read it replaced (it rethrows a capability refusal first)
+src/core/rust-engine.ts#RustEngine._forceEnd	promise_catch_empty	2	Rust landing part B (transactions): Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
+src/core/rust-engine.ts#RustEngine._openGatedTransaction	promise_catch_empty	4	Rust landing part B (transactions): Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it

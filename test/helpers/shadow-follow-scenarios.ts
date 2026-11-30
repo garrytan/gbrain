@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
+import type { RustStore } from '../../src/core/rust-engine/store.ts';
 import { FollowChild } from '../../src/shadow/follow-child.ts';
 import * as fingerprints from '../../src/shadow/fingerprints.ts';
 import * as followStatus from '../../src/shadow/follow-status.ts';
@@ -484,6 +485,190 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
         expect(status(r).reconcile.consecutive_clean_full_passes).toBe(2);
       } finally { await r.close(); }
+    }, 90_000);
+
+    test('a held flag the follower never saw is held by the next pass over the marks and counted as a follower miss', async () => {
+      const r = await rig();
+      const held = async () => (await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).held;
+      try {
+        expect(await held()).toBe(false);
+        // The flag is a catalog comment: an owner-only state that came and went before the follower read leaves only it.
+        await ctx.primary().executeRaw('SELECT gbrain_owner_only_hold()');
+        const dirty = await r.reconciler.run('dirty', ['owner_only_marks']);
+        expect(dirty.error).toBeUndefined();
+        expect(dirty.repaired_by_relation).toEqual({ owner_only_marks: 1 });
+        expect(await held()).toBe(true);
+        const full = await r.reconciler.run('full');
+        expect(full.error).toBeUndefined();
+        expect(full.repaired_rows).toBe(0);
+        expect(await held()).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a full pass holds a store whose held flag was lost', async () => {
+      const r = await rig();
+      try {
+        await ctx.primary().executeRaw('SELECT gbrain_owner_only_hold()');
+        const pass = await r.reconciler.run('full');
+        expect(pass.error).toBeUndefined();
+        expect(pass.repaired_by_relation).toEqual({ owner_only_marks: 1 });
+        expect(pass.follower_misses).toBe(1);
+        expect((await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).held).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a followed sources write copies the primary held flag, read in the same snapshot as its rows', async () => {
+      const r = await rig();
+      try {
+        // The flag is set where the follower cannot see it; the next followed write of a source carries it.
+        await ctx.primary().executeRaw('SELECT gbrain_owner_only_hold()');
+        await r.wrapped.markSourceSynced('default');
+        await r.settle();
+        expect((await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).held).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a sync timestamp on an owner-only source the primary never held for holds nothing, once the source opens', async () => {
+      const r = await rig();
+      const primary = ctx.primary();
+      const held = async () => ({
+        primary: (await primary.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_held() AS held'))[0]?.held,
+        store: (await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).held,
+      });
+      try {
+        // A restore can leave an owner-only source without the flag its trigger set.
+        await primary.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
+        await primary.executeRaw('COMMENT ON TABLE owner_only_marks IS NULL');
+        await tick();
+        expect((await r.reconciler.run('dirty', ['sources', 'owner_only_marks'])).error).toBeUndefined();
+        // A sync writes only last_sync_at: the primary's UPDATE OF config trigger does not run.
+        await r.wrapped.markSourceSynced('vault');
+        await r.settle();
+        await r.wrapped.updateSourceConfig('vault', { owner_only: false });
+        await r.settle();
+        expect(await held()).toEqual({ primary: false, store: false });
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a pass whose login cannot read every mark leaves the stored marks and is not verified', async () => {
+      const r = await rig();
+      const primary = ctx.primary();
+      const state = async () => await (r.store as unknown as RustStore).brain.ownerOnlyMarkState();
+      const [{ def }] = await primary.executeRaw<{ def: string }>("SELECT pg_get_functiondef('gbrain_owner_only_marks_denied(text)'::regprocedure) AS def");
+      try {
+        await primary.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded')");
+        expect((await r.reconciler.run('dirty', ['owner_only_marks'])).error).toBeUndefined();
+        expect((await state()).closed).toBe(true);
+        // Row-level security now hides the mark from this login: it reads as gone, though the primary still has it.
+        await primary.executeRaw("CREATE OR REPLACE FUNCTION gbrain_owner_only_marks_denied(p_cmd TEXT) RETURNS boolean LANGUAGE sql STABLE AS 'SELECT true'");
+        await primary.executeRaw("DELETE FROM owner_only_marks WHERE row_table = '*'");
+        const pass = await r.reconciler.run('full');
+        expect(pass.error).toBe('owner_only_marks_unreadable');
+        expect((await state()).closed).toBe(true);
+      } finally {
+        await primary.executeRaw(def);
+        await r.close();
+      }
+    }, 90_000);
+
+    test('marks that turn unreadable after the pass checked them are still left alone', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      // The first check of the marks finds them readable; every later one finds them denied, as when row-level security
+      // takes effect after the pass checked: the read of the interval itself must see it.
+      let checks = 0;
+      const reads$ = {
+        pauseMs: 0, close: () => base.close(),
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) =>
+          /gbrain_owner_only_marks_denied\('r'\)/.test(sql) ? [{ denied: ++checks === 1 ? 'false' : 'true' }] : query(sql, params)) as typeof query)),
+      };
+      const state = async () => await (r.store as unknown as RustStore).brain.ownerOnlyMarkState();
+      try {
+        await ctx.primary().executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded')");
+        expect((await r.reconciler.run('dirty', ['owner_only_marks'])).error).toBeUndefined();
+        expect((await state()).closed).toBe(true);
+        await ctx.primary().executeRaw("DELETE FROM owner_only_marks WHERE row_table = '*'");
+        const racing = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
+        const pass = await racing.run('dirty', ['owner_only_marks']);
+        expect(checks).toBeGreaterThan(1);
+        expect(pass.error).toBe('owner_only_marks_unreadable');
+        expect((await state()).closed).toBe(true);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    test('a stopped pass that could not read the marks leaves them for the resumed pass to read', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      let small: Reconciler;
+      // Row-level security limits this login's reads of the marks; the reconciler stops as soon as the pass has checked.
+      const reads$ = {
+        pauseMs: 0, close: () => base.close(),
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+          if (!/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return query(sql, params);
+          small.stop();
+          return [{ denied: 'true' }];
+        }) as typeof query)),
+      };
+      try {
+        small = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
+        const stopped = await small.run('full', undefined, { resume: true });
+        expect(stopped.error).toBe('stopped');
+        const progress = JSON.parse(readFileSync(join(r.dir, 'reconcile', 'progress.json'), 'utf8')) as { id: string; verified: boolean; done: string[] };
+        expect(progress.id).toBe(stopped.id);
+        expect(progress.verified).toBe(false);
+        expect(progress.done).not.toContain('owner_only_marks');
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    test('marks a pass cannot read leave the coverage watermark invalid until a pass reads them in full', async () => {
+      const r = await rig();
+      const primary = ctx.primary();
+      const [{ def }] = await primary.executeRaw<{ def: string }>("SELECT pg_get_functiondef('gbrain_owner_only_marks_denied(text)'::regprocedure) AS def");
+      try {
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        await primary.executeRaw("CREATE OR REPLACE FUNCTION gbrain_owner_only_marks_denied(p_cmd TEXT) RETURNS boolean LANGUAGE sql STABLE AS 'SELECT true'");
+        const pass = await r.reconciler.run('dirty', ['owner_only_marks']);
+        expect(pass.error).toBe('owner_only_marks_unreadable');
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'owner_only_marks_unreadable' });
+        await primary.executeRaw(def);
+        await tick();
+        expect((await r.reconciler.run('dirty', ['owner_only_marks'])).error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally {
+        await primary.executeRaw(def);
+        await r.close();
+      }
+    }, 90_000);
+
+    test('a resumed pass that reads the marks in full is verified and restores the watermark', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      let small: Reconciler;
+      let denied = true;
+      const reads$ = {
+        pauseMs: 0, close: () => base.close(),
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+          if (!denied || !/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return query(sql, params);
+          small.stop();
+          return [{ denied: 'true' }];
+        }) as typeof query)),
+      };
+      try {
+        // A write only a full pass settles, so the watermark is valid at the end only if the resumed pass restores it.
+        await r.wrapped.executeRaw(`INSERT INTO access_tokens (name, token_hash) VALUES ('resume-key', $1)`, [createHash('sha256').update('shadow-resume-token').digest('hex')]);
+        await r.settle();
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        await tick();
+        small = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
+        const stopped = await small.run('full', undefined, { resume: true });
+        expect(stopped.error).toBe('stopped');
+        denied = false;
+        small = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
+        const resumed = await small.run('full', undefined, { resume: true });
+        expect(resumed.id).toBe(stopped.id);
+        expect(resumed.error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await base.close(); await r.close(); }
     }, 90_000);
 
     test('each interval is its own short read, and nothing talks to the store while a read is open', async () => {

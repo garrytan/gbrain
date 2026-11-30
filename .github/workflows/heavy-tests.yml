@@ -337,24 +337,50 @@ jobs:
       # unreviewed code running in CI. Bound + retry the install run itself
       # (same posture as the e2e tier2 OpenClaw install): `timeout` kills a
       # hung attempt, 3 attempts ride out transient flakes, step cap backstops.
+      # Budget: the download starts no retry after 180s (each try is capped at
+      # 60s), and each attempt gets 180s plus 15s to die after SIGTERM (a
+      # healthy install takes about 55s), so the worst case (about 845s) fits
+      # the 15-minute step cap with all three attempts. A 600s attempt let one
+      # hung attempt spend the cap before attempt 2 could finish (run
+      # 46242326121). A retry starts from a fresh checkout directory, so a
+      # clone killed halfway cannot break it.
+      #
+      # The installer also runs `sudo apt install ripgrep ffmpeg` when they
+      # are missing (about 100 packages), then falls back to `cargo install
+      # ripgrep`. The door uses neither, and an Ubuntu mirror outage held that
+      # apt step for the whole step cap. A `sudo` and a `cargo` that always
+      # refuse, first on PATH for the installer only, send it down its own
+      # no-sudo path: it warns and skips those optional packages, and none of
+      # the installer's sudo calls (all found through PATH) runs as root.
       - name: Install hermes (pinned installer digest)
         timeout-minutes: 15
         run: |
           # raw.githubusercontent.com answers 429 to shared runner IPs at times (runs 2026-09-28, 2026-10-04);
-          # long spaced retries ride it out (curl honors Retry-After).
-          curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o hermes-install.sh https://raw.githubusercontent.com/NousResearch/hermes-agent/95d42656021a22f20201c618a67da07a618d16f3/scripts/install.sh
+          # spaced retries ride it out (curl honors Retry-After), within a bounded window.
+          curl -fsSL --connect-timeout 15 --max-time 60 --retry 6 --retry-delay 30 --retry-max-time 180 --retry-all-errors -o hermes-install.sh https://raw.githubusercontent.com/NousResearch/hermes-agent/95d42656021a22f20201c618a67da07a618d16f3/scripts/install.sh
           if ! echo "$HERMES_INSTALL_SHA256  hermes-install.sh" | sha256sum -c -; then
             echo "::error::hermes installer digest drift — re-pin deliberately: update HERMES_INSTALL_SHA256 + HERMES_VERSION in this workflow and docs/mcp/HERMES-CLI-PIN.md after reviewing upstream changes" >&2
             exit 1
           fi
+          refuse="$RUNNER_TEMP/hermes-installer-refuse"
+          mkdir -p "$refuse"
+          for bin in sudo cargo; do
+            printf '#!/bin/sh\nexit 1\n' > "$refuse/$bin"
+            chmod +x "$refuse/$bin"
+          done
           for attempt in 1 2 3; do
+            if [ "$attempt" -gt 1 ]; then
+              echo "::warning::hermes install attempt $((attempt - 1)) failed or timed out; retrying in 10s from a fresh checkout" >&2
+              sleep 10
+              rm -rf "$HOME/.hermes/hermes-agent"
+            fi
             # --skip-browser --skip-computer-use: neither is needed by the
             # door, and the computer-use sub-installer pipes an UNPINNED
             # third-party script from raw.githubusercontent.com to bash — the
             # one part of the install the sha256 + tag/commit pins don't
             # cover. Skipping removes that surface entirely (review record in
             # docs/mcp/HERMES-CLI-PIN.md).
-            if timeout 600 bash hermes-install.sh --skip-setup --non-interactive --skip-browser --skip-computer-use --branch "$HERMES_GIT_TAG" --commit "$HERMES_GIT_COMMIT"; then
+            if PATH="$refuse:$PATH" timeout -k 15 180 bash hermes-install.sh --skip-setup --non-interactive --skip-browser --skip-computer-use --branch "$HERMES_GIT_TAG" --commit "$HERMES_GIT_COMMIT"; then
               # The branch/commit flags above are ASSERTED here, not trusted:
               # a shell installer that silently ignores unknown flags would
               # clone upstream main into a runner that later holds secrets.
@@ -367,8 +393,6 @@ jobs:
               echo "$HOME/.local/bin" >> "$GITHUB_PATH"
               exit 0
             fi
-            echo "::warning::hermes install attempt $attempt failed or timed out; retrying in 10s" >&2
-            sleep 10
           done
           echo "::error::hermes install failed after 3 attempts" >&2
           exit 1
