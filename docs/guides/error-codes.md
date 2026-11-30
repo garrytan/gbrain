@@ -3899,6 +3899,68 @@ More: [docs/guides/sync-unblock-runbook.md#decision-table](../../docs/guides/syn
 
 More: [docs/guides/repair.md#known-as-of-unproven](../../docs/guides/repair.md#known-as-of-unproven)
 
+### known_names_changed
+
+<a id="known_names_changed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The names list (or the scope it was read under) changed between two pages of a known_names read, so the pages would not fit together. | Each next_cursor carries the digest of the whole list it was cut from; a later page is served only while the list still has that digest. | Discard the pages read so far and read again without cursor. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/known-names.md#cannot-check-codes](../../docs/guides/known-names.md#cannot-check-codes)
+
+### known_names_not_granted
+
+<a id="known_names_not_granted"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| This connection may not list every person name the brain knows: it is bound to a member who is not the brain owner, or it is an app that registered itself, and it holds neither the known_names scope nor admin. | A bulk list of every readable person name is more than page-by-page reading exposes at once, so on a brain that serves several people the owner grants it per connection. The brain owner's own connections and every credential on a single-person brain need no grant. | Ask the brain owner to add the known_names scope to this connection (`gbrain auth rescope ... --scopes <current>,known_names` on the brain host); until then treat names as unchecked. | host_admin | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/known-names.md#who-may-read-the-list](../../docs/guides/known-names.md#who-may-read-the-list)
+
+### known_names_owner_busy
+
+<a id="known_names_owner_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| known_names was run as a member (--as) while a running gbrain serve holds this PGLite brain; the serve answers only as the owner, so the read was not run. | Answering through the serve would return the owner's list, not the member's, and opening the brain beside the serve would wait on its lock. | Read as the member through the member's own MCP connection, or stop the serve and run the command again. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/known-names.md#member-reads](../../docs/guides/known-names.md#member-reads)
+
+### known_names_schema_mismatch
+
+<a id="known_names_schema_mismatch"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| known_names was sent to the running gbrain serve, but this shell's GBRAIN_SCHEMA_PACK differs from the serve's, so the two would disagree about which pages are people. | The serve reads person types from its own schema pack setting; answering with them would silently use a different definition of a person than this command asked for. | Run the command with the same GBRAIN_SCHEMA_PACK as the serve (or none), or restart the serve with the setting you want. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/known-names.md#cannot-check-codes](../../docs/guides/known-names.md#cannot-check-codes)
+
+### known_names_surface_hidden
+
+<a id="known_names_surface_hidden"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The brain has known_names (whoami says known_names_v1), but this connection's tool surface or operation list leaves it out, so the names could not be checked. | A hidden tool answers the same unknown_tool as a missing one, so no connection learns which tools exist; whoami, which every surface includes, says the brain has it. | Ask the brain owner to add known_names to this connection's operations (gbrain auth rescope ... --operations <current>,known_names) or switch it to the full surface; until then treat names as unchecked. | host_admin | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/known-names.md#cannot-check-codes](../../docs/guides/known-names.md#cannot-check-codes)
+
+### known_names_unavailable
+
+<a id="known_names_unavailable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The brain could not produce a complete, trustworthy names list: it has no stored identity, a schema pack in scope did not load, one person carries more names than fit in one reply, or a source-pinned connection cannot read every source that holds pages. | Each case would otherwise give an empty or partial list that reads as clean, and a caller would publish names it meant to hold back. | Treat names as unchecked; `gbrain doctor --json` (or get_brain_identity) shows the brain, engine and schema pack. | agent | `gbrain doctor --json` | 1 | no |
+
+Reasons: `identity_unavailable`, `pack_unavailable`, `person_too_large`, `source_bound`.
+
+More: [docs/guides/known-names.md#cannot-check-codes](../../docs/guides/known-names.md#cannot-check-codes)
+
 ### label_edit_refused
 
 <a id="label_edit_refused"></a>
