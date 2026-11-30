@@ -4230,6 +4230,7 @@
         "hasDrainableProjectionJob": "none",
         "hasExtractedEvents": "none",
         "hasLabelledOnlyMember": "none",
+        "hasNonOwnerAccessHolder": "none",
         "hasNotifierCoverage": "none",
         "hasPersistenceTable": "none",
         "hasSupersedeEdges": "none",
