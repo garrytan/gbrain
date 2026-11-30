@@ -4,13 +4,15 @@
 <!-- Regenerate: bun run scripts/generate-tool-catalog.ts -->
 <!-- Freshness-guarded by scripts/check-tool-catalog-fresh.sh (bun run verify). -->
 
-Every non-localOnly operation on the MCP surface: 198 tools across 33 areas. **Starter** marks membership in the ~43-op `starter` surface (`src/mcp/surface.ts`); **Gate** names the config key that must be true before remote callers see/call the op (`gbrain config set <key> true`). What a given token actually sees is further filtered per request by scope, bound-client fence, publish gates, and the per-client surface — see `docs/operations/mcp-surface-runbook.md`. Area names are non-contractual groupings.
+Every non-localOnly operation on the MCP surface: 200 tools across 33 areas. **Starter** marks membership in the ~44-op `starter` surface (`src/mcp/surface.ts`); **Gate** names the config key that must be true before remote callers see/call the op (`gbrain config set <key> true`). What a given token actually sees is further filtered per request by scope, bound-client fence, publish gates, and the per-client surface — see `docs/operations/mcp-surface-runbook.md`. Area names are non-contractual groupings.
 
 ## action-ledger
 
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
-| `ledger` | Totals of the outside actions you can read for a window: spent and saved per currency, split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. | read |  |  |
+| `get_action` | Read one logged action by action_id or by the request_id you sent. | read | yes |  |
+| `ledger` | Totals of the outside actions you can read for a window: minutes saved (confirmed by the user vs estimated), spent and saved per currency split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. | read |  |  |
+| `ledger_entries` | List the outside actions you can read in a window, newest first: verb, status, amounts, minutes saved, claim basis and approval per action. | read |  |  |
 | `log_action` | After you act on the user's behalf outside this brain (send, spend, cancel, sign up...), record it. | write |  |  |
 
 ## admin

@@ -57,6 +57,8 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   policy_check: 'text_free', agent_policy: 'text_free', capabilities: 'text_free',
   // L2: ledger totals carry counterparty names agents wrote, so a floored connection is refused rather than served them.
   ledger: 'labeled',
+  get_action: 'labeled',
+  ledger_entries: 'labeled',
   onboarding_status: 'text_free',
   // Job proposals cite page slugs (an email slug carries its subject) and count rows the floor would hide: refused under a floor.
   propose_jobs: 'labeled',

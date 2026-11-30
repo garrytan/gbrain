@@ -44,6 +44,8 @@ const LEDGER: Record<string, string> = {
   agent_policy: 'test/agent-policy.test.ts',
   capabilities: 'test/agent-policy.test.ts',
   log_action: 'test/action-ledger.test.ts',
+  get_action: 'test/ledger-minutes-readback.test.ts',
+  ledger_entries: 'test/ledger-minutes-readback.test.ts',
   ledger: 'test/action-ledger.test.ts',
   policy_reserve: 'test/action-ledger.test.ts',
   get_page: 'test/get-page-federated-scope.test.ts',

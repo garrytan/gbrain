@@ -398,6 +398,7 @@
     "knock_on_exhausted",
     "known_as_of_unproven",
     "label_edit_refused",
+    "ledger_action_not_found",
     "ledger_busy",
     "ledger_confirm_required",
     "ledger_log_action_only",

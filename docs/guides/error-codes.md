@@ -3851,6 +3851,16 @@ Reasons: `file_differs`, `label_line`.
 
 More: [docs/guides/write-refusals.md#label_edit_refused](../../docs/guides/write-refusals.md#label_edit_refused)
 
+### ledger_action_not_found
+
+<a id="ledger_action_not_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| get_action found no action with that action_id or request_id that this caller can read; nothing was written. | A missing action and one the caller may not read answer the same, so no caller learns whether another member's action exists. | Pass the action_id log_action or policy_reserve returned, or the request_id you sent with it; list what you can read with ledger_entries. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/action-ledger.md#ledger_action_not_found](../../docs/guides/action-ledger.md#ledger_action_not_found)
+
 ### ledger_busy
 
 <a id="ledger_busy"></a>
