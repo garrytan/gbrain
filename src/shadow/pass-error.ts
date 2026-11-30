@@ -13,7 +13,7 @@
  *   - a trace id naming the raw text, which is kept in `reconcile/error-traces.jsonl` (0600, in the 0700 shadow
  *     directory), never in the record or on a terminal.
  *
- * Form: `<phase>:<code>[ relation=<name>][ trace=<12 hex>]`, or the bare marker `stopped` (`BARE_MARKERS`). A string
+ * Form: `<phase>:<code>[ relation=<name>][ trace=<12 hex>]`, or a bare marker such as `stopped` (`BARE_MARKERS`). A string
  * already in that form passes through unchanged,
  * so sanitizing twice is a no-op. The CLI's lock-error check matches the safe code (`not_owner`, `store_closed`,
  * `rust_store_locked`), which survives sanitizing.
@@ -32,10 +32,11 @@ const SAFE = /^[a-z][a-z0-9_]{0,31}:(?:[A-Za-z][A-Za-z0-9_]{0,63}|[0-9A-Z]{5})(?
 const OWN_MESSAGES: Readonly<Record<string, string>> = { 'reconciler stopped': 'stopped', timeout: 'timeout' };
 /**
  * Whole pass errors gbrain's own code writes with no phase, which other code compares as they are: `stopped` marks a
- * full pass the process closing stopped (reconcile.ts `fullPassDue`, the status's `next_full_pass_due`). They hold no
- * row value, so they stay unchanged.
+ * full pass the process closing stopped (reconcile.ts `fullPassDue`, the status's `next_full_pass_due`), and
+ * `owner_only_marks_unreadable` marks a pass whose login could not read every owner-only mark (reconcile.ts). They hold
+ * no row value, so they stay unchanged.
  */
-const BARE_MARKERS: ReadonlySet<string> = new Set(['stopped']);
+const BARE_MARKERS: ReadonlySet<string> = new Set(['stopped', 'owner_only_marks_unreadable']);
 /** The raw text kept per trace, so one huge message cannot fill the disk. */
 const TRACE_RAW_MAX = 2000;
 

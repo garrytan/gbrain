@@ -101,6 +101,15 @@ describe('safePassError', () => {
     expect(safePassError(dir, 'stopped ' + SENTINEL)).not.toContain('SENTINEL');
   });
 
+  test('a pass that cannot read every owner-only mark keeps its bare `owner_only_marks_unreadable` marker', () => {
+    const dir = tmp();
+    const finished = new Date().toISOString();
+    appendPass(dir, { id: 'p-marks', kind: 'full', started_at: finished, finished_at: finished, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'owner_only_marks_unreadable' });
+    expect(readPasses(dir)[0]!.error).toBe('owner_only_marks_unreadable');
+    expect(safePassError(dir, 'owner_only_marks_unreadable')).toBe('owner_only_marks_unreadable');
+    expect(safePassError(dir, 'owner_only_marks_unreadable ' + SENTINEL)).not.toContain('SENTINEL');
+  });
+
   test('safePass copies; it never mutates the pass it prints', () => {
     const pass = { id: 'x', error: `57014: ${SENTINEL}` };
     const out = safePass(null, pass);
