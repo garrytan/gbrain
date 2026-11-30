@@ -11,6 +11,7 @@ import { buildBenchStatus } from './bench.ts';
 import { buildEligibilityStatus } from './eligibility.ts';
 import { buildEvidenceStatus, swapReadinessMinimum, type EvidenceStatus } from './evidence.ts';
 import { readEpoch, readEpochState } from './evidence-epoch.ts';
+import { readEvidenceIntegrity } from './evidence-integrity.ts';
 import { buildFollowStatus } from './follow-status.ts';
 import { readFaults, readShadowSummary } from './ledger.ts';
 import { storageReport, type StorageReport } from './managed-gate.ts';
@@ -90,16 +91,18 @@ export function finishedSeedState(dir: string, record: SeedRecord | null = readS
   return record ? 'readable' : existsSync(seedRecordPath(dir)) ? 'unreadable' : 'absent';
 }
 
-/** The evidence epoch id the configured brain's epoch file names, read synchronously from that file alone (no database,
- * no wait); null when no shadow runs for the brain or no readable manifest exists, as the status document's `epoch_id`.
- * The swap plan re-checks it after its last storage-mode query. */
+/** The evidence token of the configured brain: the epoch id its epoch file names, with `:evidence_missing` added when the
+ * epoch's integrity records say rows were lost (evidence-integrity.ts), read synchronously from files alone (no database,
+ * no wait); null when no shadow runs for the brain or no readable manifest exists. The swap plan re-checks it after its
+ * last wait against the token of the status it judges (plan.ts `evidenceToken`), so a loss that lands during that wait refuses. */
 export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'> | null): string | null {
   const c = config();
   const key = c ? shadowBrainKey(c) : null;
   if (!key) return null;
   const dir = shadowDirFor(key);
   if (!existsSync(shadowStatePath(dir))) return null;
-  return readEpoch(dir)?.epoch_id ?? null;
+  const id = readEpoch(dir)?.epoch_id ?? null;
+  return id === null || readEvidenceIntegrity(dir, id).intact ? id : `${id}:evidence_missing`;
 }
 
 /**

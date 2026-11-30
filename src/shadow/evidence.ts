@@ -28,7 +28,8 @@ import { effectiveShadowMin, policyInForce, READINESS_POLICY } from '../core/eng
 import type { ShadowOutcome } from './classify.ts';
 import { readEpoch, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
 import { exactnessArm, RANKED_PRIVATE_EXCEPTION, SHADOW_KEYWORD_RANKER } from './exactness.ts';
-import { ledgerDir, readAllFaults, readJsonlStrict, type ShadowLedgerRow } from './ledger.ts';
+import { readEvidenceIntegrity, type EvidenceIntegrity } from './evidence-integrity.ts';
+import { ledgerDir, readAllFaults, readLedgerDay, type ShadowLedgerRow } from './ledger.ts';
 import { readEpochRecall, RECALL_MIN_SAMPLES } from './recall.ts';
 import { zeroUsage, type OpUsage } from './mirror.ts';
 import { readEpochUsage } from './usage.ts';
@@ -92,6 +93,9 @@ export interface EvidenceStatus {
     ranking_differences: Record<string, number>;
     /** Samples whose privacy check could not be settled in the last 7 days; any of them leaves `privacy_diverged` absent. */
     privacy_checks_unsettled_7d: number;
+    /** Set when ledger rows of the epoch may be lost (evidence-integrity.ts): `reads`, `search` and `privacy_diverged` are then
+     * left out, and readiness reads criteria 2 to 6 as missing. `durable`: a record says so, and it stays until a reseed. */
+    evidence_missing?: { reason: string; durable: boolean };
   };
 }
 
@@ -152,8 +156,8 @@ interface ReadFold {
   arms: { trigram: { compared: number; bad: number }; keyword_title: { compared: number; bad: number } };
 }
 
-/** Folds the epoch's ledger rows one file at a time; null when a ledger file cannot be read whole. */
-function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | null {
+/** Folds the epoch's ledger rows one file at a time; null when a ledger file cannot be read whole, `tail_cut` when one ends in a cut-off line. */
+function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | null | 'tail_cut' {
   const fold: ReadFold = {
     matches: new Map(), collation: new Map(), ops: new Set(), capability_missing_7d: 0, uncomparable_by_reason: {}, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0,
     compared: 0, ranking_differences: {}, privacy_rows: 0, privacy_unsettled_7d: 0, arms: { trigram: { compared: 0, bad: 0 }, keyword_title: { compared: 0, bad: 0 } },
@@ -171,7 +175,9 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     const t = Date.parse(r.ts);
     const recent = !(t < now - 7 * DAY_MS); // an unreadable time counts as recent: fail closed
     const arm = exactnessArm(r.op);
-    const rerunDone = r.rerun === 'matched' || r.rerun === 'differed';
+    // A completion row whose first privacy question was never answered (child.ts `rerunOne`) settles nothing, whatever the rerun showed.
+    const privacyOpen = r.privacy_open === true;
+    const rerunDone = !privacyOpen && (r.rerun === 'matched' || r.rerun === 'differed');
     // A ranked vector search counts only for a read under excludePrivate, and not when every extra row passed the check (the one exception).
     const accepted = arm === 'private_ranked' && r.outcome === 'diff' && r.reason === 'extra_rows_cleared';
     const diffCounts = arm !== 'private_ranked' || (r.private_read === true && !accepted);
@@ -187,8 +193,8 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     // (matched or differed), or when its outcome is one that completed a comparison (PRIVACY_SETTLING_OUTCOMES) and no rerun is pending or skipped. Everything else is open,
     // whatever reason it carries or lacks, including an outcome nobody has written yet. A reason alone also opens it (older rows without the private-read marker).
     // A relation_dirty row is not compared (above), so it settles no privacy question either: the store was known to differ, and a privacy check can say clean without identifying every row.
-    const settled = rerunDone || (!knownStale && (PRIVACY_SETTLING_OUTCOMES as readonly string[]).includes(r.outcome) && r.rerun !== 'pending' && !r.rerun?.startsWith('skipped:'));
-    const open = r.private_read === true && !settled;
+    const settled = !privacyOpen && (rerunDone || (!knownStale && (PRIVACY_SETTLING_OUTCOMES as readonly string[]).includes(r.outcome) && r.rerun !== 'pending' && !r.rerun?.startsWith('skipped:')));
+    const open = (r.private_read === true || privacyOpen) && !settled;
     if (recent && !rerunDone && (open || (r.outcome === 'inconclusive' && (r.reason?.startsWith('privacy_check_') || r.rerun?.startsWith('skipped:privacy_check_'))))) fold.privacy_unsettled_7d++;
     if (r.outcome === 'match' || r.outcome === 'collation_order') fold.matches.set(r.op, (fold.matches.get(r.op) ?? 0) + 1);
     if (r.outcome === 'collation_order') fold.collation.set(r.op, (fold.collation.get(r.op) ?? 0) + 1);
@@ -206,8 +212,9 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     }
   };
   for (const name of names) {
-    const rows = readJsonlStrict<ShadowLedgerRow>(join(root, name));
-    if (rows === null) return null;
+    const rows = readLedgerDay(join(root, name));
+    if (rows === 'unreadable') return null;
+    if (rows === 'tail_cut') return 'tail_cut';
     for (const r of rows) {
       if (r?.epoch_id !== epoch.epoch_id || typeof r.op !== 'string') continue;
       // An unresolved row (`rerun: 'pending'`) is written before its rerun starts and is replaced by the completion row with the
@@ -248,8 +255,13 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   const epoch = o.epoch === undefined ? readEpoch(o.dir) : o.epoch;
   if (!epoch) return {};
   const out: EvidenceStatus = {};
+  // The integrity records are read before and after the fold: a loss that lands while the ledger is read still makes this status missing.
+  const before = readEvidenceIntegrity(o.dir, epoch.epoch_id);
   const usageLines = readEpochUsage(o.dir, epoch.epoch_id);
-  const fold = usageLines === null ? null : foldLedger(o.dir, epoch, now);
+  const folded = usageLines === null ? null : foldLedger(o.dir, epoch, now);
+  const after = readEvidenceIntegrity(o.dir, epoch.epoch_id);
+  const missing = evidenceMissing(before, after, folded === 'tail_cut');
+  const fold = folded === 'tail_cut' ? null : folded; // with rows lost, the fold's counts are shown but count toward no criterion
   const usage: Record<string, OpUsage> = {};
   for (const line of usageLines ?? []) {
     for (const [op, u] of Object.entries(line.ops)) {
@@ -259,7 +271,7 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   }
   let lacking: string[] = [];
   const collation: Record<string, number> = fold ? Object.fromEntries([...fold.collation].sort(([a], [b]) => (a < b ? -1 : 1))) : {};
-  if (fold) {
+  if (fold && !missing) {
     const ops = [...new Set([...Object.keys(usage), ...fold.ops])].sort().map((op) => ({ op, successful: fold.matches.get(op) ?? 0, minimum: MIN_SUCCESSFUL_PER_OP }));
     lacking = ops.filter((r) => r.successful < r.minimum).map((r) => `${r.op} ${r.successful}/${r.minimum}`);
     if (ops.length > 0) {
@@ -283,7 +295,7 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   }
   const recall = readEpochRecall(o.dir, epoch.epoch_id);
   const mean = (pick: (l: { vector: number; primary: number; overlap: number }) => number): number => recall!.reduce((n, l) => n + pick(l), 0) / recall!.length;
-  if (recall && recall.length >= RECALL_MIN_SAMPLES) out.search = { ...out.search, vector_recall_at_10: mean((l) => l.vector), primary_recall_at_10: mean((l) => l.primary) };
+  if (recall && recall.length >= RECALL_MIN_SAMPLES && !missing) out.search = { ...out.search, vector_recall_at_10: mean((l) => l.vector), primary_recall_at_10: mean((l) => l.primary) };
   const started = Date.parse(epoch.started_at);
   const asked = o.readinessDays ?? DEFAULT_READINESS_DAYS;
   const until = o.readinessUntil === undefined ? null : Date.parse(o.readinessUntil);
@@ -298,8 +310,20 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
     recall_samples: recall?.length ?? 0, recall_unavailable: recall === null, ...(recall?.length ? { vector_overlap_with_primary: mean((l) => l.overlap) } : {}),
     privacy_checks_unsettled_7d: fold?.privacy_unsettled_7d ?? 0,
     unexplained_rule: RANKED_PRIVATE_EXCEPTION, ranking_differences: fold?.ranking_differences ?? {},
+    ...(missing ? { evidence_missing: missing } : {}),
   };
   return out;
+}
+
+/**
+ * Why the epoch's read evidence is not whole, or null: a loss record, an unreadable record or an interrupted writer
+ * (evidence-integrity.ts; `durable`: it stays until a reseed opens a new epoch), or a ledger file that ends in a cut-off
+ * line (`ledger_tail_cut`; a writer mid-append clears on the next read, one that died mid-write does not).
+ */
+function evidenceMissing(before: EvidenceIntegrity, after: EvidenceIntegrity, tailCut: boolean): { reason: string; durable: boolean } | null {
+  if (!before.intact) return { reason: before.reason, durable: true };
+  if (!after.intact) return { reason: after.reason, durable: true };
+  return tailCut ? { reason: 'ledger_tail_cut', durable: false } : null;
 }
 
 /** The status and report lines for the evidence: the epoch and earliest READY date, each count, and the rules behind them. */
@@ -319,7 +343,8 @@ export function renderEvidenceStatus(s: EvidenceStatus): string[] {
   // In that last minute the window is short, so the text names when the override ends too.
   const end = keepSeconds ? new Date(until!).toISOString() : '';
   const ends = keepSeconds ? `; the ${e.readiness_days}-day override ends ${end.slice(0, 10)} ${end.slice(11, 23)} UTC, then 14 days apply` : '';
-  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${ready.slice(0, 10)} ${ready.slice(11, keepSeconds ? 23 : 16)} UTC (${e.readiness_days} days after the start, if every other criterion passes${ends}${note})`];
+  const lines = e.evidence_missing ? [`  evidence missing (${e.evidence_missing.reason}): ledger rows of this epoch may be lost, so reads, search and privacy read as no evidence; ${e.evidence_missing.durable ? 'a reseed starts a new epoch' : 'read the status again (a writer may be mid-append); if it stays, a reseed starts a new epoch'}`] : [];
+  lines.push(`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${ready.slice(0, 10)} ${ready.slice(11, keepSeconds ? 23 : 16)} UTC (${e.readiness_days} days after the start, if every other criterion passes${ends}${note})`);
   const b = e.build;
   lines.push(b ? `  build: commit ${b.gbrain_commit ?? 'unknown (unstamped build)'}, gbrain ${b.gbrain_version}, addon target ${b.addon_target ?? 'unknown'}` : '  build: not recorded (the epoch began before the build fields; consumers treat it as unknown)');
   if (!s.reads) lines.push('  reads: no evidence (no operation class used yet, or the ledger or usage files cannot be read)');

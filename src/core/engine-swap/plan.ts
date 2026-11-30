@@ -71,6 +71,9 @@ export interface SwapPlanInputs {
 /** How long the swap check waits for a moment with every sample settled (a constant, not a knob): it takes the first read with nothing unsettled, and past it reads the busy brain as it is (criterion 5 then says "brain busy"). */
 export const SWAP_SETTLE_WAIT_MS = 60_000;
 const SETTLE_POLL_MS = 1_000;
+/** The evidence token of a status (shadow/status-document.ts `readConfiguredEpochId` reads the same from files): the epoch id, with `:evidence_missing` when a record says its rows were lost. */
+const evidenceToken = (status: ShadowStatus | null): string | null =>
+  (status?.epoch_id ?? null) === null ? null : `${status!.epoch_id}${status!.evidence?.evidence_missing?.durable === true ? ':evidence_missing' : ''}`;
 const unsettled = (status: ShadowStatus | null): boolean => { const n = status?.write_comparisons?.unresolved_replays; return typeof n === 'number' && n > 0; };
 
 /** Reads the shadow status until nothing in it is unsettled (a lull), at most `SWAP_SETTLE_WAIT_MS`; the last read otherwise. A status with nothing unsettled, or none at all, is returned at once. */
@@ -141,7 +144,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   const managed = await assertNotManaged(engine);
   // No await from here to the return: the storage mode just read and the epoch id below hold at the verdict.
   if (deps.readEpochId) {
-    const before = status?.epoch_id ?? null;
+    const before = evidenceToken(status);
     const after = deps.readEpochId();
     if (after !== before) throw evidenceEpochChangedError(before, after);
   }

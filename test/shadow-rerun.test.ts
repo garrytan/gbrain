@@ -24,6 +24,8 @@ import { FollowChild } from '../src/shadow/follow-child.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { batch, gate, sample, SEED, sleep, startRig, until, type Rig, type RigOptions } from './helpers/shadow-stable-harness.ts';
 import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+import { vec, vectorFixture } from './helpers/shadow-checks-scenarios.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 
 // Two tests below read the evidence status, whose reader trusts only an epoch of the running build.
 manifestIsRunningBuild();
@@ -35,6 +37,7 @@ const keys = (n: number) => Array.from({ length: n }, (_, i) => [`k${i}`]);
 const rows = (rig: Rig, n = 1) => rig.finish(n);
 
 beforeAll(async () => {
+  configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
   dataDir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-rerun-'));
   engine = new PGLiteEngine();
   await engine.connect({ engine: 'pglite', database_path: dataDir } as never);
@@ -44,6 +47,7 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const r of rigs.splice(0)) r.cleanup();
   await engine.disconnect();
+  resetGateway();
   rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -156,7 +160,9 @@ describe('the barrier', () => {
 });
 
 describe('a privacy-filtered read compared while an unrelated write is pending', () => {
-  test('a clean but incomplete privacy check is not stale: its rerun runs once the write is applied, and a rerun that matches settles the privacy question, so a healthy brain still passes criterion 6', async () => {
+  // The rerun asks the privacy question of the RERUN's Rust answer; the row the first answer could not judge is not in it. A
+  // matching rerun therefore leaves the first question open (privacy_open), and the sample settles no privacy question.
+  test('a clean but incomplete privacy check is not stale: its rerun runs once the write is applied and matches, but the first answer\'s unjudged row keeps the privacy question open, so criterion 6 stays open', async () => {
     const hold = gate();
     const rig = await startRig({ primary: engine, store: { replaceRelationRows: async (_i, relation, _g, k) => { rig.applied.push({ relation: String(relation), keys: (k as unknown[]).length }); await hold.wait; return { upserted: 0, deleted: 1, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} }; } } });
     rigs.push(rig);
@@ -172,7 +178,40 @@ describe('a privacy-filtered read compared while an unrelated write is pending',
     expect(rig.pending()[0]).toMatchObject({ outcome: 'inconclusive', reason: 'privacy_check_incomplete', private_read: true });
     hold.open();
     const [row] = await rows(rig);
-    expect(row).toMatchObject({ outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: 'diff', rerun: 'matched' });
+    expect(row).toMatchObject({ outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: 'diff', rerun: 'matched', privacy_open: true }); // before the fix: no privacy_open
+    const evidence = buildEvidenceStatus({ dir: rig.dir });
+    expect(evidence.privacy_diverged).toBeUndefined(); // before the fix: 0
+    expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(1);
+    const epoch = JSON.parse(readFileSync(join(rig.dir, 'evidence', 'epoch.json'), 'utf8')) as { epoch_id: string; started_at: string };
+    expect(evaluateReadiness({ epoch_id: epoch.epoch_id, epoch_started_at: epoch.started_at, ...evidence }).criteria.find((c) => c.n === 6)?.state).not.toBe('pass');
+  });
+
+  // The control: a first question that failed only because the check could not be asked is asked again of the first answer,
+  // at the first read's position, before the rerun. Clean and complete (a ranked vector read clears a stored extra row), it
+  // closes, and the matching rerun settles the sample: a healthy brain still passes criterion 6.
+  test('a first privacy check that could not be asked, asked again clean and complete, closes: the matching rerun settles it and criterion 6 passes', async () => {
+    await vectorFixture(engine);
+    const opts = { limit: 10, excludePrivate: true };
+    const theirs = await engine.searchVector(vec(3), opts as never);
+    const spare = (await engine.searchVector(vec(3), { ...opts, limit: 12 } as never))[10]!; // a real stored chunk outside the top ten // pregate-literal: SHADOW_ADAPTER_VERSION=12 a search limit, not the adapter version
+    const rig = await startRig({ primary: engine });
+    rigs.push(rig);
+    const sup = (rig.attached.supervisor as unknown as { o: { onAsk: (a: Record<string, unknown>) => Promise<unknown> } }).o;
+    const real = sup.onAsk;
+    let privacyAsks = 0;
+    sup.onAsk = async (ask) => {
+      if (ask.kind === 'vector') throw Object.assign(new Error('off'), { code: 'busy' }); // no recall score: only the privacy asks are counted
+      if (ask.kind === 'privacy' && ++privacyAsks === 1) throw Object.assign(new Error('down'), { code: 'unavailable' });
+      return real(ask);
+    };
+    let calls = 0; // the sample: the primary's rows plus the stored spare; the rerun: the primary's rows
+    rig.rust.searchVector = async () => (++calls === 1 ? [...theirs, spare] : theirs);
+    await rig.settled();
+    await rig.engine.searchVector(vec(3), opts as never);
+    const [row] = await rows(rig);
+    expect(privacyAsks).toBe(2); // the failed first ask, then the same question asked again before the rerun
+    expect(row).toMatchObject({ op: 'searchVector', outcome: 'inconclusive', reason: 'privacy_check_unavailable', rerun: 'matched' });
+    expect(row!.privacy_open).toBeUndefined();
     const evidence = buildEvidenceStatus({ dir: rig.dir });
     expect(evidence.privacy_diverged).toBe(0);
     expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(0);

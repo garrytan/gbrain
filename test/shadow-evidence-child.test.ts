@@ -602,7 +602,7 @@ describe('evidence epoch in the child', () => {
   });
 
   test.each([4, 5])('a private read comparator %i booked stale does not settle the privacy question of the epoch the current comparator opens', async (older) => {
-    expect(SHADOW_COMPARATOR_VERSION).toBe(7); // pregate-literal: SHADOW_COMPARATOR_VERSION=7 an older comparator booked a lagged private read stale even when its privacy check was incomplete; 5 is the relation_dirty epoch
+    expect(SHADOW_COMPARATOR_VERSION).toBe(8); // pregate-literal: SHADOW_COMPARATOR_VERSION=8 an older comparator booked a lagged private read stale even when its privacy check was incomplete; 5 is the relation_dirty epoch
     const engine = () => ({ async connect() {}, async disconnect() {}, getPage: async () => ({ slug: 'a' }) }) as never;
     const probe = seeded();
     await runChild(probe, [], { openEngine: engine });
@@ -619,7 +619,7 @@ describe('evidence epoch in the child', () => {
 
   test('an unexplained divergence comparator 6 booked for a dirty-relation ranked read does not count in the epoch the current comparator opens', async () => {
     // pregate-literal: SHADOW_COMPARATOR_VERSION=6 the comparator that booked a privacy-filtered ranked read whose rows only moved while a relation was dirty inconclusive, with a rerun that could not run
-    expect(SHADOW_COMPARATOR_VERSION).toBe(7); // pregate-literal: SHADOW_COMPARATOR_VERSION=7 that read is now stale with reason relation_dirty
+    expect(SHADOW_COMPARATOR_VERSION).toBe(8); // pregate-literal: SHADOW_COMPARATOR_VERSION=8 that read is now stale with reason relation_dirty
     const engine = () => ({ async connect() {}, async disconnect() {}, getPage: async () => ({ slug: 'a' }) }) as never;
     const probe = seeded();
     await runChild(probe, [], { openEngine: engine });
@@ -807,7 +807,7 @@ describe('a rerun wait that starts after the end of input', () => {
     const started = Date.now();
     input.write(line);
     await done;
-    expect(asked).toBe(1); // the privacy question was asked, so the wait is the one that follows its moved answer
+    expect(asked).toBe(2); // the privacy question was asked, then asked again of the same answer before the rerun (child.ts reaskFirst): the wait is the one that follows its moved answer
     expect(Date.now() - started).toBeLessThan(450); // the full wait is 500 ms
     expect(ledgerRows(dir).at(-1)).toMatchObject({ op: 'listPages', reason: 'privacy_check_moved', rerun: expect.stringMatching(/^skipped:/) });
   });
