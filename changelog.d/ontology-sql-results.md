@@ -30,3 +30,5 @@
   waits for that one to finish, then sends the second if the first was answered to a client still waiting for it, so
   two different questions with the same text both get answers. A client's retry of a request it gave up on is still
   never sent.
+- A metering-proxy error before a particle-1 request is sent no longer leaves an identical request that is waiting on
+  it hanging: the held body is released, or marked failed if it had already gone out.

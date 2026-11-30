@@ -388,7 +388,7 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
   const particleSettled = new Map<string, PromiseWithResolvers<void>>();
   const leaveInFlight = (key: string) => { particleSettled.get(key)?.resolve(); particleSettled.delete(key); };
 
-  async function handle(req: Request, slot: { release: () => void }): Promise<Response> {
+  async function handle(req: Request, slot: { release: () => void; abandon?: () => void }): Promise<Response> {
     const url = new URL(req.url);
     const aoRoute = aoGate !== null && (url.pathname === AO_ROUTE_PREFIX || url.pathname.startsWith(`${AO_ROUTE_PREFIX}/`));
     const routed = aoRoute ? undefined : PROVIDER_IDS.find(p => url.pathname === METERED_PROVIDERS[p].prefix || url.pathname.startsWith(`${METERED_PROVIDERS[p].prefix}/`));
@@ -459,7 +459,13 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
       const message = `metering proxy refused a particle request whose exact body (${bodySha.slice(0, 12)}) was already sent and failed in a way not proven to happen before sending, or was answered after its client had gone, because Particle may have billed it. Nothing was sent upstream. A particle body goes out again only after a failure proven to happen before sending (mpw_proxy_upstream_unreachable)`;
       return finish(errorResponse(409, 'mpw_particle_resend_refused', message), { refused: true, error: message });
     }
-    if (particleKey) { resendKey = particleKey; particleHeld.set(resendKey, 'in-flight'); particleSettled.set(resendKey, Promise.withResolvers<void>()); }
+    if (particleKey) {
+      resendKey = particleKey; particleHeld.set(particleKey, 'in-flight'); particleSettled.set(particleKey, Promise.withResolvers<void>());
+      slot.abandon = () => {
+        if (particleHeld.get(particleKey) === 'in-flight') { if (sent) particleHeld.set(particleKey, 'failed'); else particleHeld.delete(particleKey); }
+        leaveInFlight(particleKey);
+      };
+    }
     const settleHeld = (outcome: 'ok' | 'failed' | 'never-sent') => {
       if (!resendKey) return;
       if (outcome === 'failed') particleHeld.set(resendKey, 'failed'); else particleHeld.delete(resendKey);
@@ -581,8 +587,9 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
     port: options.port ?? 0,
     idleTimeout: 0,
     async fetch(req) {
-      const slot = { release: () => {} };
+      const slot: { release: () => void; abandon?: () => void } = { release: () => {} };
       try { return await handle(req, slot); } catch (error) {
+        slot.abandon?.();
         slot.release();
         return Response.json({ type: 'error', error: { type: 'mpw_proxy_error', message: retrySafe(`metering proxy error: ${(error as Error).message}`) } }, { status: 400 });
       }

@@ -7,7 +7,7 @@
  * reservation and logging through the existing ledger, the per-provider queue and Retry-After passing through.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -583,6 +583,16 @@ describe('particle resend guard (ruling A on #674)', () => {
     expect(first.status).toBe(502);
     expect(((await first.json()) as any).error.type).toBe('mpw_proxy_upstream_unreachable');
     expect(second.status).toBe(502);
+  });
+
+  test('a proxy error before sending releases the body, so an identical body that waits on it is not left hanging', async () => {
+    const c = await cell({ drained: true });
+    for (const suffix of ['', '-wal', '-shm']) rmSync(c.ledgerPath + suffix, { force: true });
+    mkdirSync(c.ledgerPath);
+    const outcomes = await Promise.all([post(c, '/chat/completions', ask('q10')), post(c, '/chat/completions', ask('q10'))].map(p =>
+      Promise.race([p.then(r => r.status), Bun.sleep(3000).then(() => 'hung')])));
+    expect(outcomes).toEqual([400, 400]);
+    expect(c.stub.hits.total).toBe(0);
   });
 
   test('a budget refusal sends nothing and does not hold the body', async () => {
