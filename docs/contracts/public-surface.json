@@ -402,6 +402,7 @@
     "gbrain doctor --no-embed",
     "gbrain doctor --no-migrate",
     "gbrain doctor --only",
+    "gbrain doctor --priority",
     "gbrain doctor --probe",
     "gbrain doctor --probe-pglite",
     "gbrain doctor --remediate",

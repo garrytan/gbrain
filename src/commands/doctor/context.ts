@@ -16,6 +16,7 @@ import type { resolveSkillsDir } from '../check-resolvable.ts';
 import type { Check } from '../doctor.ts';
 import type { DoctorDeadline } from './budget.ts';
 import type { BrainHealth } from '../../core/types.ts';
+import type { DoctorPriority } from '../../core/doctor-priority.ts';
 
 /** Returned by an entry to end the run; the checks gathered so far are the result. */
 export const STOP_DOCTOR: unique symbol = Symbol('STOP_DOCTOR');
@@ -81,6 +82,8 @@ export interface DoctorContext {
   only?: ReadonlySet<string> | null;
   /** #6696 B1: the tier this run selected (default `standard`). */
   tier: DoctorTier;
+  /** GST-4426: `--priority` (default `all`): skip the entries that emit no check of this priority. */
+  priority?: DoctorPriority;
   /** #6696 B1: the run's absolute deadline (absent in tests that build a context by hand). */
   deadline?: DoctorDeadline;
   /** #6696 B2: the remote caller's readable sources (run_doctor tier/only); undefined: brain-wide or `--source`. */

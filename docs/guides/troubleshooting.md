@@ -15,6 +15,7 @@
 | `curl -fsSL https://bun.sh/install \| bash` stops with `error: unzip is required to install bun` | install `unzip` (`apt-get update && apt-get install -y unzip`, `dnf install -y unzip` or `apk add unzip`, with `sudo` unless root) and rerun the installer; with no way to install packages, follow the [no-unzip route](../../INSTALL_FOR_AGENTS.md#no-unzip), never `npm install -g bun` or a bare git clone, which leave `bun` off a new shell's PATH | agent; the user when only they can install packages | `persistent_install` | `bash -lc 'gbrain --version'` prints a version |
 | `gbrain doctor --alert` exits 17 (`doctor_alert_act`, `alert.level: act`) | follow each `alert.items[].fix` in the `--json` document; it is that check's own fix, with its consent and actor ([doctor alert](#doctor-alert-act)) | the item's `fix.actor` | the item's `fix.consent` | `gbrain doctor --alert --json` exits 0 |
 | `gbrain doctor --alert` exits 18 (`doctor_alert_unknown`, `alert.level: unknown`), or an agent cron pages "health unknown twice in a row" | run each `alert.unknown[].fix` (it measures that check alone); a check that keeps running out of time needs `--budget-ms` raised or `gbrain doctor --alert --tier standard --json` ([doctor alert](#doctor-alert-unknown)) | agent | none | `gbrain doctor --alert --json` exits 0 and `alert.consecutive_unknown` is 0 |
+| `gbrain doctor` prints 100 or more warnings and a security, privacy, data-loss or outage problem is hard to find among them | `gbrain doctor --priority p0 --json` reports only those checks, with `priority_counts`; schedule it for paging and keep `--priority hygiene` for a weekly sweep ([doctor priority](#doctor-priority)) | agent | none | `gbrain doctor --priority p0 --json` shows `p0_failures` and `p0_warnings` at 0 |
 | Doctor's score drops (resolver_health fails, skill_currency warns "new built-in skill(s) available") only when run from an agent's own workspace | nothing to fix: since the W4 scoping both report `not a gbrain skills folder (<path>)` for a skills folder gbrain did not install; to grade it on purpose pass `--skills-dir <path>` ([doctor alert](#doctor-alert)) | agent | none | `gbrain doctor --only resolver_health --json` |
 | A withdrawal committed but a large page's file still shows the withdrawn row; writer status lists its mirror parked with [`segmented_mirror_writer_gate`](write-refusals.md#segmented_mirror_writer_gate), or an effect retrying with [`recovery_version_unsupported`](write-refusals.md#recovery_version_unsupported) (or `effect_unavailable` on v0.60.290.0) holds every write on the worktree | `gbrain upgrade` on the hosts the refusal or a doctor `segmented_storage` warning names (for `recovery_version_unsupported`, the owner host; doctor's information case, this host's own superseded pre-upgrade writes, does not hold the mirror), then restart their serve, sync and worker processes. A gated mirror resumes by itself once the older writes are 7 days old; never delete a recovery record or its staging file | brain host | none | `gbrain sources writer status --source <source> --json` shows no parked or retrying mirror |
 | The dream cycle's purge phase fails every night with `managed_purge_failed` (`42P01`, relation `query_cache` does not exist), or doctor `schema_missing_tables` warns | upgrade (#6911: the purge skips a missing rebuildable cache), then preview recreating it: `gbrain repair missing-tables` ([missing tables](repair.md#missing-tables)); apply the printed `--apply --expect <hash>` command. Pages parked by the earlier failures: `gbrain pages purge-deleted --retry-parked --dry-run`, then without `--dry-run` | agent, after the user agrees | `destructive` (the parked-page retry purges them) | `gbrain doctor --only schema_missing_tables --json` reports ok |
@@ -974,6 +975,46 @@ common case: run the alert where the serve's brain is reachable, or stop the
 serve first). A check that keeps hitting its budget on a large brain needs a
 larger `--budget-ms` in the cron line. A thin client refuses `--alert`
 (`doctor_tier_unavailable`): schedule it on the brain host.
+
+## Doctor priority
+
+<a id="doctor-priority"></a>
+
+**A large brain shows 100 or more warnings and a real problem is buried in
+them.** Every doctor check has a priority (`src/core/doctor-priority.ts`):
+
+- `p0`: a non-ok result means a security problem (a secret or credential
+  exposed, an access or database guard missing), a privacy problem (private
+  content readable by someone it should not be, or a privacy label, purge or
+  withdrawal that did not take), lost or corrupt data (a write lost,
+  overwritten or never committed, a deletion Git never held, corrupt rows), a
+  hard outage (the brain cannot connect, migrate, serve, write, sync or run
+  its workers), or a paid loop that keeps spending. Every page-class check
+  above is p0.
+- `hygiene`: everything else: coverage and backlogs, chronic cleanup, drift
+  that loses no write, optimization, freshness, suggestions and information.
+
+`gbrain doctor --priority p0 --json` runs only the entries that emit a p0
+check and reports only p0 checks (and a `connection` check that did not pass,
+so an outage never reads as clean), and exits 1 only on a p0 failure.
+`--priority hygiene` is the weekly sweep; `--priority all` (the default) is
+the full report, unchanged. Every report, with or without the flag, carries a
+`priority` on each check and `priority_counts` (`p0_failures`, `p0_warnings`,
+`p0_unknown`, `hygiene_failures`, `hygiene_warnings`, `hygiene_unknown`; an
+unknown is a check that did not finish or could not look, counted apart from
+warnings, and an advisory warning such as the optional autopilot install is
+not counted), and the
+text report lists the p0 checks that did not pass under `P0 alerts` before
+the full list. The flag combines with `--tier`, for example `gbrain doctor
+--tier quick --priority p0 --json`. On the quick tier, the `doctor_last_known`
+row lists the checks of that priority that have no recent result and counts as
+one unknown; `--tier ops` reports only the ops checks. A `--priority` run
+records no last-known results, so it never replaces a full run's. `--only` naming no check of the chosen priority is refused
+(`invalid_params`). A monitor pages on `p0_failures` and
+`p0_warnings` and reruns the named checks on a `p0_unknown`; `--alert`
+stays the narrower page-class verdict with its own exit codes. A thin client
+refuses `--priority p0|hygiene` (`doctor_tier_unavailable`): run it on the
+brain host.
 
 ## Content-drift sweep
 
