@@ -56,7 +56,7 @@ export function familyOf(model: string): string {
 export function panelFor(judge: string, exclude: 'family' | 'model' = 'family'): PanelMember[] {
   const family = familyOf(judge);
   if (family === 'particle') throw new Error(`${judge} can't be a judge under check: particle-1 never judges a counted cell`);
-  if (/^gpt-4o/.test(bare(judge))) throw new Error(`${judge} is suspended (gpt-4o and gpt-4o-mini, 2026-11-21)`);
+  if (/gpt-?4o/.test(bare(judge))) throw new Error(`${judge} is suspended (gpt-4o and gpt-4o-mini, 2026-11-21)`);
   if (!R131_PANEL.some(m => m.family === family)) throw new Error(`${judge} has no known family (${family}), so the panel can't leave its own family out`);
   const sameModel = (m: PanelMember) => bare(judge).startsWith(bare(m.model)) || bare(m.model).startsWith(bare(judge));
   const voters = R131_PANEL.filter(m => (exclude === 'family' ? m.family !== family : !sameModel(m)));
@@ -164,7 +164,7 @@ export interface PanelCheck {
 /**
  * The judge's verdicts against the panel's counted majority labels. `minPerClass` is the plan's per-class minimum
  * on the panel labels; the plan must state one. Fails on fewer than PANEL_MIN_LABELS counted items, a kappa below
- * PANEL_KAPPA_MIN or refused, voters other than `panelFor(judge, exclude)` or votes from anyone not seated, a judge with no verdict on more than PANEL_MAX_FAILED_SHARE of the decided items, or a
+ * PANEL_KAPPA_MIN or refused, seated voters that aren't exactly `panelFor(judge, exclude)`, each once, or votes from anyone not seated, a judge with no verdict on more than PANEL_MAX_FAILED_SHARE of the decided items, or a
  * voter whose failed votes pass that share.
  */
 export function panelJudgeCheck(input: { judge: string; exclude?: 'family' | 'model'; voters: readonly PanelMember[]; labels: readonly PanelLabel[]; verdicts: ReadonlyMap<string, string>; classes: readonly string[]; minPerClass: number }): PanelCheck {
@@ -179,6 +179,8 @@ export function panelJudgeCheck(input: { judge: string; exclude?: 'family' | 'mo
   try { eligible = panelFor(input.judge, exclude).map(m => m.model); } catch (e) { failures.push(e instanceof Error ? e.message : String(e)); }
   for (const m of input.voters) if (!eligible.includes(m.model)) failures.push(`${m.model} isn't eligible to vote on a check of ${input.judge} (exclude ${exclude})`);
   const seated = new Set(input.voters.map(m => m.model));
+  for (const model of eligible) if (!seated.has(model)) failures.push(`${model} is eligible to vote on a check of ${input.judge} but is not seated`);
+  for (const model of seated) if (input.voters.filter(m => m.model === model).length > 1) failures.push(`${model} is seated more than once`);
   for (const model of new Set(input.labels.flatMap(l => l.votes.map(v => v.model)))) if (!seated.has(model)) failures.push(`the labels carry votes from ${model}, which is not a seated voter`);
   if (counted.length < PANEL_MIN_LABELS) failures.push(`${counted.length} counted items; the check needs ${PANEL_MIN_LABELS}`);
   if (!passesKappa(kappa, PANEL_KAPPA_MIN)) failures.push(kappa.refusal ? `no usable kappa: ${kappa.reason}` : `kappa ${kappa.kappa!.toFixed(3)} < ${PANEL_KAPPA_MIN}`);

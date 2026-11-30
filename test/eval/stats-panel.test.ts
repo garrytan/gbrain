@@ -42,6 +42,9 @@ describe('the panel', () => {
     expect(() => panelFor('particle:particle-1')).toThrow(/never judges a counted cell/);
     expect(() => panelFor('openai:gpt-4o-2024-08-06')).toThrow(/suspended/);
     expect(() => panelFor('gpt-4o-mini')).toThrow(/suspended/);
+    expect(() => panelFor('openai:chatgpt-4o-latest')).toThrow(/suspended/);
+    expect(() => panelFor('openai:ft:gpt-4o-mini:acme::abc123')).toThrow(/suspended/);
+    expect(() => panelFor('GPT4o')).toThrow(/suspended/);
   });
 });
 
@@ -170,6 +173,22 @@ describe('labelling and the judge check', () => {
     const neon = await labelWithPanel({ judge: 'gemini:gemini-4-neon', exclude: 'model', task, items: items(120), voter: async (_m, p) => reply(truth(`i${/Q(\d+)\?/.exec(p)![1]}`)), seed: 3 });
     expect(panelJudgeCheck({ judge: 'gemini:gemini-4-neon', exclude: 'model', voters: neon.voters, labels: neon.labels, verdicts, classes: task.labels, minPerClass: 10 }).passes).toBe(true);
     expect(panelJudgeCheck({ judge: 'gemini:gemini-4-neon', voters: neon.voters, labels: neon.labels, verdicts, classes: task.labels, minPerClass: 10 }).passes).toBe(false);
+  });
+
+  test('the seated voters must be the whole eligible panel, each seated once', async () => {
+    const opus = await labelWithPanel({ judge: 'anthropic:claude-opus-5-5', task, items: items(120), voter: async (_m, p) => reply(truth(`i${/Q(\d+)\?/.exec(p)![1]}`)), seed: 3 });
+    const verdicts = new Map(items(120).map(i => [i.id, truth(i.id)]));
+    const check = (voters: typeof opus.voters) => {
+      const labels = opus.labels.map(l => ({ ...l, votes: voters.map(m => l.votes.find(v => v.model === m.model)!) }));
+      return panelJudgeCheck({ judge: 'anthropic:claude-opus-5-5', voters, labels, verdicts, classes: task.labels, minPerClass: 10 });
+    };
+    expect(check(opus.voters).passes).toBe(true);
+    const short = check(opus.voters.slice(0, 2));
+    expect(short.passes).toBe(false);
+    expect(short.failures).toContain('openai:gpt-6.2-astra is eligible to vote on a check of anthropic:claude-opus-5-5 but is not seated');
+    const twice = check([opus.voters[0], opus.voters[0], opus.voters[1]]);
+    expect(twice.passes).toBe(false);
+    expect(twice.failures).toContain('gemini:gemini-4-neon is seated more than once');
   });
 
   test('the plan must state a per-class minimum of at least 1', async () => {
