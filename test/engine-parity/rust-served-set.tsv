@@ -196,9 +196,12 @@ test/engine-parity/served-arg-reads-facts.test.ts	served
 test/engine-parity/served-arg-reads-relaxed.test.ts	served	
 test/engine-parity/served-arg-reads-search.test.ts	served	
 test/engine-parity/served-remote-access-control.test.ts	served	
+test/engine-parity/served-remote-chunks.test.ts	served	
 test/engine-parity/served-remote-context-reads.test.ts	served	
 test/engine-parity/served-remote-doctor.test.ts	served	
+test/engine-parity/served-remote-embeddings.test.ts	served	
 test/engine-parity/served-remote-entity-context.test.ts	served	
+test/engine-parity/served-remote-facts.test.ts	served	
 test/engine-parity/served-remote-feedback-record.test.ts	served	
 test/engine-parity/served-remote-files.test.ts	served	
 test/engine-parity/served-remote-g1-belief-links.test.ts	served	
@@ -220,6 +223,7 @@ test/engine-parity/served-remote-resolve.test.ts	served
 test/engine-parity/served-remote-search-reads.test.ts	served	
 test/engine-parity/served-remote-segmented.test.ts	served	
 test/engine-parity/served-remote-sources.test.ts	served	
+test/engine-parity/served-remote-takes.test.ts	served	
 test/engine-parity/served-remote-think.test.ts	served	
 test/engine-parity/served-remote-writes.test.ts	served	
 test/engine-parity/session-state-cap.test.ts	served	
