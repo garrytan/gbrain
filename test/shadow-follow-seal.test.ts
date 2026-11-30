@@ -463,12 +463,14 @@ describe('every doubt about a seal leaves the watermark invalid', () => {
 });
 
 /**
- * The seal also compares the brain's `config` rows with the settings the store holds. These sources hold no settings, so
- * the stand-in store answers the digest of no rows, and the existing cases keep their meaning.
+ * The seal also compares the brain's `config` rows with the rows the copy was told and the settings the store holds.
+ * These sources hold no settings, so the stand-in answers the digest of no rows to both, and the existing cases keep
+ * their meaning.
  */
-const noSettings = (async (method: string) => {
+const noSettings = (async (method: string, args?: { relation?: string }) => {
+  if (method === 'relationDigest' && args?.relation === 'config') return { rows: 0, digest: intervalDigest([]).toString('hex') };
   if (method !== 'configHeld') throw new Error(`unexpected rpc: ${method}`);
-  return heldConfig({});
+  return heldConfig([]);
 }) as never;
 type SealArgs<F extends (d: never, t: string | null) => unknown> = Omit<Parameters<F>[0], 'rpc'> & { rpc?: unknown };
 const sealMark = (d: SealArgs<typeof sealMarkWith>, token: string | null) => sealMarkWith({ rpc: noSettings, ...d } as never, token);
@@ -476,7 +478,7 @@ const sealMark = (d: SealArgs<typeof sealMarkWith>, token: string | null) => sea
  * `confirmSeal` asks the child for the copy's settings digest inside each check read. The calls these cases pin are the
  * ones about the seal itself, so that question is answered here and never reaches (or is counted by) their rpc.
  */
-const confirmSeal = (d: Parameters<typeof sealConfirm>[0]) => sealConfirm({ ...d, rpc: ((method: string, args?: unknown, ms?: number) => (method === 'configHeld' ? (noSettings as never as (m: string) => Promise<unknown>)(method) : (d.rpc as never as (m: string, a?: unknown, t?: number) => Promise<unknown>)(method, args, ms))) as never });
+const confirmSeal = (d: Parameters<typeof sealConfirm>[0]) => sealConfirm({ ...d, rpc: ((method: string, args?: { relation?: string }, ms?: number) => (method === 'configHeld' || (method === 'relationDigest' && args?.relation === 'config') ? (noSettings as never as (m: string, a?: unknown) => Promise<unknown>)(method, args) : (d.rpc as never as (m: string, a?: unknown, t?: number) => Promise<unknown>)(method, args, ms))) as never });
 const quietSince = (d: SealArgs<typeof sealQuietSince>, token: string | null) => sealQuietSince({ rpc: noSettings, ...d } as never, token);
 
 type Rows = Record<string, unknown>;

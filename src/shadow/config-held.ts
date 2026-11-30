@@ -9,7 +9,9 @@
  * - `version`: the store keeps its own schema version (`import_config` drops the database's, `config_version_differs`).
  * - The rows a new store's open writes (`STORE_OPENED_CONFIG`, the list in rust/crates/gbrain-store/src/seed.rs): the
  *   seed imports the database's value over each, so they are compared one by one when the database holds the key, and
- *   excused when it does not (no pass would ever remove them).
+ *   excused here when it does not. That excuse is safe only beside the seal's other settings check, the digest of the
+ *   rows the store was told (seal.ts): a row the store imported and the database later deleted is still in those, so
+ *   the seal refuses it there, and the database's own `version` is compared there too.
  * Only digests travel on the control channel, and the names of the opened rows, which are fixed.
  */
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
@@ -38,11 +40,14 @@ export interface HeldConfig {
   opened: Record<string, string>;
 }
 
-/** Digests a `config` relation given as key to value. */
-export function heldConfig(values: Readonly<Record<string, string>>): HeldConfig {
+/**
+ * Digests a `config` relation given as key and value pairs. Pairs, never a plain object built by assignment: a key such as
+ * `__proto__` would then be dropped, not counted.
+ */
+export function heldConfig(values: Iterable<readonly [key: string, value: string]>): HeldConfig {
   const rows: Array<{ sort: Buffer; digest: Buffer }> = [];
-  const opened: Record<string, string> = {};
-  for (const [key, value] of Object.entries(values)) {
+  const opened: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const [key, value] of values) {
     if (key === OWN_VERSION) continue;
     const digest = rowDigest({ key, value });
     if (STORE_OPENED_CONFIG.includes(key)) opened[key] = digest.toString('hex');

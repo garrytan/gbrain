@@ -283,6 +283,11 @@ export class Reconciler {
       const relations = [...this.dirty];
       this.dirty.clear();
       if (relations.length === 0 && this.dirtyPasses === 0) return false;
+      // No budget left: start no pass (its first primary read cannot be cut short). What it took stays owed, as on the deadline.
+      if (ms <= 0) {
+        if (relations.length > 0) this.recordExitCap(relations);
+        return true;
+      }
       const owed = relations.length > 0 ? this.run('dirty', relations) : this.chain;
       const outcome = await Promise.race([owed, new Promise<'cap'>((resolve) => { timer = setTimeout(() => resolve('cap'), ms); unref(timer); })]);
       capped = outcome === 'cap';

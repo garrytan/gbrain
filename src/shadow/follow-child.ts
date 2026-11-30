@@ -656,7 +656,7 @@ export class FollowChild {
       case 'configHeld': {
         const all: unknown = typeof store.brain?.getAllConfig === 'function' ? await store.brain.getAllConfig() : null;
         if (!all || typeof all !== 'object') throw Object.assign(new Error('the store cannot list its settings'), { code: 'config_unreadable' });
-        return heldConfig(all as Record<string, string>);
+        return heldConfig(Object.entries(all as Record<string, string>));
       }
       case 'replaceInterval': {
         this.changes++;

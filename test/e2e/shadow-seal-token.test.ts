@@ -31,6 +31,7 @@ import { confirmSeal, quietSince, sealMark } from '../../src/shadow/seal.ts';
 import * as sealModule from '../../src/shadow/seal.ts';
 import { readSeedRecord, SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../../src/shadow/seed.ts';
 import { heldConfig, type HeldConfig } from '../../src/shadow/config-held.ts';
+import { intervalDigest, rowDigest, sortKey } from '../../src/shadow/follow-digest.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
 const preparedUrl = process.env.GBRAIN_TEST_PREPARED_DATABASE_URL ?? '';
@@ -49,22 +50,30 @@ const url = (): string => (engine as unknown as { connectedDatabaseUrl: string }
 const deps = (r: ReadSource = reads) => ({ dir, reads: r, postgres: true as const, primary: engine, rpc: copyRpc as never });
 
 /**
- * The follow child's answer about the settings the store holds (seal.ts `config_differs`, config-held.ts `configHeld`).
- * The digest is computed here from a plain SELECT, not through the seal's own paging. `copy` null: the copy mirrors Postgres (every session whose
- * config the follower has applied); a value: the copy as it was when `copyNow()` took it, so a later write is one the copy
- * has not seen. `copyFails`: the child does not answer.
+ * The follow child's two answers about the copy's `config` (seal.ts `config_differs`): the row count and interval digest
+ * of the rows it was told (`relationDigest`, the shared byte contract, follow-digest.ts), and the settings the store holds
+ * (config-held.ts `configHeld`). Both are computed here from a plain SELECT, not through the seal's own paging. `copy`
+ * null: the copy mirrors Postgres (every session whose config the follower has applied); a value: the copy as it was when
+ * `copyNow()` took it, so a later write is one the copy has not seen. `copyFails`: the child does not answer.
  */
-let copy: HeldConfig | null = null;
+interface CopyConfig { rows: number; told: { rows: number; digest: string }; held: HeldConfig }
+let copy: CopyConfig | null = null;
 let copyFails = false;
 const configRows = async (): Promise<Array<{ key: string; value: string | null }>> =>
   engine.executeRaw<{ key: string; value: string | null }>('SELECT key::text AS key, value::text AS value FROM config ORDER BY key COLLATE "C"');
-async function configDigestNow(): Promise<HeldConfig> {
-  return heldConfig(Object.fromEntries((await configRows()).map((r) => [r.key, r.value ?? ''])));
+async function configDigestNow(): Promise<CopyConfig> {
+  const all = await configRows();
+  const key = [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }];
+  const rows = all.map((r) => ({ sort: sortKey(key, [r.key]), digest: rowDigest({ key: r.key, value: r.value }) }));
+  return { rows: rows.length, told: { rows: rows.length, digest: intervalDigest(rows).toString('hex') }, held: heldConfig(all.map((r) => [r.key, r.value ?? ''] as const)) };
 }
 const copyNow = async (): Promise<void> => { copy = await configDigestNow(); };
+/** Whether an rpc is one of the seal's two config questions. */
+const configQuestion = (method: string, args: Record<string, unknown>): boolean => method === 'configHeld' || (method === 'relationDigest' && args.relation === 'config');
 async function copyRpc(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
   if (copyFails) throw new Error('the child did not answer');
-  if (method === 'configHeld') return copy ?? configDigestNow();
+  if (method === 'relationDigest' && args.relation === 'config') return (copy ?? await configDigestNow()).told;
+  if (method === 'configHeld') return (copy ?? await configDigestNow()).held;
   throw new Error(`unexpected rpc ${method}`);
 }
 
@@ -107,7 +116,7 @@ function fakeRpc(token: string | null, onConfirm?: (args: Record<string, unknown
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
   const rpc = (async (method: string, args: Record<string, unknown> = {}) => {
     // The seal's config comparison asks the copy (copyRpc); it is not one of the calls these tests pin.
-    if (method === 'configHeld') return copyRpc(method, args);
+    if (configQuestion(method, args)) return copyRpc(method, args);
     calls.push({ method, args });
     if (method === 'state') return { pending_seal: { db_at: token } };
     if (method === 'confirmSeal') await onConfirm?.(args);
