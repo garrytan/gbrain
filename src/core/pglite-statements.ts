@@ -219,7 +219,8 @@ const READ_ONLY_SETTINGS = new Set(['TRANSACTION_READ_ONLY', 'DEFAULT_TRANSACTIO
  * SET TRANSACTION, SET SESSION CHARACTERISTICS, SET or RESET of `transaction_read_only` or `default_transaction_read_only`
  * (plain or quoted, any case), a statement naming either setting that calls set_config, and a DO block naming either
  * (it can SET one inside its body), and RESET ALL. A SET whose name cannot be read, such as a Unicode-escaped `U&"..."` name, is refused too. Other settings
- * (statement_timeout, row_security, custom `gbrain.*` settings) are not mode changes.
+ * (statement_timeout, row_security, custom `gbrain.*` settings) are not mode changes, and a `current_setting('...')` read
+ * beside a set_config of one does not count as naming the setting.
  */
 function changesTransactionMode(sql: string): boolean {
   const [first, afterFirst] = keywordAt(sql, 0);
@@ -236,8 +237,9 @@ function changesTransactionMode(sql: string): boolean {
     // RESET ALL resets default_transaction_read_only too.
     return name === '' || READ_ONLY_SETTINGS.has(name) || (first === 'RESET' && name === 'ALL');
   }
-  // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters.
-  if (!/transaction_read_only/i.test(sql)) return false;
+  // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters. A current_setting read
+  // of a constant name never changes the mode, so set_config of another setting beside it still runs.
+  if (!/transaction_read_only/i.test(sql.replace(/current_setting\s*\(\s*'[^']*'/gi, ''))) return false;
   return first === 'DO' || /set_config/i.test(sql);
 }
 

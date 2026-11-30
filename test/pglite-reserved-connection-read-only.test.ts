@@ -166,14 +166,15 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
     expect({ conn, rows }).toEqual({ conn: ['25001'], rows: [] });
   });
 
-  // Known limit, due with the held-scope design: a name built at run time (set_config($1, ...), a concatenated or E'' name,
+  // Known limit, due with the held-scope design: a name built at run time (set_config($1, ...), a concatenated, E'' or U&'' name,
   // set_config(name, value) FROM unnest(...), EXECUTE in a DO block) can still switch a read-write caller to read-only.
-  // The caller's next write then fails with 25006, so the loss is reported, not silent. A savepoint guard was tried and
+  // The caller's next write then fails with 25006 and aborts the transaction; a caller that catches it and commits loses its earlier writes. A savepoint guard was tried and
   // withdrawn: it could roll back writes the enclosing transaction handle made inside its savepoint.
   test.todo('a computed setting name cannot switch a read-write caller to read-only either', async () => {
     const computed: Statement[] = [
       ['SELECT set_config($1, $2, true)', ['transaction_read_only', 'on']],
       ["SELECT set_config('transaction_' || 'read_only', 'on', true)"],
+      ["SELECT set_config(U&'transaction\\005Fread_only', 'on', true)"],
       ['SELECT set_config(name, value, true) FROM unnest($1::text[], $2::text[]) AS settings(name, value)', [['transaction_read_only'], ['on']]],
       ["/* x */ DO $$ BEGIN EXECUTE 'SET TRANSACTION READ ' || 'ONLY'; END $$"],
     ];
@@ -217,6 +218,7 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["SELECT set_config('statement_timeout', '2000', true)"],
         ['SELECT set_config($1, $2, true)', ['gbrain.guest_note', 'y']],
         ["SELECT current_setting('transaction_read_only') AS mode"],
+        ["SELECT set_config('statement_timeout', '2s', true), current_setting('transaction_read_only')"],
         ['SHOW transaction_read_only'],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);
