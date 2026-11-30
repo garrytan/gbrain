@@ -231,7 +231,10 @@ fn an_upgrade_that_fails_at_its_commit_leaves_the_format_8_brain_and_runs_again(
 #[test]
 fn a_format_13_brain_keeps_its_pending_records_and_loses_its_legacy_postings() {
     assert!(earlier_formats().contains(&13));
+    // A store that folds only at the threshold, so the brain keeps pending records.
+    crate::keyword::FOLD_AT_OVERRIDE.with(|c| c.set(Some(i64::MAX)));
     let (kv, postings, said) = old_brain(13);
+    crate::keyword::FOLD_AT_OVERRIDE.with(|c| c.set(None));
     assert!(postings > 0);
     let pending = pending_records(&*kv);
     assert!(

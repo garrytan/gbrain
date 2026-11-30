@@ -265,6 +265,9 @@ pub struct Store {
     /// The brain directory, when the store was opened on one (`open_dir`, `open_dir_read_only`):
     /// the snapshot copies its `FORMAT` (`snapshot.rs`). `None` over `open_kv`.
     pub(crate) dir: Option<PathBuf>,
+    /// The keyword pre-fold's progress hint (`keyword/prefold.rs`): a cache, checked at every
+    /// step, that only a store with one writer uses.
+    pub(crate) prefold: keyword::PrefoldHint,
 }
 
 /// The record file of a brain directory, with one writer or many. Only for the storage bake-off:
@@ -542,6 +545,7 @@ impl Store {
             runs_builder: options.keyword_index_builder,
             flag_assumed,
             dir: None,
+            prefold: keyword::PrefoldHint::default(),
         };
         if index.needs_build && store.runs_builder {
             store.start_keyword_index_builder();
@@ -562,6 +566,7 @@ impl Store {
             runs_builder: false,
             flag_assumed: self.flag_assumed,
             dir: self.dir.clone(),
+            prefold: keyword::PrefoldHint::default(),
         }
     }
 
@@ -637,6 +642,7 @@ impl Store {
             runs_builder: false,
             flag_assumed: self.flag_assumed,
             dir: self.dir.clone(),
+            prefold: keyword::PrefoldHint::default(),
         }
     }
 
@@ -729,8 +735,14 @@ impl Store {
             // A bound store's env is the transaction's clock (`transactions.rs`, "Time").
             let _clock = crate::env::transaction_clock::open(self.env.clone());
             let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
-            return tx.statement(|w| write_chain(w, &mut f));
+            let upkeep = if self.kv.occ_stats().is_some() {
+                keyword::Upkeep::Fold
+            } else {
+                keyword::Upkeep::Statement
+            };
+            return tx.statement(|w| write_chain(w, upkeep, &mut f));
         }
+        let one_writer = self.kv.occ_stats().is_none();
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
         let mut attempt = 0u32;
         loop {
@@ -739,11 +751,20 @@ impl Store {
             } else {
                 self.kv.begin_write_locked(&locked)?
             };
+            let ticket = self.prefold.ticket();
+            let upkeep = if one_writer {
+                keyword::Upkeep::Prefold {
+                    hint: &self.prefold,
+                    ticket,
+                }
+            } else {
+                keyword::Upkeep::Fold
+            };
             let outcome = {
                 let _clock = crate::env::transaction_clock::open(self.env.clone());
                 let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
                 let body = std::time::Instant::now();
-                match write_chain(&mut *tx, &mut f) {
+                match write_chain(&mut *tx, upkeep, &mut f) {
                     Ok(value) => {
                         commit_profile::note_write_body(body);
                         tx.commit().map(|_| value)
@@ -751,6 +772,11 @@ impl Store {
                     Err(e) => Err(e),
                 }
             };
+            // The pre-fold's cursor moves only with a kept commit; any failure forgets the hint.
+            match &outcome {
+                Ok(_) => self.prefold.publish(ticket),
+                Err(_) => self.prefold.reset(),
+            }
             match outcome {
                 Err(e) if e.code == error::WRITE_CONFLICT => {
                     attempt += 1;
@@ -791,12 +817,13 @@ impl Store {
 /// sees every record the run wrote.
 fn write_chain<T>(
     inner: &mut dyn KvWrite,
+    upkeep: keyword::Upkeep<'_>,
     f: &mut impl FnMut(&mut dyn KvWrite) -> Result<T>,
 ) -> Result<T> {
     let mut keyed = keyed_index::KeyedWriter::new(inner);
     let value = {
         let mut flagging = access_flag::FlaggingWriter(&mut keyed);
-        let mut indexing = keyword::IndexingWriter::new(&mut flagging);
+        let mut indexing = keyword::IndexingWriter::new(&mut flagging, upkeep);
         let value = f(&mut indexing)?;
         indexing.flush()?;
         value

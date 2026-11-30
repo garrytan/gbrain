@@ -1,0 +1,545 @@
+//! Tests of the rolling pre-fold (`prefold.rs`): every commit answers as a store that folds every
+//! write, before and after a reopen and a killed process; edits, deletes, purges, a rebuild and a
+//! failed write of partly pre-folded documents; the budget on every step; and no pre-fold on a
+//! store with concurrent writers or in a statement of an explicit transaction.
+
+use std::io::{BufRead, Write};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use serde_json::json;
+
+use super::super::index::tests::{assert_fresh, indexed, opts, same, text};
+use super::super::pending::{FOLD_AT, FOLD_AT_OVERRIDE, SW_PENDING_LIMIT, pending_count};
+use super::{MIN_VISITS, PREFOLD_BUDGET, PREFOLD_SLICES, SLICES_OVERRIDE, STEPS, Spent};
+use crate::env::{Env, uuid_from_bytes};
+use crate::error::STORE_IO;
+use crate::keys;
+use crate::kv::{Kv, scan_prefix};
+use crate::page_ops::PurgeOptions;
+use crate::pages::{PageInput, PutPageOptions};
+use crate::test_support::{FaultOp, FaultyKv, mem_kv, occ_store};
+use crate::{OpenOptions, Store};
+
+/// A clock that moves 1 µs per reading and counted identifiers, so two stores given the same
+/// writes hold the same records and answer with the same bytes.
+struct Fixed(AtomicU64, AtomicU64);
+
+impl Env for Fixed {
+    fn now_micros(&self) -> i64 {
+        1_767_225_600_000_000 + self.1.fetch_add(1, Ordering::Relaxed) as i64
+    }
+    fn new_uuid(&self) -> String {
+        let n = self.0.fetch_add(1, Ordering::Relaxed);
+        let mut b = [0u8; 16];
+        b[8..].copy_from_slice(&n.to_be_bytes());
+        uuid_from_bytes(b)
+    }
+}
+
+/// A brain on `kv` whose identifiers start at `from`.
+fn open(kv: &Arc<dyn Kv>, from: u64) -> Store {
+    let options = OpenOptions {
+        keyword_index_builder: false,
+        ..OpenOptions::default()
+    };
+    Store::open_kv(
+        kv.clone(),
+        Arc::new(Fixed(AtomicU64::new(from), AtomicU64::new(from))),
+        options,
+    )
+    .unwrap()
+}
+
+fn with_fold_at<T>(n: i64, f: impl FnOnce() -> T) -> T {
+    FOLD_AT_OVERRIDE.with(|c| c.set(Some(n)));
+    let out = f();
+    FOLD_AT_OVERRIDE.with(|c| c.set(None));
+    out
+}
+
+const VOCABULARY: u64 = 5_000;
+
+fn word(v: u64) -> String {
+    let mut v = v % VOCABULARY;
+    let mut out = String::from("w");
+    for _ in 0..4 {
+        out.push(char::from(b'a' + (v % 26) as u8));
+        v /= 26;
+    }
+    out
+}
+
+/// `n` words picked by `seed`: wide enough that one step cannot pre-fold a whole page.
+fn words(seed: u64, n: usize) -> String {
+    let mut x = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        x = x
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        out.push(word(x >> 33));
+    }
+    out.join(" ")
+}
+
+fn page(store: &Store, slug: &str, body: &str) {
+    let input: PageInput = serde_json::from_value(json!({
+        "type": "note", "title": format!("Title {slug}"), "compiled_truth": body,
+    }))
+    .unwrap();
+    store
+        .put_page(slug, &input, &PutPageOptions::default())
+        .unwrap();
+}
+
+/// Single-word, two-word and phrase queries over the vocabulary.
+fn queries() -> Vec<String> {
+    let mut out: Vec<String> = (0..12).map(|i| word(i * (VOCABULARY / 12) + 7)).collect();
+    for i in 0..4 {
+        out.push(format!("{} {}", word(i * 911 + 3), word(i * 577 + 11)));
+    }
+    out.push(words(3, 2));
+    out
+}
+
+/// Every keyword answer for `queries()`, as text. On `checked`, each answer is also the scan's.
+fn answers(store: &Store, checked: bool) -> String {
+    let mut out = String::new();
+    for q in queries() {
+        for o in [
+            json!({}),
+            json!({ "phrase": true }),
+            json!({ "limit": 3.0 }),
+        ] {
+            let o = opts(o);
+            let pages = || store.search_keyword_pages(&q, &o);
+            let chunks = || store.search_keyword_chunks(&q, &o);
+            let count = || store.count_keyword_pages(&q, &o);
+            if checked {
+                same(&format!("pages {q}"), pages);
+                same(&format!("chunks {q}"), chunks);
+                same(&format!("count {q}"), count);
+            }
+            out.push_str(&text(pages()));
+            out.push_str(&text(chunks()));
+            out.push_str(&text(count()));
+        }
+        let terms: Vec<String> = q.split_whitespace().map(str::to_owned).collect();
+        out.push_str(&text(store.keyword_rare_term_pages(&terms, 5.0)));
+    }
+    out
+}
+
+fn assert_verified(store: &Store) {
+    let report = store.keyword_index_verify(None).unwrap();
+    assert!(report.ok, "verify: {report:?}");
+}
+
+fn steps() -> Vec<Spent> {
+    STEPS.with(|s| s.borrow().clone())
+}
+
+fn clear_steps() {
+    STEPS.with(|s| s.borrow_mut().clear());
+}
+
+/// Runs `f` with `n` slices in place of `PREFOLD_SLICES` (1: a step may walk every entry, so a
+/// short workload retires documents and reaches the budget).
+fn with_slices<T>(n: usize, f: impl FnOnce() -> T) -> T {
+    SLICES_OVERRIDE.with(|s| s.set(Some(n)));
+    let out = f();
+    SLICES_OVERRIDE.with(|s| s.set(None));
+    out
+}
+
+/// The postings every pending record holds (the entries a step walks).
+fn pending_entries(store: &Store) -> usize {
+    let read = store.read().unwrap();
+    let mut n = 0;
+    for kind in [keys::KW_CHUNK_PENDING, keys::KW_PAGE_PENDING] {
+        scan_prefix(&*read, &[keys::TRIGRAM, kind], false, &mut |_, v| {
+            n += super::decode(v).unwrap().len();
+            true
+        })
+        .unwrap();
+    }
+    n
+}
+
+fn pending(store: &Store) -> i64 {
+    pending_count(&*store.read().unwrap()).unwrap()
+}
+
+/// The keys of every posting a pending document has (the keys a step wrote early).
+fn prefolded_keys(store: &Store) -> usize {
+    let read = store.read().unwrap();
+    let mut pending = Vec::new();
+    for kind in [keys::KW_CHUNK_PENDING, keys::KW_PAGE_PENDING] {
+        scan_prefix(&*read, &[keys::TRIGRAM, kind], false, &mut |k, v| {
+            pending.push((k.to_vec(), v.to_vec()));
+            true
+        })
+        .unwrap();
+    }
+    let mut n = 0;
+    for (key, value) in pending {
+        let (forward, doc) = super::doc_keys(&key).unwrap();
+        let listed: std::collections::BTreeSet<(u8, Vec<u8>)> = read
+            .get(&forward)
+            .unwrap()
+            .map(|bytes| super::decode_forward(&bytes).into_iter().collect())
+            .unwrap_or_default();
+        for p in super::decode(&value).unwrap() {
+            let key = super::posting_key(p.kind, &p.term, &doc);
+            if !listed.contains(&(p.kind, p.term.clone())) && read.get(&key).unwrap().is_some() {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// One write of the shared workload: new wide pages, edits that only add words (staged), edits
+/// that drop words (written at once), a soft delete and purge, a delete and an A-to-B-to-A edit.
+fn workload(store: &Store, i: u64) {
+    let slug = |n: u64| format!("notes/p{n}");
+    match i {
+        45 => {
+            store.soft_delete_page(&slug(3), None).unwrap();
+            let purged = store
+                .purge_deleted_pages(0.0, &PurgeOptions::default())
+                .unwrap();
+            assert_eq!(purged["count"], json!(1), "{purged}");
+        }
+        50 => store.delete_page(&slug(5), None).unwrap(),
+        // A, then A plus words (staged), then A again (drops the added words).
+        52 => page(store, &slug(7), &words(7, 300)),
+        53 => page(
+            store,
+            &slug(7),
+            &format!("{} {}", words(7, 300), words(70, 40)),
+        ),
+        54 => page(store, &slug(7), &words(7, 300)),
+        _ if i < 30 => page(store, &slug(i), &words(i, 300)),
+        _ if i % 2 == 0 => {
+            let n = i % 30;
+            page(
+                store,
+                &slug(n),
+                &format!("{} {}", words(n, 300), words(i * 31, 20)),
+            );
+        }
+        _ => page(store, &slug(i % 30), &words(i * 17, 300)),
+    }
+}
+
+/// Runs `workload` writes `from..to` on `store` with the pre-fold and on `folded` with a fold at
+/// every write, checking after each that both answer the same, the pre-folded store's index
+/// answers as its scan, and `verify` passes.
+fn run_both(store: &Store, folded: &Store, from: u64, to: u64) {
+    for i in from..to {
+        workload(store, i);
+        with_fold_at(1, || workload(folded, i));
+        assert_eq!(
+            answers(store, i % 5 == 0),
+            answers(folded, false),
+            "write {i}"
+        );
+        assert_verified(store);
+    }
+}
+
+#[test]
+fn every_commit_answers_as_a_store_that_folds_every_write_and_after_a_reopen() {
+    let kv = mem_kv();
+    let store = indexed(open(&kv, 0));
+    let folded = indexed(open(&mem_kv(), 0));
+    clear_steps();
+    let mut partial = false;
+    with_slices(1, || {
+        for i in 0..60 {
+            run_both(&store, &folded, i, i + 1);
+            partial |= pending(&store) > 0 && prefolded_keys(&store) > 0;
+        }
+    });
+    assert!(partial, "the workload leaves documents partly pre-folded");
+    let all = steps();
+    assert!(all.iter().all(|s| s.units <= PREFOLD_BUDGET), "{all:?}");
+    assert!(all.iter().any(|s| s.retired > 0), "steps retire documents");
+    assert!(
+        all.iter().any(|s| s.units > PREFOLD_BUDGET - 8),
+        "steps spend the budget"
+    );
+    assert!(store.prefold.cursor().is_some() || pending(&store) == 0);
+
+    // A reopen starts with an empty hint and answers the same.
+    let before = pending(&store);
+    drop(store);
+    let store = open(&kv, 1 << 32);
+    assert_eq!(store.prefold.cursor(), None);
+    assert_eq!(store.prefold.cached(), 0);
+    assert_eq!(pending(&store), before);
+    assert_eq!(answers(&store, true), answers(&folded, false));
+    run_both(&store, &folded, 60, 75);
+    assert_fresh(&store);
+}
+
+/// A step visits about `1/PREFOLD_SLICES` of the pending entries (at least `MIN_VISITS`), so a
+/// commit's posting puts cover a thin key range; within about `PREFOLD_SLICES` writes the walk
+/// passes every entry and the staged documents retire.
+#[test]
+fn a_step_visits_a_slice_of_the_pending_entries_and_a_pass_retires_documents() {
+    let store = indexed(open(&mem_kv(), 0));
+    let folded = indexed(open(&mem_kv(), 0));
+    for i in 0..20u64 {
+        page(&store, &format!("notes/s{i}"), &words(i, 300));
+        with_fold_at(1, || page(&folded, &format!("notes/s{i}"), &words(i, 300)));
+    }
+    let staged = pending_entries(&store);
+    assert!(staged > 16 * PREFOLD_SLICES, "{staged}");
+    clear_steps();
+    let mut retired = false;
+    for j in 0..(2 * PREFOLD_SLICES as u64) {
+        // A new page adds a few dozen entries at most before its write's step runs.
+        let cap = (pending_entries(&store) + 64)
+            .div_ceil(PREFOLD_SLICES)
+            .max(MIN_VISITS);
+        clear_steps();
+        page(&store, &format!("notes/q{j}"), &words(5_000 + j, 2));
+        with_fold_at(1, || {
+            page(&folded, &format!("notes/q{j}"), &words(5_000 + j, 2))
+        });
+        let all = steps();
+        assert!(
+            all.iter()
+                .all(|s| s.visits <= cap && s.units <= PREFOLD_BUDGET),
+            "{cap} {all:?}"
+        );
+        retired |= all.iter().any(|s| s.retired > 0);
+        if pending_entries(&store) < staged / 2 {
+            break;
+        }
+    }
+    assert!(retired, "a pass retires documents");
+    assert!(pending_entries(&store) < staged / 2, "{staged}");
+    assert_eq!(answers(&store, true), answers(&folded, false));
+    assert_verified(&store);
+    assert_fresh(&store);
+}
+
+#[test]
+fn a_rebuild_of_a_partly_pre_folded_index_answers_the_same() {
+    let store = indexed(open(&mem_kv(), 0));
+    let folded = indexed(open(&mem_kv(), 0));
+    run_both(&store, &folded, 0, 12);
+    assert!(prefolded_keys(&store) > 0);
+    store.keyword_index_rebuild().unwrap();
+    while !store.keyword_index_build_step(8).unwrap().unwrap().complete {}
+    assert_verified(&store);
+    assert_eq!(pending(&store), 0);
+    assert_eq!(answers(&store, true), answers(&folded, false));
+    run_both(&store, &folded, 12, 20);
+    assert_fresh(&store);
+}
+
+/// The cursor wraps: a step that starts in the middle of the entries takes the rest, then the
+/// entries before the cursor, and the answers stay the same.
+#[test]
+fn a_step_from_any_cursor_keeps_the_answers() {
+    let store = indexed(open(&mem_kv(), 0));
+    let folded = indexed(open(&mem_kv(), 0));
+    run_both(&store, &folded, 0, 6);
+    for cursor in [
+        super::Cursor::new(vec![0xff]),
+        super::Cursor::new(vec![
+            keys::TRIGRAM,
+            keys::KW_PAGE_PENDING,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            3,
+        ]),
+        super::Cursor::new(vec![]),
+    ] {
+        store.prefold.set_cursor(Some(cursor));
+        run_both(&store, &folded, 6, 8);
+    }
+    assert_fresh(&store);
+}
+
+static ARMED: AtomicBool = AtomicBool::new(false);
+
+/// A posting key of any kind, once armed.
+fn armed_posting(key: &[u8]) -> bool {
+    ARMED.load(Ordering::Relaxed)
+        && key.len() >= 2
+        && key[0] == keys::TRIGRAM
+        && (keys::KW_CHUNK_POSTING..=keys::KW_BASENAME).contains(&key[1])
+}
+
+/// A write whose commit fails keeps none of its step and resets the hint; the next write steps
+/// again from the start and answers as the folding store.
+#[test]
+fn a_failed_write_keeps_nothing_of_its_step_and_resets_the_hint() {
+    let inner = mem_kv();
+    let kv: Arc<dyn Kv> = Arc::new(FaultyKv {
+        inner: inner.clone(),
+        code: STORE_IO,
+        ops: &[FaultOp::Commit],
+        fail_on: armed_posting,
+    });
+    let store = indexed(open(&kv, 0));
+    let folded = indexed(open(&mem_kv(), 0));
+    run_both(&store, &folded, 0, 4);
+    assert!(store.prefold.cursor().is_some());
+    assert!(store.prefold.cached() > 0);
+    let before = super::super::index::tests::postings(&store);
+    ARMED.store(true, Ordering::Relaxed);
+    let input: PageInput = serde_json::from_value(json!({
+        "type": "note", "title": "Fails", "compiled_truth": words(99, 300),
+    }))
+    .unwrap();
+    let err = store
+        .put_page("notes/fails", &input, &PutPageOptions::default())
+        .unwrap_err();
+    ARMED.store(false, Ordering::Relaxed);
+    assert_eq!(err.code, STORE_IO);
+    assert_eq!(store.prefold.cursor(), None);
+    assert_eq!(store.prefold.cached(), 0);
+    assert_eq!(super::super::index::tests::postings(&store), before);
+    assert_eq!(answers(&store, true), answers(&folded, false));
+    run_both(&store, &folded, 4, 10);
+    assert_fresh(&store);
+}
+
+/// A store with concurrent writers folds at `FOLD_AT` and runs no pre-fold.
+#[test]
+fn a_store_with_concurrent_writers_runs_no_pre_fold() {
+    let store = indexed(occ_store());
+    clear_steps();
+    let mut most = 0;
+    for i in 0..(FOLD_AT as u64 + 6) {
+        page(&store, &format!("notes/m{i}"), &words(i, 20));
+        most = most.max(pending(&store));
+    }
+    assert!(steps().is_empty());
+    // The count reached the threshold and the fold took it back down.
+    assert!(most >= FOLD_AT / 2 && pending(&store) < most, "{most}");
+    assert_fresh(&store);
+}
+
+/// A statement of an explicit transaction stages without a step; past the pending limit a new
+/// document is written at once. The next write outside the transaction steps.
+#[test]
+fn an_explicit_transaction_stages_up_to_the_limit_and_runs_no_step() {
+    let store = indexed(open(&mem_kv(), 0));
+    let folded = indexed(open(&mem_kv(), 0));
+    clear_steps();
+    let extra = 10;
+    let tx = store.begin_transaction(false).unwrap();
+    for i in 0..(SW_PENDING_LIMIT as u64 + extra) {
+        page(&tx, &format!("notes/t{i}"), &words(i, 8));
+        with_fold_at(1, || page(&folded, &format!("notes/t{i}"), &words(i, 8)));
+    }
+    assert!(steps().is_empty());
+    tx.commit_transaction().unwrap();
+    assert_eq!(pending(&store), SW_PENDING_LIMIT);
+    assert_eq!(answers(&store, true), answers(&folded, false));
+    // The walk passes every pending key before the first document retires.
+    for j in 0..64u64 {
+        page(&store, &format!("notes/after{j}"), &words(1_000 + j, 8));
+        with_fold_at(1, || {
+            page(&folded, &format!("notes/after{j}"), &words(1_000 + j, 8))
+        });
+        if steps().iter().any(|s| s.retired > 0) {
+            break;
+        }
+    }
+    let all = steps();
+    assert!(
+        !all.is_empty() && all.iter().all(|s| s.units <= PREFOLD_BUDGET),
+        "{all:?}"
+    );
+    assert!(all.iter().any(|s| s.retired > 0), "{all:?}");
+    assert!(pending(&store) < SW_PENDING_LIMIT);
+    assert_eq!(answers(&store, true), answers(&folded, false));
+    assert_fresh(&store);
+}
+
+const CRASH_DIR: &str = "GBRAIN_PREFOLD_CRASH_DIR";
+
+/// The child of the crash test: writes wide pages to the brain in `GBRAIN_PREFOLD_CRASH_DIR`,
+/// printing each acknowledged write, until it is killed.
+#[test]
+#[ignore]
+fn crash_child() {
+    let Some(dir) = std::env::var_os(CRASH_DIR) else {
+        return;
+    };
+    let store =
+        indexed(Store::open_dir(std::path::Path::new(&dir), OpenOptions::default()).unwrap());
+    assert!(store.occ_stats().is_none());
+    let mut out = std::io::stdout();
+    for i in 0..10_000 {
+        workload(&store, i % 45);
+        writeln!(out, "@@W {i}").unwrap();
+        out.flush().unwrap();
+    }
+}
+
+/// A process killed between writes, with documents partly pre-folded, reopens with every
+/// acknowledged write, `verify` passes, the index answers as the scan, and folding every pending
+/// record changes no answer.
+#[test]
+fn a_killed_process_reopens_with_the_answers_of_a_full_fold() {
+    let exe = std::env::current_exe().unwrap();
+    for (run, acks) in [(0u32, 3usize), (1, 9), (2, 23)] {
+        let dir =
+            std::env::temp_dir().join(format!("gbrain-prefold-crash-{}-{run}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut child = Command::new(&exe)
+            .args([
+                "keyword::prefold::tests::crash_child",
+                "--exact",
+                "--ignored",
+            ])
+            .args(["--nocapture", "--test-threads=1", "-q"])
+            .env(CRASH_DIR, &dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut seen = 0;
+        while seen < acks {
+            let line = lines.next().expect("the child ended early").unwrap();
+            if line.starts_with("@@W ") {
+                seen += 1;
+            }
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let store = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+        for i in 0..(acks as u64).min(30) {
+            assert!(
+                crate::pages::read_page(&*store.read().unwrap(), "default", &format!("notes/p{i}"))
+                    .unwrap()
+                    .is_some(),
+                "run {run}: acknowledged write {i} was lost"
+            );
+        }
+        assert_verified(&store);
+        let kept = answers(&store, true);
+        store.write(|w| super::super::pending::fold_all(w)).unwrap();
+        assert_eq!(answers(&store, true), kept, "run {run}");
+        assert_fresh(&store);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

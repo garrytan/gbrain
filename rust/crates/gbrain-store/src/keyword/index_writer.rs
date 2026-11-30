@@ -26,9 +26,11 @@
 //! together. `Store::write` makes a fresh wrapper for each OCC attempt and each bound statement.
 //!
 //! The flush stages the postings of each touched document as one pending record (`pending.rs`,
-//! store format 13) through the inner handle, and folds every pending record into the postings
-//! once enough are pending, so the postings never mark a document themselves. While the index is off the wrapper reads
-//! nothing and tracks nothing.
+//! store format 13) through the inner handle, then runs the store's [`Upkeep`]: one pre-fold step
+//! on a store with one writer (`prefold.rs`), nothing in a statement of an explicit transaction
+//! there, or a fold of every pending record once enough are pending on a store with concurrent
+//! writers. The postings never mark a document themselves. While the index is off the wrapper
+//! reads nothing and tracks nothing.
 
 use crate::error::{INVALID_STATE, Result, StoreError};
 use crate::keys;
@@ -56,9 +58,26 @@ impl Touched {
     }
 }
 
+/// What a write's flush does with the pending records after staging (`pending.rs`, module docs).
+#[derive(Clone, Copy)]
+pub(crate) enum Upkeep<'h> {
+    /// A store with one writer, a write of its own: stage under the pending limit, then one
+    /// pre-fold step under `hint` for the write attempt `ticket`.
+    Prefold {
+        hint: &'h super::prefold::Hint,
+        ticket: u64,
+    },
+    /// A store with one writer, a statement of an explicit transaction: stage under the pending
+    /// limit only.
+    Statement,
+    /// A store with concurrent writers: stage, then fold every pending record at `FOLD_AT`.
+    Fold,
+}
+
 /// The `Store::write` handle that tracks keyword index inputs (see the module docs).
 pub(crate) struct IndexingWriter<'a> {
     inner: &'a mut dyn KvWrite,
+    upkeep: Upkeep<'a>,
     /// Whether the index is on, read from the state record at the first tracked write.
     enabled: Option<bool>,
     touched: Touched,
@@ -71,9 +90,10 @@ struct PageId {
 }
 
 impl<'a> IndexingWriter<'a> {
-    pub(crate) fn new(inner: &'a mut dyn KvWrite) -> Self {
+    pub(crate) fn new(inner: &'a mut dyn KvWrite, upkeep: Upkeep<'a>) -> Self {
         IndexingWriter {
             inner,
+            upkeep,
             enabled: None,
             touched: Touched::default(),
         }
@@ -133,21 +153,40 @@ impl<'a> IndexingWriter<'a> {
     }
 
     /// Ends the statement's index work (see the module docs): stages the postings of every touched
-    /// chunk and page from the records as the statement leaves them (`pending.rs`), then folds
-    /// every pending record once enough are pending.
+    /// chunk and page from the records as the statement leaves them (`pending.rs`), then runs the
+    /// store's [`Upkeep`].
     pub(crate) fn flush(mut self) -> Result<()> {
         let Some(touched) = self.resolve()? else {
             return Ok(());
         };
         #[cfg(test)]
         tests::FLUSHED.with(|flushed| flushed.borrow_mut().push(touched.clone()));
+        let upkeep = if super::pending::fold_at_overridden() {
+            Upkeep::Fold
+        } else {
+            self.upkeep
+        };
+        let limit = match upkeep {
+            Upkeep::Fold => None,
+            Upkeep::Prefold { .. } => Some(super::pending::SW_PENDING_LIMIT),
+            // A statement of an explicit transaction (a bulk import) writes its postings at once,
+            // so the transaction leaves no pending backlog for the saves after it.
+            Upkeep::Statement => Some(super::pending::STATEMENT_LIMIT),
+        };
         for &(page_id, index) in &touched.chunks {
-            super::index::stage_chunk(self.inner, page_id, index)?;
+            super::index::stage_chunk(self.inner, page_id, index, limit)?;
         }
         for &page_id in &touched.pages {
-            super::index::stage_page(self.inner, page_id)?;
+            super::index::stage_page(self.inner, page_id, limit)?;
         }
-        super::pending::maybe_fold(self.inner)
+        match upkeep {
+            Upkeep::Prefold { hint, ticket } => {
+                super::prefold::step(self.inner, hint, ticket)?;
+                Ok(())
+            }
+            Upkeep::Statement => Ok(()),
+            Upkeep::Fold => super::pending::maybe_fold(self.inner),
+        }
     }
 }
 

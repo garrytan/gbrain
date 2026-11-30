@@ -63,6 +63,7 @@ mod index_writer;
 mod page_search;
 pub(crate) mod parser;
 mod pending;
+mod prefold;
 mod rank;
 mod stem;
 pub(crate) mod stem_german;
@@ -82,9 +83,12 @@ pub(crate) use index_build::{
     verify as verify_index,
 };
 pub use index_build::{KeywordIndexReport, KeywordIndexState};
-pub(crate) use index_writer::IndexingWriter;
+pub(crate) use index_writer::{IndexingWriter, Upkeep};
+#[cfg(test)]
+pub(crate) use pending::FOLD_AT_OVERRIDE;
 #[cfg(test)]
 pub(crate) use pending::fold_all as fold_pending;
+pub(crate) use prefold::Hint as PrefoldHint;
 pub use titles::{TitleAttempt, TitleAttemptKind};
 pub(crate) use titles::{check_page_vector, check_sealed_page_vector};
 

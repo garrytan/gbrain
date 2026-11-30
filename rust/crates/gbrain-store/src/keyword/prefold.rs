@@ -1,0 +1,422 @@
+//! The rolling pre-fold: on a store with one writer, each write that staged keyword postings moves
+//! a budgeted slice of the pending records (`pending.rs`) into the postings, so no write folds
+//! every pending record at once.
+//!
+//! Why: a fold of 64 pending documents put or deleted about 13,000 posting keys spread over the
+//! record file in one commit, and the copy-on-write tree wrote about 2,300 scattered 4 KB pages
+//! before its one disk sync. On a disk that limits random writes that sync took half a second, so
+//! one save in 64 stalled. A step here spends at most [`PREFOLD_BUDGET`] units in its commit.
+//!
+//! A step ([`step`]):
+//!
+//! 1. Reads every pending record through the write handle. The decoded sets come from the
+//!    [`Hint`]'s cache when its bytes equal the stored bytes, else they are decoded again.
+//! 2. Walks the posting keys of every pending document together, in key order, from the hint's
+//!    cursor (wrapping once to the first key). For each it reads the stored value and puts the
+//!    pending value when they differ, until the walk budget or the visit cap is spent. Forward
+//!    records are not written during the walk, so a step touching a hundred documents writes a
+//!    few neighbouring leaves of the posting keys and nothing else.
+//! 3. Retires documents: each document whose last key the walk passed, and each one an earlier
+//!    step found complete but had no budget to retire, is checked key by key. A document whose
+//!    every posting key holds its pending value gets its full forward record and loses its
+//!    pending record (`drop_pending`), when that fits the budget.
+//!
+//! The cursor is the last posting key the walk passed; the next step starts after it.
+//!
+//! Why one walk of every pending key in key order: a fold puts the keys of many documents in key
+//! order, so neighbouring keys share leaves. Taking documents one at a time spread about 240 keys
+//! over 185 leaves per commit, which made the average save slower than with the fold.
+//!
+//! Why the results never change: while a document has a pending record every reader ignores its
+//! posting keys and takes the pending set (`Overlay`), so a step can write them in any state. A
+//! document's posting keys are the terms its forward record lists plus some of its pending terms.
+//! Whatever replaces or drops a pending record first deletes the pre-folded keys of terms that
+//! neither the forward record nor the new postings hold (`pending::clear_prefolded`), so an edit,
+//! a purge, a delete or a rebuild leaves no stale key. A step is part of the write's own commit: a
+//! crash or a failed write loses the step with the write. This looser rule is store format 15: an
+//! older build would leave a dropped term's key behind, so it refuses the brain.
+//!
+//! Budget units, per commit: 1 per posting key put, and for a retirement 1 plus 1 per started 4 KB
+//! of the forward record put plus 2 for the pending delete and the count update. The walk leaves
+//! [`RETIRE_RESERVE`] units (or the largest waiting retirement) for retirements.
+//!
+//! The [`Hint`] is a cache only. Its decoded sets are checked byte for byte against what the
+//! write reads, its cursor is only where the walk starts and its waiting retirements are checked
+//! key by key: a stale hint costs time, never a result. `Store::write` publishes what a step
+//! proposes only after the write's commit succeeds, and resets the hint on any error.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::sync::{Arc, Mutex};
+
+use super::index::{Posting, decode_forward, encode_forward, forward_put_cost, posting_key};
+use super::pending::{decode, doc_keys, drop_pending};
+use crate::error::Result;
+use crate::keys::{self, KW_CHUNK_PENDING, KW_PAGE_PENDING};
+use crate::kv::{KvWrite, scan_prefix};
+
+/// The most budget units the pre-fold spends in one commit.
+pub(crate) const PREFOLD_BUDGET: usize = 256;
+
+/// The most pending entries one step examines (a CPU bound).
+pub(crate) const PREFOLD_VISITS: usize = 8_192;
+/// A step visits at most `ceil(pending entries / PREFOLD_SLICES)` entries (and at least
+/// [`MIN_VISITS`]), so one full pass over the pending entries takes about this many steps.
+pub(crate) const PREFOLD_SLICES: usize = 128;
+/// The smallest visit cap of a step, so a few pending documents still move.
+const MIN_VISITS: usize = 16;
+
+/// The units the walk leaves for retirements.
+const RETIRE_RESERVE: usize = 32;
+
+/// What `drop_pending` writes: the pending record's delete and the count's update.
+const DROP_COST: usize = 2;
+
+/// One pending record, decoded: its bytes (the cache's check), its postings in stored order and
+/// the posting key of each, sorted (the walk's order).
+struct Decoded {
+    bytes: Vec<u8>,
+    postings: Vec<Posting>,
+    /// `(posting key, index into postings)`, ascending.
+    order: Vec<(Vec<u8>, usize)>,
+}
+
+impl Decoded {
+    fn new(bytes: Vec<u8>, doc: &[u8]) -> Result<Self> {
+        let postings = decode(&bytes)?;
+        let mut order: Vec<(Vec<u8>, usize)> = postings
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (posting_key(p.kind, &p.term, doc), i))
+            .collect();
+        order.sort();
+        Ok(Decoded {
+            bytes,
+            postings,
+            order,
+        })
+    }
+}
+
+/// Where the next step starts: after this posting key.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Cursor {
+    key: Vec<u8>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Decoded pending records by pending key.
+    cache: HashMap<Vec<u8>, Arc<Decoded>>,
+    /// Where the next step starts (`None`: at the first entry).
+    cursor: Option<Cursor>,
+    /// Pending keys of documents found complete that no step had the budget to retire.
+    waiting: Vec<Vec<u8>>,
+    /// The cursor and waiting list the step of write `ticket` proposed, published when that write
+    /// commits.
+    proposed: Option<(u64, Option<Cursor>, Vec<Vec<u8>>)>,
+    next_ticket: u64,
+}
+
+/// The pre-fold's progress hint, one per `Store` (see the module docs).
+#[derive(Default)]
+pub(crate) struct Hint {
+    state: Mutex<State>,
+}
+
+impl Hint {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A fresh ticket for one write attempt.
+    pub(crate) fn ticket(&self) -> u64 {
+        let mut st = self.lock();
+        st.next_ticket += 1;
+        st.next_ticket
+    }
+
+    /// The write of `ticket` committed: its step's cursor becomes where the next step starts.
+    pub(crate) fn publish(&self, ticket: u64) {
+        let mut st = self.lock();
+        if st.proposed.as_ref().is_some_and(|(t, _, _)| *t == ticket)
+            && let Some((_, cursor, waiting)) = st.proposed.take()
+        {
+            st.cursor = cursor;
+            st.waiting = waiting;
+        }
+    }
+
+    /// A write failed: forget everything but the ticket count.
+    pub(crate) fn reset(&self) {
+        let mut st = self.lock();
+        let next_ticket = st.next_ticket;
+        *st = State {
+            next_ticket,
+            ..State::default()
+        };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cursor(&self) -> Option<Cursor> {
+        self.lock().cursor.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_cursor(&self, cursor: Option<Cursor>) {
+        self.lock().cursor = cursor;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached(&self) -> usize {
+        self.lock().cache.len()
+    }
+}
+
+#[cfg(test)]
+impl Cursor {
+    pub(crate) fn new(key: Vec<u8>) -> Self {
+        Cursor { key }
+    }
+}
+
+/// What one step did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Spent {
+    /// Budget units spent.
+    pub units: usize,
+    /// Entries examined.
+    pub visits: usize,
+    /// Posting keys put.
+    pub posting_puts: usize,
+    /// Forward records put.
+    pub forward_puts: usize,
+    /// Documents retired (their pending records dropped).
+    pub retired: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Every step's [`Spent`], for tests.
+    pub(crate) static STEPS: std::cell::RefCell<Vec<Spent>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// A test's slice count in place of [`PREFOLD_SLICES`] (1: a step may walk every entry).
+    pub(crate) static SLICES_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn slices() -> usize {
+    #[cfg(test)]
+    if let Some(n) = SLICES_OVERRIDE.with(|s| s.get()) {
+        return n;
+    }
+    PREFOLD_SLICES
+}
+
+/// One pending document during a step.
+struct Doc {
+    pending: Vec<u8>,
+    forward: Vec<u8>,
+    decoded: Arc<Decoded>,
+}
+
+/// Runs one step under `hint` for the write of `ticket` (see the module docs).
+pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: u64) -> Result<Spent> {
+    let mut st = hint.lock();
+    let docs = read_pending(&*w, &mut st)?;
+    let mut spent = Spent::default();
+    // The waiting retirements still pending, and the budget the largest of them needs.
+    let by_key: HashMap<&[u8], usize> = docs
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.pending.as_slice(), i))
+        .collect();
+    let mut candidates: Vec<usize> = st
+        .waiting
+        .iter()
+        .filter_map(|k| by_key.get(k.as_slice()).copied())
+        .collect();
+    let mut reserve = RETIRE_RESERVE;
+    for &i in &candidates {
+        reserve = reserve.max(retire_cost(&*w, &docs[i])?.unwrap_or(0));
+    }
+    // A step visits about 1/PREFOLD_SLICES of the pending entries, so a commit covers a thin key
+    // range and the postings it puts share pages (see the module docs).
+    let total: usize = docs.iter().map(|d| d.decoded.order.len()).sum();
+    let visit_cap = PREFOLD_VISITS.min(total.div_ceil(slices()).max(MIN_VISITS));
+    let walk_budget = (PREFOLD_BUDGET.saturating_sub(reserve), visit_cap);
+    let cursor = st.cursor.clone();
+    let starts: Vec<usize> = docs
+        .iter()
+        .map(|d| match &cursor {
+            None => 0,
+            Some(c) => d.decoded.order.partition_point(|(k, _)| *k <= c.key),
+        })
+        .collect();
+    let ends: Vec<usize> = docs.iter().map(|d| d.decoded.order.len()).collect();
+    let mut last = cursor.clone();
+    let mut stopped = walk(
+        w,
+        &docs,
+        (&starts, &ends),
+        walk_budget,
+        &mut spent,
+        &mut last,
+        &mut candidates,
+    )?;
+    if !stopped && cursor.is_some() {
+        let zeros = vec![0; docs.len()];
+        stopped = walk(
+            w,
+            &docs,
+            (&zeros, &starts),
+            walk_budget,
+            &mut spent,
+            &mut last,
+            &mut candidates,
+        )?;
+    }
+    let mut units = spent.posting_puts;
+    candidates.sort_unstable();
+    candidates.dedup();
+    let mut waiting = Vec::new();
+    for i in candidates {
+        let d = &docs[i];
+        let Some(cost) = retire_cost(&*w, d)? else {
+            continue;
+        };
+        if units + cost > PREFOLD_BUDGET {
+            waiting.push(d.pending.clone());
+            continue;
+        }
+        units += cost;
+        let full = encode_forward(&d.decoded.postings);
+        if w.get(&d.forward)?.as_deref() != Some(&full[..]) {
+            w.put(&d.forward, &full)?;
+            spent.forward_puts += 1;
+        }
+        drop_pending(w, &d.pending)?;
+        spent.retired += 1;
+    }
+    spent.units = units;
+    // A walk that took every entry starts over at the first one; else after the last key passed.
+    let next = if stopped { last } else { None };
+    st.proposed = Some((ticket, next, waiting));
+    #[cfg(test)]
+    STEPS.with(|s| s.borrow_mut().push(spent));
+    Ok(spent)
+}
+
+/// Takes the entries `range.0[i]..range.1[i]` of every document `i` in posting key order, putting
+/// each pending value the store lacks, until `budget` puts or the visit cap. A document whose last
+/// entry it passes joins `candidates`. Returns whether it stopped before the last entry.
+fn walk(
+    w: &mut dyn KvWrite,
+    docs: &[Doc],
+    range: (&[usize], &[usize]),
+    budget: (usize, usize),
+    spent: &mut Spent,
+    last: &mut Option<Cursor>,
+    candidates: &mut Vec<usize>,
+) -> Result<bool> {
+    let (starts, ends) = range;
+    let mut heap: BinaryHeap<Reverse<(&[u8], usize, usize)>> = BinaryHeap::new();
+    for (i, d) in docs.iter().enumerate() {
+        if starts[i] < ends[i] {
+            heap.push(Reverse((
+                d.decoded.order[starts[i]].0.as_slice(),
+                i,
+                starts[i],
+            )));
+        }
+    }
+    while let Some(&Reverse((key, i, at))) = heap.peek() {
+        if spent.visits >= budget.1 {
+            return Ok(true);
+        }
+        let d = &docs[i].decoded;
+        let value = &d.postings[d.order[at].1].value;
+        if w.get(key)?.as_deref() != Some(&value[..]) {
+            if spent.posting_puts >= budget.0 {
+                return Ok(true);
+            }
+            w.put(key, value)?;
+            spent.posting_puts += 1;
+        }
+        spent.visits += 1;
+        *last = Some(Cursor { key: key.to_vec() });
+        heap.pop();
+        if at + 1 == d.order.len() {
+            candidates.push(i);
+        }
+        if at + 1 < ends[i] {
+            heap.push(Reverse((d.order[at + 1].0.as_slice(), i, at + 1)));
+        }
+    }
+    Ok(false)
+}
+
+/// The units retiring `d` costs, or `None` when it cannot retire yet: a posting key lacks its
+/// pending value, or its forward record lists a term its pending set lacks (staging writes such a
+/// document at once, so none should exist).
+fn retire_cost(read: &dyn KvWrite, d: &Doc) -> Result<Option<usize>> {
+    for (key, i) in &d.decoded.order {
+        if read.get(key)?.as_deref() != Some(&d.decoded.postings[*i].value[..]) {
+            return Ok(None);
+        }
+    }
+    let stored = read.get(&d.forward)?;
+    if let Some(bytes) = &stored {
+        let pending: BTreeSet<(u8, &[u8])> = d
+            .decoded
+            .postings
+            .iter()
+            .map(|p| (p.kind, &p.term[..]))
+            .collect();
+        if decode_forward(bytes)
+            .iter()
+            .any(|(k, t)| !pending.contains(&(*k, &t[..])))
+        {
+            return Ok(None);
+        }
+    }
+    let full = encode_forward(&d.decoded.postings);
+    let forward = if stored.as_deref() == Some(&full[..]) {
+        0
+    } else {
+        forward_put_cost(full.len())
+    };
+    Ok(Some(forward + DROP_COST))
+}
+
+/// Every pending record as `w` holds it, decoded (through the hint's cache, which keeps only these
+/// records afterwards).
+fn read_pending(w: &dyn KvWrite, st: &mut State) -> Result<Vec<Doc>> {
+    let mut raw: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for kind in [KW_CHUNK_PENDING, KW_PAGE_PENDING] {
+        scan_prefix(w, &[keys::TRIGRAM, kind], false, &mut |k, v| {
+            raw.push((k.to_vec(), v.to_vec()));
+            true
+        })?;
+    }
+    let mut cache = HashMap::with_capacity(raw.len());
+    let mut docs = Vec::with_capacity(raw.len());
+    for (key, bytes) in raw {
+        let (forward, doc) = doc_keys(&key)?;
+        let decoded = match st.cache.get(&key) {
+            Some(d) if d.bytes == bytes => Arc::clone(d),
+            _ => Arc::new(Decoded::new(bytes, &doc)?),
+        };
+        cache.insert(key.clone(), Arc::clone(&decoded));
+        docs.push(Doc {
+            pending: key,
+            forward,
+            decoded,
+        });
+    }
+    st.cache = cache;
+    Ok(docs)
+}
+
+#[cfg(test)]
+mod tests;

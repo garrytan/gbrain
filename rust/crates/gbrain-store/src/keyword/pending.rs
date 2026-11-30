@@ -1,6 +1,6 @@
 //! Pending keyword postings (store format 13): a write keeps one record per document it changed
-//! instead of rewriting that document's postings, and a later write folds the pending records into
-//! the postings in one go.
+//! instead of rewriting that document's postings, and later writes move the pending records into
+//! the postings.
 //!
 //! Why: the postings are keyed by text (`R kind len(2) term doc`), so one page write used to put or
 //! delete a few hundred keys spread over the whole record file, and the copy-on-write tree then
@@ -12,37 +12,79 @@
 //! - `R 0x07 page_id chunk_index` and `R 0x08 page_id`: the document's whole posting set as the
 //!   last write left it, as `kind(1) len(2) term vlen(2) value` entries. Only a write that adds
 //!   terms or changes positions stages one: a write that removes a term the stored postings hold
-//!   writes the postings at once, so a purge leaves no removed text in a live record. While it exists, the document's postings and forward record are those of the last
-//!   fold and every reader takes the pending set instead.
+//!   writes the postings at once, so a purge leaves no removed text in a live record. While it
+//!   exists, every reader takes the pending set and ignores the document's postings, whatever
+//!   they hold. The pre-fold below writes them ahead of time without listing them in the forward
+//!   record, so (from store format 15) a document's posting keys are the terms its forward record
+//!   lists plus some of its pending terms. Whatever replaces or drops a pending record first
+//!   deletes the pre-folded keys of the terms that neither its forward record nor its new postings
+//!   hold ([`clear_prefolded`]).
 //! - `R 0x09`: how many pending records exist (an `add_i64` counter, so concurrent writers that
 //!   stage different documents never conflict on it).
 //!
 //! The effective postings of a document are its pending set when it has one, else its postings,
 //! so every reader returns what it returned when each write rewrote the postings at once: the
 //! readers here ([`Overlay`]) remove a pending document from the posting lists and add its pending
-//! entries. A write's flush stages each document it touched ([`stage`]); when the counter reaches
-//! [`FOLD_AT`] the same write folds every pending record ([`fold_all`]). A rebuild of a document
-//! (`index_build.rs`) writes its postings directly and drops its pending record.
+//! entries. A write's flush stages each document it touched ([`stage`]). What moves the pending
+//! records into the postings depends on the store:
+//!
+//! - One writer (`redb_kv`), a write of its own: the write then runs one budgeted pre-fold step
+//!   (`prefold.rs`), which puts the next slice of every pending document's posting keys in key
+//!   order and retires the documents whose keys are all present. No write folds everything.
+//!   While [`SW_PENDING_LIMIT`] records are pending, a document with no pending record writes its
+//!   postings at once instead.
+//! - One writer, a statement of an explicit transaction (a bulk import): every document it
+//!   touches writes its postings at once ([`STATEMENT_LIMIT`]) and its pending record is dropped,
+//!   and no pre-fold runs (many statements share one commit). The transaction's one commit
+//!   writes the postings of many documents together, and the saves after it find no backlog.
+//! - Concurrent writers (`occ_kv`): when the counter reaches [`FOLD_AT`] the write folds every
+//!   pending record ([`fold_all`]). A store that one writer left with up to `SW_PENDING_LIMIT`
+//!   records pending folds them on its first such write.
+//!
+//! A rebuild of a document (`index_build.rs`) clears its pre-folded keys, writes its postings
+//! directly and drops its pending record.
 
 use std::collections::BTreeMap;
 
-use super::index::{Doc, Posting, doc_of, folded_postings, folded_terms, replace_postings};
+use super::index::{
+    Doc, Posting, doc_of, folded_postings, folded_terms, posting_key, replace_postings,
+};
 use crate::error::{Result, STORE_CORRUPT, StoreError};
 use crate::keys::{self, KW_CHUNK_PENDING, KW_CHUNK_POSTING, KW_PAGE_PENDING};
 use crate::kv::{KvRead, KvWrite, read_i64, scan_prefix};
 
-/// The pending count at which a write folds every pending record.
+/// The pending count at which a write on a store with concurrent writers folds every pending
+/// record.
 pub(crate) const FOLD_AT: i64 = 64;
 
+/// The most pending records a store with one writer keeps: at this count a document with no
+/// pending record writes its postings at once.
+pub(crate) const SW_PENDING_LIMIT: i64 = 512;
+
+/// The limit a statement of an explicit transaction stages under: every document it touches
+/// writes its postings at once and drops its pending record.
+pub(crate) const STATEMENT_LIMIT: i64 = 0;
+
 /// The most postings a document stages; a larger document writes its postings at once, so every
-/// read decodes at most `FOLD_AT` x this many pending postings.
+/// read decodes at most `SW_PENDING_LIMIT` x this many pending postings.
 pub(crate) const STAGE_MAX_POSTINGS: usize = 512;
 
 #[cfg(test)]
 thread_local! {
-    /// Tests set the fold threshold (1: every write folds, as before format 13).
+    /// Tests set the fold threshold (1: every write folds, as before format 13). While it is set
+    /// every write folds at that count, as a store with concurrent writers does, whatever the
+    /// store: no pre-fold and no pending limit.
     pub(crate) static FOLD_AT_OVERRIDE: std::cell::Cell<Option<i64>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// Whether a test set the fold threshold ([`FOLD_AT_OVERRIDE`]).
+pub(crate) fn fold_at_overridden() -> bool {
+    #[cfg(test)]
+    if FOLD_AT_OVERRIDE.with(|f| f.get()).is_some() {
+        return true;
+    }
+    false
 }
 
 fn fold_at() -> i64 {
@@ -97,13 +139,17 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Posting>> {
 /// Makes `new` the effective postings of the document: writes its pending record unless the
 /// effective postings already are `new`. A document that loses a term its stored postings hold
 /// (an edit, a purge, a delete) has its postings written at once instead and its pending record
-/// dropped, so a purge leaves none of the removed text in a live record.
+/// dropped, so a purge leaves none of the removed text in a live record. With a `limit`, a
+/// document that has no pending record while `limit` records are pending, or whose forward
+/// record could not be written within half a pre-fold budget, writes its postings at once too;
+/// under [`STATEMENT_LIMIT`] every document does.
 pub(super) fn stage(
     w: &mut dyn KvWrite,
     forward: &[u8],
     pending: &[u8],
     doc: &[u8],
     new: Vec<Posting>,
+    limit: Option<i64>,
 ) -> Result<()> {
     // A document that loses a term (an edit, a purge, a delete) has its postings written at once,
     // so no removed text stays in a live record until the next fold; so has a document with more
@@ -112,24 +158,62 @@ pub(super) fn stage(
     let folded = folded_terms(&*w, forward)?;
     let kept: std::collections::BTreeSet<(u8, &[u8])> =
         new.iter().map(|p| (p.kind, &p.term[..])).collect();
+    let too_wide = limit.is_some()
+        && super::index::forward_put_cost(super::index::encode_forward(&new).len())
+            > super::prefold::PREFOLD_BUDGET / 2;
     if new.is_empty()
+        || limit == Some(STATEMENT_LIMIT)
         || new.len() > STAGE_MAX_POSTINGS
+        || too_wide
         || folded.iter().any(|(k, t)| !kept.contains(&(*k, &t[..])))
     {
+        clear_prefolded(w, &folded, pending, doc, &kept)?;
         replace_postings(w, forward, doc, new)?;
         return drop_pending(w, pending);
     }
     match w.get(pending)? {
         Some(bytes) => {
             if decode(&bytes)? != new {
+                clear_prefolded(w, &folded, pending, doc, &kept)?;
                 w.put(pending, &encode(&new))?;
             }
         }
         None => {
             if folded_postings(&*w, forward, doc)? != new {
+                if let Some(limit) = limit
+                    && w.counter_below(&keys::keyword_pending_count(), limit)?
+                        .is_some()
+                {
+                    return replace_postings(w, forward, doc, new);
+                }
                 w.put(pending, &encode(&new))?;
                 w.add_i64(&keys::keyword_pending_count(), 1)?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the posting keys the pre-fold wrote for the document's pending terms (`prefold.rs`)
+/// that neither its forward record (`folded`) nor its next postings (`kept`) hold, so no key of a
+/// dropped term outlives the pending record. Run before the pending record is replaced or dropped.
+pub(super) fn clear_prefolded(
+    w: &mut dyn KvWrite,
+    folded: &std::collections::BTreeSet<(u8, Vec<u8>)>,
+    pending: &[u8],
+    doc: &[u8],
+    kept: &std::collections::BTreeSet<(u8, &[u8])>,
+) -> Result<()> {
+    let Some(bytes) = w.get(pending)? else {
+        return Ok(());
+    };
+    for p in decode(&bytes)? {
+        if kept.contains(&(p.kind, &p.term[..])) || folded.contains(&(p.kind, p.term.clone())) {
+            continue;
+        }
+        let key = posting_key(p.kind, &p.term, doc);
+        if w.get(&key)?.is_some() {
+            w.delete(&key)?;
         }
     }
     Ok(())
@@ -151,7 +235,8 @@ pub(super) fn drop_pending(w: &mut dyn KvWrite, pending: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Folds every pending record when the counter has reached the threshold.
+/// Folds every pending record when the counter has reached the threshold (a store with
+/// concurrent writers; see the module docs).
 pub(super) fn maybe_fold(w: &mut dyn KvWrite) -> Result<()> {
     if w.counter_below(&keys::keyword_pending_count(), fold_at())?
         .is_some()
@@ -159,6 +244,25 @@ pub(super) fn maybe_fold(w: &mut dyn KvWrite) -> Result<()> {
         fold_all(w)?;
     }
     Ok(())
+}
+
+/// The forward record key and the posting key suffix of the document whose pending record key is
+/// `key`.
+pub(super) fn doc_keys(key: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+    let suffix = key.get(2..).unwrap_or_default();
+    let forward_kind = match (key.get(1).copied(), suffix.len()) {
+        (Some(KW_CHUNK_PENDING), 12) => keys::KW_CHUNK_FORWARD,
+        (Some(KW_PAGE_PENDING), 8) => keys::KW_PAGE_FORWARD,
+        _ => {
+            return Err(StoreError::new(
+                STORE_CORRUPT,
+                "bad pending keyword record key",
+            ));
+        }
+    };
+    let mut forward = vec![keys::TRIGRAM, forward_kind];
+    forward.extend_from_slice(suffix);
+    Ok((forward, suffix.to_vec()))
 }
 
 /// Writes every pending set into the postings and forward records, and deletes the pending
@@ -175,25 +279,7 @@ pub(crate) fn fold_all(w: &mut dyn KvWrite) -> Result<()> {
         return Ok(());
     }
     for (key, value) in staged {
-        let suffix = &key[2..];
-        let (forward, doc): (Vec<u8>, Vec<u8>) = match (key[1], suffix.len()) {
-            (KW_CHUNK_PENDING, 12) => {
-                let mut f = vec![keys::TRIGRAM, keys::KW_CHUNK_FORWARD];
-                f.extend_from_slice(suffix);
-                (f, suffix.to_vec())
-            }
-            (KW_PAGE_PENDING, 8) => {
-                let mut f = vec![keys::TRIGRAM, keys::KW_PAGE_FORWARD];
-                f.extend_from_slice(suffix);
-                (f, suffix.to_vec())
-            }
-            _ => {
-                return Err(StoreError::new(
-                    STORE_CORRUPT,
-                    "bad pending keyword record key",
-                ));
-            }
-        };
+        let (forward, doc) = doc_keys(&key)?;
         replace_postings(w, &forward, &doc, decode(&value)?)?;
         w.delete(&key)?;
     }

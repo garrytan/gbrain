@@ -45,7 +45,7 @@ fn write_state(store: &Store, state: &IndexState) {
 }
 
 /// A fresh store whose index is complete from its first write, as a fresh store is seeded.
-fn indexed(store: Store) -> Store {
+pub(crate) fn indexed(store: Store) -> Store {
     write_state(
         &store,
         &IndexState {
@@ -57,7 +57,7 @@ fn indexed(store: Store) -> Store {
     store
 }
 
-fn text<T: Serialize>(result: Result<T>) -> String {
+pub(crate) fn text<T: Serialize>(result: Result<T>) -> String {
     match result {
         Ok(v) => serde_json::to_string(&v).unwrap(),
         Err(e) => format!("error {}: {}", e.code, e.message),
@@ -399,7 +399,7 @@ pub(crate) fn postings(store: &Store) -> BTreeMap<Vec<u8>, Vec<u8>> {
 /// Asserts the postings the writes kept, with the pending records folded in, equal the postings
 /// rebuilt from every page and chunk; first, that `verify` finds the index as kept (pending records
 /// included) in step.
-fn assert_fresh(store: &Store) {
+pub(crate) fn assert_fresh(store: &Store) {
     let report = super::super::index_build::verify(&*store.read().unwrap(), None).unwrap();
     assert!(report.ok, "verify before the fold: {report:?}");
     store.write(|w| super::super::pending::fold_all(w)).unwrap();
