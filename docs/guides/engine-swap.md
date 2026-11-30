@@ -291,12 +291,17 @@ counters of `persistence_consumers`, `sync_notifier_leases`, `engine_writer_sess
 are not counted either. `config` also holds real settings, so the seal compares every `config` row of the brain with the
 copy's, inside the seal's own snapshot, and any difference refuses with `seal: not_sealed (config_differs)`. The swap
 report reads it as: "The shadow copy's settings differ from the brain's, so the copy cannot seal." The comparison is of
-digests of the copy's recorded rows (SHA-256 over each key and its values, the reconciler's contract), not of raw stored
-values. It fails closed: a settings write the copy has not applied yet refuses a carried seal and costs one full pass, and
+digests, not of raw stored values, and the copy answers twice: the rows it was told (SHA-256 over each key and its
+values, the reconciler's contract) and the settings its store actually holds, so a setting the store lost, changed or
+never applied refuses too, and a setting named `__proto__` counts like any other. The store's own schema version is not
+compared there, and `trust.backfill_completed_at` and `write_gate.scan_baseline`, which every new store writes itself,
+are excused only when the brain lacks them. It fails closed: a settings write the copy has not applied yet refuses a carried seal and costs one full pass, and
 a child that does not answer refuses as `read_failed`.
 
 A serving process closing with unrepaired relations waits up to 2 seconds for one last repair pass before it stops, so a
-close can take up to 2 s longer. On PGLite the drain gets at most the configured close timeout (`GBRAIN_PGLITE_CLOSE_TIMEOUT_MS`, 5 s by default) minus elapsed close time and a 2.5 s reserve for the pipe flush and database close, never less than zero or more than 2 s. This bounds the added repair wait, not the entire disconnect. A pass that does not finish in that time is stopped, and its relations stay owed to the
+close can take up to 2 s longer. On PGLite the drain gets at most the configured close timeout (`GBRAIN_PGLITE_CLOSE_TIMEOUT_MS`, 5 s by default) minus elapsed close time and a 2.5 s reserve for the pipe flush and database close, never less than zero or more than 2 s. A drain with no time left starts no repair pass: the relations it took stay owed
+and are handled as for a drain that hit its bound (below). On PGLite, the short wait (up to 1 s) for a pass still running
+after the drain counts against the same budget. This bounds the added repair wait, not the entire disconnect. A pass that does not finish in that time is stopped, and its relations stay owed to the
 next session. If the close coalesced relations still waiting for repair, hitting the bound attempts to append an `exit_cap`
 pass to `reconcile/passes.jsonl` (`error` is `exit_cap`, `unreconciled` lists only those coalesced relations). A dirty pass
 already queued or running with no newly coalesced relations writes no `exit_cap` record; a failed log write also leaves
