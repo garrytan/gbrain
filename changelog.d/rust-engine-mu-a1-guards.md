@@ -13,6 +13,7 @@
 - A remote caller on a served Rust brain can no longer read the host paths, membership or full config of a source outside its grant, or the shared skill pack roots of such a source.
 - A remote caller on a served Rust brain can no longer read another credential's write grant, slug fence or write requests. It reads only its own.
 - A remote caller on a served Rust brain lists only the pinned questions of its own sources, even when it names another source.
+- On a served Rust brain that hides private pages, a credential bound to the brain owner can list its pinned questions again, as it can in process.
 
 ### Changed
 - Four reads are now refused for remote callers: `getPageTimestamps`, `getTakeEmbeddings`, `resolveSlugWithAliasDetailed` and `searchKeywordChunks`. Local callers keep the read treatment they had for these reads.
