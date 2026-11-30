@@ -463,6 +463,8 @@ export class Reconciler {
     let displacedRows = false; // a rewrite moved rows aside: this pass cannot vouch for them (restore_displaced)
     // A relation (the marks, or a table row-level security limits) could not be read in full by this run. Kept apart from `verified`: a resumed pass reads that relation again.
     let relationUnread = false;
+    // A relation that keeps an id counter was skipped, so its highest id is missing from the maxima: the store reads a missing maximum as an empty table.
+    let maximumMissing = false;
     let repairFailed = false;
     let probeFailed = false;
     const factCheckFailuresAtStart = this.factCheckFailures;
@@ -596,9 +598,11 @@ export class Reconciler {
           countsSaved = false;
           save(lastCursor);
         };
+        const [k] = read.key;
+        const keepsMaximum = kind === 'full' && read.key.length === 1 && k!.name === 'id' && ['smallint', 'integer', 'bigint'].includes(k!.type);
         const unreadable = async (): Promise<void> => {
           await copyHold();
-          relationUnread = true; rec.error ??= reason; this.dirty.add(rp.relation); save(null);
+          relationUnread = true; maximumMissing ||= keepsMaximum; rec.error ??= reason; this.dirty.add(rp.relation); save(null);
           await this.o.rpc('relationDirty', { relation: rp.relation, reason, at: passStart - 1 }, 30_000);
         };
         if (await this.read((_, query, state) => (marksRelation ? marksUnreadableInSnapshot(query, state) : relationReadsLimited(query, rp.relation)))) { await unreadable(); continue; }
@@ -609,8 +613,7 @@ export class Reconciler {
         // The relation turned unreadable after the check above: the interval that saw it replaced nothing.
         if (displaced === null) { await unreadable(); continue; }
         await copyHold();
-        const [k] = read.key;
-        if (kind === 'full' && read.key.length === 1 && k!.name === 'id' && ['smallint', 'integer', 'bigint'].includes(k!.type)) {
+        if (keepsMaximum) {
           // The SELECT can be withdrawn after the walk: the relation is then limited, and nothing of it counts as settled.
           const row = await this.read((_, query) => query(`SELECT max("id")::text AS m FROM ${quoteIdent(rp.relation)}`)).then((rows) => rows[0], (error: unknown) => {
             if (permissionDenied(error)) return null;
@@ -639,7 +642,11 @@ export class Reconciler {
         }
       }
       if (kind === 'full') {
-        try { await this.o.rpc('allocatorCheck', { primaryMax: maxima }, 60_000); } catch (error) { rec.error = `allocator_check:${(error as { code?: string }).code ?? 'failed'}`; }
+        // A pass that skipped a counted relation has no maximum to compare for it: the check is not run, and the result an earlier
+        // pass left (failed, or never run) stands until a pass reads every maximum.
+        if (!maximumMissing) {
+          try { await this.o.rpc('allocatorCheck', { primaryMax: maxima }, 60_000); } catch (error) { rec.error = `allocator_check:${(error as { code?: string }).code ?? 'failed'}`; }
+        }
         try { await this.probe(); } catch (error) { rec.error ??= `probe:${(error as { code?: string }).code ?? 'failed'}`; }
         try { rec.nonterminal_refresh_rows = !tables.has('persistence_worktree_refreshes') ? 0 : Number((await this.read((_, query) => query(`SELECT count(*)::int AS n FROM persistence_worktree_refreshes WHERE state IN ${ACTIVE_REFRESH_STATES_SQL}`)))[0]?.n); } catch (error) { rec.error ??= `refresh_count:${(error as { code?: string }).code ?? 'failed'}`; }
       }

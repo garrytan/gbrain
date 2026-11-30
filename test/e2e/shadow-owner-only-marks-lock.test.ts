@@ -489,8 +489,9 @@ const RACE_MS = 500;
    * as the limited login. `arm` runs after the owner's full pass (the watermark is valid then) and before the reader's pass;
    * `beforeRead` runs once, inside the read of the links' first interval, just before its rows are selected.
    * `afterCheck` runs once, after the pass's own check of the links and before the read of their first interval begins.
+   * `kind` is the reader's pass: a dirty pass over the links, or a full pass over every relation.
    */
-  async function linksPassAsReader(arm: () => Promise<void>, beforeRead?: () => Promise<void>, afterCheck?: () => Promise<void>): Promise<{ error: string | undefined; repaired: number; stored: () => Promise<number>; watermark: () => unknown; close: () => Promise<void> }> {
+  async function linksPassAsReader(arm: (rpc: <T>(method: string, args?: Record<string, unknown>) => Promise<T>) => Promise<void>, beforeRead?: () => Promise<void>, afterCheck?: () => Promise<void>, kind: 'dirty' | 'full' = 'dirty'): Promise<{ error: string | undefined; repaired: number; stored: () => Promise<number>; watermark: () => unknown; allocators: () => unknown; close: () => Promise<void> }> {
     const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-links-read-'));
     dirs.push(dir);
@@ -529,13 +530,14 @@ const RACE_MS = 500;
     const owner = openReadSource(admin, { pauseMs: 0 });
     try { expect((await new Reconciler({ dir, reads: owner, rpc: r.rpc, follower: r.follower }).run('full')).error).toBeUndefined(); } finally { await owner.close(); }
     r.child.tick();
-    await arm();
-    const pass = await new Reconciler({ dir, reads, rpc: r.rpc, follower: r.follower }).run('dirty', ['links']);
+    await arm(r.rpc);
+    const pass = await new Reconciler({ dir, reads, rpc: r.rpc, follower: r.follower }).run(...(kind === 'full' ? ['full' as const] : ['dirty' as const, ['links']] as const));
     r.child.tick();
     if (beforeRead) expect(fired).toBe(true);
     if (afterCheck) expect(afterCheckRan).toBe(true);
     const watermark = () => buildFollowStatus(dir, { enabled: true, sample_rate: 0.1 } as unknown as ShadowState).follower.coverage_watermark;
-    return { error: pass.error, repaired: pass.repaired_by_relation.links ?? 0, stored, watermark, close: async () => { await reads.close(); await r.close(); } };
+    const allocators = () => buildFollowStatus(dir, { enabled: true, sample_rate: 0.1 } as unknown as ShadowState).allocators;
+    return { error: pass.error, repaired: pass.repaired_by_relation.links ?? 0, stored, watermark, allocators, close: async () => { await reads.close(); await r.close(); } };
   }
 
   /** Replaces the permissive policy `beforeAll` gave the limited login on the links: `using` for the roles in `to`. */
@@ -601,6 +603,25 @@ const RACE_MS = 500;
     } finally {
       await run?.close();
       await admin.executeRaw(`GRANT SELECT ON links TO ${READER}`);
+      await resetLinks();
+    }
+  }, 120_000);
+
+  // Fails on the old code: a full pass that skipped the links left their highest id out of the maxima it sent, the store read the
+  // missing maximum as an empty table, and a failed allocator check was overwritten by a passing one.
+  withAddon('a full pass that skips the links keeps an earlier failed allocator check', async () => {
+    let run: Awaited<ReturnType<typeof linksPassAsReader>> | undefined;
+    try {
+      run = await linksPassAsReader(async (rpc) => {
+        // A counter that is not past the primary's highest link id: the check fails. Then the login loses one link.
+        await rpc('allocatorCheck', { primaryMax: { links: '1000000' } });
+        const [first] = await admin.executeRaw<{ id: number }>('SELECT min(id) AS id FROM links');
+        await limitLinks(`id <> ${first!.id}`);
+      }, undefined, undefined, 'full');
+      expect({ error: run.error, stored: await run.stored(), allocators: run.allocators() })
+        .toMatchObject({ error: 'reads_limited', stored: 2, allocators: { verified: false } });
+    } finally {
+      await run?.close();
       await resetLinks();
     }
   }, 120_000);
