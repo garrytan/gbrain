@@ -8,7 +8,7 @@ import type { PGlite, Transaction } from '@electric-sql/pglite';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { NestedTransactionUnsafeError, composablePgliteTransaction, runTransaction, setHeldStatementWarningForTest } from '../src/core/page-state/transactions.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt, endedNestedHandleIsRefused, nestedThroughOuterInsideNestedIsRefused, pageLockThroughOuterInsideNestedIsRefused, abortedHeldStatementIsNotSent, rootRollbackWithHeldStatementIsRefused, handleMethodWriteBackKeepsRouting } from './helpers/tx-sibling-savepoint.ts';
+import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt, endedNestedHandleIsRefused, nestedThroughOuterInsideNestedIsRefused, pageLockThroughOuterInsideNestedIsRefused, abortedHeldStatementIsNotSent, abortedHeldExecutorStatementIsNotSent, insertAfterUnawaitedRollbackIsRefused, rootRollbackWithHeldStatementIsRefused, handleMethodWriteBackKeepsRouting } from './helpers/tx-sibling-savepoint.ts';
 
 let engine: PGLiteEngine;
 describe('a delete beside a nested transaction that rolls back (PGLite)', () => {
@@ -36,6 +36,15 @@ describe('a delete beside a nested transaction that rolls back (PGLite)', () => 
   test('round 5: a nested transaction opened through the captured outer engine inside a nested callback is refused', async () => { await nestedThroughOuterInsideNestedIsRefused(engine); }, 30_000);
   test('round 5: a page lock taken through the captured outer engine inside a nested callback is refused', async () => { await pageLockThroughOuterInsideNestedIsRefused(engine); }, 30_000);
   test('round 5: a statement aborted while it is held for a nested transaction is never sent', async () => { expect(await abortedHeldStatementIsNotSent(engine)).toBeNull(); }, 30_000);
+  test('silent loss 1: a statement through the engine SQL executor aborted while it is held is never sent', async () => { expect(await abortedHeldExecutorStatementIsNotSent(engine)).toBeNull(); }, 30_000);
+  test('silent loss 2: an insert made right after an un-awaited rollback() is refused, not committed outside the transaction', async () => {
+    const r = await insertAfterUnawaitedRollbackIsRefused(engine);
+    expect(r.after).toBeNull(); // without the fix: 'x', committed after the ROLLBACK
+    expect(r.insert).toBeInstanceOf(Error);
+    expect(String((r.insert as Error).message)).toContain('transaction ended');
+    expect(r.rollback).toBe('rolled back');
+    expect(r.before).toBeNull(); // the write made before the rollback is still undone
+  }, 30_000);
   test('round 5: rollback() on a nested transaction\'s handle, open or ended, is refused and the outer work commits', async () => {
     const outcomes: unknown[] = [];
     await engine.transaction(async (tx) => {

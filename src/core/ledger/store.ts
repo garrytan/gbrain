@@ -12,6 +12,7 @@
  * nothing and is listed in the digest as unconfirmed.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { withReservedConfigWrite } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
@@ -144,6 +145,32 @@ export interface ScanResult { rows: StoredAction[]; partial: boolean; scanned: n
  * the Rust engine serves listPages without omitBodies and the ledger must read the same on every engine.
  */
 export async function scanActions(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max = LEDGER_SCAN_MAX, liveHoldsAt?: Date): Promise<ScanResult> {
+  const walked = await scanBySlug(engine, reader, since, until, max, liveHoldsAt);
+  if (!liveHoldsAt || walked.partial) return walked;
+  const seen = new Set(walked.rows.map(r => r.slug));
+  const open = (await openDispatchedHolds(engine, reader, liveHoldsAt)).filter(r => !seen.has(r.slug));
+  const scanned = walked.scanned + open.length;
+  return scanned > max ? { rows: walked.rows, partial: true, scanned } : { rows: [...walked.rows, ...open], partial: false, scanned };
+}
+
+/**
+ * Open dispatched holds (R2-G): one reserved config key per hold that was let through and not settled yet, so a budget
+ * read finds it however long ago it was made (the slug walk above reaches back only HOLD_TTL_MS before the window).
+ */
+const DISPATCHED_PREFIX = 'ledger.dispatched.';
+const dispatchedKey = (slug: string) => DISPATCHED_PREFIX + createHash('sha256').update(slug).digest('hex').slice(0, 32);
+
+async function openDispatchedHolds(engine: BrainEngine, reader: LedgerReader, at: Date): Promise<StoredAction[]> {
+  const slugs = (await Promise.all((await engine.listConfigKeys(DISPATCHED_PREFIX)).map(k => engine.getConfig(k)))).filter((s): s is string => isActionSlug(s));
+  const pages = (await Promise.all(slugs.map(slug => withoutCallerAccess(() => engine.getPage(slug, { sourceId: ACTION_SOURCE }))))).filter(p => !!p && p.type === AGENT_ACTION_TYPE);
+  const visible = await readableSlugs(engine, reader, pages.map(p => ({ slug: p!.slug, frontmatter: p!.frontmatter })));
+  return pages.flatMap(p => {
+    const checked = visible.has(p!.slug) ? validateActionFrontmatter(p!.frontmatter ?? {}, { read: true }) : null;
+    return checked?.ok && holdLive(checked.record, at) ? [{ slug: p!.slug, record: checked.record }] : [];
+  });
+}
+
+async function scanBySlug(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max: number, liveHoldsAt?: Date): Promise<ScanResult> {
   const rows: StoredAction[] = [];
   if (reader.kind === 'none') return { rows, partial: false, scanned: 0 };
   const from = new Date(since.getTime() - HOLD_TTL_MS);
@@ -384,7 +411,8 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
     throw opError('money_unevidenced', 'An amount was logged with no evidence gbrain could read and without estimated: true, so nothing was logged.',
       'Add evidence (the slug of a page that shows the amount, such as the saved receipt) or pass estimated: true.', { detail: checks.map(c => c.ref).join(', ') || 'no evidence' });
   }
-  const at = prior?.hold && status === 'done' ? now.toISOString() : prior ? prior.action.at : input.at ?? now.toISOString();
+  // A settled dispatched hold keeps the time it was let through, so the spend stays in the window it happened in.
+  const at = prior?.hold && status === 'done' ? prior.hold.dispatched_at ?? now.toISOString() : prior ? prior.action.at : input.at ?? now.toISOString();
   const summary = (input.summary ?? prior?.action.summary ?? '').trim();
   if (!summary) throw invalid('summary', 'summary is required');
   if (summary.length > MAX_SUMMARY) throw invalid('summary', `summary is at most ${MAX_SUMMARY} characters`);
@@ -422,12 +450,14 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   }
   const slug = input.action_id ?? actionSlug(new Date(at), actor, requestId);
   await writeAction(ctx, slug, fm, summary, requestId, wid, existing?.revision);
+  if (prior?.hold?.dispatched_at && !keepHold) await withReservedConfigWrite(() => ctx.engine.unsetConfig(dispatchedKey(slug)), [DISPATCHED_PREFIX]);
   return { action_id: slug, status, claim_basis: claim, evidence: checks, replayed: false, ...(prior?.hold && !keepHold ? { settled_hold: true } : {}) };
 }
 
-export interface ReserveInput { verb: AgentVerb; amount: PolicyLimit; merchant?: string; to?: RecipientClass; summary: string; counterparty?: string; harness?: string; purpose?: SpendPurpose; request_id?: string; owner_only?: boolean }
+/** dispatch: the action runs right after this answer (a harness hook letting a call through), so the hold counts until settled (R2-G). */
+export interface ReserveInput { verb: AgentVerb; amount: PolicyLimit; merchant?: string; to?: RecipientClass; summary: string; counterparty?: string; harness?: string; purpose?: SpendPurpose; request_id?: string; owner_only?: boolean; dispatch?: boolean }
 
-export interface ReserveResult extends PolicyCheckAnswer { reservation: { action_id: string; amount: string; expires_at: string } | null; replayed?: boolean }
+export interface ReserveResult extends PolicyCheckAnswer { reservation: { action_id: string; amount: string; expires_at: string; dispatched_at?: string } | null; replayed?: boolean }
 
 const reserveChains = new WeakMap<object, Promise<unknown>>();
 
@@ -473,7 +503,7 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
       const original = { ...answer, decision, rule_id: stored.record.approval.rule ?? null, policy_revision: stored.record.approval.policy_revision ?? null,
         requires_approval: answer.requires_approval || decision === 'ask', reason: `the answer this request_id got when it first held the amount (${stored.record.action.at})` } as PolicyCheckAnswer;
       const hold = stored.record.hold;
-      return { ...original, reservation: hold ? { action_id: replay!, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at } : null, replayed: true };
+      return { ...original, reservation: hold ? { action_id: replay!, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } : null, replayed: true };
     }
     await settleLedgerWrites(ctx.engine, Date.now() + RESERVE_WAIT_MS);
     now = clock ?? new Date();
@@ -484,7 +514,7 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     const summary = input.summary.trim();
     if (!summary || summary.length > MAX_SUMMARY) throw invalid('summary', `summary is required, at most ${MAX_SUMMARY} characters`);
     const at = now.toISOString();
-    const hold = { amount: input.amount.amount, currency: input.amount.currency, expires_at: new Date(now.getTime() + HOLD_TTL_MS).toISOString() };
+    const hold = { amount: input.amount.amount, currency: input.amount.currency, expires_at: new Date(now.getTime() + HOLD_TTL_MS).toISOString(), ...(input.dispatch ? { dispatched_at: at } : {}) };
     const readers = await entryReaders(ctx.engine, actor, input.owner_only);
     const fm: Record<string, unknown> = {
       type: AGENT_ACTION_TYPE, title: `${input.verb}: ${summary}`.slice(0, 120), visibility: 'private', ...(readers?.length ? { readable_by: readers } : {}),
@@ -497,8 +527,10 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     const checked = validateActionFrontmatter(fm);
     if (!checked.ok) throw invalid(checked.field, checked.message);
     const slug = actionSlug(now, actor, requestId);
+    // Indexed before the page write, so a write that goes pending is already found; a key whose page never lands is skipped.
+    if (hold.dispatched_at) await withReservedConfigWrite(() => ctx.engine.setConfig(dispatchedKey(slug), slug), [DISPATCHED_PREFIX]);
     await writeAction(ctx, slug, fm, summary, requestId, writeRequestId(actor, requestId));
-    return { ...answer, reservation: { action_id: slug, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at } };
+    return { ...answer, reservation: { action_id: slug, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } };
   });
 }
 
