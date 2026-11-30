@@ -209,6 +209,37 @@ describe('guarded transactions and shutdown', () => {
     await engine.connect({});
   });
 
+  test('disconnect waits for the checkpoint the guard runs after an autocommit write, so the write settles and close never overlaps it', async () => {
+    await engine.executeRaw('CREATE TABLE IF NOT EXISTS guard_close (id int)');
+    const guard = new PgliteCheckpointGuard();
+    (guard as unknown as { threshold: number }).threshold = 0;
+    (engine as unknown as Guarded)._checkpointGuard = guard;
+    const root = engine as unknown as { _statements: { db: { close(): Promise<void> }; idleQuery: (sql: string) => Promise<unknown> } };
+    const statements = root._statements;
+    const raw = statements.db;
+    const idle = statements.idleQuery;
+    const close = raw.close.bind(raw);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let holding = false;
+    let closedWhileHeld = false;
+    statements.idleQuery = async (sql: string) => {
+      if (sql === 'CHECKPOINT') { holding = true; entered.resolve(); await release.promise; holding = false; }
+      return idle(sql);
+    };
+    raw.close = async () => { closedWhileHeld ||= holding; await close(); };
+    const settle = (work: Promise<unknown>, ms = 2_000) => Promise.race([work.then(() => 'resolved', (error: { code?: string; message?: string }) => error?.code ?? error?.message ?? String(error)), Bun.sleep(ms).then(() => 'hang')]);
+    const write = settle(engine.executeRaw('INSERT INTO guard_close VALUES (1)'));
+    await entered.promise;
+    const closing = settle(engine.disconnect(), 5_000);
+    await Bun.sleep(50);
+    const closedEarly = closedWhileHeld;
+    release.resolve();
+    const outcome = { closedEarly, write: await write, closing: await closing, closedWhileHeld };
+    if (!engine.holdsDatastoreLock()) await engine.connect({}).catch(() => {});
+    expect(outcome).toEqual({ closedEarly: false, write: 'resolved', closing: 'resolved', closedWhileHeld: false });
+  });
+
   test('a reattached database gets a fresh guard that rereads WAL settings', async () => {
     const guarded = engine as unknown as Guarded;
     delete (guarded as { _checkpointGuard?: unknown })._checkpointGuard;
@@ -253,6 +284,22 @@ describe('autocommit write statements take the guard', () => {
     const read = engine.executeRaw<{ v: string }>('SELECT v FROM autocommit_probe WHERE id = 1');
     await write;
     expect((await read)[0]?.v).toBe('ordered');
+  });
+
+  test('a manual BEGIN ... COMMIT past the threshold checkpoints after its COMMIT, so a run of them still moves the redo point', async () => {
+    const guard = new PgliteCheckpointGuard();
+    (guard as unknown as { threshold: number }).threshold = 0;
+    (engine as unknown as Guarded)._checkpointGuard = guard;
+    const redo = async () => (await engine.executeRaw<{ redo: string }>('SELECT redo_lsn::text AS redo FROM pg_control_checkpoint()'))[0]!.redo;
+    await engine.executeRaw('CHECKPOINT');
+    const before = await redo();
+    for (const id of [101, 102, 103]) {
+      await engine.executeRaw('BEGIN');
+      await engine.executeRaw("INSERT INTO autocommit_probe VALUES ($1, 'manual')", [id]);
+      await engine.executeRaw('COMMIT');
+    }
+    expect(await redo()).not.toBe(before);
+    expect((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM autocommit_probe WHERE v = 'manual'"))[0]!.n).toBe(3);
   });
 
   test('about 200 MB of autocommit WAL past a 64 MB max_wal_size completes instead of wedging', async () => {

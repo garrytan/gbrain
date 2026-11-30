@@ -24,6 +24,15 @@ export function writesWal(sql: string): boolean {
   return !/^\s*with\b/i.test(sql) || /\b(insert|update|delete|merge)\b/i.test(sql);
 }
 
+/**
+ * Whether a statement sent on the root handle takes the guard's probe after it: an autocommit write (`writesWal`), and
+ * the COMMIT or END of a caller's own BEGIN. The probe after a write inside that BEGIN is skipped (it must not run in the
+ * caller's transaction), so the probe after its COMMIT is the one that sees the transaction's WAL.
+ */
+export function takesStatementGuard(sql: string): boolean {
+  return writesWal(sql) || /^\s*(commit|end)\b/i.test(sql);
+}
+
 /** Resolves undefined when the statement was not run because a transaction was open on the connection (see `PgliteStatementCache.idleQuery`). */
 type Query = (sql: string) => Promise<{ rows: Array<Record<string, unknown>> } | undefined>;
 
@@ -170,7 +179,7 @@ export class PgliteCheckpointGuard {
  */
 export function guardedHandle(db: PGlite, guard: PgliteCheckpointGuard, enter: () => void = () => {}, idle: Query = sql => db.query(sql)): Pick<PGlite, 'query' | 'transaction'> {
   return {
-    query: ((sql: string, params?: unknown[]) => writesWal(sql)
+    query: ((sql: string, params?: unknown[]) => takesStatementGuard(sql)
       ? guard.runStatement(idle, () => db.query(sql, params))
       : db.query(sql, params)) as PGlite['query'],
     // `enter` refuses before the guard queue, which waits behind a held reservation (PGLiteEngine.withReservedConnection).
