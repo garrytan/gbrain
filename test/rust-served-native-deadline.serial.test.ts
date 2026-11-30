@@ -14,7 +14,10 @@
  *    and a store method (`brain.*`) of a served transaction, each call its own deadline and none inherited by a later
  *    call; a native `timeout` on the served `brain.*` route keeps its reason; a served-transaction statement that waits for a page key a younger transaction holds is answered
  *    `timeout` reason `key_wait` by its deadline (plus a stated margin), its callback does not run again, and nothing
- *    of it commits. A transaction keeps its configured budget when the client's deadline is later; a deadline past
+ *    of it commits. A store write outside a transaction (a served client's servedBrainCall,
+ *    an owner's shared-skill publication call under its dispatch deadline) that waits for a key a transaction's rerun
+ *    holds ends by the caller's deadline and commits nothing, and the owner's activation outside a transaction runs on a
+ *    store handle with that deadline. A transaction keeps its configured budget when the client's deadline is later; a deadline past
  *    setTimeout's limit is kept and does not end a transaction at once; the binding gets no deadline past its horizon. In single-user mode no store
  *    handle takes a deadline (owner socket and in process).
  * 2. Fails on: an owner that sets only its reply timer from `deadline_at` (the store handle never takes the deadline);
@@ -22,14 +25,18 @@
  *    caller's); served `brain.*` methods that use the transaction's store with no deadline, or that send a native
  *    timeout on without its reason; a page-key wait (the store's single-flight
  *    table) that reads only the transaction's deadline, so the served statement waits until the holder lets go; a client
- *    deadline that replaces a shorter configured budget; a transaction timer on raw setTimeout (a delay over 2^31 - 1 ms
+ *    deadline that replaces a shorter configured budget; a servedBrainCall or rust-publication call outside a transaction
+ *    that calls the raw store handle (its write waits with no bound and commits once the holder lets go); a transaction timer on raw setTimeout (a delay over 2^31 - 1 ms
  *    fires at once); an out-of-range deadline handed to the binding, which cannot convert every finite number.
  * 3. Existing coverage: rust-engine-multiuser-transactions.serial.test.ts checks the in-process statement deadline;
  *    rust-served-wire.test.ts and rust-served-review.test.ts check the owner's reply timer against fakes.
  * 4. Seam: none below the engine: a real owner, its owner socket, a real listener and real served clients. The store
  *    handle's `withDeadline` and `beginTransaction` are wrapped to record the deadlines they are given, and call the real
  *    ones. Test (8) alone stands in a native `timeout` (the store's own error shape) for one store-method call, since no
- *    served `brain.*` write can be made to wait for a key on demand.
+ *    served `brain.*` write can be made to wait for a key on demand. Tests (11) and (12) make a pack write wait on the
+ *    publication flag key a transaction's rerun holds (the store locks a lost conflict's keys for the rerun). Test (13)
+ *    checks activation's wiring only: activation reads the flag key by a scan, not a keyed read, so it cannot be made to
+ *    wait on a held key on demand.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -48,6 +55,8 @@ import { MAX_TIMER_DELAY_MS } from '../src/core/rust-engine/owner-ipc/timer.ts';
 import { withStatementDeadline } from '../src/core/statement-deadline.ts';
 import { withReadDeadline } from '../src/core/read-deadline.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+import { createSource } from './engine-parity/harness.ts';
+import { rustActivate, rustPack, rustPublicationFlag, rustWritePack } from '../src/core/shared-skills/rust-publication.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
@@ -242,6 +251,88 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
 
   /** How long after its deadline_at the waiting statement may still be answered (the store's 2 ms polls, the wire and the rollback). */
   const ANSWER_MARGIN_MS = 1_000;
+
+  /**
+   * Makes an owner transaction hold the store's key lock on the shared-publication flag: its first attempt reads the
+   * flag, an activation commits the flag meanwhile, so the attempt loses on that key and the rerun begins holding it.
+   * The rerun waits for `release` before it ends. A store write that reads the flag meanwhile loses on the held key and
+   * queues for it.
+   */
+  async function holdPublicationFlag(tag: string): Promise<{ release: () => void; done: Promise<unknown> }> {
+    const firstRead = gate();
+    const activated = gate();
+    const holds = gate();
+    const release = gate();
+    let attempts = 0;
+    const done = owner.transaction(async (tx) => {
+      attempts++;
+      await rustPublicationFlag(tx);
+      if (attempts === 1) { firstRead.open(); await activated.wait; } else { holds.open(); await release.wait; }
+      await tx.putPage(`notes/holder-${tag}-${attempts}`, page('Holder'));
+    }).then(() => attempts, (e: unknown) => e);
+    await Promise.race([firstRead.wait, done.then((r) => { throw new Error(`the holder ended before it read the flag: ${String(r)}`); })]);
+    await rustActivate(owner, false);
+    activated.open();
+    await Promise.race([holds.wait, done.then((r) => { throw new Error(`the holder ended before its rerun held the flag key: ${String(r)}`); })]);
+    return { release: () => { release.open(); activated.open(); }, done };
+  }
+
+  /** A pack write for `sourceId` (a source with a local path, so activation has a root). */
+  async function packFor(sourceId: string) {
+    const incarnation = (await owner.readSourceMembership(sourceId))!.incarnation;
+    return { sourceId, incarnation, packId: 'pack', revision: 'e0000000-0000-4000-8000-00000000000b', manifest: { name: 'pack' }, manifestHash: 'h' };
+  }
+
+  /** How long the holder keeps the key after the write's deadline_at (the write must have answered by then). */
+  const HOLD_PAST_DEADLINE_MS = 1_500;
+
+  test('(11) a served store write outside a transaction (servedBrainCall) that waits on a held key ends at its deadline_at; nothing commits', async () => {
+    await createSource(owner, 'rust', 'skills-b', {}, dir);
+    const pack = await packFor('skills-b');
+    const client = await servedClient();
+    const holder = await holdPublicationFlag('b');
+    const brain = servedBrainFor(client) as { writeSharedSkillPack(w: unknown): Promise<unknown> };
+    const deadlineAt = Date.now() + 500;
+    let err: { code?: unknown; reason?: unknown } | null = null;
+    const write = statement(deadlineAt, () => brain.writeSharedSkillPack(pack)).catch((e: unknown) => { err = e as never; });
+    await new Promise((resolve) => setTimeout(resolve, deadlineAt + HOLD_PAST_DEADLINE_MS - Date.now()));
+    holder.release();
+    await holder.done;
+    await write;
+    // Give a write still queued for the key the time to commit once the holder let go.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    // The client's own timer and the owner's key_wait answer both fall at deadline_at, so either may reach the caller.
+    expect({ answered: err?.code === 'timeout' || err?.code === 'owner_unavailable', packAfterDeadline: (await rustPack(owner, pack.sourceId, pack.incarnation)) ?? null })
+      .toEqual({ answered: true, packAfterDeadline: null });
+  }, 30_000);
+
+  test('(12) an owner store write outside a transaction (rust-publication call) that waits on a held key ends at the caller\'s deadline; nothing commits', async () => {
+    await createSource(owner, 'rust', 'skills-c', {}, dir);
+    const pack = await packFor('skills-c');
+    const holder = await holdPublicationFlag('c');
+    const deadlineAt = Date.now() + 500;
+    let answeredAt = 0;
+    let err: { code?: unknown; reason?: unknown } | null = null;
+    const write = withNativeCallDeadline(deadlineAt, () => statement(deadlineAt, () => rustWritePack(owner, pack)))
+      .catch((e: unknown) => { err = e as never; }).finally(() => { answeredAt = Date.now(); });
+    await new Promise((resolve) => setTimeout(resolve, deadlineAt + HOLD_PAST_DEADLINE_MS - Date.now()));
+    const answeredBeforeRelease = answeredAt !== 0;
+    holder.release();
+    await holder.done;
+    await write;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect({ code: err?.code, reason: err?.reason, answeredBeforeRelease, packAfterDeadline: (await rustPack(owner, pack.sourceId, pack.incarnation)) ?? null })
+      .toEqual({ code: 'timeout', reason: 'key_wait', answeredBeforeRelease: true, packAfterDeadline: null });
+    expect(answeredAt - deadlineAt).toBeLessThanOrEqual(ANSWER_MARGIN_MS);
+  }, 30_000);
+
+  test('(13) the activation an owner runs outside a transaction (skill-activation rustActivate) runs on a store handle with the caller\'s deadline', async () => {
+    recorder = recordDeadlines(await loadRustArmAddon());
+    const deadlineAt = Date.now() + 20_000;
+    await withNativeCallDeadline(deadlineAt, () => rustActivate(owner, true));
+    expect(recorder.seen).toContain(deadlineAt);
+  });
+
 
   test('(6) a served-transaction statement waiting on a key a younger transaction holds ends timeout key_wait at its deadline; no rerun, nothing kept', async () => {
     const client = await servedClient();
