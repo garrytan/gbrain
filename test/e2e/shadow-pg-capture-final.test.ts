@@ -110,6 +110,28 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
     }, { managed: true, databaseUrl: process.env.DATABASE_URL! });
   }, 180_000);
 
+  test('a fact purge also scrubs captured old bodies of a page whose live body no longer holds the fact (p4 specialist-batched#1)', async () => {
+    const claim = `Gate code is ${Math.floor(1000 + Math.random() * 9000)} for an earlier body`;
+    const purgeOp = operations.find((o) => o.name === 'purge_fact')!;
+    await beliefBrain(async (b) => {
+      const slug = 'companies/widget-co';
+      await b.put(slug, beliefPage({ facts: [claim, 'Widget Co ships gears'] }));
+      const d = dir();
+      await installCaptureHooks(b.engine, d);
+      try {
+        // An edit that drops the claim from the live body: the capture keeps the old body, claim included; the fact row stays for purge to find.
+        await b.put(slug, beliefPage({ facts: ['Widget Co ships gears'] }));
+        const [row] = await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND fact = $2 ORDER BY id LIMIT 1', [b.sourceId, claim]);
+        expect(row).toBeDefined();
+        const imagesWithClaim = async (): Promise<number> => Number((await b.engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM ${CAPTURE_IMAGES} WHERE old::text LIKE $1 OR n::text LIKE $1`, [`%${claim}%`]))[0]!.n);
+        expect(await imagesWithClaim()).toBeGreaterThan(0); // positive control: the capture holds the old body
+        const dry = await purgeOp.handler(b.ctx, { id: Number(row!.id), dry_run: true }) as Record<string, unknown>;
+        await purgeOp.handler(b.ctx, { id: Number(row!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() });
+        expect(await imagesWithClaim()).toBe(0);
+      } finally { await removeCaptureHooks(b.engine, d); }
+    }, { managed: true, databaseUrl: process.env.DATABASE_URL! });
+  }, 180_000);
+
   test('under search_path "s, public", stop leaves public\'s capture whole and install makes the capture in s (p3 outside-voice#1)', async () => {
     const e = clone!.engine;
     const schema = `pgfin_s_${process.pid}`;
