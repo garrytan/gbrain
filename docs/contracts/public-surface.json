@@ -2334,6 +2334,7 @@
     "import.require_configured_root",
     "integrations.memorable.enabled",
     "learning.note.push",
+    "ledger.owner_only",
     "line_grammar.allow_undeclared_types",
     "line_grammar.effective_ranges",
     "line_grammar.enabled",
