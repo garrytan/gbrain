@@ -376,6 +376,24 @@ describe('stale and inconclusive mismatches', () => {
     expect(evidence.privacy_diverged).toBeUndefined();
     expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(1);
   });
+
+  test.each(['searchVector', 'searchTakes', 'searchTakesVector'])('a privacy-filtered %s whose rows only moved, with an incomplete check, taken while a relation is dirty is stale with reason relation_dirty: no rerun, never compared, never an unexplained divergence, and criterion 6 stays open', async (op) => {
+    // A ranked read compares members, not order, so qualifyMismatch passes its order_diff through untouched; the dirty relation must still win over the incomplete check.
+    // Before the fix the row was inconclusive privacy_check_incomplete, its rerun was refused while the relation stayed dirty, and criterion 3 failed for seven days.
+    const dir = seeded();
+    const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';
+    const primary = [{ slug: 'x' }, { title: 't', rank: 1 }];
+    await runChild(dir, [dirty, ...privateRead(op, [[1], { excludePrivate: true }], primary)(Date.parse('2026-11-23T00:00:20Z'))], { openEngine: () => engineOf({ [op]: async () => [{ title: 't', rank: 2 }, { slug: 'x' }] }) as never });
+    const rows = ledgerRows(dir);
+    const evidence = buildEvidenceStatus({ dir, now: new Date('2026-11-24T00:00:00Z'), epoch: { ...manifest(dir), started_at: '2026-11-23T00:00:00.000Z' } as never });
+    const verdict = evaluateReadiness({ epoch_id: manifest(dir).epoch_id, epoch_started_at: '2026-11-23T00:00:00.000Z', ...evidence }, new Date('2026-11-24T00:00:00Z'));
+    expect(verdict.criteria.find((c) => c.n === 3)!.detail).not.toMatch(/\d+ unexplained diverged/); // before the fix: "1 unexplained diverged" for seven days
+    expect(evidence.reads?.diverged_unexplained_7d).toBe(0);
+    expect(rows.map((r) => [r.op, r.outcome, r.reason, r.mismatch, r.private_read, r.rerun])).toEqual([[op, 'stale', 'relation_dirty', 'order_diff', true, undefined]]);
+    expect(verdict.criteria.find((c) => c.n === 6)!.state).not.toBe('pass');
+    expect(evidence.privacy_diverged).toBeUndefined();
+    expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(1);
+  });
 });
 
 describe('collation_order', () => {
@@ -486,7 +504,7 @@ describe('evidence epoch in the child', () => {
   });
 
   test.each([4, 5])('a private read comparator %i booked stale does not settle the privacy question of the epoch the current comparator opens', async (older) => {
-    expect(SHADOW_COMPARATOR_VERSION).toBe(6); // pregate-literal: SHADOW_COMPARATOR_VERSION=6 an older comparator booked a lagged private read stale even when its privacy check was incomplete; 5 is the relation_dirty epoch
+    expect(SHADOW_COMPARATOR_VERSION).toBe(7); // pregate-literal: SHADOW_COMPARATOR_VERSION=7 an older comparator booked a lagged private read stale even when its privacy check was incomplete; 5 is the relation_dirty epoch
     const engine = () => ({ async connect() {}, async disconnect() {}, getPage: async () => ({ slug: 'a' }) }) as never;
     const probe = seeded();
     await runChild(probe, [], { openEngine: engine });
@@ -499,6 +517,23 @@ describe('evidence epoch in the child', () => {
     expect(manifest(dir).epoch_id).not.toBe(old.epoch_id);
     expect(manifest(dir).inputs.comparator_version).toBe(SHADOW_COMPARATOR_VERSION);
     expect(buildEvidenceStatus({ dir }).privacy_diverged).toBeUndefined(); // it does not count in the new epoch
+  });
+
+  test('an unexplained divergence comparator 6 booked for a dirty-relation ranked read does not count in the epoch the current comparator opens', async () => {
+    // pregate-literal: SHADOW_COMPARATOR_VERSION=6 the comparator that booked a privacy-filtered ranked read whose rows only moved while a relation was dirty inconclusive, with a rerun that could not run
+    expect(SHADOW_COMPARATOR_VERSION).toBe(7); // pregate-literal: SHADOW_COMPARATOR_VERSION=7 that read is now stale with reason relation_dirty
+    const engine = () => ({ async connect() {}, async disconnect() {}, getPage: async () => ({ slug: 'a' }) }) as never;
+    const probe = seeded();
+    await runChild(probe, [], { openEngine: engine });
+    const inputs = manifest(probe).inputs;
+    const dir = seeded();
+    const old = ensureEpoch(dir, { ...inputs, comparator_version: 6 } as never, Date.now());
+    appendLedgerRows(dir, [{ ts: new Date().toISOString(), op: 'searchVector', outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: 'order_diff', private_read: true, rerun: 'skipped:closing', epoch_id: old.epoch_id, primary_ms: 1, rust_ms: 1, primary_rows: 2, rust_rows: 2 }]);
+    expect(buildEvidenceStatus({ dir }).reads?.diverged_unexplained_7d).toBe(1); // under the old epoch the row fails criterion 3
+    await runChild(dir, [], { openEngine: engine }); // the shadow restarts on the new build
+    expect(manifest(dir).epoch_id).not.toBe(old.epoch_id);
+    expect(manifest(dir).inputs.comparator_version).toBe(SHADOW_COMPARATOR_VERSION);
+    expect(buildEvidenceStatus({ dir }).reads?.diverged_unexplained_7d ?? 0).toBe(0); // it does not count in the new epoch
   });
 
   test('records an epoch of comparator version 2 collected stay out of the epoch the current comparator opens: their recall and clearance do not count', async () => {

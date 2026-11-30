@@ -451,8 +451,12 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       if (complete) return c.outcome === 'diff' ? { ...c, reason: 'extra_rows_cleared' } : c;
     }
     const q = lagged === null ? c : qualifyMismatch(op, c, lagged, { args: encodedArgs, primary, rust });
-    // `stale`, `diff` and `order_diff` settle the privacy question (evidence.ts PRIVACY_SETTLING_OUTCOMES): a read under the read policy whose check did not judge every extra Rust row stays open, gets its rerun (whatever write was pending), and a rerun that still differs closes `skipped:privacy_check_incomplete`. A `relation_dirty` mismatch stays `stale`: evidence.ts never counts it as compared, so it settles nothing.
-    return ((q.outcome === 'stale' && q.reason !== 'relation_dirty') || q.outcome === 'diff' || q.outcome === 'order_diff') && policyApplies(args) && !complete ? { outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: c.outcome as 'diff' | 'order_diff' } : q;
+    if (!policyApplies(args) || complete) return q;
+    // A read under the read policy whose check did not judge every extra Rust row. A mismatch while a relation is dirty is `stale` with reason `relation_dirty`: evidence.ts never counts it as compared, so it settles nothing and needs no rerun (the barrier refuses one while the relation stays dirty).
+    // That includes a ranked read whose rows only moved: qualifyMismatch passes the `order_diff` of a membership or private_ranked read through before its dirty-relation rule.
+    if (lagged === 'relation_dirty' && (q.outcome === 'stale' || q.outcome === 'order_diff')) return { outcome: 'stale', reason: 'relation_dirty', mismatch: c.outcome as 'diff' | 'order_diff' };
+    // Otherwise `stale`, `diff` and `order_diff` would settle the privacy question (evidence.ts PRIVACY_SETTLING_OUTCOMES): the read stays open, gets its rerun (whatever write was pending), and a rerun that still differs closes `skipped:privacy_check_incomplete`.
+    return q.outcome === 'stale' || q.outcome === 'diff' || q.outcome === 'order_diff' ? { outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: c.outcome as 'diff' | 'order_diff' } : q;
   };
 
   /**
