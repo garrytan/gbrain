@@ -8,6 +8,7 @@
  */
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { Capability } from '../engine-capabilities.ts';
+import { provenUnderMultiuser } from './lock-skip-guarantees.ts';
 
 /** What a refusal left behind: `none` when the check ran before any work. */
 export type CapabilityOutcome = 'none' | 'partial' | 'unknown';
@@ -51,6 +52,23 @@ export function rethrowCapabilityMissing(e: unknown): void {
 export function requireTransactions(engine: object, step: string, why: string): void {
   const caps = (engine as { capabilities?: ReadonlySet<Capability> }).capabilities;
   if (caps && !caps.has('transactions')) throw capabilityMissing('transactions', `${step} (${why})`);
+}
+
+/**
+ * The assertion of a TypeScript lock skip on the Rust engine (docs/designs/rust-engine/multi-user-server.md, audit row A1,
+ * groundwork G1). On this path PGLite and Postgres take a lock (a row lock, an advisory lock, a page-key lock) and the Rust
+ * path takes none: while explicit transactions hold the writer (`serialized_transactions`), no other commit lands inside
+ * the caller's transaction. An engine that does not report the capability refuses `engine_capability_missing` naming
+ * `site`, before the skip, so it never races. A target with no capability set refuses too (fail closed): only Rust code
+ * paths call this, and a Rust engine and its transaction clones always carry the set. Every call site is counted by
+ * test/serialized-transactions-guard.test.ts.
+ */
+export function assertSerializedTransactions(engine: object, site: string): void {
+  const caps = (engine as { capabilities?: ReadonlySet<Capability> }).capabilities;
+  if (caps?.has('serialized_transactions')) return;
+  // Multi-user mode: optimistic explicit transactions; only a skip with a proven guarantee runs (lock-skip-guarantees.ts).
+  if (caps?.has('multi_writer') && provenUnderMultiuser(site)) return;
+  throw capabilityMissing('serialized_transactions', site);
 }
 
 /**

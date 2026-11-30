@@ -32,11 +32,21 @@ export interface StoreOpenOptions {
   writeGateDetectorVersion?: number;
   /** Multi-user mode from the environment (I-0, multiuser-switch.ts); sent only when true, so an open with the switch off is unchanged. */
   multiuser?: boolean;
+  /** Test seam (groundwork G1): the store reports no `serialized_transactions`, so every lock skip refuses. */
+  withholdSerializedTransactions?: boolean;
   /** Multi-user sub-switches (`GBRAIN_RUST_COMMIT_LOG=1`, `GBRAIN_RUST_WRITE_ORIGIN=1`), sent only when set; the store applies them only in multi-user mode. */
   commitLog?: boolean;
   writeOrigin?: boolean;
   /** This machine's host id, the write origin the sub-switches stamp; sent only with one of them. */
   hostId?: string;
+}
+
+/**
+ * Whether the open store promises `serialized_transactions` (explicit transactions hold its writer): its open result says
+ * `serialized_transactions: true`. Anything else (false, absent, not a boolean, no result) withholds the capability.
+ */
+export function storePromisesSerializedTransactions(opened: unknown): boolean {
+  return typeof opened === 'object' && opened !== null && (opened as { serialized_transactions?: unknown }).serialized_transactions === true;
 }
 
 /** The start of the store's refusal of a multi-user open whose write origin names no machine (`gbrain_store::HOST_ID_REQUIRED`). */
@@ -67,6 +77,8 @@ export async function seedEmbeddingIdentity(engine: object): Promise<{ model: st
 /** The napi `Brain`: every method returns a promise and rejects with an `Error` carrying a `code`. */
 export interface StoreBrain {
   readonly isOpen: boolean;
+  /** The store's `serialized_transactions` capability: true while explicit transactions hold the writer; null while closed. */
+  readonly serializedTransactions: boolean | null;
   open(path: string, options?: StoreOpenOptions): Promise<unknown>;
   close(): Promise<void>;
   // The store's methods are documented in rust/README.md; each member module types what it sends and reads.
@@ -86,6 +98,8 @@ export interface RustStore {
   readonly readBrain?: StoreBrain;
   /** True when the store runs in multi-user mode (I-0): the environment switch or the brain's own config row. */
   readonly multiuser: boolean;
+  /** The store's open-time promise of `serialized_transactions` (storePromisesSerializedTransactions). */
+  readonly serializedTransactions: boolean;
   /** True when the store keeps a commit log (multi-user mode): the engine then reports `commit_log`. */
   readonly commitLog: boolean;
   /**
@@ -329,12 +343,13 @@ export async function openRustStore(
   databasePath: string,
   embedding?: { model: string; dimensions: number },
   origin?: { hostId?: string; mint?: () => string },
-  opts: { createMissing?: boolean } = {},
+  opts: { createMissing?: boolean; withholdSerializedTransactions?: boolean } = {},
 ): Promise<RustStore> {
   const { Pool, Brain } = addon as StoreAddon;
   const pool = new Pool(STORE_POOL_THREADS, STORE_READ_THREADS);
   const brain = new Brain(pool);
   let multiuser = false;
+  let opened: unknown;
   let commitLog = false;
   try {
     // The commit log and write origin sub-switches, sent only when set: an open without them sends what it always
@@ -362,6 +377,7 @@ export async function openRustStore(
       ...(rustMultiuserFromEnv() ? { multiuser: true } : {}),
       // Sent only when the store must already be there, so every other open sends what it always sent.
       ...(opts.createMissing === false ? { createMissing: false } : {}),
+      ...(opts.withholdSerializedTransactions ? { withholdSerializedTransactions: true } : {}),
     };
     let info: { multiuser?: unknown; commit_log?: unknown } | null;
     try {
@@ -376,6 +392,7 @@ export async function openRustStore(
     }
     multiuser = info?.multiuser === true;
     commitLog = info?.commit_log === true;
+    opened = info;
   } catch (error) {
     await pool.shutdown(0).catch(() => undefined);
     throw mapStoreError(error, { member: 'connect' });
@@ -392,6 +409,7 @@ export async function openRustStore(
     brain,
     readBrain: typeof brain.withReadLane === 'function' ? brain.withReadLane() as StoreBrain : brain,
     multiuser,
+    serializedTransactions: storePromisesSerializedTransactions(opened),
     commitLog,
     importRelation: (seedId, relation, rows, digests) => call('importRelation', () => brain.importRelation(seedId, relation, rows, digests ?? null)),
     replaceRelationRows: (seedId, relation, generation, keys, rows, digests) =>

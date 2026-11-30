@@ -49,6 +49,7 @@ pub mod leases;
 pub(crate) mod legacy_postings;
 pub mod link_slug_reads;
 pub mod links;
+pub mod lock_skips;
 pub mod occ_kv;
 mod owner_only;
 mod owner_only_marks;
@@ -226,6 +227,10 @@ pub struct OpenOptions {
     /// caller per brain). It implies `concurrent_writes`, and protected entry points then require a lease fence
     /// (`leases.rs`). Off (the default), the store behaves exactly as without the field.
     pub multiuser: bool,
+    /// Test seam (groundwork G1): open over [`kv::Unserialized`], so the store reports no
+    /// `serialized_transactions` and every lock skip refuses `engine_capability_missing`. Off by
+    /// default; nothing in production turns it on.
+    pub withhold_serialized_transactions: bool,
     /// The commit log and write origin sub-switches (`commit_log.rs`). Read only when the brain runs in
     /// multi-user mode (`multiuser` or its config row, I-0.v2); off, or with the mode off, the store writes, reads
     /// and returns exactly what it did before they existed.
@@ -272,6 +277,7 @@ impl Default for OpenOptions {
             initial_config: Vec::new(),
             write_gate_detector_version: None,
             multiuser: false,
+            withhold_serialized_transactions: false,
             multiuser_writes: MultiUserWrites::default(),
             create_missing: true,
             replica_ack_env: Vec::new(),
@@ -295,6 +301,9 @@ pub struct StoreInfo {
     /// so an open with the mode off reports exactly what it did before.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub multiuser: bool,
+    /// The `serialized_transactions` capability this store promises for as long as it is open
+    /// ([`Store::serialized_transactions`]); the TypeScript engine reports the capability from it.
+    pub serialized_transactions: bool,
 }
 
 /// The config row that turns multi-user mode on for one brain (I-0): `engine.rust.multiuser` set to `true` or `1`.
@@ -316,6 +325,9 @@ pub struct Store {
     /// only.
     #[allow(dead_code)] // the vector search family reads it
     pub(crate) vectors: vectors::VectorCache,
+    /// The keyword vectors rebuilt for searches and write checks (`keyword/vector_cache.rs`): one
+    /// cache per open brain, shared with its transactions' stores and its index builder's store.
+    keyword_vectors: Arc<keyword::KeywordVectors>,
     /// The write trust context: the transaction-local trust settings (`write_trust.rs`).
     pub(crate) write_context: write_trust::WriteContextSlot,
     /// What `open` told the caller. Shared with the store's views; a restore that rotates the brain id
@@ -636,6 +648,12 @@ impl Store {
         known: &[u32],
         mode: OpenMode<'_>,
     ) -> Result<Store> {
+        let kv: Arc<dyn Kv> = if options.withhold_serialized_transactions {
+            Arc::new(kv::Unserialized(kv))
+        } else {
+            kv
+        };
+        let kv_serializes = kv.serializes_explicit_transactions();
         let read_only = matches!(mode, OpenMode::ReadOnly);
         // Multi-user mode: the caller's resolved switch, or the brain's own config row (I-0). The commit log and
         // write origin sub-switches count only while it is on (I-0.v2).
@@ -852,6 +870,7 @@ impl Store {
             kv,
             env,
             vectors: vectors::VectorCache::default(),
+            keyword_vectors: Arc::default(),
             write_context: write_trust::WriteContextSlot::default(),
             info: Arc::new(Mutex::new(StoreInfo {
                 brain_id: stored.brain_id,
@@ -860,6 +879,9 @@ impl Store {
                 created,
                 commit_log: commit_log_on,
                 multiuser: multiuser_on,
+                // Multi-user mode runs explicit transactions optimistically (I-1, I-8): they no
+                // longer hold the writer.
+                serialized_transactions: kv_serializes && !multiuser_on,
             })),
             log_since: stored.log.map(|l| l.since),
             last_position: Arc::new(Mutex::new(None)),
@@ -888,6 +910,7 @@ impl Store {
             kv: self.kv.clone(),
             env: self.env.clone(),
             vectors: vectors::VectorCache::default(),
+            keyword_vectors: self.keyword_vectors.clone(),
             write_context: write_trust::WriteContextSlot::default(),
             info: Arc::clone(&self.info),
             bound: None,
@@ -952,6 +975,7 @@ impl Store {
         &self,
         max_pages: Option<u64>,
     ) -> Result<keyword::KeywordIndexReport> {
+        let _vectors = self.keyword_vector_scope();
         keyword::verify_index(&*self.read()?, max_pages)
     }
 
@@ -977,6 +1001,9 @@ impl Store {
             // writes, so its store starts with an empty cache of its own, which a savepoint or
             // transaction rollback clears (`transactions.rs`).
             vectors: vectors::VectorCache::default(),
+            // Keyword vectors are a pure function of their text, so the transaction shares the
+            // brain's cache (`keyword/vector_cache.rs`).
+            keyword_vectors: self.keyword_vectors.clone(),
             // The write trust context belongs to the transaction's handle, not the shared store: it
             // starts empty and ends with the handle (`write_trust.rs`, "Lifetime").
             write_context: write_trust::WriteContextSlot::default(),
@@ -995,6 +1022,12 @@ impl Store {
             primary: self.primary.clone(),
             replicas: self.replicas.clone(),
         }
+    }
+
+    /// Opens this store's keyword vector cache for the store call running on this thread
+    /// (`keyword/vector_cache.rs`); it closes when the returned scope drops.
+    pub(crate) fn keyword_vector_scope(&self) -> keyword::VectorScope {
+        keyword::open_vector_scope(&self.keyword_vectors)
     }
 
     pub fn info(&self) -> StoreInfo {
@@ -1028,6 +1061,42 @@ impl Store {
     /// the brain was opened over a single-writer `Kv`).
     pub fn occ_stats(&self) -> Option<occ_kv::OccStatsSnapshot> {
         self.kv.occ_stats()
+    }
+
+    /// The `serialized_transactions` capability: true while explicit transactions hold the store's
+    /// writer ([`kv::Kv::serializes_explicit_transactions`]) and the brain is not in multi-user mode,
+    /// whose explicit transactions run optimistically (interface I-8). True in both store modes with
+    /// multi-user mode off.
+    pub fn serialized_transactions(&self) -> bool {
+        self.kv.serializes_explicit_transactions() && !self.multiuser
+    }
+
+    /// The one assertion a lock skip calls. On this path a SQL engine takes a lock (a row lock, an
+    /// advisory lock, `SKIP LOCKED`, a page-key lock) and the store takes none: while explicit
+    /// transactions hold the writer (`serialized_transactions`), no other commit lands inside the
+    /// caller's transaction. In multi-user mode (optimistic explicit transactions) the skip passes
+    /// only when the site has a guarantee proven under that mode ([`lock_skips::MULTIUSER_PROVEN`]:
+    /// a read validated at commit, a compare-and-set, a single-flight key, a commutative counter).
+    /// Otherwise it refuses `engine_capability_missing` naming `site`, before anything is read or
+    /// written, so a skip never races. Every call site is counted by
+    /// `test/serialized-transactions-guard.test.ts`.
+    pub fn assert_serialized_transactions(&self, site: &str) -> Result<()> {
+        if self.serialized_transactions() {
+            return Ok(());
+        }
+        let optimistic = self.multiuser && self.kv.serializes_explicit_transactions();
+        if optimistic && lock_skips::proven(site).is_some() {
+            return Ok(());
+        }
+        let why = if optimistic {
+            "has no guarantee proven under multi-user mode, whose explicit transactions run optimistically"
+        } else {
+            "skips a lock that only explicit transactions holding the store's writer make safe, and this store does not serialize explicit transactions"
+        };
+        Err(StoreError::new(
+            error::ENGINE_CAPABILITY_MISSING,
+            format!("serialized_transactions: {site} {why}"),
+        ))
     }
 
     /// Releases the brain: the record file closes and its lock is given up when the last
@@ -1085,6 +1154,7 @@ impl Store {
         trust: Option<crate::trust::WriteTrust>,
         mut f: impl FnMut(&mut dyn KvWrite) -> Result<T>,
     ) -> Result<T> {
+        let _vectors = self.keyword_vector_scope();
         let stamp_trust = || -> Result<crate::trust::WriteTrust> {
             match &trust {
                 Some(trust) => Ok(trust.clone()),

@@ -87,6 +87,8 @@ pub(crate) use index_writer::IndexingWriter;
 pub(crate) use pending::fold_all as fold_pending;
 pub use titles::{TitleAttempt, TitleAttemptKind};
 pub(crate) use titles::{check_page_vector, check_sealed_page_vector};
+pub(crate) use vector_cache::KeywordVectors;
+pub(crate) use vector_cache::scope::{Scope as VectorScope, open as open_vector_scope};
 
 #[allow(unused_imports)]
 pub(crate) use rank::{ts_rank, ts_rank_cd};

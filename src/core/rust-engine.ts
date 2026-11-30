@@ -44,6 +44,7 @@ import { ownerMemberOnlyReads } from './rust-engine/owner-ipc/routes.ts';
 import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
 import type { OwnerEngineServer, OwnerServerStats } from './rust-engine/owner-ipc/server.ts';
 import { withAccessStore } from './rust-engine/access-self-check.ts';
+import { provenUnderMultiuser } from './rust-engine/lock-skip-guarantees.ts';
 import { servedServerOptionsFor } from './rust-engine/served/serve-listen.ts';
 import type { ServedServerOptions } from './rust-engine/served/session.ts';
 import { connectServedEngine, type ServedTarget } from './rust-engine/served/engine.ts';
@@ -101,6 +102,11 @@ export interface OpenRustEngineOptions {
   databasePath: string;
   /** How long `connect` waits to become the owner or reach it (owner-ipc/election.ts); tests shorten it. */
   ownerWaitMs?: number;
+  /**
+   * Test seam (groundwork G1): open the store so it promises no `serialized_transactions`; the engine then withholds the
+   * capability and every lock skip refuses `engine_capability_missing`. Nothing in production sets it.
+   */
+  withholdSerializedTransactions?: boolean;
   /** Multi-user Rust: the brain server this engine is a client of; it then never opens a store (rust-engine/served/). */
   served?: ServedTarget;
   /** Multi-user Rust, as an owner: protocol v3 options merged over the defaults (tests inject the bearer check). */
@@ -192,6 +198,8 @@ async function refuseMissingStore(databasePath: string): Promise<void> {
   const verdict = rustStoreGuard(databasePath, configPath(), 'serve', false);
   if (typeof verdict !== 'string') throw verdict;
 }
+/** Capabilities withheld with `serialized_transactions`: every write-journal transaction asserts it (declarePersistence). */
+const NEEDS_SERIALIZED_TRANSACTIONS: readonly Capability[] = ['persistence_journal', 'managed_persistence'];
 
 export function openRustEngine(opts: OpenRustEngineOptions): RustEngine {
   return new RustEngine(opts);
@@ -202,7 +210,11 @@ export function openRustEngine(opts: OpenRustEngineOptions): RustEngine {
 export interface RustEngine extends Omit<BrainEngine, 'kind'> {}
 export class RustEngine implements BrainEngine {
   readonly kind = 'rust' as const;
-  /** The capabilities whose every member the store serves (rust-engine/store-capabilities.ts), plus `multi_writer` while its store runs in multi-user mode. */
+  /**
+   * The capabilities whose every member the store serves (rust-engine/store-capabilities.ts), plus the guarantees this
+   * engine's open store promised (`serialized_transactions`, applyStoreGuarantees) and `multi_writer` while its store runs
+   * in multi-user mode. A client reports its owner's set.
+   */
   readonly capabilities: EngineCapabilities = servedCapabilities();
   /** The open optimistic transactions (multi-user mode only). */
   readonly _optimistic: OptimisticTransactions = { open: new Map() };
@@ -267,9 +279,33 @@ export class RustEngine implements BrainEngine {
     this.addon = opts.addon;
     this.databasePath = opts.databasePath;
     this._ownerWaitMs = opts.ownerWaitMs;
+    this._withholdSerializedTransactions = opts.withholdSerializedTransactions === true;
     this._served = opts.served;
     this._servedOptions = opts.servedOptions;
     this._createStore = opts.createStore !== false;
+  }
+
+  private readonly _withholdSerializedTransactions: boolean;
+
+  /**
+   * Reports `serialized_transactions` exactly when this engine's own open store promised it at open
+   * (store.ts `storePromisesSerializedTransactions`), and withholds it with no store or a store that did not. Runs on
+   * every open, reopen and takeover, after the static set is restored; a client takes its owner's answer from the hello
+   * instead (owner-ipc/client.ts), and a transaction clone shares this set.
+   */
+  private _applyStoreGuarantees(): void {
+    const caps = this.capabilities as Set<Capability>;
+    if (this._store?.serializedTransactions === true) {
+      caps.add('serialized_transactions');
+      for (const c of NEEDS_SERIALIZED_TRANSACTIONS) if (servedCapabilities().has(c)) caps.add(c);
+    } else {
+      caps.delete('serialized_transactions');
+      // An open store that promises none cannot run the write journal: its transactions assert the capability
+      // (declarePersistence), so an owner must not advertise the journal it would refuse. In multi-user mode the
+      // journal's transaction skip passes once it is proven there (lock-skip-guarantees.ts), and the journal stays.
+      const journalProven = this._store?.multiuser === true && provenUnderMultiuser('declarePersistence');
+      if (this._store && !journalProven) for (const c of NEEDS_SERIALIZED_TRANSACTIONS) caps.delete(c);
+    }
   }
 
   /**
@@ -407,7 +443,7 @@ export class RustEngine implements BrainEngine {
             if (!this._createStore) await refuseMissingStore(this.databasePath);
             store = await openRustStore(
               this.addon, this.databasePath, await seedEmbeddingIdentity(this),
-              this._multiuserOrigin(), { createMissing: this._createStore },
+              this._multiuserOrigin(), { createMissing: this._createStore, withholdSerializedTransactions: this._withholdSerializedTransactions },
             );
             if (generation !== this._generation) {
               await store.close().catch(() => undefined);
@@ -417,6 +453,8 @@ export class RustEngine implements BrainEngine {
             this._store = store;
             noteRustEngine(this);
             if (store.multiuser) (this.capabilities as Set<Capability>).add('multi_writer');
+            // Before the owner socket serves: the hello carries this store's promise.
+            this._applyStoreGuarantees();
             if (store.commitLog) (this.capabilities as Set<Capability>).add('commit_log');
             const served = servedServerOptionsFor(this, store);
             if (served) servedOpts = { ...served, ...this._servedOptions };
@@ -430,7 +468,7 @@ export class RustEngine implements BrainEngine {
           return async () => {
             opened = null;
             this._claiming = false;
-            if (this._store === store) this._store = null;
+            if (this._store === store) { this._store = null; this._applyStoreGuarantees(); }
             await store.close().catch(() => undefined);
           };
         },
@@ -452,7 +490,7 @@ export class RustEngine implements BrainEngine {
       if (role.role === 'owner') {
         await role.server.close().catch(() => undefined);
         const store = opened as RustStore | null;
-        if (store && this._store === store) this._store = null;
+        if (store && this._store === store) { this._store = null; this._applyStoreGuarantees(); }
         await store?.close().catch(() => undefined);
         await role.lock.release().catch(() => undefined);
       } else role.connection.close();
@@ -474,6 +512,7 @@ export class RustEngine implements BrainEngine {
       // The members of the owner that went away give way to this engine's own, which run on the store opened above.
       prior();
       for (const capability of this._ownCapabilities()) (this.capabilities as Set<Capability>).add(capability);
+      this._applyStoreGuarantees();
       if (this._store?.commitLog) (this.capabilities as Set<Capability>).add('commit_log');
     }
     this._gateClosed = false;
@@ -488,6 +527,7 @@ export class RustEngine implements BrainEngine {
     leave();
     // Leaving the owner empties the capability set; this engine reports what its own store serves again.
     for (const capability of this._ownCapabilities()) (this.capabilities as Set<Capability>).add(capability);
+    this._applyStoreGuarantees();
     if (this._store?.commitLog) (this.capabilities as Set<Capability>).add('commit_log');
   }
 
@@ -554,6 +594,7 @@ export class RustEngine implements BrainEngine {
     const store = this._store;
     this._store = null;
     (this.capabilities as Set<Capability>).delete('multi_writer');
+    this._applyStoreGuarantees();
     const txPool = this._txPool;
     this._txPool = null;
     // The owner stops taking calls (and drains them) before its store closes, and gives up the lock last. The lock is
