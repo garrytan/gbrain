@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 342919,
-    "stdoutSha256": "8dc4b073b719687b595cb780b70fe6ea4dd106f05f2fb7b559644590a1473b19",
+    "stdoutBytes": 343316,
+    "stdoutSha256": "c758b19c1c586ab97a6ae4e107e472af3cb6c8a20f248c4e877b63629fb20a12",
     "toolNames": [
       "remember",
       "entity",
@@ -784,6 +784,7 @@
         "mutating": true,
         "name": "delete_page",
         "parameters": {
+          "approval_id": "string?",
           "expected_revision": "string?",
           "force": "boolean?",
           "purge": "boolean?",
@@ -794,6 +795,10 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "approval_id": {
+              "description": "After policy_approval_required and the owner's approval: the approval id, on the same call.",
+              "type": "string"
+            },
             "expected_revision": {
               "description": "Revision read; required unless force.",
               "type": "string"
@@ -968,12 +973,17 @@
         "mutating": true,
         "name": "purge_deleted_pages",
         "parameters": {
+          "approval_id": "string?",
           "older_than_hours": "number?",
           "yes": "boolean?"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
+            "approval_id": {
+              "description": "After policy_approval_required and the owner's approval: the approval id, on the same call.",
+              "type": "string"
+            },
             "older_than_hours": {
               "description": "Age cutoff in hours. Default 72.",
               "type": "number"
@@ -4949,7 +4959,7 @@
         "scope": "write"
       },
       {
-        "description": "Before you send, spend, delete, sign up, call or publish on the user's behalf outside this brain, ask whether the user's agent policy allows it. Advisory: allow, ask, deny or none (no policy), with requires_approval and any day, week or month budget left. To hold budget for a spend, call policy_reserve instead.",
+        "description": "Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true. To hold a spend, call policy_reserve.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -5016,7 +5026,7 @@
         "scope": "read"
       },
       {
-        "description": "The user's agent policy rules that apply to you, as rows, with its state and revision. Advisory; call policy_check for one action.",
+        "description": "The user's agent policy rules that apply to you, as rows, with its state, revision and enforcement mode; call policy_check for one action.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -5056,7 +5066,7 @@
         "scope": "read"
       },
       {
-        "description": "After you act on the user's behalf outside this brain (send, spend, cancel, sign up...), record it. An amount needs evidence (the slug of a saved page that shows it) or estimated: true. Pass action_id to settle a policy_reserve hold or move a proposed action on. Keep request_id and retry with the same arguments.",
+        "description": "After you act for the user outside this brain (send, spend, cancel...), record it. An amount needs evidence (a page slug showing it) or estimated: true. action_id settles a policy_reserve hold. Retry with the same request_id.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -5073,6 +5083,7 @@
           "evidence": "array?",
           "harness": "string?",
           "minutes_saved": "number?",
+          "owner_only": "boolean?",
           "policy_revision": "string?",
           "purpose": "string?",
           "request_id": "string?",
@@ -5088,7 +5099,7 @@
         "schema": {
           "properties": {
             "action_id": {
-              "description": "An action you logged or reserved, to move it on (settles a hold).",
+              "description": "An action you logged or reserved, to move on.",
               "type": "string"
             },
             "approval_by": {
@@ -5113,7 +5124,7 @@
               "type": "number"
             },
             "counterparty": {
-              "description": "The merchant, service or person on the other side.",
+              "description": "Merchant, service or person.",
               "type": "string"
             },
             "currency": {
@@ -5121,11 +5132,11 @@
               "type": "string"
             },
             "estimated": {
-              "description": "true when the amount is an estimate with no evidence.",
+              "description": "The amount is an estimate.",
               "type": "boolean"
             },
             "evidence": {
-              "description": "Refs to evidence: a page slug (counts as evidence when you can read it) or a URL.",
+              "description": "Page slugs (evidence when readable) or URLs.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -5146,8 +5157,12 @@
               "type": "string"
             },
             "minutes_saved": {
-              "description": "Minutes saved. Totalled as an estimate until the user confirms the number (gbrain ledger confirm --minutes).",
+              "description": "Minutes saved; an estimate until the user confirms it.",
               "type": "number"
+            },
+            "owner_only": {
+              "description": "Readable by the owner member only.",
+              "type": "boolean"
             },
             "policy_revision": {
               "description": "The policy revision policy_check returned.",
@@ -5170,7 +5185,7 @@
               "type": "number"
             },
             "saved_period": {
-              "description": "one_time, monthly or yearly (never annualized).",
+              "description": "Never annualized.",
               "enum": [
                 "one_time",
                 "monthly",
@@ -5195,7 +5210,7 @@
               "type": "string"
             },
             "summary": {
-              "description": "What was done, at most 200 characters (required for a new action).",
+              "description": "What was done (≤200 chars; required when new).",
               "type": "string"
             },
             "supersedes": {
@@ -5395,6 +5410,7 @@
           "currency": "string",
           "harness": "string?",
           "merchant": "string?",
+          "owner_only": "boolean?",
           "purpose": "string?",
           "request_id": "string?",
           "summary": "string",
@@ -5419,6 +5435,10 @@
             "merchant": {
               "description": "Merchant or service, when a rule may name it.",
               "type": "string"
+            },
+            "owner_only": {
+              "description": "Label the hold readable by the owner member only.",
+              "type": "boolean"
             },
             "purpose": {
               "description": "For spend: buy or pay.",
