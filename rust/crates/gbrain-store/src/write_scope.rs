@@ -57,8 +57,10 @@
 //!   checked on its own source: the trigger checks one `UPDATE` on both.
 //! - A body state with no page yet passes: the page's own insert is checked.
 //! - The `unreadable_state` branches cannot happen: the store has no row-level security.
-//! - `gbrain.write_sources` that is not JSON refuses when it is set (`write_trust.rs`), not when a
-//!   write reads it.
+//! - `gbrain.write_sources` that is not JSON is kept as set, as `set_config` keeps it. A guarded
+//!   write then reads it as no source and refuses `managed_writer_guard` (`allowlist` or
+//!   `checkpoint`, `allowed: []`), where the trigger raises `22P02` at its `::jsonb` cast. No
+//!   gbrain caller sets such text: each sets `JSON.stringify` output.
 //!
 //! A member that runs SQL which sets one of the settings inside its own statement (the backup
 //! restore sets `gbrain.topology_change`) opens a [`grant`] around its writes.
@@ -84,15 +86,6 @@ pub const TOPOLOGY_CHANGE: &str = "gbrain.topology_change";
 /// The three scope settings the write context keeps next to the trust settings.
 pub const WRITE_SCOPE_SETTINGS: [&str; 3] = [WRITE_SOURCES, GIT_PROTOCOL, TOPOLOGY_CHANGE];
 
-/// Checks a scope setting value when it is set: `gbrain.write_sources` must be JSON (or empty).
-pub(crate) fn check(name: &str, value: &str) -> Result<()> {
-    if name == WRITE_SOURCES && !value.is_empty() {
-        serde_json::from_str::<Value>(value)
-            .map_err(|e| StoreError::invalid(format!("{WRITE_SOURCES} is not JSON: {e}")))?;
-    }
-    Ok(())
-}
-
 /// What one write run reads from the write context when it starts.
 #[derive(Clone, Default)]
 pub(crate) struct WriteScope {
@@ -116,7 +109,7 @@ impl WriteScope {
         let [sources, git, topology] = settings;
         let allowed = match sources {
             None | Some("") => json!([]),
-            // Checked when set; a value that still does not parse allows nothing.
+            // Kept as set; text that is not JSON allows nothing (the trigger raises at `::jsonb`).
             Some(text) => serde_json::from_str(text).unwrap_or_else(|_| json!([])),
         };
         Self {

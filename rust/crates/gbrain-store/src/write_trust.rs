@@ -34,8 +34,9 @@
 //! Stricter than PGLite, on purpose: a value the trust rules would refuse when they read it is
 //! refused when it is set (`invalid_argument`), with the context unchanged: a tier or promotion
 //! name that is no tier (PGLite raises `22023` in the stamp trigger, and the fence read ranks it 0),
-//! a `write_origin` or `write_sources` that is not JSON (PGLite raises at `::jsonb` in the
-//! trigger), and a setting name outside the thirteen (the engine routes no other name here).
+//! a `write_origin` that is not JSON (PGLite raises at `::jsonb` in the trigger), and a setting
+//! name outside the thirteen (the engine routes no other name here). A `write_sources` that is not
+//! JSON is kept as set, as `set_config` keeps it (`write_scope.rs`).
 //! TypeScript sets none of these. A `write_request` that is not a UUID is kept as set, as
 //! `set_config` keeps it; the page, version, fact, take and timeline writes refuse it, as the
 //! attribution triggers raise at their `::uuid` cast ([`WriteAttribution::refuse_request_not_uuid`]).
@@ -198,7 +199,7 @@ fn check(name: &'static str, value: &str) -> Result<()> {
         WRITE_ORIGIN if !value.is_empty() => serde_json::from_str::<Value>(value)
             .map(|_| ())
             .map_err(|e| StoreError::invalid(format!("{WRITE_ORIGIN} is not JSON: {e}"))),
-        _ => write_scope::check(name, value),
+        _ => Ok(()),
     }
 }
 
@@ -587,10 +588,6 @@ mod tests {
                 vec!["1", "boss"],
             ),
             (vec![WRITE_OPEN_FACTS, WRITE_ORIGIN], vec!["1", "{not json"]),
-            (
-                vec![WRITE_OPEN_FACTS, "gbrain.write_sources"],
-                vec!["1", "{not json"],
-            ),
             (
                 vec![WRITE_OPEN_FACTS, "gbrain.persistence_protocol"],
                 vec!["1", "[]"],

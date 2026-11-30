@@ -2,7 +2,7 @@
 //! coordinator's own writes, the exemptions, the lease fence and the re-check on every run.
 
 use super::*;
-use crate::error::{INVALID_ARGUMENT, MANAGED_WRITER_GUARD};
+use crate::error::MANAGED_WRITER_GUARD;
 use crate::jobs::{LockAcquire, LockHolder};
 use crate::pages::{PageInput, PutPageOptions};
 use crate::sources::SourceInput;
@@ -367,13 +367,27 @@ fn an_identical_put_and_an_unguarded_key_pass() {
 }
 
 #[test]
-fn write_sources_that_is_not_json_is_refused_when_set() {
-    let s = store();
-    let err = s
-        .apply_write_trust(&[WRITE_SOURCES.into()], &["[default".into()])
-        .unwrap_err();
-    assert_eq!(err.code, INVALID_ARGUMENT);
-    assert!(err.message.starts_with("gbrain.write_sources is not JSON"));
+fn write_sources_that_is_not_json_is_kept_and_a_guarded_write_reads_no_source() {
+    // `set_config` keeps any text; the trigger raises `22P02` at its `::jsonb` cast, and the
+    // store refuses the same write with `allowed: []`. An unmanaged brain never reads it.
+    let plain = store();
+    set(&plain, &[(WRITE_SOURCES, "default,notes")]);
+    put(&plain, "a", "default", "A").unwrap();
+    let s = managed(store());
+    set(&s, &[(WRITE_SOURCES, "default,notes")]);
+    assert_eq!(
+        s.read_write_trust(&[WRITE_SOURCES.into()]).unwrap(),
+        vec![Some("default,notes".to_string())]
+    );
+    let body = refused(put(&s, "a", "default", "A").unwrap_err());
+    assert_eq!(body["constraint"], json!("managed_writer_guard:allowlist"));
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .contains(r#""allowed": [], "old_source": null, "relationship": "different_source""#)
+    );
+    assert_eq!(page_record(&s, "default", "a"), None);
 }
 
 #[test]

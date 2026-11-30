@@ -13,6 +13,10 @@
  *    process, a member that forgot its scope) wrote canonical rows behind the coordinator's back.
  *  - Why existing coverage misses it: test/persistence-*.test.ts and test/doctor-managed-guard.test.ts run the trigger
  *    on PGLite and Postgres only; the Rust store had nothing to compare.
+ *    A source scope that is not JSON is kept as set (`set_config` keeps any text) and a guarded write refuses: Postgres
+ *    and PGLite raise `22P02` at the trigger's `::jsonb` cast, Rust reads it as no source and refuses
+ *    `writer_coordinator_required` (`allowed: []`). Every gbrain caller sets JSON, so no command reaches the difference;
+ *    test/rust-expected-divergence/managed_write_scope.tsv names it.
  *  - Seam: the engine members a writer calls (putPage, transaction, applyTransactionSettings, writerReleaseStore,
  *    topologyStore) and the lease helpers in db-lock.ts; the refusal is read through persistence/publication-failure.ts
  *    `databaseRefusal`, as a publication reads it.
@@ -173,6 +177,37 @@ describe('the managed writer guard', () => {
       titles: [await titleOf(engine, 'notes/first'), await titleOf(engine, 'notes/second'), await titleOf(engine, 'notes/savepoint')] };
     const different = { op: 'INSERT', allowed: [], old_source: null, relationship: 'different_source', target_source: 'default' };
     expect(answers).toEqual({ first: 'written', second: ALLOWLIST(different), savepoint: ALLOWLIST(different), titles: ['First', null, null] });
+    return answers;
+  });
+
+  parityTest('a source scope that is not JSON is kept as set and a guarded write refuses', {
+    methods: ['writerReleaseStore', 'transaction', 'applyTransactionSettings', 'readTransactionSettings', 'putPage', 'getPage'],
+  }, async (engine, backend) => {
+    await manage(engine, backend);
+    let kept = null as string | null;
+    let error: Record<string, unknown> | null = null;
+    try {
+      await scoped(engine, { 'gbrain.write_sources': 'default,notes' }, async (tx) => {
+        [kept] = await tx.readTransactionSettings(['gbrain.write_sources']);
+        await tx.putPage('notes/plain-scope', page('Plain scope'));
+      });
+    } catch (e) {
+      error = e as Record<string, unknown>;
+      if (error.code === 'engine_capability_missing') throw e;
+    }
+    const refused = error && { code: error.code, message: error.message, constraint: error.constraint_name ?? error.constraint ?? null,
+      publication: databaseRefusal(error)?.code ?? null };
+    const answers = { kept, refused, title: await titleOf(engine, 'notes/plain-scope') };
+    // Postgres and PGLite: the trigger's cast. Rust: the allowlist refusal with no source allowed
+    // (test/rust-expected-divergence/managed_write_scope.tsv).
+    expect(answers).toEqual({
+      kept: 'default,notes',
+      refused: backend === 'rust'
+        ? { code: 'P0001', message: 'writer_coordinator_required: canonical writer must use the persistence coordinator',
+          constraint: 'managed_writer_guard:allowlist', publication: 'writer_coordinator_required' }
+        : { code: '22P02', message: 'invalid input syntax for type json', constraint: null, publication: null },
+      title: null,
+    });
     return answers;
   });
 });
