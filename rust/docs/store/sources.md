@@ -97,6 +97,10 @@ The source members below behave differently on the Rust engine. Each difference 
   before the insert, so no caller reaches this difference.
 - `insertSource` refuses a taken id or name with `constraint_violation`. The SQL engines throw the
   driver's unique-key error (`23505`). Callers treat both as a failed insert.
+- A source write whose new config is owner-only holds the brain, as the Postgres sources trigger does, and the hold is
+  permanent: `upsertSource` (for a new source or a given `config`), `updateSourceConfig`, `replaceSourceConfig`,
+  `archiveSource`, `restoreArchivedSource`, `advanceSyncCheckpoint` (when it advances), `attachSourcePath` and
+  `insertSource`. `deleteSourceRecord` holds for an owner-only source even when it has no page. `seed.md` has the rules.
 - `insertSource` drops a config key set to `undefined`, as the SQL engines' JSON binding does.
   The result is the same on every engine.
 - The archive times use the process clock. The SQL engines use the database clock (`now()`).
