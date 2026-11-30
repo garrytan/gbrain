@@ -2670,6 +2670,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
+    "area": "timeline",
     "effect": "read"
   },
   {
@@ -2712,6 +2713,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
+    "area": "timeline",
     "effect": "read"
   },
   {
