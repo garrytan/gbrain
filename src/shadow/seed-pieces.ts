@@ -477,9 +477,21 @@ class PieceRunner {
     const resumed = await this.loadOrStart();
     // The held flag is copied before any row (and on every resume): an addon that cannot hold refuses here.
     if (this.pre.held) await this.target.holdOwnerOnly(this.progress.seed_id);
-    await new IntervalSettler(this.replayHost()).settleIntent();
-    if (resumed) await this.checkStoreSuffix();
-    this.progress.copy.runs.push({ started_at: this.now().toISOString(), ended_at: null, rows: 0, stop: null });
+    // This run's record is made in memory first, so a budget that ends inside the replay of an interrupted import call is kept as the
+    // run's stop and the stop check below can compare it with the run before. The replay starts again from the call's cursor on every
+    // resume (its smaller read limit and finished sub-pieces are not saved), so the second such stop in a row is reported as
+    // no_progress with the budget to raise. Any other refusal drops the record unwritten: a refused resume changes no file.
+    const runs = this.progress.copy.runs;
+    const record = { started_at: this.now().toISOString(), ended_at: null, rows: 0, stop: null as string | null };
+    runs.push(record as (typeof runs)[number]);
+    try {
+      await new IntervalSettler(this.replayHost()).settleIntent();
+    } catch (e) {
+      if (e instanceof SeedStop && e.code === 'seed_budget') this.endRun('seed_budget');
+      else runs.splice(runs.indexOf(record as (typeof runs)[number]), 1);
+      throw e;
+    }
+    try { if (resumed) await this.checkStoreSuffix(); } catch (e) { runs.splice(runs.indexOf(record as (typeof runs)[number]), 1); throw e; }
     this.checkpoint();
     try {
       for (const { relation } of this.plan.relations) await this.copyRelation(relation);

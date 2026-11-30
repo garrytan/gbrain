@@ -187,6 +187,40 @@ describe('a replay that meets a live-brain race', () => {
     expect(await diffOf(dir, 'code_edges_chunk')).toEqual({ missing: [], stale: [String(ids[1])], extra: [] });
   });
 
+  withAddon('a budget that ends inside the replay of every resume is reported as no_progress on the second stop, and a larger budget finishes', async () => {
+    await fillNotes(primary, 6);
+    const dir = tempDir();
+    await crashAfter(dir, 'timeline_entries', 2);
+    // The clock stands still until the settling of the intent asks the store whether the call committed, then jumps past the
+    // budget: the preflight passes and the first replay read finds the budget spent.
+    const budgetEndsInReplay = () => {
+      let now = 0;
+      const wrap = (s: Store): Store => Object.create(s, {
+        relationEntries: { value: async (...a: Parameters<Store['relationEntries']>) => { const r = await s.relationEntries(...a); now = 10_000; return r; } },
+      }) as Store;
+      return { clock: () => now, wrap };
+    };
+    const stopOf = async () => {
+      const b = budgetEndsInReplay();
+      return await run(dir, { budgetMs: 1_000, clock: b.clock }, b.wrap)().catch(e => e);
+    };
+    const first = await stopOf();
+    expect(first).toBeInstanceOf(SeedStop);
+    expect((first as SeedStop).code).toBe('seed_budget');
+    expect((first as SeedStop).reason).toBeUndefined(); // one stop is not yet a repeat
+    const second = await stopOf();
+    expect(second).toBeInstanceOf(SeedStop);
+    expect((second as SeedStop).code).toBe('seed_budget');
+    expect((second as SeedStop).reason).toBe('no_progress');
+    expect((second as SeedStop).fix).toContain('--budget-minutes');
+    // The intent is untouched, so a run with a budget that covers the replay settles it and finishes.
+    const read = readSeedProgress(dir, null, { keep: true });
+    expect(read.kind === 'ok' && read.progress.intent !== null).toBe(true);
+    const res = await run(dir)();
+    expect(existsSync(join(dir, 'seed.json'))).toBe(true);
+    expect(res.record.relations.timeline_entries!.rows_read).toBe(7);
+  });
+
   withAddon('an error that is not a known race still stops the replay and keeps the intent', async () => {
     await fillNotes(primary, 6);
     const dir = tempDir();
