@@ -1,0 +1,187 @@
+/**
+ * PGLite has one connection. `withReservedConnection` callers such as the
+ * backfill batch writer (src/core/backfill-base.ts `writeBatch`) send their own
+ * BEGIN / UPDATE / COMMIT on it. Another caller's statements must never run
+ * inside that open batch: a reader that sets its isolation level would abort
+ * the batch (and the batch's COMMIT would then report success after a silent
+ * rollback), and another caller's transaction or write would commit, or be
+ * rolled back with, the batch.
+ *
+ * Authoring gate (docs/TESTING.md):
+ * 1. Protects: a reserved batch on PGLite is atomic and isolated; COMMIT never
+ *    reports success after a rollback, ROLLBACK undoes only the batch.
+ * 2. Fails when the reserved callback stops holding PGLite's single connection
+ *    (statements from other callers interleave between BEGIN and COMMIT), when
+ *    a callback that calls the engine instead of `conn` hangs or succeeds
+ *    instead of getting PgliteReservedReentryError, or when a checkpoint
+ *    requested during a batch runs inside it, deadlocks, or loses its writes.
+ * 3. Existing coverage (engine-parity lifecycle, backfill-base) runs one caller
+ *    at a time, so it never interleaves a second caller into an open batch.
+ * 4. No production seam: plain PGLiteEngine on a file-backed brain.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { PgliteCheckpointGuard } from '../src/core/pglite-engine/checkpoint-guard.ts';
+
+const dataDir = mkdtempSync(join(tmpdir(), 'gbrain-pglite-reserved-lane-'));
+let engine: PGLiteEngine;
+
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({ database_path: dataDir });
+  await engine.initSchema();
+});
+
+afterAll(async () => {
+  await engine.disconnect();
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+const title = async (slug: string) =>
+  (await engine.executeRaw<{ title: string }>('SELECT title FROM pages WHERE slug = $1', [slug]))[0]?.title;
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** Lets a concurrent caller run as far as it can (it settles, or it is still queued after the bound). */
+const settleOrWait = (work: Promise<unknown>) =>
+  Promise.race([work.then(() => undefined, () => undefined), sleep(250)]);
+
+/** A call's outcome within a bound: 'resolved', its error code (or message), or 'deadlock' when it never settles. */
+const bounded = (work: Promise<unknown>, ms = 2_000) => Promise.race([
+  work.then(() => 'resolved', (error: { code?: string }) => error?.code ?? String(error)),
+  sleep(ms).then(() => 'deadlock'),
+]);
+
+/**
+ * Opens a batch the way backfill-base writeBatch does (BEGIN, UPDATE on the
+ * reserved conn) and holds it open until `end` sends COMMIT or ROLLBACK.
+ * Concurrent callers start outside the callback, as another request would.
+ */
+async function openBatch(onEnd: () => void = () => {}) {
+  const opened = Promise.withResolvers<void>();
+  const ending = Promise.withResolvers<'COMMIT' | 'ROLLBACK'>();
+  const done = engine.withReservedConnection(async conn => {
+    await conn.executeRaw('BEGIN');
+    await conn.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-batch', 'New Title']);
+    opened.resolve();
+    await conn.executeRaw(await ending.promise);
+    onEnd();
+  });
+  await Promise.race([opened.promise, done]);
+  return { end: (sql: 'COMMIT' | 'ROLLBACK') => { ending.resolve(sql); return done; } };
+}
+
+beforeEach(async () => {
+  for (const slug of ['lane-batch', 'lane-other']) {
+    await engine.putPage(slug, { type: 'note', title: 'Old Title', compiled_truth: `body of ${slug}` });
+  }
+});
+
+describe('PGLite withReservedConnection holds the single connection for the whole callback', () => {
+  test('a snapshot reader during an open batch neither aborts the batch nor turns its COMMIT into a silent rollback', async () => {
+    const batch = await openBatch();
+    // The reader shape of src/core/ops/pages.ts (get_page fuzzy fallback) and ops/valid-time-read.ts.
+    const reader = engine.transaction(async tx => {
+      await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      return tx.executeRaw<{ title: string }>('SELECT title FROM pages WHERE slug = $1', ['lane-batch']);
+    });
+    await settleOrWait(reader);
+    let batchError: unknown;
+    try { await batch.end('COMMIT'); } catch (error) { batchError = error; }
+    const readerOutcome = await reader.then(rows => ({ rows }), (error: unknown) => ({ error: String(error) }));
+    // The batch either committed its write, or failed loudly. Never: success with the write gone.
+    if (batchError === undefined) expect(await title('lane-batch')).toBe('New Title');
+    else expect(await title('lane-batch')).toBe('Old Title');
+    expect(batchError).toBeUndefined();
+    // The reader ran after the batch, as a transaction of its own.
+    expect(readerOutcome).toEqual({ rows: [{ title: 'New Title' }] });
+  });
+
+  test('a ROLLBACK after a mid-batch reader undoes the batch write (the reader does not commit it)', async () => {
+    const batch = await openBatch();
+    const reader = engine.transaction(tx => tx.executeRaw('SELECT title FROM pages WHERE slug = $1', ['lane-batch']));
+    await settleOrWait(reader);
+    await batch.end('ROLLBACK');
+    const seen = await reader;
+    expect(await title('lane-batch')).toBe('Old Title');
+    // The reader never saw the batch's uncommitted write.
+    expect(seen).toEqual([{ title: 'Old Title' }]);
+  });
+
+  test("a batch ROLLBACK does not undo another caller's write made while the batch was open", async () => {
+    const batch = await openBatch();
+    const other = engine.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Other Title']);
+    await settleOrWait(other);
+    await batch.end('ROLLBACK');
+    await other;
+    expect(await title('lane-batch')).toBe('Old Title');
+    expect(await title('lane-other')).toBe('Other Title');
+  });
+
+  test('a callback error releases the connection and leaves the engine usable', async () => {
+    await expect(engine.withReservedConnection(async conn => {
+      await conn.executeRaw('SELECT 1');
+      throw new Error('boom');
+    })).rejects.toThrow('boom');
+    expect(await title('lane-batch')).toBe('Old Title');
+  });
+
+  test('a callback that calls the engine instead of conn gets PgliteReservedReentryError, never a hang', async () => {
+    const executor = (engine as unknown as { engineSql: { transaction(fn: (tx: unknown) => Promise<unknown>): Promise<unknown> } }).engineSql;
+    const outcomes: Record<string, string> = {};
+    const reservation = engine.withReservedConnection(async conn => {
+      await conn.executeRaw('BEGIN');
+      await conn.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-batch', 'New Title']);
+      outcomes.read = await bounded(engine.executeRaw('SELECT 1'));
+      outcomes.write = await bounded(engine.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Reentrant']));
+      outcomes.getPage = await bounded(engine.getPage('lane-other'));
+      outcomes.transaction = await bounded(engine.transaction(tx => tx.executeRaw('SELECT 1')));
+      outcomes.executorTransaction = await bounded(executor.transaction(async () => undefined));
+      outcomes.reserve = await bounded(engine.withReservedConnection(inner => inner.executeRaw('SELECT 1')));
+      // The reservation still works after the refusals, and its COMMIT keeps its write.
+      await conn.executeRaw('COMMIT');
+    });
+    expect(await bounded(reservation, 10_000)).toBe('resolved');
+    const refused = 'pglite_reserved_reentry';
+    expect(outcomes).toEqual({ read: refused, write: refused, getPage: refused, transaction: refused, executorTransaction: refused, reserve: refused });
+    expect(await title('lane-batch')).toBe('New Title');
+    expect(await title('lane-other')).toBe('Old Title');
+    // After the callback, the same calls run normally.
+    expect(await bounded(engine.transaction(tx => tx.executeRaw('SELECT 1')))).toBe('resolved');
+  });
+
+  test('a checkpoint requested while a batch holds the reservation waits for it, both finish, and the batch writes survive a reopen', async () => {
+    const inner = engine as unknown as { _checkpointGuard: PgliteCheckpointGuard | undefined; db: { query(sql: string): Promise<{ rows: Array<Record<string, unknown>> }> } };
+    const events: string[] = [];
+    // Threshold 0: every outermost transaction's WAL probe requests a CHECKPOINT first.
+    const guard = new PgliteCheckpointGuard(async sql => {
+      if (sql === 'CHECKPOINT') events.push('guard-checkpoint');
+      return inner.db.query(sql);
+    }, () => undefined);
+    (guard as unknown as { threshold: number }).threshold = 0;
+    inner._checkpointGuard = guard;
+    try {
+      const batch = await openBatch(() => events.push('commit'));
+      const requested = engine.executeRaw('CHECKPOINT').then(() => events.push('explicit-checkpoint'));
+      const queued = engine.transaction(tx => tx.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Other Title']))
+        .then(() => events.push('queued-transaction'));
+      await settleOrWait(Promise.all([requested, queued]));
+      expect(await bounded(batch.end('COMMIT'), 10_000)).toBe('resolved');
+      expect(await bounded(Promise.all([requested, queued]), 10_000)).toBe('resolved');
+      const afterCommit = events.slice(events.indexOf('commit') + 1);
+      expect(events).toContain('commit');
+      expect(afterCommit).toContain('explicit-checkpoint');
+      expect(afterCommit).toContain('guard-checkpoint');
+      expect(afterCommit).toContain('queued-transaction');
+    } finally {
+      inner._checkpointGuard = undefined;
+    }
+    await engine.disconnect();
+    await engine.connect({ database_path: dataDir });
+    expect(await title('lane-batch')).toBe('New Title');
+    expect(await title('lane-other')).toBe('Other Title');
+  });
+});
