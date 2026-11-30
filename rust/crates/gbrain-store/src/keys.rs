@@ -291,7 +291,7 @@ pub fn keyword_pending_count() -> Vec<u8> {
     vec![TRIGRAM, KW_PENDING_COUNT]
 }
 
-/// `R 0x0A`: the posting key after which the next pre-fold step starts (store format 19,
+/// `R 0x0A`: the posting key after which the next pre-fold step starts (store format 20,
 /// `keyword/prefold.rs`); absent when the walk starts at the first pending entry.
 pub fn keyword_prefold_cursor() -> Vec<u8> {
     vec![TRIGRAM, KW_PREFOLD_CURSOR]

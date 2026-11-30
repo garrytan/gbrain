@@ -140,7 +140,7 @@ The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
 | `R 0x05 page_id chunk_index`, `R 0x06 page_id` | the forward record: the postings the document owns, `kind(1) len(2) text` each |
 | `R 0x07 page_id chunk_index`, `R 0x08 page_id` | a pending record (store format 13): the document's whole posting set as the last write left it, `kind(1) len(2) text vlen(2) value` each; a write that removes a term, or leaves the document with more than 512 postings (on a store with one writer, a record over 32 KiB), writes the postings instead |
 | `R 0x09` | the pending count: how many pending records exist (an `add_i64` counter) |
-| `R 0x0A` | the pre-fold cursor: the posting key after which the next pre-fold step starts (store format 19); absent when the walk starts at the first pending entry |
+| `R 0x0A` | the pre-fold cursor: the posting key after which the next pre-fold step starts (store format 20); absent when the walk starts at the first pending entry |
 
 The postings are the output of the same `chunk_vector` and page vector code the scan reads, so the store has one
 tokenizer. A vector past the tsvector size cap has no postings and matches nothing, as in the scan. A reindex deletes
@@ -197,7 +197,7 @@ What moves the pending records into the postings depends on the store (`lib.rs` 
 A pending document's posting keys are the terms its forward record lists plus the pending terms a step put early.
 Readers ignore them while the pending record exists. Whatever replaces or drops a pending record (an edit, a purge, a
 delete, a direct write, a rebuild) first deletes the keys of terms that neither the forward record nor the new postings
-hold (`pending::clear_prefolded`), so no stale key remains. This is store format 19; a build that stops at format 14
+hold (`pending::clear_prefolded`), so no stale key remains. This is store format 20; a build that stops at format 14
 refuses the brain.
 
 Why: a fold of 64 wide documents wrote about 2,300 scattered 4 KB pages in one commit, and on a disk that limits random

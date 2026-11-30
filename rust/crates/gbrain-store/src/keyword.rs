@@ -47,7 +47,7 @@
 //! `R 0x07 page_id index` and `R 0x08 page_id` are pending records, a document's postings as the
 //! last write left them, and `R 0x09` counts them; a later write folds them into the postings
 //! (`keyword/pending.rs`, store format 13). `R 0x0A` is where the next pre-fold step starts
-//! (`keyword/prefold.rs`, store format 19). The members read the postings, with the pending
+//! (`keyword/prefold.rs`, store format 20). The members read the postings, with the pending
 //! records applied, through `keyword/walk.rs` once the state is complete.
 //!
 //! See docs/designs/RUST_ENGINE_INTERFACES.md.

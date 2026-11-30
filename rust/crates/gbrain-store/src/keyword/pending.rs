@@ -15,7 +15,7 @@
 //!   writes the postings at once, so a purge leaves no removed text in a live record. While it
 //!   exists, every reader takes the pending set and ignores the document's postings, whatever
 //!   they hold. The pre-fold below writes them ahead of time without listing them in the forward
-//!   record, so (from store format 19) a document's posting keys are the terms its forward record
+//!   record, so (from store format 20) a document's posting keys are the terms its forward record
 //!   lists plus some of its pending terms. Whatever replaces or drops a pending record first
 //!   deletes the pre-folded keys of the terms that neither its forward record nor its new postings
 //!   hold ([`clear_prefolded`]).

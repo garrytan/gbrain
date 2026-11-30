@@ -58,7 +58,7 @@
 //! Whatever replaces or drops a pending record first deletes the pre-folded keys of terms that
 //! neither the forward record nor the new postings hold (`pending::clear_prefolded`), so an edit,
 //! a purge, a delete or a rebuild leaves no stale key. A step is part of the write's own commit: a
-//! crash or a failed write loses the step with the write. This looser rule is store format 19: an
+//! crash or a failed write loses the step with the write. This looser rule is store format 20: an
 //! older build would leave a dropped term's key behind, so it refuses the brain.
 //!
 //! Budget units, per commit: 1 per posting key put, 1 for a changed cursor record, and for a retirement
