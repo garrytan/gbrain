@@ -214,6 +214,8 @@ function settingNameAt(sql: string, from: number): [string, number] {
 }
 
 const READ_ONLY_SETTINGS = new Set(['TRANSACTION_READ_ONLY', 'DEFAULT_TRANSACTION_READ_ONLY']);
+/** The same names as set_config compares a constant one (case ignored). */
+const READ_ONLY_SETTING_NAMES = new Set(['transaction_read_only', 'default_transaction_read_only']);
 type SqlToken = { kind: 'word' | 'quoted' | 'string' | 'other'; text: string; end: number; plain?: boolean };
 const WORD = /[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/uy;
 const DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_\u0080-\u{10FFFF}]*)?\$/uy;
@@ -307,10 +309,25 @@ function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
     if ((name !== 'current_setting' && name !== 'set_config') || tokens[at + 1]?.text !== '(' || !constant(at + 2)) return;
     if (tokens[at - 1]?.text === '.' && (nameOf(tokens[at - 2]) !== 'pg_catalog' || tokens[at - 3]?.text === '.')) return;
     if (name === 'current_setting') skipped.add(at + 2);
-    else if (tokens[at + 3]?.text === ',' && constant(at + 4)) skipped.add(at + 4);
+    else {
+      // A constant setting name is either setting only when it matches exactly (GUC names ignore case), not `transaction_read_only.note`.
+      if (!READ_ONLY_SETTING_NAMES.has(tokens[at + 2]!.text.toLowerCase())) skipped.add(at + 2);
+      if (tokens[at + 3]?.text === ',' && constant(at + 4)) skipped.add(at + 4);
+    }
   });
   return tokens.some((token, at) => token.kind !== 'other' && !skipped.has(at)
     && (body && token.kind === 'string' ? namesReadOnlySetting(token.text, true, depth + 1) : /transaction_read_only/i.test(token.text)));
+}
+
+/**
+ * Whether `sql` may call set_config outside its comments: a word, quoted name or string holding `set_config`, or a
+ * Unicode-escaped name (`U&"..."`), which may spell it. An unclosed comment, string or name is read as a call.
+ */
+function callsSetConfig(sql: string): boolean {
+  const tokens = sqlTokens(sql);
+  if (!tokens) return /set_config|u&/i.test(sql);
+  return tokens.some((token, at) => /set_config/i.test(token.text)
+    || (token.text === '&' && tokens[at - 1]?.kind === 'word' && /^u$/i.test(tokens[at - 1]!.text) && tokens[at - 1]!.end === token.end - 1));
 }
 
 /**
@@ -334,13 +351,12 @@ function changesTransactionMode(sql: string): boolean {
       }
     }
     // RESET ALL resets default_transaction_read_only too. A dotted name (transaction_read_only.note) is a custom setting.
-    return name === '' || (READ_ONLY_SETTINGS.has(name) && !/^\s*\./.test(sql.slice(afterName))) || (first === 'RESET' && name === 'ALL');
+    return name === '' || (READ_ONLY_SETTINGS.has(name) && sql[skipTrivia(sql, afterName)] !== '.') || (first === 'RESET' && name === 'ALL');
   }
   // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters. A comment, or a
   // current_setting read of a constant name, never changes the mode, so set_config of another setting beside it still runs.
   if (!namesReadOnlySetting(sql)) return false;
-  // A Unicode-escaped name (U&"...") may spell set_config, so it counts as a call of it.
-  return first === 'DO' || /set_config|u&/i.test(sql);
+  return first === 'DO' || callsSetConfig(sql);
 }
 
 /**
@@ -515,7 +531,9 @@ export class PgliteStatementCache {
    * retry and refusals as the root handle's query. When the caller passes another handle than the root one (`handle`: a
    * wrapper or recorder in front of `engine.db`), or the root handle carries an instance override of `query` (a test
    * seam), that `query` owns the statement, as it would on the root handle; the probe then runs in the next turn on the
-   * connection, and only when no transaction is open by then (a BEGIN queued behind the statement may have opened one).
+   * connection, inside an open transaction only when the statement wrote and a transaction was already open when it was
+   * sent (so a BEGIN queued behind an autocommit write never gets the probe). Known limit of this path: a COMMIT and BEGIN
+   * both queued behind a write inside a transaction can let the probe run in the new transaction.
    */
   readonly statementThen = (sql: string, params: unknown[], inTransaction: boolean, after: (run: ProbeQuery) => Promise<void>, handle?: PGlite): Promise<Results> => {
     const refusal = this.refusal();
@@ -523,7 +541,8 @@ export class PgliteStatementCache {
     const db = this.db as ExclusiveDatabase;
     const owner = handle ?? (Object.hasOwn(db, 'query') ? db : undefined);
     if (owner) {
-      return (owner.query(sql, params) as Promise<Results>).then(result => db._runExclusiveTransaction(() => after(text => this.probeNow(text, false))).then(() => result));
+      const openWhenSent = db.isInTransaction();
+      return (owner.query(sql, params) as Promise<Results>).then(result => db._runExclusiveTransaction(() => after(text => this.probeNow(text, inTransaction && openWhenSent))).then(() => result));
     }
     return db._checkReady().then(() => db._runExclusiveTransaction(async () => {
       const result = await db._runExclusiveQuery(async () => {

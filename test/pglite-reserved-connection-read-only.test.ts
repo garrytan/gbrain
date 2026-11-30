@@ -240,6 +240,9 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["DO $$ BEGIN -- transaction_read_only stays as it is\n PERFORM set_config('statement_timeout', '2s', true); END $$"],
         ["SET LOCAL transaction_read_only.note TO 'keep'"],
         ["SELECT set_config('gbrain.guest_note', $$transaction_read_only$$, true)"],
+        ["SELECT set_config('transaction_read_only.note', 'keep', true)"],
+        ["SET LOCAL transaction_read_only /* custom */ .note TO 'keep'"],
+        ["SELECT current_setting('statement_timeout') AS timeout /* set_config is not called here */, 'transaction_read_only' AS name"],
         ['SHOW transaction_read_only'],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);

@@ -274,6 +274,13 @@ describe('autocommit write statements take the guard', () => {
       'LOCK TABLE t', 'LISTEN ch', 'NOTIFY ch', 'UNLISTEN *']) expect(writesWal(sql)).toBe(false);
   });
 
+  test('a statement of only comments or semicolons is no write, and EXPLAIN is a write only when ANALYZE runs its statement', () => {
+    for (const sql of ['/* c */', '-- c', ';', ' ; /* a */ ; ', 'EXPLAIN SELECT 1', '/* c */ EXPLAIN INSERT INTO t VALUES (1)'])
+      expect(writesWal(sql)).toBe(false);
+    for (const sql of ['EXPLAIN ANALYZE INSERT INTO t VALUES (1)', 'EXPLAIN (ANALYZE) INSERT INTO t VALUES (1)',
+      '/* c */ EXPLAIN (ANALYZE, BUFFERS) INSERT INTO t VALUES (1)']) expect(writesWal(sql)).toBe(true);
+  });
+
   test('an autocommit write past the threshold checkpoints before the next statement; a read never does', async () => {
     const spy = install(engine, { threshold: 0 });
     await engine.executeRaw("INSERT INTO autocommit_probe VALUES (1, 'guarded')");
@@ -589,6 +596,34 @@ describe('handles and overrides around the guarded statement path', () => {
       delete (db as { query?: unknown }).query;
       await engine.executeRaw('ROLLBACK');
     }
+  });
+
+  test('through a wrapped handle (as the shadow facade wraps db), a write inside a manual transaction still checkpoints', async () => {
+    await engine.executeRaw('CREATE TABLE wrapped_tx_rows (id int)');
+    const spy = install(engine, { threshold: 0 });
+    const facade = new Proxy(Object.create(engine) as PGLiteEngine, {
+      get(_target, prop, receiver) {
+        if (prop === 'db') { const db = Reflect.get(engine, 'db', engine) as object; return new Proxy(db, { get: (t, p) => { const v = Reflect.get(t, p, t); return typeof v === 'function' ? v.bind(t) : v; } }); }
+        return Reflect.get(engine, prop, receiver);
+      },
+    });
+    try {
+      await facade.executeRaw('BEGIN');
+      await facade.executeRaw('INSERT INTO wrapped_tx_rows VALUES (1)');
+      expect(spy.checkpoints()).toBe(1);
+    } finally { await engine.executeRaw('COMMIT'); }
+    expect(await engine.executeRaw('SELECT id FROM wrapped_tx_rows')).toEqual([{ id: 1 }]);
+  });
+
+  test('a comment-only statement on a reserved connection takes no probe, so its caller can still set the isolation level', async () => {
+    (engine as unknown as Guarded)._checkpointGuard = new PgliteCheckpointGuard();
+    await engine.executeRaw('BEGIN');
+    try {
+      await engine.withReservedConnection(async (conn) => { await conn.executeRaw('/* just a note */'); });
+      // A probe after the callback would have taken the transaction's first snapshot, and this would fail with 25001.
+      await engine.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      expect(await engine.executeRaw('SHOW transaction_isolation')).toEqual([{ transaction_isolation: 'repeatable read' }]);
+    } finally { await engine.executeRaw('ROLLBACK'); }
   });
 
   test("the probe resolves its functions in pg_catalog, not through the caller's search_path", async () => {
