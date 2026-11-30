@@ -166,8 +166,11 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
 - An admission (`counter_below`) at a key a retried write holds waits for that write to end (`occ_kv.rs`). The
   transaction may hold page keys, so its wait ends `write_conflict` as soon as another transaction waits for one of them
   (`SingleFlight::someone_waits_on`, asked every 2 ms): the retried holder may be that waiter, and the two never wait for
-  each other. The wait also ends `write_conflict` at the earlier of the call's and the transaction's deadlines, even when
-  the key is freed after it, and an admission that waits or gives up never passes a waiter already in line for the key.
+  each other. The wait also ends at the earlier of the call's and the transaction's deadlines, even when the key is freed
+  after it: `write_conflict` at the transaction's, and `timeout` reason `key_wait` at a call deadline that comes first (a
+  statement's), since a rerun would queue for the key under the transaction's deadline only. An admission that gets the
+  key table only after its deadline does not go on, even when the key is free by then, and an admission that waits or
+  gives up never passes a waiter already in line for the key.
   After a wait, an admission whose snapshot still refuses ends `write_conflict`; one that passes keeps its check as
   above. A base that holds retry keys of its own does not wait. The same wait comes first at a key a layer holds as a
   raise or a big-endian add; only a key a layer set outright decides on its own value with no wait. A retry takes no

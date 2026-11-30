@@ -454,6 +454,12 @@ impl KeyLocks {
             return Ok(false);
         }
         let mut table = self.table.lock().unwrap_or_else(|p| p.into_inner());
+        // An admission that had to look at the table and gets it only after its deadline does not
+        // go on, even when the key is free by then: its holder may have released it after the
+        // deadline.
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            return Err(key_wait_timeout());
+        }
         let busy = |t: &KeyTable| t.held.contains_key(key) || t.queued.contains_key(key);
         if !busy(&table) {
             return Ok(false);
@@ -516,12 +522,22 @@ impl KeyLocks {
 
     /// True when some retried transaction holds `key` or waits in its line (`wait_free` waits
     /// while this is true).
+    #[cfg(test)]
     fn busy_key(&self, key: &[u8]) -> bool {
+        self.busy_key_until(key, None).unwrap_or(true)
+    }
+
+    /// Whether `key` is held or in a handoff, for an admission with a deadline: one that has to look at the table and
+    /// gets it only after the deadline ends `timeout` (reason `key_wait`), as `wait_free` does.
+    fn busy_key_until(&self, key: &[u8], deadline: Option<Instant>) -> Result<bool> {
         if self.busy.load(Ordering::Acquire) == 0 {
-            return false;
+            return Ok(false);
         }
         let table = self.table.lock().unwrap_or_else(|p| p.into_inner());
-        table.held.contains_key(key) || table.queued.contains_key(key)
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            return Err(key_wait_timeout());
+        }
+        Ok(table.held.contains_key(key) || table.queued.contains_key(key))
     }
 
     /// True when some retried transaction holds `key`.
@@ -1460,29 +1476,47 @@ impl OccTxn {
     /// explicit transaction, which may hold page keys) stops at a held key as `check_lock` does
     /// when the guard answers true, and ends its wait `write_conflict` once the guard turns true. A
     /// wait that reaches the call's deadline or the transaction's (`wait_until`) ends
-    /// `write_conflict` on the key, so the retry queues for it under the same deadline.
+    /// `write_conflict` on the key, so the retry queues for it under the same deadline. The one
+    /// exception: in an optimistic transaction (it has a wait guard) a wait that reaches the
+    /// call's own deadline first (a statement's, earlier than the transaction's or with none) ends
+    /// `timeout` (reason `key_wait`), since a rerun would queue under the transaction's deadline
+    /// only.
     fn wait_lock(&self, key: &[u8]) -> Result<bool> {
         if self.locks.is_some() || self.exclusive.is_some() {
             return Ok(false);
         }
         let give_up = self.wait_guard.as_deref();
-        if give_up.is_some_and(|g| g()) {
+        let waited = if give_up.is_some_and(|g| g()) {
             // No wait, and no going on ahead of a waiter either: a key held or in a handoff ends
             // the admission as a held key ends a read.
-            if self.shared.locks.busy_key(key) {
-                self.shared.stats.conflict_on(key);
-                return Err(conflict(key));
+            match self.shared.locks.busy_key_until(key, self.wait_until()) {
+                Ok(true) => Err(conflict(key)),
+                Ok(false) => Ok(false),
+                Err(e) => Err(e),
             }
-            return Ok(false);
-        }
-        match self.shared.locks.wait_free(key, self.wait_until(), give_up) {
+        } else {
+            self.shared.locks.wait_free(key, self.wait_until(), give_up)
+        };
+        match waited {
             Ok(waited) => Ok(waited),
+            Err(e) if e.code == TIMEOUT && self.call_deadline_first() => Err(e),
             Err(e) if e.code == TIMEOUT || e.code == WRITE_CONFLICT => {
                 self.shared.stats.conflict_on(key);
                 Err(conflict(key))
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// True in an optimistic transaction (it has a wait guard) whose call deadline comes before
+    /// the transaction's, or that has a call deadline and no transaction deadline.
+    fn call_deadline_first(&self) -> bool {
+        self.wait_guard.is_some()
+            && match (crate::call_context::deadline(), self.wait_deadline) {
+                (Some(call), Some(txn)) => call < txn,
+                (Some(_), None) => true,
+                (None, _) => false,
+            }
     }
 
     /// The earlier of the call's deadline and the transaction's (`set_key_wait_guard`).

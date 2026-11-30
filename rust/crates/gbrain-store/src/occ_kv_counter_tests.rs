@@ -486,7 +486,8 @@ fn a_key_freed_after_the_deadline_does_not_let_the_admission_go_on() {
         let _ = freed.send(());
         let got = admission.join().unwrap();
         assert!(asked, "the wait never asked the guard during the wait");
-        assert_eq!(got.map_err(|e| e.code), Err(WRITE_CONFLICT));
+        // The call's deadline is the only one, so the guarded wait ends `timeout`, not a conflict.
+        assert_eq!(got.map_err(|e| e.code), Err(crate::error::TIMEOUT));
     });
 }
 
@@ -795,7 +796,8 @@ fn a_transaction_admission_over_another_encoding_does_not_pass_a_waiter_in_line(
             })
         },
     );
-    assert_eq!(got.map_err(|e| e.code), Err(WRITE_CONFLICT));
+    // The call's deadline is the only one, so the optimistic transaction's wait ends `timeout`.
+    assert_eq!(got.map_err(|e| e.code), Err(crate::error::TIMEOUT));
     assert!(start.elapsed() >= std::time::Duration::from_millis(90));
     {
         let mut table = kv.shared.locks.table.lock().unwrap();
