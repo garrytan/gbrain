@@ -8,6 +8,8 @@
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { MEMBER_PAGE_PREFIX, NOBODY } from '../access/principals.ts';
 
+export type { EngineRawRead } from './cli-reads-ops.ts';
+
 /**
  * The members of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw, so
  * src/core/statement-deadline.ts keeps that bound on them.

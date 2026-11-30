@@ -61,20 +61,14 @@ async function runCaptured(view: BrainEngine) {
   return { stdout: lines.join('\n'), error, ledger, returned: out.r };
 }
 
-/**
- * The Rust-engine stand-in with its per-file write refused: the Rust store now serves every member a markdown import
- * reaches, so the refusal is injected at the same per-file step the "disk on fire" case below breaks.
- */
-function refusingWrite(view: BrainEngine): BrainEngine {
-  return new Proxy(view, { get(target, key) {
-    if (key === 'transaction') return async () => { throw capabilityMissing('pages', 'putPage'); };
-    const value = (target as unknown as Record<PropertyKey, unknown>)[key];
-    return typeof value === 'function' ? value.bind(target) : value;
-  } }) as unknown as BrainEngine;
-}
-
 test('a capability refusal on a file ends the import with that refusal, no partial result and no ledger row', async () => {
-  const { stdout, error, ledger } = await runCaptured(refusingWrite(rustStandIn(engine)));
+  // The Rust store now serves every member the import reaches (the typed source reads of part A and the import members), so the
+  // stand-in alone no longer refuses one. The per-file refusal comes from `transaction`, which a Rust brain refuses (`transactions`).
+  const refusing = new Proxy(rustStandIn(engine), { get(target, key, receiver) {
+    if (key === 'transaction') return async () => { throw capabilityMissing('transactions', 'transaction'); };
+    return Reflect.get(target, key, receiver);
+  } }) as unknown as BrainEngine;
+  const { stdout, error, ledger } = await runCaptured(refusing);
   expect(isEngineCapabilityRefusal(error), `rejected with ${String(error)}`).toBe(true);
   expect(ledger).toBe(0);
   expect(stdout).not.toContain('"status":"partial"');

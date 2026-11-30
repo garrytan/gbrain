@@ -29,6 +29,9 @@ import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState } 
 import { appendUsage, readEpochUsage } from '../src/shadow/usage.ts';
 import { readConfiguredShadowStatus } from '../src/shadow/status-document.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -203,6 +206,13 @@ describe('collation order', () => {
     expect(qualifyMismatch('getTags', { outcome: 'match' }, false, sample)).toEqual({ outcome: 'match' });
   });
 
+  test('(p13-13) a mismatch while a relation is dirty is stale (relation_dirty) even when its rows sort into C order: never collation_order, never a successful read', () => {
+    const sample = { args: [], primary: ['alpha', 'Beta'], rust: ['Beta', 'alpha'] };
+    expect(qualifyMismatch('getTags', { outcome: 'diff' }, 'relation_dirty', sample)).toEqual({ outcome: 'stale', reason: 'relation_dirty', mismatch: 'diff' });
+    expect(qualifyMismatch('listPages', { outcome: 'order_diff' }, 'relation_dirty', { args: [{ sort: 'slug' }], primary: [{ slug: 'a-c', source_id: 's1' }, { slug: 'ab', source_id: 's1' }], rust: [{ slug: 'ab', source_id: 's1' }, { slug: 'a-c', source_id: 's1' }] }))
+      .toEqual({ outcome: 'stale', reason: 'relation_dirty', mismatch: 'order_diff' });
+  });
+
   test('collation_order is explained and successful: counted per operation class and printed, never unexplained', () => {
     const { dir, epoch } = epochDir();
     put(dir, [...rowsOf(epoch, 'getTags', { match: 2, collation_order: 3, inconclusive: 1 }), ...rowsOf(epoch, 'listPages', { collation_order: 2 })]);
@@ -234,6 +244,9 @@ describe('exactness table', () => {
     expect(qualifyMismatch('searchTakes', { outcome: 'diff' }, false)).toEqual({ outcome: 'inconclusive', mismatch: 'diff' });
     expect(qualifyMismatch('getPage', { outcome: 'match' }, true)).toEqual({ outcome: 'match' });
     expect(qualifyMismatch('getPage', { outcome: 'error', reason: 'x' }, true)).toEqual({ outcome: 'error', reason: 'x' });
+    expect(qualifyMismatch('getPage', { outcome: 'diff' }, 'relation_dirty')).toEqual({ outcome: 'stale', reason: 'relation_dirty', mismatch: 'diff' });
+    expect(qualifyMismatch('getPage', { outcome: 'match' }, 'relation_dirty')).toEqual({ outcome: 'match' }); // never turns a match into anything else
+    expect(qualifyMismatch('searchVector', { outcome: 'order_diff' }, 'relation_dirty')).toEqual({ outcome: 'order_diff' });
   });
 });
 
@@ -382,6 +395,28 @@ describe('search arms', () => {
     put(dir, [...rowsOf(epoch, 'findByTitleFuzzy', { inconclusive: 2, diff: 1 }), ...rowsOf(epoch, 'searchKeywordChunks', { match: 1 }), ...rowsOf(epoch, 'searchTitles', { inconclusive: 1, stale: 5 })]);
     expect(status(dir).search).toEqual({ trigram_exact_disagreements: 3, keyword_title: { ranker: 'ts_rank', exact_disagreements: 1 } });
     expect(JSON.stringify(status(dir))).not.toMatch(/vector_recall|primary_recall/); // no scored recall samples yet (test/shadow-recall.test.ts)
+  });
+
+  test('(p13-12) a stale row (behind) adds nothing to a search arm: an arm whose only samples are stale publishes no disagreement count', () => {
+    const { dir, epoch } = epochDir();
+    put(dir, rowsOf(epoch, 'findByTitleFuzzy', { stale: 4 }));
+    expect(status(dir).search).toBeUndefined();
+    put(dir, rowsOf(epoch, 'searchTitles', { stale: 2 }));
+    expect(status(dir).search).toBeUndefined();
+    put(dir, rowsOf(epoch, 'findByTitleFuzzy', { match: 1 }));
+    expect(status(dir).search).toEqual({ trigram_exact_disagreements: 0 });
+  });
+
+  test('a mismatch while a relation was dirty (stale, reason relation_dirty) is not compared: not a match, not unexplained, no arm or privacy field', () => {
+    const { dir, epoch } = epochDir();
+    const dirty = (op: string): ShadowLedgerRow[] => rowsOf(epoch, op, { stale: 2 }).map((r) => ({ ...r, reason: 'relation_dirty', mismatch: 'diff' }));
+    put(dir, [...dirty('findByTitleFuzzy'), ...dirty('searchTitles'), ...dirty('getPage')]);
+    const s = status(dir);
+    expect(s.search).toBeUndefined(); // only known-stale rows: still no measured zero for either arm
+    expect(s.privacy_diverged).toBeUndefined(); // and no evidence that reads were compared
+    expect(s.reads).toMatchObject({ diverged_unexplained_7d: 0, ops: [{ op: 'findByTitleFuzzy', successful: 0 }, { op: 'getPage', successful: 0 }, { op: 'searchTitles', successful: 0 }] });
+    put(dir, rowsOf(epoch, 'findByTitleFuzzy', { stale: 1 })); // a lagged stale row (no reason) adds nothing to an arm either (p13-12; it used to make a measured zero)
+    expect(status(dir).search).toBeUndefined();
   });
 
   test('an arm whose rows are all errors has no comparisons', () => {
@@ -628,7 +663,7 @@ describe('adapter identity', () => {
     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the fingerprint under test; a change must bump the epoch input
     for (const f of files) digest.update(`${f}\0${readFileSync(join(root, f), 'utf8')}\0`);
     // When this fails, the adapter's mapping changed: bump SHADOW_ADAPTER_VERSION (a new evidence epoch) and set both values here.
-    expect([SHADOW_ADAPTER_VERSION, digest.digest('hex')]).toEqual([57, '067298eace0b935420292df977cf45f9ab1ecb1a42044c3ba3249ed4855873eb']);
+    expect([SHADOW_ADAPTER_VERSION, digest.digest('hex')]).toEqual([68, 'b846a54b1593f6ac7b6faa6e05c2cc3cae5e15ca9b9b35a1e1fdaa5034e32a97']);
   });
 });
 
@@ -712,6 +747,16 @@ describe('follower readiness inputs are reported only for the current epoch', ()
     expect(s.last_pass).toMatchObject({ id: 'legacy' });
     ensureEpoch(dir, { ...INPUTS, comparator_version: 9 }, STARTED + DAY);
     expect(buildFollowStatus(dir, STATE as never, AT).reconcile).toMatchObject({ state: 'never_run', consecutive_clean_full_passes: 0, last_pass: null, next_full_pass_due: null });
+  });
+
+  test('with no manifest on disk, follower evidence and reconcile passes another epoch tagged do not count (p19 review, outside-voice finding 6)', () => {
+    const dir = tmp();
+    follower(dir, 'an-older-epoch');
+    pass(dir, { id: 'older', epoch_id: 'an-older-epoch' });
+    const s = buildFollowStatus(dir, STATE as never, AT);
+    expect(s.epoch_id).toBeNull();
+    expect([s.fingerprints, s.allocators]).toEqual([{ checked_rows: 0, mismatches: 0, relation_level_fact_writes: 0, probe: NOT_RUN_PROBE }, { verified: false, checked_at: null }]);
+    expect(s.reconcile.consecutive_clean_full_passes).toBe(0);
   });
 
   test('with no epoch yet nothing is filtered and the status carries no epoch', () => {

@@ -4,13 +4,19 @@ Part of the store contract in [rust/README.md](../../README.md) ("The brain stor
 
 Pages are keyed `(source_id, slug)`; `sourceId` defaults to `default`, and a source that does not
 exist rejects `source_not_found`. Slugs go through PGLite's `validateSlug` (`invalid_slug`) and are
-lower-cased. A `Page` is PGLite's `Page` plus `page_kind`; every date (`created_at`, `updated_at`,
+stored in its one normal form (`normalizeSlug`): lower-cased, then composed to Unicode NFC, so a decomposed
+`zoe\u0308` is stored as `zo\u00eb`. The store keeps no other spelling: it cannot hold a page under a capitalised
+or decomposed slug that PGLite or Postgres still store from before slugs were normalized, so a write addressed to
+such an exact stored spelling (`withStoredSlug`, master #9944) finds no page here. That is a named typed stop
+(the parity case "every write by the exact spelling of a capital-stored page ..." refuses with capability `pages`),
+listed as row 50 of docs/designs/RUST_ENGINE.md. A `Page` is PGLite's `Page` plus `page_kind`; every date (`created_at`, `updated_at`,
 `updated_at_iso`, `deleted_at`, `effective_date`, `ingested_at`) is an ISO string with microseconds
 (`2026-08-10T12:00:00.000123Z`) or `null`, and the TypeScript wrapper turns them into `Date`.
 A page's `knowledge_revision` is a UUID that changes when its type, kind, title, body, timeline,
 frontmatter, deletion or tags change. `text_projection_revision` is `null` until chunks are
-installed for that revision. `listPages` and `resolveSlugs` scan every page; there are no
-secondary indexes yet.
+installed for that revision. `resolveSlugs` scans every page. `listPages` sorted by `updated_at` with no type, tag or
+slug filter walks the updated-order keyed lookup ([keyed-index.md](keyed-index.md)) and reads only the pages it
+returns; any other `listPages` scans every page.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
@@ -49,10 +55,17 @@ secondary indexes yet.
 - `createVersion(slug, { preimage })` versions the caller's page read instead of the stored page, as
   `createPageVersion(..., preimage)` does: the read revision, title, type, frontmatter, tags, source path and deletion,
   and on an inline page the read body. A segmented page keeps the stored body reference (live generation, bytes and
-  hash): a fact purge versions the page after its generation flip.
+  hash): a fact purge versions the page after its generation flip. The preimage's tags keep the order given (a page
+  read sorts them), and its revision is stored lower-case. The writer and request of the stored revision are copied
+  only when the preimage is that revision, matched case-insensitively; a stale preimage keeps them empty.
 - `pruneHoldingPageVersions(pageId)` is the holding-page cap a fence fact append runs after its snapshot: it keeps the
   page's newest `LARGE_PAGE_VERSIONS_KEPT` versions that are not segmented, deletes at most 100 of the older ones,
   oldest first, marks the history as every prune does and answers how many it deleted (0 for an unknown page).
+- `pruneInlineVersionsById({ pageId, sourceId, slug, type?, keep?, versionIds })` (#9737, `gbrain pages prune-history`)
+  deletes exactly the named versions that are not segmented, and only while the page is still live at the named source
+  and slug, of the named `type` when one is given, and not an `agent_policy` page; otherwise it deletes nothing. `keep`
+  also spares the page's newest `keep` versions of any storage. It marks the history it cut as every prune does and
+  answers how many it deleted (0 for an unknown or negative page id, an empty list or an unknown version id).
 - `restorePageTrust({ pageId, trustTier, writeOrigin })` sets back the tier and origin a fence append's page write
   restamped (`src/core/trust/fence-append.ts`). It goes through the same trust stamp as the PGLite `UPDATE`: a lower
   always lands, and a raise lands only under a promotion that covers it, else the stored tier stays. `writeOrigin` is
@@ -115,7 +128,7 @@ PGLite lets four `pages` columns hold NULL, and the page record holds NULL in th
   throws the raw Postgres error (code `23514`); the store uses `constraint_violation` with the same message.
 - A version snapshot copies the page's NULLs.
 - Format: records written before these fields were nullable hold strings and read unchanged; a record without
-  `chunker_version` reads it as NULL, and `chunker_version` is written only when set. This change took no format number; the store is at format 7
+  `chunker_version` reads it as NULL, and `chunker_version` is written only when set. This change took no format number; the store is at format 14
   now ([format.md](format.md)).
 
 ## Search timeline
@@ -152,3 +165,12 @@ PGLite SQL that sets `title` or `timeline`, and where the store forgets the reco
 Any other write that changes the title or timeline through `pages::write_page` forgets the record there, since a
 changed value means PGLite's `SET` list named the column. A write that keeps both values (a seal, a tag change, a soft
 delete, a restore, a rename, `revertToVersion`, which sets only `compiled_truth` and `frontmatter`) keeps it.
+
+The page purge's receipt reads: `relationExists(table)` (`src/core/engine-sql/purge-receipt.ts`) is answered in TypeScript without a
+store call (`src/core/rust-engine/store-members/purge-receipt.ts`), because the store keeps keyspaces, not SQL relations.
+`relationExists` answers true for a name the graduation inventory
+lists as a table or view (an optional `public.` prefix is dropped and an unquoted name is lowercased, as `to_regclass` reads it) and
+false for any other name, a quoted or other-schema one included; the query cache is on that list, so the purge receipt names no
+missing cache, as `clearQueryCache` answering 0 already assumes. `page_segment_derivation_purges` is a relation the store keeps
+(see the derivation sweep record in page_body.md), so it answers true for it. `readDerivationPurgeState` goes to the store: `pending` for a
+request whose fact purge recorded a sweep, null for none.

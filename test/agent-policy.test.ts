@@ -36,7 +36,7 @@ import { SCOPE_READ_ACCESS, withReadMode } from '../src/core/access/scope-read.t
 import { findPreset } from '../src/core/policy/presets.ts';
 import { policyOperations } from '../src/core/ops/policy.ts';
 import { renderPolicyLine, POLICY_LINE_LEAD } from '../src/core/setup/policy-line.ts';
-import { pruneHoldingPageVersions } from '../src/core/page-state/versions.ts';
+import { pruneHoldingPageVersions } from '../src/core/engine-sql/version-prune.ts';
 import { runPolicyValidDoctor } from '../src/commands/doctor/checks/policy-valid.ts';
 import { envelopeFor, caught } from './helpers/agent-envelope.ts';
 import { withEnv } from './helpers/with-env.ts';

@@ -8,7 +8,7 @@ import { AGENT_VERBS, type AgentVerb } from '../agent-verbs.ts';
 
 export const HOUSEHOLD_TYPE = 'household';
 export const HOUSEHOLD_SCHEMA = 1;
-export const HOUSEHOLD_KINDS = ['supply', 'birthday', 'bill', 'deadline', 'appointment', 'return', 'credit'] as const;
+export const HOUSEHOLD_KINDS = ['supply', 'birthday', 'bill', 'deadline', 'appointment', 'return', 'credit', 'renewal'] as const;
 export type HouseholdKind = typeof HOUSEHOLD_KINDS[number];
 export const HOUSEHOLD_STATUSES = ['active', 'paused', 'done', 'archived'] as const;
 export type HouseholdStatus = typeof HOUSEHOLD_STATUSES[number];
@@ -20,8 +20,10 @@ export const RECURS = ['none', 'weekly', 'monthly', 'quarterly', 'yearly'] as co
 export type Recurs = typeof RECURS[number];
 export const GIFT_STATES = ['none', 'ideas', 'bought', 'given'] as const;
 export type GiftState = typeof GIFT_STATES[number];
-/** Kinds whose next date comes from `due` (with `recurs`); supply and appointment use cadence, birthday uses `on`. */
-export const DUE_KINDS: readonly HouseholdKind[] = ['bill', 'deadline', 'return', 'credit'];
+/** Kinds whose next date comes from `due` (with `recurs`); supply and appointment use cadence, birthday uses `on`. A renewal's due is its cancel-by date. */
+export const DUE_KINDS: readonly HouseholdKind[] = ['bill', 'deadline', 'return', 'credit', 'renewal'];
+/** A team id as stored in `team:` (an access group id). */
+export const TEAM_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** The roles a subject page may carry in `household_role`; anything else (or none) leaves the subject unclassified. */
 export const HOUSEHOLD_ROLES = ['adult', 'child', 'helper', 'pet', 'home', 'other'] as const;
 export type HouseholdRole = typeof HOUSEHOLD_ROLES[number];
@@ -47,6 +49,10 @@ export interface HouseholdRecord {
   lead_days: number | null;
   amount: { value: number; currency: string } | null;
   proposed_action: { verb: AgentVerb; note: string | null } | null;
+  /** A renewal's renewal date (its due is the cancel-by date), or null. */
+  renews_on: string | null;
+  /** The team (access group id) of a team record (`audience: team`), or null for a home record. */
+  team: string | null;
 }
 
 export interface HouseholdIssue {
@@ -187,6 +193,12 @@ export function readHouseholdRecord(page: { slug: string; source_id: string; tit
   const due = optionalDate('due');
   const lastDone = optionalDate('last_done');
   const doneThrough = optionalDate('done_through');
+  const renewsOn = optionalDate('renews_on');
+  let team: string | null = null;
+  if (fm.audience === 'team') {
+    team = typeof fm.team === 'string' && TEAM_ID_RE.test(fm.team.trim().toLowerCase()) ? fm.team.trim().toLowerCase() : null;
+    if (!team) issue('team', 'not_a_team', 'Set team to the access group id of the team (gbrain access group list), with audience: team.');
+  }
   const recurs = (fm.recurs ?? 'none') as Recurs;
   if (!RECURS.includes(recurs)) issue('recurs', 'unknown_recurs', `Set recurs to one of ${RECURS.join(', ')}.`);
   let cadence: number | null = null;
@@ -226,5 +238,6 @@ export function readHouseholdRecord(page: { slug: string; source_id: string; tit
   return { issues: [], record: {
     ...at, kind, title: title!, status, about: about!, handled_by: capText(fm.handled_by, 100), tags: (page.tags ?? []).map(t => t.toLowerCase()),
     cadence_days: cadence, last_done: lastDone, due, recurs, done_through: doneThrough, on, gift, gift_for: giftFor, lead_days: lead, amount, proposed_action: proposed,
+    renews_on: renewsOn, team,
   } };
 }

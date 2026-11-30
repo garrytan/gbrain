@@ -12,7 +12,6 @@
  * status-file __set...ForTests path seams, so the real ~/.gbrain is never
  * touched. No mock.module → plain .test.ts (not serial).
  */
-import { listSourceRecords as listSourceRecordsSql } from '../src/core/engine-sql/cli-reads-import.ts';
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -31,6 +30,7 @@ import {
   saveBackupStatus,
   type BackupStatus,
 } from '../src/core/backup/status-file.ts';
+import { countBrainLivePages as countBrainLivePagesSql, readBrainMaturity as readBrainMaturitySql } from '../src/core/engine-sql/health.ts';
 
 const ENV_KEYS = ['GBRAIN_HOME', 'GBRAIN_BACKUP_CHECK', 'GBRAIN_BACKUP_CHECK_DAYS'] as const;
 
@@ -105,26 +105,32 @@ interface SourceFixture {
   local_path: string;
 }
 
-/** Minimal engine stub: sources + pages queries via executeRaw. */
+/** Minimal engine stub: the sources listing (typed member) + the pages count (executeRaw). */
 function makeEngine(opts: { sources?: SourceFixture[]; pageCount?: number } = {}) {
   const calls: string[] = [];
+  const sources = () => (opts.sources ?? []).map((s) => ({
+    id: s.id,
+    name: s.id,
+    local_path: s.local_path,
+    last_commit: null,
+    last_sync_at: null,
+    config: {},
+    created_at: new Date('2026-01-01T00:00:00Z'),
+    archived: false,
+    newest_content_at: null,
+  }));
   const engine = {
     kind: 'pglite',
-    listSourceRecords() { return listSourceRecordsSql(this as never); }, executeRaw: async (sql: string) => {
+    // loadAllSources reads the typed member; the page count still runs executeRaw.
+    listSourceRecords: async () => {
+      calls.push('listSourceRecords');
+      return sources();
+    },
+    countBrainLivePages() { return countBrainLivePagesSql(this as never); },
+    readBrainMaturity() { return readBrainMaturitySql(this as never); },
+    executeRaw: async (sql: string) => {
       calls.push(sql);
-      if (/from\s+sources/i.test(sql)) {
-        return (opts.sources ?? []).map((s) => ({
-          id: s.id,
-          name: s.id,
-          local_path: s.local_path,
-          last_commit: null,
-          last_sync_at: null,
-          config: {},
-          created_at: new Date('2026-01-01T00:00:00Z'),
-          archived: false,
-          newest_content_at: null,
-        }));
-      }
+      if (/from\s+sources/i.test(sql)) return sources();
       if (/from\s+pages/i.test(sql)) return [{ n: opts.pageCount ?? 0 }];
       return [];
     },
@@ -253,7 +259,9 @@ describe('collectBackupCoverage remote (remote:true)', () => {
     saveBackupStatus(warnCache());
     // Remote must never touch the engine (cache-only read).
     const engine = {
-      listSourceRecords() { return listSourceRecordsSql(this as never); }, executeRaw: async () => {
+      countBrainLivePages() { return countBrainLivePagesSql(this as never); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
+      executeRaw: async () => {
         throw new Error('remote collect must not query the engine');
       },
     } as unknown as AdvisorContext['engine'];
@@ -288,7 +296,7 @@ describe('collectBackupCoverage remote (remote:true)', () => {
         assets: [{ kind: 'source_repo', id: 'xylophone-secret-source-991', state: 'dirty', detail: 'uncommitted changes', fix_argv: null }],
       }),
     );
-    const engine = { listSourceRecords() { return listSourceRecordsSql(this as never); }, executeRaw: async () => { throw new Error('remote collect must not query the engine'); } } as unknown as AdvisorContext['engine'];
+    const engine = { executeRaw: async () => { throw new Error('remote collect must not query the engine'); } } as unknown as AdvisorContext['engine'];
 
     const [f] = await collectBackupCoverage.collect(ctx(engine, { remote: true }));
 
@@ -340,7 +348,7 @@ describe('collectBackupCoverage remote — cached evidence age (#6942)', () => {
       ...over,
     });
   }
-  const noEngine = { listSourceRecords() { return listSourceRecordsSql(this as never); }, executeRaw: async () => { throw new Error('remote collect must not query the engine'); } } as unknown as AdvisorContext['engine'];
+  const noEngine = { executeRaw: async () => { throw new Error('remote collect must not query the engine'); } } as unknown as AdvisorContext['engine'];
 
   test('fresh verified proof (10 minutes old) → zero findings', async () => {
     saveBackupStatus(verifiedOkCache(NOW - 10 * 60 * 1000));
@@ -501,7 +509,9 @@ describe('collectBackupCoverage — GBRAIN_BACKUP_CHECK=0', () => {
 
     // Any engine touch (compute attempt) blows the test up.
     const throwing = {
-      listSourceRecords() { return listSourceRecordsSql(this as never); }, executeRaw: async () => {
+      countBrainLivePages() { return countBrainLivePagesSql(this as never); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
+      executeRaw: async () => {
         throw new Error('disabled collect must not query the engine');
       },
     } as unknown as AdvisorContext['engine'];

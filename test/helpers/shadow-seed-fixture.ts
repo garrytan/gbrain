@@ -13,11 +13,11 @@ import { runSeed, type SeedRecord } from '../../src/shadow/seed.ts';
 
 export const SEED_FIXTURE_SLUGS = ['people/alice-example', 'companies/acme-example'] as const;
 
-/** Two pages with a link, a tag, a timeline entry and a fact. */
-export async function fillSeedFixture(engine: BrainEngine): Promise<void> {
+/** Two pages with a link (`works_at` unless `linkType` names another), a tag, a timeline entry and a fact. */
+export async function fillSeedFixture(engine: BrainEngine, linkType = 'works_at'): Promise<void> {
   await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Alice runs the widget team.', timeline: '' });
   await engine.putPage('companies/acme-example', { type: 'company', title: 'Acme Example', compiled_truth: 'Acme makes widgets for everyone.', timeline: '' });
-  await engine.addLink('people/alice-example', 'companies/acme-example', 'works at', 'works_at');
+  await engine.addLink('people/alice-example', 'companies/acme-example', 'works at', linkType);
   await engine.addTag('people/alice-example', 'team');
   await engine.addTimelineEntry('people/alice-example', { date: '2026-03-01', source: 'meeting', summary: 'Alice joined Acme' });
   await engine.insertFact({ fact: 'Alice prefers async standups', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
@@ -83,4 +83,36 @@ export async function primaryDigests(primary: BrainEngine): Promise<Record<strin
     out[relation] = (await digestTable(primary, { relation, transforms: [], rowFilter: null } as never)).rootSha256;
   }
   return out;
+}
+
+/**
+ * Seeds the owner's allow rules (one active, one removed) from `primary` into a fresh Rust store and returns what each
+ * engine lists: the same rules, ids and receipts on both. A store that does not copy `trust_allow_rules` lists none and
+ * counts the rows as a gap.
+ */
+export async function seedAllowRules(primary: BrainEngine, addon: RustAddon, dir: string, primaryEngine: 'pglite' | 'postgres') {
+  const add = (sourceId: string, uriPrefix: string, reasonFamily: string | null) =>
+    primary.addTrustAllowRule({ sourceId, uriPrefix, reasonFamily, createdBy: 'local_cli:owner', reason: 'seed parity' });
+  await add('default', 'https://feeds.example.com/', 'standing_instruction');
+  const removed = await add('default', 'https://old.example.com/', null);
+  await primary.removeTrustAllowRule(Number(removed.row!.id), 'local_cli:owner');
+  const { record, storePath } = await seedInto(primary, addon, dir, primaryEngine);
+  const rust = openRustEngine({ addon, databasePath: storePath });
+  await rust.connect({ engine: 'pglite', database_path: storePath } as never);
+  const view = (rows: Array<Record<string, unknown>>) => rows.map(r => ({
+    id: Number(r.id), source_id: r.source_id, uri_prefix: r.uri_prefix, reason_family: r.reason_family, created_by: r.created_by,
+    created_at: new Date(r.created_at as string | Date).toISOString(), removed_at: r.removed_at ? new Date(r.removed_at as string | Date).toISOString() : null,
+    removed_by: r.removed_by, reason: r.reason,
+  }));
+  try {
+    return {
+      record,
+      primary: view(await primary.listTrustAllowRuleRows({ includeRemoved: true })),
+      rust: view(await rust.listTrustAllowRuleRows({ includeRemoved: true })),
+      // The next add on the Rust brain takes the id after the seeded ones, as the primary's sequence would.
+      next: Number((await rust.addTrustAllowRule({ sourceId: 'default', uriPrefix: 'https://new.example.com/', reasonFamily: null, createdBy: 'local_cli:owner', reason: null })).row!.id),
+    };
+  } finally {
+    await rust.disconnect();
+  }
 }

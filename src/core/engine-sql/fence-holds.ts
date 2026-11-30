@@ -9,16 +9,6 @@
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
-/** `readFenceHoldFiles`: $1 the source ids, $2 the slugs. The text `fenceHoldEntries` has always sent. */
-const FENCE_HOLD_FILES_SQL = `SELECT source_id, slug, NULLIF(btrim(source_path), '') IS NULL AS database_only FROM pages
-      WHERE source_id = ANY($1::text[]) AND slug = ANY($2::text[]) AND deleted_at IS NULL`;
-
-/** A held page's file state, as `fenceHoldEntries` reads it: `database_only` when the page records no file. */
-export interface FenceHoldFileRow { source_id: string; slug: string; database_only: boolean }
-
-/** The fence generation key of `clearFenceHoldRows` (generations/contract.ts GenerationKey). */
-export interface FenceHoldKey { sourceId: string; kind: string; ownerKey: string }
-
 /** A held fence row as `listFenceHolds` reads it; `created_at` is text. */
 export interface FenceHoldRow {
   source_id: string;
@@ -34,29 +24,44 @@ const EVERY_OWNER_SQL = `SELECT source_id, kind, owner_key, held_reason, held_co
       WHERE source_id = ANY($1::text[]) AND kind = ANY($2::text[]) AND state = 'held'
       ORDER BY created_at, id`;
 
-/** A held fence row as `listFenceHolds` reads it; `created_at` is text. */
-export interface FenceHoldRow {
-  source_id: string;
-  kind: string;
-  owner_key: string;
-  held_reason: string;
-  held_context: Record<string, unknown> | null;
-  created_at: string;
-}
-
 /** `listFenceHoldRows` for one owner: $3 the owner key. */
 const ONE_OWNER_SQL = `SELECT source_id, kind, owner_key, held_reason, held_context, created_at::text AS created_at FROM derived_generations
       WHERE source_id = ANY($1::text[]) AND kind = ANY($2::text[]) AND state = 'held' AND owner_key = $3
       ORDER BY created_at, id`;
-
-
-/** A held fence row as `listFenceHolds` reads it; `created_at` is text. */
 
 /** The held rows of `kinds` in `sourceIds` (one owner with `ownerKey`), oldest first. */
 export async function listFenceHoldRows(raw: EngineRawRead, sourceIds: readonly string[], kinds: readonly string[], ownerKey?: string): Promise<FenceHoldRow[]> {
   const params: unknown[] = [[...sourceIds], [...kinds]];
   if (ownerKey !== undefined) params.push(ownerKey);
   return raw<FenceHoldRow>(ownerKey === undefined ? EVERY_OWNER_SQL : ONE_OWNER_SQL, params);
+}
+
+/** The fence generation key of `clearFenceHoldRows` (generations/contract.ts GenerationKey). */
+export interface FenceHoldKey { sourceId: string; kind: string; ownerKey: string }
+
+/** A held page's file state, as `fenceHoldEntries` reads it: `database_only` when the page records no file. */
+export interface FenceHoldFileRow { source_id: string; slug: string; database_only: boolean }
+
+const FENCE_ORIGIN_SQL = 'SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id=$1 AND slug=$2';
+const GENERATION_KEY_LOCK_SQL = 'SELECT pg_advisory_xact_lock(hashtext($1)::bigint)';
+const CLEAR_FENCE_HOLD_SQL = `DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason IN ('fence_absent','no_proof')`;
+const FENCE_HOLD_FILES_SQL = `SELECT source_id, slug, NULLIF(btrim(source_path), '') IS NULL AS database_only FROM pages
+      WHERE source_id = ANY($1::text[]) AND slug = ANY($2::text[]) AND deleted_at IS NULL`;
+
+/** Whether `slug` is deleted (or gone) in `sourceId`. */
+export async function readFenceOriginGone(raw: EngineRawRead, sourceId: string, slug: string): Promise<boolean> {
+  const rows = await raw<{ deleted: boolean }>(FENCE_ORIGIN_SQL, [sourceId, slug]);
+  return !rows.length || rows.every(row => row.deleted);
+}
+
+/** Holds the generation key `lockKey` until the caller's transaction ends (generations/publish.ts generationKeyLock). */
+export async function lockGenerationKey(raw: EngineRawRead, lockKey: string): Promise<void> {
+  await raw(GENERATION_KEY_LOCK_SQL, [lockKey]);
+}
+
+/** Deletes the `fence_absent` and `no_proof` held rows of `key`. */
+export async function clearFenceHoldRows(raw: EngineRawRead, key: FenceHoldKey): Promise<void> {
+  await raw(CLEAR_FENCE_HOLD_SQL, [key.sourceId, key.kind, key.ownerKey]);
 }
 
 /** The live pages of `slugs` in `sourceIds`, with whether each records no file. */

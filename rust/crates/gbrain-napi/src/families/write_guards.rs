@@ -14,7 +14,7 @@ use crate::store_binding::{Brain, required};
 
 #[napi]
 impl Brain {
-    /// `readPageOrigin({ sourceId, pageId?, slug? })`: `{ id, slug, source_path, source_uri, deleted_at }` or `null`.
+    /// `readPageOrigin({ sourceId, pageId?, slug? })`: `{ id, slug, source_path, deleted_at }` or `null`.
     #[napi]
     pub fn read_page_origin<'env>(
         &self,
@@ -163,6 +163,12 @@ impl Brain {
         })
     }
 
+    /// `listUnboundSourcePages()`: the sources holding live pages written database-only to an unbound source.
+    #[napi]
+    pub fn list_unbound_source_pages<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_unbound_source_pages())
+    }
+
     /// `bumpPageKnowledgeRevision(pageId)`: a new knowledge revision for the page.
     #[napi]
     pub fn bump_page_knowledge_revision<'env>(
@@ -201,5 +207,18 @@ impl Brain {
         page_type: String,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.set_page_type(&source_id, &slug, &page_type))
+    }
+
+    /// `listRevivalPages(slug, sourceId)`: `[{ id, source_id }]` of the tombstones a restore revives.
+    #[napi]
+    pub fn list_revival_pages<'env>(
+        &self,
+        env: &'env Env,
+        slug: String,
+        source_id: Option<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_revival_pages(&slug, source_id.as_deref())
+        })
     }
 }

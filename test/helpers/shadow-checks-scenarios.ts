@@ -179,7 +179,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       expect((await rows(rig))[0]).toMatchObject({ outcome: 'inconclusive', mismatch: 'diff', rerun: 'matched' });
     });
   
-    test('an invalid watermark, a relation-only invalidation and a failed apply followed by a higher sequence each leave it inconclusive', async () => {
+    test('an invalid watermark and a failed apply followed by a higher sequence each leave it inconclusive; a relation-only invalidation makes it stale (relation_dirty), never compared', async () => {
       const never = await mismatching('agrees'); // never settled: the new session's watermark is invalid
       await sample(never);
       expect((await rows(never))[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'skipped:watermark_invalid' });
@@ -188,7 +188,9 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       await relation.settled();
       relation.attached.supervisor.send(JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'config' }) + '\n');
       await sample(relation);
-      expect((await rows(relation))[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'skipped:watermark_invalid' });
+      const dirty = (await rows(relation))[0];
+      expect(dirty).toMatchObject({ outcome: 'stale', reason: 'relation_dirty', mismatch: 'diff' }); // the store is known behind on a relation: no rerun could settle it
+      expect(dirty.rerun).toBeUndefined();
   
       let first = true;
       const failed = await mismatching('agrees', { store: { replaceRelationRows: async (_i, relation, _g, k) => { failed.applied.push({ relation: String(relation), keys: (k as unknown[]).length }); if (first) { first = false; throw new Error('boom'); } return { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} }; } } });
@@ -398,7 +400,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       const primary = ctx.primary();
       await vectorFixture(primary);
       const all = await withCallerAccess(ALICE, () => primary.searchVector(vec(3), { limit: 12, excludePrivate: true })) as unknown as Rows; // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
-      // pregate-literal: SHADOW_ADAPTER_VERSION=11 unrelated literal, not the adapter version
+      // pregate-literal: SHADOW_ADAPTER_VERSION=11 the number 11 on the next line is test data (a date, index or count), not the adapter version
       const banned = all[11]!; // a real chunk the caller may read, that this query excludes
       const opts = { exclude_slugs: [String(banned.slug)] };
       counts(await ranked((theirs) => [...theirs, banned], { opts }));

@@ -11,6 +11,18 @@ import type { BrainEngine } from '../engine.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
+/** The state of a body staging, read under its row lock (`FOR UPDATE`), or null when no staging has that id. */
+export async function lockBodyStagingState(tx: Raw, stagingId: string): Promise<string | null> {
+  const [staging] = await tx.executeRaw<{ state: string }>('SELECT state FROM page_body_stagings WHERE id=$1::uuid FOR UPDATE', [stagingId]);
+  return staging?.state ?? null;
+}
+
+/** Deletes the page's chunk rows at `generation` whose chunk_index is not in `keepChunkIndexes` (a dead preparation's rows). */
+export async function deleteUnstagedSegmentChunks(tx: Raw, pageId: number, generation: number, keepChunkIndexes: readonly number[]): Promise<void> {
+  await tx.executeRaw('DELETE FROM content_chunks WHERE page_id=$1 AND body_generation=$2 AND NOT (chunk_index = ANY($3::int[]))',
+    [pageId, generation, [...keepChunkIndexes]]);
+}
+
 /** What `deleteRewrittenSegmentDerivations` deletes: rows of the touched occurrences, links rows in reach, pipeline rows no live occurrence backs. */
 export interface RewrittenDerivationsDelete {
   pageId: number;
@@ -30,4 +42,42 @@ export async function deleteRewrittenSegmentDerivations(tx: Raw, spec: Rewritten
     AND (occurrence_id = ANY($2::bigint[]) OR (pipeline = 'links' AND occurrence_id = ANY($3::bigint[]))
       OR (pipeline = ANY($4::text[]) AND NOT (occurrence_id = ANY($5::bigint[])))) RETURNING 1`,
   [spec.pageId, [...spec.touchedOccurrenceIds], [...spec.linkReachOccurrenceIds], [...spec.pipelines], [...spec.liveOccurrenceIds]])).length;
+}
+
+/** The fact purge's read of saved inline version bodies: the versions of `pageIds`, or that carry the claim. */
+export interface PurgeVersionBodyQuery {
+  sourceId: string;
+  /** The pages the purge rewrote: every inline version of them is read. */
+  pageIds: readonly number[];
+  /** Keyset: versions with an id over this one. */
+  after: number;
+  /** The claim, lowercased (purge-verify.ts claimNeedles). */
+  needle: string;
+  /** The claim as it reads in a lowercased frontmatter JSON text. */
+  escaped: string;
+}
+
+export interface PurgeVersionBodyRow {
+  id: number;
+  slug: string;
+  compiled_truth: string;
+  timeline: string | null;
+  /** The version's title or frontmatter carries the claim. */
+  metadata: boolean;
+}
+
+/**
+ * The purge's read, as facts/purge.ts rewriteVersionBodies built it for redactPageVersions (its `where` used
+ * carriesClaimSql('v', 4)): parameters [sourceId, pageIds, after, needle, escaped], 5000 rows a batch.
+ */
+export const PURGE_VERSION_BODY_SQL = `SELECT v.id,p.slug,v.compiled_truth,v.timeline,
+        (strpos(lower(COALESCE(v.title,'')),$4)>0 OR strpos(lower(COALESCE(v.frontmatter::text,'')),$5)>0) AS metadata
+      FROM page_versions v JOIN pages p ON p.id=v.page_id
+      WHERE p.source_id=$1 AND v.body_storage='inline' AND v.id>$3 AND (v.page_id=ANY($2::int[]) OR (strpos(lower(v.compiled_truth),$4)>0 OR strpos(lower(COALESCE(v.timeline,'')),$4)>0
+  OR strpos(lower(COALESCE(v.title,'')),$4)>0 OR strpos(lower(COALESCE(v.frontmatter::text,'')),$5)>0))
+      ORDER BY v.id LIMIT 5000`;
+
+/** Reads one batch of the inline versions of the source that the purge redacts, in id order after `after`. */
+export async function listPurgeVersionBodies(tx: Raw, query: PurgeVersionBodyQuery): Promise<PurgeVersionBodyRow[]> {
+  return tx.executeRaw<PurgeVersionBodyRow>(PURGE_VERSION_BODY_SQL, [query.sourceId, [...query.pageIds], query.after, query.needle, query.escaped]);
 }

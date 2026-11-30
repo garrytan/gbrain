@@ -1,22 +1,23 @@
 import type { BrainEngine, ReservedConnection } from '../engine.ts';
+import { settleCapabilityRefusal } from './capability-retry.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
-import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
-import { expireDeferredWrites, overdueDeferredWorkSql } from './refresh-barrier.ts';
+import { foregroundPriorityOverride, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
+import { expireDeferredWrites } from './refresh-barrier.ts';
 import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
 import { inStoredSlugScope } from './legacy-slug-put.ts';
 import { hostIdFor } from './identity.ts';
 import { executeClaimedGroup, PAGE_BATCH_GROUP_MAX, publishSingleWrite, singleWrite } from './group-publish.ts';
 import { preparationConfigView } from './config-snapshot.ts';
 import { CLAIM_LOST, DEFAULT_CLAIM_LEASE_TIMING, endLostLease, holdClaimForPublication, startClaimLease, type ClaimLeaseTiming } from './claim-lease.ts';
-import { claimOwnerProvablyDead, claimPhaseStamp, claimStateOf, claimTripleText, EXPIRED_PREPARING_CHARGE_SQL, enterClaimPhase, startClaimPhase, type ClaimPhaseClock, type WaitingOn } from './claim-phase.ts';
+import { claimOwnerProvablyDead, claimPhaseStamp, claimStateOf, claimTripleText, enterClaimPhase, startClaimPhase, type ClaimPhaseClock, type WaitingOn } from './claim-phase.ts';
 import { DEFAULT_PREPARATION_POLICY, preparationBudgetMs, preparationKind, startPreparation, type PreparationPolicy } from './preparation-budget.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
 import { acquireWorktree, getWorktreeBinding } from './ownership.ts';
 import { ownerExceptionLogText } from './publication-failure.ts';
 import { refreshManagedFilesystemRoots } from './filesystem-guard.ts';
-import { PROJECTION_RETRY_READY_SQL, rebuildPendingPageProjections } from '../page-state/projections.ts';
+import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { advanceProjectionCursor, residentProjectionCursor } from '../page-state/projection-window.ts';
 import type { IdleProbeSpec } from '../engine-sql/persistence-idle-probe.ts';
 import { rebuildPendingSegmentedProjections } from '../page-body/projection.ts';
@@ -38,7 +39,6 @@ import { INIT_SCHEMA_LOCK_KEY, SCHEMA_MIGRATION_LOCK_APPLICATION_NAME } from '..
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { maybeRefreshPlannerStats } from '../planner-stats.ts';
-import { refreshFenceClear } from './worktree-refresh-schema.ts';
 import { faultPoint } from './fault-points.ts';
 import { abandonedClaimCutoff, EFFECT_OWNER_KEY_SQL, PROCESS_STARTED_AT, releaseAbandonedClaims } from './effect-journal.ts';
 import { readWriteSwitchSnapshot, writeSwitchOn } from './switches.ts';
@@ -47,7 +47,7 @@ import { isConnectionLoss } from '../retry-matcher.ts';
 import { INSPECT_OWNER_RETRY_MS } from './health.ts';
 import { lockOpenOsError } from './native-lock.ts';
 import { boundPublication, publicationLeaseMs, readPublicationCeilingMs, type PublicationBound } from './publication-deadline.ts';
-import { foregroundPriorityOverride } from './journal.ts';
+import { isCapabilityMissing, servesRawSql } from '../rust-engine/errors.ts';
 
 type PhaseObservation = { name: string; started_at: string; deadline_exceeded: boolean; attempt: number; first_conn_ms?: number };
 /** #5373: set by a task that abandons a still-running preparation after losing its claim; its root is freed only once `until` settles. */
@@ -69,6 +69,8 @@ const DRAIN_NOTICE_EVERY_MS = 10_000;
 const CONNECTION_LOSS_RELEASE_MS = 30_000;
 /** #6650: how often a consumer looks for claims held by an owner it can prove dead. */
 export const DEAD_OWNER_SCAN_MS = 5_000;
+/** How long a named capability stop (topology-stop.ts) parks the owner's topology recovery scan before it asks again. */
+export const TOPOLOGY_STOP_BACKOFF_MS = 600_000;
 /** #5801: the phase a connection checkout belongs to, carried through its async chain. */
 const phaseScope = new AsyncLocalStorage<{ observation: PhaseObservation; startedAt: number }>();
 
@@ -132,6 +134,7 @@ export const LANE_BUSY = Symbol('gbrain.laneBusy');
 /** `clock` (#6278): the claim's phase clock, for `enterClaimStep` at the preparer's await boundaries. */
 export type PrepareMutation = (engine: BrainEngine, row: WriteRequest, config: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) => Promise<PreparedMutation>;
 /** #6278: a consumer phase ended by its own deadline (server cancel or client-side discard), never a storage fault. */
+
 /**
  * The oldest recovering write of each of this host's worktrees not in `excluded`, at most 16 (the consumer's
  * recovery scan, engine member `listOwnerRecoveryHeads`). It takes the consumer's direct lane when the consumer's
@@ -256,6 +259,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   private draining: { since: number; settled: number; ran: number; noticedAt: number } | undefined;
   private settleCursor: NoopSettleCursor | undefined;
   private topologyWorker: Promise<unknown> | undefined;
+  /** Until when a named capability stop parks the topology scan (scanTopologies). */
+  private topologyStoppedUntil = 0;
   private maintenanceWorker: Promise<unknown> | undefined;
   private nextMaintenance = 0;
   private publishedSinceMaintenance = 0;
@@ -676,10 +681,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
         this.engine.kind === 'pglite' ? this.config.database_path : undefined, signal));
     }
     if (this.stopping) return;
-    if (scan && !this.topologyWorker) this.topologyWorker = import('./topology-recovery.ts')
-      .then(({ recoverSourceTopologies }) => recoverSourceTopologies(this.engine, { hostId: this.hostId, limit: 2,
-        onAttempt: (id, recovered) => { if (recovered) this.topologyRetryAfter.delete(id); else this.topologyRetryAfter.set(id, Date.now() + 30_000); } }))
-      .catch(error => this.report(error)).finally(() => { this.topologyWorker = undefined; });
+    if (scan) this.scanTopologies();
     if (!this.effectsWorker && !this.housekeepingOnly) this.effectsWorker = this.drainEffects().catch(error => this.report(error))
       .finally(() => { this.effectsWorker = undefined; });
     // Queue upkeep also follows publication volume, like autovacuum's scale
@@ -902,6 +904,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     // #5984 Phase 4.5: after a foreground write that went ahead of queued sync rows commits, this consumer's next
     // claim on its root is plain FIFO, so a stream of writes cannot starve the sync side.
     if (isTerminal(row) && this.passedSync.delete(row.id) && row.state === 'committed') this.owesSyncTurn.add(row.worktree_id ?? `db:${row.source_incarnation}`);
+    if (isTerminal(row)) settleCapabilityRefusal(row.id);
     try { this.opts.onSettled?.(row); } catch (error) { this.report(error); }
     return isTerminal(row);
   }
@@ -989,11 +992,27 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       }
       this.lastPhaseError = name; this.lastPhaseTiming = this.timingText(observation, startedAt);
       // #6278: past the phase deadline, the client-side discard of a round-trip a pooler never completed is the
-      // deadline itself: the tick moves on instead of reporting storage_error.
-      if (observation.deadline_exceeded && isPhaseDeadlineOutcome(cancelled)) throw new PhaseDeadlineError(name, error);
+      // deadline itself: the tick moves on instead of reporting storage_error. A read that stopped waiting when the
+      // phase signal fired (a typed config read, config-values.ts) rejects with the signal's own reason.
+      if (observation.deadline_exceeded && (error === abort.signal.reason || isPhaseDeadlineOutcome(cancelled))) throw new PhaseDeadlineError(name, error);
       throw error;
     }
     finally { clearTimeout(timer); this.abort.signal.removeEventListener('abort', stop); this.phaseObservation = undefined; }
+  }
+  /**
+   * Starts the topology recovery scan unless one runs. A named capability stop (topology-stop.ts: the Rust engine while a
+   * change is recovering) is reported once and parks the scan for TOPOLOGY_STOP_BACKOFF_MS, so the owner neither spins
+   * on the refusal nor logs it every tick; the change stays recorded and doctor names the stop.
+   */
+  private scanTopologies(): void {
+    if (this.topologyWorker || Date.now() < this.topologyStoppedUntil) return;
+    this.topologyWorker = import('./topology-recovery.ts')
+      .then(({ recoverSourceTopologies }) => recoverSourceTopologies(this.engine, { hostId: this.hostId, limit: 2,
+        onAttempt: (id, recovered) => { if (recovered) this.topologyRetryAfter.delete(id); else this.topologyRetryAfter.set(id, Date.now() + 30_000); } }))
+      .catch(error => {
+        if (isCapabilityMissing(error)) this.topologyStoppedUntil = Date.now() + TOPOLOGY_STOP_BACKOFF_MS;
+        this.report(error);
+      }).finally(() => { this.topologyWorker = undefined; });
   }
   /**
    * GST-4230: a tick statement that deadlocked or ran out its deadline while another session holds the schema migration

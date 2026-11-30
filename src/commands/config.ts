@@ -6,12 +6,12 @@ import {
   getEmbeddingColumnRegistry,
   validateColumnKey,
   validateColumnConfig,
-  quoteIdentifier,
   EmbeddingColumnNotRegisteredError,
   EmbeddingColumnConfigError,
 } from '../core/search/embedding-column.ts';
 
 import { redactPgUrl } from '../core/url-redact.ts';
+import { rethrowCapabilityMissing } from '../core/rust-engine/errors.ts';
 import { isDefaultSurfaceKey } from '../core/mcp-registration.ts';
 import { PUBLISH_GATE_KEYS } from '../mcp/publish-gates.ts';
 import { isConsentConfigKey, setConsentPreapproval, unsetConsentPreapproval } from '../core/consent-preapproval.ts';
@@ -385,7 +385,7 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
  * to change when the engine can't connect. Returns true when handled.
  */
 export async function tryRunConfigEngineFree(args: string[]): Promise<boolean> {
-  if (args[1]?.startsWith('skills.resolver.')) return runSkillResolverKey(args);
+  if (args[1]?.startsWith('skills.resolver.') || args[1] === 'skills.save_dir') return runSkillResolverKey(args);
   if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return true;
   if (args[0] !== 'set') return false;
   const key = args[1];
@@ -640,7 +640,7 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
     // built once per process from loadConfig()).
     cfg.mcp = { ...(cfg.mcp ?? {}), instructions: value };
     saveConfig(cfg);
-    console.log(`Set ${key} (file plane: ~/.gbrain/config.json) — restart \`gbrain serve\` to apply`);
+    console.log(`Set ${key} (file plane: ~/.gbrain/config.json) — restart \`gbrain serve\` to apply\nNote: this text is appended after the generated operating contract, so a client that caps server instructions may not show it (Claude Code shows the first 4,096 characters by default; raise that with CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH on the client).`);
   } else if (key.startsWith(SELF_UPGRADE_KEY_PREFIX)) {
     const leaf = key.slice(SELF_UPGRADE_KEY_PREFIX.length);
     if (!isSelfUpgradeConfigLeaf(leaf)) {
@@ -679,7 +679,7 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
  * refusal. Returns true when handled.
  */
 export async function tryRunConfigThinClient(args: string[]): Promise<boolean> {
-  if (args[1]?.startsWith('skills.resolver.')) return runSkillResolverKey(args);
+  if (args[1]?.startsWith('skills.resolver.') || args[1] === 'skills.save_dir') return runSkillResolverKey(args);
   const [action, key, ...rest] = args;
   if (!key || !key.startsWith(SELF_UPGRADE_KEY_PREFIX) || rest.some((a) => a.startsWith('-'))) return false;
   if (action === 'set' && rest.length === 1) {
@@ -1460,16 +1460,10 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         // coverage < 90% unless `--coverage-override` or `--yes` is
         // present.
         try {
-          const covRows = await engine.executeRaw<{ pct: number; total: number }>(
-            `SELECT (
-               COUNT(*) FILTER (WHERE ${quoteIdentifier(value)} IS NOT NULL)::float
-               / NULLIF(COUNT(*), 0) * 100
-             )::float AS pct,
-             COUNT(*)::int AS total
-             FROM content_chunks`,
-          );
-          const pct = covRows[0]?.pct ?? 0;
-          const total = covRows[0]?.total ?? 0;
+          // The typed coverage read (engine-sql/embedding-catalog.ts), so a Rust brain answers it.
+          const coverage = await engine.countChunkColumnCoverage(value);
+          const pct = coverage.pct ?? 0;
+          const total = coverage.total;
           if (total > 0 && pct < 90 && !coverageOverride) {
             console.error(
               `[config] Column "${value}" is ${pct.toFixed(1)}% populated (${total} total chunks).`,
@@ -1490,7 +1484,8 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
           // is otherwise valid (e.g. the column was JUST added, no chunks
           // yet, NULLIF guard returns NULL → pct=0 BUT total=0 short-
           // circuits above). If the SQL itself errors (column ALTER race,
-          // permission), warn but proceed.
+          // permission), warn but proceed. An engine that cannot read it refuses.
+          rethrowCapabilityMissing(err);
           console.error(
             `[config] WARN: coverage probe failed (${(err as Error).message}); proceeding.`,
           );

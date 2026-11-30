@@ -4,7 +4,6 @@ import { OperationError, opError } from '../core/ops/contract.ts';
 import { addMember, bindCredential, disableMember, enableMember, listMembers, setMemberEmail, type BindingPatch } from '../core/access/members.ts';
 import { ATTEST_SYSTEMS, linkMember, linkMemberByEmail, listMemberLinks, parseAttestOps, unlinkMember } from '../core/access/actor.ts';
 import { operationsByName } from '../core/operations.ts';
-import { executeRawJsonb } from '../core/sql-query.ts';
 import { rescopeArchiveBefore } from './archive-rescope.ts';
 
 /**
@@ -189,8 +188,9 @@ export function mountAdminPolicy(app: Express, requireAdmin: RequestHandler, eng
   app.get('/admin/api/policy', requireAdmin, async (_req, res) => {
     await answer(res, false, async () => {
       const { POLICY_SCOPES, resolvePolicy } = await import('../core/policy/store.ts');
+      const { enforcementMode } = await import('../core/policy/enforcement.ts');
       const served = await Promise.all(POLICY_SCOPES.map(s => resolvePolicy(engine, s)));
-      return { scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision, page_revision: p.page_revision, rules: p.rules })) };
+      return { enforcement: await enforcementMode(engine), scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision, page_revision: p.page_revision, rules: p.rules })) };
     });
   });
 
@@ -207,6 +207,35 @@ export function mountAdminPolicy(app: Express, requireAdmin: RequestHandler, eng
       const result = await acceptRevision(engine, scope, revision, { proof: digest => ownerSessionProof(digest, 'admin-api') });
       if (result.status === 'approved') await audit(engine, 'policy_accept', { scope, revision: result.revision, digest: result.digest });
       return { applied: result.status === 'approved', ...result };
+    }, 'Read the policy state (GET /admin/api/policy)');
+  });
+
+  app.post('/admin/api/policy/enforce', requireAdmin, express.json(), async (req, res) => {
+    const body = req.body ?? {};
+    const unknown = Object.keys(body).find(key => key !== 'mode');
+    if (unknown !== undefined) return refuse(res, `Unknown field ${unknown}: an enforcement change takes mode.`);
+    const { parseEnforcementMode, setEnforcement } = await import('../core/policy/enforcement.ts');
+    const mode = parseEnforcementMode(body.mode);
+    if (!mode) return refuse(res, 'mode must be advisory, enforced or host.');
+    await answer(res, true, async () => {
+      const { ownerSessionProof } = await import('../core/policy/authority.ts');
+      const result = await setEnforcement(engine, mode, { proof: digest => ownerSessionProof(digest, 'admin-api') });
+      if (result.status === 'changed') await audit(engine, 'policy_enforce', { mode, was: result.was });
+      return { applied: result.status === 'changed', ...result };
+    }, 'Read the policy state (GET /admin/api/policy)');
+  });
+
+  app.post('/admin/api/policy/approve', requireAdmin, express.json(), async (req, res) => {
+    const body = req.body ?? {};
+    const unknown = Object.keys(body).find(key => key !== 'approval_id');
+    if (unknown !== undefined) return refuse(res, `Unknown field ${unknown}: an approval takes approval_id.`);
+    if (typeof body.approval_id !== 'string' || !body.approval_id) return refuse(res, 'approval_id is required: the id policy_approval_required named.');
+    await answer(res, true, async () => {
+      const { approveAction } = await import('../core/policy/approvals.ts');
+      const { ownerSessionProof } = await import('../core/policy/authority.ts');
+      const record = await approveAction(engine, body.approval_id, { proof: digest => ownerSessionProof(digest, 'admin-api') });
+      await audit(engine, 'policy_approve', { approval_id: record.id, op: record.op });
+      return { applied: true, approval_id: record.id, op: record.op, effect: record.effect, valid_until: record.valid_until };
     }, 'Read the policy state (GET /admin/api/policy)');
   });
 }
@@ -232,8 +261,10 @@ async function answer(res: Response, mutation: boolean, run: () => Promise<Recor
 /** One audit row per applied change, in the request log like a surface change; fail-open, as there. */
 async function audit(engine: BrainEngine, action: string, detail: Record<string, unknown>): Promise<void> {
   try {
-    await executeRawJsonb(engine, `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-      ['admin-api', 'admin-api', 'access_admin', 0, 'success'], [{ actor: 'admin-api', action, ...detail }]);
+    await engine.logMcpRequest({
+      token_name: 'admin-api', agent_name: 'admin-api', operation: 'access_admin', latency_ms: 0, status: 'success',
+      params: { actor: 'admin-api', action, ...detail },
+    });
   } catch (err) {
     process.stderr.write(`[access-admin] failed to write the ${action} audit row: ${err instanceof Error ? err.message : String(err)}\n`);
   }

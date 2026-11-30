@@ -13,7 +13,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { compactReceipt, compactWriteReceiptsDetailed, NEWEST_SYNC_RECEIPT_EXCLUSION, OPEN_SYNC_CURSOR_EXCLUSION, yieldToEventLoop, type ReceiptCompactionResult } from './journal.ts';
 import { getCode } from '../retry-matcher.ts';
-import { hasCapability } from '../engine-capabilities.ts';
 import type { WriteRequest } from './model.ts';
 import { HOUSEKEEPING_FLOOR_DAYS, readCompactableReceiptBytes, readReceiptTargetBytes, RECEIPT_RETENTION_KEY } from './limits.ts';
 import { sweepCompactedReservations } from './receipt-true-up.ts';
@@ -28,11 +27,7 @@ export interface CompactionRecord extends ReceiptCompactionResult { at: string; 
 const recordedAt = new WeakMap<object, number>();
 
 export async function runCompactionPass(engine: BrainEngine, opts: { hostId: string; notice?: boolean; now?: number }): Promise<CompactionRecord> {
-  // Compacting a receipt runs raw SQL (compactReceipt). An engine without it (a Rust brain) would refuse the listing up
-  // front; the pass does not ask, records the skip and carries on, so the one-shot consumer's queue upkeep still runs.
-  const result: ReceiptCompactionResult = hasCapability(engine, 'raw_sql')
-    ? await compactWriteReceiptsDetailed(engine)
-    : { compacted: 0, freed_bytes: 0, skipped_by_reason: { receipt_compaction_unsupported: 1 } };
+  const result = await compactWriteReceiptsDetailed(engine);
   await yieldToEventLoop();
   // A housekeeping error never skips the reservation sweep or the pass record: it is counted and the pass carries on.
   const early = await housekeepReceipts(engine).catch((error: unknown): ReceiptCompactionResult => {

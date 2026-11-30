@@ -28,7 +28,9 @@ rankers (`keyword/rank.rs`). Their signatures are listed in the `keyword.rs` hea
 
 Every keyword member except `findByTitleFuzzy` refuses:
 
-- a text search configuration other than `english` (`getFtsLanguage()`);
+- a text search configuration other than `english` (`getFtsLanguage()`): the keyword index holds English postings.
+  The query-time readers in other families (the saved-facts match, `wordLexemes`, the facts keyword arms) also
+  serve `german` (`keyword/stem_german.rs`); a configuration without a Snowball port refuses everywhere;
 - a date bound (`afterDate`, `beforeDate`) that is not an ISO date or date-time
   (`YYYY-M-D[( |T|t)H:MM[:SS[.f…]][Z|z|±HH[:MM]]]`) or that is outside the calendar. A fraction of any length rounds
   to the nearest microsecond, a tie to the even one, as Postgres's `rint` does, and may carry into the next second.
@@ -81,9 +83,10 @@ a page named in `owner_only_marks` is hidden too, and under either form a mark k
 owner-only source is gone. `remove_page` writes the marks the SQL delete trigger writes (v322): when the page being
 deleted is itself owner-only lineage (strict form), it marks that page and each concept or question that names it as a
 `concept-provenance` `synthesized_from` input, so a derivative stays hidden after its owner-only input is deleted for
-good, even when the source is later flipped off. The marks live under `M owner_only_mark/pages/<page id>`. Removing
-only the provenance link, or turning the owner-only flag off with nothing deleted, records no mark, as in SQL. The
-store keeps no `derivation_inputs`, so a page that only that table ties to an owner-only row is not hidden by it. The
+good, even when the source is later flipped off. The marks live under `M owner_only_mark/<table>/<row id>`; a page delete
+also marks the page's takes and timeline rows and every row derived from them through `derivation_inputs`. Removing
+only the provenance link, or turning the owner-only flag off with nothing deleted, records no mark, as in SQL. A page
+whose recorded inputs reach an owner-only row, transitively, is hidden too ([facts.md, "Derivation inputs"](facts.md#derivation-inputs-generationsderivation_inputsrs)). The
 engine serves no source delete yet, so a page is deleted by `deletePage`, `deletePages` or `purgeDeletedPages` here.
 
 `ownerOnlyMarkTriggers` (doctor's `owner_only_marks_triggers`, `owner_only_marks.rs` `owner_only_mark_state`) reads the
@@ -138,8 +141,8 @@ exists, every
 write handle chain in `lib.rs` `write_chain`): `K` chunk records mark the chunk; `P` page records mark the page, with
 the record stored before the statement's first write of the key; `M page_search_timeline/<id>`, `b 0x05 page_id` and
 `E page_id ...` mark the page. Other keys mark nothing. The flush at the end of each OCC attempt or bound statement
-resolves the touched set and rebuilds each touched document's postings through the inner handle
-(`keyword/index.rs` `reindex_chunk`, `reindex_page`). The wrapper forwards `allocate`, `raise_counter`, `add_i64` and
+resolves the touched set and stages each touched document's postings through the inner handle
+(`keyword/index.rs` `stage_chunk`, `stage_page`; pending records below). The wrapper forwards `allocate`, `raise_counter`, `add_i64` and
 `counter_below`, and so must every wrapper inside it.
 
 The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
@@ -151,10 +154,28 @@ The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
 | `R 0x03 len trigram page_id` | empty: one raw pg_trgm trigram of the page's title (`trgm.rs`, CRC-compacted for multibyte characters), soft-deleted pages included |
 | `R 0x04 len basename page_id` | empty: the page's slug basename, for the handle arm (a basename over 65,535 bytes has none) |
 | `R 0x05 page_id chunk_index`, `R 0x06 page_id` | the forward record: the postings the document owns, `kind(1) len(2) text` each |
+| `R 0x07 page_id chunk_index`, `R 0x08 page_id` | a pending record (store format 13): the document's whole posting set as the last write left it, `kind(1) len(2) text vlen(2) value` each; a write that removes a term, or leaves the document with more than 512 postings, writes the postings instead |
+| `R 0x09` | the pending count: how many pending records exist (an `add_i64` counter) |
 
 The postings are the output of the same `chunk_vector` and page vector code the scan reads, so the store has one
 tokenizer. A vector past the tsvector size cap has no postings and matches nothing, as in the scan. A reindex deletes
 the postings the forward record lists and the new vector lacks, and writes only the entries that changed.
+
+Pending records (`keyword/pending.rs`, store format 13). The postings are keyed by text, so rewriting one page's
+postings used to put or delete a few hundred keys spread over the whole record file, and the copy-on-write tree
+rewrote one leaf per key before the write's disk sync. A write instead stages each touched document. It writes the
+document's pending record, unless the document's effective postings already equal the new set, and adds one to the
+pending count for a new record. Only a write that adds terms or changes positions stages. A write that removes a term
+the stored postings hold (an edit, a purge, a delete) writes the document's postings at once and drops its pending
+record, so no removed text stays in a live keyword record. A document with more than 512 postings
+(`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 64 pending records of 512 postings) is not staged
+either: its write goes to the postings at once. A document's effective postings are its pending set when it has one, else its
+postings. The write that brings the count to 64 also folds every pending record into the postings and forward
+records (a reindex, as above) and deletes the pending records, in the same transaction. Every reader of the postings
+(`Postings::read`, the basename and title-trigram reads) drops the pending documents from the posting lists and adds
+their pending entries, so each member answers exactly as when every write rewrote its postings. A build batch writes a
+document's postings directly and drops its pending record. `verify` checks a pending document's set against the set
+rebuilt from its records, and the pending count against the number of pending records.
 
 The postings serve a read when the state in its snapshot is complete and of `INDEX_VERSION`, and
 `GBRAIN_RUST_KEYWORD_SCAN=1` is not set. A member reads the postings of every lexeme of its match, rank and phrase
@@ -366,10 +387,21 @@ term rarity with `rankOrFallbackByRarity`) and the store answers each statement:
 - `searchKeywordArm(match, rank, options)`: chunks matching `websearch_to_tsquery(match)`, scored with
   `ts_rank(vector, websearch_to_tsquery(rank))` × phrase factor × source factor, the best chunk per page, the
   `innerLimit` (`min((offset + limit) × 3, cap × 3)`) inner window, then `offset` and `limit`.
+  `websearch_to_tsquery` separates words on ASCII whitespace and on the non-ASCII characters of PGLite's
+  `[[:space:]]` class (U+0085, U+2000-U+200A except U+2007, U+2028, U+2029, U+205F, U+3000), as the repository's
+  PGLite (0.4.3) does; PostgreSQL 18 reads only ASCII whitespace there, so the goldens taken from PGLite 0.5.16
+  (PostgreSQL 18.6) hold none of these characters.
 - `keywordRareTermPages(terms, cap)`: per term, the pages holding it, up to `RARE_TERM_CHUNK_CAP` chunks.
 - the slug handles go through `searchKeywordPages` with `handlesOnly`.
 
-The core BM25 member (`store-members/search.ts`) is gone; its napi method and `Store::search_keyword` stay, unused.
+The search and query ops check the `where` filter once more on their finished rows (`keepFrontmatterMatches`), since
+some arms add pages outside the filtered statements. `filterPageIdsByFrontmatter(ids, where)` (`keyword/frontmatter_ids.rs`)
+answers that check: the ids, ascending, whose page frontmatter holds every key, by the same `frontmatter_holds` rule as
+the keyword and vector filters. Like the SQL (`SELECT p.id FROM pages p WHERE p.id = ANY($1)` plus the containment
+clauses), it reads every page row, a soft-deleted one included.
+
+The core BM25 member (`store-members/search.ts`) is gone. Since store format 14 its napi method `searchKeyword` and
+`Store::search_keyword` answer as `searchKeywordArm(query, query, opts)`, and the BM25 word postings they read are gone.
 
 ## CJK queries
 
@@ -441,7 +473,7 @@ The page vector is not stored; `keyword/titles.rs` rebuilds the one PGLite last 
 - `searchKeywordChunks` lets image chunks match, as both SQL engines do; the paging members keep text chunks only.
 - `where` compares a JSON number with a number through f64, where Postgres compares `numeric` exactly; numbers past
   2^53 can match differently.
-- `message_id` is blank when it is only ASCII `[[:space:]]`, as the SQL trims it; other Unicode spaces count as text.
+- `message_id` is blank when it is only `[[:space:]]` as PGLite reads it (U+0085, U+2003 and U+3000 count; U+00A0 does not), as the SQL trims it.
 - Lexemes of 2047 bytes or more are dropped from the vector, as in PG (`MAXSTRLEN`).
 - `searchTitles` trigger form: PGLite's trigger reads the timeline entries that exist when the page row is written;
   the store approximates that with the entries created no later than `updated_at`. A NULL timeline reads the lead

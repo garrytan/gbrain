@@ -6,10 +6,12 @@
  * - `forward`: the call crosses the owner socket as data and runs on the owner engine. Every member that takes only
  *   data is forwarded, executeRaw included (one statement, never a transaction).
  * - `refuse`: the member takes a callback that must run against the engine (a transaction body, a reserved
- *   connection, a schema lock). Transactions do not cross the socket, so the member rejects at once with
- *   `engine_capability_missing` and nothing runs. owner-ipc/whole-op.ts can send a whole operation that needs a
- *   transaction to run inside the owner, but no entry point calls it yet: a journaled write from a client (put_page,
- *   remember) stops at write admission, which opens a transaction, on this refusal with reason `transactions`.
+ *   connection, a schema lock, a store whose calls run inside a transaction: worktreeClaimStore and writerAdminStore, and
+ *   the managed-mode stores, whose answer is an object of functions).
+ *   Transactions do not cross the socket, so the member rejects at once with `engine_capability_missing` and nothing runs.
+ *   owner-ipc/whole-op.ts can send a whole operation that needs a transaction to run inside the owner, but no entry point
+ *   calls it yet: a journaled write from a client (put_page, remember) stops at write admission, which opens a transaction,
+ *   on this refusal with reason `transactions`.
  *
  * Before any of these, a client whose owner is a Rust engine (hello `kind: 'rust'`) checks the member's capability
  * class against the capabilities in the hello. A member the owner lacks (executeRaw without raw_sql, getPage without
@@ -29,8 +31,15 @@ import {
 
 export type OwnerIpcRoute = 'local' | 'forward' | 'refuse';
 
-const LOCAL: ReadonlySet<string> = new Set(['kind', 'capabilities', 'connect', 'disconnect', 'reconnect', 'registerBeforeDisconnect']);
-const REFUSE: ReadonlySet<string> = new Set(['transaction', 'transactionDirect', 'withReservedConnection', 'holdSchemaMigrationLock', 'keywordBoundedRead']);
+// withManagedPersistencePaused runs its callback on the caller's side and reaches the owner only through its two typed
+// members (pauseManagedPersistence, restoreManagedPersistence), which are forwarded.
+const LOCAL: ReadonlySet<string> = new Set(['kind', 'capabilities', 'connect', 'disconnect', 'reconnect', 'registerBeforeDisconnect',
+  'withManagedPersistencePaused']);
+const REFUSE: ReadonlySet<string> = new Set(['transaction', 'transactionDirect', 'withReservedConnection', 'holdSchemaMigrationLock', 'keywordBoundedRead',
+  'worktreeClaimStore', 'writerAdminStore',
+  // The managed-mode stores answer an object of functions that run on the owner's store: a function does not cross the
+  // socket, so a client refuses them by name instead of receiving an empty object (lane LM; managed mode runs in the owner).
+  'gitDurabilityStore', 'gitEffectStore', 'topologyStore', 'manualLinkStore', 'refreshStore', 'groupPublishStore']);
 
 export const OWNER_IPC_ROUTES: Readonly<Record<RustEngineMember, OwnerIpcRoute>> = Object.fromEntries(
   Object.keys(RUST_ENGINE_MEMBERS).map(member => [member, LOCAL.has(member) ? 'local' : REFUSE.has(member) ? 'refuse' : 'forward']),
@@ -55,32 +64,34 @@ export const OWNER_IPC_CALLBACK_KEYS: ReadonlySet<string> = new Set([
  */
 export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent',
-  'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countStaleChunks', 'countStaleFrontmatterKeyPages',
-  'countStalePagesForExtraction', 'countStaleTakes', 'countUnconsolidatedFacts', 'discoverOntologyDimensions',
-  'findAnomalies', 'findByTitleFuzzy', 'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages',
-  'findOntologyConflicts', 'findOrphanPages', 'findPages', 'findTrajectory', 'generatedPagesIn',
-  'getAdjacencyBoosts', 'getAllConfig', 'getAllSlugs', 'getBacklinkCounts', 'getBacklinks', 'getCalibrationCurve',
-  'getCalleesOf', 'getCallersOf', 'getChunkPage', 'getChunkReuseRows', 'getChunkWindows', 'getChunks',
-  'getChunksWithEmbeddings', 'getConfig', 'getConfigValues', 'getContentFlagsByPageIds',
-  'getContradictionCacheEntry', 'getDreamVerdict', 'getEdgesByChunk', 'getEffectiveDates', 'getEmbeddingsByChunkIds',
-  'getFactsHealth', 'getFile', 'getHealth', 'getIngestLog', 'getLastSeen', 'getLinks', 'getOnThisDay', 'getOntology',
-  'getPage', 'getPageSealState', 'getPageTimestamps', 'getRawData', 'getRecentSalience', 'getSalienceScores',
-  'getScorecard', 'getSince', 'getSource', 'getSourceStrictness', 'getStats', 'getTags', 'getTakeEmbeddings',
-  'getTimeline', 'getTimelineForDate', 'getUnverifiedExtractionPageIds', 'getVersions', 'hasSupersedeEdges',
+  'countEmbeddingHeldPages', 'countKeywordPages', 'countOnboardSignal', 'countPagesBy',
+  'countPendingProjectionPages', 'countStaleChunks', 'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction',
+  'countStaleTakes', 'countUnconsolidatedFacts', 'discoverOntologyDimensions', 'findAnomalies', 'findByTitleFuzzy',
+  'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages', 'findOntologyConflicts', 'findOrphanPages',
+  'findPages', 'findPagesByTitles', 'findTrajectory', 'generatedPagesIn', 'getAdjacencyBoosts', 'getAllConfig',
+  'getAllSlugs', 'getBacklinkCounts', 'getBacklinks', 'getCalibrationCurve', 'getCalleesOf', 'getCallersOf',
+  'getChunkPage', 'getChunkReuseRows', 'getChunkWindows', 'getChunks', 'getChunksWithEmbeddings', 'getConfig',
+  'getConfigValues', 'getContentFlagsByPageIds', 'getContradictionCacheEntry', 'getDreamVerdict', 'getEdgesByChunk',
+  'getEffectiveDates', 'getEmbeddingsByChunkIds', 'getFactsHealth', 'getFile', 'getHealth', 'getIngestLog',
+  'getLastSeen', 'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getPageTimestamps',
+  'getRawData', 'getRecentSalience', 'getSalienceScores', 'getScorecard', 'getSince', 'getSource',
+  'getSourceStrictness', 'getStats', 'getTags', 'getTakeEmbeddings', 'getTimeline', 'getTimelineForDate',
+  'getUnverifiedExtractionPageIds', 'getVersions', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages',
   'isFolderRestricted', 'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources',
   'listChunklessPagesWithContent', 'listConfigKeys', 'listCorpusSample', 'listEmbeddingStateRows',
   'listEnrichCandidates', 'listEntityKeyRows', 'listEvalCandidates', 'listEvalCaptureFailures', 'listFactsByEntity',
   'listFactsBySession', 'listFactsKeyset', 'listFactsSince', 'listFilesForPage', 'listIdentityDecisions',
-  'listLinkSources', 'listPages', 'listPrefixSampledPages', 'listRestrictedIdentityMembers', 'listSourceLocalPaths',
+  'listKnownNames', 'listLinkSources', 'listPages', 'listPrefixSampledPages', 'listRestrictedIdentityMembers', 'listSourceLocalPaths',
   'listStaleChunks', 'listStaleFrontmatterKeyPages', 'listStalePagesForExtraction', 'listStaleTakes',
   'listSupersessions', 'listTakes', 'livePageIdsAt', 'loadContradictionsTrend', 'pageCollapseFacts',
-  'pagesLinkingTo', 'readCycleLocks', 'readEmbeddingStateCounts', 'readLedgerSource', 'readLocalWriterRow',
-  'readManagedModeRows', 'readManifest', 'readPageSnapshot', 'readPageSnapshotsBatch', 'readPersistenceBrainId',
-  'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings', 'relationalChainHop', 'relationalFanout',
-  'resolveAliases', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths',
-  'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles',
-  'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
-  'traversePathsDetailed',
+  'pagesLinkingTo', 'projectionRebuildProgress', 'readCycleLocks', 'readEmbeddingStateCounts',
+  'readHeldCoverageRows', 'readLedgerSource', 'readLocalWriterRow', 'readManagedModeRows', 'readManifest',
+  'readPageSnapshot', 'readPageSnapshotsBatch', 'readPersistenceBrainId', 'readProjectionReadiness',
+  'readProjectionReadinessGeneration', 'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings',
+  'relationalChainHop', 'relationalFanout', 'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias',
+  'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordChunks',
+  'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles', 'searchVector', 'slugsEndingIn',
+  'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths', 'traversePathsDetailed',
 ]);
 
 /** The capability family a member belongs to, for the refusal's `reason`. */

@@ -178,7 +178,7 @@ const submit_job: Operation = {
   mutating: true,
   scope: 'admin',
   handler: async (ctx, p) => {
-    const name = typeof p.name === 'string' ? p.name.trim() : '';
+    let name = typeof p.name === 'string' ? p.name.trim() : '';
     let jobData = { ...((p.data as Record<string, unknown>) || {}) };
     const remoteSubmission = ctx.remote !== false ? await prepareRemoteJob(ctx, name, p.data) : undefined;
     if (remoteSubmission) jobData = remoteSubmission.data;
@@ -198,6 +198,8 @@ const submit_job: Operation = {
       translateAdmissionError(e);
     }
     if (ctx.dryRun) return { dry_run: true, action: 'submit_job', name };
+    const { APPROVED_PURGE_JOB } = await import('../minions/handlers/purge.ts');
+    if ((name === 'purge' || name === APPROVED_PURGE_JOB) && ctx.remote === false) ({ name, data: jobData } = await (await import('../persistence/purge-deleted.ts')).guardPurgeJob(ctx.engine, jobData));
 
     // Submit-side MCP guard: reject protected job names from untrusted callers
     // BEFORE we touch the DB. This is the first of the two security layers
@@ -303,8 +305,8 @@ async function emitNoWorkerNotice(ctx: OperationContext, queueName: string): Pro
     const { queueWorkerAlive, noWorkerNotice, runWaitingJobsFix } = await import('../minions/no-worker.ts');
     const alive = queueWorkerAlive(queueName);
     if (alive !== false) return;
-    const [row] = await ctx.engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM minion_jobs WHERE queue = $1 AND status = 'waiting'", [queueName]);
-    const waiting = Number(row?.n ?? 0);
+    const counts = await ctx.engine.countJobsByStatus({ queue: queueName, statuses: ['waiting'] });
+    const waiting = counts.reduce((total, row) => total + Number(row.count), 0);
     if (waiting === 0) return;
     let fix = runWaitingJobsFix(ctx.engine.kind, queueName);
     if (ctx.config) {
@@ -905,6 +907,8 @@ const replay_job: Operation = {
     const prior = await queue.getJob(p.id as number);
     if (!prior) throw jobNotFound('Job not found');
     await assertRemoteJobControl(ctx, prior, p.data_overrides);
+    const { APPROVED_PURGE_JOB } = await import('../minions/handlers/purge.ts');
+    if ((prior.name === 'purge' || prior.name === APPROVED_PURGE_JOB) && ctx.remote === false) await (await import('../persistence/purge-deleted.ts')).guardPurgeReplay(ctx.engine, prior, p.data_overrides as Record<string, unknown> | undefined);
     const job = await queue.replayJob(p.id as number, p.data_overrides as Record<string, unknown> | undefined);
     if (!job) throw jobStateError(p.id, `Job not found or not in terminal state: ${p.id}`, 'Only completed, failed or dead jobs can be replayed.');
     return { id: job.id, name: job.name, status: job.status, source_id: p.id };

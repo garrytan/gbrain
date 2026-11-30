@@ -18,6 +18,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { checkSourceRoutingHealth } from '../src/commands/doctor.ts';
+import { listAdoptedSkillPackSourceIds } from '../src/core/engine-sql/doctor-sources.ts';
+import { stubSourceMembers } from './helpers/source-members-stub.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -108,12 +110,16 @@ for (const backend of testBackends()) {
 
 describe('checkSourceRoutingHealth on a schema without shared skills', () => {
   test('keeps the zero-page warning', async () => {
+    const executeRaw = async (sql: string) => {
+      if (/shared_skill_packs/.test(sql)) throw Object.assign(new Error('relation "shared_skill_packs" does not exist'), { code: '42P01' });
+      if (/FROM pages/.test(sql)) return [{ n: '0' }];
+      return [];
+    };
     const preSharedSkills = {
-      executeRaw: async (sql: string) => {
-        if (/shared_skill_packs/.test(sql)) throw Object.assign(new Error('relation "shared_skill_packs" does not exist'), { code: '42P01' });
-        if (/FROM pages/.test(sql)) return [{ n: '0' }];
-        return [{ id: 'skills' }];
-      },
+      ...stubSourceMembers([{ id: 'skills' }]),
+      executeRaw,
+      // The adopted-pack read is a typed engine member; the SQL engines run this helper over executeRaw, so the stub does too.
+      listAdoptedSkillPackSourceIds: () => listAdoptedSkillPackSourceIds(executeRaw as never),
     } as unknown as BrainEngine;
     const r = await checkSourceRoutingHealth(preSharedSkills);
     expect(r.status).toBe('warn');

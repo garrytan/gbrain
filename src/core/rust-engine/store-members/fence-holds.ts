@@ -13,14 +13,28 @@
 import type { FenceHoldFileRow, FenceHoldKey, FenceHoldRow } from '../../engine-sql/fence-holds.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
-type StoredPage = { page: { deleted_at?: string | null; source_path?: string | null } } | null;
-
-/** The held rows of `kinds` in `sourceIds` (one owner with `ownerKey`), oldest first; `created_at` is `timestamptz::text`. */
-
 /** The held rows of `kinds` in `sourceIds` (one owner with `ownerKey`), oldest first; `created_at` is `timestamptz::text`. */
 export const listFenceHoldRows: StoreMember<[sourceIds: readonly string[], kinds: readonly string[], ownerKey?: string], FenceHoldRow[]> =
   async (brain, sourceIds, kinds, ownerKey) => storeCall({ member: 'listFenceHoldRows' },
     () => brain.listFenceHoldRows([...sourceIds], [...kinds], ownerKey ?? null));
+
+/** The page at `(sourceId, slug)` in any deleted state, or null. */
+type StoredPage = { page: { deleted_at?: string | null; source_path?: string | null } } | null;
+
+/** Whether `slug` is deleted (or gone) in `sourceId`. */
+export const readFenceOriginGone: StoreMember<[sourceId: string, slug: string], boolean> = async (brain, sourceId, slug) => {
+  const snapshot: StoredPage = await storeCall({ member: 'readFenceOriginGone', slug, sourceId },
+    () => brain.readPageSnapshot(slug, { sourceId, includeDeleted: true }));
+  return snapshot === null || snapshot.page.deleted_at != null;
+};
+
+/** The store's write is the generation key lock (see the module comment). */
+export const lockGenerationKey: StoreMember<[lockKey: string], void> = async () => {};
+
+/** Deletes the key's held row when it waits for a readable fence (see the module comment). */
+export const clearFenceHoldRows: StoreMember<[key: FenceHoldKey], void> = async (brain, key) => {
+  await storeCall({ member: 'clearFenceHoldRows', sourceId: key.sourceId }, () => brain.clearFenceHoldRows(key));
+};
 
 /** The live pages of `slugs` in `sourceIds`, with whether each records no file. */
 export const readFenceHoldFiles: StoreMember<[sourceIds: readonly string[], slugs: readonly string[]], FenceHoldFileRow[]> =

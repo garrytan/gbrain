@@ -12,6 +12,8 @@
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 
+export type { EngineRawRead } from './cli-reads-ops.ts';
+
 /**
  * The members of this file. Each replaced a statement run through the deadline-bound executeRaw, so
  * src/core/statement-deadline.ts keeps that bound on them (BOUNDED_TYPED_READS).

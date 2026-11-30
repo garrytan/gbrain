@@ -1,6 +1,6 @@
 //! Source precedence (agent-platform C3), the class of source a row came from, as
 //! `src/core/eligibility/precedence.ts` `precedenceSql` decides it in SQL. A label only: it never
-//! raises a trust tier. `readPageTrustRows` carries it.
+//! raises a trust tier. `readPageTrustRows` and the fact rows of `readRowTrustRows` carry it.
 //!
 //! The class is, in order:
 //! 1. `external` for a row in a guest source;
@@ -12,10 +12,13 @@
 //! 4. `chat` for the `conversations` and `conversations-owner` sources and the `meetings` and
 //!    `google` kinds;
 //! 5. `curated` for everything else.
+//!
+//! A fact's page is the live page at its `source_markdown_slug` in its source (`LEFT JOIN pages rp
+//! ON rp.source_id = r.source_id AND rp.slug = r.source_markdown_slug AND rp.deleted_at IS NULL`).
 
 use crate::error::Result;
 use crate::kv::KvRead;
-use crate::pages::PageRecord;
+use crate::pages::{PageRecord, read_page};
 use crate::sources::{SourceRecord, read_source};
 use crate::trust::TrustTier;
 use serde_json::Value;
@@ -102,4 +105,18 @@ pub(crate) fn precedence_of(
 pub(crate) fn page_precedence(read: &dyn KvRead, page: &PageRecord) -> Result<&'static str> {
     let source = read_source(read, &page.source_id)?;
     Ok(precedence_of(source.as_ref(), &page.source_id, Some(page)))
+}
+
+/// The class of a fact: its source, and the live page at its `source_markdown_slug` as the page.
+pub(crate) fn fact_precedence(
+    read: &dyn KvRead,
+    source_id: &str,
+    source_markdown_slug: Option<&str>,
+) -> Result<&'static str> {
+    let source = read_source(read, source_id)?;
+    let page = match source_markdown_slug {
+        Some(slug) => read_page(read, source_id, slug)?.filter(|p| p.deleted_at_us.is_none()),
+        None => None,
+    };
+    Ok(precedence_of(source.as_ref(), source_id, page.as_ref()))
 }

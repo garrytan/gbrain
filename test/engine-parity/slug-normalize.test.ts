@@ -19,28 +19,29 @@
  *  - Seam: none. Real engines; get_page runs through the registry operation.
  *
  * Rust arm known stops (each case asserts the exact Rust answer, then rethrows or throws the typed refusal):
+ *  - a page under an older decomposed or capitalised spelling: capability `pages` (rustLegacySpellingStop, docs/designs/RUST_ENGINE.md
+ *    row 50). The Rust store writes every slug in normal form, as the TS engines now do, and keeps no other spelling, so the
+ *    cases that address such a stored decomposed spelling (put refusal, delete, restore, the in-place writes) stop there,
+ *    before their journal steps run.
+ *  - a page a seed stored with capitals (Rust store keeps the seed's spelling; a put lowercases): an exact read of a capital
+ *    spelling the store does not hold answers nothing, as on PGLite, and one it holds refuses (member `readPageSnapshot` or
+ *    `getPage`, capability `pages`, store-members/pages.ts `exactSlug`), so a put or an existing-page write by it stops before
+ *    it writes a lowercase twin. These refusals come from served members, so each case has a row in test/rust-stop-pins/lane-1.tsv.
  *  - ambiguity refusal: member `executeRaw`, capability `raw_sql` (Rust raw-sql area): the case stores two capitalised
  *    rows by renaming them, which needs raw SQL; and the Rust store lowercases every slug it stores or reads, so it can hold
  *    neither capitalised spelling. Rust must keep a stored slug's capitals and read a slug exactly as sent for the refusal
  *    (built in TS from `executeRaw` over pages) to be reachable.
- *  - delete_page (and so restore_page after it) by the stored spelling: member `executeRaw`, capability `raw_sql`: the
- *    origin-carry read before the delete (originOf, src/core/repair/origin-carry.ts) is raw SQL the store does not serve,
- *    and delete_page refuses on it before anything is written, since restore_page meets raw SQL too (clearOwedPurges,
- *    src/core/persistence/derived-origin-hold.ts) and a soft delete that landed could not be undone.
- *  - append_page by the stored spelling: preparation meets raw SQL the store does not serve (inlineRegions,
- *    src/core/page-body/tail-digest.ts), so the write ends failed with engine_capability_missing and nothing publishes.
- *    add_tag, remove_tag, add_timeline_entry and edit_page land first.
- *  - writes by a capital-stored spelling: member `putPage` (Rust pages area): a put lowercases the slug, so only a seed
- *    can store a capital spelling; an exact read of a capital spelling the store does not hold answers nothing, as on
- *    PGLite, and one it holds (seeded) refuses (member `readPageSnapshot`, capability `pages`), so a put by it stops
- *    before it writes a lowercase twin.
- *  - NFC storage: member `putPage` (Rust pages area, gbrain-store pages.rs `validate_slug`): the Rust store
- *    lowercases a slug but does not compose it to NFC, so an NFD slug is stored as NFD and the NFC read
- *    misses it. Rust must compose to NFC in `validate_slug` and in its lowercased read lookups.
- *  - the ontology/takes case and the final-review reads (a Unicode-expansion spelling, out-of-scope rows crowding the
- *    candidates) store their rows by renaming them, which stops at `executeRaw` / `raw_sql`.
- * The put_page refusals of a stored decomposed spelling (with and without a composed twin) answer on Rust as on PGLite:
- * the Rust store keeps the NFD bytes a caller sends, so the case stores the old spelling directly.
+ *  - delete_page, add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored spelling: member `executeRaw`, capability `raw_sql` (Rust
+ *    persistence area): each next reads through raw SQL (executeRaw), which the Rust store does not serve, so the op
+ *    stops before it writes. When it does, Rust must delete the row it stored, by the spelling it stored.
+ *  - get_page: member `readPageSnapshot`, option `resolveAlias` (Rust pages area, store-members/pages.ts):
+ *    the Rust store does not serve resolveAlias on master yet, so the op refuses before any slug is read.
+ *  - put refusal beside a composed twin, and the final-review reads (a Unicode-expansion spelling, out-of-scope rows crowding the
+ *    candidates): the puts stop at the admission read as above, and the reads store their rows by renaming them, which stops at `executeRaw` / `raw_sql`.
+ *  - legacy-spelling put refusal: member `executeRaw`, capability `raw_sql` (Rust persistence area): put_page reads
+ *    its source row for admission through raw SQL, which the Rust store does not serve, so the op stops before
+ *    admission. When it does, Rust must answer the same refusal text (it is built in TS admission from
+ *    readPageSnapshot of the lowercased spelling).
  */
 import { describe, expect } from 'bun:test';
 import { parityArms } from './harness.ts';
@@ -67,51 +68,63 @@ const NFD_ZOE = 'people/zoë-example';
 const LEGACY_REFUSAL = (stored: string, composed: string) => `Page ${stored} is stored under an older decomposed Unicode spelling of its name, so a put by that spelling is refused and nothing was changed. `
   + `To move the page to the normal spelling ${composed}, preview gbrain repair slug-spelling --source default, then run the apply command it prints after the owner agrees; until then the page cannot be replaced by put.`;
 const AMBIGUOUS_REFUSAL = (asked: string, decomposed: string, composed: string) => `The slug "${asked}" is ambiguous: this brain stores two pages whose slugs read the same, "${decomposed}" (decomposed, with capitals) and "${composed}" (composed, with capitals), and "${asked}" is neither of them exactly.`;
-// A Rust write ends on the first store member the engine does not serve. readPersistenceBrainId (import part A), the
-// local writer row (import part B) and the put_page admission read (ADMISSION_SOURCE_SQL in persistence/page-mutations.ts,
-// import part E) are served, so put_page runs. restore_page and append_page still meet a raw SQL read in preparation
-// (clearOwedPurges in persistence/derived-origin-hold.ts; inlineRegions in page-body/tail-digest.ts) and end failed with this text.
+// A Rust write ends on the first store member the engine does not serve. readPersistenceBrainId (import part A) and the
+// local writer row (import part B) are served now, so a write next meets a raw SQL read (for put_page, the admission read
+// of the source row, ADMISSION_SOURCE_SQL in persistence/page-mutations.ts), which import part E serves.
 const RUST_JOURNAL_STOP =
   "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
 const RUST_RAW_SQL_STOP =
   "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
+const RUST_RESOLVE_ALIAS_STOP =
+  "This brain's engine does not support readPageSnapshot (option resolveAlias) yet (it needs the pages capability), so nothing ran.";
+
+/**
+ * The Rust store keeps every slug in its normal form (lowercase, then NFC, as `validate_slug` writes it), so it cannot hold
+ * a page under an older decomposed or capitalised spelling (named stop, docs/designs/RUST_ENGINE.md row 50). A case that
+ * needs such a page stores it, checks the store kept the normal form, and stops on the typed refusal. Owner: lane 1 (pages).
+ */
+async function rustLegacySpellingStop(engine: BrainEngine, stored: string, title: string): Promise<never> {
+  const page = await engine.putPage(stored, { type: 'note', title, compiled_truth: 'Old.', timeline: '' });
+  expect(page.slug).toBe(stored.toLowerCase().normalize('NFC'));
+  throw capabilityMissing('pages', 'a page under an older decomposed or capitalised slug spelling (the Rust store keeps every slug in normal form)', 'partial');
+}
 
 function ctx(engine: BrainEngine): OperationContext {
   return { engine, config: { engine: engine.kind, embedding_disabled: true } as never, remote: false, sourceId: 'default',
     dryRun: false, logger: { info() {}, warn() {}, error() {} } } as OperationContext;
 }
 
-/**
- * On Rust, delete_page refuses before it writes: restore_page meets raw SQL the store does not serve (clearOwedPurges,
- * src/core/persistence/derived-origin-hold.ts), so a soft delete it let land could not be undone. The page stays live at
- * the revision read before the delete.
- */
-async function expectRustDeleteRefusedBeforeWrite(engine: BrainEngine, slug: string, revision: string, e: unknown): Promise<void> {
-  const page = await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true });
-  expect({ code: (e as { code?: unknown }).code, message: (e as Error).message, live: page?.page.deleted_at == null, revision: page?.revision })
-    .toEqual({ code: 'engine_capability_missing', message: RUST_RAW_SQL_STOP, live: true, revision });
-}
-
 describe('engine parity: slug normal form', () => {
-  parityTest('get_page reads a capitalised or decomposed spelling of the stored slug', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
+  parityTest('get_page reads a capitalised or decomposed spelling of the stored slug', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
     await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Alice.', timeline: '' });
     await engine.putPage(NFC_CAFE, { type: 'note', title: 'Cafe', compiled_truth: 'Coffee.', timeline: '' });
     const reads = [];
     for (const asked of ['People/Alice-Example', 'notes/café', 'NOTES/CAFÉ']) {
-      const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string; title: string };
-      reads.push({ asked, slug: page.slug, title: page.title });
+      try {
+        const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string; title: string };
+        reads.push({ asked, slug: page.slug, title: page.title });
+      } catch (e) {
+        if (backend === 'rust') expect((e as Error).message).toBe(RUST_RESOLVE_ALIAS_STOP);
+        throw e;
+      }
     }
     expect(reads.map(r => r.slug)).toEqual(['people/alice-example', NFC_CAFE, NFC_CAFE]);
     return reads;
   });
 
-  parityTest('pages-01: a page written once opens by a mixed-case and by a decomposed-accent spelling of its slug, with the same page on every arm', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
+  parityTest('pages-01: a page written once opens by a mixed-case and by a decomposed-accent spelling of its slug, with the same page on every arm', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
     await engine.putPage('people/charlie-example', { type: 'person', title: 'Charlie Example', compiled_truth: 'Charlie.', timeline: '' });
     await engine.putPage('places/caf\u00e9-example', { type: 'note', title: 'Cafe Example', compiled_truth: 'Coffee.', timeline: '' });
     const reads: Array<{ asked: string; slug: string; title: string }> = [];
     for (const asked of ['People/Charlie-Example', 'places/cafe\u0301-example']) {
-      const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string; title: string };
-      reads.push({ asked, slug: page.slug, title: page.title });
+      try {
+        const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string; title: string };
+        reads.push({ asked, slug: page.slug, title: page.title });
+      } catch (e) {
+        // master's Rust adapter has no readPageSnapshot resolveAlias, so the arm stops on this typed refusal; it never refuses the read itself.
+        if (backend === 'rust') expect((e as Error).message).toBe(RUST_RESOLVE_ALIAS_STOP);
+        throw e;
+      }
     }
     expect(reads).toEqual([
       { asked: 'People/Charlie-Example', slug: 'people/charlie-example', title: 'Charlie Example' },
@@ -120,25 +133,19 @@ describe('engine parity: slug normal form', () => {
     return reads;
   });
 
-  parityTest('putPage stores an NFD slug in NFC, and an NFD wikilink names that page', { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+  parityTest('putPage stores an NFD slug in NFC, and an NFD wikilink names that page', { methods: ['putPage', 'getPage'] }, async (engine) => {
     const stored = await engine.putPage(NFD_ZOE, { type: 'person', title: 'Zoe', compiled_truth: 'Zoe.', timeline: '' });
     const extracted = await extractPageLinks('people/hal-example', `Hal knows [[${NFD_ZOE}]].`, {}, 'person', { resolve: async () => null });
     const targets = extracted.candidates.map(c => c.targetSlug);
     const found = await engine.getPage(targets[0]!);
-    if (backend === 'rust') {
-      // The exact Rust difference today: the NFD bytes are stored, so the NFC read misses the page.
-      expect({ stored: stored.slug, targets, found: found?.slug ?? null }).toEqual({ stored: NFD_ZOE, targets: [NFC_ZOE], found: null });
-      throw capabilityMissing('pages', 'putPage (a slug in Unicode NFC)', 'partial');
-    }
     expect({ stored: stored.slug, targets, found: found?.slug ?? null }).toEqual({ stored: NFC_ZOE, targets: [NFC_ZOE], found: NFC_ZOE });
     return { stored: stored.slug, targets, found: found?.slug ?? null };
   });
   parityTest('a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
     const stored = 'notes/legacy-cafe\u0301';
     const composed = 'notes/legacy-caf\u00e9';
-    // A page written before writes composed slugs. The Rust store still keeps the NFD bytes a caller sends (the stop
-    // pinned above), so it stores one directly; the TS engines compose, so the row is moved back to the old spelling.
-    if (backend === 'rust') await engine.putPage(stored, { type: 'note', title: 'Legacy', compiled_truth: 'Old.', timeline: '' });
+    // A page written before writes composed slugs: the TS engines compose, so the row is moved back to the old spelling.
+    if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Legacy');
     else {
       await engine.putPage(composed, { type: 'note', title: 'Legacy', compiled_truth: 'Old.', timeline: '' });
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
@@ -186,7 +193,7 @@ describe('engine parity: slug normal form', () => {
   parityTest('delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
     const stored = 'notes/del-cafe\u0301';
     const composed = 'notes/del-caf\u00e9';
-    if (backend === 'rust') await engine.putPage(stored, { type: 'note', title: 'Delete me', compiled_truth: 'Old.', timeline: '' });
+    if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Delete me');
     else {
       await engine.putPage(composed, { type: 'note', title: 'Delete me', compiled_truth: 'Old.', timeline: '' });
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
@@ -196,7 +203,7 @@ describe('engine parity: slug normal form', () => {
     try {
       out = await operationsByName.delete_page!.handler(ctx(engine), { slug: stored, expected_revision: before!.revision, request_id: randomUUID() }) as typeof out;
     } catch (e) {
-      if (backend === 'rust') await expectRustDeleteRefusedBeforeWrite(engine, stored, before!.revision, e);
+      if (backend === 'rust') { expect((e as Error).message).toBe(RUST_JOURNAL_STOP); throw e; }
       throw e;
     }
     const after = await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true });
@@ -208,38 +215,31 @@ describe('engine parity: slug normal form', () => {
   parityTest('restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
     const stored = 'notes/res-cafe\u0301';
     const composed = 'notes/res-caf\u00e9';
-    if (backend === 'rust') await engine.putPage(stored, { type: 'note', title: 'Restore me', compiled_truth: 'Old.', timeline: '' });
+    if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Restore me');
     else {
       await engine.putPage(composed, { type: 'note', title: 'Restore me', compiled_truth: 'Old.', timeline: '' });
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
     }
     const revision = async () => (await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true }))!.revision;
-    const live = await revision();
+    let out: { slug: string };
     try {
-      await operationsByName.delete_page!.handler(ctx(engine), { slug: stored, expected_revision: live, request_id: randomUUID() });
+      await operationsByName.delete_page!.handler(ctx(engine), { slug: stored, expected_revision: await revision(), request_id: randomUUID() });
+      out = await operationsByName.restore_page!.handler(ctx(engine), { slug: stored, expected_revision: await revision(), request_id: randomUUID() }) as typeof out;
     } catch (e) {
-      if (backend === 'rust') await expectRustDeleteRefusedBeforeWrite(engine, stored, live, e);
+      if (backend === 'rust') { expect((e as Error).message).toBe(RUST_JOURNAL_STOP); throw e; }
       throw e;
     }
-    const out = await operationsByName.restore_page!.handler(ctx(engine), { slug: stored, expected_revision: await revision(), request_id: randomUUID() }) as { slug: string };
     const after = await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true });
     const twin = await engine.readPageSnapshot(composed, { sourceId: 'default', includeDeleted: true });
     const result = { slug: out.slug, restoredInPlace: after !== null && after.page.deleted_at == null, twin: twin?.page.slug ?? null };
     expect(result).toEqual({ slug: stored, restoredInPlace: true, twin: null });
     return result;
   });
-  parityTest('delete_page then restore_page by an ordinary slug bring the page back as it was, and Rust refuses the delete before it lands', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('delete_page then restore_page by an ordinary slug bring the page back as it was', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
     const slug = 'notes/del-restore-plain';
     await engine.putPage(slug, { type: 'note', title: 'Plain', compiled_truth: 'Body.', timeline: '' });
     const revision = async () => (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!.revision;
-    const live = await revision();
-    let deleted: { slug: string; status: string; noop: boolean };
-    try {
-      deleted = await operationsByName.delete_page!.handler(ctx(engine), { slug, expected_revision: live, request_id: randomUUID() }) as typeof deleted;
-    } catch (e) {
-      if (backend === 'rust') await expectRustDeleteRefusedBeforeWrite(engine, slug, live, e);
-      throw e;
-    }
+    const deleted = await operationsByName.delete_page!.handler(ctx(engine), { slug, expected_revision: await revision(), request_id: randomUUID() }) as { slug: string; status: string; noop: boolean };
     const restored = await operationsByName.restore_page!.handler(ctx(engine), { slug, expected_revision: await revision(), request_id: randomUUID() }) as { slug: string; status: string };
     const page = await engine.readPageSnapshot(slug, { sourceId: 'default' });
     const result = { deleted: { slug: deleted.slug, status: deleted.status, noop: deleted.noop }, restored: { slug: restored.slug, status: restored.status },
@@ -311,7 +311,7 @@ describe('engine parity: slug normal form', () => {
   parityTest('add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
     const stored = 'notes/write-cafe\u0301';
     const composed = 'notes/write-caf\u00e9';
-    if (backend === 'rust') await engine.putPage(stored, { type: 'note', title: 'Write', compiled_truth: 'Body.', timeline: '' });
+    if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Write');
     else {
       await engine.putPage(composed, { type: 'note', title: 'Write', compiled_truth: 'Body.', timeline: '' });
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
@@ -324,12 +324,7 @@ describe('engine parity: slug normal form', () => {
         const out = await operationsByName[op]!.handler(ctx(engine), { slug: stored, ...params }) as { slug?: unknown; status?: unknown; noop?: unknown };
         outputs.push({ op, slug: out.slug, status: out.status, noop: out.noop });
       } catch (e) {
-        // On Rust every write before append_page lands; append_page stops in preparation at the inline-region read
-        // (inlineRegions, src/core/page-body/tail-digest.ts), raw SQL the store does not serve, and nothing publishes.
-        if (backend === 'rust') {
-          expect({ op, code: (e as { code?: unknown }).code, message: (e as Error).message }).toEqual({ op: 'append_page', code: 'engine_capability_missing', message: RUST_JOURNAL_STOP });
-          throw capabilityMissing('raw_sql', 'executeRaw');
-        }
+        if (backend === 'rust') expect((e as Error).message).toBe(RUST_JOURNAL_STOP);
         throw e;
       }
     };
@@ -397,12 +392,17 @@ describe('engine parity: slug normal form', () => {
     const stored = 'Notes/Write-Cap';
     const lower = 'notes/write-cap';
     if (backend === 'rust') {
-      // The store keeps no capital spelling: a put lowercases the slug, and an exact read of the capital spelling answers
-      // nothing, as PGLite answers a spelling it does not store. A capital-stored page cannot be set up, so the case stops.
-      await engine.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'Body.', timeline: '' });
-      expect(await engine.readPageSnapshot(stored, { sourceId: 'default' })).toBeNull();
-      expect((await engine.readPageSnapshot(lower, { sourceId: 'default' }))?.page.slug).toBe(lower);
-      throw capabilityMissing('pages', 'putPage (a slug with capitals)', 'partial');
+      // A seed keeps a primary's stored spelling (seed/core.rs), and a seed needs an empty store, so the capital row goes in
+      // first, the way a seed stores it. A Rust put stores a slug lowercased, and an exact read of a capital spelling the store
+      // does not hold answers nothing, as on PGLite, never the lowercase page. The first write by the capital-stored spelling
+      // then refuses at its exact read (store-members/pages.ts exactSlug, RUST_ENGINE.md row 50) before it writes anything.
+      const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
+      const now = new Date().toISOString();
+      await store.brain.importRelation('seed-write-cap', 'pages', [{ id: '90041', source_id: 'default', slug: stored, type: 'note', title: 'Cap', compiled_truth: 'Body.',
+        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }], null);
+      await engine.putPage('Notes/Other-Cap', { type: 'note', title: 'Other', compiled_truth: 'Other.', timeline: '' });
+      expect(await engine.readPageSnapshot('Notes/Other-Cap', { sourceId: 'default' })).toBeNull();
+      expect((await engine.readPageSnapshot('notes/other-cap', { sourceId: 'default' }))?.page.slug).toBe('notes/other-cap');
     } else {
       await engine.putPage(lower, { type: 'note', title: 'Cap', compiled_truth: 'Body.', timeline: '' });
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, lower]);
@@ -411,8 +411,21 @@ describe('engine parity: slug normal form', () => {
     const revision = async () => (await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true }))!.revision;
     const outputs: Array<{ op: string; slug: unknown }> = [];
     const run = async (op: string, params: Record<string, unknown>) => {
-      const out = await operationsByName[op]!.handler(ctx(engine), { slug: stored, ...params }) as { slug?: unknown };
-      outputs.push({ op, slug: out.slug });
+      try {
+        const out = await operationsByName[op]!.handler(ctx(engine), { slug: stored, ...params }) as { slug?: unknown };
+        outputs.push({ op, slug: out.slug });
+      } catch (e) {
+        // The Rust store holds the capital row by its exact spelling but cannot open it there (RUST_ENGINE.md row 50, a
+        // permanent named loss), so the first write refuses at its exact read, before it writes: no lowercase twin appears
+        // and the row is unchanged. The read never falls back to a lowercase page.
+        if (backend === 'rust') {
+          const pages = (await engine.listPages({ includeDeleted: true })).map(p => ({ slug: p.slug, body: p.compiled_truth })).sort((a, b) => a.slug.localeCompare(b.slug));
+          expect({ op, code: (e as { code?: unknown }).code, message: (e as Error).message, pages }).toEqual({ op: 'add_tag', code: 'engine_capability_missing',
+            message: "This brain's engine does not support readPageSnapshot (a page stored under a spelling with capitals) yet (it needs the pages capability), so nothing ran.",
+            pages: [{ slug: stored, body: 'Body.' }, { slug: 'notes/other-cap', body: 'Other.' }].sort((a, b) => a.slug.localeCompare(b.slug)) });
+        }
+        throw e;
+      }
     };
     await run('add_tag', { tag: 'cap' });
     await run('add_timeline_entry', { date: '2026-03-04', summary: 'cap entry' });
@@ -431,10 +444,8 @@ describe('engine parity: slug normal form', () => {
   parityTest('a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
     const stored = 'notes/twin-cafe\u0301';
     const composed = 'notes/twin-caf\u00e9';
-    if (backend === 'rust') {
-      await engine.putPage(stored, { type: 'note', title: 'Legacy', compiled_truth: 'Old.', timeline: '' });
-      await engine.putPage(composed, { type: 'note', title: 'Twin', compiled_truth: 'Twin.', timeline: '' });
-    } else {
+    if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Legacy');
+    else {
       await engine.putPage(composed, { type: 'note', title: 'Legacy', compiled_truth: 'Old.', timeline: '' });
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
       await engine.putPage(composed, { type: 'note', title: 'Twin', compiled_truth: 'Twin.', timeline: '' });

@@ -90,6 +90,7 @@ import { formatEntityResult, markEntityMiss } from './entity-format.ts';
 import { applyCliOpNotices, captureCapacityNotices, captureOpNotice, captureRetrievalNotices, retrievalIncompleteLine, withExplainTargetJson, withRoutedDegradedStamp } from './op-notices.ts';
 import { admitAcrossCliCalls } from '../core/notice-ledger.ts';
 import { searchTimingsDocument, searchTimingsLine, timeCliPhase } from './search-timings.ts';
+import { AMBIENT_FREE_SCOPE_OPS, ambientFreeThinClientScope, knownNamesRemoteError, memberReadBesideServe, takeExplicitSource } from './known-names-cli.ts';
 
 // db-availability loop: best-effort brain-id for the GBRAIN_DB_ACCESS marker,
 // so a MOUNT's DB failure reads as `brain=<id>` instead of masquerading as a
@@ -447,7 +448,8 @@ async function main() {
     const timeoutMs = isDiagnose ? 60_000 : 10_000;
     let engine: BrainEngine;
     try {
-      engine = await withTimeout(connectEngine(), timeoutMs, `${label}: connect`);
+      // The dashboard and diagnose only read: a missing or moved Rust store is refused, never created.
+      engine = await withTimeout(connectEngine({ readOnly: true }), timeoutMs, `${label}: connect`);
     } catch (e) {
       if (e instanceof OperationTimeoutError) { console.error(`${e.label} timed out.`); process.exit(124); }
       throw e;
@@ -633,6 +635,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   } catch (e: unknown) {
     exitCliError(e, command);
   }
+  takeExplicitSource(op, params); // G8: --source travels as source_id, so ambient routing never narrows known_names
 
   // The live PGLite owner exposes canonical operations over a dedicated
   // local socket. Delegate before opening a competing engine connection.
@@ -644,8 +647,11 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     }, formatResult)) return;
   }
 
+  const busy = await memberReadBesideServe(op.name, cliOpts.as, cfgPre, cliOpts.brain); if (busy) exitCliError(busy, command); // G8: a member read is not the serve's owner answer
   // No live serve owns the selected brain; connect through the normal lock path.
-  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read' }));
+  // A read never creates a Rust store (a moved or missing store is refused, src/core/engine-connect.ts); `stats` reads too.
+  const readOnly = op.scope === 'read' || READ_ONLY_COMMANDS.has(command);
+  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read', readOnly }));
   // #2084: the teardown contract (bounded drain of every background-work sink,
   // bounded disconnect, computed-deadline backstop) lives in finishCliTeardown
   // — see src/core/cli-force-exit.ts for the full design. The hard-deadline
@@ -844,6 +850,7 @@ async function runThinClientRouted(
       signal: sigintController.signal,
       ...(op.mutating ? { writeWaitMs: currentCliWriteWait().waitMs } : {}), ...(cliOpts.room !== undefined ? { meta: { room: cliOpts.room } } : {}),
     }).catch(async (e: unknown) => { // large pages: a page too big for one response is paged to its end, verified, then printed
+      if (op.name === 'known_names') throw await knownNamesRemoteError(cfg, e, timeoutMs);
       if (op.name !== 'get_page') throw e;
       const { printPagedPage, remoteErrorCode, wantsWholePage } = await import('./page-render.ts');
       if (remoteErrorCode(e) !== 'page_too_large_for_inline' || !wantsWholePage(params)) throw e;
@@ -1282,6 +1289,7 @@ export function applyThinClientSourceScope(
   delete params.source; // never a wire param on these ops — don't leak it
   // Explicit per-call scope already on the wire wins over ambient tiers.
   if (params.source_id !== undefined || params.all_sources === true) return null;
+  if (AMBIENT_FREE_SCOPE_OPS.has(op.name)) return ambientFreeThinClientScope(params, explicit, cwd); // G8: never the ambient binding
   const resolved = resolveSourceIdEngineFree(explicit, cwd);
   if (!resolved) return null;
   if (!('source_id' in op.params) || NON_SCOPE_SOURCE_ID_OPS.has(op.name)) {
@@ -1622,6 +1630,7 @@ export function formatResult(
       return tags.length > 0 ? tags.join(', ') + '\n' : 'No tags.\n';
     }
     case 'find_pages': return formatFindPages(result);
+    case 'at_risk': return `${(result as { text?: string }).text ?? ''}\n`;
     case 'learned_keep':
     case 'learned_undo': return require('../core/learning/decide.ts').formatDecisions(result);
     case 'learned': return (result as { stats?: unknown }).stats ? require('../core/learning/stats.ts').formatLearnedStats((result as { stats: unknown }).stats) : require('../core/learning/read.ts').formatLearned(result);
@@ -2300,7 +2309,8 @@ async function runReadOnlyTimeoutDispatch(command: string, args: string[]): Prom
     const label = `gbrain ${command}`;
     let engine: BrainEngine;
     try {
-      engine = await withTimeout(connectEngine({ oneShotRead: command === 'search' || args[0] === 'list' || args[0] === undefined }), readOnlyTimeoutMs, `${label}: connect`);
+      // Only read-only commands reach this path: a missing or moved Rust store is refused, never created.
+      engine = await withTimeout(connectEngine({ oneShotRead: command === 'search' || args[0] === 'list' || args[0] === undefined, readOnly: true }), readOnlyTimeoutMs, `${label}: connect`);
     } catch (e) {
       if (e instanceof OperationTimeoutError) {
         const hint = userTimeoutMs ? '' : ` (default ${e.ms}ms; pass --timeout=Ns to override)`;
@@ -2525,7 +2535,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
     // A one-shot `recall` only reads the brain (its --since-last-run cursor is a file); --watch polls for minutes.
     let oneShotRead = false;
     if (command === 'recall') oneShotRead = !args.includes('--watch');
-    engine = await connectEngine({ probeOnly: findCliCommand(command)?.startup === 'observational' || (command === 'jobs' && args[0] === 'supervisor' && args[1] === 'status'), oneShotRead });
+    engine = await connectEngine({ probeOnly: findCliCommand(command)?.startup === 'observational' || (command === 'jobs' && args[0] === 'supervisor' && args[1] === 'status'), oneShotRead, readOnly: oneShotRead || READ_ONLY_COMMANDS.has(command) || findCliCommand(command)?.read_only === true });
   } catch (serveConnectError) {
     if (command === 'wakeshift' && args[0] === 'emit') return await (await import('../commands/wakeshift.ts')).reportEmitConnectFailure(args.slice(1), serveConnectError, dbMarkerBrainId());
     if (command === 'jobs' && args[0] === 'child-readiness') {
@@ -2672,6 +2682,9 @@ let activeBrainId: string = 'host';
 /** The command main() dispatched; connectEngine's thin-client refusal names it. */
 let dispatchedCommand = '';
 
+/** CLI commands that only read the brain: on a Rust brain whose store is missing or moved they refuse, never create it. */
+const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set(['status', 'stats', 'get', 'search', 'query', 'list']);
+
 /**
  * Connect to a mounted brain (brain axis, non-host). Routes through
  * BrainRegistry so:
@@ -2739,7 +2752,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
     refuseThinClient(dispatchedCommand, config.remote_mcp!.mcp_url);
   }
   // The throw-only connect (src/core/engine-connect.ts) behind the CLI's exits.
-  return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, opts));
+  return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, { ...opts, command: opts?.command ?? (dispatchedCommand || undefined) }));
 }
 
 /** Startup after the probe-only connect: migrations, retired-marker cleanup, DB-plane config merge. Mounts: none. */

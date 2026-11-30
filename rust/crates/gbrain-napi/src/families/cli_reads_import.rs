@@ -48,7 +48,17 @@ impl Brain {
         self.run(env, move |s| s.read_guest_source_row(&source_id))
     }
 
-    /// `listGuestSourceIds(sourceIds)`: the ids whose source config says guest.
+    /// `hasGuestSourceRow(sourceId)`: whether the source has a guest row.
+    #[napi]
+    pub fn has_guest_source_row<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.has_guest_source_row(&source_id))
+    }
+
+    /// `listGuestSourceIds(sourceIds)`: the ids of guest sources (config says guest, or a guest row).
     #[napi]
     pub fn list_guest_source_ids<'env>(
         &self,
@@ -67,27 +77,6 @@ impl Brain {
     #[napi]
     pub fn has_guest_source<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.has_guest_source())
-    }
-
-    /// `hasExtractedEvents(sourceId, pageId)`: a boolean.
-    #[napi]
-    pub fn has_extracted_events<'env>(
-        &self,
-        env: &'env Env,
-        source_id: String,
-        page_id: i64,
-    ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.has_extracted_events(&source_id, page_id))
-    }
-
-    /// `pageAwaitsRederive(pageId)`: resolves whether a purge marked the page in `needs_rederive`.
-    #[napi]
-    pub fn page_awaits_rederive<'env>(
-        &self,
-        env: &'env Env,
-        page_id: i64,
-    ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.page_awaits_rederive(page_id))
     }
 
     /// `readPageTrustRows({ ids?, keys?, includeDeleted? })`: one trust row per page found.

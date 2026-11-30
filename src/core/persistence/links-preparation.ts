@@ -1,6 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
-import { hasCapability } from '../engine-capabilities.ts';
 import type { ParsedPage } from '../import-file.ts';
 import { buildBasenameIndex, extractPageLinks, isGlobalBasenameEnabled, makeResolver, type ExtractPageLinksOptions,
   type PageLinksResult } from '../link-extraction.ts';
@@ -24,72 +23,31 @@ const raced = (error: unknown): null => {
   throw error;
 };
 
-/** The slug aliases a page links through kept moving on every read during preparation: nothing was written; retry the write. */
-export class SlugAliasesRaced extends Error {
-  constructor(sourceId: string) {
-    super(`The slug aliases of source ${sourceId} changed on every read during link preparation, so nothing was written; retry the write.`);
-    this.name = 'SlugAliasesRaced';
-  }
-}
-
-const ALIAS_READS = 4;
-
-/**
- * The targets that name an old slug of a renamed page, mapped to the page's current slug: a `slug_aliases` row of the
- * source whose alias is not itself a live page of the source and whose canonical slug is. Two typed reads, so every
- * engine serves it: the source's alias rows (listSlugAliases), then which of the slugs they name are live pages of the
- * source (listLinkEndpointPages, whose rows for other sources are dropped). A brain without the alias table has none.
- * The two reads are not one snapshot: a rename between them pairs an old alias row with the new live set and would
- * link the wrong page. So the alias rows are read again after the live-page read; when they moved the pair is read
- * again, up to ALIAS_READS times. When they still move, preparation refuses with SlugAliasesRaced and writes nothing;
- * a retry of the write reads the aliases again. Dropping the aliases instead would link every aliased target as written
- * (a slug no page holds), and the replacement would delete a stable alias's existing link.
- */
 async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: string[]): Promise<Map<string, string>> {
   if (!targets.length) return new Map();
-  const wanted = new Set(targets);
-  const readHits = async () => (await engine.listSlugAliases(sourceId)).filter(row => wanted.has(row.alias_slug))
-    .map(row => ({ alias_slug: row.alias_slug, canonical_slug: row.canonical_slug }));
-  const same = (a: { alias_slug: string; canonical_slug: string }[], b: typeof a) =>
-    JSON.stringify(a.map(row => [row.alias_slug, row.canonical_slug]).sort()) === JSON.stringify(b.map(row => [row.alias_slug, row.canonical_slug]).sort());
-  let hits: { alias_slug: string; canonical_slug: string }[];
   try {
-    hits = await readHits();
+    const rows = await engine.readLiveSlugAliases(sourceId, targets);
+    return new Map(rows.map(row => [row.alias_slug, row.canonical_slug]));
   } catch (error) {
     if (isMissingSchemaObject(error, 'table', 'slug_aliases')) return new Map();
     throw error;
   }
-  for (let attempt = 0; attempt < ALIAS_READS; attempt++) {
-    if (!hits.length) return new Map();
-    const slugs = [...new Set(hits.flatMap(row => [row.alias_slug, row.canonical_slug]))];
-    const live = new Set((await engine.listLinkEndpointPages(sourceId, slugs, [])).filter(page => page.source_id === sourceId).map(page => page.slug));
-    const again = await readHits();
-    if (same(hits, again)) {
-      return new Map(hits.filter(row => !live.has(row.alias_slug) && live.has(row.canonical_slug)).map(row => [row.alias_slug, row.canonical_slug]));
-    }
-    hits = again;
-  }
-  throw new SlugAliasesRaced(sourceId);
 }
 
 interface SourceSlugIndex { count: number; hash: bigint; maxId: number; index: Map<string, string[]> }
 const sourceSlugIndexes = new WeakMap<BrainEngine, Map<string, Promise<SourceSlugIndex | null>>>();
-const SLUG_FINGERPRINT = 'count(*)::int AS n, coalesce(sum(hashtextextended(slug, 0)), 0)::text AS h, coalesce(max(id), 0)::int AS m';
-
 async function refreshSourceSlugIndex(engine: BrainEngine, sourceId: string, state: SourceSlugIndex | null): Promise<SourceSlugIndex> {
   if (state) {
-    const [probe] = await engine.executeRaw<{ n: number; h: string; m: number; added: string[]; added_h: string }>(`SELECT ${SLUG_FINGERPRINT},
-      coalesce(array_agg(slug) FILTER (WHERE id > $2), '{}') AS added, coalesce(sum(hashtextextended(slug, 0)) FILTER (WHERE id > $2), 0)::text AS added_h
-      FROM pages WHERE source_id=$1`, [sourceId, state.maxId]);
-    const hash = BigInt(probe!.h);
-    if (!probe!.added.length && probe!.n === state.count && hash === state.hash) return state;
-    if (probe!.n === state.count + probe!.added.length && hash === state.hash + BigInt(probe!.added_h)) {
-      return { count: probe!.n, hash, maxId: probe!.m, index: buildBasenameIndex(probe!.added, state.index) };
+    const probe = await engine.readSourceSlugProbe(sourceId, state.maxId);
+    const hash = BigInt(probe.hash);
+    if (!probe.added.length && probe.count === state.count && hash === state.hash) return state;
+    if (probe.count === state.count + probe.added.length && hash === state.hash + BigInt(probe.addedHash)) {
+      return { count: probe.count, hash, maxId: probe.maxId, index: buildBasenameIndex(probe.added, state.index) };
     }
   }
-  const [all] = await engine.executeRaw<{ n: number; h: string; m: number; slugs: string[] }>(
-    `SELECT ${SLUG_FINGERPRINT}, coalesce(array_agg(slug), '{}') AS slugs FROM pages WHERE source_id=$1`, [sourceId]);
-  return { count: all!.n, hash: BigInt(all!.h), maxId: all!.m, index: buildBasenameIndex(all!.slugs) };
+  // afterId 0: every page id is above it, so `added` is every slug.
+  const all = await engine.readSourceSlugProbe(sourceId, 0);
+  return { count: all.count, hash: BigInt(all.hash), maxId: all.maxId, index: buildBasenameIndex(all.added) };
 }
 
 /**
@@ -100,17 +58,12 @@ async function refreshSourceSlugIndex(engine: BrainEngine, sourceId: string, sta
  * write from any process is seen exactly as the per-page slug read saw it.
  */
 export async function sourceBasenameIndex(engine: BrainEngine, sourceId: string): Promise<Map<string, string[]>> {
-  // An engine without raw SQL (Rust) cannot run the fingerprint probe: it builds the index from the same set each time.
-  if (!hasCapability(engine, 'raw_sql')) return buildBasenameIndex(await engine.getAllSlugs({ sourceId }));
   const bySource = sourceSlugIndexes.get(engine) ?? new Map<string, Promise<SourceSlugIndex | null>>();
   sourceSlugIndexes.set(engine, bySource);
   const next = (bySource.get(sourceId) ?? Promise.resolve(null)).then(state => refreshSourceSlugIndex(engine, sourceId, state));
   bySource.set(sourceId, next.catch(() => null));
   return (await next).index;
 }
-
-/** The statement listLinkEndpointPages sends (engine-sql/link-reads.ts), re-exported for the tests that watch it. */
-export { LINK_ENDPOINTS_SQL } from '../engine-sql/link-reads.ts';
 
 /**
  * `primeSemantics`: install the pack relation semantics now, during preparation, so apply's

@@ -189,7 +189,7 @@ fn octets(text: &str) -> i64 {
 
 /// `to_jsonb(timestamptz)` with TimeZone UTC: `2026-01-03T00:00:00.215+00:00`, trailing fraction
 /// zeros dropped.
-fn jsonb_timestamptz(micros: i64) -> String {
+pub(crate) fn jsonb_timestamptz(micros: i64) -> String {
     format!("{}:00", timestamptz_text(micros).replacen(' ', "T", 1))
 }
 
@@ -288,6 +288,17 @@ impl Store {
             })
             .sum::<i64>()
             + 2)
+    }
+
+    /// `listPurgeTombstones(sourceId)`: the source's fact purge tombstones and take purge tombstones,
+    /// each with every column the purge stored (request id, actor, reason), in byte order of their keys.
+    pub fn list_purge_tombstones(&self, source_id: &str) -> Result<serde_json::Value> {
+        no_nul("listPurgeTombstones", &[("sourceId", source_id)])?;
+        let read = self.read()?;
+        Ok(serde_json::json!({
+            "facts": crate::facts::purge_ledger::fact_purge_tombstones(&*read, source_id)?,
+            "takes": crate::facts::take_purges::take_purge_tombstones(&*read, source_id)?,
+        }))
     }
 
     /// `listExportWithdrawals`: the source's withdrawals (`purged` false) and its fact purge

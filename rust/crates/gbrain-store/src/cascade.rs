@@ -33,13 +33,19 @@ pub(crate) fn remove_page_rows(tx: &mut dyn KvWrite, page: &PageRecord) -> Resul
     crate::raw_files::remove_page_rows(tx, page)?;
     crate::vectors::remove_page_rows(tx, page)?;
     crate::embeddings::remove_page_rows(tx, page)?;
+    crate::page_extraction_state::remove_page_rows(tx, page)?;
+    crate::guest_marks::remove_page_rows(tx, page)?;
+    crate::guest_promotions::remove_page_rows(tx, page)?;
     crate::wanted_links::remove_page_rows(tx, page)?;
     crate::link_queries::link_temporal::remove_page_rows(tx, page)?;
     crate::edge_proposals::remove_page_rows(tx, page)?;
     crate::facts::reconcile::remove_page_rows(tx, page)?;
     crate::page_ops::remove_page_rows(tx, page)?;
     crate::entity_identities::remove_page_rows(tx, page)?;
+    crate::chronicle_state::remove_page_rows(tx, page)?;
     crate::mention_state::remove_page_rows(tx, page)?;
+    crate::trust::label_guards::remove_page_rows(tx, page)?;
+    crate::secret_store::remove_page_rows(tx, page)?;
     Ok(())
 }
 
@@ -59,12 +65,15 @@ pub(crate) fn remove_chunk_rows(
 
 pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Result<()> {
     crate::facts::remove_source_rows(tx, source_id)?;
+    crate::chronicle_state::remove_source_rows(tx, source_id)?;
     crate::aliases::remove_source_rows(tx, source_id)?;
     crate::code_edges::remove_source_rows(tx, source_id)?;
     crate::link_queries::remove_source_rows(tx, source_id)?;
     crate::raw_files::remove_source_rows(tx, source_id)?;
     crate::page_body::remove_source_rows(tx, source_id)?;
     crate::takes::remove_source_rows(tx, source_id)?;
+    crate::takes::nudges::remove_source_rows(tx, source_id)?;
+    crate::takes::proposals::remove_source_rows(tx, source_id)?;
     crate::extraction::remove_source_rows(tx, source_id)?;
     crate::trust::remove_source_rows(tx, source_id)?;
     crate::facts::loops::remove_source_rows(tx, source_id)?;
@@ -73,6 +82,8 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
     crate::generations::remove_source_rows(tx, source_id)?;
     crate::eval_capture::calibration_profiles::remove_source_rows(tx, source_id)?;
     crate::mention_state::remove_source_rows(tx, source_id)?;
+    crate::secret_store::remove_source_rows(tx, source_id)?;
+    crate::guest_sources::remove_source_rows(tx, source_id)?;
     Ok(())
 }
 
@@ -85,6 +96,7 @@ pub(crate) fn rename_slug_rows(
     new_slug: &str,
 ) -> Result<()> {
     crate::facts::rename_slug_rows(tx, trust, source_id, old_slug, new_slug)?;
+    crate::secret_store::rename_slug_rows(tx, source_id, old_slug, new_slug)?;
     Ok(())
 }
 

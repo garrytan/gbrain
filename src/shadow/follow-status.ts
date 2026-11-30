@@ -14,11 +14,12 @@ import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, 
 import { join } from 'node:path';
 import { flushDirectory } from '../core/fs-durable.ts';
 import { PENDING_MARKER_STEP, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_PGLITE_LIMIT } from '../core/engine-swap/readiness.ts';
-import { readEpoch } from './evidence-epoch.ts';
+import { readEpoch, readEpochRaw, readEpochStateRaw } from './evidence-epoch.ts';
 import { readSeedRecord, RESEED_STEPS } from './seed.ts';
 import { writeSampleRate, type ShadowState } from './state.ts';
 import { readFaults } from './ledger.ts';
 import { outstandingReceipts, readWriteSnapshot } from './write-compare.ts';
+import { readQualifyingWrites, type QualifyingWrites } from './write-bar.ts';
 
 export interface ProbeRecord {
   state: 'pass' | 'fail' | 'not_run'; checked_at: string | null; server_version: string | null; collation: string | null; mismatches: number;
@@ -115,6 +116,8 @@ export interface PassRecord {
   follower_misses: number;
   nonterminal_refresh_rows?: number; // full passes: primary refresh rows a swap must drain first
   error?: string;
+  /** An exit step that reached its cap (error `exit_cap`): the relations it left dirty for a later pass. */
+  unreconciled?: string[];
   /** The evidence epoch current when the pass finished; the status counts only passes of the current epoch. */
   epoch_id?: string;
 }
@@ -173,7 +176,7 @@ export function writeFollowerFile(dir: string, file: FollowerFile, o: { durable?
 export function appendPass(dir: string, pass: PassRecord): void {
   mkdirSync(join(dir, 'reconcile'), { recursive: true, mode: 0o700 });
   if (readPasses(dir).some((p) => p.id === pass.id)) return;
-  const epoch_id = pass.epoch_id ?? readEpoch(dir)?.epoch_id;
+  const epoch_id = pass.epoch_id ?? readEpochRaw(dir)?.epoch_id; // raw: a pass is tagged with the epoch the child records under
   appendFileSync(passesPath(dir), JSON.stringify(epoch_id ? { ...pass, epoch_id } : pass) + '\n', { mode: 0o600 });
 }
 
@@ -206,7 +209,7 @@ export function unrecordedStoppedPass(dir: string, logged?: PassRecord[]): PassR
   const id = p.id;
   if ((logged ?? readPasses(dir)).some((r) => r.id === id)) return null;
   const byRelation = p.repaired_by_relation && typeof p.repaired_by_relation === 'object' ? p.repaired_by_relation as Record<string, number> : {};
-  const epoch_id = typeof p.epoch_id === 'string' ? p.epoch_id : readEpoch(dir)?.epoch_id;
+  const epoch_id = typeof p.epoch_id === 'string' ? p.epoch_id : readEpochRaw(dir)?.epoch_id;
   return { id, kind: 'full', started_at: p.started_at, finished_at: p.started_at, repaired_rows: repaired, repaired_by_relation: { ...byRelation }, follower_misses: misses, error: 'stopped', ...(epoch_id ? { epoch_id } : {}) };
 }
 
@@ -234,6 +237,8 @@ export interface FollowStatus {
   write_comparisons: {
     state: 'capability_missing' | 'measured'; sample_rate: number | null; comparable: number; unexplained_difference: number; uncomparable: number; capability_missing: number;
     unresolved_replays?: number; capability_missing_by_family?: Record<string, number>; uncomparable_by_reason?: Record<string, number>;
+    /** The brain's qualifying write calls by day (write-bar.ts), the source of criterion 5's bar; null when unreadable. */
+    qualifying_writes: QualifyingWrites | null;
     /** Sent counts (receipts) still on disk and counted in `unresolved_replays`, by file name (at most 8). One that names another epoch counts too. */
     outstanding_receipts?: string[];
     /** `write_samples_unrecorded` faults of this epoch that name a sample count no file holds (`sent_count n=`, `no_epoch n=`), counted in `unresolved_replays`: no evidence for the rest of the epoch. Only an older writer writes them. */
@@ -261,9 +266,14 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
   // The status's epoch is the evidence epoch (evidence-epoch.ts), not the seed; null until a child has opened one.
   const epoch = readEpoch(dir);
   // Readiness inputs count only under the current evidence epoch: the follower's probe, fingerprint totals, allocator result
-  // and lag histograms must be tagged with it, and a reconcile pass must have started and finished in it. With no epoch
-  // yet nothing is filtered (the status carries no epoch_id, so readiness reads it as missing).
-  const counted = live && (!epoch || live.evidence_epoch === epoch.epoch_id) ? live : null;
+  // and lag histograms must be tagged with it, and a reconcile pass must have started and finished in it. With no manifest
+  // on disk only evidence no epoch tagged counts (the status carries no epoch_id, so readiness reads it as missing): evidence
+  // tagged with an epoch is that epoch's, and a removed manifest does not make it current. A manifest that is on disk but
+  // not current (another build's, or unreadable) counts nothing: an older build's probe, allocator result and clean passes
+  // never pass criterion 7 or count as clean passes for this build.
+  const manifestOnDisk = epoch !== null || readEpochStateRaw(dir).kind !== 'absent';
+  const current = (tag: string | null | undefined): boolean => epoch ? tag === epoch.epoch_id : !manifestOnDisk && tag == null;
+  const counted = live && current(live.evidence_epoch) ? live : null;
   // The tally, then the lost lines it has not folded, then the owed files, then the tally's identity again (write-compare.ts readWriteSnapshot): a settled sample can only hide an unsettled one if the owed files are read first.
   const snapshot = readWriteSnapshot(dir, epoch?.epoch_id ?? null);
   const writes = snapshot.writes;
@@ -278,7 +288,7 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
   let owed: PassRecord | null; // a stopped repair only the resume point holds counts as the stopped pass it was
   try { owed = unrecordedStoppedPass(dir, logged); } catch { owed = { id: 'unreadable-resume-point', kind: 'full', started_at: now.toISOString(), finished_at: now.toISOString(), repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'pending_repair_unrecorded', ...(epoch ? { epoch_id: epoch.epoch_id } : {}) }; } // silent-read-ok: an unreadable resume point counts as a stopped full pass
   const everyPass = owed ? [...logged, owed] : logged;
-  const passes = epoch ? everyPass.filter((p) => p.epoch_id === epoch.epoch_id && Date.parse(p.started_at) >= Date.parse(epoch.started_at)) : everyPass;
+  const passes = everyPass.filter((p) => current(p.epoch_id) && (!epoch || Date.parse(p.started_at) >= Date.parse(epoch.started_at)));
   const last = passes.at(-1) ?? null;
   const fulls = passes.filter((p) => p.kind === 'full');
   let clean = 0;
@@ -325,6 +335,7 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
       ...(legacy ? { legacy_lines: legacy } : {}),
       ...(windowsLost ? { write_windows_lost: windowsLost } : {}),
       ...(writes ? { capability_missing_by_family: writes.capability_missing_by_family, uncomparable_by_reason: writes.uncomparable_by_reason } : {}),
+      qualifying_writes: readQualifyingWrites(dir, now),
     },
     fingerprints: {
       checked_rows: counted?.fingerprints.checked_rows ?? 0, mismatches: counted?.fingerprints.mismatches ?? 0,

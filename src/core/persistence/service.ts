@@ -7,7 +7,7 @@ import type { GBrainConfig } from '../config.ts';
 import { OperationError } from '../ops/contract.ts';
 import { isPhysicalRootDirectoryChangedMessage, relocatedRootTransferFix } from './physical-root-record.ts';
 import { LANE_BUSY, PersistenceConsumer, type PersistenceConsumerLike, type PrepareMutation } from './consumer.ts';
-import { WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
+import { ownerSocketRole, WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
 import { RESIDENT_CONSUMER_KINDS, startConsumerHeartbeat, type ConsumerHeartbeat } from './consumer-heartbeat.ts';
 import { enginePoolStats } from '../postgres-engine/pool-stats.ts';
 import { claimOwnerKind, isOneShotCommand } from './claim-phase.ts';
@@ -29,6 +29,7 @@ import { writeSwitchOn } from './switches.ts';
 import { pendingWriteHint } from './health.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { receiptDeliveredHint } from './connector-errors.ts';
+import { nullUnlessCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PgAccessReason } from '../pg-access-classify.ts';
 import { contentRefusalFromReceipt } from '../import-screen.ts';
 import { fenceIssuesFromDetail, fenceLocationFromDetail } from '../fence-repair/refusal.ts';
@@ -36,7 +37,6 @@ import { withdrawnFromDetail } from '../facts/withdrawal.ts';
 import { heldFileDiagnostic, storedCheckoutRefusal } from './verb-errors.ts';
 import { isMissingPageMessage } from './page-identity.ts';
 import { registerPersistenceConsumerConfig } from '../embedding-disabled.ts';
-import { nullUnlessCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { sharedFileAudienceReason } from './publication-failure.ts';
 
 interface Service { consumer: PersistenceConsumerLike; heartbeat?: ConsumerHeartbeat; stopping: boolean; unregisterStop?: () => void; unregisterReopen?: () => void; }
@@ -151,7 +151,8 @@ export function startPersistenceConsumer(engine: BrainEngine, config: GBrainConf
   const oneShot = isOneShotCommand() && kind !== 'serve' && !RESIDENT_CONSUMER_KINDS.includes(kind) ? { waiting: () => (settledWaiters.get(engine)?.size ?? 0) > 0 } : undefined;
   const full = () => new PersistenceConsumer(engine, config, preparePersistedMutation,
     { drainNotice: kind === 'serve', oneShot, onSettled: row => { recordSettlement(engine); rememberSettled(engine, row.id); for (const listener of settledWaiters.get(engine)?.get(row.id) ?? []) listener(row); } });
-  const service: Service = kind !== 'serve' && RESIDENT_CONSUMER_KINDS.includes(kind) && engine.kind === 'postgres'
+  // A Rust engine follows its owner role (consumer-election.ts): only the process that owns the store consumes.
+  const service: Service = (kind !== 'serve' && RESIDENT_CONSUMER_KINDS.includes(kind) && engine.kind === 'postgres') || ownerSocketRole(engine) !== undefined
     ? { consumer: new WaiterOnlyConsumer(engine, config, full, { kind, hostId: hostIdFor(engine), pool: () => enginePoolStats(engine),
       // GST-4230: the operator's autopilot pause holds the daemon and its workers, so neither takes over the owner's writes.
       ...(kind === 'autopilot' || kind === 'jobs' ? { held: autopilotPauseReason } : {}) }), stopping: false }
@@ -475,6 +476,12 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   // extraction's locked check, may hold one): it gets the plain refusal, as factWithdrawnRefusal answers it.
   const withdrawn = isTerminal(row) && row.authority?.remote === false ? withdrawnFromDetail(row.error_detail) : undefined;
   if (withdrawn) error.withdrawn = withdrawn;
+  // An engine's typed capability refusal: the waiter's error names the member and capability the way the refusal did
+  // (rust-engine/errors.ts), so a caller classifies it as that refusal. The message already names both.
+  const refusal = reason === 'engine_capability_missing' ? row.error_detail as { origin?: unknown; member?: unknown; capability?: unknown } | null | undefined : null;
+  if (isTerminal(row) && refusal?.origin === 'engine_capability' && typeof refusal.member === 'string' && typeof refusal.capability === 'string') {
+    Object.assign(error, { reason: refusal.capability, detail: `member=${refusal.member} capability=${refusal.capability} outcome=none written=nothing` });
+  }
   if (reason === 'page_identity_changed' && isMissingPageMessage(row.error_message)) error.canonical = 'page_not_found';
   error.receiptFields = { operation: row.operation, source_id: row.source_id, slug: row.slug || null, principal_kind: row.principal_kind, principal_id: row.principal_id };
   error.writeRequest = receipt as WriteReceipt;

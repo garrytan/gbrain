@@ -10,6 +10,8 @@ import type { EngineRawRead } from './cli-reads-ops.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
+import { pageEligibleSql } from '../eligibility/sql.ts';
+import type { ReadEligibility } from '../eligibility/policy.ts';
 
 /** Which pages a reflex read hides: none (a trusted local caller), the caller's page policy, or the remote read floor. */
 export type ReflexPrivacy = 'none' | 'caller' | 'floor';
@@ -40,6 +42,12 @@ export interface ReflexPageRow {
   frontmatter: Record<string, unknown> | null;
   compiled_truth: string | null;
 }
+
+/** A live page the proactive brief may name as a counterparty: its slug, title and type. */
+export interface BriefEntityPageRow { slug: string; title: string | null; type: string | null }
+
+/** `readBriefEntityPages` options: the privacy and the read eligibility (`pageEligibleSql`; absent admits every page). */
+export interface BriefEntityPageOpts { privacy: ReflexPrivacy; eligibility?: ReadEligibility }
 
 /** The privacy conjunct with its leading `AND`, or nothing for `none`. */
 function reflexPrivacySql(privacy: ReflexPrivacy): SqlFragment {
@@ -106,4 +114,14 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
           AND p.source_id = ANY(${sources}::text[])
           AND lower(p.title) = ANY(${[...match.titlesLc]}::text[])`;
   }
+}
+
+/** The live pages of the source at `slugs` that the privacy and the eligibility admit, in no set order. */
+export async function readBriefEntityPages(raw: EngineRawRead, sourceId: string, slugs: readonly string[],
+  opts: BriefEntityPageOpts): Promise<BriefEntityPageRow[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.title, p.type FROM pages p
+      WHERE p.source_id = ${sourceId} AND p.slug = ANY(${[...slugs]}::text[]) AND p.deleted_at IS NULL
+        ${reflexPrivacySql(opts.privacy)}
+        AND ${trustedSql(pageEligibleSql('p', opts.eligibility))}`);
+  return raw<BriefEntityPageRow>(text, params);
 }

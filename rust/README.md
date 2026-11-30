@@ -161,7 +161,7 @@ chunks, version, admit, finish, link, batch link, unlink, walk, backlinks, timel
 batch, timeline read), the clock and ids the store sees, and where the disk crashes, tears
 a write, fails an fsync or lies about one. After a reboot the recovered records must equal the
 replay of a prefix of the acknowledged commits (nothing lost, the batch in flight all or nothing),
-and the store's own invariants must hold: id index, chunks against postings, index totals, journal
+and the store's own invariants must hold: id index, chunk records (and no legacy word posting, which store format 14 dropped), index totals, journal
 index and outstanding counters, each link against its three index keys and its pages, and each
 timeline entry against its dedup key, its page and the page's newest-entry time. A control run (every fsync lies, the checker is told the disk was
 honest) must report violations, or the harness is blind.
@@ -173,6 +173,27 @@ GBRAIN_SIM_SEEDS=10000 cargo test --release -p gbrain-store --test sim -- --noca
 GBRAIN_SIM_SEED=1234 cargo test -p gbrain-store --test sim     # repeat one seed
 ```
 
+### Fact fingerprints and property tests
+
+Withdrawals and purge tombstones match claims by fingerprint, so the Rust `fact_fingerprint` and
+`fact_fingerprint_v1` must equal the SQL functions byte for byte. `crates/gbrain-store/tests/fixtures/fact_fingerprints.json`
+holds PGLite's answers: `lower()` and `[[:space:]]` for every code point, and both fingerprints for a
+corpus of hand-written claims (every whitespace class, Turkish I, sharp s, final sigma, ligatures,
+combining marks, NFC/NFD pairs, RTL, CJK, emoji, long text) plus seeded random ones. The Rust tests
+check every per-character port and both fingerprints against it, plus proptest properties.
+`test/fact-fingerprint-corpus.test.ts` fails when the fixture is stale and, on Postgres, prints where
+the host's `lower()` or `[[:space:]]` differs from PGLite (a glibc host counts U+1680 and not U+0085).
+
+```sh
+bun rust/scripts/fact-fingerprint-fixture.ts           # check the fixture against PGLite
+bun rust/scripts/fact-fingerprint-fixture.ts --write   # rewrite it after a deliberate change
+```
+
+Other proptest suites: `crates/gbrain-store/tests/store_props.rs` (put then get, delete leaves no
+row, a withdrawn claim stays withdrawn after reopen) and `crates/gbrain-napi/src/boundary_props.rs`
+(hostile JSON never panics a Brain method); `rust/smoke/cases.ts` fuzzes the built addon from
+JavaScript. proptest is a dev-dependency with default features off, so it writes no files.
+
 ## Error codes
 
 Errors from the addon are real `Error` objects with a `code`:
@@ -183,14 +204,19 @@ Errors from the addon are real `Error` objects with a `code`:
 | `internal_error` | Rust code panicked. Carries a `diagnosticId`; the panic text is not sent to the caller. |
 | `engine_shutdown` | A call arrived after shutdown began. |
 | `store_locked` | Another handle or process has the brain open. |
+| `store_missing` | `open` with `createMissing: false` found no brain in the directory (no `FORMAT`, no record file). Nothing was created. The TypeScript wrapper maps it to `brain_missing`. |
 | `format_unknown` | `FORMAT` or the format record is not a version this build reads. Nothing was written. |
 | `store_closed` | The brain is not open on this handle. |
+| `engine_swap_write_fenced` | An engine swap run fences the store until its route probe passes (`gbrain_store::swap_fence`, [docs/store/swap-fence.md](docs/store/swap-fence.md)). Nothing was written. The message names the run; the TypeScript wrapper maps it to the typed `engine_swap_write_fenced` refusal. |
 | `store_io` | The file system or the storage engine failed; the write did not commit. |
 | `store_corrupt` | The records fail their integrity check, or `FORMAT` names another brain. A restore rotates the brain id in the format record first and `FORMAT` after; a `FORMAT` that still names the id the record says it rotated from is stale, not another brain, and the next open rebuilds it. Restores run one at a time in a process, and a restore first brings a stale `FORMAT` up to the id the record holds before it commits another rotation, so `FORMAT` is never more than one rotation behind; if that write fails it refuses with `store_io` and changes nothing. |
 | `invalid_state` | The call does not fit the handle's state (`open` on an open handle; `restoreQuarantine` inside a transaction, or with a restore id already applied), or `finishWrite` met a request that already ended. |
 | `snapshot_cancelled` | `snapshotTo` was cancelled with `snapshotCancel`. It removed what it wrote and released its read before it rejected. |
 | `read_only_transaction` | A write inside a read-only transaction (Postgres SQLSTATE `25006`). Nothing was written. `restoreQuarantine` on a handle that was opened read-only raises it first, before it repairs `FORMAT` or touches anything else. |
+| `managed_writer_guard` | A write to a guarded row of a managed brain that the writer's scope (`gbrain.write_sources`, `gbrain.git_protocol`, `gbrain.topology_change`) does not cover. The message is JSON `{message, table, constraint, detail}`; the TypeScript wrapper turns it into the error the `managed_writer_guard` trigger raises on Postgres. Nothing was written. |
+| `lease_lost` | A write in a transaction that passed a drain lease fence, after the lock expired, was released or was taken by another holder. The message is the lock id; the wrapper turns it into `LockStolenError`. Nothing was written. |
 | `restore_refused` | `restoreQuarantine` changed nothing: the store holds unfinished write work, a recovery record, a live OAuth client or local writer registration (nothing revokes them yet), activated shared-skill publication, a shared-skill member, delivery batch or policy, or `mcp.publish_skills` on (nothing switches them off yet), or a record of a kind this build has not classified. The message is `<reason>: <count>`, with the kinds named in parentheses for `unclassified_state` (for example `access tokens (jobs 0x2b)`, `OAuth tokens (jobs 0x2c)` or `OAuth codes (jobs 0x2d)`) the ids for `archived_authority` and the names for `shared_skill_state`; the reasons are `pending_requests`, `recovery_required`, `archived_authority`, `shared_skill_state` and `unclassified_state`. (`purge_replay` comes only from `restoreCensus`, for the purge ids the caller passes it; `restoreQuarantine` passes none.) `gbrain backup restore` is to map the census blockers and this error to `restore_step_unsupported`; that command does not call the restore step yet. |
+| `unmodeled_input` | An input written in a form the store does not read the way Postgres does (a resolved date with a zone followed by an offset such as `PST+1`, or a date after 2037 in a zone with daylight saving time). Nothing was written; the engine refuses the call as `engine_capability_missing`, naming the member and the input. |
 | `invalid_argument` | A malformed argument. `restoreQuarantine` also refuses, changing nothing, a plan whose sources or settings do not match the store, whose settings list leaves one out or names one twice. |
 | `invalid_slug` | The slug failed `validateSlug`. |
 | `source_not_found` | A page write named a source that does not exist. |

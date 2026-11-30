@@ -17,7 +17,9 @@
  * The heartbeat is single-flight on its own timer (default every 10 s, each
  * renewal under its own deadline), independent of claim renewal: an idle
  * `serve` holds no claim and still has to prove it is alive. Renewals run on
- * the engine's direct lane (`executeRawDirect`, as the claim lease does). On
+ * the engine's direct lane (the typed members `renewConsumerRow`,
+ * `deleteConsumerRow` and `stampWorktreeHeartbeats` run on `executeRawDirect`
+ * on Postgres, as the claim lease does). On
  * Postgres that lane leaves the ordinary pool only when the dual pool is
  * active (postgres-engine.ts `executeRawDirect`: `connectionManager.ddl()` is
  * taken only when `isDualPoolActive()`), so with a single URL the heartbeat
@@ -25,15 +27,17 @@
  * row is a liveness signal, not a progress signal, and a starved owner losing
  * its suppression is the wanted outcome. A failed renewal is logged once per
  * failure streak and never stops the consumer. PGLite admits one process, so
- * the probe answers "no owner" and the heartbeat writes nothing there.
+ * the probe answers "no owner" and the heartbeat writes nothing there. The
+ * Rust engine also has one owning process: its store keeps no consumer rows,
+ * so the reads answer none and the renewal, delete and stamp change nothing.
  */
 import { randomBytes } from 'node:crypto';
 import { readlinkSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
+import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
 import { isProcessAlive, processStartTime, readBootId } from '../pglite-lock.ts';
 import { VERSION } from '../../version.ts';
 import { hostIdentityPathsFor } from './identity.ts';
-import type { SqlEngine } from './model.ts';
 
 /** Kinds whose process stays resident: they defer to the first live full consumer of their host (`serve` always starts full). */
 export const RESIDENT_CONSUMER_KINDS: readonly string[] = ['serve', 'sync', 'jobs', 'autopilot', 'mcp'];
@@ -134,28 +138,24 @@ export function sameProcess(owner: { pid?: number | null; nonce?: string | null 
   return owner.nonce == null || owner.nonce === self.nonce;
 }
 
-const ROW_COLUMNS = `host_id::text AS host_id,pid,nonce,pid_ns,kind,mode,started_at::text AS started_at,renewed_at::text AS renewed_at,restart_required,root_barrier_age_ms,pool,
-  host_json_path,persistence_home,minted_under,version,boot_id,process_start,(EXTRACT(EPOCH FROM (now()-renewed_at))*1000)::bigint::text AS renewed_age_ms,
-  (EXTRACT(EPOCH FROM (now()-started_at))*1000)::bigint::text AS age_ms`;
-type RawRow = Omit<ConsumerRow, 'pool' | 'minted_under'> & { pool: unknown; minted_under: unknown; renewed_age_ms: string; age_ms: string };
 
 function parseJson(value: unknown): Record<string, unknown> | null {
   if (value == null) return null;
   if (typeof value === 'string') { try { return JSON.parse(value) as Record<string, unknown>; } catch { return null; } }
   return typeof value === 'object' ? value as Record<string, unknown> : null;
 }
-function listed(row: RawRow, self: ConsumerProcessIdentity): ListedConsumer {
+function listed(row: ConsumerRowRead, self: ConsumerProcessIdentity): ListedConsumer {
   const renewedAge = Number(row.renewed_age_ms);
-  return { ...row, pool: parseJson(row.pool) as ConsumerPool | null, minted_under: parseJson(row.minted_under),
+  return { ...row, mode: row.mode as ConsumerRowMode, pool: parseJson(row.pool) as ConsumerPool | null, minted_under: parseJson(row.minted_under),
     renewed_age_ms: renewedAge, age_ms: Number(row.age_ms),
     liveness: renewedAge < CONSUMER_LIVE_MS ? 'live' : renewedAge < CONSUMER_LAPSED_MS ? 'stale' : 'lapsed',
     self: row.pid === self.pid && row.nonce === self.nonce };
 }
 
 /** Every consumer row of `hostId`, oldest first, with liveness on the database clock. Empty on PGLite. */
-export async function listHostConsumers(engine: SqlEngine & Partial<Pick<BrainEngine, 'kind'>>, hostId: string, opts: { signal?: AbortSignal } = {}): Promise<ListedConsumer[]> {
+export async function listHostConsumers(engine: Pick<BrainEngine, 'kind' | 'listHostConsumerRows'>, hostId: string, opts: { signal?: AbortSignal; direct?: boolean } = {}): Promise<ListedConsumer[]> {
   if (engine.kind === 'pglite') return [];
-  const rows = await engine.executeRaw<RawRow>(`SELECT ${ROW_COLUMNS} FROM persistence_consumers WHERE host_id=$1::uuid ORDER BY started_at,pid`, [hostId], { signal: opts.signal });
+  const rows = await engine.listHostConsumerRows(hostId, opts);
   const self = consumerIdentity();
   return rows.map(row => listed(row, self));
 }
@@ -177,13 +177,10 @@ export function consumerWedged(row: Pick<ConsumerRow, 'restart_required' | 'root
  * PGLite admits one process: always null there. A read the database cannot
  * answer rejects; the caller decides whether that means "no owner".
  */
-export async function probeLiveFullConsumer(engine: SqlEngine & Partial<Pick<BrainEngine, 'kind'>>, hostId: string, self: ConsumerProcessIdentity = consumerIdentity(),
+export async function probeLiveFullConsumer(engine: Pick<BrainEngine, 'kind' | 'probeLiveConsumerRows'>, hostId: string, self: ConsumerProcessIdentity = consumerIdentity(),
   opts: { signal?: AbortSignal; ceilingMs?: number } = {}): Promise<ListedConsumer | null> {
   if (engine.kind === 'pglite') return null;
-  const rows = await engine.executeRaw<RawRow>(`SELECT ${ROW_COLUMNS} FROM persistence_consumers
-    WHERE host_id=$1::uuid AND mode IN ('full','promoted') AND kind=ANY($2::text[]) AND NOT (pid=$3::integer AND nonce=$4)
-      AND renewed_at > now() - ($5::integer * interval '1 millisecond') AND NOT restart_required
-    ORDER BY started_at,pid`, [hostId, [...RESIDENT_CONSUMER_KINDS], self.pid, self.nonce, CONSUMER_LIVE_MS], { signal: opts.signal });
+  const rows = await engine.probeLiveConsumerRows({ hostId, kinds: RESIDENT_CONSUMER_KINDS, pid: self.pid, nonce: self.nonce, liveMs: CONSUMER_LIVE_MS }, { signal: opts.signal });
   const ceiling = opts.ceilingMs ?? 600_000;
   const live = rows.map(row => listed(row, self))
     .find(row => !consumerWedged(row, ceiling) && !consumerRowProvablyDead(row, self));

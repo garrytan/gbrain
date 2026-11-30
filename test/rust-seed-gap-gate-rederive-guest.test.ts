@@ -1,16 +1,18 @@
 /**
- * A seeded Rust store never serves a brain that holds `needs_rederive` or `guest_sources` rows.
+ * A seeded Rust store never serves a brain that holds `needs_rederive` rows; `guest_sources` rows are copied.
  *
- * Protects: the Rust store answers `pageAwaitsRederive` false and admits a source by its config alone, because it
- * holds neither table. That is safe only while a swap is refused for every brain with a row in either table. This
- * file seeds a real Rust store from a real PGLite primary that holds one such row and checks the whole chain: the
- * seed record counts the row as an unseeded gap, the seed swap check refuses, and the swap readiness verdict fails
- * criterion 1 with that count.
- * Regression it catches: the seed plan carrying, copying or not-copying either table without a store home, which
- * would let `gbrain engine swap --to rust` serve a purged page's kept body or admit a guest-only source as ordinary.
- * Not covered elsewhere: the Rust pin test (seed/tests.rs) checks only that both tables stay out of the plan;
- * test/shadow-seed-gaps.test.ts counts gaps against a hand-made plan; test/engine-swap-readiness.test.ts sets the
- * gap total by hand. This file joins the three on the real plan.
+ * Protects: the seed does not copy `needs_rederive` (the Rust store keeps its own table and answers
+ * `pageAwaitsRederive` from it, but a primary's pending rows are not carried over), so a store seeded from a brain with
+ * such a row would answer that the page needs no rederive. That is safe only while a swap is refused for every brain
+ * with a row there. This file seeds a real Rust store from a real PGLite primary that holds one such row and checks the
+ * whole chain: the seed record counts the row as an unseeded gap, the seed swap check refuses, and the swap readiness
+ * verdict fails criterion 1 with that count. `guest_sources` is in the seed plan (rust/docs/store/seed.md), so a guest
+ * row is copied and is no gap.
+ * Regression it catches: the seed plan dropping `needs_rederive` from the gap count without copying it, which would let
+ * `gbrain engine swap --to rust` serve a purged page's kept body; or the plan losing `guest_sources`, which would
+ * count every guest brain's row as a gap.
+ * Not covered elsewhere: test/shadow-seed-gaps.test.ts counts gaps against a hand-made plan;
+ * test/engine-swap-readiness.test.ts sets the gap total by hand. This file joins the two on the real plan.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -101,7 +103,7 @@ function expectRefused(v: Awaited<ReturnType<typeof seedVerdict>>, table: string
   expect(criterion1.detail).toContain(`${v.total} unseeded gap rows`);
 }
 
-describe('the seed gap gate on the tables a Rust store does not hold', () => {
+describe('the seed gap gate on needs_rederive, which the seed does not copy', () => {
   withAddon('one needs_rederive row refuses the swap and fails readiness', async () => {
     await primary.executeRaw(
       `INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', '1', 'default', 'test')`,
@@ -109,10 +111,12 @@ describe('the seed gap gate on the tables a Rust store does not hold', () => {
     expectRefused(await seedVerdict(), 'needs_rederive');
   });
 
-  withAddon('one guest_sources row refuses the swap and fails readiness', async () => {
+  withAddon('one guest_sources row is copied by the seed and is no gap', async () => {
     await primary.executeRaw(`INSERT INTO sources (id, name) VALUES ('guests', 'guests') ON CONFLICT DO NOTHING`);
     await primary.executeRaw(`INSERT INTO guest_sources (source_id) VALUES ('guests') ON CONFLICT DO NOTHING`);
-    expectRefused(await seedVerdict(), 'guest_sources');
+    const v = await seedVerdict();
+    expect(v.gaps.guest_sources ?? 0).toBe(0);
+    expect(v.gaps.needs_rederive ?? 0).toBe(0);
   });
 
   withAddon('a brain with neither row has no gap from these tables', async () => {

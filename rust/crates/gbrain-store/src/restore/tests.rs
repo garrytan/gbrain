@@ -259,6 +259,32 @@ fn a_record_of_a_kind_this_build_has_not_classified_fails_closed() {
 }
 
 #[test]
+fn a_brain_holding_a_guest_source_refuses_restore_by_name() {
+    // A guest-source record carries the guest write rules, authority nothing revokes: restore leaves tag 0 unclassified.
+    let store = store();
+    store
+        .upsert_source(&SourceInput {
+            id: "guest-a".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .upsert_guest_source("guest-a", &["w".into()], "unknown")
+        .unwrap();
+    assert_eq!(
+        store.restore_census(&[]).unwrap().unclassified,
+        ["tag 0x30"]
+    );
+    assert_eq!(
+        store
+            .restore_quarantine(&default_only())
+            .unwrap_err()
+            .message,
+        "unclassified_state: 1 (tag 0x30)"
+    );
+}
+
+#[test]
 fn the_known_lists_match_the_key_files() {
     let tags = |text: &str, pattern: &str| -> BTreeSet<u8> {
         let re = regex_lite(pattern);
@@ -269,7 +295,11 @@ fn the_known_lists_match_the_key_files() {
     found.retain(|b| *b >= 0x20); // the keyword kind bytes are numbers, not tags
     assert_eq!(
         found,
-        KNOWN_TAGS.iter().copied().collect(),
+        KNOWN_TAGS
+            .iter()
+            .chain(UNCLASSIFIED_TAGS)
+            .copied()
+            .collect(),
         "classify a new key tag in restore.rs (a tag that holds authority must refuse, since nothing revokes it)"
     );
     let mut jobs = BTreeSet::new();
@@ -1437,5 +1467,78 @@ fn a_windows_origin_the_restore_cannot_rebase_is_named_in_the_report() {
             .any(|l| l.contains("2 legacy absolute page origins were preserved")),
         "{:?}",
         report.reconnect
+    );
+}
+
+/// A brain that keeps keyed lookups (`~k`, written by every page write since store format 9) is
+/// classified: its census names nothing and the quarantine runs. A record under another `~` family
+/// still refuses by name.
+#[test]
+fn keyed_lookup_entries_are_classified_and_another_family_still_refuses() {
+    let store = crate::test_support::store();
+    let input: crate::pages::PageInput = serde_json::from_value(serde_json::json!({
+        "type": "note", "title": "Alpha", "compiled_truth": "red apple",
+    }))
+    .unwrap();
+    store
+        .put_page("notes/a", &input, &Default::default())
+        .unwrap();
+    let mut keyed = 0;
+    crate::kv::scan_prefix(
+        &*store.read().unwrap(),
+        &keys::KEYED_INDEX,
+        false,
+        &mut |_, _| {
+            keyed += 1;
+            true
+        },
+    )
+    .unwrap();
+    assert!(keyed > 0, "the page write kept no keyed entry");
+    assert_eq!(
+        store.restore_census(&[]).unwrap().unclassified,
+        Vec::<String>::new()
+    );
+    store.write(|tx| tx.put(&[b'~', b'z', 1], b"x")).unwrap();
+    assert_eq!(
+        store.restore_census(&[]).unwrap().unclassified,
+        ["tag 0x7e"]
+    );
+}
+
+/// A brain that keeps keyed lookups (`~k`) and a guest mark (`~g`, `guest_marks.rs`) refuses restore by name: the
+/// keyed family is classified, the guest-mark family is not, so the escape tag still refuses as `tag 0x7e`.
+#[test]
+fn a_keyed_brain_holding_a_guest_mark_still_refuses_restore_by_name() {
+    let store = store();
+    let input: PageInput = serde_json::from_value(serde_json::json!({
+        "type": "note", "title": "Alpha", "compiled_truth": "red apple",
+    }))
+    .unwrap();
+    let opts: PutPageOptions =
+        serde_json::from_value(serde_json::json!({"sourceId": "default"})).unwrap();
+    store.put_page("notes/a", &input, &opts).unwrap();
+    assert_eq!(
+        store.restore_census(&[]).unwrap().unclassified,
+        Vec::<String>::new(),
+        "a keyed brain alone restores"
+    );
+    let mark: crate::guest_marks::GuestMarkInsert = serde_json::from_value(serde_json::json!({
+        "sourceId": "default", "slug": "notes/a", "audienceMember": "alice-example", "groupSlug": "team-a",
+        "senderLabel": "Agent One", "writerKind": "oauth_client", "writerId": "broker-a",
+        "requestId": "00000000-0000-4000-8000-000000000001",
+    }))
+    .unwrap();
+    store.insert_guest_mark(&mark).unwrap();
+    assert_eq!(
+        store.restore_census(&[]).unwrap().unclassified,
+        ["tag 0x7e"]
+    );
+    assert_eq!(
+        store
+            .restore_quarantine(&default_only())
+            .unwrap_err()
+            .message,
+        "unclassified_state: 1 (tag 0x7e)"
     );
 }

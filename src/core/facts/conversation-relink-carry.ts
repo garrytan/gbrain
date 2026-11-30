@@ -15,13 +15,10 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { appendContextNote } from './subject-infer.ts';
+import { PROMOTE_NOTE, RELINKED_DERIVED_ROW } from '../engine-sql/facts-conversation.ts';
 
-/** The context note `gbrain people promote` puts on each row it links, followed by the candidate id (#9906). */
-export const PROMOTE_NOTE = 'entity promoted from candidate';
-
-/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked. */
-export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'
-  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')`;
+/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked (defined with the statements that read it, engine-sql/facts-conversation.ts). */
+export { RELINKED_DERIVED_ROW, PROMOTE_NOTE };
 const NOTE = /entity relinked from ([a-z]+)/;
 const PROMOTED = new RegExp(`${PROMOTE_NOTE} [0-9a-f]+`);
 
@@ -30,12 +27,7 @@ export async function inheritRelinkedEntities<T extends { fact: string; entity_s
   db: BrainEngine, sourceId: string, slug: string, rows: T[]): Promise<T[]> {
   if (!rows.some(row => !row.entity_slug)) return rows;
   // #10443: expired rows are kept as history, so only each claim's newest prior row decides; an older relink never overrides a later entity.
-  const prior = await db.executeRaw<{ fact: string; entity_slug: string; context: string; carried: boolean }>(
-    `SELECT f.fact, f.entity_slug, f.context, (${RELINKED_DERIVED_ROW}
-        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
-      FROM facts f
-      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL
-      ORDER BY f.id DESC`, [sourceId, slug]);
+  const prior = await db.listClearedRelinkedFacts(sourceId, slug);
   if (!prior.length) return rows;
   const byClaim = new Map<string, { entity_slug: string; context: string; carried: boolean }>();
   for (const p of prior) if (!byClaim.has(p.fact)) byClaim.set(p.fact, p);

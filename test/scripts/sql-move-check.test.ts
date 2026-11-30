@@ -141,23 +141,23 @@ describe('sql-move-check', () => {
   });
 });
 
-// The eleven statements copied into engine-sql, each found by the text it starts with, and the file that held the inline
-// text. A row whose callers still hold their own copy must equal it byte for byte. A row marked `cut` is done: its callers
-// delegate to the engine-sql member (wanted-links, takes and timeline), so the statement lives in engine-sql only and its
-// old origin no longer holds it.
+// The eleven statements #9812 copied into engine-sql, each found by the text it starts with, and the file that held
+// the inline text. #9812 kept the inline copies until the cut that switches the callers over; on this branch that cut
+// is done (the callers delegate to engine-sql), so each row now pins the single home: the statement is in engine-sql
+// and its old origin no longer holds it.
 const REPO = resolve(import.meta.dir, '..', '..');
-const COPIED: { module: string; start: string; origin: string; cut?: true }[] = [
+const COPIED: { module: string; start: string; origin: string }[] = [
   { module: 'code-traversal-cache', start: 'SELECT response_json, computed_at', origin: 'code-intel/traversal-cache.ts' },
   { module: 'code-traversal-cache', start: 'INSERT INTO code_traversal_cache', origin: 'code-intel/traversal-cache.ts' },
   { module: 'code-traversal-cache', start: 'WITH deleted AS (DELETE FROM code_traversal_cache RETURNING 1)', origin: 'code-intel/traversal-cache.ts' },
   { module: 'code-traversal-cache', start: 'WITH deleted AS (\n       DELETE FROM code_traversal_cache WHERE source_id', origin: 'code-intel/traversal-cache.ts' },
-  { module: 'wanted-links', start: 'SELECT id FROM sources WHERE id = ANY', origin: 'wanted-links-store.ts', cut: true },
-  { module: 'wanted-links', start: 'DELETE FROM wanted_links w', origin: 'wanted-links-store.ts', cut: true },
-  { module: 'wanted-links', start: 'INSERT INTO wanted_links\n', origin: 'wanted-links-store.ts', cut: true },
-  { module: 'takes', start: 'SELECT k.row_num FROM takes k', origin: 'persistence/canonical-projections.ts', cut: true },
-  { module: 'takes', start: 'DELETE FROM takes WHERE page_id=$1 AND row_num=ANY', origin: 'persistence/canonical-projections.ts', cut: true },
-  { module: 'timeline', start: 'DELETE FROM timeline_entries t USING jsonb_to_recordset', origin: 'persistence/canonical-projections.ts', cut: true },
-  { module: 'timeline', start: 'UPDATE timeline_entries t SET detail=r.next', origin: 'persistence/canonical-projections.ts', cut: true },
+  { module: 'wanted-links', start: 'SELECT id FROM sources WHERE id = ANY', origin: 'wanted-links-store.ts' },
+  { module: 'wanted-links', start: 'DELETE FROM wanted_links w', origin: 'wanted-links-store.ts' },
+  { module: 'wanted-links', start: 'INSERT INTO wanted_links\n', origin: 'wanted-links-store.ts' },
+  { module: 'takes', start: 'SELECT k.row_num FROM takes k', origin: 'persistence/canonical-projections.ts' },
+  { module: 'takes', start: 'DELETE FROM takes WHERE page_id=$1 AND row_num=ANY', origin: 'persistence/canonical-projections.ts' },
+  { module: 'timeline', start: 'DELETE FROM timeline_entries t USING jsonb_to_recordset', origin: 'persistence/canonical-projections.ts' },
+  { module: 'timeline', start: 'UPDATE timeline_entries t SET detail=r.next', origin: 'persistence/canonical-projections.ts' },
 ];
 
 /** The literal (template or quoted string) in `src` that begins right after a quote at `start`, or null. */
@@ -172,30 +172,18 @@ function literalStartingWith(src: string, start: string): string | null {
 }
 
 describe('sql-move-check: the real engine-sql copies', () => {
-  // test-reads-source-ok[structural]: the claim under test is that two source texts are byte-identical, so the text itself is the subject.
+  // test-reads-source-ok[structural]: the claim under test is where a statement's text lives (engine-sql only), so the text itself is the subject.
   const read = (rel: string) => readFileSync(join(REPO, 'src/core', rel), 'utf8');
 
   it('lists eleven statements', () => {
     expect(COPIED.length).toBe(11);
   });
 
-  for (const { module, start, origin, cut } of COPIED) {
-    const label = `${module}: "${start.replace(/\n/g, ' ').slice(0, 44)}"`;
-    it(cut ? `${label} lives in engine-sql only; ${origin} no longer holds it` : `${label} equals its origin in ${origin} byte for byte`, () => {
+  for (const { module, start, origin } of COPIED) {
+    it(`${module}: \"${start.replace(/\n/g, ' ').slice(0, 44)}\" lives in engine-sql only; ${origin} no longer holds it`, () => {
       const text = literalStartingWith(read(`engine-sql/${module}.ts`), start);
       expect(text).not.toBeNull();
-      if (cut) expect(read(origin)).not.toContain(text!);
-      else expect(read(origin)).toContain(text!);
+      expect(read(origin)).not.toContain(text!);
     });
   }
-
-  it('a one-character change to a copied statement is caught', () => {
-    for (const { module, start, origin, cut } of COPIED) {
-      if (cut) continue; // nothing left to compare: the origin no longer holds the statement
-      const text = literalStartingWith(read(`engine-sql/${module}.ts`), start)!;
-      const changed = text.replace(/\s=\s|\sAND\s|\sFROM\s|\sON\s/, (m) => m.replace(' ', '  '));
-      expect(changed).not.toBe(text);
-      expect(read(origin).includes(changed)).toBe(false);
-    }
-  });
 });

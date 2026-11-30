@@ -11,6 +11,8 @@
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';
 
+export type { EngineRawRead } from './cli-reads-ops.ts';
+
 /**
  * The members of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw, so
  * src/core/statement-deadline.ts keeps that bound on them (BOUNDED_TYPED_READS).
@@ -19,7 +21,7 @@ export const DOCTOR_SEARCH_MEMBERS: readonly string[] = [
   'listOrphanedAliasCounts', 'readSoftDeletedAliasCounts', 'listPageTypePairs',
   'listTruncatedMarkdownBodies', 'countSegmentedMarkdownBodies', 'listRecentPageBodies', 'countSegmentedRecentPages',
   'countPagesHiddenByPrefix', 'listGitImageHoldCounts', 'readProjectionBacklog',
-  'countAtomExtractionBacklog',
+  'countAtomExtractionBacklog', 'listAtomBacklogSourceIds',
 ];
 
 /** Rows `listTruncatedMarkdownBodies` reads: the list limit of the markdown_body_completeness check plus one (a full list means a floor). */
@@ -106,6 +108,22 @@ const PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL = `SELECT COUNT(DISTINCT p.id)::int 
          AND p.slug LIKE $1 ESCAPE '\\'
          AND p.source_id = ANY($2::text[])`;
 
+/** The statement of each read, for the test that pins them to the text the checks built. */
+export const DOCTOR_SEARCH_SQL = {
+  orphanedAliasCounts: ORPHANED_ALIAS_COUNTS_SQL,
+  softDeletedAliasCount: SOFT_DELETED_ALIAS_COUNT_SQL,
+  pageTypePairs: PAGE_TYPE_PAIRS_SQL,
+  truncatedMarkdownBodies: TRUNCATED_MARKDOWN_BODIES_SQL,
+  segmentedMarkdownBodies: SEGMENTED_MARKDOWN_BODIES_SQL,
+  recentPageBodies: RECENT_PAGE_BODIES_SQL,
+  recentPageBodiesInSources: RECENT_PAGE_BODIES_IN_SOURCES_SQL,
+  segmentedRecentPages: SEGMENTED_RECENT_PAGES_SQL,
+  segmentedRecentPagesInSources: SEGMENTED_RECENT_PAGES_IN_SOURCES_SQL,
+  pagesHiddenByPrefix: PAGES_HIDDEN_BY_PREFIX_SQL,
+  pagesHiddenByPrefixInSources: PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL,
+  gitImageHoldCounts: GIT_IMAGE_HOLD_COUNTS_SQL,
+} as const;
+
 /** Alias rows (both tables) whose target page row is absent, per source, in source order. */
 export async function listOrphanedAliasCounts(raw: EngineRawRead): Promise<OrphanedAliasCount[]> {
   const rows = await raw<{ source_id: string; slug_redirects: string | number; page_aliases: string | number }>(ORPHANED_ALIAS_COUNTS_SQL);
@@ -162,4 +180,12 @@ export async function countPagesHiddenByPrefix(raw: EngineRawRead, pattern: stri
 export async function listGitImageHoldCounts(raw: EngineRawRead, sourceIds: string[]): Promise<GitImageHoldCount[]> {
   const rows = await raw<{ source_id: string; images: string | number }>(GIT_IMAGE_HOLD_COUNTS_SQL, [GIT_HOLD_SUMMARY_OP, sourceIds]);
   return rows.map((row) => ({ source_id: row.source_id, images: Number(row.images) }));
+}
+
+// moved from commands/doctor/checks/extraction-sync.ts countExtractAtomsBacklogBySource unchanged
+const LIST_ATOM_BACKLOG_SOURCE_IDS_SQL = `SELECT source_id FROM pages WHERE deleted_at IS NULL GROUP BY source_id ORDER BY source_id COLLATE "C"`;
+
+/** The sources with a live page, by id in byte order: the roster extract_atoms_backlog counts per source on the unscoped path. */
+export async function listAtomBacklogSourceIds(raw: EngineRawRead): Promise<Array<{ source_id: string }>> {
+  return raw<{ source_id: string }>(LIST_ATOM_BACKLOG_SOURCE_IDS_SQL);
 }

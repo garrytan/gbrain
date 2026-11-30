@@ -231,6 +231,8 @@ export interface ContextPackRequest {
    * the OpenClaw assemble lane. An older serve ignores it and assembles.
    */
   coreOnly?: boolean;
+  /** Three-features PR 1 (coreOnly companion): the lane still owes this session the at_risk block; an older serve ignores it. */
+  atRisk?: boolean;
   /**
    * #5575 ENG-11 (additive, coreOnly companion): the trust cache identity of
    * the client's memoized core block. When the serve's current identity
@@ -449,7 +451,7 @@ export async function hookResolveSocketForConfig(cfg: IpcPathConfig | null | und
  */
 export function ipcSecretPathForConfig(cfg: IpcPathConfig | null | undefined): string | null {
   if (!cfg) return null;
-  if (cfg.engine === 'pglite' && cfg.database_path) return ipcSecretPath(cfg.database_path);
+  if ((cfg.engine === 'pglite' || cfg.engine === 'rust') && cfg.database_path) return ipcSecretPath(cfg.database_path);
   if (cfg.engine === 'postgres' && cfg.database_url) {
     return join(ipcRunDir(), `secret-${hash12(cfg.database_url)}`);
   }

@@ -53,8 +53,7 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   // The facts-backstop probes a metadata-only edit of an eligible page makes (persistence/effect-facts.ts).
   hasPendingFactsExtraction: (e) => e.hasPendingFactsExtraction(1, ['waiting']),
   hasCompletedFactsExtraction: (e) => e.hasCompletedFactsExtraction(1),
-  // A page write's link preparation (alias targets) and its shared-skillpack screen (where the page's file lives).
-  listSlugAliases: (e) => e.listSlugAliases('default'),
+  // A page write's origin guard (where the page's file lives).
   readPageOrigin: (e) => e.readPageOrigin({ sourceId: 'default', slug: 'notes/a' }),
   // The source row a page write's link preparation reads (link-reconciliation.ts loadLinkSourcePolicy → sources-load.ts fetchSource).
   listSourceRecords: (e) => e.listSourceRecords(),

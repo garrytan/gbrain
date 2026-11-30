@@ -15,6 +15,11 @@
 //! holding page (`memory/unattributed`, `memory/unattributed-private`). It keeps the newest
 //! `LARGE_PAGE_VERSIONS_KEPT` versions that are not segmented, deletes at most
 //! `HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE` of the oldest others, and marks the history it cut.
+//!
+//! No prune touches an `agent_policy` page (#10304): its saved versions are the audit trail of who
+//! changed the policy. The inline large-page prune reads the snapshot's type, as PGLite reads the
+//! page it saved; the segmented and holding prunes read the live page, as their SQL does
+//! (`pages.type IS DISTINCT FROM 'agent_policy'`, which a missing page also fails).
 
 use std::collections::BTreeMap;
 
@@ -23,7 +28,7 @@ use crate::env::Env;
 use crate::error::Result;
 use crate::keys;
 use crate::kv::{KvRead, KvWrite};
-use crate::pages::{VersionRecord, read_page_by_id, versions_of, write_page};
+use crate::pages::{PruneByIdSpec, VersionRecord, read_page_by_id, versions_of, write_page};
 use crate::put_json;
 
 /// `PAGE_INLINE_MAX_BYTES` (`src/core/page-size-policy.ts`): a page whose inline body is over this
@@ -33,6 +38,8 @@ pub(crate) const PAGE_INLINE_MAX_BYTES: u64 = 1024 * 1024;
 pub(crate) const LARGE_PAGE_VERSIONS_KEPT: usize = 5;
 /// `HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE` (`src/core/engine-sql/version-prune.ts`).
 pub(crate) const HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE: usize = 100;
+/// `AGENT_POLICY_TYPE` (`src/core/policy/slugs.ts`): the page type whose versions no prune removes.
+const AGENT_POLICY_TYPE: &str = "agent_policy";
 /// `DEFAULT_SEGMENTED_VERSIONS_MAX_PER_PAGE`.
 const DEFAULT_SEGMENTED_MAX_PER_PAGE: i64 = 50;
 /// `DEFAULT_SEGMENTED_VERSIONS_MAX_PINNED_BYTES`.
@@ -55,7 +62,11 @@ pub(crate) fn prune_after_snapshot(
 ) -> Result<()> {
     let page_id = snapshot.page_id;
     if snapshot.body_storage.is_some() {
-        let pruned = prune_segmented(tx, page_id)?;
+        let pruned = if prunable_page(&*tx, page_id)? {
+            prune_segmented(tx, page_id)?
+        } else {
+            Vec::new()
+        };
         mark_pruned_history(tx, env, page_id, &pruned)?;
         if !pruned.is_empty() {
             let now = now(env);
@@ -70,7 +81,9 @@ pub(crate) fn prune_after_snapshot(
         }
         return Ok(());
     }
-    if inline_bytes(snapshot).is_none_or(|bytes| bytes <= PAGE_INLINE_MAX_BYTES) {
+    if snapshot.page_type == AGENT_POLICY_TYPE
+        || inline_bytes(snapshot).is_none_or(|bytes| bytes <= PAGE_INLINE_MAX_BYTES)
+    {
         return Ok(());
     }
     let mut large: Vec<u64> = versions_of(&*tx, page_id)?
@@ -91,6 +104,9 @@ pub(crate) fn prune_after_snapshot(
 /// `HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE` of them, marks the history it cut and answers how many
 /// it deleted.
 pub(crate) fn prune_holding(tx: &mut dyn KvWrite, env: &dyn Env, page_id: u64) -> Result<u64> {
+    if !prunable_page(&*tx, page_id)? {
+        return Ok(0);
+    }
     let mut inline: Vec<u64> = versions_of(&*tx, page_id)?
         .iter()
         .filter(|v| v.body_storage.as_deref() != Some("segmented"))
@@ -105,6 +121,73 @@ pub(crate) fn prune_holding(tx: &mut dyn KvWrite, env: &dyn Env, page_id: u64) -
     }
     mark_pruned_history(tx, env, page_id, &excess)?;
     Ok(excess.len() as u64)
+}
+
+/// `pruneInlineVersionsById`: deletes exactly the named inline (not segmented) versions of the page, marks the history it
+/// cut and answers how many it deleted. The page must still be live (`deleted_at IS NULL`), at the named source and slug,
+/// of the named type when one is named, and not an `agent_policy` page; otherwise it deletes nothing. `keep` spares the
+/// page's newest `keep` versions (`id NOT IN (... ORDER BY id DESC LIMIT keep)`).
+pub(crate) fn prune_inline_by_id(
+    tx: &mut dyn KvWrite,
+    env: &dyn Env,
+    spec: &PruneByIdSpec,
+) -> Result<u64> {
+    let Ok(page_id) = u64::try_from(spec.page_id) else {
+        return Ok(0);
+    };
+    if spec.version_ids.is_empty() {
+        return Ok(0);
+    }
+    let Some(page) = read_page_by_id(&*tx, page_id)? else {
+        return Ok(0);
+    };
+    if page.source_id != spec.source_id
+        || page.slug != spec.slug
+        || spec
+            .page_type
+            .as_ref()
+            .is_some_and(|t| *t != page.page_type)
+        || page.deleted_at_us.is_some()
+        || page.page_type == AGENT_POLICY_TYPE
+    {
+        return Ok(0);
+    }
+    let all = versions_of(&*tx, page_id)?;
+    let spared: Vec<u64> = match spec.keep {
+        None => Vec::new(),
+        Some(keep) => {
+            let mut ids: Vec<u64> = all.iter().map(|v| v.id).collect();
+            ids.sort_unstable_by(|a, b| b.cmp(a));
+            ids.truncate(usize::try_from(keep.max(0)).unwrap_or(usize::MAX));
+            ids
+        }
+    };
+    let named: std::collections::BTreeSet<u64> = spec
+        .version_ids
+        .iter()
+        .filter_map(|id| u64::try_from(*id).ok())
+        .collect();
+    let mut pruned: Vec<u64> = all
+        .iter()
+        .filter(|v| {
+            named.contains(&v.id)
+                && v.body_storage.as_deref() != Some("segmented")
+                && !spared.contains(&v.id)
+        })
+        .map(|v| v.id)
+        .collect();
+    pruned.sort_unstable();
+    for id in &pruned {
+        tx.delete(&keys::version(page_id, *id))?;
+    }
+    mark_pruned_history(tx, env, page_id, &pruned)?;
+    Ok(pruned.len() as u64)
+}
+
+/// `EXISTS (SELECT 1 FROM pages WHERE id = $1 AND type IS DISTINCT FROM 'agent_policy')`: the live
+/// page exists and is not an agent policy page.
+fn prunable_page(read: &dyn KvRead, page_id: u64) -> Result<bool> {
+    Ok(read_page_by_id(read, page_id)?.is_some_and(|page| page.page_type != AGENT_POLICY_TYPE))
 }
 
 /// `pruneSegmentedVersions`: deletes the segmented versions past the count cap or the pinned

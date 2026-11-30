@@ -121,7 +121,7 @@ describe('engine parity: put_page shared skillpack guard', () => {
   // The guard screens an ordinary page too: it reads where the page's file lives (source_path, source_uri) to check the
   // file is outside every pack root. On every arm that read is served, so a create and a rewrite of the page both land.
   parityTest('put_page of an ordinary page in a source with a shared skillpack commits, a create and a rewrite', {
-    methods: ['getPage', 'readSourceState', 'readPageOrigin'],
+    methods: ['getPage', 'readSourceState', 'readPageFileAliases'],
   }, async (engine, backend) => {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-pack-guard-'));
     const ctx = { engine, sourceId: 'default', remote: false, dryRun: false, config: { engine: engine.kind, embedding_disabled: true },
@@ -180,19 +180,22 @@ describe('engine parity: put_page to an unbound source, database-only', () => {
 });
 
 /**
- * A rename that lands between link preparation's two alias reads (the source's alias rows, then which of their pages
- * are live) never stores a link to the wrong page. Here `notes/first` was once `notes/old`, and a new page took the old
- * slug; the put links `[[notes/old]]` while that new page is renamed to `notes/second` between the two reads. The
- * alias rows are read again after the live-page read: they moved, so the pair is read once more and the link goes to
- * `notes/second`, the page that held the slug. Before the re-read the stale alias row and the fresh live set
- * combined into a link to `notes/first`, a page the note never named. Two renames on two reads are read again until
- * the pair agrees (up to ALIAS_READS reads), so the link goes to the page's final slug; aliases that never settle
- * refuse the write (test/link-preparation-alias-race.test.ts). The rename's alias row is seeded per arm as in the
- * case below (Rust records it; the SQL arms take a fixture row).
+ * A rename that lands around link preparation's alias read never links the note to a page it did not name. The alias
+ * read is one statement (readLiveSlugAliases: the source's alias rows whose old slug is no live page and whose canonical
+ * page is live), so a rename lands before it or after it, never between its alias rows and its live-page check. Here
+ * `notes/first` was once `notes/old`, and a new page took the old slug; the put links `[[notes/old]]`.
+ *  - The new page is renamed to `notes/second` just before the alias read: the read sees the alias `notes/old` ->
+ *    `notes/second`, so the link goes to `notes/second`, the page that held the slug. Two renames before the read
+ *    (`notes/old` -> `notes/third` -> `notes/fourth`) link the page's final slug `notes/fourth`.
+ *  - The same rename lands after the alias read, before the endpoint read (listLinkEndpointPages): the alias read saw
+ *    `notes/old` live and named no alias, and the endpoint read finds no page `notes/old`, so no link is stored (the
+ *    target stays one no page holds). It never goes to `notes/first`, the alias's former target, which a two-read alias
+ *    lookup (the alias rows, then which of their pages are live) linked when the rename fell between its reads.
+ * The rename's alias row is seeded per arm as in the case below (Rust records it; the SQL arms take a fixture row).
  */
 describe('engine parity: put_page link targets through slug aliases under a rename', () => {
-  parityTest('a rename between the alias read and the live-page read links the renamed page, never the alias\'s former target', {
-    methods: ['updateSlug', 'listSlugAliases', 'listLinkEndpointPages', 'getLinks'],
+  parityTest('a rename around the alias read never links the alias\'s former target: before the read it links the renamed page, after it no page', {
+    methods: ['updateSlug', 'readLiveSlugAliases', 'listLinkEndpointPages', 'getLinks'],
   }, async (engine, backend) => {
     const ctx = { engine, sourceId: 'default', remote: false, dryRun: false, config: { engine: engine.kind, embedding_disabled: true },
       logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
@@ -210,36 +213,32 @@ describe('engine parity: put_page link targets through slug aliases under a rena
     try {
       const statuses = [await put('notes/old', 'The page that becomes notes/first.')];
       await rename('notes/old', 'notes/first');
-      statuses.push(await put('notes/old', 'A new page under the old slug.'));
-      // The first live-page read renames the new notes/old away, after the alias rows were read.
-      const read = engine.listLinkEndpointPages.bind(engine);
-      // Each queued rename runs at the start of the next live-page read that asks about notes/old.
-      const putDuring = async (slug: string, renames: [string, string][]) => {
+      // Each put below runs its queued renames at the start of the first call of `member` that names notes/old.
+      const putDuring = async (member: 'readLiveSlugAliases' | 'listLinkEndpointPages', slug: string, renames: [string, string][]) => {
+        statuses.push(await put('notes/old', `A new page under the old slug, before ${slug}.`));
         const queue = [...renames];
-        handle.listLinkEndpointPages = async (...args: Parameters<BrainEngine['listLinkEndpointPages']>) => {
-          const next = args[1].includes('notes/old') ? queue.shift() : undefined;
-          if (next) await rename(...next);
+        const read = (engine[member] as (...args: unknown[]) => Promise<unknown>).bind(engine);
+        handle[member] = async (...args: unknown[]) => {
+          if ((args[1] as readonly string[]).includes('notes/old')) while (queue.length) await rename(...queue.shift()!);
           return read(...args);
         };
         try {
           statuses.push(await put(slug, 'Points at [[notes/old]].'));
         } finally {
-          delete handle.listLinkEndpointPages;
+          delete handle[member];
         }
         return { left: queue.length, linked: (await engine.getLinks(slug)).map(link => link.to_slug).sort() };
       };
-      // One rename: the alias rows moved, the pair is read once more and agrees, the link goes to the renamed page.
-      const once = await putDuring('notes/origin', [['notes/old', 'notes/second']]);
-      // A rename on each of two reads: the rows moved twice, the third read agrees, and the link goes to the page's
-      // final slug notes/fourth, never notes/first or another wrong page.
-      statuses.push(await put('notes/old', 'Another new page under the old slug.'));
-      const twice = await putDuring('notes/origin-two', [['notes/old', 'notes/third'], ['notes/third', 'notes/fourth']]);
-      expect({ statuses, once, twice }).toEqual({
-        statuses: Array(5).fill('created_or_updated'),
-        once: { left: 0, linked: ['notes/second'] },
-        twice: { left: 0, linked: ['notes/fourth'] },
+      const before = await putDuring('readLiveSlugAliases', 'notes/origin', [['notes/old', 'notes/second']]);
+      const beforeTwice = await putDuring('readLiveSlugAliases', 'notes/origin-two', [['notes/old', 'notes/third'], ['notes/third', 'notes/fourth']]);
+      const after = await putDuring('listLinkEndpointPages', 'notes/origin-three', [['notes/old', 'notes/fifth']]);
+      expect({ statuses, before, beforeTwice, after }).toEqual({
+        statuses: Array(7).fill('created_or_updated'),
+        before: { left: 0, linked: ['notes/second'] },
+        beforeTwice: { left: 0, linked: ['notes/fourth'] },
+        after: { left: 0, linked: [] },
       });
-      return { once, twice };
+      return { before, beforeTwice, after };
     } finally {
       await disposePersistenceConsumer(engine);
     }

@@ -38,10 +38,8 @@ function stub(gitPull: string | null, singleton: readonly unknown[] = [{ enabled
     executeRaw: async (sql: string) => {
       queries.push(sql);
       if (sql.includes('FROM persistence_brain')) return singleton;
-      if (sql.includes('FROM persistence_source_bindings')) return [];
       throw new Error(`unexpected query: ${sql}`);
     },
-    // ownership.ts reads the binding through the typed getWorktreeBinding member: no binding, as the raw branch above.
     getWorktreeBinding: async (sourceId: string) => { queries.push(`getWorktreeBinding:${sourceId}`); return null; },
   } as unknown as SqlEngine & { queries: string[] };
 }

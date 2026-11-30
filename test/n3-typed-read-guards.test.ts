@@ -38,6 +38,7 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   readSegmentedVersionBodyBytes: (e) => e.readSegmentedVersionBodyBytes(1, 1),
   listCoveredSources: (e) => e.listCoveredSources('subject'),
   listExportWithdrawals: (e) => e.listExportWithdrawals('default'),
+  listPurgeTombstones: (e) => e.listPurgeTombstones('default'),
   readExportWithdrawalLedgerBytes: (e) => e.readExportWithdrawalLedgerBytes('default'),
   readQueueHealthSignals: (e) => e.readQueueHealthSignals(SPEC),
   listWaitingByQueue: (e) => e.listWaitingByQueue(),
@@ -49,6 +50,7 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   listStuckActiveJobsByName: (e) => e.listStuckActiveJobsByName(),
   hasPendingFactsExtraction: (e) => e.hasPendingFactsExtraction(1, ['waiting']),
   hasCompletedFactsExtraction: (e) => e.hasCompletedFactsExtraction(1),
+  readUntakenWaitingJobs: (e) => e.readUntakenWaitingJobs('facts-absorb', 24),
 };
 /** The members a doctor check reaches. */
 const DOCTOR = ['listCoveredSources', 'listExportWithdrawals', 'readExportWithdrawalLedgerBytes', 'readQueueHealthSignals', 'listWaitingByQueue', 'readQueueDivergence', 'listQueueWedgeCounts', 'listPrivateQueueHealth', 'readWedgeSignals', 'readOldestWaitingAge', 'listStuckActiveJobsByName'];

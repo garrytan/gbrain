@@ -12,18 +12,15 @@
  *  - A client write that waits for the owner's open transaction holds no owner permit, so client reads still answer.
  *    Before the fix 32 such writes took every permit and every client read waited behind them. A stop hook that waits
  *    on such a client write still lets `disconnect` end.
- *  - A served write whose adapter opens its own transaction does not wait for itself,
+ *  - A served write whose adapter opens its own transaction (retryJob, a delegated admitJob) does not wait for itself,
  *    and two such writes do not wait for each other. Before the fix one waited forever for its own admission, and
  *    every later transaction waited behind it.
  *  - Sibling transactions one served write opens at once share its admission: the first to end does not count the write
  *    again while the second still waits. Before the fix the second waited forever for the write that waited for it.
  *  - A transaction started by a write that has already ended (a timer the write started) still waits for every write
  *    that is running. Before the fix it skipped one running write and opened alongside it.
- *
- * The three "served write" cases run their body through `engine._runAdmitted`, the helper every served write goes
- * through, because no served member of this tree opens its own transaction (the trunk's job adapters retryJob, admitJob
- * and coalesceOnIdempotencyKey are not engine members here). The trunk's shared-skill read case is not carried: this
- * tree has no shared-skill publication read on the engine.
+ *  - A shared-skill read on the root engine leaves nothing counted. Before the fix it left its admission counted for
+ *    good, and every later transaction waited forever.
  *
  * The test needs the addon `bun run rust:build` writes and skips without it. GBRAIN_TEST_REQUIRE_RUST_ADDON=1 makes a
  * missing addon an error: the rust-store lane in .github/workflows/rust-engine.yml sets it and fails when no test ran,
@@ -35,6 +32,7 @@ import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { connectOwner, installOwnerClient } from '../src/core/rust-engine/owner-ipc/client.ts';
 import { ownerSocketPath } from '../src/core/rust-engine/owner-ipc/protocol.ts';
 import { openRustEngine } from '../src/core/rust-engine.ts';
+import { rustSource } from '../src/core/shared-skills/rust-publication.ts';
 import { loadRustArmAddon, openRustBrain, removeBrainDir, rustArmAddonPath, type RustBrainDir } from './engine-parity/rust-arm.ts';
 
 const TARGET = detectAddonTarget();
@@ -214,21 +212,32 @@ describe('Rust engine transaction lifetime', () => {
   withAddon('a served write that opens its own transaction does not wait for itself', async () => {
     const brain = await openRustBrain();
     brains.push(brain);
-    const write = servedWrite(brain);
-    expect(await within(write(() => brain.engine.transaction(async (tx) => { await tx.putPage('self/inner', NOTE); })), 5_000)).toBe('resolved');
+    const engine = brain.engine as unknown as {
+      retryJob(id: number, policy: { admit: (tx: unknown, row: unknown) => Promise<boolean> }): Promise<unknown>;
+      admitJob(spec: unknown, policy: unknown): Promise<{ row: { id: number } }>;
+    };
+    expect(await within(engine.retryJob(999_999, { admit: async () => true }), 5_000)).toBe('resolved');
+    const insert = { name: 'work', queue: 'default', status: 'waiting', priority: 0, data: { keep: 1 }, max_attempts: 3,
+      backoff_type: 'fixed', backoff_delay: 1000, backoff_jitter: 0, on_child_fail: 'fail_parent', remove_on_complete: false,
+      remove_on_fail: false, submission_authority: { version: 1, kind: 'application' } };
+    const admitted = engine.admitJob({ maxSpawnDepth: 5, insert }, { lock: async () => null, decide: async () => 'coalesce' });
+    expect(await within(admitted, 5_000)).toBe('resolved');
     // Nothing is left counted: an ordinary transaction and a root write run at once.
     expect(await within(brain.engine.transaction(async (tx) => { await tx.putPage('self/tx', NOTE); }), 5_000)).toBe('resolved');
     expect(await within(brain.engine.putPage('self/after', NOTE), 5_000)).toBe('resolved');
-    expect(await brain.engine.getPage('self/inner')).not.toBeNull();
     expect(await brain.engine.getPage('self/tx')).not.toBeNull();
   }, 60_000);
 
   withAddon('two served writes that each open their own transaction do not wait for each other', async () => {
     const brain = await openRustBrain();
     brains.push(brain);
-    const write = servedWrite(brain);
-    const both = Promise.all(['pair/a', 'pair/b', 'pair/c', 'pair/d'].map((slug) =>
-      write(() => brain.engine.transaction(async (tx) => { await tx.putPage(slug, NOTE); }))));
+    const engine = brain.engine as unknown as JobEngine;
+    const both = Promise.all([
+      engine.retryJob(999_991, { admit: async () => true }),
+      engine.retryJob(999_992, { admit: async () => true }),
+      engine.admitJob({ maxSpawnDepth: 5, insert: jobInsert(null) }, { lock: async () => null, decide: async () => 'coalesce' }),
+      engine.admitJob({ maxSpawnDepth: 5, insert: jobInsert(null) }, { lock: async () => null, decide: async () => 'coalesce' }),
+    ]);
     expect(await within(both, 5_000)).toBe('resolved');
     expect(await within(brain.engine.transaction(async (tx) => { await tx.putPage('pair/after', NOTE); }), 5_000)).toBe('resolved');
   }, 60_000);
@@ -236,15 +245,17 @@ describe('Rust engine transaction lifetime', () => {
   withAddon('two sibling transactions one served write opens both finish', async () => {
     const brain = await openRustBrain();
     brains.push(brain);
-    // The write opens two transactions at once and waits for both; the first to end must not count the write again
-    // while the second still waits for it.
-    const write = servedWrite(brain)(async () => {
+    const engine = brain.engine as unknown as JobEngine;
+    await engine.admitJob({ maxSpawnDepth: 5, insert: jobInsert('siblings/key') }, { decide: async () => 'coalesce' });
+    // The write's policy opens two transactions at once and waits for both; the first to end must not count the write
+    // again while the second still waits for it.
+    const write = engine.coalesceOnIdempotencyKey('siblings/key', { authority: { version: 1, kind: 'mcp_client' }, decide: async () => {
       await Promise.all([
         brain.engine.transaction(async (tx) => { await tx.putPage('siblings/a', NOTE); }),
         brain.engine.transaction(async (tx) => { await tx.putPage('siblings/b', NOTE); }),
       ]);
       throw new Error('refused');
-    });
+    } });
     write.catch(() => undefined);
     expect(await within(write, 5_000)).toBe('rejected:Error: refused');
     expect(await brain.engine.getPage('siblings/a')).not.toBeNull();
@@ -255,24 +266,29 @@ describe('Rust engine transaction lifetime', () => {
   withAddon('a transaction a finished write started waits for the writes still running', async () => {
     const brain = await openRustBrain();
     brains.push(brain);
-    const write = servedWrite(brain);
-    // The first write starts a transaction for later, then ends.
+    const engine = brain.engine as unknown as JobEngine;
+    const owner = { version: 1, kind: 'application' };
+    const stranger = { version: 1, kind: 'mcp_client' };
+    for (const key of ['detached/started', 'detached/running']) {
+      await engine.admitJob({ maxSpawnDepth: 5, insert: { ...jobInsert(key), submission_authority: owner } }, { decide: async () => 'coalesce' });
+    }
+    // The first write starts a transaction for later, then ends (its policy refuses the conflicting key).
     const fire = gate();
     let late: Promise<void> | undefined;
-    const started = write(async () => {
+    const started = engine.coalesceOnIdempotencyKey('detached/started', { authority: stranger, decide: async () => {
       late = fire.wait.then(() => brain.engine.transaction(async (tx) => { await tx.putPage('detached/tx', NOTE); }));
       late.catch(() => undefined);
       throw new Error('refused');
-    });
+    } });
     expect(await within(started, 5_000)).toBe('rejected:Error: refused');
-    // A second write is admitted and still running.
+    // A second write is admitted and still running (its policy waits).
     const hold = gate();
     const entered = gate();
-    const running = write(async () => {
+    const running = engine.coalesceOnIdempotencyKey('detached/running', { authority: stranger, decide: async () => {
       entered.open();
       await hold.wait;
       throw new Error('refused');
-    });
+    } });
     running.catch(() => undefined);
     await entered.wait;
     fire.open();
@@ -282,14 +298,24 @@ describe('Rust engine transaction lifetime', () => {
     expect(await within(late!, 5_000)).toBe('resolved');
     expect(await brain.engine.getPage('detached/tx')).not.toBeNull();
   }, 60_000);
+
+  withAddon('a shared-skill read on the engine leaves no write counted', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    await rustSource(brain.engine as never, 'default');
+    expect(await within(brain.engine.transaction(async (tx) => { await tx.putPage('skills/after', NOTE); }), 5_000)).toBe('resolved');
+  }, 60_000);
 });
 
-/**
- * Runs `body` as one admitted root write of the engine, the way a served write adapter runs. Every served member that
- * writes goes through `_runAdmitted`; master's served members open no transaction of their own, so this stands in for
- * the adapter.
- */
-function servedWrite(brain: RustBrainDir): <T>(body: () => Promise<T>) => Promise<T> {
-  const engine = brain.engine as unknown as { _runAdmitted<T>(member: string, run: () => Promise<T>): Promise<T> };
-  return (body) => engine._runAdmitted('putPage', body);
+interface JobEngine {
+  retryJob(id: number, policy: { admit: (tx: unknown, row: unknown) => Promise<boolean> }): Promise<unknown>;
+  admitJob(spec: unknown, policy: unknown): Promise<{ row: { id: number } }>;
+  coalesceOnIdempotencyKey(key: string, policy: { authority: unknown; decide: (tx: unknown, row: unknown) => Promise<unknown> }): Promise<unknown>;
+}
+
+/** A waiting job row, keyed when `key` is set. */
+function jobInsert(key: string | null): Record<string, unknown> {
+  return { name: 'work', queue: 'default', status: 'waiting', priority: 0, data: { keep: 1 }, max_attempts: 3, backoff_type: 'fixed',
+    backoff_delay: 1000, backoff_jitter: 0, on_child_fail: 'fail_parent', remove_on_complete: false, remove_on_fail: false,
+    submission_authority: { version: 1, kind: 'application' }, idempotency_key: key };
 }

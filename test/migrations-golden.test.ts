@@ -33,7 +33,16 @@ describe('migrations full-record golden', () => {
     expect(new Set(versions).size).toBe(versions.length);
     const sorted = [...versions].sort((a, b) => a - b);
     const golden = buildMigrationsGolden(MIGRATIONS);
-    expect(golden.gaps).toEqual([17, 18, 19, 100]);
+    // 331 is master's access_read_log (sync 11); 332 is master's engine_writer_observations, 333 its hold-page-id and 334 its
+    // learning_items (#10193), 335 its pages_spelling_key_index (#10168), 336 its files_follow_page_slug (#10294) and 337 its
+    // write_gate_hold_rechecks (#10317); 350 is the cli-members line's byte-order slug indexes, 351 the trunk's projection-jobs
+    // index, 352 the pages projection-waiting words index and 353 fact_fingerprint_v3: renumbered above master's v350
+    // (oauth_refresh_rotations, #10485) and the open master PRs' claims (sync 20). Sync 21 brought master's 338 to 343
+    // (oauth_refresh_rotations, facts_valid_from_nullable, engine_writer_observations_write_protocol, atom_scan_input_digest,
+    // content_author_attribution and its backfill). Sync 22 brought master's 344 (persistence_request_window_indexes) and 345
+    // (managed_read_indexes). Sync 23 brought master's 346 (model_batches) and 347 (people_candidates); 348 and 349 stay gaps until master's
+    // next migrations arrive.
+    expect(golden.gaps).toEqual([17, 18, 19, 100, 348, 349]);
     expect(sorted[0]).toBe(2);
     expect(sorted[sorted.length - 1]).toBe(LATEST_VERSION);
   }, 60_000);

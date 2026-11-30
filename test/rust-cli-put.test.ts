@@ -161,9 +161,8 @@ describe('gbrain put on a brain with no managed persistence', () => {
 });
 
 /**
- * `gbrain delete` then `gbrain restore` of a page `gbrain put` wrote. restore_page reads through raw SQL the Rust store
- * does not serve, so on Rust the delete must refuse before it lands (a page deleted there could not be restored): the
- * delete exits non-zero with engine_capability_missing and `gbrain get` still reads the page.
+ * `gbrain delete` then `gbrain restore` of a page `gbrain put` wrote. The Rust trunk serves delete_page and restore_page,
+ * so on Rust the delete lands, the restore brings the page back and `gbrain get` reads it, as on PGLite.
  */
 function deleteThenRestore(arm: Arm, token: string): { del: { status: number; code: unknown }; restore: number | null; get: number } {
   const at = brain(arm);
@@ -189,8 +188,8 @@ describe('gbrain delete then gbrain restore on a brain with no managed persisten
     expect(deleteThenRestore('pglite', token)).toEqual({ del: { status: 0, code: null }, restore: 0, get: 0 });
   }, 240_000);
 
-  test.skipIf(!HAVE_ADDON)('Rust: the delete refuses before it lands, and the page still reads', () => {
-    expect(deleteThenRestore('rust', token)).toEqual({ del: { status: 1, code: 'engine_capability_missing' }, restore: null, get: 0 });
+  test.skipIf(!HAVE_ADDON)('Rust: the delete lands and the restore brings the page back, as on PGLite', () => {
+    expect(deleteThenRestore('rust', token)).toEqual({ del: { status: 0, code: null }, restore: 0, get: 0 });
   }, 240_000);
 });
 

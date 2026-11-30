@@ -8,12 +8,14 @@
  * writes end in `busy`, a child that is gone or an epoch that moved ends the rerun: all leave the sample inconclusive.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { requestSignal, withRequestSignal } from '../src/core/request-signal.ts';
 import { readAllFaults } from '../src/shadow/ledger.ts';
+import { buildEvidenceStatus } from '../src/shadow/evidence.ts';
+import { evaluateReadiness } from '../src/core/engine-swap/readiness.ts';
 import { ShadowSupervisor } from '../src/shadow/supervisor.ts';
 import { makeAskHandler } from '../src/shadow/checks.ts';
 import { ensureEpoch } from '../src/shadow/evidence-epoch.ts';
@@ -21,6 +23,10 @@ import { SampleRegistry } from '../src/shadow/samples.ts';
 import { FollowChild } from '../src/shadow/follow-child.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { batch, gate, sample, SEED, sleep, startRig, until, type Rig, type RigOptions } from './helpers/shadow-stable-harness.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+// Two tests below read the evidence status, whose reader trusts only an epoch of the running build.
+manifestIsRunningBuild();
 
 let engine: PGLiteEngine;
 let dataDir: string;
@@ -78,9 +84,15 @@ describe('the barrier', () => {
   test('a batch that names several relations is applied in full before the barrier is acknowledged', async () => {
     const rig = await mismatching({ store: { seedPlan: async () => ({ relations: [{ relation: 'config', key: ['key'], removable: true }, { relation: 'pages', key: ['id'], removable: true }], carried: [], not_copied: [], gap_columns: [] }) as never } });
     await rig.settled();
-    pending(rig).publish(batch(1, [open(2), { kind: 'rows', relation: 'pages', selector: { id: '1' }, before_keys: [['1']] }]));
+    const rerunAsk = gate();
+    const supervisor = rig.attached.supervisor as unknown as { o: { onAsk: (a: Record<string, unknown>) => Promise<unknown> } };
+    const real = supervisor.o.onAsk;
+    supervisor.o.onAsk = async (ask) => { if (ask.kind === 'rerun') await rerunAsk.wait; return real(ask); }; // the sample compared while nothing was pending (a read sampled behind a write is stale)
     await sample(rig);
-    expect((await rows(rig))[0]).toMatchObject({ rerun: 'matched' });
+    await sleep(50);
+    pending(rig).publish(batch(1, [open(2), { kind: 'rows', relation: 'pages', selector: { id: '1' }, before_keys: [['1']] }]));
+    rerunAsk.open();
+    expect((await rows(rig))[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'matched' });
     expect(rig.applied.map((a) => a.relation).sort()).toEqual(['config', 'pages']);
   });
 
@@ -108,11 +120,12 @@ describe('the barrier', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-busy-'));
     const epoch = ensureEpoch(dir, { seed_id: 's', rust_addon_sha256: null, comparator_version: 2, adapter_version: 'a', capability_set_hash: null, readiness_policy_hash: 'p' });
     const samples = new SampleRegistry();
-    const ask = { id: 1, kind: 'rerun', sid: samples.add({ op: 'listPages', args: [], at: Date.now() }, 10), epoch_id: epoch.epoch_id }; // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=10 10 is a sample count, not the adapter version
+    const ask = { id: 1, kind: 'rerun', sid: samples.add({ op: 'listPages', args: [], at: Date.now() }, 10), epoch_id: epoch.epoch_id };
     let clock = 0;
     const handler = (idle: boolean, rpc: () => Promise<unknown>) => makeAskHandler({ engine, reads: {} as never, dir, rpc: rpc as never, samples, now: () => (clock += 20_000),
       follower: { idle: () => idle, blocked: () => null, settle: async () => {}, published: 0, lastInvalidatedAt: 0 } as never });
-    await expect(handler(false, async () => ({ stamp: 1 }))(ask)).rejects.toMatchObject({ code: 'busy' }); // writes never stop: the 30 s deadline passes
+    await expect(handler(false, async () => ({ stamp: 1 }))(ask)).rejects.toMatchObject({ code: 'busy' }); // writes never stop: the 30 s deadline passes // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     await expect(handler(true, async () => { throw Object.assign(new Error('gone'), { code: 'child_unavailable' }); })(ask)).rejects.toMatchObject({ code: 'child_unavailable' });
     await expect(handler(true, async () => ({ stamp: 1 }))({ ...ask, epoch_id: 'old' })).rejects.toMatchObject({ code: 'epoch_changed' });
     await expect(handler(true, async () => ({ stamp: 1 }))({ ...ask, sid: 'not-a-sample' })).rejects.toMatchObject({ code: 'sample_unknown' });
@@ -123,7 +136,8 @@ describe('the barrier', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-spin-'));
     const epoch = ensureEpoch(dir, { seed_id: 's', rust_addon_sha256: null, comparator_version: 2, adapter_version: 'a', capability_set_hash: null, readiness_policy_hash: 'p' });
     const samples = new SampleRegistry();
-    const ask = { id: 1, kind: 'rerun', sid: samples.add({ op: 'listPages', args: [], at: Date.now() }, 10), epoch_id: epoch.epoch_id }; // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=10 the number 10 on the next line is test data (a count, size, index or slice), not the adapter version
+    const ask = { id: 1, kind: 'rerun', sid: samples.add({ op: 'listPages', args: [], at: Date.now() }, 10), epoch_id: epoch.epoch_id };
     const handler = (follower: Record<string, unknown>, deadlineMs?: number) => makeAskHandler({ engine, reads: {} as never, dir, samples, rpc: (async () => ({ stamp: 1 })) as never, deadlineMs, follower: { published: 0, lastInvalidatedAt: 0, ...follower } as never });
     // pendingInvalid set, nothing queued: idle() stays false and settle() resolves at once
     const started = Date.now();
@@ -132,6 +146,7 @@ describe('the barrier', () => {
     // busy but not blocked: a timer and an I/O callback must run during the 300 ms wait
     let timers = 0;
     let turns = 0;
+    // pregate-literal: SHADOW_ADAPTER_VERSION=10 the number 10 on the next line is test data (a count, size, index or slice), not the adapter version
     const timer = setInterval(() => { timers++; }, 10);
     const io = setInterval(() => setImmediate(() => { turns++; }), 1);
     await expect(handler({ idle: () => false, blocked: () => null, settle: async () => {} }, 300)(ask)).rejects.toMatchObject({ code: 'busy' });
@@ -143,11 +158,56 @@ describe('the barrier', () => {
   });
 });
 
+describe('a privacy-filtered read compared while an unrelated write is pending', () => {
+  test('a clean but incomplete privacy check is not stale: its rerun runs once the write is applied, and a rerun that matches settles the privacy question, so a healthy brain still passes criterion 6', async () => {
+    const hold = gate();
+    const rig = await startRig({ primary: engine, store: { replaceRelationRows: async (_i, relation, _g, k) => { rig.applied.push({ relation: String(relation), keys: (k as unknown[]).length }); await hold.wait; return { upserted: 0, deleted: 1, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} }; } } });
+    rigs.push(rig);
+    const opts = { limit: 100, excludePrivate: true };
+    let calls = 0; // the sample: the primary's rows plus one row with no page identity, which the privacy check cannot judge; the rerun: the primary's rows
+    rig.rust.listPages = async () => { const own = await engine.listPages(opts as never); return ++calls === 1 ? [...own, { title: 'no page identity' }] : own; };
+    await rig.settled();
+    rig.attached.follower!.publish(batch(1, [{ kind: 'rows', relation: 'config', selector: { key: 'x' }, before_keys: keys(1) }]));
+    await until(() => rig.applied.length === 1); // committed, and held unapplied
+    await sleep(5);
+    await rig.engine.listPages(opts as never); // captured after that commit: the comparison is lagged
+    await until(() => rig.pending().length === 1);
+    expect(rig.pending()[0]).toMatchObject({ outcome: 'inconclusive', reason: 'privacy_check_incomplete', private_read: true });
+    hold.open();
+    const [row] = await rows(rig);
+    expect(row).toMatchObject({ outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: 'diff', rerun: 'matched' });
+    const evidence = buildEvidenceStatus({ dir: rig.dir });
+    expect(evidence.privacy_diverged).toBe(0);
+    expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(0);
+    const epoch = JSON.parse(readFileSync(join(rig.dir, 'evidence', 'epoch.json'), 'utf8')) as { epoch_id: string; started_at: string };
+    expect(evaluateReadiness({ epoch_id: epoch.epoch_id, epoch_started_at: epoch.started_at, ...evidence }).criteria.find((c) => c.n === 6)).toMatchObject({ state: 'pass' });
+  });
+});
+
+describe('a privacy-filtered read whose Rust answer keeps a row the privacy check cannot judge', () => {
+  test('its rerun still differs and the check is still incomplete: the sample closes skipped:privacy_check_incomplete, never differed, so criterion 6 stays open', async () => {
+    const rig = await startRig({ primary: engine });
+    rigs.push(rig);
+    const opts = { limit: 100, excludePrivate: true };
+    rig.rust.listPages = async () => [...await engine.listPages(opts as never), { title: 'no page identity' }]; // on the sample and on the rerun
+    await rig.settled();
+    await rig.engine.listPages(opts as never); // nothing pending: the first comparison is inconclusive and gets its rerun
+    const [row] = await rows(rig);
+    expect(row).toMatchObject({ op: 'listPages', outcome: 'inconclusive', mismatch: 'diff', private_read: true, rerun: 'skipped:privacy_check_incomplete' }); // before the fix: diff, rerun 'differed'
+    const evidence = buildEvidenceStatus({ dir: rig.dir });
+    expect(evidence.privacy_diverged).toBeUndefined(); // before the fix: 0
+    expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(1);
+    const epoch = JSON.parse(readFileSync(join(rig.dir, 'evidence', 'epoch.json'), 'utf8')) as { epoch_id: string; started_at: string };
+    expect(evaluateReadiness({ epoch_id: epoch.epoch_id, epoch_started_at: epoch.started_at, ...evidence }).criteria.find((c) => c.n === 6)?.state).not.toBe('pass');
+  });
+});
+
 describe('rerun attempts', () => {
   test('two reruns of one sample keep their own result and position; an unknown attempt, or none, is never proven', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-attempts-'));
     const epoch = ensureEpoch(dir, { seed_id: 's', rust_addon_sha256: null, comparator_version: 3, adapter_version: 'a', capability_set_hash: null, readiness_policy_hash: 'p' });
     const samples = new SampleRegistry();
+    // pregate-literal: SHADOW_ADAPTER_VERSION=10 the number 10 on the next line is test data (a count, size, index or slice), not the adapter version
     const sid = samples.add({ op: 'listPages', args: [], at: Date.now() }, 10);
     const real = engine.listPages.bind(engine);
     let answers = 0;
@@ -171,7 +231,8 @@ describe('rerun attempts', () => {
     const rows = [{ payload: 'x', id: 9 }];
     for (const attempt of [undefined, 'nope']) expect(await handler({ id: 2, kind: 'privacy', sid, phase: 'rerun', attempt, rows })).toEqual({ verdict: 'privacy_check_moved', complete: false });
     await expect(handler({ id: 3, kind: 'vector', sid, phase: 'rerun', attempt: 'nope' })).rejects.toMatchObject({ code: 'moved' });
-    for (let i = 0; i < 10; i++) await handler(ask); // more attempts than the sample keeps: the oldest are dropped // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=10 the number 10 on the next line is test data (a count, size, index or slice), not the adapter version
+    for (let i = 0; i < 10; i++) await handler(ask); // more attempts than the sample keeps: the oldest are dropped
     expect(samples.get(sid)!.reruns!.size).toBe(8);
     expect(await handler({ id: 4, kind: 'privacy', sid, phase: 'rerun', attempt: a1.attempt, rows })).toEqual({ verdict: 'privacy_check_moved', complete: false });
     rmSync(dir, { recursive: true, force: true });
@@ -214,11 +275,13 @@ describe('the registry\'s memory cap holds for a rerun\'s answer', () => {
     const epoch = ensureEpoch(dir, { seed_id: 's', rust_addon_sha256: null, comparator_version: 3, adapter_version: 'a', capability_set_hash: null, readiness_policy_hash: 'p' });
     const samples = new SampleRegistry(1024, 64);
     const sample = { op: 'listPages', args: [] as unknown[], at: Date.now() };
+    // pregate-literal: SHADOW_ADAPTER_VERSION=10 the number 10 on the next line is test data (a count, size, index or slice), not the adapter version
     const sid = samples.add(sample, 10);
     const handler = makeAskHandler({ engine, reads: {} as never, dir, samples, rpc: (async () => ({ stamp: 1 })) as never,
       follower: { idle: () => true, blocked: () => null, settle: async () => {}, published: 0, lastInvalidatedAt: 0 } as never, watch: { current: () => 'lsn', live: async () => 'lsn', ready: async () => {} } });
     await expect(handler({ id: 1, kind: 'rerun', sid, epoch_id: epoch.epoch_id })).rejects.toMatchObject({ code: 'too_large' });
     expect([...((sample as { reruns?: Map<string, unknown> }).reruns?.values() ?? [])].some((r) => (r as { result?: unknown }).result !== undefined)).toBe(false);
+    // pregate-literal: SHADOW_ADAPTER_VERSION=10 the number 10 on the next line is test data (a count, size, index or slice), not the adapter version
     expect(samples.totalBytes).toBe(10);
     rmSync(dir, { recursive: true, force: true });
   });

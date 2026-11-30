@@ -260,10 +260,7 @@ export async function computeQueueHealthCheck(
  */
 async function computePgliteQueueHealth(engine: BrainEngine, readWorkers?: () => Array<{ queue: string }>): Promise<Check> {
   try {
-    const rows = await engine.executeRaw<{ queue: string; depth: number | string; oldest_age_seconds: number | string | null }>(
-      `SELECT queue, count(*)::int AS depth, EXTRACT(EPOCH FROM (now() - min(created_at)))::int AS oldest_age_seconds
-         FROM minion_jobs WHERE status = 'waiting' GROUP BY queue ORDER BY count(*) DESC, queue`,
-    );
+    const rows = await engine.listWaitingByQueue();
     const { isDreamInlinePrivateQueue } = await import('../../../core/minions/queue.ts');
     const waiting = rows.filter(r => !isDreamInlinePrivateQueue(r.queue) && queueWorkerAlive(r.queue, readWorkers) !== true);
     const depth = waiting.reduce((n, r) => n + Number(r.depth), 0);
@@ -475,13 +472,17 @@ export async function computeOrphanedPrivateQueueCheck(engine: BrainEngine): Pro
     // exactly the holder the steal path refuses to kill; treating it as dead
     // here would point operators at cancelling a still-draining cycle's queue).
     const stealGraceSecs = resolveStealGraceSeconds(LOCK_TTL_MINUTES);
-    const locks = await engine.executeRaw<{ id: string; acquired_epoch_ms: string | number }>(
-      `SELECT id, EXTRACT(EPOCH FROM acquired_at) * 1000 AS acquired_epoch_ms
-         FROM gbrain_cycle_locks
-        WHERE (ttl_expires_at > NOW()
-               OR last_refreshed_at > NOW() - make_interval(secs => ${Number(stealGraceSecs)}))
-          AND id LIKE 'gbrain-cycle%'`,
-    );
+    // Read as typed lease rows and filtered here against each row's own database clock (`db_now`), the clock the
+    // old statement's NOW() was, so a host-clock skew cannot flip a lock's liveness (#7614).
+    const stealGraceMs = Number(stealGraceSecs) * 1000;
+    const locks = (await engine.readCycleLocks({ by: 'all' }))
+      .filter(l => l.id.startsWith('gbrain-cycle'))
+      .filter(l => {
+        const dbNowMs = new Date(l.db_now).getTime();
+        return new Date(l.ttl_expires_at).getTime() > dbNowMs
+          || (l.last_refreshed_at !== null && new Date(l.last_refreshed_at).getTime() > dbNowMs - stealGraceMs);
+      })
+      .map(l => ({ id: l.id, acquired_epoch_ms: new Date(l.acquired_at).getTime() }));
     const globalLockAcquiredMs = locks
       .filter(l => l.id === 'gbrain-cycle')
       .map(l => Number(l.acquired_epoch_ms))[0];

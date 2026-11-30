@@ -165,7 +165,7 @@ const get_page: Operation = {
 
     if (!page && fuzzy) {
       const fallback = await ctx.engine.transaction(async tx => {
-        await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        await tx.beginSnapshotRead();
         let candidates = await tx.resolveSlugs(slug, { ...fuzzyScope, excludePrivate });
         if (excludePrivate && candidates.length > 0) {
           candidates = await dropPrivateSlugs(tx, candidates, fuzzyScope, includeDeleted);
@@ -389,6 +389,8 @@ const put_page: Operation = {
       }
       return { dry_run: true, action: 'put_page', slug: p.slug };
     }
+    const forwarded = (ctx.engine.kind as string) === 'rust' ? await (await import('../rust-engine/owner-ipc/whole-op.ts')).forwardOwnerOperation(ctx, 'put_page', p) : undefined;
+    if (forwarded) return forwarded.result; // a second process on a Rust brain: the whole write ran in the brain's owner
     if (ctx.remote !== false && typeof p.slug === 'string') await assertLargePageAdmission(ctx.engine, p.slug, sourceId, p);
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
     return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(result => withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result)).then(result => withImplicitPlacement(ctx, sourceId, p, result));
@@ -515,7 +517,7 @@ const purge_deleted_pages: Operation = {
     const olderThanHours = (p.older_than_hours as number | undefined) ?? 72;
     if (ctx.dryRun) return { dry_run: true, action: 'purge_deleted_pages', older_than_hours: olderThanHours };
     if (ctx.remote !== false) throw (await import('./callable.ts')).cliOnlyRefusal(purge_deleted_pages);
-    return (await import('../persistence/purge-deleted.ts')).consentedPurgeDeletedPages(ctx.engine, olderThanHours, p.yes === true);
+    return (await import('../persistence/purge-deleted.ts')).consentedPurgeDeletedPages(ctx.engine, olderThanHours, p.yes === true, { ctx, params: p });
   },
   cliHints: { name: 'purge-deleted', hidden: true },
 };

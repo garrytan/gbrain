@@ -58,6 +58,7 @@
 // sourceId arg — atoms always wrote to 'default' regardless of source,
 // which made the NOT EXISTS guard ineffective on federated brains.
 
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { observationDateLine, observationDateRule } from '../ai/date-grounding.ts';
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import type { BrainEngine, LinkBatchInput } from '../engine.ts';
@@ -74,8 +75,8 @@ import { commitExtractionPlan, readPageWatermark } from '../extraction-watermark
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { MaintenanceWriteWait } from '../persistence/maintenance-wait.ts';
-import { connectorAtomExclusionSql } from './connector-atoms.ts';
-import { SOURCE_ATOM_OPT_OUT_SQL, SOURCE_ATOM_OPTED_OUT_SQL, sourceAtomPolicySkip } from './source-atom-policy.ts';
+import { connectorAtomExclusion, connectorAtomExclusionSql } from './connector-atoms.ts';
+import { SOURCE_ATOM_OPT_OUT_SQL, sourceAtomPolicySkip } from './source-atom-policy.ts';
 import { resolveExtractAtomsCostGate, resolveEmbedModelForCostGate, settleExtractAtomsCostGate } from './extract-atoms-cost-gate.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { classifyRunStop, providerHaltReason, upsertExtractRollup } from '../extract/rollup-writer.ts';
@@ -465,6 +466,7 @@ export async function discoverExtractablePages(
     }>(sql, params);
     return await canonicalPageInputs(engine, sourceId, rows, opts);
   } catch (err) {
+    rethrowCapabilityRefusal(err); // no page discovery is not "no pages": the phase must not report no_work
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[extract_atoms] page-discovery query failed: ${msg}`);
     return []; // fail-soft: transcript path still proceeds
@@ -502,50 +504,19 @@ export async function countExtractAtomsBacklog(
   try {
     // Two modes: scoped (the phase's per-source `remaining`) vs brain-wide
     // (doctor — matches the conversation-facts check's cross-source posture).
-    // The atom must live in the SAME source as the page either way, so the
-    // brain-wide form keys the NOT EXISTS on `atom.source_id = p.source_id`.
-    const scoped = sourceId !== undefined;
-    const connectorExclusion = await connectorAtomExclusionSql(engine);
-    const holdIds = await currentHoldIds(engine, 'atom');
-    const sourcePolicy = opts.sourcePolicy === 'excluded' ? SOURCE_ATOM_OPTED_OUT_SQL : SOURCE_ATOM_OPT_OUT_SQL;
-    const renamed = renamedPrivateReofferSql();
-    const sql = scoped
-      ? `SELECT COUNT(*) AS cnt FROM pages p
-         WHERE p.source_id = $1
-           AND p.type = ANY($2::text[])
-           AND p.deleted_at IS NULL
-           AND p.content_hash IS NOT NULL
-           AND COALESCE(p.frontmatter->>'imported_from',   '') <> 'markdown-greenfield'
-           AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
-           ${RAW_SOURCE_HOLDER_EXCLUSION_SQL}
-           AND ${minCompiledTruthChars('$3')}
-           AND ((TRUE ${managedAtomDiscoverySql('$4::integer')}
-           ${pageScanStateExclusionSql('$4::integer')}
-           ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamed})
-           ${connectorExclusion}
-           ${sourcePolicy}
-           ${heldAtomInputExclusionSql('$5')}`
-      : `SELECT COUNT(*) AS cnt FROM pages p
-         WHERE p.type = ANY($1::text[])
-           AND p.deleted_at IS NULL
-           AND p.content_hash IS NOT NULL
-           AND COALESCE(p.frontmatter->>'imported_from',   '') <> 'markdown-greenfield'
-           AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
-           ${RAW_SOURCE_HOLDER_EXCLUSION_SQL}
-           AND ${minCompiledTruthChars('$2')}
-           AND ((TRUE ${managedAtomDiscoverySql('$3::integer')}
-           ${pageScanStateExclusionSql('$3::integer')}
-           ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamed})
-           ${connectorExclusion}
-           ${sourcePolicy}
-           ${heldAtomInputExclusionSql('$4')}`;
+    // The atom must live in the SAME source as the page either way (engine-sql/atom-backlog.ts).
+    const connectorExclusion = await connectorAtomExclusion(engine);
     const extractableTypes = await resolveExtractableTypes();
     const maxInputChars = await resolveExtractAtomsInputCap(engine);
-    const params = scoped
-      ? [sourceId, extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds]
-      : [extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds];
-    const rows = await engine.executeRaw<{ cnt: string | number }>(sql, params, { signal: opts.signal });
-    return Number(rows[0]?.cnt ?? 0);
+    // A page whose input still matches a current hold is left out, as discovery leaves it out (#10270).
+    const holdIds = await currentHoldIds(engine, 'atom');
+    return await engine.countAtomExtractionBacklog(
+      { sourceId: sourceId ?? null, types: extractableTypes, minChars: MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, connectorExclusion, holdIds,
+        sourcePolicy: opts.sourcePolicy === 'excluded' ? 'excluded' : 'apply',
+        // GST-4061: a page renamed to private is offered again whatever its hash, as discovery offers it.
+        renamedReoffer: renamedPrivateReofferSql() },
+      { signal: opts.signal },
+    );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[extract_atoms] backlog count failed: ${msg}`);
@@ -601,6 +572,7 @@ export async function atomsExistingForHashes(
     );
     return new Set(rows.map(r => r.h));
   } catch (err) {
+    rethrowCapabilityRefusal(err); // "none extracted" would re-spend every page
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[extract_atoms] batch idempotency check failed (assuming none extracted): ${msg}`);
     return new Set();
@@ -646,6 +618,7 @@ export async function tombstonedTranscriptsForHashes(
     );
     return new Set(rows.map(r => transcriptStateKey(r.file_path, r.content_hash)));
   } catch (err) {
+    rethrowCapabilityRefusal(err); // "none tombstoned" would re-spend every tombstoned transcript
     if (isMissingSchemaObject(err, 'table', 'extract_atoms_transcript_state')) {
       // Un-migrated brain: the table lands with v146. Once per process, not a
       // full error line on every cycle until the operator migrates.
@@ -1054,6 +1027,7 @@ export async function runPhaseExtractAtoms(
         const cnt = rows[0]?.cnt;
         return cnt == null ? null : Number(cnt);
       } catch (err) {
+        rethrowCapabilityRefusal(err); // a strike that is refused is not a strike that failed: the phase must say it cannot run
         // A strike that never lands means this transcript never tombstones and
         // re-spends budget forever (#4916's class) — say so. A missing table
         // was already warned once by the tombstone check above.

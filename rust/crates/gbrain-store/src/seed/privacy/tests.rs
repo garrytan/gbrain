@@ -222,7 +222,14 @@ fn a_new_seed_writes_the_mirror_stamp_and_an_old_seed_reads_closed_and_held() {
         let sources = crate::owner_only::OwnerOnlySources::read(&*read).unwrap();
         (
             sources.guarded(),
-            sources.fact_hidden(crate::owner_only::OwnerOnlyForm::Closed, "default"),
+            sources
+                .fact_hidden(
+                    &*read,
+                    crate::owner_only::OwnerOnlyForm::Closed,
+                    0,
+                    "default",
+                )
+                .unwrap(),
         )
     };
     assert_eq!(guard(&s), (false, false));

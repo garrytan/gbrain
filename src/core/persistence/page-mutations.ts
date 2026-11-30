@@ -35,8 +35,9 @@ import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequ
 import { submissionAuthority, authorizeStoredRequest, sharedWriterRow } from './authority.ts';
 import { currentVerifiedLocalWriter, hostIdFor, readLocalWriter, registerLocalWriter, withVerifiedLocalRegistration } from './identity.ts';
 import type { BrainEngine } from '../engine.ts';
-import { claimWorktree, getWorktreeBinding, sharedWorktreeBinding } from './ownership.ts';
+import { requirePurgePathServed } from './purge-path-members.ts';
 import type { AdmissionSourceRow, SourceStateOptions } from '../engine-sql/write-misc.ts';
+import { claimWorktree, getWorktreeBinding, sharedWorktreeBinding } from './ownership.ts';
 import { clientRequestIdOf, parseMutationPrecondition } from './preconditions.ts';
 import { assertPurgeParams } from './purge-params.ts';
 import type { Principal, WriteRequest } from './model.ts';
@@ -46,7 +47,7 @@ import { decideUnboundWrite, isUnboundSourcePage } from './unbound-source.ts';
 import { assertRestoreOrigin } from './detached-pages.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { colonSlugWindowsRefusal, isWindowsColonTarget } from './native-file-target.ts';
-import { CALLER_CONTENT_OPERATIONS, publishesDatabaseOnly } from './page-prepare.ts';
+import { CALLER_CONTENT_OPERATIONS, pageOwnsNoFile, publishesDatabaseOnly } from './page-prepare.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { liveSearchable } from './searchable.ts';
 import { cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
@@ -82,10 +83,11 @@ export async function initializeLocalPersistence(ctx: OperationContext): Promise
 const flatSql = (sql: string) => sql.replace(/\s+/g, ' ').trim();
 /**
  * Pre-admission reads every page of one batch makes with the same arguments:
- * the source row, the worktree binding, the writer registration, the shared
+ * the source row, the writer registration, the shared
  * skillpack roots, the persistence identity and config values, and a managed
  * import's source-root and company-profile checks. All of them are rechecked
- * under lock by the admission transaction or by publication.
+ * under lock by the admission transaction or by publication. The source row and
+ * the worktree binding are typed members, answered in `batchSharedReads` below.
  */
 const BATCH_SHARED_READS = new Set([
   'SELECT lane,revoked_at,grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid',
@@ -98,9 +100,10 @@ const BATCH_SHARED_READS = new Set([
 /**
  * A managed import's no-op screen (import-mutations.ts) only decides that a
  * file is skipped; a file it does not skip is admitted and rechecked under
- * lock. It also answers the local writer's credential check and the shared
- * skill pack roots once per batch. The credential check reads the writer row
- * through the typed `readLocalWriterRow`; `WRITER_ROW_SQL` names it here.
+ * lock. It also answers the local writer's credential check once per batch;
+ * with this set, batchSharedReads answers the shared skill pack reads once too.
+ * The credential check reads the writer row through the typed
+ * `readLocalWriterRow`; `WRITER_ROW_SQL` names it here.
  */
 const WRITER_ROW_SQL = 'SELECT lane,credential_hash,grant_ceiling,revoked_at FROM persistence_local_writers WHERE id=$1::uuid';
 export const SCREENING_SHARED_READS: ReadonlySet<string> = new Set([
@@ -118,23 +121,25 @@ export function batchSharedReads(engine: BrainEngine, extra?: ReadonlySet<string
     if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal }) =>
       BATCH_SHARED_READS.has(flatSql(sql)) || extra?.has(flatSql(sql)) ? once(JSON.stringify([flatSql(sql), params ?? null]), () => target.executeRaw(sql, params, opts)) : target.executeRaw(sql, params, opts);
     if (key === 'readPersistenceBrainId') return () => once('typed:brain', () => target.readPersistenceBrainId());
-    // Page admission's source row (engine-sql/write-misc.ts) and the worktree binding, once per batch; an absent binding
-    // is read again, since a later page may claim the worktree.
-    if (key === 'readAdmissionSource') return (sourceId: string) => once(JSON.stringify([key, sourceId]), () => target.readAdmissionSource(sourceId));
+    if (key === 'getConfig') return (name: string) => once(`config:${name}`, () => target.getConfig(name));
+    // The typed form of the shared `SELECT value FROM config WHERE key=$1` read (engine-sql/config.ts), once per key.
+    if (key === 'readStoredConfigValue') return (name: string) => once(JSON.stringify([key, name]), () => target.readStoredConfigValue(name));
+    if (key === 'readLocalWriterRow') return sharedWriterRow(target, reads, once);
+    // The import path check's source-roots read (the typed form of the shared read above), once per host.
+    if (key === 'groupPublishStore') return async () => ({ ...await target.groupPublishStore(), importRoots: (hostId: string) => once(JSON.stringify([key, hostId]), async () => (await target.groupPublishStore()).importRoots(hostId)) });
+    // The worktree binding, once per source and host; an absence is read again, since a later page may claim the worktree.
     if (key === 'getWorktreeBinding') return sharedWorktreeBinding(reads, once, (sourceId, hostId) => target.getWorktreeBinding(sourceId, hostId));
-    // A write's unlocked source state (engine-sql/write-misc.ts); a locked read runs every time.
+    if (key === 'readSourceIncarnation' || key === 'hasCompanyBrainReceipt') // the typed company-profile reads
+      return (sourceId: string) => once<unknown>(JSON.stringify([key, sourceId]), () => target[key](sourceId));
+    // Page admission's source row and a write's unlocked source state (engine-sql/write-misc.ts); a locked read runs every time.
+    if (key === 'readAdmissionSource') return (sourceId: string) => once(JSON.stringify([key, sourceId]), () => target.readAdmissionSource(sourceId));
     if (key === 'readSourceState') return (sourceId: string, opts?: SourceStateOptions) =>
       opts?.lock ? target.readSourceState(sourceId, opts) : once(JSON.stringify([key, sourceId]), () => target.readSourceState(sourceId));
     // The screen's shared skillpack reads (knowledge-guard.ts), once per batch.
     if (key === 'sharedSkillPackTablePresent' && extra) return () => once(key, () => target.sharedSkillPackTablePresent());
     if (key === 'listSharedSkillPackRoots' && extra) return (hostId: string) => once(JSON.stringify([key, hostId]), () => target.listSharedSkillPackRoots(hostId));
-    // The managed import's company-profile check reads the source's incarnation and receipt once per batch, as its two statements did.
-    if (key === 'readSourceIncarnation') return (id: string) => once(JSON.stringify(['typed:incarnation', id]), () => target.readSourceIncarnation(id)).then(row => row && { ...row });
-    if (key === 'hasCompanyBrainReceipt') return (id: string) => once(JSON.stringify(['typed:receipt', id]), () => target.hasCompanyBrainReceipt(id));
-    // The authorization's plain writer read (once the shared LOCAL_WRITER_SQL statement above, now the typed member) and
-    // the screen's credential check, once per batch.
-    if (key === 'readLocalWriterRow') return sharedWriterRow(target, reads, once);
-    if (key === 'getConfig') return (name: string) => once(`config:${name}`, () => target.getConfig(name));
+    if (key === 'getConfigValues') return (keys: readonly string[]) =>
+      once(`config-values:${JSON.stringify(keys)}`, () => target.getConfigValues(keys)).then(rows => rows.map(row => ({ ...row })));
     // The unsourced-put fork guard lists the sources once per batch, not once per page; a caller gets its own copy of each row.
     if (key === 'listAllSources') return (opts?: { includeArchived?: boolean; localPathOnly?: boolean }) =>
       once(JSON.stringify(['sources', opts ?? null]), () => target.listAllSources(opts)).then(rows => rows.map(row => ({ ...row })));
@@ -199,10 +204,10 @@ async function resolveCaptureFile(ctx: OperationContext, sourceId: string, p: Re
   }
   const file = p.local_file;
   delete p.local_file;
-  const [source] = await ctx.engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]);
+  const sourceLocalPath = await ctx.engine.readSourceLocalPath(sourceId);
   const binding = await getWorktreeBinding(ctx.engine, sourceId);
   let root = binding ? binding.owner_host_id === hostIdFor(ctx.engine) && binding.local_path ? join(binding.local_path, binding.relative_path) : null
-    : source?.local_path || (sourceId === 'default' ? await ctx.engine.getConfig('sync.repo_path') : null);
+    : sourceLocalPath || (sourceId === 'default' ? await ctx.engine.getConfig('sync.repo_path') : null);
   if (root && !isHostAbsolutePath(root)) root = null;
   let origin: string | null = null;
   try { if (root) origin = relative(realpathSync(root), realpathSync(file)); } catch { /* unreadable or absent root */ }
@@ -357,8 +362,7 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   const summarized = /, arguments omitted\]/.test(unquoted);
   const quotedType = isQuotedPageType(String(parseMarkdownHead(unquoted).frontmatter.type ?? ''));
   if (!summarized && (unquoted === content || quotedType)) return unquoted;
-  const [stored] = await engine.executeRaw<{ type: string | null; trust_tier: string | null; title: string | null; frontmatter: unknown }>(
-    'SELECT type, trust_tier, title, frontmatter FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  const stored = await engine.readStoredPageHead(sourceId, slug);
   // Compared with the stored body's tool calls; a segmented page reads NULL inline columns, so its summarized round trip is refused.
   const losesCalls = async () => {
     const body = await readStoredBody(engine, sourceId, slug);
@@ -483,6 +487,8 @@ export async function preparePageAdmission(ctx: OperationContext,
   // E: a write on an existing page addresses the exact stored row (legacy-slug-put.ts storedWriteSlug), so a page stored under another spelling changes in place, never a composed twin.
   const storedKey = EXISTING_PAGE_OPERATIONS.includes(input.operation) && typeof p.slug === 'string' ? await storedWriteSlug(ctx.engine, sourceId, p.slug, normalizeSlug(p.slug)) : null;
   if (input.operation === 'delete_page') assertPurgeParams(p, ctx.remote);
+  // A purge an engine cannot serve end to end refuses by name before anything is journaled (persistence/purge-path-members.ts).
+  if (input.operation === 'delete_page' && p.purge === true) await requirePurgePathServed(ctx.engine, 'delete_page');
   if (guest && input.operation === 'delete_page' && ctx.remote !== false && typeof p.slug === 'string') await refuseRemoteGuestDelete(ctx.engine, sourceId, storedKey ?? normalizeSlug(p.slug), principal);
   if (!source || source.archived) {
     throw new OperationError('source_changed', 'The write source is not active.',
@@ -614,10 +620,14 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (writeThrough && root && !binding) {
     // #5393: a revert is also judged on the version it writes.
     const fileBacked = Boolean(snapshot?.page.source_path) || Boolean(input.operation === 'revert_version' && snapshot
-      && (await ctx.engine.executeRaw<{ source_path: string | null }>('SELECT source_path FROM page_versions WHERE id=$1 AND page_id=$2',
-        [p.version_id, snapshot.page.id]))[0]?.source_path);
+      && await ctx.engine.readVersionSourcePath(Number(p.version_id), Number(snapshot.page.id)));
     const decision = await decideUnboundWrite(ctx.engine, { sourceId, sourceKind: source.kind, fileBacked, path: ctx.remote === false ? root : null });
-    if (decision.kind === 'claim') binding = await claimWorktree(ctx.engine, sourceId, root, undefined, undefined, { automatic: true });
+    if (decision.kind === 'claim') {
+      // Row 61: preparation's database-only reads run before the claim, so one that refuses leaves the source unclaimed. The answer
+      // does not change the decision; preparation reads it again.
+      await pageOwnsNoFile(ctx.engine, sourceId, slug, snapshot);
+      binding = await claimWorktree(ctx.engine, sourceId, root, undefined, undefined, { automatic: true });
+    }
     else authority.databaseOnlyReason = decision.reason;
   }
   // #6609 (D5): a restore that writes no file refuses a page whose recorded file is gone, unless detach.

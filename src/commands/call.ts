@@ -104,9 +104,13 @@ export async function runCall(
   const resolved = await resolveSourceWithTier(connected, explicitSource);
   const sourceId = resolved.source_id;
   const localFederated = await localFederatedSourceIds(connected, resolved.source_id, resolved.tier);
+  // As cli/main.ts makeContext: a source no flag, env or dotfile named is implicit, so a write of a slug that lives
+  // in another source is refused (slug_in_other_source) instead of forking the page into this one.
+  const implicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
   const result = await handleToolCall(connected, tool, params, {
     sourceId, writeWaitMs: currentCliWriteWait().waitMs,
     ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
+    ...(implicit ? { localSourceImplicit: true, localSourceFromCheckout: resolved.tier === 'local_path' } : {}),
   });
   // `gbrain call` bypasses cli.ts's op-output normalizer entirely, so this
   // exit needs its own bigint-safe replacer — any op returning an int8 column

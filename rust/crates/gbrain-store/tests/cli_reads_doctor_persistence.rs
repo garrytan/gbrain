@@ -13,6 +13,7 @@ const REQ_2: &str = "b0000000-0000-4000-8000-0000000000b2";
 const REQ_3: &str = "b0000000-0000-4000-8000-0000000000b3";
 const WRITER: &str = "e0000000-0000-4000-8000-0000000000e1";
 const KEY: &str = "principal:local_cli:parity-writer";
+const HOST: &str = "a0000000-0000-4000-8000-0000000000a1";
 
 fn keys() -> Vec<String> {
     vec![KEY.into(), "brain".into()]
@@ -134,7 +135,12 @@ fn an_empty_journal_answers_the_empty_state_of_every_read() {
         store.read_publication_refusals().unwrap(),
         json!({ "guard": 0, "trigger": 0, "opaque": 0 })
     );
-    assert!(store.list_running_claim_owners().unwrap().is_empty());
+    assert!(
+        store
+            .list_running_claim_owners(Some(HOST))
+            .unwrap()
+            .is_empty()
+    );
     assert!(store.list_local_edit_adoptions().unwrap().is_empty());
     let ids = vec!["default".to_string()];
     let ops = vec!["put_page".to_string()];
@@ -217,7 +223,9 @@ fn requests_counters_and_the_admission_sample_are_read_as_postgres_reads_them() 
     assert_eq!(stalls[0]["no_root_progress"], true);
     assert_eq!(stalls[0]["waiting"], 0);
     assert_eq!(stalls[0]["worktree_id"], Value::Null);
-    let owners = store.list_running_claim_owners().unwrap();
+    let owners = store.list_running_claim_owners(Some(HOST)).unwrap();
+    // A caller whose managed mode is held back (no host) gets the claims on no worktree, as before.
+    assert_eq!(store.list_running_claim_owners(None).unwrap(), owners);
     assert_eq!(owners.len(), 1);
     assert_eq!(owners[0]["owner"], json!({ "pid": 7 }));
     assert_eq!(owners[0]["lapsed"], false);
@@ -466,4 +474,134 @@ fn local_edit_adoptions_and_writer_versions_are_read_from_committed_writes() {
     assert_eq!(consumers[0]["version"], "v-consumer");
     assert_eq!(consumers[0]["requests"], 2);
     assert!(store.list_recent_writer_versions(0.0).unwrap().is_empty());
+}
+
+#[test]
+fn freshness_targets_are_the_worktrees_committed_managed_imports_in_the_window() {
+    use gbrain_store::persistence::WorktreeInsert;
+    let dir = TempDir::new("freshness-targets");
+    let store = open(&dir);
+    let wt = "11111111-1111-4111-8111-111111111111";
+    store
+        .insert_worktree(
+            &serde_json::from_value::<WorktreeInsert>(json!({"id": wt, "ownerHostId": null}))
+                .unwrap(),
+        )
+        .unwrap();
+    let inc = incarnation(&store);
+    let mut n = 0;
+    let mut add = |worktree: Option<&str>, intent: Value, state: &str| {
+        n += 1;
+        let request = format!("b0000000-0000-4000-8000-0000000001{n:02}");
+        let input: WriteRequestInsert = serde_json::from_value(json!({
+            "principalKind": "local_cli", "principalId": "parity-writer", "requestId": request,
+            "operation": "put_page", "sourceId": "default", "sourceIncarnation": inc, "pageId": null,
+            "slug": format!("notes/f{n}"), "worktreeId": worktree, "topologyGeneration": null, "digest": "digest",
+            "intent": intent, "authority": {}, "intentBytes": 10, "terminalReservation": 4096, "targetKind": "page",
+            "protocolVersion": 1, "admitterVersion": "v-test", "admitterHostId": null, "counterKeys": keys(),
+            "clientRequestId": null, "state": "queued", "deferredRefreshId": null,
+        }))
+        .unwrap();
+        let id = store.insert_write_request(&input).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        if state != "queued" {
+            complete(&store, &id, state, None, Value::Null, json!({}));
+        }
+    };
+    let import =
+        |target: &str| json!({"kind": "managed_sync_import", "from": "f0", "target": target});
+    add(Some(wt), import("t-b"), "committed");
+    add(Some(wt), import("t-a"), "committed");
+    add(Some(wt), import("t-a"), "committed");
+    // Not samples: a working-tree import, another kind, an open request, another worktree, no recorded commit.
+    add(
+        Some(wt),
+        json!({"kind": "managed_sync_import", "from": "f0", "target": "t-w", "working": true}),
+        "committed",
+    );
+    add(
+        Some(wt),
+        json!({"kind": "managed_sync_delete", "from": "f0", "target": "t-d"}),
+        "committed",
+    );
+    add(Some(wt), import("t-q"), "queued");
+    add(None, import("t-n"), "committed");
+    add(
+        Some(wt),
+        json!({"kind": "managed_sync_import", "target": "t-f"}),
+        "committed",
+    );
+    let mut targets = store.list_freshness_targets(wt, &inc, 24, 10).unwrap();
+    targets.sort();
+    assert_eq!(
+        targets,
+        vec![Some("t-a".to_string()), Some("t-b".to_string())]
+    );
+    assert_eq!(
+        store.list_freshness_targets(wt, &inc, 24, 1).unwrap().len(),
+        1
+    );
+    assert!(
+        store
+            .list_freshness_targets(wt, "22222222-2222-4222-8222-222222222222", 24, 10)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn host_repository_roots_list_the_hosts_bound_paths_by_byte_path_with_their_sources() {
+    use gbrain_store::persistence::{HostBindingInsert, WorktreeInsert};
+    let dir = TempDir::new("host-repository-roots");
+    let store = open(&dir);
+    let host = "22222222-2222-4222-8222-222222222222";
+    let other = "33333333-3333-4333-8333-333333333333";
+    for (n, (path, h)) in [
+        ("/r/ac", host),
+        ("/r/a-z", host),
+        ("/r/ab", host),
+        ("/r/elsewhere", other),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let wt = format!("11111111-1111-4111-8111-11111111111{n}");
+        store
+            .insert_worktree(
+                &serde_json::from_value::<WorktreeInsert>(json!({"id": wt, "ownerHostId": h}))
+                    .unwrap(),
+            )
+            .unwrap();
+        store
+            .insert_host_binding(
+                &serde_json::from_value::<HostBindingInsert>(
+                    json!({"worktreeId": wt, "hostId": h, "localPath": path, "coordinationPath": path}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let rows = store.list_host_repository_roots(host).unwrap();
+    let paths: Vec<&str> = rows
+        .iter()
+        .map(|r| r["local_path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["/r/a-z", "/r/ab", "/r/ac"]);
+    assert!(rows.iter().all(|r| r["source_id"].is_null()));
+    assert!(store.list_host_repository_roots("not-a-uuid").is_err());
+    // No git effect is queued, with or without a host.
+    assert!(
+        store
+            .list_pending_git_effect_paths(Some(host))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_pending_git_effect_paths(None)
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -51,9 +51,10 @@ brain, and what master plus import parts A and B still refuse. It is a measureme
   - `MinionQueue.add` with `coalesceOnIdempotencyKey` on a short put; the refusal is caught and no job is queued.
   - A slug stored with capital letters: the Rust store lowercases slugs, so it refuses `engine_capability_missing`
     (`putPage (a slug with capitals)`) instead of storing a second spelling.
-- Not on the put and get path, still refused on Rust: `delete_page` (`originOf`), `restore_page`
-  (`clearOwedPurges`), `append_page` (`inlineRegions`), the facts and takes fence projection family, multi-source
-  `getChunks`, and the fuzzy `get` fallback's `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`.
+- Not on the put and get path, refused on Rust when this trace was taken on master: `delete_page` (`originOf`),
+  `restore_page` (`clearOwedPurges`), `append_page` (`inlineRegions`), the facts and takes fence projection family,
+  multi-source `getChunks`, and the fuzzy `get` fallback's `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`. The Rust
+  trunk serves `delete_page` and `restore_page` (test/rust-cli-put.test.ts checks both).
 
 ## Current stop points before part E (master plus A, B and the draft journal port)
 

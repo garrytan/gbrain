@@ -37,25 +37,21 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
  * The members this import still stops on when the engine is the Rust one: each landing part removes the stops it serves
  * and leaves the list at what is left, ending empty. A stop outside the list, or a listed stop no scenario reaches any
  * more, fails the file, so the list can only shrink. Part A (source, resolver, guest, privacy-label, writer-state reads,
- * cycle locks, seal read): transaction is next. Part E serves readLedgerSource, which moves the image re-import on to a
- * raw statement (executeRaw) before its text projection seal: the seal is no longer reached, and the image re-import
- * alone may stop on executeRaw (IMAGE_STOPS) until that statement has a typed member.
+ * cycle locks, seal read) left transaction; the Rust engine trunk's store serves transaction too, so the list is empty.
  */
 const KNOWN_STOPS: readonly string[] = [];
-/** The image re-import's own stops, on top of KNOWN_STOPS: a markdown or folder import that reaches executeRaw still fails. */
-const IMAGE_STOPS: readonly string[] = ['executeRaw'];
 const stopOf = (text: string): string | null => /does not support (\w+) yet/.exec(text)?.[1] ?? null;
 /** A typed refusal of a listed stop stays typed (the Rust arm counts it as the case's stop); any other refusal is a failure. */
-function refusalOrFailure(error: unknown, what: string, stops: readonly string[] = KNOWN_STOPS): unknown {
+function refusalOrFailure(error: unknown, what: string): unknown {
   if (!isCapabilityMissing(error)) return error;
   const stop = stopOf((error as Error).message);
-  return stop && stops.includes(stop) ? error : new Error(`${what} refused: ${(error as Error).message}`);
+  return stop && KNOWN_STOPS.includes(stop) ? error : new Error(`${what} refused: ${(error as Error).message}`);
 }
 /** A file the import recorded as failed because of a listed stop is that stop, thrown as the typed refusal. */
-function throwListedStop(failures: Array<{ error: string }>, listed: readonly string[] = KNOWN_STOPS): void {
+function throwListedStop(failures: Array<{ error: string }>): void {
   const stops = failures.map((f) => stopOf(f.error));
   const stop = stops[0];
-  if (stop && stops.every((s) => s === stop) && listed.includes(stop)) {
+  if (stop && stops.every((s) => s === stop) && KNOWN_STOPS.includes(stop)) {
     throw capabilityMissing(((RUST_ENGINE_MEMBERS as Record<string, string>)[stop] ?? 'transactions') as Capability, stop);
   }
 }
@@ -140,10 +136,10 @@ async function imageScenario(engine: BrainEngine) {
   writeFileSync(file, PNG);
   const run = async () => {
     try { return await importImageFile(engine, file, 'images/sealed-example.png', { noEmbed: true }); }
-    catch (error) { throw refusalOrFailure(error, 'image import', [...KNOWN_STOPS, ...IMAGE_STOPS]); }
+    catch (error) { throw refusalOrFailure(error, 'image import'); }
   };
   const first = await run();
-  throwListedStop(first.error ? [{ error: first.error }] : [], [...KNOWN_STOPS, ...IMAGE_STOPS]);
+  throwListedStop(first.error ? [{ error: first.error }] : []);
   const again = await run();
   const answer = { first: first.status, again: again.status, error: again.error ?? null };
   expect(answer).toEqual({ first: 'imported', again: 'skipped', error: null });
@@ -183,7 +179,7 @@ describe('Rust-engine stand-in: the same import over PGLite ends in no refusal b
   afterAll(async () => { await plain.disconnect(); await standIn.disconnect(); });
 
   /** The stand-in's run beside PGLite's: equal answers and no refusal, or a stop on a listed member and nothing else. */
-  async function compare<T>(run: (engine: BrainEngine, setup: BrainEngine) => Promise<T>, stops: readonly string[] = KNOWN_STOPS) {
+  async function compare<T>(run: (engine: BrainEngine, setup: BrainEngine) => Promise<T>) {
     await resetPgliteState(plain);
     await resetPgliteState(standIn);
     const refused: string[] = [];
@@ -192,9 +188,8 @@ describe('Rust-engine stand-in: the same import over PGLite ends in no refusal b
     const members = [...new Set(refused.map((entry) => entry.split(' ')[0]!))];
     for (const member of members) reached.add(member);
     if ('error' in outcome) {
-      expect({ refused: members.filter((m) => !stops.includes(m)), error: isCapabilityMissing(outcome.error) ? null : String(outcome.error) })
+      expect({ refused: members.filter((m) => !KNOWN_STOPS.includes(m)), error: isCapabilityMissing(outcome.error) ? null : String(outcome.error) })
         .toEqual({ refused: [], error: null } as never);
-      expect((outcome.error as { code?: string }).code).toBe('engine_capability_missing'); // a named refusal, never a silent skip
       return;
     }
     expect({ refused }).toEqual({ refused: [] });
@@ -203,8 +198,8 @@ describe('Rust-engine stand-in: the same import over PGLite ends in no refusal b
 
   test('markdown import: the stand-in answers what PGLite answers, or stops on a listed member', () => compare((engine) => markdownScenario(engine)), 180_000);
   test('folder source: the stand-in answers what PGLite answers, or stops on a listed member', () => compare((engine, setup) => folderScenario(engine, 'pglite', setup)), 180_000);
-  test('unchanged image re-import: the stand-in skips it, or stops on a listed member', () => compare((engine) => imageScenario(engine), [...KNOWN_STOPS, ...IMAGE_STOPS]), 120_000);
+  test('unchanged image re-import: the stand-in skips it, or stops on a listed member', () => compare((engine) => imageScenario(engine)), 120_000);
   test('the listed stops are exactly the members the three imports stop on', () => {
-    expect([...reached].sort()).toEqual([...KNOWN_STOPS, ...IMAGE_STOPS].sort());
+    expect([...reached].sort()).toEqual([...KNOWN_STOPS].sort());
   });
 });

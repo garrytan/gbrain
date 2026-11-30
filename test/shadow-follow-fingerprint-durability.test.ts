@@ -50,7 +50,7 @@ const SAME: FingerprintPair = ['a', 'b'];
 const OTHER: FingerprintPair = ['z', 'z'];
 const store = (): FollowStore => ({
   replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
-  relationEntries: async () => [], allocatorCheck: async () => [], factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
+  relationEntries: async () => [], allocatorCheck: async () => [], allocatorAdvance: async () => [], factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
   seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never, holdOwnerOnly: async () => false,
 });
 
@@ -131,7 +131,8 @@ describe('a fingerprint mismatch is on disk before it is acknowledged', () => {
     await s.ask('watermark', { valid: true, since: 1_500 });
     const real = followStatus.writeFollowerFile;
     const calls: Array<{ durable: boolean }> = [];
-    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { calls.push({ durable: o?.durable === true }); real(d, f, o); });
+    // Only this brain's writes: another file's leftover follow child writing its own follower.json is not this check's write.
+    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { if (d === dir) calls.push({ durable: o?.durable === true }); real(d, f, o); });
     try {
       expect((await s.send('factCheck', factCheck(OTHER))).ok).toBe(true);
       expect(calls).toEqual([{ durable: true }]);
@@ -563,7 +564,7 @@ describe('a client promoted to store owner holds a full obligation, as a new own
     const { dir, child, promote } = await promotedWhileOpening();
     const real = followStatus.writeFollowerFile;
     const calls: boolean[] = [];
-    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { calls.push(o?.durable === true); real(d, f, o); });
+    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { if (d === dir) calls.push(o?.durable === true); real(d, f, o); });
     try {
       promote();
       child.handle({ t: 'rpc', id: 1, method: 'factCheck', args: factCheck(SAME) });

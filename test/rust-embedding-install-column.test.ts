@@ -6,8 +6,10 @@
  *    (`engine_capability_missing`), and a batch with a vector whose length differs from the width upsertChunks takes (the
  *    config `embedding_dimensions`, else 1536) or with a component that is not a finite 32-bit float
  *    (`invalid_argument`, as upsertChunks refuses them; PGLite refuses the same batch with 22003). A refused batch leaves every chunk without a
- *    vector, so `readEmbeddingCompletion` never reports one complete. The default descriptor (a 1536 placeholder on
- *    every brain) is not read: the configured width is the check.
+ *    vector and the store's width as it was, so `readEmbeddingCompletion` never reports one complete. The default
+ *    descriptor (a 1536 placeholder on every brain) is not read: the configured width is the check. A fresh brain
+ *    records the embedding identity it was created with (`embedding_dimensions` 1536 here, as the SQL engines' schema
+ *    seeds it), so its vector column reads as width 1536 before any vector is stored.
  *  - Regression: the member read only the column's name, so a short vector or a `halfvec` column's vector was forwarded
  *    as float32 and the chunk was marked complete, where Postgres rejects the length and rounds `halfvec`. Later, with no
  *    width configured, a first batch of width 3 installed and fixed the store at 3 while upsertChunks kept writing 1536,
@@ -62,7 +64,7 @@ describe.skipIf(!rustArmRequested())('Rust engine: installChunkEmbeddings width 
     const refused = await refusal(() => engine.installChunkEmbeddings(pageId, column({ type: 'halfvec' }), batch(3)));
     expect(refused?.code).toBe('engine_capability_missing');
     expect(refused?.detail).toContain('member=installChunkEmbeddings');
-    await nothingInstalled(null);
+    await nothingInstalled(1536);
   });
 
   test.each([3, 768])('the default descriptor installs vectors of the configured width (%d), not the placeholder 1536', async (width) => {
@@ -72,11 +74,12 @@ describe.skipIf(!rustArmRequested())('Rust engine: installChunkEmbeddings width 
     expect(await storedWidth()).toEqual({ exists: true, dims: width });
   });
 
-  test('with no width configured the install takes upsertChunks\' 1536: a width-3 batch is refused, so a later 1536 write and vector search agree', async () => {
+  test('on a fresh brain the install takes the recorded width 1536, as upsertChunks does: a width-3 batch is refused, so a later 1536 write and vector search agree', async () => {
+    expect(await engine.getConfig('embedding_dimensions')).toBe('1536');
     const refused = await refusal(() => engine.installChunkEmbeddings(pageId, column(), batch(3)));
     expect({ code: refused?.code, message: (refused as { message?: string } | null)?.message })
       .toEqual({ code: 'invalid_argument', message: expect.stringContaining('expected 1536 dimensions, not 3') });
-    await nothingInstalled(null);
+    await nothingInstalled(1536);
     await engine.installChunkEmbeddings(pageId, column(), batch(1536));
     expect((await completion()).map(c => c.embedded)).toEqual([true, true]);
     await engine.putPage('embed/other', { type: 'note', title: 'other', compiled_truth: 'Another page.', timeline: '' });
@@ -115,10 +118,10 @@ describe.skipIf(!rustArmRequested())('Rust engine: installChunkEmbeddings width 
   });
 
   test('a batch whose rows differ in length is refused whole, and nothing is written', async () => {
-    expect(await storedWidth()).toEqual({ exists: false, dims: null });
+    expect(await storedWidth()).toEqual({ exists: true, dims: 1536 });
     const refused = await refusal(() => engine.installChunkEmbeddings(pageId, column(), batch(1536, 3)));
     expect(refused?.code).toBe('invalid_argument');
-    await nothingInstalled(null);
+    await nothingInstalled(1536);
   });
 
   // PGLite refuses each of these with 22003 (`... is out of range for type vector`).

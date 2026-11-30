@@ -20,6 +20,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { runAccessRules } from './access-rules.ts';
 import { runAccessServes } from './access-serves.ts';
+import { runTeamTemplate } from './access-team.ts';
 import { readAccessLog, readLogLines, whoRead, whoReadLines } from './access-read-log.ts';
 import { disableReadByNobodyLines, readByNobodyNote } from './access-read-by-nobody.ts';
 import { rescopeArchiveAfter, rescopeArchiveBefore } from './archive-rescope.ts';
@@ -29,8 +30,8 @@ import { grantFromClient, type PrincipalGrant } from '../core/grants/model.ts';
 import { readClientGrant } from '../core/grants/service.ts';
 import { resolveTokenGrant } from '../core/grants/legacy-token.ts';
 import { credentialReadSources } from '../core/grants/shared-exposure.ts';
-import { accessAllowedSql, folderRulesAllowedSql, isPrivacyPrivatePage, schemaVersionNow, withCallerAccess } from '../core/search/private-visibility.ts';
-import { ownerOnlyForm, ownerOnlyPageSql } from '../core/access/owner-only.ts';
+import { isPrivacyPrivatePage, schemaVersionNow, withCallerAccess } from '../core/search/private-visibility.ts';
+import { ownerOnlyForm } from '../core/access/owner-only.ts';
 import { membersReadLineageOn, setMembersReadLineage } from '../core/access/lineage.ts';
 import { setMemberLabelledOnly } from '../core/access/labelled-only.ts';
 import { folderAccessFor } from '../core/access/caller.ts';
@@ -113,6 +114,14 @@ Serves several people (GST-363):
                                              pages labelled for it (never the owner); --owner names the brain owner
                                              when none is set (an existing owner is kept) and lists the keys bound to
                                              no member with the command that binds each; it rebinds none
+  gbrain access team --members a,b [--groups name:a+b,...] [--owner <id>] [--source <id>] [--owner-key] [--yes]
+                                             A brand-new brain for a team (gbrain setup <harness> --template team).
+                                             Refuses a brain with pages, history or access state of its own
+                                             (team_template_not_fresh). --yes adds the owner and members (members
+                                             labelled-only), groups team and team-<name>, rules people/<id>/ read
+                                             only by that person, team/ read by everyone and groups/<name>/ read
+                                             by the owner and that group, then one 0600 key file per member
+                                             (--owner-key: the owner too, for an agent that connects over HTTP)
 
 Folder rules (one rulebook per source; the database store on a repo-less source, .gbrain/access.yml on a git one):
   gbrain access rule add --prefix <folder/> | --slug <page> --readers a,group:b [--raw-only] [--allow-without-owner] [--id <rule>] [--source <id>] [--yes]
@@ -189,10 +198,7 @@ export async function whoCanRead(engine: BrainEngine, slug: string, sourceId?: s
   const schema = await schemaVersionNow(engine);
   const remotePolicy = { privacyRelaxed: false, restricted: true, ...schema };
   // owner_only: the page is in, or derived from, an owner-only source (imessage, apple-contacts, owner_only: true), so only the owner reads it.
-  const rows = await engine.executeRaw<{ slug: string; source_id: string; type: string | null; frontmatter: unknown; folder_rule_ids: string[] | null; owner_only: boolean }>(
-    `SELECT p.slug, p.source_id, p.type, p.frontmatter, p.folder_rule_ids, ${ownerOnlyPageSql('p', ownerOnlyForm(schema.schemaVersion))} AS owner_only
-       FROM pages p WHERE p.slug = $1${sourceId ? ' AND p.source_id = $2' : ''} ORDER BY p.source_id`,
-    sourceId ? [slug, sourceId] : [slug]);
+  const rows = await engine.readWhoCanReadRows(slug, sourceId, ownerOnlyForm(schema.schemaVersion));
   if (!rows.length) {
     throw opError('not_found', `No page "${slug}"${sourceId ? ` in source ${sourceId}` : ''}.`, 'Check the slug with gbrain list or gbrain search.');
   }
@@ -217,9 +223,9 @@ export async function whoCanRead(engine: BrainEngine, slug: string, sourceId?: s
     const allowed: string[] = [];
     if (readers !== null || ruled || ownerOnly) {
       for (const { id, identity, folder } of members) {
-        const admitted = await withCallerAccess({ identity, ...folder, restricted: true, owner: id === ownerId, remotePolicy }, () => engine.executeRaw(
-          `SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ${accessAllowedSql('p', identity)}`, [row.source_id, row.slug]));
-        if (admitted.length) allowed.push(id);
+        const admitted = await withCallerAccess({ identity, ...folder, restricted: true, owner: id === ownerId, remotePolicy }, () =>
+          engine.readPageAccessAllowed(row.source_id, row.slug, identity));
+        if (admitted) allowed.push(id);
       }
     }
     const audiencePage = row.slug.startsWith(MEMBER_PAGE_PREFIX) && audienceIds.includes(row.slug.slice(MEMBER_PAGE_PREFIX.length));
@@ -228,13 +234,11 @@ export async function whoCanRead(engine: BrainEngine, slug: string, sourceId?: s
     if (ownerOpened) allowed.push(optIn!);
     const ownerRecord = members.find(m => m.id === ownerId);
     const audienceOpened = audiencePage && !!ownerRecord && !allowed.includes(ownerRecord.id) && (readers !== null || ruled)
-      && (await withCallerAccess({ identity: ownerRecord.identity, ...ownerRecord.folder, restricted: true, owner: true, remotePolicy }, () => engine.executeRaw(
-        `SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ${folderRulesAllowedSql('p', ownerRecord.folder.satisfiedRuleIds)}`, [row.source_id, row.slug]))).length > 0;
+      && await withCallerAccess({ identity: ownerRecord.identity, ...ownerRecord.folder, restricted: true, owner: true, remotePolicy }, () =>
+        engine.readPageFolderRulesAllowed(row.source_id, row.slug, ownerRecord.folder.satisfiedRuleIds));
     if (audienceOpened) allowed.push(ownerRecord!.id);
-    const lineageRules = ruled ? await engine.executeRaw<{ n: number }>(
-      `SELECT count(*)::int AS n FROM unnest($1::text[]) AS x WHERE NOT EXISTS (SELECT 1 FROM access_rules r WHERE r.source_id = $2 AND x = $2 || ':' || r.rule_id AND NOT r.covers_derived)`,
-      [row.folder_rule_ids, row.source_id]) : [{ n: 0 }];
-    const closesLineage = readers !== null || Number(lineageRules[0]?.n ?? 0) > 0;
+    const lineageRules = ruled ? await engine.countLineageClosingRules(row.folder_rule_ids!, row.source_id) : 0;
+    const closesLineage = readers !== null || lineageRules > 0;
     const nobody = ownerOnly ? null : readByNobodyNote({ slug: row.slug, source_id: row.source_id, readers }, ruled, allowed.length, known, ownerId);
     const notes = [
       ...(nobody ? [nobody] : []),
@@ -251,11 +255,16 @@ export async function whoCanRead(engine: BrainEngine, slug: string, sourceId?: s
         : 'Derived pages (atoms, facts, chronicle events) of a page that names readers are hidden from every remote caller.',
       ...(ownerOpened ? [`The owner (${optIn}) reads it too, and its derived pages and facts: access.owner_reads_restricted is on (gbrain access owner reads-restricted off turns it off).`] : []),
       ...(audienceOpened || (audiencePage && ownerOpened) ? [`It is the member page of an audience member (gbrain access member kind), so the owner (${ownerId}) reads it, its older versions, its derived pages and its facts as if it named the owner.`] : []),
-      ...(labelledOnlyIds.length ? [`Labelled-only members (${labelledOnlyIds.join(', ')}) read it only when it names them: readable_by or a rule listing them or their groups${readers === null && !ruled ? ', so none of them reads it' : ''}; a derived page or fact that names nobody is hidden from them${memberLineage ? ' unless every origin names them' : ''}.`] : []),
+      ...(labelledOnlyIds.length ? [`Labelled-only members (${labelledOnlyIds.join(', ')}) read it only when it names them: readable_by or a rule listing them or their groups${readers === null && !ruled ? (memberLineage && derivedPage(row.type, fm) ? ', or (it is a derived page) when every origin names them; they are not listed here for that case' : ', so none of them reads it') : ''}; a derived page or fact that names nobody is hidden from them${memberLineage ? ' unless every origin names them' : ''}.`] : []),
     ];
     entries.push({ slug: row.slug, source_id: row.source_id, readers, private: priv, members: readers === null && !ruled && !ownerOnly ? 'every_source_reader' : allowed, note: notes.join(' ') });
   }
   return entries;
+}
+
+/** A page that derives from others: an atom, question, concept or event, or one with a `derived_from` key (the pages access.members_read_lineage walks to their origins). */
+function derivedPage(type: string | null | undefined, frontmatter: unknown): boolean {
+  return ['atom', 'question', 'concept', 'event'].includes(String(type)) || (typeof frontmatter === 'object' && frontmatter !== null && 'derived_from' in frontmatter);
 }
 
 export interface AccessCheckResult {
@@ -292,12 +301,12 @@ export async function accessCheck(engine: BrainEngine, target: { token?: string;
   if (target.token) {
     const ref = await legacyTokenByName(engine, target.token);
     [row] = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE id::text = $1', [ref.id]) as [Record<string, unknown>];
-    grant = await resolveTokenGrant(sqlQueryForEngine(engine), row);
+    grant = await resolveTokenGrant(sqlQueryForEngine(engine), row, engine);
     credential = ref;
   } else {
     const client = await readClientGrant(engine, target.client!);
     if (client.revoked) throw opError('client_not_found', `OAuth client "${target.client}" is revoked.`, 'List the clients with gbrain auth clients --json.');
-    [row] = await engine.executeRaw<Record<string, unknown>>('SELECT member_id, may_act_for, reads_unscoped FROM oauth_clients WHERE client_id = $1', [client.clientId]) as [Record<string, unknown>];
+    row = await engine.readOauthClient(client.clientId) as unknown as Record<string, unknown>;
     grant = grantFromClient(client);
     credential = { kind: 'client', id: client.clientId, name: client.clientName };
   }
@@ -575,6 +584,7 @@ export async function runAccess(engine: BrainEngine, args: string[]): Promise<vo
           : 'Members read lineage: off. Derived pages and facts of a page that names readers or sits under a rule are hidden from every member but the owner. Turn on: gbrain access members-read-lineage on']);
       }
       case 'serves': return await runAccessServes(engine, positionals(rest)[0], rest, json, flagValue);
+      case 'team': return await runTeamTemplate(engine, rest, json, flagValue);
       case 'group': return await groupCmd(engine, rest[0], rest.slice(1), json);
       case 'who-can-read': {
         const slug = positionals(rest)[0];
@@ -611,7 +621,7 @@ export async function runAccess(engine: BrainEngine, args: string[]): Promise<vo
         return print(json, r, () => whoReadLines(r));
       }
       default:
-        throw usageError(`Unknown access subcommand: ${cmd}.`, 'Use member, owner, members-read-lineage, serves, group, rule, apply, resume, who-can-read, who-read, log or check (gbrain access --help).', { code: 'unknown_command' });
+        throw usageError(`Unknown access subcommand: ${cmd}.`, 'Use member, owner, members-read-lineage, serves, team, group, rule, apply, resume, who-can-read, who-read, log or check (gbrain access --help).', { code: 'unknown_command' });
     }
   } catch (e) {
     exitCliError(e, 'access');

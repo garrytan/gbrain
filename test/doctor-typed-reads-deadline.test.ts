@@ -57,6 +57,8 @@ const CASES: Case[] = [
   { member: 'readMaxTimelineEntryId', table: 'timeline_entries', call: (e) => e.readMaxTimelineEntryId() },
   { member: 'storedTimelineRowsByPageIds', table: 'timeline_entries', call: (e) => e.storedTimelineRowsByPageIds([1]) },
   { member: 'countSegmentedTimelinePages', table: 'timeline_entries', call: (e) => e.countSegmentedTimelinePages(['default'], 10) },
+  // The segmented-storage check's writer evidence (engine-sql/writer-versions.ts), read through segmentedWriterBlockers.
+  { member: 'readSegmentedGateEvidence', table: 'persistence_consumers', call: (e) => e.readSegmentedGateEvidence(7) },
   // Part A: the source reads source resolution makes inside a doctor check (the cycle-freshness check resolves its source), each a statement the doctor bounded through executeRaw on master.
   { member: 'listLocalPathSources', table: 'sources', call: (e) => e.listLocalPathSources() },
   { member: 'listSourceRoutingRows', table: 'sources', call: (e) => e.listSourceRoutingRows() },
