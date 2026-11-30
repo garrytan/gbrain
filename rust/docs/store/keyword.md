@@ -178,9 +178,11 @@ What moves the pending records into the postings depends on the store (`lib.rs` 
   more than half the budget.
   A statement's step is part of the statement's writes, so a rolled-back statement, savepoint or transaction loses it
   and leaves no key. The statement's store shares the hint, which takes the step's cursor when the statement succeeds,
-  before the transaction commits. So the hint also keeps, per such statement, the cursor from before its step and the
-  last key the step wrote; the next step checks that key and, when a rollback removed it, goes back to that cursor, so
-  the walk redoes the undone work at once (at most 1,024 statements are kept; past that the oldest two merge).
+  before the transaction commits. So the hint also keeps, per such statement, the cursor from before its step, the last
+  posting key the step put and the pending key of each document it retired. The next step checks those keys and, when a
+  rollback changed one, goes back to that cursor, so the walk redoes the undone work at once (at most 1,024 statements
+  are kept; past that the oldest two merge). A retirement alone cannot show a rollback of a document the statement
+  itself staged, since its pending key was absent before the statement too, so the posting key is kept with it.
 - Concurrent writers: the write that brings the count to 64 (`FOLD_AT`) folds every pending record into the postings
   and forward records (a reindex, as above) and deletes the pending records, in the same transaction. A brain opened
   this way after one-writer use may hold up to 512 pending records and folds them on its first write.
