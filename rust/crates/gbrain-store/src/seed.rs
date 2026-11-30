@@ -366,8 +366,11 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
             ),
         ));
     }
-    // This build keeps global marks and the held record: say so, or the mark state reads closed (owner_only_marks.rs).
-    tx.put(&keys::meta(crate::owner_only_marks::MIRROR_STAMP), b"1")?;
+    // This build keeps global marks, the held record and the marks of rows: say so, or the mark state reads closed (owner_only_marks.rs).
+    tx.put(
+        &keys::meta(crate::owner_only_marks::MIRROR_STAMP),
+        crate::owner_only_marks::MIRROR_VERSION,
+    )?;
     Ok(SeedManifest {
         seed_id: seed_id.to_owned(),
         started_at_us: crate::env::transaction_clock::transaction_now().unwrap_or_default(),

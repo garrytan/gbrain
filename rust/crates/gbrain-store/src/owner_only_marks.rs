@@ -11,10 +11,12 @@
 //! primary's flag from its catalog instead). The trigger's guard (a brain that never held owner-only data stores nothing) is kept: `mark_before_delete` returns before it
 //! reads a link when no source is owner-only and no mark exists, and a read that finds neither takes the unmarked path.
 //!
-//! What SQL marks that this store has no table for stays unmarked: `derivation_inputs` descendants, takes and timeline rows
-//! of the page, and facts. The shadow seed drops those rows but holds the brain for each
-//! (`hold`), and keeps every `('*', <row id>)` mark as a global key, so the held flag and `owner_only_mark_state` still see
-//! them. Nothing here marks on a link delete or a source config
+//! The seed also copies the marks of facts, takes and timeline entries: `M owner_only_mark/<table>/<row id>` -> `1`
+//! (`facts`, `takes`, `timeline_entries`), read only by a function-form non-owner read while the guard is on
+//! (`OwnerOnlySources::row_hidden`). The store writes none of them itself, and row ids are never reused, so a mark never names another row.
+//! What SQL marks that this store has no table for stays unmarked: `derivation_inputs` descendants. The seed drops a mark
+//! of any other table but holds the brain for it (`hold`), and keeps every `('*', <row id>)` mark as a global key. Global
+//! keys and row marks never turn the guard on: the held flag does, and the seed copies the primary's. Nothing here marks on a link delete or a source config
 //! change, because SQL has no trigger on `links` and its sources trigger marks only a source that is deleted. The source
 //! delete (`sources::archive`) removes each page of the source through `pages::remove_page` first, and the
 //! source is still owner-only then, so each page goes through `mark_before_delete`.
@@ -34,16 +36,20 @@ fn mark_key(page_id: u64) -> Vec<u8> {
     keys::meta(&format!("{MARK}/pages/{page_id}"))
 }
 
-/// Whether any row was ever marked: once one was, the guard stays on for good (the SQL held flag). A seeded store without
-/// the mirror stamp (`unmirrored`) counts as marked: the seed that wrote it dropped marks and the held record it cannot name.
+/// Whether the guard is on for what the store holds beyond its sources: the held record is stored, a page is marked (a
+/// store an older build wrote may hold page marks without the record), or the store is unmirrored. A global mark and the
+/// mark of a fact, take or timeline entry do not count: SQL's open guard (`gbrain_owner_only_lineage()`) reads only an
+/// owner-only source and the held flag, and the seed copies the primary's flag, so a mark of a row alone turns nothing on.
+/// A seeded store whose mirror marker is not the current one (`mirror_gap`) counts as marked: the seed that wrote it
+/// dropped marks and the held record it cannot name.
 pub(crate) fn any_marked(read: &dyn KvRead) -> Result<bool> {
-    if unmirrored(read)? {
+    if mirror_gap(read)?.is_some() || held(read)? {
         return Ok(true);
     }
     let mut found = false;
     scan_prefix(
         read,
-        &keys::meta(&format!("{MARK}/")),
+        &keys::meta(&format!("{MARK}/pages/")),
         false,
         &mut |_, _| {
             found = true;
@@ -58,20 +64,73 @@ pub(crate) fn is_marked(read: &dyn KvRead, page_id: u64) -> Result<bool> {
     Ok(read.get(&mark_key(page_id))?.is_some())
 }
 
+fn row_mark_key(table: &str, id: u64) -> Vec<u8> {
+    keys::meta(&format!("{MARK}/{table}/{id}"))
+}
+
+/// `owner_only_marks` holds `(table, row_id)` for a fact, a take or a timeline entry (`M owner_only_mark/<table>/<id>`).
+pub(crate) fn is_row_marked(read: &dyn KvRead, table: &str, id: u64) -> Result<bool> {
+    Ok(read.get(&row_mark_key(table, id))?.is_some())
+}
+
+/// The shadow seed (`seed/privacy.rs`): stores the mark of one row of `table` (`facts`, `takes` or `timeline_entries`, as `owner_only_marks.row_table` names them) as another engine
+/// holds it. SQL holds before it writes a mark, so this does too (a seed batch drops that hold again when the store
+/// was not held before it, `drop_seed_row_hold`). `false` when the row is already marked. The row itself need not exist:
+/// a mark outlives a hard delete, and the marks are imported before the rows.
+pub(crate) fn seed_row_mark(tx: &mut dyn KvWrite, table: &str, id: u64) -> Result<bool> {
+    hold(tx)?;
+    let key = row_mark_key(table, id);
+    if tx.get(&key)?.is_some() {
+        return Ok(false);
+    }
+    tx.put(&key, b"1")?;
+    Ok(true)
+}
+
+/// The shadow follow (`seed/follow`): removes the mark of one row of `table`, never the held record. `false` when the
+/// row is not marked.
+pub(crate) fn remove_row_mark(tx: &mut dyn KvWrite, table: &str, id: u64) -> Result<bool> {
+    let key = row_mark_key(table, id);
+    if tx.get(&key)?.is_none() {
+        return Ok(false);
+    }
+    tx.delete(&key)?;
+    Ok(true)
+}
+
 const HELD: &str = "owner_only_mark/held";
 const GLOBAL: &str = "owner_only_mark/global/";
 const ROW_SECURITY: &str = "row_security";
 
-/// The stamp a new seed writes (`seed.rs` `claim`): this store keeps global marks and the held record. A seeded store
-/// without it was seeded by code that dropped them, so its mark state cannot be trusted open. Not under the mark prefix,
-/// so `any_marked` does not see it.
+/// The marker a seed writes (`seed.rs` `claim`) to say which owner-only marks it copied. Version 2 keeps global marks, the
+/// held record and the marks of facts, takes and timeline entries. A store seeded by older code holds `1` (global marks and
+/// the held record, but it dropped the marks of rows) or nothing (it dropped all of them), so its mark state cannot be
+/// trusted open. Not under the mark prefix, so `any_marked` does not see it.
 pub(crate) const MIRROR_STAMP: &str = "owner_only_mirror";
 
-/// A seeded store without `MIRROR_STAMP`: its seed dropped global marks and the held record, so its mark state is unknown.
-/// It reads closed and held, and every owner-only guard stays on, until a reseed.
+/// The marker value a seed of this build writes.
+pub(crate) const MIRROR_VERSION: &[u8] = b"2";
+
+/// [`MIRROR_VERSION`] as text, for a message.
+pub(crate) const MIRROR_VERSION_TEXT: &str = "2";
+
+/// A seeded store whose mirror marker is not this build's: the marker it holds (`absent` when there is none), `None` for
+/// a store that is current or that no seed made. Such a store reads closed and held, and every owner-only guard stays
+/// on, until a reseed; a function-form read of it refuses (`shadow_reseed_required`).
+pub(crate) fn mirror_gap(read: &dyn KvRead) -> Result<Option<String>> {
+    if read.get(&keys::meta(crate::seed::MANIFEST))?.is_none() {
+        return Ok(None);
+    }
+    Ok(match read.get(&keys::meta(MIRROR_STAMP))? {
+        None => Some("absent".to_owned()),
+        Some(v) if v == MIRROR_VERSION => None,
+        Some(v) => Some(format!("{:?}", String::from_utf8_lossy(&v))),
+    })
+}
+
+/// A seeded store whose mirror marker is not this build's ([`mirror_gap`]).
 pub(crate) fn unmirrored(read: &dyn KvRead) -> Result<bool> {
-    Ok(read.get(&keys::meta(crate::seed::MANIFEST))?.is_some()
-        && read.get(&keys::meta(MIRROR_STAMP))?.is_none())
+    Ok(mirror_gap(read)?.is_some())
 }
 
 fn global_key(row_id: &str) -> Vec<u8> {

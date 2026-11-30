@@ -310,6 +310,9 @@ fn remove_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
         "pages" => crate::owner_only_marks::remove_mark(tx, need!(id, "row_id", u64)),
         // The row id of a global mark is a name, not a number.
         "*" => crate::owner_only_marks::remove_global_mark(tx, need!(id, "row_id")),
+        table @ ("facts" | "takes" | "timeline_entries") => {
+            crate::owner_only_marks::remove_row_mark(tx, table, need!(id, "row_id", u64))
+        }
         _ => Ok(false),
     }
 }

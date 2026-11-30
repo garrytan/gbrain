@@ -2,7 +2,7 @@
 //! family's own reads, then retries the batch.
 
 use super::super::decode::timestamp_us;
-use super::super::{ImportResult, SeedRow};
+use super::super::{ImportResult, KeyInput, SeedRow};
 use crate::Store;
 use crate::error::{INVALID_ARGUMENT, SOURCE_NOT_FOUND};
 use crate::facts::InsertFactsArgs;
@@ -29,7 +29,7 @@ fn us(text: &str) -> i64 {
 }
 
 #[test]
-fn owner_only_marks_keep_page_marks_and_drop_the_other_tables() {
+fn owner_only_marks_keep_page_and_row_marks_and_drop_the_other_tables() {
     let s = crate::test_support::store();
     let rows = || {
         vec![
@@ -40,10 +40,11 @@ fn owner_only_marks_keep_page_marks_and_drop_the_other_tables() {
             ]),
             row(&[("row_table", "pages"), ("row_id", "9")]),
             row(&[("row_table", "facts"), ("row_id", "3")]),
+            row(&[("row_table", "sources"), ("row_id", "vault")]),
         ]
     };
     let r = import(&s, "owner_only_marks", rows());
-    assert_eq!((r.imported, r.skipped, r.dropped), (2, 0, 1));
+    assert_eq!((r.imported, r.skipped, r.dropped), (3, 0, 1));
     assert_eq!(r.unmapped_columns, ["marked_at"]);
     assert_eq!(r.losses["owner_only_mark_not_a_page"], 1);
     {
@@ -52,16 +53,18 @@ fn owner_only_marks_keep_page_marks_and_drop_the_other_tables() {
         assert!(crate::owner_only_marks::is_marked(&*read, 7).unwrap());
         assert!(crate::owner_only_marks::is_marked(&*read, 9).unwrap());
         assert!(!crate::owner_only_marks::is_marked(&*read, 3).unwrap());
+        assert!(crate::owner_only_marks::is_row_marked(&*read, "facts", 3).unwrap());
+        assert!(!crate::owner_only_marks::is_row_marked(&*read, "takes", 3).unwrap());
     }
     let again = import(&s, "owner_only_marks", rows());
-    assert_eq!((again.imported, again.skipped, again.dropped), (0, 2, 1));
+    assert_eq!((again.imported, again.skipped, again.dropped), (0, 3, 1));
 }
 
 #[test]
 fn a_dropped_mark_does_not_hold_alone_and_global_marks_close_lineage() {
-    // Only non-page marks: the store keeps none of them, and the seed takes the held flag from the primary's
-    // catalog only, so a dropped mark alone does not hold. A global mark is kept, holds the guard, and must reach
-    // the state the reads check (they refuse rather than read open).
+    // A mark of a table the store has no place for is dropped, and the seed takes the held flag from the primary's
+    // catalog only, so a dropped mark alone does not hold. A global mark is kept and closes lineage, and it reaches
+    // the state the reads check (they refuse rather than read open); it holds only with the primary's flag.
     let s = crate::test_support::store();
     let state = s.owner_only_mark_state().unwrap();
     assert_eq!(
@@ -71,7 +74,7 @@ fn a_dropped_mark_does_not_hold_alone_and_global_marks_close_lineage() {
     let r = import(
         &s,
         "owner_only_marks",
-        vec![row(&[("row_table", "timeline_entries"), ("row_id", "4")])],
+        vec![row(&[("row_table", "sources"), ("row_id", "vault")])],
     );
     assert_eq!((r.imported, r.dropped), (0, 1));
     let state = s.owner_only_mark_state().unwrap();
@@ -87,7 +90,7 @@ fn a_dropped_mark_does_not_hold_alone_and_global_marks_close_lineage() {
     let state = s.owner_only_mark_state().unwrap();
     assert_eq!(
         (state.held, state.closed, state.row_security),
-        (true, true, false)
+        (false, true, false)
     );
     import(
         &s,
@@ -97,23 +100,46 @@ fn a_dropped_mark_does_not_hold_alone_and_global_marks_close_lineage() {
     let state = s.owner_only_mark_state().unwrap();
     assert_eq!(
         (state.held, state.closed, state.row_security),
-        (true, true, true)
+        (false, true, true)
     );
 }
 
+/// SQL's open guard reads the primary's held flag, which the seed copies: a global mark alone never turns the guard on.
 #[test]
-fn a_global_mark_alone_holds_the_guard() {
+fn a_global_mark_without_the_primary_flag_does_not_hold() {
     let s = crate::test_support::store();
     import(
         &s,
         "owner_only_marks",
-        vec![row(&[("row_table", "*"), ("row_id", "row_security")])],
+        vec![
+            row(&[("row_table", "*"), ("row_id", "row_security")]),
+            row(&[("row_table", "*"), ("row_id", "unguarded")]),
+        ],
     );
-    let state = s.owner_only_mark_state().unwrap();
-    assert_eq!(
-        (state.held, state.closed, state.row_security),
-        (true, false, true)
-    );
+    assert_eq!(flags(&s), (false, true, true));
+}
+
+/// The control: with the primary's flag copied, the guard is on, and it stays on when the global mark is removed.
+#[test]
+fn a_global_mark_with_the_primary_flag_still_holds_after_removal() {
+    let s = crate::test_support::store();
+    assert!(s.seed_owner_only_held(SEED).unwrap());
+    import(&s, "owner_only_marks", vec![mark("*", "unguarded")]);
+    assert_eq!(flags(&s), (true, true, false));
+    let key = KeyInput {
+        sort: "01".to_owned(),
+        key: [
+            ("row_table".to_owned(), "*".to_owned()),
+            ("row_id".to_owned(), "unguarded".to_owned()),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let r = s
+        .replace_relation_rows(SEED, "owner_only_marks", 1, &[key], &[], &[])
+        .unwrap();
+    assert_eq!(r.deleted, 1);
+    assert_eq!(flags(&s), (true, false, false));
 }
 
 /// `(held, closed, row_security)` of the store's mark state.
@@ -143,25 +169,25 @@ fn source_row(owner_only: bool) -> SeedRow {
 }
 
 #[test]
-fn a_global_unguarded_mark_closes_lineage_and_holds_the_brain() {
+fn a_global_unguarded_mark_closes_lineage() {
     let s = crate::test_support::store();
     let r = import(&s, "owner_only_marks", vec![mark("*", "unguarded")]);
     assert_eq!((r.imported, r.dropped), (1, 0));
-    assert_eq!(flags(&s), (true, true, false));
+    assert_eq!(flags(&s), (false, true, false));
 }
 
 #[test]
 fn a_global_row_security_mark_is_row_security_and_not_closed() {
     let s = crate::test_support::store();
     import(&s, "owner_only_marks", vec![mark("*", "row_security")]);
-    assert_eq!(flags(&s), (true, false, true));
+    assert_eq!(flags(&s), (false, false, true));
 }
 
 #[test]
 fn an_unknown_global_mark_closes_lineage_like_the_v328_read_mode() {
     let s = crate::test_support::store();
     import(&s, "owner_only_marks", vec![mark("*", "x-unknown")]);
-    assert_eq!(flags(&s), (true, true, false));
+    assert_eq!(flags(&s), (false, true, false));
 }
 
 /// The seed copies the primary's held flag from its catalog (`seed_owner_only_held`): a row it imports holds nothing, as a
@@ -169,7 +195,7 @@ fn an_unknown_global_mark_closes_lineage_like_the_v328_read_mode() {
 #[test]
 fn a_mark_of_another_table_is_dropped_and_only_the_primary_flag_holds() {
     let s = crate::test_support::store();
-    let r = import(&s, "owner_only_marks", vec![mark("facts", "3")]);
+    let r = import(&s, "owner_only_marks", vec![mark("sources", "3")]);
     assert_eq!((r.imported, r.dropped), (0, 1));
     assert_eq!(r.losses["owner_only_mark_not_a_page"], 1);
     assert_eq!(flags(&s), (false, false, false));
@@ -222,7 +248,14 @@ fn a_new_seed_writes_the_mirror_stamp_and_an_old_seed_reads_closed_and_held() {
         let sources = crate::owner_only::OwnerOnlySources::read(&*read).unwrap();
         (
             sources.guarded(),
-            sources.fact_hidden(crate::owner_only::OwnerOnlyForm::Closed, "default"),
+            sources
+                .fact_hidden(
+                    &*read,
+                    crate::owner_only::OwnerOnlyForm::Closed,
+                    1,
+                    "default",
+                )
+                .unwrap(),
         )
     };
     assert_eq!(guard(&s), (false, false));
@@ -246,6 +279,7 @@ fn a_mark_whose_page_is_gone_reserves_its_page_id() {
             row(&[("row_table", "facts"), ("row_id", "40")]),
         ],
     );
+    // A mark of a fact reserves the fact's id, not a page's.
     let next = s
         .write(|tx| crate::pages::next_id(tx, crate::pages::NEXT_PAGE_ID))
         .unwrap();
@@ -536,4 +570,264 @@ fn oauth_clients_keep_the_spend_columns_and_report_the_rest() {
     assert_eq!(listed[1]["cap_usd_per_day"], Value::Null);
     let again = import(&s, "oauth_clients", rows());
     assert_eq!((again.imported, again.skipped), (0, 4));
+}
+
+// ---- marks of facts, takes and timeline entries ------------------------------------------------
+
+/// A seeded store with a public holding page and two otherwise equal rows of each kind.
+struct Rows {
+    s: Store,
+    facts: [u64; 2],
+    takes: [u64; 2],
+    timeline: [u64; 2],
+}
+
+fn de<T: serde::de::DeserializeOwned>(v: Value) -> T {
+    serde_json::from_value(v).unwrap()
+}
+
+/// The Fn-form non-owner policy, or the `off` form a read run by the owner renders.
+fn policy(form: &str) -> Value {
+    json!({ "honorAliases": true, "entityPrivacy": true, "ownerOnly": form })
+}
+
+/// `primary_held`: the seed copied the primary's held flag before any row, as it does for a held primary.
+fn rows_store(primary_held: bool) -> Rows {
+    let s = crate::test_support::store();
+    if primary_held {
+        assert!(s.seed_owner_only_held(SEED).unwrap());
+    } else {
+        import(&s, "owner_only_marks", vec![]);
+    }
+    let page: crate::pages::PageInput =
+        de(json!({ "type": "note", "title": "Holder", "compiled_truth": "x" }));
+    let page_id = s
+        .put_page("notes/holder", &page, &Default::default())
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let inserts: Vec<Value> = ["alpha", "beta"]
+        .iter()
+        .map(|name| {
+            json!({
+                "fact": format!("{name} heron"), "entity_slug": "notes/holder",
+                "visibility": "world", "source": "fence", "valid_from": "2026-01-01T00:00:00.000Z",
+            })
+        })
+        .collect();
+    let facts: crate::facts::InsertFactsArgs =
+        de(json!({ "sourceId": "default", "rows": inserts }));
+    s.insert_facts(&facts).unwrap();
+    let takes: Vec<crate::takes::TakeInput> = ["alpha", "beta"]
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            de(json!({
+                "page_id": page_id, "row_num": n + 1, "claim": format!("heron {name}"),
+                "kind": "take", "holder": "garry", "weight": 0.5, "active": true,
+            }))
+        })
+        .collect();
+    s.add_takes_batch(&takes).unwrap();
+    for (day, name) in ["alpha", "beta"].iter().enumerate() {
+        let entry: crate::timeline::TimelineInput = de(json!({
+            "date": format!("2026-02-0{}", day + 1), "summary": format!("heron {name}"),
+        }));
+        assert!(
+            s.add_timeline_entry("notes/holder", &entry, &Default::default())
+                .unwrap()
+        );
+    }
+    let mut rows = Rows {
+        s,
+        facts: [0; 2],
+        takes: [0; 2],
+        timeline: [0; 2],
+    };
+    // Row ids in the order the rows were written: alpha first, beta second.
+    let ids = |rows: Vec<Value>| -> [u64; 2] {
+        let mut ids: Vec<u64> = rows.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+        ids.sort_unstable();
+        ids.try_into().unwrap()
+    };
+    rows.facts = ids(fact_rows(&rows.s, None));
+    rows.takes = ids(take_rows(&rows.s, None));
+    rows.timeline = ids(timeline_rows(&rows.s, None));
+    rows
+}
+
+fn fact_rows(s: &Store, form: Option<&str>) -> Vec<Value> {
+    let mut query = json!({ "sourceId": "default", "entitySlug": "notes/holder", "activeOnly": true, "limit": 50 });
+    if let Some(form) = form {
+        query["excludePrivate"] = policy(form);
+    }
+    s.list_facts_by_entity(&de(query)).unwrap()
+}
+
+fn take_rows(s: &Store, form: Option<&str>) -> Vec<Value> {
+    let mut query = json!({ "page_slug": "notes/holder", "active": null, "limit": 100 });
+    if let Some(form) = form {
+        query["exclude_private"] = policy(form);
+    }
+    s.list_takes(&de(query)).unwrap()
+}
+
+fn take_hits(s: &Store, form: Option<&str>) -> Vec<Value> {
+    let mut query = json!({ "query": "heron", "limit": 10 });
+    if let Some(form) = form {
+        query["exclude_private"] = policy(form);
+    }
+    s.search_takes(&de(query)).unwrap()
+}
+
+fn timeline_rows(s: &Store, form: Option<&str>) -> Vec<Value> {
+    let mut query = json!({ "limit": 50 });
+    if let Some(form) = form {
+        query["excludePrivate"] = policy(form);
+    }
+    s.get_timeline("notes/holder", &de(query)).unwrap()
+}
+
+fn texts(rows: &[Value], field: &str) -> Vec<String> {
+    let mut out: Vec<String> = rows
+        .iter()
+        .map(|r| r[field].as_str().unwrap().to_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+fn mark_row(rows: &Rows, table: &str, id: u64) {
+    let r = import(
+        &rows.s,
+        "owner_only_marks",
+        vec![mark(table, &id.to_string())],
+    );
+    assert_eq!(
+        (r.imported, r.dropped),
+        (1, 0),
+        "the mark of a {table} row was not kept"
+    );
+}
+
+#[test]
+fn a_seeded_fact_mark_hides_the_fact_from_a_non_owner() {
+    let rows = rows_store(true);
+    mark_row(&rows, "facts", rows.facts[0]);
+    let alpha_beta = ["alpha heron", "beta heron"];
+    // The Fn non-owner read returns only the unmarked fact; the owner and the off form read both.
+    assert_eq!(
+        texts(&fact_rows(&rows.s, Some("fn")), "fact"),
+        ["beta heron"]
+    );
+    assert_eq!(texts(&fact_rows(&rows.s, None), "fact"), alpha_beta);
+    assert_eq!(texts(&fact_rows(&rows.s, Some("off")), "fact"), alpha_beta);
+}
+
+#[test]
+fn a_seeded_take_mark_hides_the_take_from_native_list_and_search() {
+    let rows = rows_store(true);
+    mark_row(&rows, "takes", rows.takes[0]);
+    let claims = |rows: Vec<Value>| texts(&rows, "claim");
+    assert_eq!(claims(take_rows(&rows.s, Some("fn"))), ["heron beta"]);
+    assert_eq!(claims(take_hits(&rows.s, Some("fn"))), ["heron beta"]);
+    for form in [None, Some("off")] {
+        assert_eq!(
+            claims(take_rows(&rows.s, form)),
+            ["heron alpha", "heron beta"]
+        );
+        assert_eq!(
+            claims(take_hits(&rows.s, form)),
+            ["heron alpha", "heron beta"]
+        );
+    }
+}
+
+#[test]
+fn a_seeded_timeline_mark_hides_the_entry_from_get_timeline() {
+    let rows = rows_store(true);
+    mark_row(&rows, "timeline_entries", rows.timeline[0]);
+    let summaries = |rows: Vec<Value>| texts(&rows, "summary");
+    assert_eq!(
+        summaries(timeline_rows(&rows.s, Some("fn"))),
+        ["heron beta"]
+    );
+    for form in [None, Some("off")] {
+        assert_eq!(
+            summaries(timeline_rows(&rows.s, form)),
+            ["heron alpha", "heron beta"]
+        );
+    }
+}
+
+/// SQL's open guard (`gbrain_owner_only_lineage()`) reads only an owner-only source or the held flag, and the seed copies the
+/// primary's flag: a mark of a row alone turns nothing on, so the Fn reads return both rows and the state is not held.
+#[test]
+fn a_row_mark_without_the_held_flag_hides_nothing() {
+    let rows = rows_store(false);
+    mark_row(&rows, "facts", rows.facts[0]);
+    mark_row(&rows, "takes", rows.takes[0]);
+    mark_row(&rows, "timeline_entries", rows.timeline[0]);
+    assert_eq!(flags(&rows.s), (false, false, false));
+    assert_eq!(fact_rows(&rows.s, Some("fn")).len(), 2);
+    assert_eq!(take_rows(&rows.s, Some("fn")).len(), 2);
+    assert_eq!(take_hits(&rows.s, Some("fn")).len(), 2);
+    assert_eq!(timeline_rows(&rows.s, Some("fn")).len(), 2);
+}
+
+#[test]
+fn a_followed_mark_removal_shows_the_row_again() {
+    let rows = rows_store(true);
+    let marks = [
+        ("facts", rows.facts[0]),
+        ("takes", rows.takes[0]),
+        ("timeline_entries", rows.timeline[0]),
+    ];
+    for (table, id) in marks {
+        mark_row(&rows, table, id);
+    }
+    assert_eq!(fact_rows(&rows.s, Some("fn")).len(), 1);
+    assert_eq!(take_rows(&rows.s, Some("fn")).len(), 1);
+    assert_eq!(timeline_rows(&rows.s, Some("fn")).len(), 1);
+    for (n, (table, id)) in marks.into_iter().enumerate() {
+        let key = KeyInput {
+            sort: format!("{:02x}", n + 1),
+            key: [
+                ("row_table".to_owned(), table.to_owned()),
+                ("row_id".to_owned(), id.to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let r = rows
+            .s
+            .replace_relation_rows(SEED, "owner_only_marks", 1, &[key], &[], &[])
+            .unwrap();
+        assert_eq!(r.deleted, 1, "{table}");
+    }
+    assert_eq!(fact_rows(&rows.s, Some("fn")).len(), 2);
+    assert_eq!(take_rows(&rows.s, Some("fn")).len(), 2);
+    assert_eq!(timeline_rows(&rows.s, Some("fn")).len(), 2);
+    // The held flag is sticky: removing the marks does not turn it off.
+    assert!(flags(&rows.s).0);
+}
+
+/// A mark can name a row the seed has not imported yet (the marks come first): the id counter moves past it, so the
+/// next row written never takes an id the primary already used.
+#[test]
+fn a_row_mark_reserves_the_id_of_its_row() {
+    let s = crate::test_support::store();
+    import(
+        &s,
+        "owner_only_marks",
+        vec![
+            mark("facts", "40"),
+            mark("takes", "50"),
+            mark("timeline_entries", "60"),
+        ],
+    );
+    let next = |counter: &str| s.write(|tx| crate::pages::next_id(tx, counter)).unwrap();
+    assert_eq!(next(crate::facts::COUNTER), 41);
+    assert_eq!(next(crate::takes::NEXT_TAKE_ID), 51);
+    assert_eq!(next(crate::timeline::NEXT_TIMELINE_ID), 61);
 }

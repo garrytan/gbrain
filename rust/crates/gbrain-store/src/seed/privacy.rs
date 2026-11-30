@@ -39,10 +39,11 @@ static OWNER_ONLY_MARKS: Relation = Relation {
     import: import_owner_only_mark,
 };
 
-/// The store keeps the mark of a page (`M owner_only_mark/pages/<id>`) and every global mark
-/// (`M owner_only_mark/global/<row_id>`, `('*', row_id)`); its time is not kept. A mark of any other table is dropped as
-/// `owner_only_mark_not_a_page`, but it still holds the brain (`owner_only_marks::hold`), as SQL holds when it writes one.
-/// Reads that cannot honour a mark the store lacks refuse instead of serving an answer the primary would hide.
+/// The store keeps the mark of a page (`M owner_only_mark/pages/<id>`), the mark of a fact, a take or a timeline entry
+/// (`M owner_only_mark/<table>/<id>`) and every global mark (`M owner_only_mark/global/<row_id>`, `('*', row_id)`); its
+/// time is not kept. A mark of any other table is dropped as `owner_only_mark_not_a_page`, but it still holds the brain
+/// (`owner_only_marks::hold`), as SQL holds when it writes one. Reads that cannot honour a mark the store lacks refuse
+/// instead of serving an answer the primary would hide.
 fn import_owner_only_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
     let table = row.req("row_table")?;
     if table == "*" {
@@ -51,14 +52,25 @@ fn import_owner_only_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Re
             &row.req("row_id")?,
         )?));
     }
-    if table != "pages" {
-        crate::owner_only_marks::hold(tx)?;
-        return Ok(Outcome::Dropped("owner_only_mark_not_a_page"));
-    }
+    let counter = match table.as_str() {
+        "pages" => crate::pages::NEXT_PAGE_ID,
+        "facts" => crate::facts::COUNTER,
+        "takes" => crate::takes::NEXT_TAKE_ID,
+        "timeline_entries" => crate::timeline::NEXT_TIMELINE_ID,
+        _ => {
+            crate::owner_only_marks::hold(tx)?;
+            return Ok(Outcome::Dropped("owner_only_mark_not_a_page"));
+        }
+    };
     let id = row.req_id("row_id")?;
-    // A mark outlives its page, so its id can exceed every surviving page: the store must never hand that id to a new page.
-    raise_counter(tx, crate::pages::NEXT_PAGE_ID, id)?;
-    Ok(stored(crate::owner_only_marks::seed_mark(tx, id)?))
+    // A mark outlives its row, so its id can exceed every surviving row: the store must never hand that id to a new row.
+    raise_counter(tx, counter, id)?;
+    if table == "pages" {
+        return Ok(stored(crate::owner_only_marks::seed_mark(tx, id)?));
+    }
+    Ok(stored(crate::owner_only_marks::seed_row_mark(
+        tx, &table, id,
+    )?))
 }
 
 // ---- slug_rename_history -------------------------------------------------------------------
