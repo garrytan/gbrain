@@ -420,6 +420,20 @@ describe('Reconciler.drainThenStop (no database)', () => {
     expect(await quiet().drainThenStop(1_000)).toBe(false);
   });
 
+  // A pass's primary read cannot be cut short (stop() ends a pass only at its next read), so a close with no budget left
+  // must not start one: PGLite's close would wait for that read past its own deadline.
+  test('with no budget left it starts no pass: the relations it took stay owed (exit_cap) and it says it hit its bound', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-close-drain-rec-'));
+    const rec = new Reconciler({ dir, reads, rpc: (async () => ({})) as never });
+    let runs = 0;
+    (rec as unknown as { run: Reconciler['run'] }).run = (() => { runs++; return Promise.resolve({}); }) as never;
+    rec.markDirty('timeline_entries');
+    expect(await rec.drainThenStop(0)).toBe(true);
+    expect(runs).toBe(0);
+    expect(capRecords(dir).map((p) => p.unreconciled)).toEqual([['timeline_entries']]);
+    expect((rec as unknown as { stopped: boolean }).stopped).toBe(true);
+  });
+
   test('with nothing dirty or scheduled it returns at once and runs no pass', async () => {
     const rec = quiet();
     let runs = 0;

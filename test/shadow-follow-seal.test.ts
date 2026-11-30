@@ -1075,8 +1075,9 @@ describe('the settings check compares the settings the store holds', () => {
   /** The told digest: the interval digest of the database's own rows, as the reconciler would have left it. */
   const told = (rows: Setting[]) => ({ rows: rows.length, digest: intervalDigest(rows.map(([key, value]) => ({ sort: sortKey(KEY, [key]), digest: rowDigest({ key, value }) }))).toString('hex') });
   /** A real follow child over a store told `db` that holds `held` (no `held`: a store that cannot list its settings). */
-  function childOver(dir: string, db: Setting[], held: Record<string, string> | null): (method: string, args?: Record<string, unknown>) => Promise<unknown> {
-    const st: FollowStore = { ...store(), relationDigest: async (_id, relation) => (relation === 'config' ? told(db) : { rows: 0, digest: '' }), ...(held ? { brain: { getAllConfig: () => ({ ...held }) } as never } : {}) };
+  /** `was`: the rows the store was told, when they are not the database's (no `was`: the database's own rows). */
+  function childOver(dir: string, db: Setting[], held: Record<string, string> | null, was: Setting[] = db): (method: string, args?: Record<string, unknown>) => Promise<unknown> {
+    const st: FollowStore = { ...store(), relationDigest: async (_id, relation) => (relation === 'config' ? told(was) : { rows: 0, digest: '' }), ...(held ? { brain: { getAllConfig: () => ({ ...held }) } as never } : {}) };
     const lines: Array<Record<string, unknown>> = [];
     const child = new FollowChild({ dir, store: async () => st, owner: () => true, writeControl: (l) => lines.push(JSON.parse(l)), now: () => 1_000 });
     let id = 0;
@@ -1089,9 +1090,9 @@ describe('the settings check compares the settings the store holds', () => {
       return line.value;
     };
   }
-  const check = async (db: Setting[], held: Record<string, string> | null) => {
+  const check = async (db: Setting[], held: Record<string, string> | null, was: Setting[] = db) => {
     const dir = hooked();
-    const ask = childOver(dir, db, held);
+    const ask = childOver(dir, db, held, was);
     return {
       seal: await sealMarkWith({ dir, reads: fakeReads({ config: db }), postgres: true, rpc: ask } as never, mark),
       since: await sealQuietSince({ dir, reads: fakeReads({ config: db }), postgres: true, rpc: ask } as never, mark),
@@ -1126,6 +1127,23 @@ describe('the settings check compares the settings the store holds', () => {
 
   test('a store that cannot list its settings refuses (read_failed)', async () => {
     expect(await check(DB, null)).toEqual({ seal: { refused: 'read_failed' }, since: { ok: false, reason: 'read_failed' } });
+  });
+
+  test('an opened setting the store imported that the database then deleted refuses (config_differs): the store still holds it, and the rows it was told name it', async () => {
+    expect(await check([['access.owner_member', 'alice']], { 'access.owner_member': 'alice', embedding_model: 'model-a' }, DB))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a database schema version the store was not told refuses (config_differs), though the store keeps its own version', async () => {
+    expect(await check([...DB, ['version', '2']], { 'access.owner_member': 'alice', embedding_model: 'model-a', version: '999' }, [...DB, ['version', '1']]))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a setting named __proto__ is a setting like any other: only the database holding it refuses (config_differs), both holding it seals', async () => {
+    expect(await check([['__proto__', 'db-only']], {}))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+    expect(await check([['__proto__', 'both']], { ['__proto__']: 'both' }))
+      .toEqual({ seal: { token: mark }, since: { ok: true } });
   });
 
   // The excused rows are the ones a new store's open writes: a row added there and not here would refuse every seal on a
