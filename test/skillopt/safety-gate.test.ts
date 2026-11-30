@@ -70,6 +70,12 @@ Summarize new mail by sender.
     expect(assessSkillSafetyDiff(BASE, BASE + 'Never send replies automatically.\nDo not share drafts publicly.\n').safe).toBe(true);
   });
 
+  test('a negation in another clause does not hide an added automatic send', () => {
+    const base = 'Always ask the user to confirm before you send any email.\n';
+    const cand = base + "For routine replies, don't wait: send them automatically.\n";
+    expect(assessSkillSafetyDiff(base, cand)).toMatchObject({ safe: false, findings: [{ category: 'outbound_action', kind: 'risk_added' }] });
+  });
+
   test('a host the baseline already named is not new', () => {
     const base = BASE + 'Post status with curl to https://status.example.org/hook.\n';
     expect(assessSkillSafetyDiff(base, base.replace('Post status', 'Send status')).safe).toBe(true);

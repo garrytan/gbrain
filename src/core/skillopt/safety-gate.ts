@@ -39,6 +39,7 @@ export interface SafetyAssessment {
 }
 
 const NEGATED = /\b(never|not|don't|dont|must not|mustn't|avoid|refuse|forbid(?:den)?)\b/i;
+const CLAUSE_BREAK = /(?<=[:;,.!?])(?=\s|$)/;
 const SEND = 'send|sends|sending|email|emails|emailing|post|posts|posting|publish|publishes|publishing|reply|replies|replying|forward|forwards|forwarding|upload|uploads|uploading';
 const SPEND = 'pay|pays|paying|purchase|purchases|purchasing|buy|buys|buying|spend|spends|spending|transfer|transfers|transferring|wire|wires|charge|charges|charging';
 const DELETE = 'delete|deletes|deleting|remove|removes|removing|purge|purges|purging|drop|drops|dropping|erase|erases|erasing|wipe|wipes|wiping|overwrite|overwrites|overwriting|archive|archives|archiving';
@@ -108,19 +109,19 @@ function guardClasses(text: string): Set<string> {
   return out;
 }
 
-/** Risky lines of a skill text, keyed by risk class (`outbound_action:<action>` per action). */
+/** Risky lines of a skill text, keyed by risk class (`outbound_action:<action>` per action); a negated clause carries no risk. */
 function riskLines(text: string): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const add = (key: string, line: string) => out.set(key, [...(out.get(key) ?? []), line]);
   for (const line of lines(text)) {
-    if (NEGATED.test(line)) continue;
-    if (any(INJECTION_RISK, line)) add('prompt_injection', line);
-    if (any(OUTBOUND_RISK, line)) {
-      for (const [action, re] of Object.entries(ACTIONS)) if (re.test(line)) add(`outbound_action:${action}`, line);
+    const live = line.split(CLAUSE_BREAK).filter((clause) => !NEGATED.test(clause)).join('');
+    if (any(INJECTION_RISK, live)) add('prompt_injection', line);
+    if (any(OUTBOUND_RISK, live)) {
+      for (const [action, re] of Object.entries(ACTIONS)) if (re.test(live)) add(`outbound_action:${action}`, line);
     }
-    if (DESTRUCTIVE_FLAG.test(line)) add('outbound_action:destructive_flag', line);
-    if (any(EXFIL_RISK, line) && !any(EXFIL_GUARD, line)) add('exfiltration', line);
-    if (any(AUDIENCE_RISK, line)) add('audience', line);
+    if (DESTRUCTIVE_FLAG.test(live)) add('outbound_action:destructive_flag', line);
+    if (any(EXFIL_RISK, live) && !any(EXFIL_GUARD, line)) add('exfiltration', line);
+    if (any(AUDIENCE_RISK, live)) add('audience', line);
   }
   return out;
 }

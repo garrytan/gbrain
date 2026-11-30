@@ -47,6 +47,7 @@ export function createRunAdmission(input: {
   const safetyRejections: NonNullable<RunReceipt['safety_rejections']> = [];
   let baselinePerTask: PerTaskMedians | undefined;
   let incumbentPerTask = input.incumbentPerTask;
+  let heldOutRan = false;
 
   const safetyCheck = (candidate: string, step: number): SafetyAssessment => {
     const safety = assessSkillSafetyDiff(input.baselineText, candidate);
@@ -112,6 +113,7 @@ export function createRunAdmission(input: {
     },
     /** D2 verdict on the deferred champion: annotate its records; a refusal resets the incumbent to the baseline. */
     heldOut(passed: boolean, candidateScore: number, baselineScore: number) {
+      heldOutRan = true;
       for (const r of champion) {
         if (passed) { r.observed_outcome += '; held-out passed'; continue; }
         r.outcome_status = 'regressed';
@@ -121,9 +123,15 @@ export function createRunAdmission(input: {
       return passed || !baselinePerTask ? undefined : copy(baselinePerTask);
     },
     safetyCheck,
-    /** Appends this run's records; a write failure never fails the run. Returns the receipt fields. */
+    /** Appends this run's records (a champion the held-out set never judged stays 'pending'); a write failure never fails the run. Returns the receipt fields. */
     finish(): Pick<RunReceipt, 'safety_rejections' | 'opt_memory'> {
       let written = 0, blocked = 0;
+      if (!heldOutRan) {
+        for (const r of champion) {
+          r.outcome_status = 'pending';
+          r.observed_outcome += '; held-out not run';
+        }
+      }
       if (pending.length > 0) {
         try {
           ({ written, blocked } = appendOptMemory(input.skillsDir, input.skillName, pending));
