@@ -161,6 +161,12 @@ interface PassProgress {
    * never done then, so a resumed pass reads them again and is verified when that read is clean and this is true.
    */
   verified_without_marks?: boolean;
+  /**
+   * Every relation was walked, and only the closing checks and the watermark restore are left (set when a close arrives
+   * while the restore is pending). A resumed pass keeps it. Absent in a point an older build wrote, and in one stopped
+   * mid-walk: such a point is continued as before and never counts as a finished walk.
+   */
+  walk_complete?: true;
 }
 
 
@@ -372,6 +378,8 @@ export class Reconciler {
     let progress: PassProgress | null = null;
     let lastCursor: PassProgress['cursor'] = null;
     let countsSaved = true;
+    // Every relation was walked and only the restore is left: written into the resume point (`walk_complete`) when a close cuts the restore.
+    let walkComplete = false;
     let saveCounts: () => boolean = () => false;
     // Whether this pass took the resume point on disk over (continued it, or put what it owed on record and removed it).
     // A pass that did not never removes it: it may be another pass's only record of a repair (`unrecordedStoppedPass`).
@@ -379,6 +387,29 @@ export class Reconciler {
     // The counters this pass's state is proven from: read before it starts, so any write they do not hold is read by
     // the pass, and any write after moves them (seal.ts). A resumed pass keeps the basis of the pass it continues.
     let basis: string | null = null;
+    // The process is closing: the pass ends as a stopped pass (below), never as a failed one. Used by the walk's catch and by
+    // the restore, whose call a close can reject.
+    const stoppedPass = (): PassRecord => {
+      rec.error = 'stopped'; rec.finished_at = new Date().toISOString();
+      // Rows this pass repaired are evidence the store had drifted, and the store now holds the repair: a pass that
+      // reads them again finds nothing. So a stopped pass that saw any repair or miss goes on record at once, as a
+      // stopped pass (not clean, so the clean streak ends, and counted by writer coverage), and its resume point is
+      // removed only after that record landed. If the append fails, the resume point keeps the counts, which are
+      // counted from there until a later pass puts them on record (`unrecordedStoppedPass`).
+      // A stopped pass that saw nothing keeps only its resume point, and the next process finishes it.
+      if (rec.repaired_rows > 0 || rec.follower_misses > 0) {
+        let recorded = false;
+        try { appendPass(this.o.dir, rec); recorded = true; } catch { /* kept in the resume point below */ } // silent-read-ok: the counts stay in the resume point, and the next full pass is due (a stopped pass did not finish)
+        if (recorded) { if (owns) { clearProgress(this.o.dir); this.progressBasis = null; } } else if (resumable) this.keepCounts(rec, saveCounts);
+        return rec;
+      }
+      if (resumable && saveCounts()) return rec;
+      if (!countsSaved) {
+        if (owns) { clearProgress(this.o.dir); this.progressBasis = null; }
+        try { appendPass(this.o.dir, rec); } catch { /* a full disk loses the record */ } // silent-read-ok: nothing else can hold it; the next full pass is due anyway (the watermark was not restored)
+      }
+      return rec;
+    };
     if (resumable) this.progressBasis = null;
     try {
       await this.o.follower?.settle();
@@ -409,6 +440,7 @@ export class Reconciler {
           cursor = prior.cursor;
           lastCursor = prior.cursor;
           basis = typeof prior.db_at === 'string' ? prior.db_at : null;
+          walkComplete = prior.walk_complete === true;
           owns = true;
         } else {
           // A resume point that is not continued but holds a repair or miss no record carries (its stopped record could
@@ -437,7 +469,7 @@ export class Reconciler {
       const save = (at: PassProgress['cursor']): boolean => {
         lastCursor = at;
         if (!progress) return false;
-        const ok = writeProgress(this.o.dir, { ...progress, verified: verified && !marksUnread, ...(marksUnread ? { verified_without_marks: verified } : {}), displaced: displacedRows, settled: [...settled], maxima: { ...maxima }, repaired_rows: rec.repaired_rows, repaired_by_relation: { ...rec.repaired_by_relation }, follower_misses: rec.follower_misses, done: [...done], cursor: at });
+        const ok = writeProgress(this.o.dir, { ...progress, verified: verified && !marksUnread, ...(marksUnread ? { verified_without_marks: verified } : {}), ...(walkComplete ? { walk_complete: true as const } : {}), displaced: displacedRows, settled: [...settled], maxima: { ...maxima }, repaired_rows: rec.repaired_rows, repaired_by_relation: { ...rec.repaired_by_relation }, follower_misses: rec.follower_misses, done: [...done], cursor: at });
         if (ok) countsSaved = true;
         return ok;
       };
@@ -507,27 +539,7 @@ export class Reconciler {
     } catch (error) {
       // The process is closing (its reads were stopped): that is no failed pass. Nothing is restored, and the progress
       // (with the counts up to here) stays for the next process to resume.
-      if (this.stopped) {
-        rec.error = 'stopped'; rec.finished_at = new Date().toISOString();
-        // Rows this pass repaired are evidence the store had drifted, and the store now holds the repair: a pass that
-        // reads them again finds nothing. So a stopped pass that saw any repair or miss goes on record at once, as a
-        // stopped pass (not clean, so the clean streak ends, and counted by writer coverage), and its resume point is
-        // removed only after that record landed. If the append fails, the resume point keeps the counts, which are
-        // counted from there until a later pass puts them on record (`unrecordedStoppedPass`).
-        // A stopped pass that saw nothing keeps only its resume point, and the next process finishes it.
-        if (rec.repaired_rows > 0 || rec.follower_misses > 0) {
-          let recorded = false;
-          try { appendPass(this.o.dir, rec); recorded = true; } catch { /* kept in the resume point below */ } // silent-read-ok: the counts stay in the resume point, and the next full pass is due (a stopped pass did not finish)
-          if (recorded) { if (owns) { clearProgress(this.o.dir); this.progressBasis = null; } } else if (resumable) this.keepCounts(rec, saveCounts);
-          return rec;
-        }
-        if (resumable && saveCounts()) return rec;
-        if (!countsSaved) {
-          if (owns) { clearProgress(this.o.dir); this.progressBasis = null; }
-          try { appendPass(this.o.dir, rec); } catch { /* a full disk loses the record */ } // silent-read-ok: nothing else can hold it; the next full pass is due anyway (the watermark was not restored)
-        }
-        return rec;
-      }
+      if (this.stopped) return stoppedPass();
       repairFailed = true;
       // The child still holds what it was told is dirty; a later pass for these relations repairs it.
       for (const relation of only ?? []) this.dirty.add(relation);
@@ -539,6 +551,13 @@ export class Reconciler {
     // A repaired fact row whose fingerprint check failed is unverified: coverage is not restored, so the next full pass runs.
     const factCheckFailed = this.factCheckFailures > factCheckFailuresAtStart;
     const restored: RestoreOutcome = repairFailed || probeFailed || factCheckFailed ? 'skipped' : await this.restore(kind, passStart, verified && !marksUnread, settled);
+    // A close that arrived while the restore was pending (the read source refuses, and the supervisor rejects the call) is no
+    // failed restore: the walk is done, so the pass is a stopped one. Its resume point says so, and the next process asks again
+    // for the restore of this pass's own start, with no walk. A restore the child acknowledged stands, whatever came after.
+    if (restored === 'failed' && this.stopped) {
+      lastCursor = null; walkComplete = true;
+      return stoppedPass();
+    }
     // Whether a retry is due is decided before the restore code lands in the record: rows moved aside alone do not start one.
     const retryDue = retryEligible(rec, restored);
     // A full pass that did not restore coverage is not a clean pass: a fixed code in its record keeps it out of the clean streak (follow-status.ts).
