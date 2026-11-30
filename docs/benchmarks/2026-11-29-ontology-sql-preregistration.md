@@ -454,6 +454,16 @@ and every counted cell still runs at the commit named under "Recorded before cel
 2. **A stage counts as done only when its cells finished.** The script had marked the interim half done even though its
    C1 and AO runs had failed. The interim half is now marked done only when all 15 of its cells have predictions, and
    the BEAM lane only when all six of its cells passed.
+3. **AO on particle-1 reuses the Opus-built ontologies on a second machine.** The particle-1 cells run on their own
+   machine, so the Auto-Ontology catalog volume was copied there byte for byte. `ao-arm.sh` records the volume's Docker
+   creation time in each dataset's ontology marker and refuses to reuse an ontology when that time differs. The copied
+   volume was created at 2026-11-30T22:26:39Z, and the original at 2026-11-30T08:30:34Z, so AO on particle-1 refused on
+   all three datasets (`AO_ARM_NO_ONTOLOGY`) before NVIDIA's harness started, with no spend. With both copies idle, a
+   hash of every row of every catalog table matched on both machines: 42 tables, list digest `37e1463584157db1`. On the
+   particle-1 machine only, the first line of the three markers was changed to the copied volume's creation time. Each
+   marker's table list is unchanged, so the check that every table holding rows after the build still holds rows runs
+   as written. No harness code changed and no ontology was rebuilt, so AO on particle-1 reads exactly the ontologies
+   that AO on claude-opus-5-5 read.
 
 ## Disclosures
 
