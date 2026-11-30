@@ -1182,6 +1182,11 @@ export const CHAT_PRICE_OVERRIDES: Record<string, ChatPrice> = {
   // 2026-12-01, thinking billed as output. GST-1365 registers the 2026-12-01 rate so a reservation is never short; until
   // then the ledger books twice the list spend, and the run reports list spend from usage beside it.
   'gemini:gemini-4-argon': { input: 4, output: 20, cache_read: 0.2, max_output: 65_536 },
+  // Gemini 4 Carbon lists the same two rates as Argon on the same page (read 2026-11-30), registered at the 2026-12-01 rate
+  // for the same reason. Gemini 4 Neon lists one rate, $3/$15 with $0.15 cached input, thinking billed as output. Both default
+  // to 64K output (ai.google.dev/gemini-api/docs/models, read 2026-11-30); long-decode up to 1M is opt-in and not reserved here.
+  'gemini:gemini-4-carbon': { input: 4, output: 20, cache_read: 0.2, max_output: 65_536 },
+  'gemini:gemini-4-neon': { input: 3, output: 15, cache_read: 0.15, max_output: 65_536 },
 };
 
 /**

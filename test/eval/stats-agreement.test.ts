@@ -60,6 +60,21 @@ describe("Cohen's kappa", () => {
     expect(passesKappa(k, 0.6)).toBe(false);
   });
 
+  test('a kappa exactly at the bar passes, and one just under it fails', () => {
+    const table = (cells: [number, number, number, number]) => {
+      const a: number[] = [], b: number[] = [];
+      cells.forEach((n, i) => { for (let k = 0; k < n; k++) { a.push(i < 2 ? 1 : 0); b.push(i % 2 === 0 ? 1 : 0); } });
+      return cohenKappa(a, b, { classes: [1, 0] });
+    };
+    const exact = table([23, 15, 3, 63]);
+    expect(exact.kappa).toBeCloseTo(0.6, 12);
+    expect(exact.kappa).toBeLessThan(0.6);
+    expect(passesKappa(exact, 0.6)).toBe(true);
+    const under = table([23, 15, 4, 62]);
+    expect(under.kappa!).toBeLessThan(0.6 - 1e-6);
+    expect(passesKappa(under, 0.6)).toBe(false);
+  });
+
   test('one constant rater against a varied one is a defined kappa of 0, not a refusal', () => {
     const k = cohenKappa([true, true, true, true], [true, false, true, false]);
     expect(k.kappa).toBe(0);

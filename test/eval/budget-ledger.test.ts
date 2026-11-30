@@ -132,6 +132,15 @@ describe('pricing', () => {
   });
 
   // Value: protects=GST-1365's Gemini referee is metered on its OpenAI-compatible route at the 2026-12-01 rate, with thinking billed whichever way usage reports it, and the native route keeps its price; fails_when=a compatible request spends unmetered, thinking outside completion_tokens goes unbilled, a cached prefix bills at the full rate, or the native route loses its price; why_new=GST-1365 adds the route; seam=priceRequest/usageCost; no_claim=does not call Gemini (the paid smoke checks completion_tokens against the limit sent)
+  test('the R131 panel voters gemini-4-neon and gemini-4-carbon are priced on both Gemini routes', () => {
+    const openai = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+    expect(priceRequest(openai, { model: 'gemini-4-neon', max_completion_tokens: 2048, messages: [{ role: 'user', content: 'x' }] })).toMatchObject({ provider: 'gemini', model: 'gemini-4-neon', input: 3, output: 15, cache_read: 0.15, maxOutputTokens: 2048 });
+    expect(priceRequest(openai, { model: 'gemini-4-carbon', max_completion_tokens: 2048, messages: [{ role: 'user', content: 'x' }] })).toMatchObject({ provider: 'gemini', model: 'gemini-4-carbon', input: 4, output: 20, cache_read: 0.2, maxOutputTokens: 2048 });
+    expect(priceRequest(openai, { model: 'gemini-4-neon', messages: [] })!.maxOutputTokens).toBe(65_536);
+    expect(priceRequest('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent', { contents: [{ parts: [{ text: 'x' }] }] })).toMatchObject({ model: 'gemini-4-neon', input: 3, output: 15 });
+    expect(priceRequest('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent', { contents: [{ parts: [{ text: 'x' }] }] })).toMatchObject({ model: 'gemini-4-carbon', input: 4, output: 20 });
+  });
+
   test('gemini-4-argon on its OpenAI-compatible route is priced at $4/$20 and settles thinking from total_tokens or completion_tokens; the native route still prices', () => {
     const url = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
     const p = priceRequest(url, { model: 'gemini-4-argon', max_completion_tokens: 8192, messages: [{ role: 'user', content: 'x'.repeat(900) }] })!;

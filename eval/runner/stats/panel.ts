@@ -33,11 +33,13 @@ export const PANEL_KAPPA_MIN = 0.6;
 export const PANEL_MAX_FAILED_SHARE = 0.01;
 export const PANEL_DISCLOSURE = 'checked by a model panel, not people';
 
-const bare = (model: string) => model.slice(model.indexOf(':') + 1);
+/** The model's own name, lowercased: no `route:` prefix and no `vendor/` segment (`openrouter:openai/gpt-6.2-astra` is `gpt-6.2-astra`). */
+const bare = (model: string) => model.slice(model.indexOf(':') + 1).replace(/^[^/]*\//, '').toLowerCase();
 
-/** The provider family of a `provider:model` or bare model name. */
+/** The provider family of a `provider:model`, `route:vendor/model`, `vendor/model` or bare model name. */
 export function familyOf(model: string): string {
-  const name = bare(model).toLowerCase(), provider = model.includes(':') ? model.slice(0, model.indexOf(':')) : '';
+  const id = model.slice(model.indexOf(':') + 1), slash = id.indexOf('/');
+  const name = bare(model), provider = (slash > 0 ? id.slice(0, slash) : model.includes(':') ? model.slice(0, model.indexOf(':')) : '').toLowerCase();
   if (provider === 'anthropic' || name.startsWith('claude')) return 'anthropic';
   if (provider === 'openai' || name.startsWith('gpt') || /^o\d/.test(name)) return 'openai';
   if (provider === 'gemini' || provider === 'google' || name.startsWith('gemini')) return 'google';
@@ -49,12 +51,13 @@ export function familyOf(model: string): string {
  * The voters for a judge: the panel less the judge's own family (`exclude: 'family'`, the default), or less only the
  * judge's own model line (`'model'`, R131's minimum, which a Gemini judge needs to keep three voters; a snapshot or
  * version suffix on either name still counts as the same model). Refuses fewer than
- * three voters, a particle-1 judge (it never judges a counted cell) and a suspended gpt-4o judge.
+ * three voters, a particle-1 judge (it never judges a counted cell), a suspended gpt-4o judge and a judge of no known family.
  */
 export function panelFor(judge: string, exclude: 'family' | 'model' = 'family'): PanelMember[] {
   const family = familyOf(judge);
   if (family === 'particle') throw new Error(`${judge} can't be a judge under check: particle-1 never judges a counted cell`);
-  if (/^gpt-4o/i.test(bare(judge))) throw new Error(`${judge} is suspended (gpt-4o and gpt-4o-mini, 2026-11-21)`);
+  if (/gpt-?4o/.test(bare(judge))) throw new Error(`${judge} is suspended (gpt-4o and gpt-4o-mini, 2026-11-21)`);
+  if (!R131_PANEL.some(m => m.family === family)) throw new Error(`${judge} has no known family (${family}), so the panel can't leave its own family out`);
   const sameModel = (m: PanelMember) => bare(judge).startsWith(bare(m.model)) || bare(m.model).startsWith(bare(judge));
   const voters = R131_PANEL.filter(m => (exclude === 'family' ? m.family !== family : !sameModel(m)));
   if (voters.length < 3) throw new Error(`a panel for ${judge} less its ${exclude} has ${voters.length} voters; it needs 3 (try exclude 'model')`);
@@ -161,15 +164,24 @@ export interface PanelCheck {
 /**
  * The judge's verdicts against the panel's counted majority labels. `minPerClass` is the plan's per-class minimum
  * on the panel labels; the plan must state one. Fails on fewer than PANEL_MIN_LABELS counted items, a kappa below
- * PANEL_KAPPA_MIN or refused, a judge with no verdict on more than PANEL_MAX_FAILED_SHARE of the decided items, or a
+ * PANEL_KAPPA_MIN or refused, seated voters that aren't exactly `panelFor(judge, exclude)`, each once, or votes from anyone not seated, a judge with no verdict on more than PANEL_MAX_FAILED_SHARE of the decided items, or a
  * voter whose failed votes pass that share.
  */
-export function panelJudgeCheck(input: { judge: string; voters: readonly PanelMember[]; labels: readonly PanelLabel[]; verdicts: ReadonlyMap<string, string>; classes: readonly string[]; minPerClass: number }): PanelCheck {
+export function panelJudgeCheck(input: { judge: string; exclude?: 'family' | 'model'; voters: readonly PanelMember[]; labels: readonly PanelLabel[]; verdicts: ReadonlyMap<string, string>; classes: readonly string[]; minPerClass: number }): PanelCheck {
+  if (!Number.isInteger(input.minPerClass) || input.minPerClass < 1) throw new Error(`panelJudgeCheck needs the plan's minPerClass as a whole number of at least 1, got ${input.minPerClass}`);
   const failed = Object.fromEntries(input.voters.map(m => [m.model, input.labels.filter(l => l.votes.find(v => v.model === m.model)?.label == null).length]));
   const decided = input.labels.filter(l => l.label !== CANT_TELL);
   const counted = decided.filter(l => input.verdicts.has(l.id));
   const kappa = cohenKappa(counted.map(l => l.label), counted.map(l => input.verdicts.get(l.id)!), { classes: input.classes, minPerClass: input.minPerClass });
   const failures: string[] = [];
+  const exclude = input.exclude ?? 'family';
+  let eligible: string[] = [];
+  try { eligible = panelFor(input.judge, exclude).map(m => m.model); } catch (e) { failures.push(e instanceof Error ? e.message : String(e)); }
+  for (const m of input.voters) if (!eligible.includes(m.model)) failures.push(`${m.model} isn't eligible to vote on a check of ${input.judge} (exclude ${exclude})`);
+  const seated = new Set(input.voters.map(m => m.model));
+  for (const model of eligible) if (!seated.has(model)) failures.push(`${model} is eligible to vote on a check of ${input.judge} but is not seated`);
+  for (const model of seated) if (input.voters.filter(m => m.model === model).length > 1) failures.push(`${model} is seated more than once`);
+  for (const model of new Set(input.labels.flatMap(l => l.votes.map(v => v.model)))) if (!seated.has(model)) failures.push(`the labels carry votes from ${model}, which is not a seated voter`);
   if (counted.length < PANEL_MIN_LABELS) failures.push(`${counted.length} counted items; the check needs ${PANEL_MIN_LABELS}`);
   if (!passesKappa(kappa, PANEL_KAPPA_MIN)) failures.push(kappa.refusal ? `no usable kappa: ${kappa.reason}` : `kappa ${kappa.kappa!.toFixed(3)} < ${PANEL_KAPPA_MIN}`);
   const missing = decided.length - counted.length;
