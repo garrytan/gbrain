@@ -684,7 +684,14 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 
 `.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
 `macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
-`macos-validation` label. It uses no secrets and has a 90-minute cap. It checks
+`macos-validation` label. A dispatch runs both jobs only when its open pull
+request's diff can change macOS behavior (`scripts/ci-macos-scope.sh`, the same
+filter as `test.yml`'s darwin cells) or when it sets the `macos` input
+(`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
+pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
+uses no secrets; the validation job has a 90-minute cap and the typecheck job a
+15-minute one (two 390-second tsc attempts, bounded by `scripts/ci-typecheck.sh`
+itself, since the runner has no `timeout` binary). It checks
 the device-identity re-stamp (#5604) on real APFS (the step first asserts an
 APFS volume with a non-zero birth time and inode; the device-number change
 stays simulated: runners never reboot), runs the PGLite checkpoint
