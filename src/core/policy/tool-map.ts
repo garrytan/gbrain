@@ -79,9 +79,9 @@ export interface ToolMapRead { entries: ToolMapEntry[]; source: 'default' | 'own
 
 export async function readToolMap(engine: Pick<BrainEngine, 'getConfig'>): Promise<ToolMapRead> {
   const raw = await engine.getConfig(POLICY_TOOL_MAP_KEY);
-  if (!raw) return { entries: [...DEFAULT_TOOL_MAP], source: 'default', proof: null, unverified: false };
+  if (raw === null) return { entries: [...DEFAULT_TOOL_MAP], source: 'default', proof: null, unverified: false };
   let stored: { entries?: unknown; proof?: OwnerProof } | null = null;
-  try { stored = JSON.parse(raw) as typeof stored; } catch { stored = null; } // silent-read-ok: an unreadable record reads unverified below and keeps every default gate
+  try { stored = JSON.parse(raw) as { entries?: unknown; proof?: OwnerProof } | null; } catch { stored = null; } // silent-read-ok: an unreadable record reads unverified below and keeps every default gate
   const entries = stored && !toolMapProblem(stored.entries) ? stored.entries as ToolMapEntry[] : null;
   const proof = stored?.proof;
   if (entries && proof && (proof.method === 'terminal' || proof.method === 'owner_session') && proof.digest === toolMapDigest(entries)) return { entries, source: 'owner', proof, unverified: false };
