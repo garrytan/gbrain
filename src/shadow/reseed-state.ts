@@ -17,11 +17,11 @@
  * the one the operator confirmed, and the old store's size, so the disk floor never drops when the store is already moved.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { shellQuote, type Action } from '../core/agent-output.ts';
 import { flushDirectory, flushFile } from '../core/fs-durable.ts';
-import { readSeedRecord, SEED_RECORD_UNREADABLE_STEP, seedRecordPath } from './seed.ts';
+import { readSeedRecord, SEED_RECORD_UNREADABLE_STEP, seedRecordEntryExists } from './seed.ts';
 import { readShadowState, writeSampleRate } from './state.ts';
 
 export const RESEED_COMMAND = 'gbrain engine shadow reseed';
@@ -199,16 +199,37 @@ function storeMissingRefusal(key: string, seedId: string): RefusalFound {
   };
 }
 
-/** The journal of a run in progress, and the phase the files show; null when there is no journal for this brain or it is stale. `missingStore` is set when seed.json names a new seed and the store beside it is gone. */
-function resumeOf(brain: { key: string; dir: string }): { journal: Journal; phase: Phase; newSeedId: string | null; missingStore?: true } | null {
+/** The store beside a new seed.json is not the store of that seed (another seed's, or none): the way out is the user's, and the store is kept. */
+export function storeMismatchRefusal(key: string, seedId: string): RefusalFound {
+  const message = `seed.json in ${shown(key)} names a new seed (${seedId}), but the store beside it does not hold that seed, so the new seed cannot be used`;
+  return {
+    reason: 'seed_store_missing', message,
+    suggestion: `Move both store/ and seed.json out of ${shown(key)} yourself (the store is kept, never deleted), then run the same command again (${RESEED_COMMAND} --yes --expect <plan_hash>; the plan hash does not change): it then reads the old store as moved and seeds again from the start. Nothing is changed until then, and the progress file stays.`,
+    fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, docs: DOCS, why: message,
+      user_message: `The new seed's record (seed.json) is in the shadow directory, but the store beside it does not hold that seed. Can you move both store/ and seed.json out of the shadow directory yourself (the store is kept) and run the same reseed command again? It then seeds again from the start. Nothing was changed.` },
+  };
+}
+
+/** The new store is a directory with something in it: a regular file, a missing path or an empty directory holds no seed. */
+function storeHoldsFiles(dir: string): boolean {
+  try { return statSync(join(dir, 'store')).isDirectory() && readdirSync(join(dir, 'store')).length > 0; } catch { return false; } // silent-read-ok: a store that cannot be read holds no usable seed here; the run refuses
+}
+
+/**
+ * The journal of a run in progress, and the phase the files show; null when there is no journal for this brain or it is stale.
+ * `unreadable` is set when seed.json exists and cannot be read: no phase is chosen then, because only a seed.json that is truly
+ * absent means the old store moved. `missingStore` is set when seed.json names a new seed and the store beside it is gone or holds nothing.
+ */
+function resumeOf(brain: { key: string; dir: string }): { journal: Journal; phase: Phase; newSeedId: string | null; missingStore?: true; unreadable?: true } | null {
   const raw = readJournal(brain.dir);
   if (!raw || raw.brain !== brain.key) return null;
   const seed = readSeedRecord(brain.dir);
+  if (!seed && seedRecordEntryExists(brain.dir)) return { journal: raw, phase: 'moved', newSeedId: null, unreadable: true };
   const aside = existsSync(retiredDir(brain.dir, raw.retired));
   if (seed?.seed_id === raw.old_seed_id) return { journal: raw, phase: 'retiring', newSeedId: null };
   if (!aside) return null; // a journal whose retirement directory never existed and whose seed is not the old one: left by something else
   if (!seed) return { journal: raw, phase: 'moved', newSeedId: null };
-  return { journal: raw, phase: 'seeded', newSeedId: seed.seed_id, ...(existsSync(join(brain.dir, 'store')) ? {} : { missingStore: true as const }) };
+  return { journal: raw, phase: 'seeded', newSeedId: seed.seed_id, ...(storeHoldsFiles(brain.dir) ? {} : { missingStore: true as const }) };
 }
 
 export function gather(brain: { key: string; dir: string }): Found {
@@ -216,6 +237,7 @@ export function gather(brain: { key: string; dir: string }): Found {
   const resume = resumeOf(brain);
   if (resume) {
     const { journal, phase, newSeedId } = resume;
+    if (resume.unreadable) return { ok: false, ...unreadableRefusal(brain.key) };
     if (resume.missingStore) return { ok: false, ...storeMissingRefusal(brain.key, newSeedId!) };
     const link = phase === 'retiring' ? symlinkIn(brain.dir) : null;
     if (link) return { ok: false, ...linkRefusal(brain.key, link) };
@@ -223,7 +245,7 @@ export function gather(brain: { key: string; dir: string }): Found {
   }
   const seed = readSeedRecord(brain.dir);
   if (!seed) {
-    if (existsSync(seedRecordPath(brain.dir))) return { ok: false, ...unreadableRefusal(brain.key) };
+    if (seedRecordEntryExists(brain.dir)) return { ok: false, ...unreadableRefusal(brain.key) };
     return { ok: false, ...(existsSync(join(brain.dir, 'store')) ? partial(brain.key) : noSeed(brain.key)) };
   }
   const link = symlinkIn(brain.dir);

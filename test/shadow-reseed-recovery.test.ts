@@ -517,6 +517,62 @@ describe('reseed recovery after the new seed, before the restart (finding 4)', (
   });
 });
 
+describe('reseed refuses a seed.json it cannot read, and a new store that is not one', () => {
+  test('a journal, a retirement directory and a seed.json that exists but cannot be read: seed_record_unreadable, before a phase is chosen and before shadow mode is stopped', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'seed_json_moved';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      // A plain `start` turned shadow mode on again after the crash; a directory named seed.json cannot be read as the record.
+      writeShadowState(r.dir, { ...readShadowState(r.dir)!, enabled: true });
+      mkdirSync(join(r.dir, 'seed.json'));
+      const state = readFileSync(join(r.dir, 'state.json'), 'utf8');
+      for (const args of [['--plan'], ['--yes', '--expect', hash]]) {
+        r.err.length = 0; r.events.length = 0;
+        expect(await r.run(args)).toBe(1);
+        expect(r.err.join('\n')).toContain('seed_record_unreadable');
+        expect(r.events).not.toContain('stop');
+        expect(r.events).not.toContain('clear');
+        expect(r.events).not.toContain('seed');
+        expect(readFileSync(join(r.dir, 'state.json'), 'utf8')).toBe(state);
+        expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+      }
+    });
+  });
+
+  test('a seed.json that is truly absent beside a journal and a retirement directory is still read as moved', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'seed_json_moved';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      r.out.length = 0;
+      expect(await r.run(['--plan', '--json'])).toBe(0);
+      expect((JSON.parse(r.out.join('\n')) as { phase: string }).phase).toBe('moved');
+    });
+  });
+
+  for (const [label, make] of [
+    ['a regular file', (store: string) => writeFileSync(store, 'not a store')],
+    ['an empty directory', (store: string) => mkdirSync(store)],
+  ] as const) {
+    test(`${label} named store in the seeded phase with shadow mode off: seed_store_missing, the progress file stays, nothing is reported as reseeded`, async () => {
+      await inRig(async r => {
+        const hash = await r.hash();
+        r.crashAfter = 'seeded';
+        await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+        rmSync(join(r.dir, 'store'), { recursive: true, force: true });
+        make(join(r.dir, 'store'));
+        r.out.length = 0; r.err.length = 0; r.events.length = 0;
+        expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+        expect(r.err.join('\n')).toContain('seed_store_missing');
+        expect(r.out.join('\n')).not.toContain('"reseeded": true');
+        expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+        expect(r.events).not.toContain('start');
+      });
+    });
+  }
+});
+
 describe('a store that is a symbolic link is refused before any change (finding 5)', () => {
   const targets = (r: Rig): string => join(r.home, 'elsewhere');
   const cases: { label: string; apply: (r: Rig) => void }[] = [

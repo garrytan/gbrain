@@ -11,7 +11,7 @@
  * and lets PGLite rewrite its own control and log files).
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OWNER_ONLY_HELD } from '../core/access/owner-only.ts';
 import { ownerOnlyReadsCompleteExpr } from '../core/schema-migrations/v328-owner-only-reads-complete.ts';
@@ -440,6 +440,15 @@ export function writeSeedRecord(dir: string, record: SeedRecord): string {
   writeFileSync(tmp, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
   renameSync(tmp, path);
   return path;
+}
+
+/**
+ * Whether a directory entry named seed.json is there at all, whatever it is: a file, a directory, a link (a link that points
+ * nowhere included) or something that cannot be read. Only an entry that is truly absent (the entry itself, never what a
+ * link leads to) is false; an entry that cannot be examined counts as present.
+ */
+export function seedRecordEntryExists(dir: string): boolean {
+  try { lstatSync(seedRecordPath(dir)); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ENOENT'; } // silent-read-ok: only a missing entry is absent; every other failure is a present entry
 }
 
 /** The seed record, or null when the store was never seeded (or the file is unreadable). */

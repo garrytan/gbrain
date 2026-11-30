@@ -30,7 +30,7 @@ import { opError, type OperationError } from '../core/ops/contract.ts';
 import { readSeedRecord } from '../shadow/seed.ts';
 import { takeStoreAdmission } from '../shadow/store-admission.ts';
 import {
-  allocatedBytes, gather, journalPath, oldStoreBytes, readJournal, reseedPlan, RESEED_COMMAND, retiredDir, retiredEntry, shown, writeJournal,
+  allocatedBytes, gather, journalPath, oldStoreBytes, readJournal, reseedPlan, RESEED_COMMAND, retiredDir, retiredEntry, shown, storeMismatchRefusal, writeJournal,
   type Facts, type Journal, type RefusalFound, type ReseedPlan, type ReseedSettings,
 } from '../shadow/reseed-state.ts';
 import { readShadowState, writeSampleRate } from '../shadow/state.ts';
@@ -44,7 +44,8 @@ const COMMAND = RESEED_COMMAND;
 export type RefusalReason =
   | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'seed_store_missing' | 'seed_record_unreadable' | 'store_held' | 'store_symlink' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'store_unreadable' | 'state_unwritable';
 
-export type StoreProbe = { kind: 'free' | 'held' | 'absent' | 'unreadable' } | { kind: 'no_addon'; detail: string };
+/** `seed_mismatch`: the store opened, but it holds another seed than the one asked about (or none). */
+export type StoreProbe = { kind: 'free' | 'held' | 'absent' | 'unreadable' | 'seed_mismatch' } | { kind: 'no_addon'; detail: string };
 
 /** The Rust store's own lock, taken for as long as `release` is not called (a store that is not free holds nothing). */
 export interface StoreHold { probe: StoreProbe; release(): Promise<void> }
@@ -59,8 +60,8 @@ export type ReseedStep = 'journal' | 'stopped' | 'store_moved' | 'seed_json_move
 export interface ReseedSteps {
   /** The shadow directory's exclusive lock (the drill lock); null when another reseed, seed, drill or delete holds it. Call the result to release. */
   lock(): (() => void) | null;
-  /** Opens the Rust store and keeps it open: its lock is the store's. */
-  holdStore(): Promise<StoreHold>;
+  /** Opens the Rust store and keeps it open: its lock is the store's. With `expectSeedId` it also asks the store whether it holds that seed (`seed_mismatch` when not). */
+  holdStore(expectSeedId?: string): Promise<StoreHold>;
   /** null when the brain opens; else the short code of why it did not. */
   openBrain(): Promise<string | null>;
   stop(io: ReseedIo): Promise<number>;
@@ -250,8 +251,13 @@ function saveJournal(r: Run, patch: Partial<Journal>): void {
  * into it (an older format is upgraded in place), so the run probes only under the drill lock, where the reseed is going on.
  */
 async function precheck(r: Run, probeStore: boolean): Promise<number | null> {
-  const { facts, brain } = r;
-  if (facts.phase === 'seeded') return null;
+  const { facts } = r;
+  // The new seed is finished: no brain read is left, but its store must still be the store of that seed before the run finishes.
+  if (facts.phase === 'seeded') {
+    if (!probeStore) return null;
+    const probe = await holdAndRelease(r, facts.newSeedId ?? undefined);
+    return probeRefusal(r, probe.kind === 'absent' ? { kind: 'seed_mismatch' } : probe, readShadowState(r.brain.dir)?.enabled === true);
+  }
   // The brain is opened first: a refusal that needs no probe leaves the old store as it was.
   const openCode = await r.steps.openBrain();
   if (openCode !== null) {
@@ -259,9 +265,19 @@ async function precheck(r: Run, probeStore: boolean): Promise<number | null> {
       `${openCode === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then ' : 'Fix the brain connection, then '}run the same command again.`, planFix('Prints the current plan; writes nothing.'), true), r.opts.json, r.top);
   }
   if (!probeStore) return null;
-  const hold = await r.steps.holdStore();
+  // The shadow child holds the store while shadow mode is on: that holder is the one the reseed stops itself.
+  return probeRefusal(r, await holdAndRelease(r), stopNeeded(r));
+}
+
+async function holdAndRelease(r: Run, expectSeedId?: string): Promise<StoreProbe> {
+  const hold = await r.steps.holdStore(expectSeedId);
   await hold.release();
-  const probe = hold.probe;
+  return hold.probe;
+}
+
+/** The refusal a store probe calls for, or null when the store is usable. `heldIsOk`: a holder is expected (the shadow child, which the reseed stops or has started). */
+function probeRefusal(r: Run, probe: StoreProbe, heldIsOk: boolean): number | null {
+  const { brain } = r;
   if (probe.kind === 'no_addon') {
     return refuse(refusal('addon_unavailable', `The reseed is refused: the Rust engine addon cannot be loaded (${probe.detail}), so a new seed could not be written. Nothing was changed.`,
       'Run gbrain doctor to check the installed addon, then run the reseed again.', { argv: ['gbrain', 'doctor', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Read-only: reports the addon state.' }, true), r.opts.json, r.top);
@@ -272,8 +288,8 @@ async function precheck(r: Run, probeStore: boolean): Promise<number | null> {
     return refuse(refusal('store_unreadable', `The reseed is refused: this build cannot open the Rust store (${store(brain.key)}), so it cannot hold the store's lock while it moves it. Nothing was changed.`,
       'Stop any other gbrain that uses this store, and upgrade gbrain if a newer version wrote it, then run the same command again.', planFix('Prints the current plan; writes nothing.')), r.opts.json, r.top);
   }
-  // The shadow child holds the store while shadow mode is on: that holder is the one the reseed stops itself.
-  if (probe.kind === 'held' && !stopNeeded(r)) {
+  if (probe.kind === 'seed_mismatch') return refuse(foundRefusal(storeMismatchRefusal(brain.key, r.facts.newSeedId ?? '(unknown)')), r.opts.json, r.top);
+  if (probe.kind === 'held' && !heldIsOk) {
     return refuse(refusal('store_held', `The reseed is refused: another process holds the Rust store (${store(brain.key)}). Nothing was changed.`,
       'Stop the process that holds it (a running seed, reconcile, drill or serving process), wait 30 seconds, then run the same command again.', planFix('Prints the current plan; writes nothing.'), true), r.opts.json, r.top);
   }

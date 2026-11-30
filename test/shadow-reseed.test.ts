@@ -12,11 +12,12 @@
  * fake primary, so they need neither a database nor the addon.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { writeJournal } from '../src/shadow/reseed-state.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -217,6 +218,29 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
     });
   });
 
+  test('a seed.json that is a link to nowhere is refused by the reseed as unreadable, never as a partial store', async () => {
+    await inCase(async c => {
+      rmSync(join(c.dir, 'seed.json'));
+      symlinkSync(join(c.home, 'nowhere.json'), join(c.dir, 'seed.json'));
+      expect(await c.run(['reseed', '--plan', '--json'])).toBe(1);
+      const env = JSON.parse(c.out.join('\n')) as { reason: string };
+      expect(env.reason).toBe('seed_record_unreadable');
+      expect(c.err.join('\n')).not.toContain('partial_store');
+    });
+  });
+
+  test('seed --restart keeps the finished store when seed.json is a link to nowhere', async () => {
+    await inCase(async c => {
+      rmSync(join(c.dir, 'seed.json'));
+      symlinkSync(join(c.home, 'nowhere.json'), join(c.dir, 'seed.json'));
+      const storeFile = join(c.dir, 'store', 'records.redb');
+      expect(await c.run(['seed', '--restart'])).toBe(1);
+      expect(c.err.join('\n')).toContain('cannot be read');
+      expect(existsSync(storeFile)).toBe(true);
+      expect(statSync(storeFile).size).toBe(MIB);
+    });
+  });
+
   test('a store another process holds refuses with store_held when shadow mode is off, before anything moves', async () => {
     await inCase(async c => {
       const before = snapshot(c.dir);
@@ -365,6 +389,56 @@ describe('the reseed message and steps point at the one command', () => {
       const text = c.err.join('\n');
       expect(text).toContain('gbrain engine shadow reseed --plan');
       expect(text).not.toContain('stop --delete');
+    });
+  });
+});
+
+/** A reseed that stopped after the new seed: seed.json names `new-seed`, the journal and the retirement directory are in place, shadow mode is off. */
+function stoppedAfterNewSeed(c: Case): void {
+  rmSync(join(c.dir, 'seed.json'));
+  writeSeedRecord(c.dir, seedRecord('new-seed'));
+  mkdirSync(join(c.dir, 'retired', 'r1'), { recursive: true });
+  writeJournal(c.dir, {
+    version: 1, phase: 'seeded', plan_hash: 'x', brain: shadowBrainKey(c.config)!, old_seed_id: 'old-seed', new_seed_id: 'new-seed', shadow_was_on: false, settings: null,
+    retired: 'r1', old_store_bytes: 0, started_at: '2026-11-29T10:00:00.000Z',
+  });
+}
+
+describe('gbrain engine shadow reseed checks the new store before it finishes', () => {
+  /** A store that answers for the seed it holds: `relationEntries` refuses another seed's id the way the engine does. */
+  const storeOf = (seedId: string | null): NonNullable<EngineShadowDeps['openStore']> => async () => ({
+    ...(await fakeStore()),
+    relationEntries: async (asked: string) => {
+      if (seedId === null || asked !== seedId) throw Object.assign(new Error('the store holds another seed'), { code: 'invalid_state' });
+      return [];
+    },
+  }) as never;
+
+  test('a store that holds another seed than seed.json names is refused, the progress file stays, and nothing is reported as reseeded', async () => {
+    await inCase(async c => {
+      stoppedAfterNewSeed(c);
+      expect(await c.run(['reseed', '--plan'], { openStore: storeOf('old-seed') })).toBe(0);
+      const hash = planHashOf(c);
+      for (const held of ['old-seed', null]) {
+        c.out.length = 0; c.err.length = 0;
+        expect(await c.run(['reseed', '--yes', '--expect', hash, '--json'], { openStore: storeOf(held) })).toBe(1);
+        expect(c.err.join('\n')).toContain('seed_store_missing');
+        expect(c.out.join('\n')).not.toContain('"reseeded": true');
+        expect(existsSync(join(c.dir, 'reseed.json'))).toBe(true);
+        expect(existsSync(join(c.dir, 'retired', 'r1', 'reseed.json'))).toBe(false);
+      }
+    });
+  });
+
+  test('a store that holds the seed seed.json names lets the reseed finish', async () => {
+    await inCase(async c => {
+      stoppedAfterNewSeed(c);
+      expect(await c.run(['reseed', '--plan'], { openStore: storeOf('new-seed') })).toBe(0);
+      const hash = planHashOf(c);
+      c.out.length = 0; c.err.length = 0;
+      expect(await c.run(['reseed', '--yes', '--expect', hash, '--json'], { openStore: storeOf('new-seed') }), c.err.join('\n')).toBe(0);
+      expect(JSON.parse(c.out.join('\n')).reseeded).toBe(true);
+      expect(existsSync(join(c.dir, 'reseed.json'))).toBe(false);
     });
   });
 });

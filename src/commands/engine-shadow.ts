@@ -28,7 +28,7 @@ import { renderEvidenceStatus } from '../shadow/evidence.ts';
 import { renderFollowStatus } from '../shadow/follow-status.ts';
 import { readManagedStorage, storageLine, type ManagedStorageRecord } from '../shadow/managed-gate.ts';
 import {
-  DEFAULT_SEED_BATCH_ROWS, DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, RESEED_STEPS, runSeed, SEED_BUDGET_ENV, SEED_RECORD_UNREADABLE_STEP, seedRecordPath,
+  DEFAULT_SEED_BATCH_ROWS, DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, RESEED_STEPS, runSeed, SEED_BUDGET_ENV, SEED_RECORD_UNREADABLE_STEP, seedRecordEntryExists,
   SeedBudgetError, writeSeedRecord, type SeedRecord, type SeedTarget,
 } from '../shadow/seed.ts';
 import { SeedReadsLimitedError } from '../shadow/seed-reads.ts';
@@ -525,7 +525,7 @@ async function clearPartialStore(
   }
   let removed: string | null = null;
   try {
-    if (existsSync(seedRecordPath(dir))) {
+    if (seedRecordEntryExists(dir)) {
       err(`engine shadow: --restart deleted nothing: a seed finished while it waited (seed.json exists). ${RESEED_STEP}`);
       return false;
     }
@@ -603,12 +603,16 @@ function reseedSteps(
         const done = takeDrillLockForDelete(brain.dir);
         return done ? () => done(false) : null;
       },
-      async holdStore() {
+      async holdStore(expectSeedId) {
         if (!existsSync(join(brain.dir, 'store'))) return { probe: { kind: 'absent' }, release: async () => undefined };
         const load = await loadAddon();
         if (!load.ok) return { probe: { kind: 'no_addon', detail: `${load.code}: ${load.reason}` }, release: async () => undefined };
         try {
           const handle = await openStore(load.addon, join(brain.dir, 'store'));
+          if (expectSeedId !== undefined && !(await storeHoldsSeed(handle, expectSeedId))) {
+            await handle.close().catch(() => undefined);
+            return { probe: { kind: 'seed_mismatch' }, release: async () => undefined };
+          }
           return { probe: { kind: 'free' }, release: () => handle.close() };
         } catch (e) {
           return { probe: { kind: (e as { code?: unknown } | null)?.code === 'rust_store_locked' ? 'held' : 'unreadable' }, release: async () => undefined };
@@ -635,6 +639,22 @@ function reseedSteps(
         return start(brain, { ...o, expect: shadowPlan(brain.key, brain.engine, brain.dir, o).hash }, deps, io.out, io.err, now);
       },
   };
+}
+
+/**
+ * Whether an open store holds the seed `seedId`: a read-only question the store answers by refusing (`invalid_state`) a seed it
+ * does not hold, or when it holds none. Any other failure, and a store that cannot answer, is thrown for the caller to read as unusable.
+ */
+async function storeHoldsSeed(handle: object, seedId: string): Promise<boolean> {
+  const ask = (handle as Partial<Pick<import('../core/rust-engine/store.ts').RustStore, 'relationEntries'>>).relationEntries;
+  if (typeof ask !== 'function') throw new Error('the store cannot say which seed it holds');
+  try {
+    await ask.call(handle, seedId, 'pages', null, null, 1);
+    return true;
+  } catch (e) {
+    if ((e as { code?: unknown } | null)?.code === 'invalid_state') return false;
+    throw e;
+  }
 }
 
 const BENCH_IMPORT_FIX = 'gbrain engine shadow bench --import <receipt.json> [--json]';
@@ -716,7 +736,7 @@ async function seed(
 ): Promise<number> {
   const existing = readSeedRecord(brain.dir);
   // --restart deletes a store, so any seed.json blocks it, even one this build cannot read (damaged, or from a newer release).
-  const marker = existing !== null || (opts.restart && existsSync(seedRecordPath(brain.dir)));
+  const marker = existing !== null || (opts.restart && seedRecordEntryExists(brain.dir));
   if (existing === null && marker) {
     // A seed.json this build cannot read: neither this command nor a reseed can act on it, so the way out is the user's.
     err(`engine shadow: seed.json exists in the shadow directory and cannot be read. ${SEED_RECORD_UNREADABLE_STEP} Nothing was changed.`);
