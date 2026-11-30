@@ -24,8 +24,8 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { createEngine } from '../../src/core/engine-factory.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -340,13 +340,26 @@ function resumeRunDatabase(r: Run, name: string): { url: string; name: string } 
   return { url: urlForDatabase(r.a.adminUrl, name), name };
 }
 
-/** Pids of other live processes whose environment names `home` as GBRAIN_HOME: the seed, start and follow children of the run that made it (`runCli` sets it for each). */
+/**
+ * Pids of other live processes whose environment names `home` as GBRAIN_HOME: the seed, start and follow children of the
+ * run that made it (`runCli` sets it for each, spelled as `--work-dir` was: through a link, or relative to the process's
+ * own directory). Both sides are compared by real path; a relative value is resolved against the process's own directory.
+ * A value that cannot be resolved because that directory cannot be read counts as a match: refusing is safe, adopting is not.
+ */
 function workersOfHome(home: string): number[] {
-  const want = `GBRAIN_HOME=${home}`;
+  const want = realpathSync(home);
   const out: number[] = [];
   for (const name of readdirSync('/proc')) {
     if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
-    try { if (readFileSync(`/proc/${name}/environ`, 'latin1').split('\0').includes(want)) out.push(Number(name)); } catch { /* gone, or not ours to read */ }
+    try {
+      const value = readFileSync(`/proc/${name}/environ`, 'latin1').split('\0').find(e => e.startsWith('GBRAIN_HOME='))?.slice('GBRAIN_HOME='.length);
+      if (!value) continue;
+      let at = value;
+      if (!isAbsolute(value)) {
+        try { at = resolve(readlinkSync(`/proc/${name}/cwd`), value); } catch { out.push(Number(name)); continue; }
+      }
+      try { if (realpathSync(at) === want) out.push(Number(name)); } catch { /* no such directory: not this home */ }
+    } catch { /* gone, or not ours to read */ }
   }
   return out;
 }
