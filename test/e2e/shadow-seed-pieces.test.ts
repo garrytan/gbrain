@@ -16,10 +16,14 @@
  * Needs DATABASE_URL and the addon; the pgbouncer arm needs GBRAIN_PGBOUNCER_URL, a transaction-mode pgbouncer in
  * front of the same server (client: `postgresql://<user>@127.0.0.1:6543/postgres`, any database name is forwarded; its
  * ignore_startup_parameters must list statement_timeout and idle_in_transaction_session_timeout, as a managed pooler's does).
+ * Also protects (moved from test/shadow-seed-pieces-owner-only.test.ts, which needs no Postgres): a row-level security
+ * policy on the marks tightened between a piece's snapshot and its lock stops the seed with seed_marks_unreadable, and a
+ * later run by a login that reads every mark copies them all.
  * In the evidence lane (GBRAIN_TEST_SEED_EVIDENCE=1 with GBRAIN_TEST_RUST_ADDON_REQUIRED=1) a missing prerequisite FAILS the case.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,7 +41,7 @@ import {
 import { seedProgressPath } from '../../src/shadow/seed-progress.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { hasDatabase } from './helpers.ts';
-import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
+import { isolatedPersistencePostgres, persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { evidenceSuite, evTest, evTestNeeds } from '../helpers/seed-evidence.ts';
 import { backendHoldsTransaction as holdsTransaction, Sampler, sleep } from '../helpers/seed-pg-probe.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
@@ -433,3 +437,92 @@ for (const { arm, needs } of arms) {
   });
 }
 
+/**
+ * A policy committed between a piece's snapshot and its lock of the marks. With repeatable read as the login's default,
+ * the snapshot is fixed by the piece's first non-utility statement: `gbrain_owner_only_marks_denied` then reads the old
+ * policy while row-level security filters the marks read by the new one, so the piece records the marks as copied with
+ * rows missing, and a later run by a login that reads them all publishes that store. The lock comes first, so the policy
+ * change commits before the snapshot (the check sees it) or waits for the piece.
+ */
+evidenceSuite('piece seed: a policy tightened between the snapshot and the lock (Postgres)', [[hasDatabase(), 'DATABASE_URL'], [HAVE_ADDON, 'the Rust addon (bun run rust:build)']], () => {
+  const DATABASE_URL = process.env.DATABASE_URL;
+  const READER = `gbrain_seed_reader_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
+  const POLICY = `${READER}_marks`;
+  const LOCK = 'LOCK TABLE public.owner_only_marks IN ACCESS SHARE MODE';
+  let admin: PostgresEngine;
+  let reader: PostgresEngine;
+  let closeRace: () => Promise<void>;
+
+  beforeAll(async () => {
+    let url = '';
+    ({ engine: admin, databaseUrl: url, close: closeRace } = await isolatedPersistencePostgres(DATABASE_URL!));
+    await admin.executeRaw(`CREATE ROLE ${READER} LOGIN PASSWORD 'seed-example' NOSUPERUSER NOBYPASSRLS`);
+    // The login's default: every transaction it opens is repeatable read, so its first read fixes the snapshot.
+    await admin.executeRaw(`ALTER ROLE ${READER} SET default_transaction_isolation = 'repeatable read'`);
+    for (const grant of ['USAGE ON SCHEMA public', 'SELECT ON ALL TABLES IN SCHEMA public', 'EXECUTE ON ALL FUNCTIONS IN SCHEMA public']) {
+      await admin.executeRaw(`GRANT ${grant} TO ${READER}`);
+    }
+    const tables = (await admin.executeRaw<{ t: string }>(`SELECT relname AS t FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relrowsecurity`)).map(r => r.t);
+    expect(tables).toContain('owner_only_marks');
+    for (const table of tables) {
+      await admin.executeRaw(`CREATE POLICY ${table === 'owner_only_marks' ? POLICY : `${READER}_read`} ON ${table} FOR SELECT TO ${READER} USING (true)`);
+    }
+    await fillSeedFixture(admin);
+    await admin.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded') ON CONFLICT DO NOTHING`);
+    const login = new URL(url); login.username = READER; login.password = 'seed-example';
+    reader = new PostgresEngine();
+    await reader.connect({ engine: 'postgres', database_url: login.toString(), poolSize: 2 } as never);
+  }, 240_000);
+
+  afterAll(async () => {
+    await reader?.disconnect().catch(() => undefined);
+    await closeRace?.();
+    const owner = new PostgresEngine();
+    await owner.connect({ engine: 'postgres', database_url: DATABASE_URL!, poolSize: 1 } as never);
+    await owner.executeRaw(`DROP ROLE IF EXISTS ${READER}`).catch(() => undefined);
+    await owner.disconnect();
+  }, 60_000);
+
+  evTest('a policy tightened before the marks lock stops the seed, and a later run copies every mark', async () => {
+    expect((await reader.executeRaw<{ default_transaction_isolation: string }>(`SHOW default_transaction_isolation`))[0]?.default_transaction_isolation).toBe('repeatable read');
+    let tightened = false;
+    // The owner's ALTER POLICY ... USING (false) runs once, just before the first lock of the marks, and commits: no
+    // lock blocks it yet.
+    const wrap = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
+        return async (sql: string, params?: unknown[], o?: unknown) => {
+          if (!tightened && sql === LOCK) {
+            tightened = true;
+            await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (false)`);
+          }
+          return (target.executeRaw as (s: string, p?: unknown[], x?: unknown) => Promise<unknown>)(sql, params ?? [], o);
+        };
+      },
+    });
+    const limited = new Proxy(reader as unknown as BrainEngine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return <T>(fn: (tx: BrainEngine) => Promise<T>, txOpts?: unknown) =>
+            (target.transaction as (f: (tx: BrainEngine) => Promise<T>, x?: unknown) => Promise<T>)((tx) => fn(wrap(tx)), txOpts);
+        }
+        const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const dir = tempDir();
+    const store = await openRustStore(await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }), join(dir, 'store'));
+    try {
+      const run: PieceSeedOptions = { dir, storePath: join(dir, 'store'), brain: 'host', primaryEngine: 'postgres', seedId: 'seed-race', addonBuild: 'test-build', batchRows: 3, budgetMs: null };
+      await expect(runPieceSeed(limited, store as unknown as PieceTarget, run)).rejects.toMatchObject({ code: 'seed_marks_unreadable' });
+      expect(tightened).toBe(true);
+      expect(readSeedRecord(dir)).toBeNull();
+      // The owner widens the policy again; the next run must copy the mark, not publish the piece that missed it.
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+      await runPieceSeed(reader, store as unknown as PieceTarget, run);
+      expect(readSeedRecord(dir)).not.toBeNull();
+      expect((await store.relationDigest('seed-race', 'owner_only_marks', null, null)).rows).toBe(1);
+    } finally {
+      await store.close();
+    }
+  }, 120_000);
+});
