@@ -96,6 +96,7 @@ pub mod extraction;
 pub mod facts;
 pub mod federation_exposure;
 pub mod field_usage;
+pub mod file_claims;
 pub mod generations;
 pub mod guest_marks;
 pub mod guest_promotions;

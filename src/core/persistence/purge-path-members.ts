@@ -105,11 +105,8 @@ const GUARDED_SITES: PurgePathSite[] = [
   ['compareFileTarget (persistence/page-prepare.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
   ['prepareDeletePageMutation (persistence/page-prepare.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
   ['<anonymous> (persistence/page-prepare.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
-  ['findLiveFileClaimants (persistence/file-claims.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
   ['originCommitted (persistence/sync-markers.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
   ['writeOriginDeletedMarker (persistence/sync-markers.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
-  ['isMirrorOnlyPage (persistence/mirror-read-only.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
-  ['isUnboundSourcePage (persistence/unbound-source.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
   ['readSyncImportProvenance (persistence/sync-holds.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
 ].map(([site, guarded]) => ({ site: site!, owner: ours, guarded: guarded! }));
 
@@ -196,6 +193,9 @@ export const PURGE_PATH: readonly PurgePathEntry[] = [
     // the knowledge guard's reads on a brain with a shared skillpack (shared-skills/knowledge-guard.ts): the tombstone's path, its
     // pack membership and the page's file aliases, typed members the Rust store serves since lane 2b doctor-raw-rust
     'readPageTombstoneSourcePath', 'isSharedSkillPackMember', 'readPageFileAliases',
+    // the census of other live pages that record the purged page's file (persistence/file-claims.ts findLiveFileClaimants),
+    // typed reads every engine serves since conflict row 61a
+    'readSourceMaxPageId', 'listFileClaimCandidates',
   ),
   ...GUARDED_SITES,
 ];

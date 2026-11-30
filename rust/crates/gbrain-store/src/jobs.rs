@@ -296,6 +296,29 @@ pub(crate) fn live_lock_token(read: &dyn KvRead, id: &str, now: i64) -> Result<O
         .map(|l| l.acquisition_token))
 }
 
+/// The fence text of a cycle lock acquired at `micros`: `extract(epoch from acquired_at)::text`, the `fence` that
+/// `acquire_cycle_lock` hands the caller (db-lock.ts `DbLockHandle.acquiredAt`).
+fn lock_fence_text(micros: i64) -> String {
+    format!(
+        "{}.{:06}",
+        micros.div_euclid(1_000_000),
+        micros.rem_euclid(1_000_000)
+    )
+}
+
+/// The acquisition token and the fence text of cycle lock `id` while its lease is live: what the connector lease check
+/// (`connector_lease`, `connector_state_put`) compares with the run's handle. A steal writes a new acquire time, so the
+/// old handle's fence no longer matches.
+pub(crate) fn live_lock_lease(
+    read: &dyn KvRead,
+    id: &str,
+    now: i64,
+) -> Result<Option<(String, String)>> {
+    Ok(get_json::<LockRecord>(read, &lock_key(id))?
+        .filter(|l| l.ttl_expires_at > now)
+        .map(|l| (l.acquisition_token, lock_fence_text(l.acquired_at))))
+}
+
 /// The holder of cycle lock `id` while its lease is live: `(holder_pid, holder_host)`.
 pub(crate) fn live_lock_holder(
     read: &dyn KvRead,
@@ -1666,12 +1689,9 @@ impl Store {
                 acquisition_token: opts.acquisition_token.to_lowercase(),
             };
             put_json(tx, &key, &record)?;
-            let fence = format!(
-                "{}.{:06}",
-                now.div_euclid(1_000_000),
-                now.rem_euclid(1_000_000)
-            );
-            Ok(Some(json!({ "id": lock_id, "fence": fence })))
+            Ok(Some(
+                json!({ "id": lock_id, "fence": lock_fence_text(now) }),
+            ))
         })
     }
 

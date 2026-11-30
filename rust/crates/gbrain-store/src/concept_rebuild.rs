@@ -670,6 +670,14 @@ impl Store {
                 if table != "pages" {
                     continue;
                 }
+                // Digits only, at most 18 of them: the SQL arm's `input_id ~ '^[0-9]{1,18}$'` guard (a signed or oversized
+                // input_id names no page).
+                if input.is_empty()
+                    || input.len() > 18
+                    || !input.bytes().all(|b| b.is_ascii_digit())
+                {
+                    continue;
+                }
                 let Ok(input_id) = input.parse::<u64>() else {
                     continue;
                 };
