@@ -2249,7 +2249,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   second after each line as unproven. A write by a second process is therefore unproven for a short moment before its
   line lands, and a read-only command leaves no line.
 - **Reconcile.** `reconcile` compares every seeded relation with the Rust store in 500-row key intervals and replaces
-  any interval that differs, then checks allocators and the fingerprint probe. Each interval is its own short read of
+  any interval that differs, then checks allocators and the fingerprint probe (the allocator check is left out when the pass
+  skipped a relation that keeps an id counter because the login's reads of it are limited; the earlier result stands). Each interval is its own short read of
   the primary (with a pause between intervals) and nothing is held open while the pass talks to the Rust store, so a
   pass is not one snapshot: each interval is protected by the generation taken just before its read. `reconcile` and
   `reconcile --full` both run a full pass. It needs the Rust store to be free (stop the serving process first). A full

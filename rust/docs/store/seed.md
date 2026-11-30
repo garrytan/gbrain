@@ -158,8 +158,16 @@ A reconcile pass gives every relation it repairs the same protection (`reads_lim
 tables the relation's read touches; when the login's reads are not complete the relation is not replaced, the pass is not
 verified, and the follow child is told the relation is dirty, so the coverage watermark stays invalid until a pass reads it in
 full. Each interval then reads its rows in the same statement as that test, so a role membership revoked between the check
-and the read leaves the relation unreadable instead of reading the rows it hides as deleted. A row the login cannot see is
-never removed from the store.
+and the read leaves the relation unreadable instead of reading the rows it hides as deleted. Every table an interval reads
+(for `pages`, also `page_projection_jobs` and `sources`) is locked ACCESS SHARE before the interval's snapshot, so a policy
+change on it waits for the read instead of landing after the snapshot. A login whose SELECT on the table was withdrawn after
+the check is refused by Postgres (`42501`); the pass handles that refusal as the same limited read. A row the login cannot see
+is never removed from the store.
+
+A positive owner-only hold is copied on every pass over the marks or the sources, whether or not the login reads their rows (the
+hold is a catalog comment, and it only makes the copy stricter); only clearing a hold needs a complete read. A full pass that
+skipped a relation that keeps an id counter sends no `allocatorCheck`: the store reads a missing maximum as an empty table, so
+the result an earlier pass left (a failure, or none) stands until a pass reads every maximum.
 
 ## Rows
 
