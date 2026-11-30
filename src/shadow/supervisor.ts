@@ -48,6 +48,8 @@ export interface ShadowSupervisorOptions {
   maxBackoffMs?: number;
   maxRestarts?: number;
   restartWindowMs?: number;
+  /** A child that ran at least this long (default 5 minutes) was healthy: its exit starts the restart backoff over at `minBackoffMs`. */
+  healthyMs?: number;
   hangMs?: number;
   stateCheckMs?: number;
   /** Bytes of write samples that may be staged or in the pipe, handed to it and not yet flushed, before a new sample is refused (the caller counts it `send_shed`). */
@@ -154,7 +156,7 @@ export class ShadowSupervisor implements MirrorTransport {
 
   constructor(opts: ShadowSupervisorOptions) {
     this.o = {
-      now: Date.now, minBackoffMs: 1_000, maxBackoffMs: 60_000, maxRestarts: 5, restartWindowMs: 10 * 60_000,
+      now: Date.now, minBackoffMs: 1_000, maxBackoffMs: 60_000, maxRestarts: 5, restartWindowMs: 10 * 60_000, healthyMs: 5 * 60_000,
       hangMs: 60_000, stateCheckMs: 30_000, maxBufferedBytes: 8 * 1024 * 1024, maxStagedBytes: 0, retryMs: 100, writeOwed, drainMs: 2_000, owedWindowMs: OWED_WINDOW_MS,
       ...opts,
     };
@@ -602,6 +604,7 @@ export class ShadowSupervisor implements MirrorTransport {
       this.disable('restart_budget_spent', `${this.exits.length} child exits within ${Math.round(this.o.restartWindowMs / 60_000)} minutes`);
       return;
     }
+    if (now - this.spawnedAt >= this.o.healthyMs) this.backoffMs = this.o.minBackoffMs; // it ran long enough: one crash after days is not a crash loop
     this.nextSpawnAt = now + this.backoffMs;
     this.backoffMs = Math.min(this.o.maxBackoffMs, this.backoffMs * 2);
   }

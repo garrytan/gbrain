@@ -417,6 +417,68 @@ describe('supervisor', () => {
     rmSync(h.dir, { recursive: true, force: true });
   });
 
+  describe('restart backoff after a healthy run', () => {
+    /** Runs `ranMs` of fake time, then exits the child; returns whether the next send is accepted after `waitMs`. */
+    function cycle(h: ReturnType<typeof harness>, ranMs: number, waitMs: number): boolean {
+      expect(h.sup.send('x\n')).toBe(true);
+      h.advance(ranMs);
+      h.children.at(-1)!.emit('exit', 1, null);
+      h.advance(waitMs);
+      return h.sup.send('x\n');
+    }
+
+    test('a child that ran for the healthy time before it exited restarts after the minimum backoff, not the doubled one', () => {
+      const h = harness();
+      expect(cycle(h, 10, 1_001)).toBe(true); // quick exit 1: waits 1 s (the next wait is 2 s)
+      h.children.at(-1)!.emit('exit', 1, null); // quick exit 2: waits 2 s (the next wait is 4 s)
+      h.advance(1_001);
+      expect(h.sup.send('x\n')).toBe(false); // 1 s later is not enough after a second quick exit
+      h.advance(1_000);
+      expect(h.sup.send('x\n')).toBe(true); // quick exit 3 is next: its wait would be 4 s
+      h.advance(5 * 60_000); // the child ran five minutes
+      h.children.at(-1)!.emit('exit', 1, null);
+      h.advance(1_001);
+      expect(h.sup.send('x\n')).toBe(true); // the healthy run reset the wait to the minimum
+      h.sup.stop();
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('a run one millisecond short of the healthy time does not reset; one that reaches it does, and the wait doubles again after it', () => {
+      const h = harness({ healthyMs: 60_000, maxRestarts: 20 });
+      const quick = (waitMs: number): boolean => cycle(h, 0, waitMs);
+      expect(quick(1_001)).toBe(true); // exit 1: waits 1 s
+      expect(quick(1_001)).toBe(false); // exit 2: waits 2 s
+      h.advance(1_000);
+      expect(h.sup.send('x\n')).toBe(true); // the next wait would be 4 s
+      h.advance(59_999);
+      h.children.at(-1)!.emit('exit', 1, null); // short of healthy: no reset, waits 4 s
+      h.advance(3_999);
+      expect(h.sup.send('x\n')).toBe(false);
+      h.advance(1);
+      expect(h.sup.send('x\n')).toBe(true); // the next wait would be 8 s
+      h.advance(60_000);
+      h.children.at(-1)!.emit('exit', 1, null); // healthy: reset, waits 1 s
+      h.advance(1_001);
+      expect(h.sup.send('x\n')).toBe(true);
+      h.children.at(-1)!.emit('exit', 1, null); // a quick exit after the reset waits 2 s, not 1 s
+      h.advance(1_001);
+      expect(h.sup.send('x\n')).toBe(false);
+      h.advance(1_000);
+      expect(h.sup.send('x\n')).toBe(true);
+      h.sup.stop();
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('healthy runs do not lift the budget: five exits inside ten minutes still stop mirroring', () => {
+      const h = harness({ healthyMs: 1_000 });
+      for (let i = 0; i < 4; i++) { expect(cycle(h, 1_500, 1_001)).toBe(true); }
+      h.advance(1_500);
+      h.children.at(-1)!.emit('exit', 1, null);
+      expect(h.sup.disabled).toBe('restart_budget_spent');
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+  });
+
   describe('a child that gave up on opening its store', () => {
     test('exit status 75 disables mirroring with store_open_timeout, starts no replacement child and records the open time and the deadline', () => {
       const h = harness();
