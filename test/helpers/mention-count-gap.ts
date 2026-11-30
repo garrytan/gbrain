@@ -3,14 +3,14 @@
  * (test/mentions-coverage-count-gap.test.ts) and Postgres (test/e2e/mentions-coverage-count-gap.test.ts) with the
  * same bodies, so both engines are held to the same numbers.
  *
- * The gap is made by a hook on `engine.executeRaw`, so no case depends on how fast anything runs: the count's own
- * statement time and the status write's time are fixed literals the test chooses (`statement_timestamp()` and `now()`
- * in the pass's SQL are swapped for them), and the late page is written in the hook right after the count statement
- * returns, with `updated_at` set by SQL.
+ * The gap is made by a hook on the count (`countPagesDueForMentionsAt`) and on `engine.executeRaw` (the status write),
+ * so no case depends on how fast anything runs: the count's own statement time and the status write's time are fixed
+ * literals the test chooses (the count reports the literal, and `now()` in the status write's SQL is swapped for
+ * the other), and the late page is written in the hook right after the count returns, with `updated_at` set by SQL.
  */
 import { describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { runMentionPass } from '../../src/core/mentions/pass.ts';
+import { MENTION_COUNT_MARGIN_SECONDS, runMentionPass } from '../../src/core/mentions/pass.ts';
 import { readMentionCoverage } from '../../src/core/mentions/coverage.ts';
 import { page, sweep } from './mention-brain.ts';
 
@@ -26,11 +26,9 @@ export const isoOf = (us: bigint): string => {
 /** The count's own statement time in the gap cases: after every page the tests have really written. */
 export const COUNT_AT = '2027-01-15T08:00:00.000900Z';
 
-const isCount = (sql: string): boolean => sql.includes('count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s') && sql.includes('s.alias_revision');
 const isStatusWrite = (sql: string): boolean => sql.startsWith('INSERT INTO mention_index_status');
-const isRecountWrite = (sql: string): boolean => sql.startsWith('UPDATE mention_index_status SET pending');
 const literal = (iso: string): string => `'${iso}'::timestamptz`;
-const withClock = (sql: string, iso: string): string => sql.replaceAll('statement_timestamp()', literal(iso)).replaceAll('now()', literal(iso));
+const withClock = (sql: string, iso: string): string => sql.replaceAll('now()', literal(iso));
 
 interface GapHooks {
   /** Statement time of the count statement; unset leaves the real clock. */
@@ -41,21 +39,28 @@ interface GapHooks {
   afterCount?: () => Promise<void>;
 }
 
-/** Hooks the engine's executeRaw around the pass's count and the status write; returns the restore function. */
+/**
+ * Hooks the pass's count and the status write; returns the restore function. On this branch the count is the typed
+ * member `countPagesDueForMentionsAt` (its SQL runs on the engine's own executor, which `executeRaw` does not see),
+ * so the hook wraps the member: the count runs for real between `beforeCount` and `afterCount`, and the statement
+ * time it reports is the literal `countAt`. The status write still runs through `executeRaw`, where its `now()` is
+ * swapped for `writeAt`. The recount write takes its `counted_at` from the count's own time, so it needs no clock swap.
+ */
 function hookGap(engine: BrainEngine, hooks: GapHooks): () => void {
   const original = engine.executeRaw;
+  const originalCount = engine.countPagesDueForMentionsAt;
   const spy = spyOn(engine, 'executeRaw').mockImplementation((async function (this: BrainEngine, sql: string, ...rest: unknown[]) {
     const call = (text: string) => (original as (...a: unknown[]) => Promise<unknown>).call(this, text, ...rest);
-    if (isCount(sql)) {
-      await hooks.beforeCount?.();
-      const rows = await call(hooks.countAt ? withClock(sql, hooks.countAt) : sql);
-      await hooks.afterCount?.();
-      return rows;
-    }
-    if (hooks.writeAt && (isStatusWrite(sql) || isRecountWrite(sql))) return call(withClock(sql, hooks.writeAt));
+    if (hooks.writeAt && isStatusWrite(sql)) return call(withClock(sql, hooks.writeAt));
     return call(sql);
   }) as never);
-  return () => spy.mockRestore();
+  const countSpy = spyOn(engine, 'countPagesDueForMentionsAt').mockImplementation((async function (this: BrainEngine, q: Parameters<BrainEngine['countPagesDueForMentionsAt']>[0]) {
+    await hooks.beforeCount?.();
+    const counted = await originalCount.call(this, q);
+    await hooks.afterCount?.();
+    return hooks.countAt ? { ...counted, countedAt: hooks.countAt } : counted;
+  }) as never);
+  return () => { spy.mockRestore(); countSpy.mockRestore(); };
 }
 
 /** One scanned company and one scanned note: a complete index, so a count right after finds nothing due. */
@@ -93,9 +98,13 @@ export const backdatedWriter: LateWriterFactory = engine => ({
   },
 });
 
-/** The seconds of a write transaction longer than any margin the cases below name, and one well inside it. */
-export const LONG_TX_WITHIN_S = 300;
-export const LONG_TX_BEYOND_S = 1_200;
+/** The seconds a write transaction began before the count: well inside the margin, and well beyond it. */
+export const LONG_TX_WITHIN_S = MENTION_COUNT_MARGIN_SECONDS / 2;
+export const LONG_TX_BEYOND_S = MENTION_COUNT_MARGIN_SECONDS * 2;
+
+/** The margin in microseconds, and what the status row saves as `counted_at` for a count taken at COUNT_AT. */
+const MARGIN_US = BigInt(MENTION_COUNT_MARGIN_SECONDS) * 1_000_000n;
+export const SAVED_COUNTED_AT = '2027-01-15T07:50:00.000900Z';
 
 /** Registers the cases on `engine()`; `longWriter` is how the long-transaction cases write their page. */
 export function defineCountGapCases(engine: () => BrainEngine, longWriter: LateWriterFactory): void {
@@ -126,6 +135,46 @@ export function defineCountGapCases(engine: () => BrainEngine, longWriter: LateW
       });
       try { await readMentionCoverage(e, ['default']); } finally { restore(); }
       expect(await readMentionCoverage(e, ['default'])).toMatchObject({ state: 'pending', pending_pages: 1 });
+    });
+  });
+
+  describe('the margin', () => {
+    const countUs = micros(COUNT_AT);
+
+    /** A pass whose count and status write run at COUNT_AT, with a late note whose `updated_at` is `offsetUs` from the saved `counted_at`. */
+    async function lateNoteAtMargin(offsetUs: bigint): Promise<void> {
+      const e = engine();
+      await scannedBrain(e);
+      const restore = hookGap(e, {
+        countAt: COUNT_AT, writeAt: isoOf(countUs + 1_000n),
+        afterCount: () => lateNote(e, isoOf(countUs - MARGIN_US + offsetUs)),
+      });
+      try { await runMentionPass(e); } finally { restore(); }
+    }
+
+    test('a page written exactly one margin before the count is counted (updated_at equals the saved counted_at)', async () => {
+      await lateNoteAtMargin(0n);
+      expect((await statusRow(engine())).counted_at).toBe(SAVED_COUNTED_AT);
+      expect(await readMentionCoverage(engine(), ['default'])).toMatchObject({ state: 'pending', pending_pages: 1 });
+    });
+
+    test('a page written one microsecond earlier than that is not added by coverage', async () => {
+      await lateNoteAtMargin(-1n);
+      expect(await readMentionCoverage(engine(), ['default'])).toMatchObject({ state: 'complete', pending_pages: 0 });
+    });
+
+    test.each(['pass', 'recount'] as const)('the edge double count (%s): a due page inside the margin is in the saved count and counted again, identically on every engine', async (how) => {
+      const e = engine();
+      await scannedBrain(e);
+      if (how === 'recount') await e.executeRaw("UPDATE mention_index_status SET policy_fingerprint = split_part(policy_fingerprint, ';', 1) || ';v0.0' WHERE source_id = 'default'");
+      const restore = hookGap(e, {
+        countAt: COUNT_AT, writeAt: isoOf(countUs + 1_000n),
+        // Written before the count, so the count holds it; its updated_at is half a margin before the count.
+        beforeCount: () => lateNote(e, isoOf(countUs - MARGIN_US / 2n)),
+      });
+      try { if (how === 'pass') await runMentionPass(e); else await readMentionCoverage(e, ['default']); } finally { restore(); }
+      expect(await statusRow(e)).toMatchObject({ state: 'pending', pending: 1, counted_at: SAVED_COUNTED_AT });
+      expect(await readMentionCoverage(e, ['default'])).toMatchObject({ state: 'pending', pending_pages: 2 });
     });
   });
 

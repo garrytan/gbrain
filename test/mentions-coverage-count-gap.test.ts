@@ -12,8 +12,10 @@
  * PGLite runs one transaction at a time, so its long-transaction cases commit the page right after the count with
  * `updated_at` set back; the Postgres file runs a real second transaction.
  */
-import { afterAll, beforeAll, beforeEach } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { MENTION_COUNT_MARGIN_SECONDS } from '../src/core/mentions/pass.ts';
 import { backdatedWriter, defineCountGapCases } from './helpers/mention-count-gap.ts';
 import { mentionBrain, resetMentionBrain } from './helpers/mention-brain.ts';
 
@@ -24,3 +26,10 @@ afterAll(async () => { await engine.disconnect(); });
 beforeEach(async () => { await resetMentionBrain(engine); });
 
 defineCountGapCases(() => engine, backdatedWriter);
+
+test('the Rust store saves the same margin as the TypeScript pass', () => {
+  const source = readFileSync(new URL('../rust/crates/gbrain-store/src/mention_state.rs', import.meta.url), 'utf8');
+  const declared = /pub const MENTION_COUNT_MARGIN_US: i64 = (\d+) \* 1_000_000;/.exec(source);
+  expect(declared).not.toBeNull();
+  expect(Number(declared![1])).toBe(MENTION_COUNT_MARGIN_SECONDS);
+});

@@ -274,11 +274,11 @@ const PINS: Pin[] = [
     from: 'src/core/mentions/pass.ts:162 (at 0af1a6ecf0)',
     case: { method: 'writeMentionIndexStatus', variant: 'default', run: e => e.writeMentionIndexStatus('default', { state: 'pending', pending: null, lastPassAt: null, error: null, bumpGeneration: true, fingerprint: null, setFingerprint: false }) },
     texts: () => { return [`INSERT INTO mention_index_status (source_id, generation, state, pending, counted_at, last_pass_at, policy_fingerprint, error, updated_at)
-     VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), now(), $4::timestamptz, $7, $5, now())
+     VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second'), $4::timestamptz, $7, $5, now())
      ON CONFLICT (source_id) DO UPDATE SET
        state = EXCLUDED.state,
        pending = COALESCE($3::int, mention_index_status.pending),
-       counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE now() END,
+       counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second') END,
        last_pass_at = COALESCE($4::timestamptz, mention_index_status.last_pass_at),
        error = $5,
        generation = mention_index_status.generation + CASE WHEN $6::boolean THEN 1 ELSE 0 END,
@@ -1959,7 +1959,7 @@ const PINS: Pin[] = [
   {
     from: 'src/core/mentions/coverage.ts:63 readMentionCoverage (the recount write)',
     case: { method: 'recountMentionIndexStatus', variant: 'default', run: e => e.recountMentionIndexStatus('default', { pending: 2, fingerprint: 'h;v', expectedFingerprint: null }) },
-    texts: [`UPDATE mention_index_status SET pending = $2, counted_at = now(), policy_fingerprint = $3, updated_at = now(),
+    texts: [`UPDATE mention_index_status SET pending = $2, counted_at = COALESCE($5::text::timestamptz, now()) - ($6::int * interval '1 second'), policy_fingerprint = $3, updated_at = now(),
                 state = CASE WHEN state = 'complete' AND $2::int > 0 THEN 'pending' ELSE state END
           WHERE source_id = $1 AND policy_fingerprint IS NOT DISTINCT FROM $4`],
   },

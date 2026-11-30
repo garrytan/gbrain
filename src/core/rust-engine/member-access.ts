@@ -48,6 +48,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'countPageChildOrphans', 'countPageChunks', 'countPageConversationFacts', 'countPageManifestRows',
   'countPagePurgeTombstones', 'countPageRows', 'countPageTrustTiers', 'countPageVersionRows', 'countPagesBy',
   'countPagesBySlugPrefix', 'countPagesByTypeAndOwner', 'countPagesByTypeForSource', 'countPagesDueForMentions',
+  'countPagesDueForMentionsAt',
   'countPagesHiddenByPrefix', 'countPagesWithMentionLinks', 'countParkedEffects', 'countPendingProjectionPages',
   'countPendingTextChunks', 'countPendingWakeForgets', 'countPeopleFolderPages', 'countPersistenceRequestRows',
   'countPurgeFingerprintResidue', 'countPurgeProbe', 'countPurgeReviewRows', 'countPurgeVersionsCarryingClaim',

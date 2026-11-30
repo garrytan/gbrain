@@ -12,7 +12,7 @@ import type * as EmbeddingCatalogSql from '../engine-sql/embedding-catalog.ts';
 import type * as GraduationDrainSql from '../engine-sql/graduation-drain.ts';
 import type * as FileClaimsSql from '../engine-sql/file-claims.ts';
 import type * as ChronicleReadsSql from '../engine-sql/chronicle-reads.ts';
-import type { CoverageCountOpts, EntityAnchoredPages, EntityCardMatch, EntityCardRow, ExtractionLagCounts, ExtractionLagQuery, FuzzyEntityCandidateRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TextMentionPageRow, TrigramCandidateQuery, TrigramCandidateRow, VariantPageRow, NameVariantCardCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { CoverageCountOpts, EntityAnchoredPages, EntityCardMatch, EntityCardRow, ExtractionLagCounts, ExtractionLagQuery, FuzzyEntityCandidateRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueCountAt, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TextMentionPageRow, TrigramCandidateQuery, TrigramCandidateRow, VariantPageRow, NameVariantCardCandidateRow } from '../engine-sql/entity-reads.ts';
 import type { ExactBatchRow, ExactScanOpts } from '../search/exact-scan.ts';
 import type { ExactIdentityRow, ExactIdentityStatementOpts } from '../engine-sql/exact-identity.ts';
 import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, ExtractionPendingRow, FenceOverlayIncomingRow, FenceOverlayRow, FenceRowKey, FenceRowTrust, HeldFenceCellKey, HeldFenceCellRow, LongPageSizeRow, PageTypeProbe, RankCoverageRow, UnattributedFactRow, WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
@@ -182,6 +182,12 @@ export interface ReadStatementMembers {
    * `excludePrivate` leaves out the pages the caller may not read.
    */
   countPagesDueForMentions(q: MentionDueQuery): Promise<number>;
+  /**
+   * `countPagesDueForMentions` and the clock reading taken in the same statement (the Rust store: just before its
+   * read), as `{ n, countedAt }`. The mention status write saves `countedAt` less `MENTION_COUNT_MARGIN_SECONDS` as the
+   * row's `counted_at`, so a page written after the count is never older than the saved bound.
+   */
+  countPagesDueForMentionsAt(q: MentionDueQuery): Promise<MentionDueCountAt>;
   /**
    * Live pages of one source of the given types whose lowercased title is `subject` or ends with `: ` and it, by slug,
    * at most `limit`, with frontmatter `identity` as text. `excludePrivate` and `excludeQuarantined` filter candidates.
