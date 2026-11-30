@@ -20,8 +20,8 @@
  * receipt did not record is never replaced or removed.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { ownedEntryFingerprint } from '../bootstrap/adopted-connections.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
@@ -116,14 +116,37 @@ export interface ClaudeInspection {
   prior: ClaudeSetupReceipt | null;
   /** A hosted `gbrain connect --install` receipt sits at this name. */
   hostedReceipt: { mcp_url?: string } | null;
-  /** stdioMember: the --stdio-member of an entry setup owns (current or owned), which a rewrite carries forward. */
-  mcp: { state: 'absent' | 'current' | 'owned' | 'remote' | 'unowned'; url?: string; stdioMember?: string };
+  /** stdioMember: the --stdio-member of an entry setup owns (current or owned), which a rewrite carries forward. adoptable: a plain `gbrain serve` entry of this install that another tool wrote (isPlainServeEntryOf). */
+  mcp: { state: 'absent' | 'current' | 'owned' | 'remote' | 'adoptable' | 'unowned'; url?: string; stdioMember?: string };
   /** Events wired by another gbrain lane in this settings file. */
   otherLaneEvents: string[];
   /** Owned events whose entry the user edited: preserved, never rewritten. */
   edited: HookHashes;
   /** True when the desired hooks are present and nothing owned is stale. */
   hooksCurrent: boolean;
+}
+
+/**
+ * A plain \`gbrain serve\` registration of this same install that another tool wrote: \`claude mcp add gbrain -- <gbrain> serve\`
+ * or \`codex mcp add gbrain -- <gbrain> serve\`, as an agent's setup skill does. It is stdio, starts this install's gbrain
+ * binary (the absolute path, or \`gbrain\` resolving to it on PATH) with \`serve\` and nothing else, and carries no env but
+ * this install's GBRAIN_HOME. \`gbrain setup\` adopts such an entry instead of refusing it as another owner's: it is the
+ * same server setup would register, which setup rewrites into its own form (started through the hook launcher, out of
+ * the session's directory) and records as adopted, so \`--remove\` keeps a working entry. Anything else stays unowned.
+ */
+const real = (path: string): string | null => { try { return realpathSync(path); } catch { return null; } };
+
+export function isPlainServeEntryOf(entry: unknown, install: { launcher: string; gbrainHomeEnv?: string }): boolean {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  const { type, command, args, env, ...rest } = entry as Record<string, unknown>;
+  if (Object.keys(rest).length || (type !== undefined && type !== 'stdio') || typeof command !== 'string') return false;
+  if (!Array.isArray(args) || args.length !== 1 || args[0] !== 'serve') return false;
+  const vars = env ?? {};
+  if (typeof vars !== 'object' || Array.isArray(vars) || Object.keys(vars).some((key) => key !== 'GBRAIN_HOME')) return false;
+  if ((vars as Record<string, unknown>).GBRAIN_HOME !== install.gbrainHomeEnv) return false;
+  const resolved = isAbsolute(command) ? command : command === 'gbrain' ? Bun.which('gbrain') : null;
+  const ours = real(install.launcher);
+  return !!resolved && !!ours && real(resolved) === ours;
 }
 
 export const entryHash = ownedEntryFingerprint;
@@ -243,7 +266,8 @@ export function inspectClaudeSetup(plan: ClaudeSetupPlan): ClaudeInspection {
   const mcp: ClaudeInspection['mcp'] = entry === undefined ? { state: 'absent' }
     : entryHash(entry) === desired ? withStdioMember({ state: 'current' }, entry)
       : typeof (entry as Record<string, unknown>)?.url === 'string' ? { state: 'remote', url: (entry as Record<string, string>).url }
-        : prior && [prior.entry_hash, prior.pending_entry_hash].includes(entryHash(entry)) ? withStdioMember({ state: 'owned' }, entry) : { state: 'unowned' };
+        : prior && [prior.entry_hash, prior.pending_entry_hash].includes(entryHash(entry)) ? withStdioMember({ state: 'owned' }, entry)
+          : !prior && isPlainServeEntryOf(entry, plan) ? { state: 'adoptable' } : { state: 'unowned' };
 
   const census = hookCensus(paths.settingsPath);
   const want = desiredHookHashes(plan);
@@ -339,8 +363,8 @@ export async function applyClaudeSetup(
       mcpServers(config, plan, true)![plan.name] = desired;
       atomicWriteTextFile(paths.configPath, `${JSON.stringify(config, null, 2)}\n`, { freshMode: 0o600 });
       receipt.entry_hash = desiredHash;
-      delete receipt.mcp_adopted;
-      steps.push({ step: 'mcp', action: 'write', detail: `'${plan.name}' in ${paths.configPath}` });
+      if (found.mcp.state === 'adoptable') receipt.mcp_adopted = true; else delete receipt.mcp_adopted;
+      steps.push({ step: 'mcp', action: 'write', detail: `'${plan.name}' in ${paths.configPath}${found.mcp.state === 'adoptable' ? ' (adopted: it was a plain gbrain serve entry of this install, now started through the launcher; --remove keeps it)' : ''}` });
     }
     receipt.pending_entry_hash = null;
     save();

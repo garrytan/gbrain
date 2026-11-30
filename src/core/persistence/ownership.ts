@@ -17,7 +17,7 @@ import type { SqlEngine, WriteRequest } from './model.ts';
 import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from './native-lock.ts';
 import { acquireShared, deferToLease, exclusiveAcquired, foreignWaiterAhead, joinLease, noteWaiting, yieldLease } from './worktree-lease.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
-import { assertPhysicalRoot, claimPhysicalRoot, preparePhysicalRootTransfer, readPhysicalRootReservation, restampPhysicalRoot } from './physical-root.ts';
+import { assertPhysicalRoot, claimPhysicalRoot, preparePhysicalRootTransfer, readPhysicalRootReservation, restampPhysicalRoot, restampRestoredPhysicalRoot } from './physical-root.ts';
 import { assertPhysicalRootReservation, isNewDeviceDirectoryMessage, readPhysicalRootStamp, relocatedRootTransferFix } from './physical-root-record.ts';
 import { nativeFilesystemPath } from './root-registry.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
@@ -233,6 +233,13 @@ async function lockWorktree(binding: WorktreeBinding, waitMs: number, signal: Ab
       if (error instanceof OperationError && error.code === 'owner_marker_missing') throw ownerMarkerMissingError(binding.source_id, { root: binding.local_path, epoch: String(binding.owner_epoch) });
       if (error instanceof OperationError && error.detail === 'ownership_reservation_missing') throw ownershipReservationMissingError(binding.source_id, { root: binding.local_path, epoch: String(binding.owner_epoch) });
       if (error instanceof OperationError && error.detail === 'physical_root_directory_changed') {
+        const restored = engine ? await restampRestoredPhysicalRoot(engine, binding, hostIdFor(engine)) : null;
+        if (restored) {
+          assertPhysicalRoot(binding.local_path, identity);
+          process.stderr.write(`[persistence] checkout ${binding.local_path} was restored or recreated at its recorded path; its ownership records matched this brain and worktree `
+            + `and its Git history holds the last synced commit ${restored.commits.map(c => c.slice(0, 12)).join(', ')}, so it was re-stamped.\n`);
+          return lock;
+        }
         // #6501: a directory recreated (or drifted beyond tolerance) at its recorded path; fill the #5914 exit for this source.
         error.suggestion = `The directory at ${binding.local_path} is not the one this owner stamped (${isNewDeviceDirectoryMessage(error.message)
           ? 'a new directory on another filesystem device; owner token, brain, worktree and root match'

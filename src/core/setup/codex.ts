@@ -51,7 +51,7 @@ import {
 import { stdioServeArgv } from '../mcp-registration.ts';
 import { withStdioMember } from '../stdio-member-flag.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
-import { SetupAbortInjected, type SetupConsent, type SetupStep } from './claude-code.ts';
+import { isPlainServeEntryOf, SetupAbortInjected, type SetupConsent, type SetupStep } from './claude-code.ts';
 import { ensureHookLauncher, hookLauncherPath } from './hook-launcher.ts';
 
 export const CODEX_SETUP_RECEIPT_VERSION = 2;
@@ -135,8 +135,8 @@ export interface CodexInspection {
   receiptPath: string;
   prior: CodexSetupReceipt | null;
   hostedReceipt: { mcp_url?: string } | null;
-  /** stdioMember: the --stdio-member of an entry setup owns (current or owned), which a rewrite carries forward. */
-  mcp: { state: 'absent' | 'current' | 'owned' | 'remote' | 'unowned'; url?: string; stdioMember?: string };
+  /** stdioMember: the --stdio-member of an entry setup owns (current or owned), which a rewrite carries forward. adoptable: a plain `gbrain serve` table of this install that another tool wrote (isPlainServeEntryOf in claude-code.ts). */
+  mcp: { state: 'absent' | 'current' | 'owned' | 'remote' | 'adoptable' | 'unowned'; url?: string; stdioMember?: string };
   /** Events already wired by gbrain's bootstrap Codex lane (token-owned). */
   otherLaneEvents: string[];
   /** Owned events whose group the user edited: preserved, never rewritten. */
@@ -245,7 +245,8 @@ export function inspectCodexSetup(plan: CodexSetupPlan): CodexInspection {
   const mcp: CodexInspection['mcp'] = entry === undefined ? { state: 'absent' }
     : entryFp === desired ? withStdioMember({ state: 'current' }, entry)
       : typeof (entry as Record<string, unknown>)?.url === 'string' ? { state: 'remote', url: (entry as Record<string, string>).url }
-        : prior && [prior.entry_hash, prior.pending_entry_hash].includes(entryFp) ? withStdioMember({ state: 'owned' }, entry) : { state: 'unowned' };
+        : prior && [prior.entry_hash, prior.pending_entry_hash].includes(entryFp) ? withStdioMember({ state: 'owned' }, entry)
+          : !prior && isPlainServeEntryOf(entry, { launcher: plan.launcher, gbrainHomeEnv: plan.gbrainHomeEnv }) ? { state: 'adoptable' } : { state: 'unowned' };
 
   const census = codexHookCensus(paths.hooksPath);
   const groups = desiredGroups(plan);
@@ -378,12 +379,13 @@ export async function applyCodexSetup(
       if (!prior?.entry_hash && !prior?.pending_entry_hash) receipt.mcp_adopted = true;
       steps.push({ step: 'mcp', action: 'keep', detail: `[mcp_servers.${plan.name}] in ${paths.configPath} is current${receipt.mcp_adopted ? ' (adopted: it was already there, so --remove keeps it)' : ''}` });
     } else {
-      if (found.mcp.state === 'owned' && removeCodexTomlTable(paths.configPath, ['mcp_servers', plan.name]) === 'unlocatable') {
-        throw new Error(`[mcp_servers.${plan.name}] in ${paths.configPath} is setup's but was re-rendered in a shape setup cannot rewrite safely; remove that table by hand, then run setup again.`);
+      const adopt = found.mcp.state === 'adoptable';
+      if ((found.mcp.state === 'owned' || adopt) && removeCodexTomlTable(paths.configPath, ['mcp_servers', plan.name]) === 'unlocatable') {
+        throw new Error(`[mcp_servers.${plan.name}] in ${paths.configPath} is ${adopt ? 'a plain gbrain serve table' : 'setup\'s'} but was rendered in a shape setup cannot rewrite safely; remove that table by hand, then run setup again.`);
       }
       appendCodexTomlTable(paths.configPath, ['mcp_servers', plan.name], desired, `gbrain setup (${plan.name}): owned by fingerprint; \`gbrain setup codex --remove\` deletes it while unchanged`);
-      delete receipt.mcp_adopted;
-      steps.push({ step: 'mcp', action: 'write', detail: `[mcp_servers.${plan.name}] in ${paths.configPath}` });
+      if (adopt) receipt.mcp_adopted = true; else delete receipt.mcp_adopted;
+      steps.push({ step: 'mcp', action: 'write', detail: `[mcp_servers.${plan.name}] in ${paths.configPath}${adopt ? ' (adopted: it was a plain gbrain serve table of this install, now started through the launcher; --remove keeps it)' : ''}` });
     }
     if (!opts.pluginOwner) receipt.entry_hash = desiredHash;
     receipt.pending_entry_hash = null;

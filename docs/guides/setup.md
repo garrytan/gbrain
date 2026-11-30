@@ -33,7 +33,8 @@ It refuses with a coded error, before any write, when the target is not safe:
 a hosted brain is already connected (`setup_hosted_connection`: setup never
 creates a second, local brain), or another owner holds the target
 (`setup_owner_conflict`: a live PGLite server it did not register, an entry it
-did not write, another install's receipt, or the `bootstrap harness` lane;
+did not write (a plain `<gbrain> serve` entry of this install, as
+`claude mcp add gbrain -- <gbrain> serve` writes, is adopted instead), another install's receipt, or the `bootstrap harness` lane;
 for Codex also the bootstrap Codex hook lane on an event setup would wire).
 Each code's fix is in [setup refusals](repair.md#setup-refusals).
 

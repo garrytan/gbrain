@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+A source checkout restored or recreated at its recorded path (a backup or snapshot restore, a container rebuilt from a copy) used to block every later sync with recovery_required (detail physical_root_directory_changed) until a two-step host-admin self-transfer ran. The next managed write now re-stamps it by itself, and says so on stderr, when it can prove it is the same checkout: its ownership stamp and the reservation beside it agree on token, brain, worktree, root and host, the folder is the top of a Git checkout holding the commit the brain last synced from it, and this host owns the active worktree with no transfer or recovery under way. A different repository, a checkout with no Git history (a repo-less brain's folder included) or a missing reservation keeps the refusal and its self-transfer exit.

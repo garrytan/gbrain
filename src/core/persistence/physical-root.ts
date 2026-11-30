@@ -11,6 +11,10 @@ import { adoptTransferredRootStamp, assertNoPhysicalRootOverlap, assertPhysicalR
   physicalRootMovedError, physicalRootMovedRefusal, readPhysicalRootReservation, readPhysicalRootStamp, reservePhysicalRootRecord, restampPhysicalRootDevice, samePhysicalBirth, writePhysicalRootStamp,
   type MovedPhysicalRoot, type PhysicalRootReservation } from './physical-root-record.ts';
 import type { WriterAdminStore } from '../engine-sql/writer-admin.ts';
+import { inspectPhysicalRootRecovery, repairPhysicalRoot, type PhysicalRootRecovery } from './physical-root-recovery.ts';
+import { hardenedGitSync } from '../hardened-git.ts';
+import { readLivePassRows } from './sync-pass-row.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export { assertPhysicalRoot, isPhysicalRootMetadata, readPhysicalRootReservation } from './physical-root-record.ts';
 export interface PhysicalRootClaim { hostId: string; worktreeId?: string; coordinationPath?: string; }
@@ -195,4 +199,54 @@ export async function restampPhysicalRoot(engine: BrainEngine, binding: { worktr
   restampPhysicalRootDevice(root, reservation, stamp, change);
   process.stderr.write(`[persistence] physical root ${root} filesystem device id changed ${change.from} -> ${change.to}; inode, birth time and owner token matched, so every persisted copy was re-stamped.\n`);
   return change;
+}
+
+/**
+ * A checkout restored or recreated at its recorded path (a backup or snapshot restore, a container rebuilt from a
+ * copy) keeps its ownership stamp and the reservation beside it, but the directory has a new inode and birth time
+ * (on a new filesystem, a new device too). It is re-stamped here, under the caller's native lock, only when it is
+ * provably the same checkout: the stamp and the outside-root reservation agree on token, brain, worktree, root and
+ * host (the checks the relocated-root self-transfer makes); the directory is the top of a Git checkout holding the
+ * commit every source bound to the worktree last synced; and, in one transaction, this host owns the active worktree
+ * with no transfer or topology recovery under way, the brain is the stamp's and the host binding names this root.
+ * Anything else (no Git history to check, as on a repo-less brain, a different repository, a missing reservation)
+ * returns null and keeps the refusal with its deliberate self-transfer exit.
+ */
+export async function restampRestoredPhysicalRoot(engine: BrainEngine, binding: { worktree_id: string; local_path: string | null; coordination_path: string | null },
+  hostId: string): Promise<{ commits: string[] } | null> {
+  const root = binding.local_path, coordinationPath = binding.coordination_path;
+  if (!root || !coordinationPath) return null;
+  let recovery: PhysicalRootRecovery;
+  try {
+    const reservation = readPhysicalRootReservation(root);
+    if (!reservation || reservation.hostId !== hostId || !readPhysicalRootStamp(root)) return null;
+    recovery = inspectPhysicalRootRecovery(root, { brainId: reservation.brainId, worktreeId: binding.worktree_id, hostId, coordinationPath }, { relocated: true });
+  } catch { return null; } // silent-read-ok: records that do not verify keep the caller's refusal
+  const stamp = recovery.before.stamp!;
+  const sources = await engine.executeRaw<{ source_id: string; last_commit: string | null }>(
+    'SELECT s.id AS source_id, s.last_commit FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id WHERE b.worktree_id=$1::uuid', [binding.worktree_id]);
+  const passes = sources.length ? await readLivePassRows(engine, sources.map(row => row.source_id)) : new Map();
+  const commits = [...new Set(sources.map(row => row.last_commit ?? passes.get(row.source_id)?.value.obligations.converged?.target).filter((c): c is string => !!c))];
+  if (!commits.length || commits.some(commit => !/^[0-9a-f]{40,64}$/.test(commit))) return null;
+  const git = (args: string[]) => hardenedGitSync(root, args, { timeoutMs: 10_000, maxBytes: 4096 });
+  const top = git(['rev-parse', '--show-toplevel']);
+  try { if (!top.ok || realpathSync(top.stdout.toString('utf8').trim()) !== root) return null; } catch { return null; } // silent-read-ok: an unresolvable top level is no proof; the refusal stands
+  if (commits.some(commit => !git(['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]).ok)) return null;
+  try {
+    return await engine.transaction(async tx => {
+      const [owner] = await tx.executeRaw<{ owner_host_id: string | null; state: string; manifest: Record<string, any> | null }>(
+        'SELECT owner_host_id,state,manifest FROM persistence_worktrees WHERE id=$1::uuid FOR UPDATE', [binding.worktree_id]);
+      const [brain] = await tx.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1');
+      const [bound] = await tx.executeRaw<{ local_path: string; coordination_path: string }>(
+        'SELECT local_path,coordination_path FROM persistence_host_bindings WHERE worktree_id=$1::uuid AND host_id=$2::uuid', [binding.worktree_id, hostId]);
+      const recovering = await tx.executeRaw("SELECT 1 FROM persistence_topology_changes WHERE state='recovering' AND $1::uuid=ANY(worktree_ids) LIMIT 1", [binding.worktree_id]);
+      if (owner?.owner_host_id !== hostId || owner.state !== 'active' || owner.manifest?.self_transfer || recovering.length
+        || brain?.brain_id !== stamp.brainId || bound?.local_path !== root || bound.coordination_path !== coordinationPath) return null;
+      repairPhysicalRoot(root, recovery, { worktreeId: binding.worktree_id, hostId, coordinationPath });
+      return { commits };
+    });
+  } catch (error) { // silent-read-ok: an ownership check or re-stamp that fails keeps the caller's refusal
+    rethrowCapabilityRefusal(error);
+    return null;
+  }
 }
