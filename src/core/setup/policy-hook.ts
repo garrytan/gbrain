@@ -214,7 +214,7 @@ export function inspectPolicyHook(harness: PolicyHookHarness, paths: PolicyHookP
     let states: Record<string, { enabled?: unknown; trusted_hash?: unknown } | undefined> | undefined;
     try { states = readCodexTomlTable(configOf(paths), ['hooks', 'state']) as typeof states; } catch (e) { return { state: 'unreadable', path: configOf(paths), detail: (e as Error).message }; }
     const stale = found.filter(f => { const s = states?.[trustKey(path, f.event, f.index)]; return !s || s.enabled === false || s.trusted_hash !== trustHashOf(f.event, f.group); });
-    if (stale.length) return { state: 'needs_retrust', path, detail: `Codex does not trust gbrain's ${stale.map(f => f.event).join(' and ')} hook; run gbrain policy setup --harness codex again or trust it in Codex's /hooks` };
+    if (stale.length) return { state: 'needs_retrust', path, detail: `Codex does not trust gbrain's ${stale.map(f => f.event).join(' and ')} hook; trust it in Codex's /hooks` };
   }
   return { state: 'active', path, detail: `policy hooks active in ${path}` };
 }
