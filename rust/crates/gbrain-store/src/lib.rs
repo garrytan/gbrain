@@ -740,6 +740,11 @@ fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
             )
         })?;
     }
+    // Format 20: the follower's key indexes. A store with no digest entry starts with a complete
+    // index; one that holds entries keeps scanning until it is seeded again.
+    if stored.format_version <= format::FORMAT_BEFORE_FOLLOW_INDEX {
+        seed::index_after_upgrade(&mut *tx)?;
+    }
     stored.format_version = FORMAT_VERSION;
     put_json(&mut *tx, &keys::meta("format"), &stored)?;
     tx.commit()?;
@@ -807,6 +812,8 @@ fn seed(tx: &mut dyn KvWrite, env: &dyn Env, options: &OpenOptions) -> Result<()
     access_flag::record_scan_done(tx)?;
     sources::seed_default_source(tx, env)?;
     shared_skill_members::seed_state(tx, env)?;
+    // No digest entries yet, so the follower's key index is complete as well.
+    seed::mark_index_complete(tx)?;
     // No documents yet, so the keyword index is complete.
     keyword::seed_complete_index(tx)
 }
@@ -1119,18 +1126,22 @@ mod older_build_tests {
 
     #[test]
     fn every_build_refuses_the_next_format_and_changes_no_byte() {
-        for n in 1..=FORMAT_VERSION {
-            let known: Vec<u32> = (1..=n).collect();
+        // Every build lists the formats up to its own, which have gaps: the numbers between the
+        // base format and the follow index belong to other branches.
+        for (at, &n) in FORMAT_VERSIONS.iter().enumerate() {
+            let known = &FORMAT_VERSIONS[..=at];
             let dir = brain_at(&format!("older-{n}-vs-next"), n + 1);
-            assert_refused(&dir, &known, n + 1);
+            assert_refused(&dir, known, n + 1);
             fs::remove_file(dir.join(format::FORMAT_FILE)).unwrap();
-            assert_refused(&dir, &known, n + 1);
+            assert_refused(&dir, known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list is the case above with n = FORMAT_VERSION.
-        assert_eq!(
-            FORMAT_VERSIONS,
-            (1..=FORMAT_VERSION).collect::<Vec<_>>().as_slice()
-        );
+        // An older build, which lists the formats before the follow index, refuses a format-20 brain.
+        let before = &FORMAT_VERSIONS[..FORMAT_VERSIONS.len() - 1];
+        let dir = brain_at("older-vs-follow-index", FORMAT_VERSION);
+        assert_refused(&dir, before, FORMAT_VERSION);
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+        // This build's own list is the case above with the last one.
+        assert_eq!(FORMAT_VERSIONS.last(), Some(&FORMAT_VERSION));
     }
 }

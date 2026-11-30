@@ -334,6 +334,18 @@ fn volatile(key: &[u8]) -> bool {
     .contains(&key)
 }
 
+/// The key indexes and their marker, which a format 20 seed writes beside the digest entries and
+/// an old seed never wrote (a store with entries and no marker reads by scan until it is reseeded).
+fn key_index(key: &[u8]) -> bool {
+    [
+        b"Mshadow_ref/".as_slice(),
+        b"Mshadow_uniq/",
+        b"Mshadow_index",
+    ]
+    .iter()
+    .any(|p| key.starts_with(p))
+}
+
 /// A record with the fields a fresh store draws at random or from its clock taken out: the
 /// `default` source's incarnation and creation time.
 fn steady(key: &[u8], value: &[u8]) -> Vec<u8> {
@@ -366,7 +378,7 @@ fn every_record_the_old_seed_wrote_matches_this_builds_seed() {
     let keep = |records: Vec<(Vec<u8>, Vec<u8>)>| -> std::collections::BTreeMap<Vec<u8>, Vec<u8>> {
         records
             .into_iter()
-            .filter(|(k, _)| !volatile(k))
+            .filter(|(k, _)| !volatile(k) && !key_index(k))
             .map(|(k, v)| {
                 let v = steady(&k, &v);
                 (k, v)

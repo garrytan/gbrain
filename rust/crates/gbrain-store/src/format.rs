@@ -36,9 +36,18 @@ use std::path::Path;
 ///   purge tombstones, whose reads scanned them (`facts/key_split.rs`). The upgrade moves each mute
 ///   in the one transaction, or refuses a record under `F 0x10` it cannot classify with
 ///   `shadow_reseed_required`. A build that keeps both kinds at `F 0x10` refuses a format-7 brain.
-pub const FORMAT_VERSION: u32 = 7;
+/// - 20: the shadow follower keeps two key indexes beside its digest entries (`M shadow_ref/...` finds
+///   the dependents of a page, `M shadow_uniq/...` the holders of a unique key; `seed/follow.rs`), so
+///   a page delete and a key clash read the entries they concern, not the whole relation. A store
+///   with no digest entry starts with a complete index; one that holds entries stays without it and
+///   keeps scanning until it is seeded again (the `M shadow_index` marker). A build without the
+///   indexes refuses a format-20 store, as its writes would leave them stale. Numbers 8 to 19 are
+///   other branches' (see `docs/store/format.md`).
+pub const FORMAT_VERSION: u32 = 20;
+/// The format this branch started from, the last one before the follow index.
+pub(crate) const FORMAT_BEFORE_FOLLOW_INDEX: u32 = 7;
 /// Every format version this build can open. Addon exports list these as `formatVersions`.
-pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, FORMAT_VERSION];
+pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, FORMAT_BEFORE_FOLLOW_INDEX, FORMAT_VERSION];
 
 pub const FORMAT_FILE: &str = "FORMAT";
 pub const RECORDS_FILE: &str = "records.redb";
@@ -119,4 +128,27 @@ pub fn write(dir: &Path, record: &FormatRecord) -> Result<()> {
         let _ = handle.sync_all();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_build_that_lacks_format_20_refuses_it_as_newer_and_this_build_opens_it() {
+        let older = &FORMAT_VERSIONS[..FORMAT_VERSIONS.len() - 1];
+        let refused = check_version_in(20, older).unwrap_err();
+        assert_eq!(refused.code, FORMAT_UNKNOWN);
+        assert!(
+            refused.message.contains("store format 20, newer than"),
+            "{}",
+            refused.message
+        );
+        assert!(check_version(20).is_ok());
+        assert!(check_version(FORMAT_BEFORE_FOLLOW_INDEX).is_ok());
+        assert!(
+            check_version(8).is_err(),
+            "formats 8 to 19 are not opened by this build"
+        );
+    }
 }

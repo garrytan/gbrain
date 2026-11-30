@@ -307,10 +307,12 @@ fn a_batch_of_moved_keys_scans_the_relation_once_not_once_per_row() {
     assert_eq!(result.upserted, 1);
     let (many, result) = allocations(|| move_fillers(&s, 1..1 + MOVED));
     assert_eq!(result.upserted, u64::from(MOVED));
-    // A scan per row would make the batch cost about `MOVED` times the single row's calls; a scan
-    // for the whole batch costs about the same, so allow it three times as much.
+    // Each row looks up the holders of its key, so the batch costs about `MOVED` times the single
+    // row's calls. A scan of the relation per row would cost 20,000 entries each, thousands of
+    // times the single row's calls; before the key index, one scan served the whole batch and the
+    // batch cost about the same as the row.
     assert!(
-        many < 3 * one,
+        many < MOVED as usize * one,
         "{MOVED} moved keys made {many} allocations, one made {one}: the batch scans once per row"
     );
 }

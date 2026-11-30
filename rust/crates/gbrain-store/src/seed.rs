@@ -38,11 +38,11 @@ pub(crate) use format_5::carry_over as carry_over_format_5;
 /// What a person runs to replace a shadow store this build will not open (`src/shadow/seed.ts`
 /// `RESEED_STEPS`).
 pub const RESEED_STEPS: &str = "gbrain engine shadow stop --delete (deletes the store, ledger and reports), then gbrain engine shadow seed, then gbrain engine shadow start --plan, then gbrain engine shadow start --yes --expect <plan_hash> to turn shadow mode on again";
-pub(crate) use follow::relation_digest_stream_until;
 pub use follow::{
     AllocatorCheck, DigestInput, EntryInfo, FactFingerprints, FollowResult, IntervalDigest,
     KeyInput, MAX_ENTRIES, UNSUPPORTED, fact_fingerprints, relation_digest_stream,
 };
+pub(crate) use follow::{index_after_upgrade, mark_index_complete, relation_digest_stream_until};
 pub use not_copied::{GapRows, LossKind, NOT_COPIED, NotCopied};
 
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, INVALID_STATE, Result, StoreError};
@@ -330,6 +330,8 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
         // The keyword index state: a new store starts with the index on.
         keys::keyword_index_state(),
         crate::shared_skill_members::state_key(),
+        // The follower's key index marker: a new store starts with the index complete.
+        follow::index_marker(),
         source_key(crate::sources::DEFAULT_SOURCE),
     ];
     // The config rows a new store's open writes: the schema version, the trust and write-gate marks (migrations v226 and

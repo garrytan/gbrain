@@ -216,8 +216,149 @@ fn read_entry(read: &dyn KvRead, relation: &str, sort: &[u8]) -> Result<Option<E
         .transpose()
 }
 
-fn write_entry(tx: &mut dyn KvWrite, relation: &str, sort: &[u8], entry: &Entry) -> Result<()> {
+/// Stores `entry` under `sort`, with the index records of its identity in place of the old one's.
+fn put_entry(tx: &mut dyn KvWrite, relation: &str, sort: &[u8], entry: &Entry) -> Result<()> {
+    let old = read_entry(&*tx, relation, sort)?;
+    if old.as_ref().is_none_or(|o| o.identity != entry.identity) {
+        if let Some(old) = old {
+            for key in index_keys(relation, sort, &old.identity) {
+                tx.delete(&key)?;
+            }
+        }
+        for key in index_keys(relation, sort, &entry.identity) {
+            tx.put(&key, &[])?;
+        }
+    }
     tx.put(&digest_key(relation, sort), &entry.encode()?)
+}
+
+/// Deletes the entry under `sort`, which holds `identity`, with its index records.
+fn drop_entry(
+    tx: &mut dyn KvWrite,
+    relation: &str,
+    sort: &[u8],
+    identity: &Identity,
+) -> Result<()> {
+    for key in index_keys(relation, sort, identity) {
+        tx.delete(&key)?;
+    }
+    tx.delete(&digest_key(relation, sort))
+}
+
+// ---- the key indexes -----------------------------------------------------------------------
+//
+// Two kinds of record, empty valued, sit beside the digest entries so a delete finds the entries it
+// concerns without reading the relation. Every entry write goes through `put_entry` and
+// `drop_entry`, which keep them in step in the same transaction.
+//
+// - `M shadow_ref/<dependent>/<column>/<value> 00 <sort>`: the entry of a dependent whose parent
+//   column (`DEPENDENTS`, `CARRIED`) holds the value. A page delete reads these.
+// - `M shadow_uniq/<relation>/<set>/<hash> <sort>`: the entry that holds a unique natural key
+//   (`Follow::unique`; the hash is the first 16 bytes of SHA-256 over the key's values). A key
+//   clash reads these.
+//
+// A read that finds a record reads the entry too and tests what it needs, so a hash clash or a
+// value with a NUL byte costs one read and never a wrong answer. The marker `M shadow_index` says
+// every entry has its records: set when the store is created, or upgraded with no entry in it. A
+// store without it (an older store that holds entries) reads the relation, as before.
+
+/// The marker that the index covers every digest entry.
+pub(super) fn index_marker() -> Vec<u8> {
+    keys::meta("shadow_index")
+}
+
+/// Marks the index complete: the store holds no digest entry the index does not cover.
+pub(crate) fn mark_index_complete(tx: &mut dyn KvWrite) -> Result<()> {
+    tx.put(&index_marker(), b"1")
+}
+
+/// The format-20 upgrade step: a store with no digest entry starts with a complete index; one that
+/// holds entries stays without it and keeps reading the relation until it is seeded again.
+pub(crate) fn index_after_upgrade(tx: &mut dyn KvWrite) -> Result<()> {
+    let prefix = keys::meta("shadow_digest/");
+    let end = prefix_end(&prefix).unwrap_or_else(|| vec![0xFF; 64]);
+    let mut any = false;
+    tx.scan(&prefix, &end, false, &mut |_, _| {
+        any = true;
+        false
+    })?;
+    if any { Ok(()) } else { mark_index_complete(tx) }
+}
+
+fn indexed(read: &dyn KvRead) -> Result<bool> {
+    Ok(read.get(&index_marker())?.is_some())
+}
+
+/// The sort keys of the records under `prefix`.
+fn sorts_under(read: &dyn KvRead, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
+    let end = prefix_end(prefix).unwrap_or_else(|| vec![0xFF; 64]);
+    let mut sorts = Vec::new();
+    read.scan(prefix, &end, false, &mut |k, _| {
+        sorts.push(k[prefix.len()..].to_vec());
+        true
+    })?;
+    Ok(sorts)
+}
+
+/// The columns of `relation` its parents' deletes look entries up by.
+fn ref_columns(relation: &str) -> Vec<&'static str> {
+    let mut cols = Vec::new();
+    for (_, dependents) in DEPENDENTS.iter().chain(CARRIED) {
+        for (dependent, links) in *dependents {
+            for (col, _) in *links {
+                if *dependent == relation && !cols.contains(col) {
+                    cols.push(*col);
+                }
+            }
+        }
+    }
+    cols
+}
+
+fn ref_prefix(relation: &str, col: &str, value: &str) -> Vec<u8> {
+    let mut key = keys::meta(&format!("shadow_ref/{relation}/{col}/{value}"));
+    key.push(0);
+    key
+}
+
+fn uniq_prefix(relation: &str, set: usize, values: &[Option<&str>]) -> Vec<u8> {
+    let mut hash = Sha256::new();
+    for value in values {
+        match value {
+            None => hash.update([0]),
+            Some(v) => {
+                hash.update([1]);
+                hash.update((v.len() as u32).to_be_bytes());
+                hash.update(v.as_bytes());
+            }
+        }
+    }
+    let mut key = keys::meta(&format!("shadow_uniq/{relation}/{set}/"));
+    key.extend_from_slice(&hash.finalize()[..16]);
+    key
+}
+
+/// The index records of the entry under `sort` that holds `identity`.
+fn index_keys(relation: &str, sort: &[u8], identity: &Identity) -> Vec<Vec<u8>> {
+    let mut prefixes: Vec<Vec<u8>> = ref_columns(relation)
+        .into_iter()
+        .filter_map(|col| Some(ref_prefix(relation, col, text(identity, col)?)))
+        .collect();
+    for (n, set) in follow_spec(relation)
+        .map_or(&[][..], |f| f.unique)
+        .iter()
+        .enumerate()
+    {
+        // An entry that gives the set no column never matches a key, so it has no record.
+        if set.iter().any(|col| identity.contains_key(*col)) {
+            let values: KeyValues = set.iter().map(|col| text(identity, col)).collect();
+            prefixes.push(uniq_prefix(relation, n, &values));
+        }
+    }
+    for key in &mut prefixes {
+        key.extend_from_slice(sort);
+    }
+    prefixes
 }
 
 /// Every entry of `relation` with a sort key in `[lo, hi)`, in sort order.
@@ -356,7 +497,7 @@ pub(super) fn store_import_entry(
         generation: 0,
         identity: identity_of(follow, row),
     };
-    write_entry(tx, relation, &digest.sort, &entry)
+    put_entry(tx, relation, &digest.sort, &entry)
 }
 
 fn missing_spec(relation: &str) -> StoreError {
@@ -596,7 +737,9 @@ impl<'a> Apply<'a> {
             return Err(self.unsupported("remove"));
         };
         let removed = remove(tx, &identity, Mode::Delete)?;
-        tx.delete(&digest_key(self.relation, sort))?;
+        if let Some(entry) = &entry {
+            drop_entry(tx, self.relation, sort, &entry.identity)?;
+        }
         if bury {
             fences::bury(tx, self.relation, sort, self.generation)?;
         }
@@ -716,7 +859,7 @@ impl<'a> Apply<'a> {
                 generation: self.generation,
                 identity: t.fresh.clone(),
             };
-            write_entry(tx, relation, t.sort, &entry)?;
+            put_entry(tx, relation, t.sort, &entry)?;
             fences::lift(tx, relation, t.sort, self.generation)?;
         }
         Ok(())
@@ -862,6 +1005,10 @@ impl<'a> Apply<'a> {
         if found.first_row.is_empty() {
             return Ok(found);
         }
+        // A stored token that holds a key the entries do not carry (`held`) is found by the scan.
+        if by_held.is_empty() && indexed(tx)? {
+            return self.holders_by_key(tx, &by_key, sorts, found);
+        }
         for_each_entry(tx, self.relation, &mut |sort, entry| {
             if sorts.contains(sort) {
                 return true;
@@ -879,6 +1026,42 @@ impl<'a> Apply<'a> {
             }
             true
         })?;
+        Ok(found)
+    }
+
+    /// [`Self::holders_of`] by the key index: reads the entries of the keys the rows take, not the
+    /// relation. The holders come in sort order, with their key ids in set order, as the scan gives.
+    fn holders_by_key(
+        &self,
+        tx: &dyn KvRead,
+        by_key: &[BTreeMap<KeyValues, usize>],
+        sorts: &BTreeSet<&[u8]>,
+        mut found: Holders,
+    ) -> Result<Holders> {
+        let mut holders: BTreeMap<Vec<u8>, (Entry, Vec<usize>)> = BTreeMap::new();
+        for (n, (set, index)) in self.follow.unique.iter().zip(by_key).enumerate() {
+            for (values, &id) in index {
+                for sort in sorts_under(tx, &uniq_prefix(self.relation, n, values))? {
+                    let Some(entry) = read_entry(tx, self.relation, &sort)? else {
+                        continue;
+                    };
+                    let held: KeyValues =
+                        set.iter().map(|col| text(&entry.identity, col)).collect();
+                    if sorts.contains(sort.as_slice()) || held != *values {
+                        continue;
+                    }
+                    holders
+                        .entry(sort)
+                        .or_insert_with(|| (entry, Vec::new()))
+                        .1
+                        .push(id);
+                }
+            }
+        }
+        found.all = holders
+            .into_iter()
+            .map(|(sort, (entry, keys))| (sort, entry, keys))
+            .collect();
         Ok(found)
     }
 
@@ -912,7 +1095,7 @@ impl<'a> Apply<'a> {
             if remove(tx, &entry.identity, Mode::Replace)? {
                 self.result.displaced += 1;
             }
-            tx.delete(&digest_key(self.relation, sort))?;
+            drop_entry(tx, self.relation, sort, &entry.identity)?;
             drop_entries_of(
                 tx,
                 CARRIED,
@@ -1220,8 +1403,9 @@ fn drop_dependent_entries(tx: &mut dyn KvWrite, parent: &str, rows: &[Identity])
 }
 
 /// Deletes the digest entries of the rows of each dependent of `parent` that name one of the deleted
-/// `rows`. Each dependent is scanned once, an entry at a time, whatever the number of rows: only the
-/// sort keys of the entries that match are kept, and they are deleted once the scan is over.
+/// `rows`. With the key index it reads the entries that name them, a few however big the dependent;
+/// without it, each dependent is scanned once, an entry at a time, whatever the number of rows. Only
+/// the entries that match are kept, and they are deleted once the read is over.
 fn drop_entries_of(
     tx: &mut dyn KvWrite,
     table: &[(&str, &[Dependent])],
@@ -1231,19 +1415,34 @@ fn drop_entries_of(
     let Some((_, dependents)) = table.iter().find(|(name, _)| *name == parent) else {
         return Ok(());
     };
+    let indexed = indexed(&*tx)?;
     for (dependent, links) in *dependents {
         // `takes` names its parent by two columns together; the others by any one of them.
         let together = *dependent == "synthesis_evidence" && parent == "takes";
         let names = ParentNames::of(links, rows, together);
         let mut doomed = Vec::new();
-        for_each_entry(&*tx, dependent, &mut |sort, entry| {
-            if names.name(&entry.identity) {
-                doomed.push(sort.to_vec());
+        if indexed {
+            let mut sorts = BTreeSet::new();
+            for (col, value) in names.lookups() {
+                sorts.extend(sorts_under(&*tx, &ref_prefix(dependent, col, value))?);
             }
-            true
-        })?;
-        for sort in doomed {
-            tx.delete(&digest_key(dependent, &sort))?;
+            for sort in sorts {
+                if let Some(entry) = read_entry(&*tx, dependent, &sort)?
+                    && names.name(&entry.identity)
+                {
+                    doomed.push((sort, entry.identity));
+                }
+            }
+        } else {
+            for_each_entry(&*tx, dependent, &mut |sort, entry| {
+                if names.name(&entry.identity) {
+                    doomed.push((sort.to_vec(), entry.identity));
+                }
+                true
+            })?;
+        }
+        for (sort, identity) in doomed {
+            drop_entry(tx, dependent, &sort, &identity)?;
         }
     }
     Ok(())
@@ -1276,6 +1475,23 @@ impl<'a> ParentNames<'a> {
                     .filter_map(|row| links.iter().map(|(_, pcol)| value(row, pcol)).collect())
                     .collect()
             }),
+        }
+    }
+
+    /// The `(dependent column, value)` pairs whose entries may name a deleted row: every value of
+    /// every pair, or for the pairs that must all match, the values of the first.
+    fn lookups(&self) -> Vec<(&'a str, &'a str)> {
+        match &self.together {
+            Some(rows) => rows
+                .iter()
+                .filter_map(|key| Some((self.links.first()?.0, *key.first()?)))
+                .collect(),
+            None => self
+                .links
+                .iter()
+                .zip(&self.any)
+                .flat_map(|((col, _), values)| values.iter().map(move |v| (*col, *v)))
+                .collect(),
         }
     }
 
