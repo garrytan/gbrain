@@ -83,7 +83,6 @@ listEmbeddingStateRows	slug-level rows with no privacy filter
 listEnrichCandidates	candidate lists show private thin pages
 listEntityKeyRows	identity keys; no remote need
 listEvalCaptureFailures	capture failure records; no remote need
-listExactIdentityCandidates	pending (owner L3, due 2026-12-03): the source ids come from the client, and privacy applies only when the client sends `remote.excludePrivate`
 listFactHoldingRefs	any fact id the client names returns its holding page slug and entity, with no pool or privacy check
 listFactSourcePages	any fact id the client names returns its source page, with no pool or privacy check
 listFactsByEntity	facts for any entity and source; no privacy filter
@@ -95,14 +94,12 @@ listIdentityDecisions	decisions and evidence for all members
 listLinkSources	per-source link counts with no privacy filter
 listLivePageTitles	returns the title of any live slug the client names, with no page-policy check
 listNameVariantCandidates	no privacy argument at all; the caller-scoped variant is a separate member, and the all-pages path is reachable on a relaxed brain with no members
-listNameVariantCardCandidates	pending (owner L3, due 2026-12-03): the source id comes from the client, and privacy applies only when the client sends `excludePrivate` true
 listNearestFacts	the fact pool comes from the client scope and filters; excludePrivate and the source grant are not checked
 listPageAliasNames	returns the aliases of any slug the client names, with no page-policy check
 listPages	page list; privacy flag-gated
 listPoolEntityPairs	the entity pairs come from the client pool scope; the source grant is not checked and privacy applies only when the client scope carries excludePrivate
 listPoolUnbackedKeys	the keys and fact pool scope come from the client; privacy applies only when the pool scope carries excludePrivate and the source grant is not checked
 listPrefixSampledPages	prefix sample exposes private slugs
-listReferrerTargetSources	pending (owner L3, due 2026-12-03): tells which client-named sources hold a live page at a client-named slug, with no page-policy check, so a private page is confirmed
 listRelationshipNoteRows	the server keeps only granted subjects and sets excludePrivate, but the store read does not filter a relationship's target by source, so a granted subject's relationship names a page in a source outside the claim's grant
 listRestrictedIdentityMembers	restricted identity data; no remote need
 listSharedSkillPackRoots	lists every shared skill pack with its source root and worktree path for a client-named host, across all sources; the server guard (served/remote-arg-scope.ts) keeps only the packs of granted sources, row kept by ruling EMBER-L3-g1-split:1727-PST
@@ -112,7 +109,6 @@ listStaleFrontmatterKeyPages	maintenance page rows; no remote caller
 listSupersessions	fact supersessions; factPolicy flag-gated
 listTakes	take rows; privacy flag-gated
 listTypedClaimFactsAtPages	the slugs come from the client across sources and the member applies no fact privacy filter, so it returns private claim rows; the recall caller drops them afterward
-listVersionReasonWriters	pending (owner L3, due 2026-12-03): answers the type and trust tier of the page behind any client-named version id; version ids are not checked against the caller's page scope
 livePageIdsAt	client picks slug and source refs
 loadContradictionsTrend	contradiction data; no remote need
 pageCollapseFacts	client picks page id; the server does not check that the caller may read those pages
@@ -148,7 +144,6 @@ readPersistenceBrainId	host identity; no remote need
 readPrefixCandidates	sourceId and the prefix query come from the client; the SQL has no privacy or member predicate, so it lists private pages of the bare-name family
 readPrefixDirs	sourceId and the patterns come from the client; no privacy or member predicate, so it lists directories that hold only private pages
 readPrefixTitleMatches	sourceId, patterns and title come from the client; no privacy or member predicate, so it matches private pages by title
-readPrivateOnlySlugs	pending (owner L3, due 2026-12-03): tells which client-named slugs exist only as pages the caller may not read, so a private slug is confirmed; the source scope comes from the client
 readProjectionReadiness	readiness counters only; counted across every source and private page, with the scope the client chose
 readProjectionReadinessGeneration	generation counter only; counted across every source and private page, with the scope the client chose
 readReferrerRecordPages	page ids come from the client; no privacy or member check, so it answers the title and dates of any page id, soft-deleted ones too
@@ -162,7 +157,6 @@ readTextMentionPages	sourceIds and slugs come from the client; no privacy or mem
 readTransactionSettings	operator settings; no remote need
 readWriteAttributionNames	the request, OAuth client, token and local writer ids are client arguments; the operation, client name, token name and writer lane come back for any id named
 readWriteRequestsByRequestIds	the principal comes from the client, so a caller could read the write requests of another principal; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
-readWriteVisibilityProbe	pending (owner L3, due 2026-12-03): tells whether a restricted page exists at a client-named slug in a client-named source, and whether that source is owner-only
 readWriterSlugFence	the principal comes from the client, so a caller could read another OAuth client's or local writer's slug fence; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 relationalChainHop	client picks page ids; the server does not check that the caller may read those pages
 relationalFanout	client picks page ids; the server does not check that the caller may read those pages

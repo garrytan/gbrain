@@ -35,6 +35,11 @@
  * as owner-only, so it fails closed) and answers only the owner-only mark, and a principal read (a token or OAuth
  * client grant, a writer slug fence, write requests) refuses any principal but the caller's own: a remote credential
  * (an OAuth client or a legacy token) whose id is the claim's client id.
+ * Slice g2 adds the six typed reads that were pending rows: the identity and name-variant candidates read in granted
+ * sources under the caller's page policy; a backlinks target's sources are the granted ones whose page the caller may
+ * read; a version's writer is never answered (no member maps a version id to its page), so the caller quotes every remote
+ * `replaced_because`; a private-only slug read also names each slug with no page row in a granted source; and a write
+ * visibility probe refuses a source outside the grant and answers its two brain-wide bits as true.
  * The page check and the member's own read are two reads: a page whose readers change between them is answered as the
  * check saw it.
  * `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`; anything else is `read`): both
@@ -453,6 +458,51 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
       if (!(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readWriteRequestsByRequestIds', 'write request');
       return answer;
     } };
+  },
+  // Slice g2 (the six reads that were pending rows): whois and the entity card's name-variant arm read candidates in
+  // granted sources under the caller's page policy (quarantined pages stay out with `remote`).
+  listExactIdentityCandidates: (_e, grant, [opts, ...rest]) => {
+    const o = obj(opts);
+    const sourceIds = narrowList(o.sourceIds, grant);
+    return sourceIds.length > 0 ? run({ ...o, sourceIds, remote: { excludePrivate: true } }, ...rest) : empty([]);
+  },
+  listNameVariantCardCandidates: (_e, grant, [sourceId, q, opts, ...rest]) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, q, privateOff(opts), ...rest) : empty([]),
+  // A backlinks target's source (ops/backlinks-paged.ts targetSource): only granted sources whose page the caller may read.
+  listReferrerTargetSources: async (engine, grant, [slug, sources, ...rest]) => {
+    if (typeof slug !== 'string') return empty([]);
+    const refs = narrowList(sources, grant).map(source_id => ({ source_id, slug }));
+    const readable = await readableRefKeys(engine, grant, refs);
+    const kept = refs.filter(r => readable.has(refKey(r))).map(r => r.source_id);
+    return kept.length > 0 ? run(slug, kept, ...rest) : empty([]);
+  },
+  // No member maps a version id to its page, so the server cannot check the caller may read it: a remote caller gets no
+  // writer, and ops/admin.ts remoteReasons then quotes every replaced_because (stricter than in process, never wider).
+  listVersionReasonWriters: () => empty([]),
+  // get_page's fuzzy candidates drop the slugs named here (ops/pages.ts dropPrivateSlugs). The scope is narrowed to the
+  // grant, and a slug with no page row there is named too, so a slug of another source and a missing slug answer alike
+  // (fail closed: the caller drops both); a scope with no granted source names every slug.
+  readPrivateOnlySlugs: (engine, grant, [slugs, scope, ...rest]) => {
+    const list = strings(slugs);
+    const s = narrowSources(obj(scope), grant);
+    if (!s) return empty(list);
+    const sources = Array.isArray(s.sourceIds) ? (s.sourceIds as string[]) : [s.sourceId as string];
+    return { args: [list, s, ...rest], mapAnswer: async (hidden: unknown) => {
+      const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
+      const { known } = await remotePageAccess(engine, sources.flatMap(source_id => list.map(slug => ({ source_id, slug }))));
+      const named = new Set(strings(hidden));
+      for (const slug of list) if (!sources.some(source_id => known.has(refKey({ source_id, slug })))) named.add(slug);
+      return list.filter(slug => named.has(slug)).filter((slug, i, all) => all.indexOf(slug) === i);
+    } };
+  },
+  // A remote write's page check (persistence/page-visibility.ts authorizePageVisibility). A source outside the grant is
+  // refused, which that caller reads as no probe and then as owner-only (sourceIsOwnerOnly refuses too), so it fails
+  // closed. Within the grant the two brain-wide bits answer true (the caller then looks them up for its own writer).
+  readWriteVisibilityProbe: (_e, grant, [sourceId, ...rest]) => {
+    if (!(typeof sourceId === 'string' && grant.has(sourceId))) {
+      throw refusedForm('readWriteVisibilityProbe', 'The write visibility probe', 'source_not_granted', 'the source is outside this caller\'s grant');
+    }
+    return { args: [sourceId, ...rest], mapAnswer: (answer: unknown) => (answer && typeof answer === 'object' ? { ...(answer as Raw), any_labelled: true, owner_only_any: true } : answer) };
   },
   scanExactBatch: (_e, grant, [opts, ...rest]) => {
     const o = obj(opts);
