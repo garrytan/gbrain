@@ -12,6 +12,7 @@ import { absoluteGbrainBin } from '../src/core/gbrain-bin.ts';
 import { gitBashPath, launcherStdioCommand } from '../src/core/setup/hook-launcher.ts';
 import { serveEntryLauncher } from '../src/core/setup/launcher-lanes.ts';
 import { desiredHookHashes, desiredMcpEntry, type ClaudeSetupPlan } from '../src/core/setup/claude-code.ts';
+import { desiredCodexMcpEntry } from '../src/core/setup/codex.ts';
 import { buildClaudeHookCommand, hookEntryHash } from '../src/core/bootstrap/hooks.ts';
 import { CLAUDE_HOOK_DEFAULT_TIMEOUT_SECS } from '../src/core/bootstrap/host-specs.ts';
 
@@ -54,6 +55,13 @@ describe('#10775 stdio MCP command', () => {
     const plan = { name: 'gbrain', scope: 'user', launcher: '/usr/local/bin/gbrain', brainHome: '/home/a/.gbrain', sourceId: null, surface: 'starter', advertise: 'verbs', events: [] } as unknown as ClaudeSetupPlan;
     if (process.platform === 'win32') return;
     expect(desiredMcpEntry(plan)).toEqual({ type: 'stdio', command: '/home/a/.gbrain/hook-launcher/gbrain-hook', args: ['/usr/local/bin/gbrain', 'serve', '--surface', 'starter', '--advertise', 'verbs'], env: {} });
+  });
+
+  test('the POSIX Codex entry is unchanged', () => {
+    if (process.platform === 'win32') return;
+    const entry = desiredCodexMcpEntry({ launcher: '/usr/local/bin/gbrain', brainHome: '/home/a/.gbrain', surface: 'starter', advertise: 'verbs', sourceId: null } as Parameters<typeof desiredCodexMcpEntry>[0]);
+    expect(entry.command).toBe('/home/a/.gbrain/hook-launcher/gbrain-hook');
+    expect(entry.args).toEqual(['/usr/local/bin/gbrain', 'serve', '--surface', 'starter', '--advertise', 'verbs']);
   });
 });
 
