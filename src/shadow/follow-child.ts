@@ -5,7 +5,9 @@
  * fingerprint totals and the probe and allocator results. Every number is an EPOCH total (one epoch is one seed).
  *
  * Coverage watermark. Valid means: every committed primary write up to `through` is in the store, or a reconcile
- * pass has proven it. The first reason it went invalid is kept. The child holds the obligations behind an invalid
+ * pass has proven it. Batches are applied in the order they were called, but their commit times can be out of that
+ * order, so an apply moves `through` only up to the latest commit time applied, kept below the earliest batch still
+ * queued, and never back. The first reason it went invalid is kept. The child holds the obligations behind an invalid
  * watermark: `fullAt` (something that only a full pass can prove: the time of the last such invalidation) and `dirty`
  * (relations a pass for just those relations repairs, with the time each was last marked). A restore names the time
  * its pass started: it settles an obligation only when that is older than the pass, and the watermark is valid again
@@ -165,6 +167,8 @@ export class FollowChild {
   private depth = 0;
   private servingQueued = 0;
   private readonly waiting: number[] = [];
+  /** The latest commit time of a batch this session applied. With `waiting`, it bounds how far the watermark may move (`advanceThrough`). */
+  private appliedThrough = -Infinity;
   private lastWrite = 0;
   private fullAt: number | null = null;
   private readonly dirty = new Map<string, number>();
@@ -592,7 +596,8 @@ export class FollowChild {
     this.changes++;
     this.readForeign();
     const store = this.owner() ? await this.o.store() : null;
-    const done = (): void => { const i = this.waiting.indexOf(e.committed_at); if (i >= 0) this.waiting.splice(i, 1); };
+    let removed = false;
+    const done = (): void => { if (removed) return; removed = true; const i = this.waiting.indexOf(e.committed_at); if (i >= 0) this.waiting.splice(i, 1); };
     if (!file || !store) { done(); this.invalidate(`apply_failed:${this.owner() ? 'addon_unavailable' : 'not_owner'}`); return; }
     let boundary = 'apply';
     try {
@@ -623,11 +628,27 @@ export class FollowChild {
       if (result.displaced > 0) this.relationDisplaced(e.relation);
       const at = this.now();
       this.sampleLag(at, at - e.committed_at);
-      if (file.watermark.valid) file.watermark.through = new Date(e.committed_at).toISOString();
+      done(); // off the queue before the watermark moves: what is still queued bounds it
+      this.advanceThrough(e.committed_at);
     } catch (error) {
       this.o.onRustError?.(boundary, error);
       this.invalidate(`apply_failed:${errorCode(error)}`);
     } finally { done(); }
+  }
+
+  /**
+   * Moves a valid watermark after an apply. A batch called later can carry an earlier commit time (commits finish out of
+   * call order), so a write up to the latest applied commit time may still be queued: `through` stops 1 ms before the
+   * earliest batch still queued, and it never moves back (a restore or an earlier apply may already claim a later time).
+   */
+  private advanceThrough(committedAt: number): void {
+    const w = this.file!.watermark;
+    this.appliedThrough = Math.max(this.appliedThrough, committedAt);
+    if (!w.valid) return;
+    const queued = this.waiting.length ? Math.min(...this.waiting) : Infinity;
+    const reach = Math.min(this.appliedThrough, queued - 1);
+    const current = w.through === null ? -Infinity : Date.parse(w.through);
+    if (Number.isFinite(reach) && (!Number.isFinite(current) || reach > current)) w.through = new Date(reach).toISOString();
   }
 
   private async rpc(e: Extract<FollowEvent, { t: 'rpc' }>): Promise<void> {
