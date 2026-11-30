@@ -42,7 +42,7 @@ export const SKIP_FIRST_RUN_ENV = 'GBRAIN_INIT_SKIP_FIRST_RUN';
 const STEP_TIMEOUT_MS = 90_000;
 const ENGINE_LABEL: Record<GBrainConfig['engine'], string> = { pglite: 'PGLite (local Postgres)', postgres: 'Postgres', rust: 'Rust' };
 
-export interface MemoryCheck { status: 'passed' | 'failed' | 'skipped'; code?: string; message?: string; ms?: number; check_brain_deleted?: boolean }
+export interface MemoryCheck { status: 'passed' | 'failed' | 'skipped'; code?: string; message?: string; elapsed_ms?: number; check_brain_deleted?: boolean }
 interface QuickstartOpts { emptyBrain?: boolean; onPglite?: boolean; keyless?: boolean; surface?: McpSurface }
 
 let quickstart: QuickstartOpts | null = null;
@@ -84,12 +84,12 @@ export async function memoryCheck(cli: readonly string[]): Promise<MemoryCheck> 
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-  return { ...result, ms: Date.now() - started, check_brain_deleted: !existsSync(home) };
+  return { ...result, elapsed_ms: Date.now() - started, check_brain_deleted: !existsSync(home) };
 }
 
 /** The memory check as one readout clause; setup prints it for the brain its init child created. */
 export function memoryLine(m: MemoryCheck): string {
-  if (m.status === 'passed') return `passed: a throwaway check brain saved a note and recalled it (${((m.ms ?? 0) / 1000).toFixed(1)} s), then was deleted; your brain holds no test fact`;
+  if (m.status === 'passed') return `passed: a throwaway check brain saved a note and recalled it (${((m.elapsed_ms ?? 0) / 1000).toFixed(1)} s), then was deleted; your brain holds no test fact`;
   if (m.status === 'skipped') return `skipped (${m.code})`;
   return `failed (${m.code}): ${m.message}. Your brain was created; \`gbrain doctor\` checks it`;
 }
