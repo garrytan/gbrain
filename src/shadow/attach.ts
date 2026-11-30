@@ -124,7 +124,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   const reads = seeded ? openReadSource(engine) : undefined;
   // The child's questions (checks.ts) read the primary through a source of their own, opened on first use, on a brain that was never seeded.
   let own: ReadSource | undefined;
-  const askReads: ReadSource = reads ?? { pauseMs: 0, read: (fn) => (own ??= openReadSource(engine)).read(fn), close: async () => { await own?.close(); } };
+  const askReads: ReadSource = reads ?? { pauseMs: 0, read: (fn, opts) => (own ??= openReadSource(engine)).read(fn, opts), close: async () => { await own?.close(); } };
   watch = createLsnWatch(askReads);
   void watch.ready(); // the first freshness token, so a sample captured a moment later has one to be held to
   const asks = makeAskHandler({ engine, reads: askReads, dir, rpc, samples, watch, get follower() { return follower; } });

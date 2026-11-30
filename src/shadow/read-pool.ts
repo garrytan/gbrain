@@ -9,9 +9,19 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
 import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/graduation-digest.ts';
-import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, retryOnce, type MarksQuery, type MarksState } from './marks-probe.ts';
+import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, retryOnce, SnapshotRetry, type MarksQuery, type MarksState } from './marks-probe.ts';
 
 export type ReadQuery = ReturnType<typeof digestQuery>;
+
+/** What a read asks of its source beyond the callback. */
+export interface ReadOptions {
+  /**
+   * Tables the read selects from, as the read's own FROM names them (quoted where they need it, resolved through the search
+   * path). Each one this login may select is locked ACCESS SHARE before the snapshot, so a policy change on it waits for the
+   * read instead of landing between the snapshot and the planning of the read's rows.
+   */
+  readonly lock?: readonly string[];
+}
 
 export interface ReadSource {
   /** How long a caller walking many reads in a row waits between them, so a pass does not hog the connection. */
@@ -21,11 +31,20 @@ export interface ReadSource {
    * `present_unreadable` as final (no lock was taken, so a grant or a policy committed after the snapshot is not
    * something the read can judge) and read no mark.
    */
-  read<T>(fn: (tx: BrainEngine, query: ReadQuery, marks: MarksState) => Promise<T>): Promise<T>;
+  read<T>(fn: (tx: BrainEngine, query: ReadQuery, marks: MarksState) => Promise<T>, opts?: ReadOptions): Promise<T>;
   close(): Promise<void>;
 }
 
 const READ_TIMEOUT_MS = 30_000;
+
+/** The names among `$1` that resolve to a table this login may select, sorted: the ones a read can lock (LOCK needs SELECT). */
+const LOCKABLE_SQL = `SELECT t.name::text AS name FROM pg_catalog.unnest($1::text[]) AS t(name)
+  WHERE pg_catalog.to_regclass(t.name) IS NOT NULL AND pg_catalog.has_table_privilege(pg_catalog.to_regclass(t.name), 'SELECT') ORDER BY 1`;
+
+async function lockableTables(run: MarksQuery, names: readonly string[]): Promise<string[]> {
+  if (!names.length) return [];
+  return (await run(LOCKABLE_SQL, [[...new Set(names)]])).map((r) => String(r.name));
+}
 
 /**
  * One read on `engine` outside any transaction of ours, for a probe that must not be the first statement of the read
@@ -54,7 +73,7 @@ export function openReadSource(primary: BrainEngine, opts: { pauseMs?: number } 
   };
   return {
     pauseMs: opts.pauseMs ?? (postgres ? 50 : 5),
-    async read(fn) {
+    async read(fn, opts) {
       const own = await engine();
       // Row-level security is planned from the current catalog, not the snapshot: without a lock on the marks, a policy
       // committed after the snapshot filters the marks the read sees while `gbrain_owner_only_marks_denied` still reads
@@ -63,16 +82,24 @@ export function openReadSource(primary: BrainEngine, opts: { pauseMs?: number } 
       // for the read or committed before the snapshot. The marks are probed in their own statement before the
       // transaction (`probeOwnerOnlyMarks`) and again once the snapshot is fixed; a login that cannot read the marks
       // takes no lock (it would fail with 42501) and the reads of them count as unreadable.
+      // The tables a read names in `opts.lock` are locked the same way, in the same statement as the marks: a table the login
+      // cannot select is left out (the read then fails with 42501 on its own), and one whose privilege changed between the
+      // probe and the snapshot starts the attempt over.
       return retryOnce(async () => {
         const marks = await probeOwnerOnlyMarks(outsideQuery(own));
+        const locks = await lockableTables(outsideQuery(own), opts?.lock ?? []);
         return own.transaction(async (tx) => {
           const query = digestQuery(tx);
           // Utility statements first: the SELECT of the session settings fixes the snapshot, after the marks lock.
           await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
           if (postgres) await query(`SET LOCAL statement_timeout = ${READ_TIMEOUT_MS}`);
-          if (marks === 'present_lockable') await lockTables(query, [MARKS_TABLE]);
+          const names = [...(marks === 'present_lockable' ? [MARKS_TABLE] : []), ...locks];
+          if (names.length) await lockTables(query, names);
           await query(DIGEST_SESSION_SETTINGS);
           const inSnapshot = await checkMarksInSnapshot(query, marks);
+          if (opts?.lock && (await lockableTables(query, opts.lock)).join('\n') !== locks.join('\n')) {
+            throw new SnapshotRetry('a table the read selects from changed its privileges after the probe');
+          }
           return fn(tx, query, inSnapshot);
         }, { readOnly: true });
       });

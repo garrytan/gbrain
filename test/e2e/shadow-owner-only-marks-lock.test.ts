@@ -513,7 +513,7 @@ const RACE_MS = 500;
         };
       },
     });
-    const reads: ReadSource = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query, marks) => fn(wrap(tx), query, marks)) };
+    const reads: ReadSource = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0], opts?: Parameters<typeof base.read<T>>[1]) => base.read((tx, query, marks) => fn(wrap(tx), query, marks), opts) };
     const owner = openReadSource(admin, { pauseMs: 0 });
     try { expect((await new Reconciler({ dir, reads: owner, rpc: r.rpc, follower: r.follower }).run('full')).error).toBeUndefined(); } finally { await owner.close(); }
     r.child.tick();
@@ -573,6 +573,30 @@ const RACE_MS = 500;
       await resetLinks();
       await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`).catch(() => undefined);
       await admin.executeRaw(`DROP ROLE IF EXISTS ${grantor}`);
+    }
+  }, 120_000);
+
+  // Fails on the old code: only the marks were locked before the read's snapshot. A policy change on the links committed after the
+  // snapshot and before the rows were planned, the guard read the old permissive policy, the rows came back filtered, and the pass
+  // erased the links the primary keeps. The links are locked before the snapshot now, so the change waits for the read.
+  withAddon('a policy change on the links waits for the interval read and never removes a link', async () => {
+    let run: Awaited<ReturnType<typeof linksPassAsReader>> | undefined;
+    let altered: Promise<unknown> | null = null;
+    try {
+      run = await linksPassAsReader(async () => undefined, async () => {
+        altered = admin.executeRaw(`ALTER POLICY ${READER}_read ON links USING (false)`);
+        altered.catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, RACE_MS));
+      });
+      await altered;
+      expect(altered).not.toBeNull();
+      expect({ error: run.error, repaired: run.repaired, stored: await run.stored(), watermark: run.watermark() })
+        .toMatchObject({ error: undefined, repaired: 0, stored: 2, watermark: { valid: true } });
+      // The change took effect once the read's transaction ended: the login now reads no link.
+      expect((await reader.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM links'))[0]!.n).toBe('0');
+    } finally {
+      await run?.close();
+      await resetLinks();
     }
   }, 120_000);
 

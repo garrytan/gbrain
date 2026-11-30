@@ -45,7 +45,7 @@ import { primaryTables } from './seed-gaps.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from '../core/persistence/worktree-refresh-schema.ts';
 import type { ReadSource } from './read-pool.ts';
 import { marksUnreadableInSnapshot, primaryOwnerOnlyHeld, readMarksGuarded, readSeedRecord, relationRead } from './seed.ts';
-import { readRelationGuarded, relationReadsLimited } from './seed-reads.ts';
+import { readRelationGuarded, relationReadsLimited, relationTables } from './seed-reads.ts';
 import { readEpochRaw } from './evidence-epoch.ts';
 
 export const RECONCILE_INTERVAL_ROWS = 500;
@@ -440,7 +440,7 @@ export class Reconciler {
     unref(this.fullRetry);
   }
 
-  private readonly read: ReadSource['read'] = (fn) => (this.stopped ? Promise.reject(new Error('reconciler stopped')) : this.o.reads.read(fn));
+  private readonly read: ReadSource['read'] = (fn, opts) => (this.stopped ? Promise.reject(new Error('reconciler stopped')) : this.o.reads.read(fn, opts));
 
   private async tick(): Promise<void> {
     try {
@@ -728,9 +728,9 @@ export class Reconciler {
    * Walks one relation interval by interval; returns how many rows the store displaced while rewriting, or null when the
    * relation turned unreadable. Every interval reads its rows in the same statement as the reads-complete test of its
    * tables (`readRelationGuarded`), so a role membership that changes after the pass's check replaces nothing. The marks
-   * check that in their own read too, before their rows, and each read locks them before its snapshot
-   * (`lockOwnerOnlyMarks`), so a policy change waits for the read, and the policy the check reads is the one the rows were
-   * read under.
+   * check that in their own read too, before their rows. Each read locks every table it selects from (`relationTables`, and
+   * the marks) before its snapshot, so a policy change waits for the read, and the policy the check reads is the one the
+   * rows were read under.
    */
   private async relation(
     rp: SeedRelationPlan, read: DigestPlan, validAtStart: boolean, rec: PassRecord,
@@ -782,7 +782,7 @@ export class Reconciler {
       if (!marks) return readRelationGuarded(tx, read, relation, after, size);
       if (await marksUnreadableInSnapshot(query, state)) return null;
       return readMarksGuarded(tx, query, read, after, size);
-    });
+    }, { lock: relationTables(relation) });
     if (rows === null) return null;
     // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.
     const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
