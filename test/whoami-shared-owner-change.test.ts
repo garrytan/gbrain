@@ -7,10 +7,29 @@
  * 2. Fails when: brainShared answers from a holder read whose owner changed before it returned, or retries without
  *    bound.
  * 3. Existing coverage: rust-cli-parity.serial.test.ts (whoami's shared on PGLite and Rust brains at rest).
- * 4. No production seam: brainShared against a scripted two-member engine.
+ * 4. No production seam: brainShared against a scripted two-member engine, then against real PGLite and Rust brains
+ *    whose owner setting is changed from inside the holder read (the Rust cases need `bun run rust:build`).
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { addMember } from '../src/core/access/members.ts';
 import { BRAIN_SHARED_ATTEMPTS, brainShared } from '../src/core/access/serves.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { openRustEngine } from '../src/core/rust-engine.ts';
+import { openRustStore } from '../src/core/rust-engine/store.ts';
+
+const TARGET = detectAddonTarget();
+const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
+  throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+const OWNER_KEY = 'access.owner_member';
 
 /** Two enabled members, alice-example and bob-example; `owners` is what each owner read returns, in order. */
 function scripted(owners: string[], onHolderRead?: (call: number) => void) {
@@ -52,3 +71,79 @@ describe('whoami shared while the owner changes', () => {
     expect(s.reads().holderReads).toBe(BRAIN_SHARED_ATTEMPTS);
   });
 });
+
+const dirs: string[] = [];
+afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
+/** A brain whose only member is alice-example, its owner: not shared. */
+async function brain(kind: 'pglite' | 'rust'): Promise<BrainEngine> {
+  const dir = mkdtempSync(join(tmpdir(), 'whoami-shared-'));
+  dirs.push(dir);
+  const path = join(dir, 'brain');
+  if (kind === 'pglite') {
+    const engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite', database_path: path } as never);
+    await engine.initSchema();
+    await addMember(engine, 'alice-example');
+    await engine.setConfig(OWNER_KEY, 'alice-example');
+    return engine;
+  }
+  const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+  const store = await openRustStore(addon, path);
+  try {
+    await store.brain.insertAccessMember({ id: 'alice-example' });
+  } finally {
+    await store.close();
+  }
+  const engine = openRustEngine({ addon, databasePath: path });
+  await engine.connect({ engine: 'pglite', database_path: path } as never);
+  await engine.setConfig(OWNER_KEY, 'alice-example');
+  return engine;
+}
+
+/** The engine with its holder read wrapped: `during` runs inside the first holder read, before the read itself. */
+function duringHolderRead(engine: BrainEngine, during: () => Promise<void>): BrainEngine {
+  let first = true;
+  return new Proxy(engine, {
+    get(target, prop, receiver) {
+      if (prop !== 'hasNonOwnerAccessHolder') return Reflect.get(target, prop, receiver);
+      return async (owner: string) => {
+        if (first) { first = false; await during(); }
+        return target.hasNonOwnerAccessHolder(owner);
+      };
+    },
+  });
+}
+
+/** The engine with owner reads that alternate between two members forever. */
+function ownerAlwaysChanging(engine: BrainEngine): BrainEngine {
+  let n = 0;
+  return new Proxy(engine, {
+    get(target, prop, receiver) {
+      if (prop !== 'getConfig') return Reflect.get(target, prop, receiver);
+      return async (key: string) => (key === OWNER_KEY ? (n++ % 2 ? 'alice-example' : 'bob-example') : target.getConfig(key));
+    },
+  });
+}
+
+// whoami's own line is `brainShared(ctx.engine).catch(() => null)`, so each check below is what whoami prints.
+for (const kind of ['pglite', 'rust'] as const) {
+  describe.skipIf(kind === 'rust' && !HAVE_ADDON)(`whoami shared on a real ${kind} brain while the owner changes`, () => {
+    test('the owner cleared inside the holder read is read again, and shared is answered for the new owner', async () => {
+      const engine = await brain(kind);
+      try {
+        expect(await brainShared(engine).catch(() => null)).toBe(false);
+        // With no owner, alice-example counts as a holder, so the brain is shared once the owner is cleared.
+        const racing = duringHolderRead(engine, () => engine.setConfig(OWNER_KEY, ''));
+        expect(await brainShared(racing).catch(() => null)).toBe(true);
+      } finally { await engine.disconnect(); }
+    }, 60_000);
+
+    test('an owner that keeps changing makes whoami report null', async () => {
+      const engine = await brain(kind);
+      try {
+        expect(await brainShared(ownerAlwaysChanging(engine)).catch(() => null)).toBeNull();
+      } finally { await engine.disconnect(); }
+    }, 60_000);
+  });
+}
