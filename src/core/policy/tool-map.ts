@@ -23,8 +23,12 @@ export interface ToolMapEntry {
   id: string;
   tools: string[];
   verb: AgentVerb;
-  /** The call is mapped only when the string at `pointer` (in the tool input) matches `regex`. */
-  match?: { pointer: string; regex: string };
+  /**
+   * The call is mapped only when the string at `pointer` (in the tool input) matches: `words` when one shell segment
+   * (split on | ; & and newlines) holds one of the word lists in order, checked in linear time; or an owner's `regex`,
+   * which runs on at most MATCH_SCAN_MAX characters (a longer string counts as mapped, so it never fails open).
+   */
+  match?: { pointer: string; regex?: string; words?: string[][] };
   /** A fixed string the raw hook input must contain for the shell prefilter to start gbrain (required with match). */
   contains?: string;
   amount?: string;
@@ -37,7 +41,7 @@ const SHELL_TOOLS = ['Bash', 'exec', 'shell', 'local_shell'];
 /** The shipped default: gbrain's own irreversible shell deletes, and well-known send, spend and publish MCP tools. */
 export const DEFAULT_TOOL_MAP: readonly ToolMapEntry[] = [
   { id: 'shell-gbrain-purge', tools: SHELL_TOOLS, verb: 'delete', contains: 'gbrain',
-    match: { pointer: '/command', regex: '\\bgbrain\\b[^|;&\\n]*(\\bdelete\\b[^|;&\\n]*--purge\\b|\\bpurge-deleted\\b|\\bjobs\\s+submit\\s+purge\\b)' } },
+    match: { pointer: '/command', words: [['gbrain', 'delete', '--purge'], ['gbrain', 'purge-deleted'], ['gbrain', 'jobs', 'submit', 'purge']] } },
   { id: 'mcp-send', tools: ['mcp__*__send_email', 'mcp__*__send_message', 'mcp__*__gmail_send*', 'mcp__*__*post_message'], verb: 'send' },
   { id: 'mcp-spend', tools: ['mcp__*__create_payment*', 'mcp__*__purchase*', 'mcp__*__checkout*'], verb: 'spend', amount: '/amount', currency: '/currency', merchant: '/merchant' },
   { id: 'mcp-publish', tools: ['mcp__*__publish_post', 'mcp__*__create_tweet', 'mcp__*__post_tweet'], verb: 'publish' },
@@ -46,6 +50,27 @@ export const DEFAULT_TOOL_MAP: readonly ToolMapEntry[] = [
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const GLOB_RE = /^[A-Za-z0-9_.*:-]{1,128}$/;
 const POINTER_RE = /^(\/[^/]{1,64}){1,8}$/;
+const WORD_RE = /^[^\s|;&]{1,64}$/;
+/** The most characters an owner's match regex reads; a longer string counts as mapped. */
+export const MATCH_SCAN_MAX = 8192;
+
+/** One shell word as the words matcher compares it: quotes, a leading path and a trailing =value dropped. */
+const bareWord = (w: string): string => w.replace(/^['"(]+|['")]+$/g, '').replace(/^.*\//, '').split('=')[0]!;
+
+/** Whether one shell segment of `value` holds one of `lists` as words in order (not necessarily adjacent). Linear. */
+function segmentHasWords(value: string, lists: readonly (readonly string[])[]): boolean {
+  for (const segment of value.split(/[|;&\n]/)) {
+    const progress = lists.map(() => 0);
+    for (const raw of segment.split(/\s+/)) {
+      const word = bareWord(raw);
+      for (const [i, list] of lists.entries()) {
+        if (word === list[progress[i]!]) progress[i]!++;
+        if (progress[i] === list.length) return true;
+      }
+    }
+  }
+  return false;
+}
 
 /** The first problem with a map someone wrote, or null. */
 export function toolMapProblem(entries: unknown): string | null {
@@ -62,8 +87,13 @@ export function toolMapProblem(entries: unknown): string | null {
     if (!isAgentVerb(x.verb)) return `${at}: verb is one of ${AGENT_VERBS.join(', ')}`;
     if (x.match !== undefined) {
       const m = x.match as Record<string, unknown> | null;
-      if (!m || typeof m.pointer !== 'string' || !POINTER_RE.test(m.pointer) || typeof m.regex !== 'string' || m.regex.length > 512) return `${at}: match is {"pointer": "/field", "regex": "..."}`;
-      try { new RegExp(m.regex); } catch { return `${at}: match.regex does not compile`; }
+      const words = m?.words;
+      const wordsOk = Array.isArray(words) && words.length > 0 && words.length <= 16 && words.every(w => Array.isArray(w) && w.length > 0 && w.length <= 8 && w.every(s => typeof s === 'string' && WORD_RE.test(s)));
+      if (!m || typeof m.pointer !== 'string' || !POINTER_RE.test(m.pointer) || (m.regex === undefined) === (words === undefined)
+        || (m.regex !== undefined && (typeof m.regex !== 'string' || m.regex.length > 512)) || (words !== undefined && !wordsOk)) {
+        return `${at}: match is {"pointer": "/field", "words": [["word", ...], ...]} or {"pointer": "/field", "regex": "..."}`;
+      }
+      if (typeof m.regex === 'string') try { new RegExp(m.regex); } catch { return `${at}: match.regex does not compile`; }
       if (typeof x.contains !== 'string' || !x.contains || /[\t\n]/.test(x.contains)) return `${at}: an entry with match needs contains (a fixed string its input always contains, such as gbrain)`;
     }
     for (const k of ['amount', 'currency', 'merchant'] as const) if (x[k] !== undefined && (typeof x[k] !== 'string' || !POINTER_RE.test(x[k] as string))) return `${at}: ${k} is a JSON pointer like /amount`;
@@ -137,7 +167,10 @@ export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, in
     if (!entry.tools.some(g => globRegex(g).test(tool))) continue;
     if (entry.match) {
       const value = pointerValue(input, entry.match.pointer);
-      if (typeof value !== 'string' || !new RegExp(entry.match.regex).test(value)) continue;
+      if (typeof value !== 'string') continue;
+      const hit = entry.match.words ? segmentHasWords(value, entry.match.words)
+        : value.length > MATCH_SCAN_MAX || new RegExp(entry.match.regex ?? '(?!)').test(value);
+      if (!hit) continue;
     }
     const merchant = entry.merchant ? pointerValue(input, entry.merchant) : undefined;
     const amount = amountOf(input, entry);

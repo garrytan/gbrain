@@ -25,6 +25,7 @@ import { checkPolicy } from '../src/core/policy/check.ts';
 import type { TerminalProbe } from '../src/core/policy/authority.ts';
 import { HOLD_TTL_MS, getLedgerAction, ledgerReader, logAction, usageLookup } from '../src/core/ledger/store.ts';
 import { hookRequestId, policyHookOnServe } from '../src/core/policy/hook-serve.ts';
+import { DEFAULT_TOOL_MAP, MATCH_SCAN_MAX, matchToolCall, toolMapProblem } from '../src/core/policy/tool-map.ts';
 import { decideFromFile } from '../src/core/policy/hook.ts';
 import { publishServedPolicy, readServedFile, servedMismatch, servedPath } from '../src/core/policy/served.ts';
 import type { PolicyHookRequest } from '../src/core/context/policy-hook-ipc.ts';
@@ -49,6 +50,18 @@ const buy = (merchant: string, amount: number) => ({ amount, currency: 'USD', me
 
 test('log_action takes tool_use_id on the full surface', () => {
   expect(operations.find(o => o.name === 'log_action')!.params).toHaveProperty('tool_use_id');
+});
+
+test('the shipped purge matcher reads a long adversarial command in linear time and still finds the purge', () => {
+  const long = "echo '" + 'gbrain delete '.repeat(800) + "' ; gbrain delete x --purge";
+  const started = performance.now();
+  expect(matchToolCall(DEFAULT_TOOL_MAP, 'Bash', { command: long })?.entry.id).toBe('shell-gbrain-purge');
+  expect(performance.now() - started).toBeLessThan(100);
+  expect(matchToolCall(DEFAULT_TOOL_MAP, 'Bash', { command: '~/.bun/bin/gbrain jobs submit purge' })?.effect.verb).toBe('delete');
+  expect(matchToolCall(DEFAULT_TOOL_MAP, 'Bash', { command: 'gbrain delete x; ls --purge' })).toBeNull();
+  expect(toolMapProblem(DEFAULT_TOOL_MAP)).toBeNull();
+  const owner = [{ id: 'own', tools: ['Bash'], verb: 'delete' as const, contains: 'rm', match: { pointer: '/command', regex: 'rm -rf' } }];
+  expect(matchToolCall(owner, 'Bash', { command: 'x'.repeat(MATCH_SCAN_MAX + 1) })?.entry.id).toBe('own');
 });
 
 for (const kind of testBackends()) describe('policy hook on serve (' + kind + ', repo-less, keyless)', () => {
