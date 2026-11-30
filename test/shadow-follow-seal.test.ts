@@ -21,7 +21,8 @@ import type { ReadSource } from '../src/shadow/read-pool.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
 import { confirmSeal as sealConfirm, quietSince as sealQuietSince, readBasis, sealMark as sealMarkWith } from '../src/shadow/seal.ts';
-import { intervalDigest } from '../src/shadow/follow-digest.ts';
+import { heldConfig, STORE_OPENED_CONFIG } from '../src/shadow/config-held.ts';
+import { intervalDigest, rowDigest, sortKey } from '../src/shadow/follow-digest.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { WRITER_HOOK_TRIGGER, writerHooksManifestPath } from '../src/shadow/writer-hooks.ts';
@@ -462,12 +463,12 @@ describe('every doubt about a seal leaves the watermark invalid', () => {
 });
 
 /**
- * The seal also compares the brain's `config` rows with the copy's. These sources hold no settings, so the stand-in copy
- * answers the digest of no rows (the same as the empty set), and the existing cases keep their meaning.
+ * The seal also compares the brain's `config` rows with the settings the store holds. These sources hold no settings, so
+ * the stand-in store answers the digest of no rows, and the existing cases keep their meaning.
  */
 const noSettings = (async (method: string) => {
-  if (method !== 'relationDigest') throw new Error(`unexpected rpc: ${method}`);
-  return { rows: 0, digest: intervalDigest([]).toString('hex') };
+  if (method !== 'configHeld') throw new Error(`unexpected rpc: ${method}`);
+  return heldConfig({});
 }) as never;
 type SealArgs<F extends (d: never, t: string | null) => unknown> = Omit<Parameters<F>[0], 'rpc'> & { rpc?: unknown };
 const sealMark = (d: SealArgs<typeof sealMarkWith>, token: string | null) => sealMarkWith({ rpc: noSettings, ...d } as never, token);
@@ -475,11 +476,11 @@ const sealMark = (d: SealArgs<typeof sealMarkWith>, token: string | null) => sea
  * `confirmSeal` asks the child for the copy's settings digest inside each check read. The calls these cases pin are the
  * ones about the seal itself, so that question is answered here and never reaches (or is counted by) their rpc.
  */
-const confirmSeal = (d: Parameters<typeof sealConfirm>[0]) => sealConfirm({ ...d, rpc: ((method: string, args?: unknown, ms?: number) => (method === 'relationDigest' ? (noSettings as never as (m: string) => Promise<unknown>)(method) : (d.rpc as never as (m: string, a?: unknown, t?: number) => Promise<unknown>)(method, args, ms))) as never });
+const confirmSeal = (d: Parameters<typeof sealConfirm>[0]) => sealConfirm({ ...d, rpc: ((method: string, args?: unknown, ms?: number) => (method === 'configHeld' ? (noSettings as never as (m: string) => Promise<unknown>)(method) : (d.rpc as never as (m: string, a?: unknown, t?: number) => Promise<unknown>)(method, args, ms))) as never });
 const quietSince = (d: SealArgs<typeof sealQuietSince>, token: string | null) => sealQuietSince({ rpc: noSettings, ...d } as never, token);
 
 type Rows = Record<string, unknown>;
-interface FakeOptions { facts?: Rows | null; act?: Rows | null; rels?: Rows[]; uncovered?: number; tables?: string[]; hooked?: string[]; fail?: boolean; failFrom?: number; hang?: boolean; named?: number[] }
+interface FakeOptions { config?: Array<[key: string, value: string]>; facts?: Rows | null; act?: Rows | null; rels?: Rows[]; uncovered?: number; tables?: string[]; hooked?: string[]; fail?: boolean; failFrom?: number; hang?: boolean; named?: number[] }
 /**
  * A fake Postgres read source: answers the seal's queries by what they ask (server facts, activity, relations), the
  * writer evidence read (five parameters) with `uncovered` roles, and the hook catalog with `hooked` of `tables`.
@@ -493,7 +494,7 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
   const tx = {
     executeRaw: async (q: string, params: unknown[]) => params?.[0] === 'config'
       ? [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }, { name: 'value', type: 'text', category: 'S', collatable: true, generated: false }] // the settings table's columns
-      : q.includes('FROM "config"') ? [] // no settings rows
+      : q.includes('FROM "config"') ? (o.config ?? []).map(([key, value]) => ({ k0: key, c0: key, c1: value })) // the settings rows (none unless given)
       : params?.length === 5
       ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0 }]
       : (params?.[0] === WRITER_HOOK_TRIGGER ? (o.hooked ?? tables) : tables).map((name) => ({ name })),
@@ -1058,5 +1059,84 @@ describe('lostWriteRecorder: a lost write the serving process could not record a
     rec.stop();
     expect(size(dir)).toBeGreaterThan(0);
     expect(rec.pending()).toBeNull();
+  });
+});
+
+/**
+ * The settings check reads what the Rust store holds, not what it was told. The follow child's digest entries record
+ * the rows the reconciler handed the store, whether or not the store holds them now; a store whose settings were changed
+ * or dropped after that (a direct write to the store, a lost apply) still answers the told digest. Each case below
+ * answers the told digest of the database's own rows, so only a check of the held values can refuse it.
+ * Regression it catches: a seal (and a next-start confirmation) over a store whose settings differ from the database's.
+ */
+describe('the settings check compares the settings the store holds', () => {
+  const KEY = [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }];
+  type Setting = [key: string, value: string];
+  /** The told digest: the interval digest of the database's own rows, as the reconciler would have left it. */
+  const told = (rows: Setting[]) => ({ rows: rows.length, digest: intervalDigest(rows.map(([key, value]) => ({ sort: sortKey(KEY, [key]), digest: rowDigest({ key, value }) }))).toString('hex') });
+  /** A real follow child over a store told `db` that holds `held` (no `held`: a store that cannot list its settings). */
+  function childOver(dir: string, db: Setting[], held: Record<string, string> | null): (method: string, args?: Record<string, unknown>) => Promise<unknown> {
+    const st: FollowStore = { ...store(), relationDigest: async (_id, relation) => (relation === 'config' ? told(db) : { rows: 0, digest: '' }), ...(held ? { brain: { getAllConfig: () => ({ ...held }) } as never } : {}) };
+    const lines: Array<Record<string, unknown>> = [];
+    const child = new FollowChild({ dir, store: async () => st, owner: () => true, writeControl: (l) => lines.push(JSON.parse(l)), now: () => 1_000 });
+    let id = 0;
+    return async (method, args = {}) => {
+      const n = ++id;
+      child.handle(rpc(n, method, args));
+      await child.close();
+      const line = lines.find((l) => l.id === n) as { ok: boolean; value?: unknown; error?: { code: string } };
+      if (!line.ok) throw new Error(line.error?.code ?? 'failed');
+      return line.value;
+    };
+  }
+  const check = async (db: Setting[], held: Record<string, string> | null) => {
+    const dir = hooked();
+    const ask = childOver(dir, db, held);
+    return {
+      seal: await sealMarkWith({ dir, reads: fakeReads({ config: db }), postgres: true, rpc: ask } as never, mark),
+      since: await sealQuietSince({ dir, reads: fakeReads({ config: db }), postgres: true, rpc: ask } as never, mark),
+    };
+  };
+  const DB: Setting[] = [['access.owner_member', 'alice'], ['embedding_model', 'model-a']];
+
+  test('control: a store holding the database\'s settings seals, with its own version and the rows its open wrote that the database lacks', async () => {
+    expect(await check(DB, { 'access.owner_member': 'alice', embedding_model: 'model-a', version: '999', 'trust.backfill_completed_at': 'x', 'write_gate.scan_baseline': 'y' }))
+      .toEqual({ seal: { token: mark }, since: { ok: true } });
+  });
+
+  test('a value the store holds that differs from the database\'s refuses (config_differs)', async () => {
+    expect(await check(DB, { 'access.owner_member': 'mallory', embedding_model: 'model-a' }))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a setting the store dropped refuses (config_differs)', async () => {
+    expect(await check(DB, { embedding_model: 'model-a' }))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a setting only the store holds refuses (config_differs)', async () => {
+    expect(await check(DB, { 'access.owner_member': 'alice', embedding_model: 'model-a', 'access.owner_reads_restricted': 'true' }))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a row the store\'s open writes is compared when the database holds it too (config_differs)', async () => {
+    expect(await check([...DB, ['write_gate.scan_baseline', 'db-baseline']], { 'access.owner_member': 'alice', embedding_model: 'model-a', 'write_gate.scan_baseline': 'store-baseline' }))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a store that cannot list its settings refuses (read_failed)', async () => {
+    expect(await check(DB, null)).toEqual({ seal: { refused: 'read_failed' }, since: { ok: false, reason: 'read_failed' } });
+  });
+
+  // The excused rows are the ones a new store's open writes: a row added there and not here would refuse every seal on a
+  // brain whose database lacks it, and a row listed here that the open no longer writes would be excused for nothing.
+  test('the opened rows match the list in rust/crates/gbrain-store/src/seed.rs', () => {
+    const root = join(import.meta.dir, '..', 'rust', 'crates', 'gbrain-store', 'src');
+    const seed = readFileSync(join(root, 'seed.rs'), 'utf8');
+    const block = /let opened_config: Vec<Vec<u8>> = \[([\s\S]*?)\]/.exec(seed)?.[1] ?? '';
+    const baseline = /pub const WRITE_GATE_SCAN_BASELINE_KEY: &str = "([^"]+)";/.exec(readFileSync(join(root, 'lib.rs'), 'utf8'))?.[1];
+    const names = [...block.matchAll(/"([^"]+)"|crate::WRITE_GATE_SCAN_BASELINE_KEY/g)].map((m) => m[1] ?? baseline);
+    expect(names.length).toBeGreaterThan(0);
+    expect(names).toEqual([...STORE_OPENED_CONFIG]);
   });
 });
