@@ -136,7 +136,9 @@ describe('gbrain propose (repo-less PGLite)', () => {
       expect(j.fallback_command).toStartWith('gbrain ');
     }
     expect(JSON.stringify(r)).not.toMatch(/\$\d/);
-    expect(r.jobs.map(j => j.signal)).toEqual([...PROPOSE_SIGNALS]);
+    // The two opening-request and paste signals are planted in test/propose-transcript-signals.test.ts.
+    expect(r.quiet).toEqual(['repeat_task', 'repasted_context']);
+    expect(r.jobs.map(j => j.signal)).toEqual(PROPOSE_SIGNALS.filter(s => !r.quiet.includes(s)));
   });
 
   test('d14: skills are named through the word match with a fixed label and zero provider calls, picker on', async () => {
@@ -235,7 +237,9 @@ describe('gbrain propose (repo-less PGLite)', () => {
       const r = await decide.handler({ engine, remote: false } as never, { signal, decision }) as { verified: boolean };
       expect(r.verified).toBe(true);
       expect(JSON.parse((await engine.getConfig(FIRST_SESSION_KEY))!).proposals[signal].decision).toBe(decision);
-      expect((await proposeJobs(engine, { days: 7, now: NOW, resolver: { home } })).jobs.find(j => j.signal === signal)!.decision).toBe(decision);
+      const job = (await proposeJobs(engine, { days: 7, now: NOW, resolver: { home } })).jobs.find(j => j.signal === signal);
+      if (job) expect(job.decision).toBe(decision);
+      else expect(['repeat_task', 'repasted_context']).toContain(signal);
     }
     const top = await refreshProposalCache(engine, { now: NOW });
     expect(top === null || top === 'not_armed').toBe(true);

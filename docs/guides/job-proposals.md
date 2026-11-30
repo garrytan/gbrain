@@ -32,6 +32,14 @@ gbrain config set propose.minutes_per_unit.<signal> <minutes>; see dollars with 
 | `meeting_prep` | Meetings with the same title at least twice in the window, at least once in the next 7 days, and no prep page (no note whose title contains it, and no non-meeting page linking to it) | calendar pages |
 | `repeat_question` | A question you asked in two different agents (for example Claude Code and Codex) | the [conversation archive](conversation-archive.md) |
 | `bulk_senders` | Senders of three or more threads, or of promotions, social or forum mail, that you have never written to (a thread listing several of them counts once) | email pages |
+| `repeat_task` | The same opening request (its first sentence, at least 4 words, not a question) in three or more conversations | the conversation archive |
+| `repasted_context` | The same pasted block of 200 or more characters in two or more conversations (Claude Code marks pastes; other agents' sessions have none to find) | the conversation archive |
+
+The three conversation signals share one bounded read of the archive and count conversations, not day pages: a
+conversation that runs over several days counts once. They read only your own messages, skip slash commands and the
+harness's own bookkeeping, and compare words or pasted text without saving any of it. A conversation that began before
+the window opens with its first message inside it. The sentences for `repeat_task` and `repasted_context` also say how
+many conversations were read.
 
 `--days N` (1 to 90, default 7) sets how far back it looks. Calendar series are counted over four times that window
 and the days ahead. Each detector reads a bounded number of rows. The sentences carry counts only: never a name, a
@@ -50,6 +58,8 @@ printed with every job so you can check and change them:
 | `meeting_prep` | 8 per meeting | the meetings in the series in the next 7 days |
 | `bulk_senders` | 0.25 per thread | per week: bulk threads a week, from the window |
 | `repeat_question` | 3 per repeat | per week: repeats beyond the first, from the window |
+| `repeat_task` | 5 per repeat | per week: conversations beyond the first that opened with the same request |
+| `repasted_context` | 2 per repeat | per week: conversations beyond the first that got the same paste |
 
 Jobs are ranked by minutes in the next 7 days (a one-time backlog counts once, a weekly rate one week). Minutes are
 rounded down (under 5, to the minute; from 5 up, to a multiple of 5). Jobs overlap, so nothing adds them up.
@@ -129,7 +139,7 @@ the CLI exits 1 and MCP returns `propose_answer_unverified`; run `gbrain propose
   when one of the loops the job counted on it closed as done (a mute, a drop or an expiry does not count, and neither
   does a newer loop on the same page; a job accepted before loops were stored counts any of the page's loops). For
   `meeting_prep`, a meeting counts when a page linking to it was created after you accepted and before the meeting
-  started (a note written afterwards is a recap, not prep; a meeting whose start is not a real date is skipped). `bulk_senders` and `repeat_question` say "not measured" rather
+  started (a note written afterwards is a recap, not prep; a meeting whose start is not a real date is skipped). `bulk_senders`, `repeat_question`, `repeat_task` and `repasted_context` say "not measured" rather
   than 0. A read that fails says "unavailable", never 0.
 - **Logged**: actions agents logged to the [action ledger](action-ledger.md) with approval rule `propose:<signal>`
   ("at least N" when the ledger read hit its bound).

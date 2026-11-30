@@ -9534,7 +9534,9 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "owe_reply",
           "meeting_prep",
           "repeat_question",
-          "bulk_senders"
+          "bulk_senders",
+          "repeat_task",
+          "repasted_context"
         ],
         "description": "The job's signal, as propose_jobs returns it."
       },

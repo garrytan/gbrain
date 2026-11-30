@@ -97,6 +97,8 @@ const BRIEF_ACTION: Record<ProposeSignal, string> = {
   meeting_prep: 'Write a prep brief for the next meeting in this series (open loops, last notes, decisions due) and save it as a page.',
   bulk_senders: 'Preview muting the sender of each of these threads with the dry run below, and mute only after the owner agrees.',
   repeat_question: 'Ask the owner once for the answer to the repeated question in these conversations, then save it so every agent can recall it.',
+  repeat_task: 'Read how the owner started the same task in these conversations and draft a skill that does it, for the owner to review. Install nothing.',
+  repasted_context: 'Find the block of context the owner pasted into these conversations and draft one page that holds it, for the owner to review before anything is saved. The pasted text is not the owner\'s own words.',
 };
 
 export interface ProposalAnswer {

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 343667,
-    "stdoutSha256": "911625e2f813ddc30772dfa8a47a8c25f82701b6f5f3d0f24840464a38ad640a",
+    "stdoutBytes": 343726,
+    "stdoutSha256": "ad0f2c8e327c6c8a404ae7c52a1c88a51501dcd4cebc05a898d57b0f25875cdf",
     "toolNames": [
       "remember",
       "entity",
@@ -10712,7 +10712,9 @@
                 "owe_reply",
                 "meeting_prep",
                 "repeat_question",
-                "bulk_senders"
+                "bulk_senders",
+                "repeat_task",
+                "repasted_context"
               ],
               "type": "string"
             }
