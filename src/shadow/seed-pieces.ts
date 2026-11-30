@@ -1105,7 +1105,7 @@ class PieceRunner {
   private writeIntent(relation: string, call: number, rel: SeedProgressRelation, rows: KeysetRow[], digests: SeedDigest[]): void {
     this.progress.intent = {
       relation, call, cursor_before: rel.cursor, first_sort: digests[0]!.sort,
-      last_key: [...rows[rows.length - 1]!.key], rows: rows.length, at: this.now().toISOString(),
+      rows: rows.length, last_key: [...rows[rows.length - 1]!.key], at: this.now().toISOString(),
     };
     this.checkpoint('intent');
   }
