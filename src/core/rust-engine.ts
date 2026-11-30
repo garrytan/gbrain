@@ -31,6 +31,7 @@ import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-eng
 import { mapStoreError } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
+import { withSeededStore } from './rust-engine/seeded-store.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
 import { RECEIPT_STOP_OWNERS } from './rust-engine/receipt-stops.ts';
 import { QUESTION_STOP_OWNERS } from './rust-engine/question-stops.ts';
@@ -97,6 +98,12 @@ export interface OpenRustEngineOptions {
    * with `brain_missing`. Unset or true creates a missing store, as an embedded open or a seed does.
    */
   createStore?: boolean;
+  /**
+   * True: the store is a shadow seed's copy of a primary brain, which lacks the tables the seed leaves behind
+   * (rust/docs/store/seed.md), so the members that would read them refuse by name (rust-engine/seeded-store.ts). The
+   * shadow child and the shadow replay set it. Unset for a store that holds its brain.
+   */
+  seeded?: boolean;
 }
 
 /**
@@ -260,7 +267,11 @@ export class RustEngine implements BrainEngine {
     this.databasePath = opts.databasePath;
     this._ownerWaitMs = opts.ownerWaitMs;
     this._createStore = opts.createStore !== false;
+    this.seeded = opts.seeded === true;
   }
+
+  /** `OpenRustEngineOptions.seeded`. */
+  readonly seeded: boolean;
 
   /** `OpenRustEngineOptions.createStore`. */
   private readonly _createStore: boolean;
@@ -867,7 +878,8 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
       // On a transaction-bound clone the call keeps its order with the clone's nested transactions (clone-calls.ts).
       const run = () => runServedCall(this, member, async () => {
         const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
-        return this._runAdmitted(member, () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, store.brain, ...args));
+        const call = () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, store.brain, ...args);
+        return this._runAdmitted(member, this.seeded ? () => withSeededStore(call) : call);
       });
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
       return !this._txScope && (member === 'transaction' || member === 'transactionDirect')

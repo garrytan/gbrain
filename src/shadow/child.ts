@@ -220,7 +220,7 @@ async function openRustStore(
   let engine: ShadowEngine | null = null;
   let openTimedOut = false;
   try {
-    const open = deps.openEngine ?? ((addon, store) => openRustEngine({ addon, databasePath: store }) as unknown as ShadowEngine);
+    const open = deps.openEngine ?? ((addon, store) => openRustEngine({ addon, databasePath: store, seeded: true }) as unknown as ShadowEngine);
     const storePath = join(shadowDir, 'store');
     engine = open(load.addon, storePath);
     // A connect that never returns would keep the exit deadline (armed after input ends) from ever starting; a child with a deadline gives up on it.
