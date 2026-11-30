@@ -27,6 +27,7 @@ import { DIGEST_SESSION_SETTINGS, digestQuery, primaryKey, quoteIdent, type Dige
 import type { SeedDigest, SeedEntry, SeedFollowResult, SeedImportResult, SeedIntervalDigest, SeedPlan, SeedRow } from '../core/rust-engine/store.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
+import { lockOwnerOnlyMarks } from './read-pool.ts';
 import { primaryTables } from './seed-gaps.ts';
 import { nextGeneration } from './follower.ts';
 import {
@@ -35,7 +36,7 @@ import {
   type SeedProgressRelation, type SeedProgressSummary,
 } from './seed-progress.ts';
 import {
-  DEFAULT_SEED_BATCH_ROWS, DEFAULT_SEED_BUDGET_MS, SEED_RECORD_VERSION, relationRead, seedRecordPath,
+  DEFAULT_SEED_BATCH_ROWS, DEFAULT_SEED_BUDGET_MS, SEED_RECORD_VERSION, ownerOnlyMarksUnreadable, primaryOwnerOnlyHeld, relationRead, seedRecordPath,
   type SeedRecord, type SeedRelationRecord, type SeedTarget,
 } from './seed.ts';
 
@@ -113,7 +114,7 @@ export interface PieceTarget extends SeedTarget {
 export type SeedStopCode =
   | 'seed_budget' | 'seed_interrupted' | 'seed_connection_lost' | 'seed_piece_timeout' | 'seed_import_failed'
   | 'seed_progress_corrupt' | 'seed_progress_mismatch' | 'seed_progress_orphan' | 'seed_count_unknown'
-  | 'seed_disk_short' | 'seed_disk_unknown' | 'seed_checkpoint_failed' | 'seed_partial' | 'seed_busy';
+  | 'seed_disk_short' | 'seed_disk_unknown' | 'seed_checkpoint_failed' | 'seed_partial' | 'seed_busy' | 'seed_marks_unreadable';
 
 /** A typed stop of the piece seed. `detail` holds only safe values (names, counts, codes, times); never row values. */
 export class SeedStop extends Error {
@@ -281,6 +282,8 @@ interface Preflight {
   compat: string;
   identity: SeedPrimaryIdentity;
   gapTables: string[];
+  /** The primary's owner-only held flag (a catalog comment no row shows) when the preflight read it. */
+  held: boolean;
 }
 
 function compatDescriptor(addonBuild: string, plan: SeedPlan, reads: Map<string, RelationRead>): string {
@@ -367,7 +370,9 @@ class PieceRunner {
               ? 'A source was added while the seed ran. Ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store; nothing in the brain changes).'
               : code === 'seed_import_failed'
                 ? `Check the shadow store's disk and health (gbrain engine shadow status), then ${SEED_RESUME_STEP}.`
-                : `${SEED_RESUME_STEP}.`;
+                : code === 'seed_marks_unreadable'
+                  ? `Use a brain database login that reads every owner-only mark (one row-level security does not limit), then ${SEED_RESUME_STEP}.`
+                  : `${SEED_RESUME_STEP}.`;
     return new SeedStop(code, message, fix, detail, reason, this.progress ? summarizeProgress(this.progress) : undefined);
   }
 
@@ -407,6 +412,12 @@ class PieceRunner {
           const [row] = await tx.executeRaw<{ pid?: number | string; xs?: string }>(`SELECT ${settings.join(', ')}${pg ? `, pg_backend_pid() AS pid, ${SEED_XACT_START_SQL} AS xs` : ''}`);
           if (pg && row?.pid !== undefined && row.xs) seen.backend = { pid: Number(row.pid), xs: row.xs };
           await tx.executeRaw(DIGEST_SESSION_SETTINGS);
+          // A piece of the marks locks them before its read (read-pool.ts lockOwnerOnlyMarks: a row-level security policy
+          // cannot change under the read) and refuses a login that cannot read every mark.
+          if (relation === 'owner_only_marks' && this.pre?.tables.has('owner_only_marks')) {
+            await lockOwnerOnlyMarks(digestQuery(tx));
+            if (await ownerOnlyMarksUnreadable(digestQuery(tx))) throw this.marksUnreadable(phase);
+          }
           // On Postgres every statement of the piece carries the deadline signal, so the driver fences it and a deadline
           // cancel is confirmed (the shrink path) instead of ending as an unconfirmed cancel.
           const piece = pg ? fencedTx(tx, signal) : tx;
@@ -496,6 +507,8 @@ class PieceRunner {
     this.plan = await this.target.seedPlan();
     await this.preflight();
     const resumed = await this.loadOrStart();
+    // The held flag is copied before any row (and on every resume): an addon that cannot hold refuses here.
+    if (this.pre.held) await this.target.holdOwnerOnly(this.progress.seed_id);
     await this.settleIntent();
     if (resumed) await this.checkStoreSuffix();
     this.progress.copy.runs.push({ started_at: this.now().toISOString(), ended_at: null, rows: 0, stop: null });
@@ -504,6 +517,7 @@ class PieceRunner {
       for (const { relation } of this.plan.relations) await this.copyRelation(relation);
       await this.countAll();
       await this.bindingCheck();
+      await this.ownerOnlyCheck();
       // The checks above can take a while; a Ctrl-C that arrived during them must not end as a published seed.
       if (this.opts.signal?.aborted) throw this.stop('seed_interrupted', 'the seed stopped on Ctrl-C before it published seed.json', { phase: 'publishing', relation: null });
       const record = this.record();
@@ -539,6 +553,21 @@ class PieceRunner {
       { errno: safeCode(e), phase: reason }, reason, this.progress ? summarizeProgress(this.progress) : undefined);
   }
 
+  private marksUnreadable(phase: string): SeedStop {
+    return this.stop('seed_marks_unreadable', 'row-level security limits what this login reads of owner_only_marks, so a seed would copy only some of them; seed.json was not written',
+      { phase, relation: 'owner_only_marks' }, 'owner_only_marks_unreadable');
+  }
+
+  /**
+   * Before seed.json: the login still reads every mark, and a held flag set while the seed copied is held by the store
+   * too (the pieces are not one snapshot; a flag once held stays held).
+   */
+  private async ownerOnlyCheck(): Promise<void> {
+    const r = await this.piece('owner_only_marks', 'checking', async tx => ({ held: await primaryOwnerOnlyHeld(digestQuery(tx)) }));
+    if (!r.ok) throw this.stop('seed_piece_timeout', 'the owner-only check before seed.json did not finish inside the piece cap', { phase: 'publishing', code: r.code }, 'preflight');
+    if (r.value.held) await this.target.holdOwnerOnly(this.progress.seed_id);
+  }
+
   private async preflight(): Promise<void> {
     const plan = this.plan;
     const piece = await this.piece('preflight', 'checking', async tx => {
@@ -552,18 +581,22 @@ class PieceRunner {
         reads.set(relation, { relation, read, digested: sortKeyUnsupported(read.key) === null });
       }
       const [db] = await query('SELECT oid::text AS oid, current_schema()::text AS schema FROM pg_database WHERE datname = current_database()');
+      const unreadable = await ownerOnlyMarksUnreadable(query);
+      const held = await primaryOwnerOnlyHeld(query);
       const covered = new Set<string>([
         ...plan.relations.map(r => r.relation), ...plan.carried.map(([t]) => t), ...plan.not_copied.map(n => n.table),
       ]);
       // belief_* first: those rows block the swap.
       const gapCandidates = [...tables].filter(t => !covered.has(t)).sort((x, y) => Number(!x.startsWith('belief_')) - Number(!y.startsWith('belief_')) || (x < y ? -1 : x > y ? 1 : 0));
       return {
-        serverVersion: Number(v?.server_version_num ?? 0), tables, reads, gapCandidates,
+        serverVersion: Number(v?.server_version_num ?? 0), tables, reads, gapCandidates, unreadable, held,
         oid: db?.oid == null ? null : String(db.oid), schema: db?.schema == null ? null : String(db.schema),
       };
     });
     if (!piece.ok) throw this.stop('seed_piece_timeout', 'the seed preflight (catalog reads) did not finish inside the piece cap', { phase: 'preflight', code: piece.code }, 'preflight');
-    const { serverVersion, tables, reads, oid, schema, gapCandidates } = piece.value;
+    const { serverVersion, tables, reads, oid, schema, gapCandidates, unreadable, held } = piece.value;
+    // Before anything is written: a login whose reads of the marks row-level security limits would copy only some.
+    if (unreadable) throw this.marksUnreadable('preflight');
     for (const r of reads.values()) {
       if (!r.digested) {
         throw new SeedStop('seed_import_failed', `${r.relation} has a key the store's digest entries cannot sort, so a piece seed cannot prove where it stopped; nothing was copied`,
@@ -591,7 +624,7 @@ class PieceRunner {
       else if (r.value === true || r.value === 't') gapTables.push(t);
     }
     this.pre = {
-      serverVersion, tables, reads, gapTables,
+      serverVersion, tables, reads, gapTables, held,
       compat: compatDescriptor(this.opts.addonBuild, plan, reads),
       identity: { brain: this.opts.brain, system_identifier: systemIdentifier, database_oid: oid, schema, timeline },
     };

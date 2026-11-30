@@ -6395,6 +6395,16 @@ Reasons: `store_error`, `missing_parent_source`, `split_limit`, `row_too_large`.
 |---|---|---|---|---|---|---|
 | The shadow seed was interrupted (Ctrl-C or SIGTERM) and stopped at its last checkpoint; an import call in flight was given 30 seconds to finish. | A second Ctrl-C, or the grace running out, exits at once; the next run settles that import call through the store receipt, so nothing is stored twice. | Run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 130 | yes |
 
+### seed_marks_unreadable
+
+<a id="seed_marks_unreadable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Row-level security limits what the shadow seed's brain database login reads of owner_only_marks, so the seed stopped and did not write seed.json; a store seeded so would read rows the brain hides. | The seed checks this before it writes anything, in every piece that reads the marks, and again before seed.json, so a policy that takes effect while it copies is seen too. | Seed with a login that reads every owner-only mark, then run gbrain engine shadow seed again: it resumes from the last checkpoint. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `owner_only_marks_unreadable`.
+
 ### seed_partial
 
 <a id="seed_partial"></a>
