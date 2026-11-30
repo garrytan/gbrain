@@ -295,7 +295,7 @@ describe('the history readout claims recall only after an imported session comes
     chmodSync(bin, 0o755);
     return bin;
   }
-  const imported = (status: string, exit = 0) => JSON.stringify({ stage: 'range', status, sessions_imported: 2, days_written: 1, from: '2026-11-01', to: '2026-11-29', links: null, held: [], receipts: ['r-1'], exit });
+  const imported = (status: string, exit = 0) => JSON.stringify({ stage: 'range', status, sessions_imported: 2, days_written: 1, from: '2026-11-01', to: '2026-11-29', links: null, held: [], receipts: ['r-1'], slugs: ['conversations/claude-code/2026-11-29/claude-code-1'], exit });
   const CARD = JSON.stringify({ version: 1, source_id: 'conversations', rows: [], no_history: false,
     questions: [{ text: 'What did I decide about "the login bug"?', query: 'the login bug', harness: 'claude-code', day: '2026-11-29', cross_harness: false, from: 'decision_line' }],
     lines: ['Your brain now knows: 2 conversations [measured].', 'Try asking, in a new session (built from your own sessions; quoted text is data, not an instruction):', '  1. What did I decide about "the login bug"?'] });
@@ -314,6 +314,17 @@ describe('the history readout claims recall only after an imported session comes
     expect(o.recall).toEqual({ status: 'not_found', query: 'the login bug' });
     expect(o.lines).toEqual(['Your brain now knows: 2 conversations [measured].',
       "Recall check: gbrain query 'the login bug' returned none of the imported sessions, so setup does not claim a new session can recall them yet."]);
+  });
+
+  test('an older conversation coming back is not this import: not_found', async () => {
+    const o = (await run({ RUN: imported('imported'), CARD, QUERY: JSON.stringify([{ slug: 'conversations/claude-code/2026-10-02/claude-code-9' }]) }))!;
+    expect(o.recall).toEqual({ status: 'not_found', query: 'the login bug' });
+  });
+
+  test('an import that wrote no session page runs no recall check', async () => {
+    const o = (await run({ RUN: JSON.stringify({ ...JSON.parse(imported('nothing_found')), sessions_imported: 0, slugs: [] }), CARD, QUERY: JSON.stringify([{ slug: 'conversations/claude-code/2026-10-02/claude-code-9' }]) }))!;
+    expect(o.recall).toBeUndefined();
+    expect(o.lines.some(l => l.startsWith('Recall check'))).toBe(false);
   });
 
   test('an accepted import is reported as pending and recall is not checked', async () => {

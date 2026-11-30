@@ -109,6 +109,7 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
     return { ...o, status: 'deferred', reason: 'live_serve', lines: ['History import: deferred, because a running gbrain server holds this brain. Once it stops, run ' + shellQuote(resume)] };
   }
   let deadline = Date.now() + (ctx.budgetMs ?? HISTORY_BUDGET_MS);
+  const importedSlugs = new Set<string>();
   const interactive = ctx.interactive ?? (!ctx.json && isInteractive());
   const dirArgs = flags.historyDir ? ['--dir', flags.historyDir] : [];
   const fail = (c: { code: string; message: string }): HistoryOutcome => ({ ...o, status: 'failed', error: { code: c.code, message: c.message }, exit: explicit ? 1 : 0, lines: [...o.lines, 'History import failed (' + c.code + '): ' + c.message] });
@@ -122,6 +123,7 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
     if (r.doc.resume) r.doc.resume.argv = [...ctx.setupArgv, ...r.doc.resume.argv.slice(3), ...choices];
     o.stages.push(summary(r.doc));
     o.sessions_imported += r.doc.sessions_imported ?? 0;
+    for (const slug of r.doc.slugs ?? []) importedSlugs.add(slug);
     o.status = r.doc.status;
     if (r.doc.exit === 10) o.exit = 10;
     if (r.doc.status === 'partial' && r.doc.resume) o.lines.push('History import stopped at its time budget; the rest waits: ' + shellQuote(r.doc.resume.argv));
@@ -179,7 +181,7 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
       o.no_history = card.doc.no_history === true;
       const lines = card.doc.lines as string[] ?? [];
       const query = (card.doc.questions as Array<{ query?: string }> ?? []).find(q => q.query)?.query;
-      if (query && o.status !== 'accepted') o.recall = recallCheck(ctx.launcher, query, deadline);
+      if (query && o.status !== 'accepted' && importedSlugs.size) o.recall = recallCheck(ctx.launcher, query, importedSlugs, deadline);
       o.lines.unshift(...(!o.recall ? lines : o.recall.status === 'passed'
         ? [lines[0]!, 'Recall check: passed: ' + shellQuote(['gbrain', 'query', query!]) + ' returned ' + o.recall.slug + ', a session this import added.', ...lines.slice(1)]
         : [lines[0]!, 'Recall check: ' + shellQuote(['gbrain', 'query', query!]) + (o.recall.status === 'failed' ? ' failed' : ' returned none of the imported sessions')
@@ -189,11 +191,11 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
   return o;
 }
 
-function recallCheck(launcher: string, query: string, deadline: number): HistoryRecall {
+function recallCheck(launcher: string, query: string, imported: Set<string>, deadline: number): HistoryRecall {
   const run = bunSpawnSync([launcher, '--brain', 'host', 'query', query, '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: process.env, timeout: Math.max(0, deadline - Date.now()) + CHILD_GRACE_MS });
   let hits: Array<{ slug?: string }> = [];
   try { const doc = JSON.parse(run.stdout?.toString() ?? ''); hits = Array.isArray(doc) ? doc : doc.results ?? []; } catch { /* no hits */ }
-  const slug = hits.map(hit => hit.slug).find(s => typeof s === 'string' && s.startsWith('conversations/'));
+  const slug = hits.map(hit => hit.slug).find(s => typeof s === 'string' && imported.has(s));
   return slug ? { status: 'passed', query, slug } : { status: run.exitCode === 0 ? 'not_found' : 'failed', query };
 }
 
