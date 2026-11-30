@@ -226,7 +226,7 @@ fn a_guarded_admission_whose_guard_answers_true_stops_at_a_held_key_at_once() {
     seed.commit().unwrap();
     let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
     let mut w = kv.begin_write().unwrap();
-    w.set_key_wait_guard(std::sync::Arc::new(|| true));
+    w.set_key_wait_guard(std::sync::Arc::new(|| true), None);
     let start = std::time::Instant::now();
     // A wait would end only at this deadline, 5 s on.
     let err =
@@ -252,7 +252,10 @@ fn a_guarded_admission_wait_stops_once_its_guard_turns_true() {
     let flag = std::sync::Arc::new(AtomicBool::new(false));
     let mut w = kv.begin_write().unwrap();
     let seen = flag.clone();
-    w.set_key_wait_guard(std::sync::Arc::new(move || seen.load(Ordering::SeqCst)));
+    w.set_key_wait_guard(
+        std::sync::Arc::new(move || seen.load(Ordering::SeqCst)),
+        None,
+    );
     let start = std::time::Instant::now();
     std::thread::scope(|sc| {
         sc.spawn(|| {
@@ -389,17 +392,21 @@ fn a_key_freed_after_the_deadline_does_not_let_the_admission_go_on() {
         let (kv, calls) = (&kv, calls.clone());
         let admission = sc.spawn(move || {
             let mut w = kv.begin_write().unwrap();
-            w.set_key_wait_guard(std::sync::Arc::new(move || {
-                // The first ask comes before the wait; the second during it.
-                if calls.fetch_add(1, Ordering::SeqCst) == 1 {
-                    std::thread::sleep(
-                        deadline + std::time::Duration::from_millis(20) - std::time::Instant::now(),
-                    );
-                    free_it.lock().unwrap().send(()).unwrap();
-                    freed_ack.lock().unwrap().recv().unwrap();
-                }
-                false
-            }));
+            w.set_key_wait_guard(
+                std::sync::Arc::new(move || {
+                    // The first ask comes before the wait; the second during it.
+                    if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                        std::thread::sleep(
+                            deadline + std::time::Duration::from_millis(20)
+                                - std::time::Instant::now(),
+                        );
+                        free_it.lock().unwrap().send(()).unwrap();
+                        freed_ack.lock().unwrap().recv().unwrap();
+                    }
+                    false
+                }),
+                None,
+            );
             crate::call_context::with_deadline(Some(deadline), || w.counter_below(COUNT, 64))
         });
         freed_rx.recv().unwrap();
@@ -438,4 +445,26 @@ fn an_admission_does_not_pass_a_waiter_in_line_for_a_free_key() {
     }
     let mut after = kv.begin_write().unwrap();
     assert_eq!(after.counter_below(COUNT, 64).unwrap(), None);
+}
+
+/// The deadline given with the wait guard (the transaction's) ends an admission wait as the call's
+/// does: `write_conflict` on the key while the holder stays open.
+#[test]
+fn the_wait_guard_deadline_ends_an_admission_wait() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    let mut w = kv.begin_write().unwrap();
+    let start = std::time::Instant::now();
+    w.set_key_wait_guard(
+        std::sync::Arc::new(|| false),
+        Some(start + std::time::Duration::from_millis(100)),
+    );
+    let err = w.counter_below(COUNT, 64).unwrap_err();
+    assert_eq!(err.code, WRITE_CONFLICT);
+    assert_eq!(conflict_key(&err).as_deref(), Some(COUNT));
+    assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    drop(holder);
 }

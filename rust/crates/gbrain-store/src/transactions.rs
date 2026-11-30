@@ -1483,7 +1483,10 @@ impl Store {
             // write holds stops with `write_conflict` once another transaction waits for one of
             // them, so the two never wait for each other (`occ_kv.rs`, `counter_below`).
             let flights = self.flights.clone();
-            base.set_key_wait_guard(Arc::new(move || flights.someone_waits_on(owner)));
+            base.set_key_wait_guard(
+                Arc::new(move || flights.someone_waits_on(owner)),
+                options.deadline,
+            );
         }
         let tx = Arc::new(OpenTransaction {
             state: Mutex::new(State {

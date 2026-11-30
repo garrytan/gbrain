@@ -134,10 +134,11 @@ pub trait KvWrite: KvRead + Send {
     /// transaction holds asks `give_up` before and during the wait, and ends `write_conflict` as
     /// soon as it answers true. An optimistic explicit transaction sets it on its base
     /// (`transactions.rs`): it may hold page keys, and `give_up` answers true once another
-    /// transaction waits for one of them, so a wait never closes a cycle. A store that holds its
-    /// writer never waits, so the default does nothing.
-    fn set_key_wait_guard(&mut self, give_up: KeyWaitGuard) {
-        let _ = give_up;
+    /// transaction waits for one of them, so a wait never closes a cycle. `deadline` is the
+    /// transaction's own deadline: the wait also ends at it (or at the call's, whichever is
+    /// first). A store that holds its writer never waits, so the default does nothing.
+    fn set_key_wait_guard(&mut self, give_up: KeyWaitGuard, deadline: Option<std::time::Instant>) {
+        let _ = (give_up, deadline);
     }
 
     /// Admission check on a counter: `None` when the counter is below `cap` (and the write may

@@ -235,8 +235,12 @@ impl KvWrite for IndexingWriter<'_> {
         self.inner.add_u64_be(key, delta)
     }
 
-    fn set_key_wait_guard(&mut self, give_up: crate::kv::KeyWaitGuard) {
-        self.inner.set_key_wait_guard(give_up);
+    fn set_key_wait_guard(
+        &mut self,
+        give_up: crate::kv::KeyWaitGuard,
+        deadline: Option<std::time::Instant>,
+    ) {
+        self.inner.set_key_wait_guard(give_up, deadline);
     }
 
     fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<()> {

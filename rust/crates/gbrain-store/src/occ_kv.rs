@@ -309,6 +309,10 @@ struct KeyLocks {
     released: Condvar,
     /// How many keys are held, so a read can skip the mutex when none are.
     count: AtomicUsize,
+    /// Held keys plus owners waiting in some key's line, so an admission skips the mutex only
+    /// when no key is busy. A handoff adds the new holder before it removes the waiter, so a key
+    /// just released stays busy until its first waiter has taken it.
+    busy: AtomicUsize,
     next_owner: AtomicU64,
 }
 
@@ -331,14 +335,18 @@ impl KeyTable {
                 .is_none_or(|q| q.front().is_none_or(|o| *o == owner))
     }
 
-    /// Takes `owner` out of `key`'s queue.
-    fn leave(&mut self, key: &[u8], owner: u64) {
-        if let Some(q) = self.queued.get_mut(key) {
-            q.retain(|o| *o != owner);
-            if q.is_empty() {
-                self.queued.remove(key);
-            }
+    /// Takes `owner` out of `key`'s queue; true when it was there.
+    fn leave_if_queued(&mut self, key: &[u8], owner: u64) -> bool {
+        let Some(q) = self.queued.get_mut(key) else {
+            return false;
+        };
+        let before = q.len();
+        q.retain(|o| *o != owner);
+        let left = q.len() < before;
+        if q.is_empty() {
+            self.queued.remove(key);
         }
+        left
     }
 }
 
@@ -407,9 +415,9 @@ impl KeyLocks {
                         }
                     };
                 }
-                self.leave_line(&mut table, key, owner);
                 // A key freed just as the deadline passed is not taken after it; the next waiter is.
                 if deadline.is_some_and(|at| Instant::now() >= at) {
+                    self.leave_line(&mut table, key, owner);
                     drop(table);
                     self.released.notify_all();
                     drop(guard);
@@ -418,6 +426,9 @@ impl KeyLocks {
             }
             table.held.insert(key.clone(), owner);
             self.count.fetch_add(1, Ordering::Release);
+            self.busy.fetch_add(1, Ordering::Release);
+            // Taken: out of the line only now, so the key never looks free in between.
+            self.leave_line(&mut table, key, owner);
             guard.keys.push(key.clone());
         }
         drop(table);
@@ -435,7 +446,7 @@ impl KeyLocks {
         deadline: Option<Instant>,
         give_up: Option<&(dyn Fn() -> bool + Send + Sync)>,
     ) -> Result<bool> {
-        if self.count.load(Ordering::Acquire) == 0 {
+        if self.busy.load(Ordering::Acquire) == 0 {
             return Ok(false);
         }
         let mut table = self.table.lock().unwrap_or_else(|p| p.into_inner());
@@ -473,6 +484,10 @@ impl KeyLocks {
                 table = self.table.lock().unwrap_or_else(|p| p.into_inner());
             }
         }
+        // A key freed just as the deadline passed does not let the admission go on after it.
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            return Err(key_wait_timeout());
+        }
         Ok(true)
     }
 
@@ -483,11 +498,14 @@ impl KeyLocks {
             .entry(key.to_vec())
             .or_default()
             .push_back(owner);
+        self.busy.fetch_add(1, Ordering::Release);
     }
 
     /// Takes `owner` out of `key`'s line, if it is there.
     fn leave_line(&self, table: &mut KeyTable, key: &[u8], owner: u64) {
-        table.leave(key, owner);
+        if table.leave_if_queued(key, owner) {
+            self.busy.fetch_sub(1, Ordering::Release);
+        }
     }
 
     /// True when some retried transaction holds `key`.
@@ -513,6 +531,7 @@ impl Drop for LockGuard {
             if table.held.get(key) == Some(&self.owner) {
                 table.held.remove(key);
                 self.locks.count.fetch_sub(1, Ordering::Release);
+                self.locks.busy.fetch_sub(1, Ordering::Release);
             }
         }
         drop(table);
@@ -1264,6 +1283,7 @@ impl OccKv {
             locks,
             exclusive,
             wait_guard: None,
+            wait_deadline: None,
             taken: Vec::new(),
         }))
     }
@@ -1391,6 +1411,8 @@ struct OccTxn {
     /// Set by `set_key_wait_guard`: an admission wait ends `write_conflict` once it answers true
     /// (see `wait_lock`).
     wait_guard: Option<KeyWaitGuard>,
+    /// Set by `set_key_wait_guard`: the transaction's deadline, which also ends an admission wait.
+    wait_deadline: Option<Instant>,
     /// The id ranges `allocate` handed out, oldest first: a commit refused with `write_conflict`
     /// gives them back (`Shared::give_back`) unless `take_id_ranges` took them out first.
     taken: Vec<IdRange>,
@@ -1415,8 +1437,8 @@ impl OccTxn {
     /// an exclusive write, never waits (see `check_lock`). One with a wait guard (an optimistic
     /// explicit transaction, which may hold page keys) stops at a held key as `check_lock` does
     /// when the guard answers true, and ends its wait `write_conflict` once the guard turns true. A
-    /// wait that reaches the call's deadline ends `write_conflict` on the key, so the retry queues
-    /// for it under the same deadline.
+    /// wait that reaches the call's deadline or the transaction's (`wait_until`) ends
+    /// `write_conflict` on the key, so the retry queues for it under the same deadline.
     fn wait_lock(&self, key: &[u8]) -> Result<bool> {
         if self.locks.is_some() || self.exclusive.is_some() {
             return Ok(false);
@@ -1426,17 +1448,21 @@ impl OccTxn {
             self.check_lock(key)?;
             return Ok(false);
         }
-        match self
-            .shared
-            .locks
-            .wait_free(key, crate::call_context::deadline(), give_up)
-        {
+        match self.shared.locks.wait_free(key, self.wait_until(), give_up) {
             Ok(waited) => Ok(waited),
             Err(e) if e.code == TIMEOUT || e.code == WRITE_CONFLICT => {
                 self.shared.stats.conflict_on(key);
                 Err(conflict(key))
             }
             Err(e) => Err(e),
+        }
+    }
+
+    /// The earlier of the call's deadline and the transaction's (`set_key_wait_guard`).
+    fn wait_until(&self) -> Option<Instant> {
+        match (crate::call_context::deadline(), self.wait_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 
@@ -1756,8 +1782,9 @@ impl KvWrite for OccTxn {
         }
     }
 
-    fn set_key_wait_guard(&mut self, give_up: KeyWaitGuard) {
+    fn set_key_wait_guard(&mut self, give_up: KeyWaitGuard, deadline: Option<Instant>) {
         self.wait_guard = Some(give_up);
+        self.wait_deadline = deadline;
     }
 
     fn counter_check(&mut self, key: &[u8], cap: i64) -> Result<CounterCheck> {
