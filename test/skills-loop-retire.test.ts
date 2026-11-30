@@ -179,6 +179,28 @@ describe('candidates', () => {
     expect(cli(env, ['skills', 'candidates', '--dismiss', 'not-an-id', '--skills-dir', userSkills, '--json'], root).code).toBe(2);
   });
 
+  test('a skill surfaced under its frontmatter name is not idle, and pinned or hand-only skills are never offered', () => {
+    const { env, userSkills, home } = sandbox();
+    const write = (folder: string, extra: string[]) => { mkdirSync(join(userSkills, folder), { recursive: true }); writeFileSync(join(userSkills, folder, 'SKILL.md'), ['---', ...extra, 'description: "Something useful"', '---', '', 'Body.', ''].join('\n')); old(join(userSkills, folder), 90); };
+    write('pack-list', ['name: packing_list']);
+    write('deploy-widget', ['name: deploy-widget']);
+    write('slash-only', ['name: slash-only', 'disable-model-invocation: true']);
+    write('idle-one', ['name: idle-one']);
+    surfacedSince(home, new Date(Date.now() - 60 * DAY), { packing_list: new Date(Date.now() - DAY).toISOString().slice(0, 10) });
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ skills: { resolver: { pinned: ['deploy-widget'] } } }));
+    const r = listCandidates(userSkills, env);
+    expect(r.candidates.map(c => c.skill)).toEqual(['idle-one']);
+    expect(r.unobservable).toBe(2);
+  });
+
+  test('two lanes marking different skills at once both land', async () => {
+    const { home } = sandbox();
+    mkdirSync(home, { recursive: true });
+    await noteSurfaced(home, ['seed'], new Date('2026-11-01T10:00:00Z'));
+    await Promise.all([noteSurfaced(home, ['a'], new Date('2026-11-02T10:00:00Z')), noteSurfaced(home, ['b'], new Date('2026-11-02T10:00:00Z'))]);
+    expect(Object.keys(readSurfaced(home)!.skills).sort()).toEqual(['a', 'b', 'seed']);
+  });
+
   test('the surfaced record marks each skill once a day and counts the days', async () => {
     const { home } = sandbox();
     mkdirSync(home, { recursive: true });

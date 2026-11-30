@@ -278,7 +278,10 @@ offers to change, from local records only. This release checks one kind,
 `retire`: a live skill in the folder that per-message skill loading
 (`gbrain setup claude-code --skill-loading resolve`, or codex) has not surfaced
 for 30 days, counted from the later of its last surface, the day gbrain started
-recording and its SKILL.md's last change. The loading lane records only skill
+recording and its SKILL.md's last change, under its folder or frontmatter name.
+A pinned skill, or one only a person invokes (`disable-model-invocation: true`,
+`eligible: false`), never comes up through skill loading, so it is never offered
+(`unobservable` counts them). The loading lane records only skill
 names and the day, in `GBRAIN_HOME/.gbrain/skill-surfaced.json`, never what you
 typed. Without that record the retire kind reads `unavailable`, and with under
 30 days of it `partial`, so an empty list there is not "nothing to retire". The

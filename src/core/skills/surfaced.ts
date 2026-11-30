@@ -5,7 +5,9 @@
  * delivers a block; gbrain skills candidates reads it to offer retiring a skill
  * that has not come up for a while. At most one write per skill per day, at
  * most SURFACED_MAX skills (the longest idle drop first). An unreadable file
- * starts a new record from today, so it can only delay an offer. Leaf module.
+ * starts a new record from today, so it can only delay an offer. Writers take
+ * a short lock file and merge with what is on disk; one that cannot get it
+ * within about 50 ms skips the write. Leaf module.
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
@@ -15,6 +17,7 @@ import { join } from 'node:path';
 export const SURFACED_FILE = 'skill-surfaced.json';
 export const SURFACED_MAX = 2000;
 const CAP_BYTES = 512 * 1024;
+const LOCK_STALE_MS = 5000;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** since: the day this record started; skills: each name's last day surfaced and how many days it surfaced on. */
@@ -55,6 +58,27 @@ export async function noteSurfaced(home: string, names: readonly string[], now =
     changed = true;
   }
   if (!changed) return false;
+  const lock = p + '.lock';
+  let held = false;
+  for (let i = 0; i < 10 && !held; i++) {
+    try { await writeFile(lock, '', { flag: 'wx', mode: 0o600 }); held = true; }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      if (Date.now() - (await stat(lock).then(s => s.mtimeMs, () => Date.now())) > LOCK_STALE_MS) await unlink(lock).catch(() => {});
+      else await new Promise(r => setTimeout(r, 5));
+    }
+  }
+  if (!held) return false;
+  try {
+    let latest: SurfacedRecord | null = null;
+    try { latest = parse(await readFile(p, 'utf8')); } catch { /* silent-read-ok: nothing written meanwhile */ }
+    if (latest && latest.since <= rec.since) { rec.since = latest.since; for (const [k, v] of Object.entries(latest.skills)) { const mine = rec.skills[k]; if (!mine || v.last > mine.last) rec.skills[k] = v; } }
+    await writeRecord(p, rec);
+  } finally { await unlink(lock).catch(() => {}); }
+  return true;
+}
+
+async function writeRecord(p: string, rec: SurfacedRecord): Promise<void> {
   const skills = rec.skills;
   const names_ = Object.keys(skills);
   if (names_.length > SURFACED_MAX) for (const k of names_.sort((a, b) => skills[a]!.last.localeCompare(skills[b]!.last)).slice(0, names_.length - SURFACED_MAX)) delete skills[k];
@@ -63,5 +87,4 @@ export async function noteSurfaced(home: string, names: readonly string[], now =
     await writeFile(tmp, JSON.stringify(rec) + '\n', { mode: 0o600, flag: 'wx' });
     await rename(tmp, p);
   } catch (e) { await unlink(tmp).catch(() => {}); throw e; }
-  return true;
 }

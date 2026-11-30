@@ -157,12 +157,14 @@ describe('skill-resolver lane: delivery per harness', () => {
     const b = box();
     seedSkills(claudeSkills(b));
     await setup(b, 'claude-code');
+    const before = new Date().toISOString().slice(0, 10);
     const first = await hook(b, wired(b, 'claude-code'), { prompt: 'please deploy the widget to staging', session_id: 'sess-s' }, WIDE);
+    const after = new Date().toISOString().slice(0, 10);
     expect(contextOf(first)).toContain('id: "deploy-widget"');
     const rec = readJson(join(b.home, '.gbrain', 'skill-surfaced.json'));
-    const today = new Date().toISOString().slice(0, 10);
     expect(rec.skill_surfaced).toBe(1);
-    expect(rec.skills['deploy-widget']).toEqual({ last: today, days: 1 });
+    expect([before, after]).toContain(rec.skills['deploy-widget'].last);
+    expect(rec.skills['deploy-widget'].days).toBe(1);
     expect(JSON.stringify(rec)).not.toContain('staging');
   });
 

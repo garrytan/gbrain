@@ -115,7 +115,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, unlinkSync } from 'node:fs';
 import { mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Worker } from 'node:worker_threads';
 import { spawn } from '../../spawn.ts';
 import { claudeManagedSettingsPaths, claudeUserSettingsPath, codexHooksPath } from '../../bootstrap/host-specs.ts';
@@ -468,7 +468,7 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
     const payload = LANE_IO[harness].render(out.block);
     if (payload.length > settings.payloadChars) return { outcome: 'payload_dropped', catalogs, dropped_chars: payload.length, router: routerLog, vectors };
     await (io.write ?? writeStdout)(`${payload}\n`);
-    await noteSurfaced(home, out.suggestions.map(s => s.name)).catch(() => { /* the surfaced record never fails a turn */ });
+    await noteSurfaced(home, out.suggestions.flatMap(s => [s.name, ...(s.path ? [basename(dirname(s.path))] : [])])).catch(() => { /* the surfaced record never fails a turn */ });
   }
   const stall = env.GBRAIN_TEST_SKILL_LANE_STALL;
   if (stall === 'commit-held' || stall === 'commit-written') ctl.commit.at = (stage) => (`commit-${stage}` === stall ? new Promise(() => {}) : Promise.resolve());
