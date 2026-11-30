@@ -29,8 +29,9 @@
 //! in its write's commit, so a process that opens the brain for one save (each CLI command) goes
 //! on where the last process left the walk, and a rolled-back step takes its cursor back with it.
 //! A walk that took every entry deletes the record; so do a full fold, a rebuild, and a document
-//! that loses a term while the record holds one of its posting keys (`pending::stage`), so no
-//! removed text stays in it.
+//! that loses the term of the posting key the record holds (`pending::stage`), so no removed text
+//! stays in it. An edit that keeps that term keeps the record, so repeated edits of one document
+//! never send the walk back to its start.
 //!
 //! Why one walk of every pending key in key order: a fold puts the keys of many documents in key
 //! order, so neighbouring keys share leaves. Taking documents one at a time spread about 240 keys

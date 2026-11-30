@@ -156,7 +156,7 @@ pub(super) fn stage(
         || too_wide
         || folded.iter().any(|(k, t)| !kept.contains(&(*k, &t[..])))
     {
-        forget_cursor_of(w, doc)?;
+        forget_cursor_of(w, doc, &kept)?;
         clear_prefolded(w, &folded, pending, doc, &kept)?;
         replace_postings(w, forward, doc, new)?;
         return drop_pending(w, pending);
@@ -164,7 +164,7 @@ pub(super) fn stage(
     match w.get(pending)? {
         Some(bytes) => {
             if decode(&bytes)? != new {
-                forget_cursor_of(w, doc)?;
+                forget_cursor_of(w, doc, &kept)?;
                 clear_prefolded(w, &folded, pending, doc, &kept)?;
                 w.put(pending, &encode(&new))?;
             }
@@ -185,10 +185,16 @@ pub(super) fn stage(
     Ok(())
 }
 
-/// Deletes the pre-fold's cursor record (`prefold.rs`) when it holds a posting key of `doc`, so a
-/// document that loses a term keeps none of it in that record either; the next step starts at
-/// the first pending entry.
-fn forget_cursor_of(w: &mut dyn KvWrite, doc: &[u8]) -> Result<()> {
+/// Deletes the pre-fold's cursor record (`prefold.rs`) when it holds a posting key of `doc` whose
+/// term the document's next postings (`kept`) drop, so a document that loses a term keeps none
+/// of it in that record either; the next step starts at the first pending entry. An edit that
+/// keeps the cursor's term (added words, moved words) keeps the record, so repeated edits of one
+/// document never send the walk back to its start.
+fn forget_cursor_of(
+    w: &mut dyn KvWrite,
+    doc: &[u8],
+    kept: &std::collections::BTreeSet<(u8, &[u8])>,
+) -> Result<()> {
     let key = keys::keyword_prefold_cursor();
     let Some(at) = w.get(&key)? else {
         return Ok(());
@@ -197,7 +203,12 @@ fn forget_cursor_of(w: &mut dyn KvWrite, doc: &[u8]) -> Result<()> {
         (Some((chunk, of)), Some(this)) => chunk == (doc.len() == 12) && of == this,
         _ => false,
     };
-    if ours {
+    // A posting key: tag, kind, a two-byte term length, the term, the document.
+    let term = at.get(2..4).and_then(|len| {
+        let len = usize::from(u16::from_be_bytes([len[0], len[1]]));
+        Some((at[1], at.get(4..4 + len)?))
+    });
+    if ours && !term.is_some_and(|t| kept.contains(&t)) {
         w.delete(&key)?;
     }
     Ok(())
