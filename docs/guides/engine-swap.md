@@ -275,7 +275,8 @@ never a pass. With no shadow running, every criterion is `missing`.
    the warm transaction leaves no line at all, so the writer evidence covers it too: when a writer whose row has no
    `write_protocol`, or one below 3, was seen writing inside the window (or less than 10 minutes before it) and not more than 10 minutes before the first
    marked line (a writer's row refreshes at most every 10 minutes, so its last writes can follow its last time seen; on
-   Postgres, the trigger's session record counts as seen), criterion 5 is `missing` the same way. Restart every gbrain
+   Postgres, the trigger's session record counts as seen, and so does a writing session no row of this version claimed
+   in the 14 days, since its writes may be uncounted), criterion 5 is `missing` the same way. Restart every gbrain
    process on the brain onto this version; the check opens once those lines and that time are older than the window.
    A known unexplained difference still fails criterion 5 while the bar cannot be trusted.
    **A criterion 5 pass covers the pilot page and link writes only.** For a sampled

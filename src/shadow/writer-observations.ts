@@ -62,6 +62,8 @@ export const WRITE_COUNT_PROTOCOL = 3;
  * $6 where the old-counter time counts from (the write bar's longest window). `old_counter_last_seen` is the last time a writer below
  * WRITE_COUNT_PROTOCOL was seen writing: its own row, or on a hooked primary any writing session under its connection name, which the
  * trigger records for every write, the warm transaction's included (a process that writes only there notes no row of its own).
+ * A session no row of WRITE_COUNT_PROTOCOL or above claimed since $6 counts too: criterion 11 counts it unresolved for 7 days
+ * only, and the writes of a process whose row was never noted may be uncounted for the bar's whole 14 days.
  */
 const EVIDENCE_SQL = `WITH brain AS (
   SELECT c.oid, c.relowner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -76,7 +78,8 @@ SELECT
   GREATEST(
     (SELECT max(last_seen) FROM engine_writer_observations WHERE last_seen >= $6::timestamptz AND (write_protocol IS NULL OR write_protocol < ${WRITE_COUNT_PROTOCOL})),
     CASE WHEN $2::boolean THEN (SELECT max(s.last_seen) FROM engine_writer_sessions s WHERE s.last_seen >= $6::timestamptz
-      AND EXISTS (SELECT 1 FROM engine_writer_observations o WHERE o.application_name = s.application_name AND (o.write_protocol IS NULL OR o.write_protocol < ${WRITE_COUNT_PROTOCOL}))) END
+      AND (EXISTS (SELECT 1 FROM engine_writer_observations o WHERE o.application_name = s.application_name AND (o.write_protocol IS NULL OR o.write_protocol < ${WRITE_COUNT_PROTOCOL}))
+        OR NOT EXISTS (SELECT 1 FROM engine_writer_observations o WHERE o.application_name = s.application_name AND o.write_protocol >= ${WRITE_COUNT_PROTOCOL} AND o.last_seen >= $6::timestamptz))) END
   ) AS old_counter_last_seen,
   CASE WHEN $2::boolean THEN (SELECT count(*) FROM (SELECT DISTINCT s.application_name, s.client_addr FROM engine_writer_sessions s
     WHERE s.last_seen >= $1::timestamptz AND NOT EXISTS (SELECT 1 FROM engine_writer_observations o WHERE o.application_name = s.application_name AND o.last_seen >= $1::timestamptz)) u)::int ELSE 0 END AS unresolved,

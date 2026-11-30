@@ -378,7 +378,7 @@ function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check 
     const firstAt = history.first_seen ? Date.parse(history.first_seen) : Number.NaN;
     const windowStart = Date.parse(new Date(now.getTime() - (bar.window_days - 1) * 86_400_000).toISOString().slice(0, 10));
     if (Number.isFinite(oldAt) && oldAt >= windowStart && !(oldAt < firstAt)) {
-      return untrusted(`no evidence: a gbrain process of an earlier build, whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after or less than 10 minutes before this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
+      return untrusted(`no evidence: a gbrain process of an earlier build (or a writing session no process of this version claimed), whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after or less than 10 minutes before this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
     }
     const how = describeWriteBar(bar);
     const fails: string[] = [];
