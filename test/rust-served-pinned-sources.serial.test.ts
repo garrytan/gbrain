@@ -14,9 +14,12 @@
  *    - a filter with no `sourceIds`, or naming `default` and `second`, lists only the pins of `default`;
  *    - a claim that grants `second` lists its pin (the guard narrows, it does not refuse a granted source);
  *    - a call with no member claim lists no pin;
- *    - a local caller's call over the same served client still lists every source's pin.
+ *    - a local caller's call over the same served client still lists every source's pin;
+ *    - on a brain that hides private pages (the default), a credential bound to the brain owner still lists the pins of
+ *      its granted sources, as questions_list admits it in process (questions/service.ts requireOwnerCapable, GST-2059),
+ *      and a credential bound to another member is refused (question_owner_only, permission_denied).
  * 2. Fails on: a server that runs listPinnedQuestions with the sources the client sent, or with every source when the
- *    client sent none.
+ *    client sent none; a server that refuses the owner-bound credential its pins, or lists them to another member.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client).
  */
@@ -29,6 +32,14 @@ import { listenServed, type ServedListener } from '../src/core/rust-engine/serve
 import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { remoteCallerAccess } from '../src/core/access/caller.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -41,6 +52,40 @@ let dir = '';
 let owner: RustEngine;
 let listener: ServedListener;
 let client: RustEngine;
+type Brain = { dir: string; owner: RustEngine; listener: ServedListener; client: RustEngine };
+
+/** An owner serving one Rust brain with a pin in `default` and in `second`; `relaxed` shows private pages to remote callers. */
+async function openBrain(relaxed: boolean): Promise<Brain> {
+  process.env.GBRAIN_RUST_MULTIUSER = '1';
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-pinned-sources-'));
+  const owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: {
+    verify: {
+      verify: async (_engine, t) => { if (t !== TOKEN) throw new Error('Invalid token'); return { principal: { kind: 'legacy_token', id: 'owner' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null }; },
+      ownerIds: async () => new Set(['owner']),
+    },
+  } });
+  await owner.connect({ engine: 'rust', database_path: dir } as never);
+  if (relaxed) await owner.setConfig('search.remote_private_pages', 'visible');
+  await createRustSource(owner, 'second', {});
+  const note = { type: 'note', title: 'Note', compiled_truth: 'Note text.', timeline: '', frontmatter: {} } as never;
+  await owner.putPage('questions/open', note, { sourceId: 'default' });
+  await owner.putPage('questions/other', note, { sourceId: 'second' });
+  for (const [sourceId, slug] of [['default', 'questions/open'], ['second', 'questions/other']]) {
+    expect(await owner.insertPinnedQuestion({ sourceId, slug, question: `What is ${slug.slice('questions/'.length)}?`, scopeSlugPrefix: null, scopeEntity: null,
+      state: 'active', inactiveReason: null, publishMode: 'none', createdBy: 'test' })).not.toBeNull();
+  }
+  const listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
+  const client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, served: { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: TOKEN } });
+  await client.connect({ engine: 'rust', database_path: dir } as never);
+  return { dir, owner, listener, client };
+}
+
+async function closeBrain(b: Partial<Brain>): Promise<void> {
+  await b.client?.disconnect().catch(() => undefined);
+  await b.listener?.close().catch(() => undefined);
+  await b.owner?.disconnect().catch(() => undefined);
+  if (b.dir) rmSync(b.dir, { recursive: true, force: true });
+}
 
 type Conn = {
   request(kind: 'call', member: string, args: unknown[], opts?: { txn?: string }): Promise<unknown>;
@@ -53,7 +98,9 @@ const settle = (p: Promise<unknown>): Promise<Outcome> => p.then(value => ({ cod
 const DEFAULT_CLAIM: MemberClaim = { clientId: 'client-world', sourceId: 'default', allowedSources: null };
 /** A claim whose grant also names `second`. */
 const BOTH_CLAIM: MemberClaim = { clientId: 'client-world', sourceId: 'default', allowedSources: ['default', 'second'] };
-const asRemote = <T,>(fn: () => Promise<T>, claim: MemberClaim | null) => withRemoteCaller(true, () => withMemberClaim(claim, fn));
+let access: unknown = null;
+const asRemote = <T,>(fn: () => Promise<T>, claim: MemberClaim | null) =>
+  withRemoteCaller(true, () => (access ? withCallerAccess(access as never, () => withMemberClaim(claim, fn)) : withMemberClaim(claim, fn)));
 
 /** listPinnedQuestions sent as a remote caller (with `claim`) on an ordinary frame and inside a transaction it holds. */
 async function sendPins(filter: Row, claim: MemberClaim | null): Promise<{ frame: unknown; txn: unknown }> {
@@ -86,35 +133,12 @@ const CASES: ReadonlyArray<[string, Row, MemberClaim | null, unknown]> = [
 
 describeAddon('served pinned questions name only the caller\'s granted sources', () => {
   beforeAll(async () => {
-    process.env.GBRAIN_RUST_MULTIUSER = '1';
-    dir = mkdtempSync(join(tmpdir(), 'gbrain-pinned-sources-'));
-    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: {
-      verify: {
-        verify: async (_engine, t) => { if (t !== TOKEN) throw new Error('Invalid token'); return { principal: { kind: 'legacy_token', id: 'owner' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null }; },
-        ownerIds: async () => new Set(['owner']),
-      },
-    } });
-    await owner.connect({ engine: 'rust', database_path: dir } as never);
-    await owner.setConfig('search.remote_private_pages', 'visible');
-    await createRustSource(owner, 'second', {});
-    const note = { type: 'note', title: 'Note', compiled_truth: 'Note text.', timeline: '', frontmatter: {} } as never;
-    await owner.putPage('questions/open', note, { sourceId: 'default' });
-    await owner.putPage('questions/other', note, { sourceId: 'second' });
-    for (const [sourceId, slug] of [['default', 'questions/open'], ['second', 'questions/other']]) {
-      expect(await owner.insertPinnedQuestion({ sourceId, slug, question: `What is ${slug.slice('questions/'.length)}?`, scopeSlugPrefix: null, scopeEntity: null,
-        state: 'active', inactiveReason: null, publishMode: 'none', createdBy: 'test' })).not.toBeNull();
-    }
-    listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
-    client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, served: { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: TOKEN } });
-    await client.connect({ engine: 'rust', database_path: dir } as never);
+    ({ dir, owner, listener, client } = await openBrain(true));
   }, 120_000);
 
   afterAll(async () => {
-    await client?.disconnect().catch(() => undefined);
-    await listener?.close().catch(() => undefined);
-    await owner?.disconnect().catch(() => undefined);
+    await closeBrain({ dir, owner, listener, client });
     if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
-    if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
   test('a remote caller lists only the pins of its granted sources, on both routes', async () => {
@@ -131,4 +155,47 @@ describeAddon('served pinned questions name only the caller\'s granted sources',
     const pins = await withRemoteCaller(false, () => client.listPinnedQuestions({}));
     expect(pins.map(r => `${r.source_id}/${r.slug}: ${r.question}`).sort()).toEqual([DEFAULT_PIN, SECOND_PIN]);
   }, 60_000);
+});
+
+describeAddon('served pinned questions on a brain that hides private pages: the owner-bound credential only', () => {
+  let brain: Brain;
+  const accessOf: Record<string, unknown> = {};
+  beforeAll(async () => {
+    brain = await openBrain(false);
+    client = brain.client;
+    await addMember(brain.owner, 'dana-member');
+    await setOwner(brain.owner, 'dana-member');
+    await addMember(brain.owner, 'alice-example');
+    for (const member of ['dana-member', 'alice-example']) {
+      const minted = await mintLegacyToken(brain.owner, { name: `${member}-key`, scopes: ['read'], takesHolders: ['world'], sourceGrant: ['default'] });
+      await bindCredential(brain.owner, { kind: 'token', id: minted.id }, { member });
+      const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(brain.owner), engine: brain.owner }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+      accessOf[member] = await remoteCallerAccess(brain.owner, auth, undefined, 'http');
+    }
+  }, 120_000);
+
+  afterAll(async () => {
+    access = null;
+    await closeBrain(brain ?? {});
+    if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
+  });
+
+  test('the owner-bound credential lists its granted pins and another member is refused, on both routes', async () => {
+    const got: Record<string, unknown> = {};
+    for (const [label, member, filter] of [
+      ['owner-bound, no sources', 'dana-member', {}],
+      ['owner-bound, a source outside the grant', 'dana-member', { sourceIds: ['second'] }],
+      ['owner-bound, a granted source and one outside', 'dana-member', { sourceIds: ['default', 'second'] }],
+      ['another member', 'alice-example', {}],
+    ] as const) {
+      access = accessOf[member];
+      try { got[label] = await sendPins(filter, DEFAULT_CLAIM); } finally { access = null; }
+    }
+    expect(got).toEqual({
+      'owner-bound, no sources': both([DEFAULT_PIN]),
+      'owner-bound, a source outside the grant': both([]),
+      'owner-bound, a granted source and one outside': both([DEFAULT_PIN]),
+      'another member': both('permission_denied'),
+    });
+  }, 120_000);
 });
