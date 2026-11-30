@@ -1,8 +1,8 @@
 //! Tests of the rolling pre-fold (`prefold.rs`): every commit answers as a store that folds every
 //! write, before and after a reopen and a killed process; edits, deletes, purges, a rebuild and a
-//! failed write of partly pre-folded documents; the budget on every step; and no pre-fold on a
-//! store with concurrent writers or in a statement of an explicit transaction, which writes its
-//! postings at once.
+//! failed write of partly pre-folded documents; the budget on every step; statements of an
+//! explicit transaction, which stage and step as writes of their own do; and no pre-fold on a
+//! store with concurrent writers.
 
 use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
@@ -435,19 +435,20 @@ fn a_store_with_concurrent_writers_runs_no_pre_fold() {
     assert_fresh(&store);
 }
 
-/// A statement of an explicit transaction writes its postings at once: it leaves no pending
-/// record and runs no step, and a document pending before the transaction that a statement
-/// touches is written at once too. The next write outside the transaction steps.
+/// A statement of an explicit transaction stages and steps as a write of its own does: the
+/// pages a transaction writes stage under the pending limit, every statement runs one step, and
+/// an edit that only adds words stages. After every statement and after the commit the keyword
+/// answers are those of a store that folds every write, and no key is stale. The next write
+/// outside the transaction goes on from where the transaction's last step left the walk.
 #[test]
-fn an_explicit_transaction_writes_postings_directly_and_runs_no_step() {
+fn an_explicit_transaction_stages_under_the_limit_and_steps() {
     let store = indexed(open(&mem_kv(), 0));
     let folded = indexed(open(&mem_kv(), 0));
     for i in 0..4u64 {
         page(&store, &format!("notes/b{i}"), &words(i, 300));
         with_fold_at(1, || page(&folded, &format!("notes/b{i}"), &words(i, 300)));
     }
-    let before = pending(&store);
-    assert!(before > 0);
+    assert!(pending(&store) > 0);
     clear_steps();
     let tx = store.begin_transaction(false).unwrap();
     for i in 0..(SW_PENDING_LIMIT as u64 / 8) {
@@ -455,19 +456,21 @@ fn an_explicit_transaction_writes_postings_directly_and_runs_no_step() {
         with_fold_at(1, || {
             page(&folded, &format!("notes/t{i}"), &words(100 + i, 8))
         });
+        assert_eq!(
+            answers(&tx, false),
+            answers(&folded, false),
+            "statement {i}"
+        );
     }
-    // An edit that only adds words, which outside a transaction stages.
+    // An edit that only adds words stages, in a transaction as outside one.
     let grown = format!("{} {}", words(0, 300), words(900, 20));
     page(&tx, "notes/b0", &grown);
     with_fold_at(1, || page(&folded, "notes/b0", &grown));
-    assert!(steps().is_empty());
-    tx.commit_transaction().unwrap();
-    assert!(steps().is_empty());
-    // No page the transaction wrote has a pending record.
-    let read = store.read().unwrap();
+    let in_tx = steps().len();
+    assert!(in_tx > SW_PENDING_LIMIT as usize / 8, "{in_tx} steps");
+    let read = tx.read().unwrap();
     let ids: Vec<u64> = (0..(SW_PENDING_LIMIT as u64 / 8))
         .map(|i| format!("notes/t{i}"))
-        .chain(["notes/b0".to_string()])
         .map(|slug| {
             crate::pages::read_page(&*read, "default", &slug)
                 .unwrap()
@@ -475,22 +478,36 @@ fn an_explicit_transaction_writes_postings_directly_and_runs_no_step() {
                 .id
         })
         .collect();
+    let b0 = crate::pages::read_page(&*read, "default", "notes/b0")
+        .unwrap()
+        .unwrap()
+        .id;
+    let mut staged = 0;
     for kind in [keys::KW_CHUNK_PENDING, keys::KW_PAGE_PENDING] {
         scan_prefix(&*read, &[keys::TRIGRAM, kind], false, &mut |k, _| {
             let id = u64::from_be_bytes(k[2..10].try_into().unwrap());
-            assert!(!ids.contains(&id), "page {id} is pending");
+            staged += usize::from(ids.contains(&id));
             true
         })
         .unwrap();
     }
-    let still = pending_count(&*read).unwrap();
+    assert!(staged > 0, "no page the transaction wrote is pending");
+    assert!(
+        read.get(&keys::page_pending(b0)).unwrap().is_some(),
+        "notes/b0 did not stage"
+    );
+    assert!(pending_count(&*read).unwrap() <= SW_PENDING_LIMIT);
     drop(read);
-    assert!(still > 0 && still < before, "{still} {before}");
+    tx.commit_transaction().unwrap();
+    assert_eq!(steps().len(), in_tx, "the commit ran a step");
     assert_eq!(answers(&store, true), answers(&folded, false));
+    assert_eq!(stale_keys(&store), 0);
     assert_verified(&store);
+    let cursor = store.prefold.cursor();
+    assert!(cursor.is_some(), "the transaction's steps left no cursor");
     page(&store, "notes/after", &words(2_000, 8));
     with_fold_at(1, || page(&folded, "notes/after", &words(2_000, 8)));
-    assert!(!steps().is_empty());
+    assert_eq!(steps().len(), in_tx + 1);
     assert_eq!(answers(&store, true), answers(&folded, false));
     assert_fresh(&store);
 }
