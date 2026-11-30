@@ -11,7 +11,8 @@
 // list (CI passes the pull request's file list from the GitHub API).
 //
 //   EMPTY    (no changed files)        -> every test/e2e/*.test.ts
-//   DOC_ONLY (every path is a doc)     -> nothing (the only empty stdout)
+//   DOC_ONLY (every path is a doc)     -> nothing (the only empty stdout);
+//                                         agent-loaded Markdown is not a doc
 //   SRC      (anything else)           -> every test/e2e/*.test.ts
 //
 // scripts/e2e-matrix.ts drops the files a named job owns (E2E_EXCLUSIONS)
@@ -27,11 +28,15 @@ import { join } from "node:path";
 export const NARROWING_RETIRED = "E2E narrowing is retired; running the full E2E corpus (see docs/TESTING.md#e2e-selection)";
 
 // A path counts as doc-only ONLY if it matches one of these patterns.
-// Unrecognized paths fall through to SRC. skills/ is product input, not docs.
+// Unrecognized paths fall through to SRC. skills/ is product input, not docs,
+// and so is Markdown that agents load (R81): AGENTS.md, CLAUDE.md, CREW.md,
+// SKILL.md and the *_FOR_AGENTS.md install guides, wherever they sit.
 const DOC_ROOT_FILES = new Set(["LICENSE", "VERSION"]);
+const AGENT_LOADED_MARKDOWN = /(^|\/)(AGENTS|CLAUDE|CREW|SKILL)\.md$|_FOR_AGENTS\.md$/;
 
 function isDocPath(p: string): boolean {
   if (DOC_ROOT_FILES.has(p)) return true;
+  if (AGENT_LOADED_MARKDOWN.test(p)) return false;
   if (!p.includes("/") && p.endsWith(".md")) return true;
   return p.startsWith("docs/");
 }

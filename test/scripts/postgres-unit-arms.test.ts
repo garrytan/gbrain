@@ -47,7 +47,7 @@ describe('postgres-unit-arms list', () => {
     const shards = Array.from({ length: ARM_SHARDS }, (_, i) => i + 1);
     expect(job).toContain(`shard: [${shards.join(', ')}]`);
     expect(job).toContain(`Unit-lane PostgreSQL arms \${{ matrix.shard }}/${ARM_SHARDS}`);
-    expect(job).toContain(`run: bun scripts/postgres-unit-arms.ts run \${{ matrix.shard }} ${ARM_SHARDS}\n`);
+    expect(job).toContain(`run: bun scripts/postgres-unit-arms.ts run \${{ matrix.shard }} ${ARM_SHARDS} --postgres-only\n`);
     expect(job).toMatch(new RegExp(`- name: Require PostgreSQL arms of unit-lane suites\\n\\s+timeout-minutes: ${ARM_STEP_TIMEOUT_MS / 60_000}\\n`));
     const ports = [...job.matchAll(/ports: \['(\d+):5432'\]/g)].map(m => m[1]);
     const urls = [...job.matchAll(/postgres:\/\/gbrain_test:gbrain_test@127\.0\.0\.1:(\d+)\/gbrain_test/g)].map(m => m[1]);
@@ -56,10 +56,10 @@ describe('postgres-unit-arms list', () => {
     expect(urls).toEqual(ports);
   });
 
-  test('every CI shard\'s two-worker makespan fits the step twice over, with a minute to spare, in both arm modes', () => {
+  test('every CI shard\'s two-worker makespan fits the step twice over, with a minute to spare, in the job\'s PostgreSQL-only mode', () => {
     const files = readArmsList(REPO).files;
     expect(2 * ARM_SHARD_BUDGET_MS + 60_000).toBe(ARM_STEP_TIMEOUT_MS);
-    for (const postgresOnly of [false, true]) {
+    for (const postgresOnly of [true]) {
       const weights = armWeights(REPO, postgresOnly);
       const p75 = computeQuantile(files.filter(f => weights.has(f)).map(f => weights.get(f)!), 0.75);
       const makespans = armShards(REPO, files, ARM_SHARDS, postgresOnly).map(shard => armMakespan(shard, f => weights.get(f) ?? p75));
@@ -67,13 +67,23 @@ describe('postgres-unit-arms list', () => {
     }
   });
 
-  test('the job runs both arms: the unit shards skip *.slow.test.ts, so it is the only GitHub lane for the PGLite side of listed slow suites', () => {
-    const slow = readArmsList(REPO).files.filter(f => f.endsWith('.slow.test.ts'));
-    expect(slow.length).toBeGreaterThan(0);
-    expect(readFileSync(join(REPO, 'scripts', 'run-unit-shard.sh'), 'utf8')).toContain("-not -name '*.slow.test.ts'");
+  test('the job and ci:ubicloud run only the PostgreSQL side: every listed file\'s PGLite side runs in CI\'s unit matrix or serial lane', () => {
     const workflow = readFileSync(join(REPO, '.github', 'workflows', 'persistence-validation.yml'), 'utf8');
     const job = workflow.slice(workflow.indexOf('  unit-postgres-arms:'), workflow.indexOf('\n  invariants:'));
-    expect(job).not.toContain('--postgres-only');
+    expect(job).toContain(' --postgres-only\n');
+    const item = readFileSync(join(REPO, 'scripts', 'ubicloud', 'ci-item.sh'), 'utf8');
+    expect(item.slice(item.indexOf('    pg-arms)'), item.indexOf(';;', item.indexOf('    pg-arms)')))).toContain('GBRAIN_TEST_BACKEND=postgres');
+    const shardScript = readFileSync(join(REPO, 'scripts', 'test-shard.sh'), 'utf8');
+    const find = /ALL_FILES=\$\((find [\s\S]*?\| sort)\)/.exec(shardScript)![1]!;
+    expect(find).not.toContain(`-not -name '*.slow.test.ts'`);
+    const unit = new Set(spawnSync('bash', ['-c', find], { cwd: REPO, encoding: 'utf8' }).stdout.trim().split('\n'));
+    expect(unit.size).toBeGreaterThan(500);
+    const serialFind = /find test -name '\*\.serial\.test\.ts' -not -path 'test\/e2e\/\*'/.exec(readFileSync(join(REPO, 'scripts', 'run-serial-tests.sh'), 'utf8'));
+    expect(serialFind).not.toBeNull();
+    const serial = (file: string) => file.endsWith('.serial.test.ts') && !file.startsWith('test/e2e/');
+    const listed = readArmsList(REPO).files;
+    expect(listed.filter(f => f.endsWith('.slow.test.ts')).every(f => unit.has(f))).toBe(true);
+    expect(listed.filter(f => !unit.has(f) && !serial(f))).toEqual([]);
   });
 
   test('a shard\'s makespan is the busiest worker when each takes the next heaviest file as it frees up', () => {

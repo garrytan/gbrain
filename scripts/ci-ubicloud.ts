@@ -636,9 +636,9 @@ async function main() {
 
   // The pg-arms lane's proof that unit-postgres-arms fits: each shard of the
   // workflow's own partition, its ARM_WORKERS workers' makespan over this run's
-  // measured file durations (both arms, as this lane runs them).
+  // measured file durations (the PostgreSQL side only, as this lane and the job run them).
   const armShardReport = opts.lanes.has("pg-arms")
-    ? armShards(ROOT, inventory["pg-arms"], ARM_SHARDS).map((files, i) => ({
+    ? armShards(ROOT, inventory["pg-arms"], ARM_SHARDS, true).map((files, i) => ({
       shard: i + 1,
       files: files.length,
       ms: armMakespan(files, (file) => results.get(weightKey("pg-arms", file))?.ms ?? 0),
@@ -692,7 +692,7 @@ async function main() {
     exitCode = 1;
   }
   if (overBudget.length) {
-    console.log(`\npg-arms: ${overBudget.map((s) => `shard ${s.shard}/${ARM_SHARDS} measured ${Math.round(s.ms / 1000)}s`).join(", ")}, over the ${ARM_STEP_TIMEOUT_MS / 1000}s step timeout of persistence-validation's unit-postgres-arms job, which would cut that shard off mid-list. Fix: raise ARM_SHARDS (and the workflow matrix) or speed up the heaviest files, then re-mine scripts/postgres-arm-weights.json. Docs: docs/TESTING.md#postgres-arm-lanes`);
+    console.log(`\npg-arms: ${overBudget.map((s) => `shard ${s.shard}/${ARM_SHARDS} measured ${Math.round(s.ms / 1000)}s`).join(", ")}, over the ${ARM_STEP_TIMEOUT_MS / 1000}s step timeout of persistence-validation's unit-postgres-arms job, which would cut that shard off mid-list. Fix: raise ARM_SHARDS (and the workflow matrix) or speed up the heaviest files, then re-mine scripts/postgres-arm-weights-postgres-only.json (mine --postgres-only). Docs: docs/TESTING.md#postgres-arm-lanes`);
     exitCode = 1;
   }
   if (unitOverBudget.length) {

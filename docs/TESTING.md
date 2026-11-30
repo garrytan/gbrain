@@ -73,7 +73,8 @@ VMs a unit shard takes the same time on 4, 8 and 16 vCPUs; the serial pool and
 and PgBouncer/RLS lanes moved down one size after three paired runs (GST-3002):
 the soak's peak memory stayed under 25% of 8 GB and its slowest arm (postgres)
 went from a 5.2 to a 10.0 minute median, still shorter than the run's longest
-job, Managed-sync convergence at about 17 minutes. Selected E2E workers run one file at a time and
+job, the PGLite crash robot at about 13 minutes (Managed-sync convergence took
+about 17 until it split into three cells). Selected E2E workers run one file at a time and
 fit on 2 vCPUs. Re-measure (`ubi-runner.sh run -s standard-N`) before resizing a
 runner: more CPU does not shorten a single-process job; critical path
 comes first, vCPU-minutes second.
@@ -284,7 +285,8 @@ imports it (`registerPostgresTests`), a `tests/heavy/` script that names it,
 or a row in `scripts/e2e-backend-matrix.txt`. Unit-lane files with no other
 Postgres owner are listed in `test/postgres-unit-arms.txt`, read by
 `persistence-validation.yml`'s `unit-postgres-arms` job (one Bun process per
-file), the [race hunt](#race-hunt) and the lane guard.
+file, PostgreSQL arm only: the unit shards already run each file's PGLite
+side), the [race hunt](#race-hunt) and the lane guard.
 `bun run check:postgres-lanes` (in `verify`) fails on every arm with no lane
 and on a bad list row. An arm deliberately left out is an `ALLOWLIST` row in
 `scripts/check-postgres-lane-coverage.ts` naming its reason and TODO; a row
@@ -681,8 +683,7 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 
 ### macOS 26 validation (`macos-validation`)
 
-`.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
-`macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
+`.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` nightly, on manual dispatch, and on pull requests that carry the
 `macos-validation` label. It uses no secrets and has a 90-minute cap. It checks
 the device-identity re-stamp (#5604) on real APFS (the step first asserts an
 APFS volume with a non-zero birth time and inode; the device-number change
