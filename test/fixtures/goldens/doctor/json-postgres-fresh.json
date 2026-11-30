@@ -1348,6 +1348,13 @@
           "status": "ok"
         },
         {
+          "category": "meta",
+          "elapsed_ms": "<volatile>",
+          "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 17 link verbs)",
+          "name": "schema_pack_active",
+          "status": "ok"
+        },
+        {
           "category": "ops",
           "elapsed_ms": "<volatile>",
           "message": "Auto-RLS event trigger installed",
@@ -1674,6 +1681,22 @@
               },
               {
                 "name": "persistence_requests_source_slug_c",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_created",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_committed_seen",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_pass",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_atom_run",
                 "state": "valid"
               }
             ],

@@ -11,7 +11,9 @@
  * off; the plugin under Node injects the pinned block and up to 3 suggestions
  * on live turns, nothing on shadow, internal or off turns, commits a retried
  * turn once, refuses a library writable by others, gives up on a stuck worker
- * within the deadline and logs each miss; a brainless home stays brainless.
+ * within the deadline and logs each miss; a catalog over 500 skills (by its
+ * receipt) gets the 100 ms warm deadline and a smaller one keeps 50 ms; a
+ * brainless home stays brainless.
  * PR 2: a skill OpenClaw hides from the agent's model, or does not list, is
  * excluded and never suggested; a failed list or one naming none of the
  * catalog filters nothing.
@@ -32,6 +34,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { OPENCLAW_LOG_READ_CAP, openclawAgentPolicy, openclawCatalogName, readOpenclawLogTail } from '../src/core/setup/openclaw-skill-plugin.ts';
 import { runOpenclawCli } from '../src/core/setup/openclaw-turn-plugin.ts';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../src/core/skills/resolver/limits.ts';
 
 setDefaultTimeout(120_000);
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
@@ -102,6 +105,54 @@ const gbrainHome = (b: Box) => join(b.home, '.gbrain');
 const statePath = (b: Box) => join(gbrainHome(b), 'openclaw-skill-resolver.json');
 const pluginDir = (b: Box) => join(b.state, 'gbrain', 'gbrain-skill-resolver');
 const readState = (b: Box) => JSON.parse(readFileSync(statePath(b), 'utf8'));
+const PLUGIN_MODULE = join(import.meta.dir, '..', 'src', 'core', 'setup', 'openclaw-skill-plugin.ts');
+
+/** Another process that takes the state lock the way setup does and holds it until release() (or until it is killed): the run that died or paused holding it. */
+async function holdStateLock(b: Box, tag: string): Promise<{ proc: ReturnType<typeof Bun.spawn>; release: () => Promise<string> }> {
+  const entered = join(b.root, tag + '.entered'), go = join(b.root, tag + '.go');
+  const script = 'import { existsSync, writeFileSync } from "node:fs"; import { withOpenclawStateLock } from ' + JSON.stringify(PLUGIN_MODULE) + ';\n'
+    + 'console.log(JSON.stringify(withOpenclawStateLock(' + JSON.stringify(statePath(b)) + ', () => { writeFileSync(' + JSON.stringify(entered) + ', ""); while (!existsSync(' + JSON.stringify(go) + ')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); return "held"; })));\n';
+  const proc = Bun.spawn([process.execPath, '--no-env-file', '-e', script], { env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_HOME: b.home }, stdout: 'pipe', stderr: 'pipe' });
+  while (!existsSync(entered)) {
+    if (proc.exitCode !== null) throw new Error('the lock holder exited before it took the lock: ' + await new Response(proc.stderr).text());
+    await Bun.sleep(20);
+  }
+  return { proc, release: async () => { writeFileSync(go, ''); await proc.exited; return (await new Response(proc.stdout).text()).trim(); } };
+}
+
+/** What another process gets from the state lock right now: the callback's value, or null when the lock stayed held past its 10-second wait. */
+function takeStateLock(b: Box): string {
+  const script = 'import { withOpenclawStateLock } from ' + JSON.stringify(PLUGIN_MODULE) + '; console.log(JSON.stringify(withOpenclawStateLock(' + JSON.stringify(statePath(b)) + ', () => "entered")));\n';
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', '-e', script], { env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_HOME: b.home }, stdout: 'pipe', stderr: 'pipe', timeout: 60_000 });
+  return r.stdout.toString().trim() || r.stderr.toString();
+}
+
+/**
+ * Puts a fake openclaw in front of the box's own that stops a run started with hold.env at its first call whose
+ * arguments contain `on`, until hold.go(); every other run passes straight through. Deterministic interleaving of two
+ * setup runs at a point the code under test cannot see.
+ */
+function holdOpenclaw(b: Box, on: string, tag: string) {
+  const binDir = join(b.root, 'bin');
+  if (!existsSync(join(binDir, 'openclaw-real'))) {
+    writeFileSync(join(binDir, 'openclaw-real'), FAKE_OPENCLAW);
+    chmodSync(join(binDir, 'openclaw-real'), 0o755);
+    writeFileSync(join(binDir, 'openclaw'), '#!/bin/sh\nif [ -n "$HOLD_DIR" ] && [ ! -f "$HOLD_DIR/go" ]; then case "$*" in *"$HOLD_ON"*) touch "$HOLD_DIR/entered"; while [ ! -f "$HOLD_DIR/go" ]; do sleep 0.05; done;; esac; fi\nexec "' + join(binDir, 'openclaw-real') + '" "$@"\n');
+    chmodSync(join(binDir, 'openclaw'), 0o755);
+  }
+  const dir = join(b.root, tag);
+  mkdirSync(dir);
+  return {
+    env: { HOLD_DIR: dir, HOLD_ON: on },
+    reached: async (run: Promise<unknown>) => {
+      let settled = false;
+      void run.finally(() => { settled = true; });
+      while (!existsSync(join(dir, 'entered'))) { if (settled) throw new Error('the held run finished without reaching ' + on); await Bun.sleep(25); }
+    },
+    go: () => writeFileSync(join(dir, 'go'), ''),
+  };
+}
+
 /** The ctx field OpenClaw sets on a turn from the agent's owner (with a native memory provider). */
 const OWNER = { memoryAudience: { kind: 'owner-private', agentId: 'main' } };
 /** The block the plugin sends on a conversation turn so an owner block an earlier turn left in OpenClaw's pinned system prompt no longer applies. */
@@ -1174,24 +1225,23 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(readState(b).agents.main).toMatchObject({ mode: 'live', require_owner_sender: true, owner_sender_ids: ['owner-1'] });
   });
 
-  test('GST-4004: the final state write waits for another run holding the state lock, refuses past 10 seconds without writing, and breaks a lock a dead run left', async () => {
+  test('GST-4004: the final state write waits for another run holding the state lock, refuses past 10 seconds without writing, and takes the lock once the run holding it died', async () => {
     const b = box();
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
     const before = readFileSync(statePath(b), 'utf8');
-    const lock = statePath(b) + '.lock';
-    writeFileSync(lock, '');
+    const holder = await holdStateLock(b, 'held');
     const held = await runCli(['setup', 'openclaw', '--skills-index-only', '--json', '--agent', 'main', '--operator-rule', 'Ask first.'], { env: b.env, timeoutMs: 110_000 });
     expect(held.exitCode, held.stdout + held.stderr).not.toBe(0);
     expect(held.stdout + held.stderr).toContain('.lock for more than 10 seconds');
     expect(readFileSync(statePath(b), 'utf8')).toBe(before);
-    utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+    holder.proc.kill('SIGKILL');
+    await holder.proc.exited;
     const stale = await runCli(['setup', 'openclaw', '--skills-index-only', '--json', '--agent', 'main', '--operator-rule', 'Ask first.'], { env: b.env, timeoutMs: 110_000 });
     expect(stale.exitCode, stale.stdout + stale.stderr).toBe(0);
     expect(readState(b).agents.main.operator_rule).toBe('Ask first.');
-    expect(existsSync(lock)).toBe(false);
   });
 
-  test('GST-4004: a pin refresh and turning one agent off both take the state lock: a held lock writes nothing and says so, a dead run\'s lock is broken', async () => {
+  test('GST-4004: a pin refresh and turning one agent off both take the state lock: a held lock writes nothing and says so, and a dead run\'s lock is free', async () => {
     const b = box();
     const ops = join(b.state, 'workspace-ops');
     skill(join(ops, 'skills'), 'ops-runbook', 'Use when you run the ops runbook');
@@ -1199,8 +1249,7 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     const ws = ['--workspace', join(b.state, 'workspace')];
     expectExit(await setup(b, ['--skill-loading', 'resolve', '--all-agents', ...ws]), 0);
     const before = readFileSync(statePath(b), 'utf8');
-    const lock = statePath(b) + '.lock';
-    writeFileSync(lock, '');
+    const holder = await holdStateLock(b, 'held');
     const pin = await runCli(['skills', 'pin', 'add', 'deploy-service', '--catalog', 'openclaw-main', '--json'], { env: b.env, timeoutMs: 110_000 });
     expect(pin.exitCode, pin.stdout + pin.stderr).toBe(0);
     const pinDoc = JSON.parse(pin.stdout);
@@ -1211,17 +1260,93 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(off.exitCode, off.stdout + off.stderr).not.toBe(0);
     expect(off.stdout + off.stderr).toContain('.lock for more than 10 seconds');
     expect(readFileSync(statePath(b), 'utf8')).toBe(before);
-    utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+    holder.proc.kill('SIGKILL');
+    await holder.proc.exited;
     const pin2 = await runCli(['skills', 'pin', 'add', 'deploy-service', '--catalog', 'openclaw-main', '--json'], { env: b.env, timeoutMs: 110_000 });
     expect(pin2.exitCode, pin2.stdout + pin2.stderr).toBe(0);
     expect(JSON.parse(pin2.stdout).openclaw_agents_updated).toContain('main');
     expect(readState(b).agents.main.pinned_ids).toEqual(['deploy-service']);
-    writeFileSync(lock, '');
-    utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+    const dead = await holdStateLock(b, 'dead');
+    dead.proc.kill('SIGKILL');
+    await dead.proc.exited;
     expectExit(await setup(b, ['--skill-loading', 'off', '--agent', 'ops', ...ws]), 0);
     expect(readState(b).agents.ops.mode).toBe('off');
     expect(readState(b).agents.main.mode).toBe('live');
-    expect(existsSync(lock)).toBe(false);
+  }, 240_000);
+
+  test('GST-4068: a run never breaks the state lock of a live holder, however old its lock file is, and refuses after 10 seconds instead', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const paused = await holdStateLock(b, 'paused');
+    const lock = statePath(b) + '.lock';
+    utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+    expect(takeStateLock(b)).toBe('null');
+    expect(await paused.release()).toBe('"held"');
+    expect(takeStateLock(b)).toBe('"entered"');
+  });
+
+  test('GST-4068: a pin added while setup probes the host is kept: setup renders the pins from config.json under the state lock, not before it', async () => {
+    const b = box();
+    const ops = join(b.state, 'workspace-ops');
+    skill(join(ops, 'skills'), 'ops-runbook', 'Use when you run the ops runbook');
+    writeFileSync(join(b.state, 'openclaw.json'), JSON.stringify({ agents: { list: [{ id: 'main', workspace: join(b.state, 'workspace') }, { id: 'ops', workspace: ops }] } }));
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--all-agents', '--workspace', join(b.state, 'workspace')]), 0);
+    expect(readState(b).agents.main.pinned_ids).toEqual([]);
+    const hold = holdOpenclaw(b, '"agentId":"ops"', 'pins');
+    const refresh = runCli(['setup', 'openclaw', '--skills-index-only', '--json'], { env: { ...b.env, ...hold.env }, timeoutMs: 110_000 });
+    await hold.reached(refresh);
+    const pin = await runCli(['skills', 'pin', 'add', 'deploy-service', '--catalog', 'openclaw-main', '--json'], { env: b.env, timeoutMs: 110_000 });
+    expect(pin.exitCode, pin.stdout + pin.stderr).toBe(0);
+    expect(readState(b).agents.main.pinned_ids).toEqual(['deploy-service']);
+    hold.go();
+    const r = await refresh;
+    expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+    expect(readState(b).agents.main).toMatchObject({ pinned_ids: ['deploy-service'] });
+    expect(readState(b).agents.main.pinned_block).toContain('deploy-service');
+  }, 240_000);
+
+  test('GST-4068: two --owner-skill runs at once keep both restrictions: each run applies its own additions and removals to the newest list under the state lock', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const hold = holdOpenclaw(b, 'skills.status', 'owner');
+    const first = setup(b, ['--skill-loading', 'resolve', '--owner-skill', 'email-triage'], hold.env);
+    await hold.reached(first);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-skill', 'calendar-sync']), 0);
+    expect(readState(b).agents.main.owner_skill_ids).toEqual(['calendar-sync']);
+    hold.go();
+    expectExit(await first, 0);
+    expect(readState(b).agents.main.owner_skill_ids).toEqual(['calendar-sync', 'email-triage']);
+    const removal = holdOpenclaw(b, 'skills.status', 'owner-removal');
+    const remove = setup(b, ['--skill-loading', 'resolve', '--no-owner-skill', 'email-triage'], removal.env);
+    await removal.reached(remove);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-skill', 'deploy-service']), 0);
+    removal.go();
+    expectExit(await remove, 0);
+    expect(readState(b).agents.main.owner_skill_ids).toEqual(['calendar-sync', 'deploy-service']);
+  }, 240_000);
+
+  test('GST-4068: turning the last agent off while another setup turns a second agent on never loses that agent: the off run decides and uninstalls under the state lock, and the other run installs the plugin again', async () => {
+    const b = box();
+    const ops = join(b.state, 'workspace-ops');
+    skill(join(ops, 'skills'), 'ops-runbook', 'Use when you run the ops runbook');
+    writeFileSync(join(b.state, 'openclaw.json'), JSON.stringify({ agents: { list: [{ id: 'main', workspace: join(b.state, 'workspace') }, { id: 'ops', workspace: ops }] } }));
+    const ws = ['--workspace', join(b.state, 'workspace')];
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--agent', 'main', ...ws]), 0);
+    expect(Object.keys(readState(b).agents)).toEqual(['main']);
+    const hold = holdOpenclaw(b, 'plugins uninstall', 'teardown');
+    const off = setup(b, ['--skill-loading', 'off', '--agent', 'main', ...ws], hold.env);
+    await hold.reached(off);
+    const on = setup(b, ['--skill-loading', 'resolve', '--agent', 'ops', ...ws]);
+    await Promise.race([on, Bun.sleep(3000)]);
+    hold.go();
+    expectExit(await off, 0);
+    expectExit(await on, 0);
+    const st = readState(b);
+    expect(st.agents.ops.mode).toBe('live');
+    expect(st.agents.main?.mode ?? 'off').toBe('off');
+    expect(existsSync(join(pluginDir(b), 'index.js'))).toBe(true);
+    const log = calls(b);
+    expect(log.findLastIndex((l) => l.startsWith('plugins install'))).toBeGreaterThan(log.findLastIndex((l) => l.startsWith('plugins uninstall')));
   }, 240_000);
 
   test('GST-4004: a daily turn log past the read cap is read from its end, so the newest turn still counts', () => {
@@ -1744,6 +1869,49 @@ describe.skipIf(!NODE)('the gbrain-skill-resolver plugin under Node', () => {
     expect(logLines(b).filter((l) => l.outcome === 'timeout').every((l) => l.ms < 200)).toBe(true);
     expect(Date.now() - t0).toBeLessThan(30_000);
   });
+
+  test('a catalog over 500 skills gets the 100 ms warm deadline: a 65 ms resolve is suggested and committed there, times out on a smaller catalog, and a wedged worker still times out and commits nothing', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const commits = join(b.root, 'commits');
+    mkdirSync(commits);
+    const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
+    const useLibrary = (waitMs: number, growOnRebuild = false) => {
+      const lib = 'import { writeFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\nlet n = 0;\n'
+        + 'export async function resolveSkills(input, opts) { await new Promise((r) => setTimeout(r, ' + waitMs + ')); const name = "deadline-" + opts.deadlineMs; '
+        + 'return { output: { block: "<skills>" + name + "</skills>", suggestions: [{ name, path: null, match_strength: "name" }], deduped: [], meta: {} }, pending: { key: name + "-" + n++, delta: {} } }; }\n'
+        + 'export async function commitSessionAsync(home, key) { writeFileSync(' + JSON.stringify(commits + '/') + ' + key, ""); }\n'
+        + (growOnRebuild ? 'import { readFileSync } from "node:fs";\nexport async function buildSkillIndex() { const r = JSON.parse(readFileSync(' + JSON.stringify(receipt) + ', "utf8")); r.catalog.skill_count = ' + (LARGE_CATALOG_SKILLS + 1) + '; writeFileSync(' + JSON.stringify(receipt) + ', JSON.stringify(r)); }\n' : 'export async function buildSkillIndex() {}\n');
+      const sha = createHash('sha256').update(lib).digest('hex');
+      writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), lib, { mode: 0o644 });
+      const st = readState(b);
+      st.library_sha256 = sha;
+      writeFileSync(statePath(b), JSON.stringify(st));
+    };
+    const setSkills = (n: number) => { const r = JSON.parse(readFileSync(receipt, 'utf8')); r.catalog.skill_count = n; writeFileSync(receipt, JSON.stringify(r)); };
+    const turn = (text: string) => {
+      const before = existsSync(join(gbrainHome(b), 'skill-index', 'logs')) ? logLines(b).length : 0;
+      drive(b, [['turn', { text }]], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '', DRIVE_LOG_LINES: String(before + 1) });
+      return logLines(b).slice(before).find((l) => l.session_class !== undefined);
+    };
+    expect(JSON.parse(readFileSync(receipt, 'utf8')).catalog.skill_count).toBeLessThanOrEqual(LARGE_CATALOG_SKILLS);
+    useLibrary(0);
+    expect(turn('triage the email inbox')).toMatchObject({ outcome: 'suggested', suggested: ['deadline-' + (WARM_DEADLINE_MS - 5)] });
+    useLibrary(65);
+    expect(turn('triage the email inbox')).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: WARM_DEADLINE_MS });
+    setSkills(LARGE_CATALOG_SKILLS + 1);
+    expect(turn('triage the email inbox')).toMatchObject({ outcome: 'suggested', suggested: ['deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5)] });
+    useLibrary(400);
+    const wedged = turn('triage the email inbox');
+    expect(wedged).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
+    expect(wedged.ms).toBeLessThan(LARGE_CATALOG_DEADLINE_MS + 200); // gstack-timing-ok: the turn ending at its deadline is the contract under test
+    expect(readdirSync(commits).sort()).toEqual(['deadline-' + (WARM_DEADLINE_MS - 5) + '-0', 'deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5) + '-0'].sort());
+    setSkills(3);
+    useLibrary(65, true);
+    const before = logLines(b).length;
+    drive(b, [['turn', { text: 'triage the email inbox' }], ['changed', {}], ['sleep', { ms: 150 }], ['turn', { text: 'triage the email inbox again' }]], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '', DRIVE_LOG_LINES: String(before + 3) });
+    expect(logLines(b).slice(before).filter((l) => l.session_class !== undefined).map((l) => l.deadline_ms ?? l.suggested[0])).toEqual([WARM_DEADLINE_MS, 'deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5)]);
+  });
 });
 
 describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
@@ -1776,6 +1944,78 @@ describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
     expect(readFileSync(join(b.state, 'gbrain', 'gbrain-turn-rule', 'index.js'), 'utf8')).toBe(turnRule);
     expect(readFileSync(join(b.state, 'openclaw.json'), 'utf8')).toBe(config);
     expect(readFileSync(b.calls, 'utf8').slice(before.length).split('\n').filter((l) => l && !l.startsWith('skills list') && !l.startsWith('gateway call skills.status'))).toEqual([]);
+  });
+
+  test('reports p50, p95 and p99 turn durations and names the deadline it judges misses against: 50 ms, 100 ms once the catalog holds more than 500 skills', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'shadow']), 0);
+    const dir = join(gbrainHome(b), 'skill-index', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const at = new Date().toISOString();
+    const file = join(dir, 'openclaw-' + at.slice(0, 10) + '.jsonl');
+    const write = (ms: number, outcome: string, extra = {}) => writeFileSync(file, JSON.stringify({ at, outcome, ms, ...extra }) + '\n', { flag: 'a' });
+    for (let ms = 1; ms <= 100; ms++) write(ms, 'would_suggest');
+    write(900, 'skipped_provenance');
+    write(900, 'retry');
+    const doctor = async () => JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    const ok = await doctor();
+    expect(ok.status).toBe('ok');
+    expect(ok.details.openclaw.recent.latency).toEqual({ p50_ms: 50, p95_ms: 95, p99_ms: 99 });
+    expect(ok.details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
+    expect(ok.message).toContain('p50/p95/p99 50/95/99 ms');
+    for (let i = 0; i < 10; i++) write(WARM_DEADLINE_MS, 'timeout', { code: 'skill_resolve_timeout', deadline_ms: WARM_DEADLINE_MS });
+    const small = await doctor();
+    expect(small).toMatchObject({ status: 'warn', details: { code: 'skill_resolve_timeout' } });
+    expect(small.details.openclaw.recent.missed_deadlines_ms).toEqual([WARM_DEADLINE_MS]);
+    expect(small.message).toContain('missed the 50 ms deadline');
+    expect(small.message).toContain('p99');
+    const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
+    const r = JSON.parse(readFileSync(receipt, 'utf8'));
+    r.catalog.skill_count = LARGE_CATALOG_SKILLS + 1;
+    writeFileSync(receipt, JSON.stringify(r));
+    const rebuilt = await doctor();
+    expect(rebuilt.details.openclaw.agents[0].deadline_ms).toBe(LARGE_CATALOG_DEADLINE_MS);
+    expect(rebuilt.message).toContain('missed the 50 ms deadline');
+    for (let i = 0; i < 10; i++) write(LARGE_CATALOG_DEADLINE_MS, 'error', { code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
+    const large = await doctor();
+    expect(large).toMatchObject({ status: 'warn', details: { code: 'skill_resolve_timeout' } });
+    expect(large.details.openclaw.recent.deadline_misses).toBe(20);
+    expect(large.message).toContain('missed the 50 ms or 100 ms deadline');
+  });
+
+  test('misses logged by plugin code that recorded no deadline are judged against each agent\'s current deadline', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'shadow']), 0);
+    const dir = join(gbrainHome(b), 'skill-index', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const at = new Date().toISOString();
+    const file = join(dir, 'openclaw-' + at.slice(0, 10) + '.jsonl');
+    for (let i = 0; i < 20; i++) writeFileSync(file, JSON.stringify({ at, outcome: 'would_suggest', ms: 10 }) + '\n', { flag: 'a' });
+    for (let i = 0; i < 5; i++) writeFileSync(file, JSON.stringify({ at, outcome: 'timeout', code: 'skill_resolve_timeout', ms: 60 }) + '\n', { flag: 'a' });
+    const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
+    const r = JSON.parse(readFileSync(receipt, 'utf8'));
+    r.catalog.skill_count = LARGE_CATALOG_SKILLS + 1;
+    writeFileSync(receipt, JSON.stringify(r));
+    const d = JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolve_timeout', openclaw: { recent: { missed_deadlines_ms: [] } } } });
+    expect(d.message).toContain('missed the 100 ms deadline');
+  });
+
+  test('an install from before the large-catalog deadline (plugin code 8) reads as outdated, and setup writes the current code', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    expect(OPENCLAW_SKILL_PLUGIN_CODE_VERSION).toBeGreaterThan(8); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=8 the installed code from before the large-catalog deadline
+    const index = join(pluginDir(b), 'index.js');
+    const current = 'const PLUGIN_VERSION = "' + OPENCLAW_SKILL_PLUGIN_CODE_VERSION + '";';
+    expect(readFileSync(index, 'utf8')).toContain(current);
+    writeFileSync(index, readFileSync(index, 'utf8').replace(current, 'const PLUGIN_VERSION = "8";'));
+    const doctor = async () => JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    const old = await doctor();
+    expect(old).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: 8 } } });
+    expect(old.message).toContain('catalogs over 500 skills');
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    expect(readFileSync(index, 'utf8')).toContain(current);
+    expect((await doctor()).details.code).not.toBe('skill_resolver_plugin_outdated');
   });
 
   test('reports the deadline-miss rate from the daily logs and warns above 5% once there are 20 turns', async () => {

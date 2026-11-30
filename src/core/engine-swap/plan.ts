@@ -164,12 +164,13 @@ export async function assertNotManaged(engine: BrainEngine): Promise<boolean> {
  * What a managed brain loses on a Rust destination today, named in the plan instead of refused. This build's Rust engine
  * serves managed_persistence on one host (rust-engine/store-capabilities.ts HELD_FOR_CALLERS is empty), so each raw read a
  * managed write still runs is reachable and is named here, with its RUST_ENGINE.md conflict row. An entry leaves this list
- * in the same commit that closes its row, with its pin in test/engine-swap-managed-storage.test.ts. A managed plan carries
+ * in the same commit that closes its row, with its pin in test/engine-swap-managed-storage.test.ts, which also checks this
+ * list against the open managed-mode rows of the RUST_ENGINE.md conflict table. It names row 74a (the managed connector
+ * sync of every kind but GitHub; row 70a on rust-engine/multiuser); rows 61a, 64 and 74 are closed. A managed plan carries
  * the field; an unmanaged plan does not.
  */
 export const MANAGED_RUST_LOSSES: readonly string[] = [
-  'Removing a page in managed mode can stop before it commits (RUST_ENGINE.md conflict row 61a): its preparation reads the other pages that claim the same file through raw SQL (persistence/file-claims.ts findLiveFileClaimants, called from persistence/page-prepare.ts), so on a Rust brain the removal refuses raw_sql and nothing changes. PGLite and Postgres commit the removal and push it, or hold it until the push works. Owner: lane LM, due 2026-12-10.',
-  'A managed write on a rooted source that no writer has claimed yet can stop after it claims the source (RUST_ENGINE.md conflict row 64): its preparation checks whether the page is a read-only mirror copy through raw SQL (persistence/mirror-read-only.ts isMirrorOnlyPage), so on a Rust brain the write refuses raw_sql, and the source stays claimed with no write. PGLite and Postgres read the page and finish or refuse the write. Owner: lane LM, due 2026-12-10.',
+  'A managed connector sync of a Google, meetings, Slack, iMessage or Apple Contacts source (gbrain sync of that source) stops before it asks the provider for anything (RUST_ENGINE.md conflict row 74a): those kinds still read and write their receipts, items and cursors through raw SQL, so on a Rust brain the sync refuses engine_capability_missing (raw_sql) before the sync lock, the provider and any write (persistence/connector-kind-stop.ts), and nothing is fetched, admitted or written. A GitHub connector source syncs on a Rust brain as on PGLite. PGLite and Postgres run every kind. Owner: lane LM, due 2026-12-18.',
 ];
 
 /** The plan hash binds what a run would act on, never volatile readings (time, free space). */

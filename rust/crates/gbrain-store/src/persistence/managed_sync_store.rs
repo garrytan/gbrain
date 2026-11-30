@@ -248,6 +248,11 @@ impl Store {
         if let Some(rows) = super::managed_sync_status::read(&*read, &*self.env, name, params)? {
             return Ok(rows);
         }
+        // Row 74: the managed connector sync's statements (managed_connector_store.rs).
+        if let Some(rows) = super::managed_connector_store::read(&*read, &*self.env, name, params)?
+        {
+            return Ok(rows);
+        }
         // The run, waiver, cursor-key, window, lane, drain and fold statements are answered in managed_sync_run_store.rs.
         if let Some(rows) = super::managed_sync_run_store::read(&*read, &*self.env, name, params)? {
             return Ok(rows);
@@ -258,6 +263,10 @@ impl Store {
     /// One write statement of the managed sync (`syncStoreWrite`); its `RETURNING` rows.
     pub fn sync_store_write(&self, name: &str, params: &[Value]) -> Result<Value> {
         self.write(|tx| {
+            if let Some(rows) = super::managed_connector_store::write(tx, &*self.env, name, params)?
+            {
+                return Ok(rows);
+            }
             if let Some(rows) = super::managed_sync_status::write(tx, &*self.env, name, params)? {
                 return Ok(rows);
             }
