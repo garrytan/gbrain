@@ -136,6 +136,9 @@ describe('engine swap --plan', () => {
   test.each([
     [['--to', 'rust', '--yes'], '--yes needs --expect'],
     [['--to', 'rust', '--plan', '--resume'], 'Use one of'],
+    // Failback resumes on the hash its record approved, so a supplied hash would be ignored: refuse it instead.
+    [['--to', 'pglite', '--resume', '--expect', 'abcd1234abcd1234'], '--resume --expect'],
+    [['--to', 'postgres', '--resume', '--expect', 'abcd1234abcd1234'], '--resume --expect'],
     [['--to', 'rust', '--bogus'], 'Not a flag of engine swap: --bogus'],
     [['--to', 'mysql', '--plan'], '--to mysql is not an engine'],
     [['--plan'], '--to (missing) is not an engine'],

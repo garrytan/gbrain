@@ -25,13 +25,14 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
-import { opError, type OperationError } from '../ops/contract.ts';
+import { opError, OperationError } from '../ops/contract.ts';
 import { verifyCheckpoint, writeCheckpoint } from './checkpoint.ts';
 import { DrainBlockedError, fencePrimary, markPrimaryCutover, primaryFenced } from './fence.ts';
 import {
   readSwapRecord, REAL_FS, swapRunDir, writeSwapRecord, type SwapFs, type SwapRecord, type SwapState,
 } from './record.ts';
 import { swapRefusal, type SwapRefusalReason } from './refusals.ts';
+import { managedRunGate, rustCarriesManagedMode, type ManagedRunGate } from './plan.ts';
 import {
   configNamesStore, probePassed, restoreAuthority, savedDatabaseUrl, switchAuthority, type PreviousAuthority, type RouteProber,
 } from './route.ts';
@@ -68,6 +69,9 @@ export interface SwapRunDeps {
   /** Test-only: called after each store-fence and cutover step inside a state; tests throw here to simulate a kill. */
   onStep?: (step: SwapStep) => void;
   intervalRows?: number;
+  /** The value of `GBRAIN_SWAP_MANAGED` (read by name); unset falls back to config. The fence step checks managed mode again
+   * with it (plan.ts managedRunGate). */
+  managedSwapEnv?: string;
 }
 
 /** The steps inside `verified` and `switched` that a kill can fall between. */
@@ -113,8 +117,9 @@ function advance(record: SwapRecord, deps: SwapRunDeps, to: SwapState): void {
   deps.progress?.(`engine swap: ${to}`);
 }
 
-/** A new run record for `planHash`; refuses when a run of this brain is already recorded. */
-export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: string, seedPlanDigest?: string): SwapRecord {
+/** A new run record for `planHash`; refuses when a run of this brain is already recorded. `managed` is whether the approved
+ * plan read the brain as managed: the run refuses a brain whose mode no longer matches an unmanaged approval. */
+export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: string, managed = false, seedPlanDigest?: string): SwapRecord {
   const existing = readSwapRecord(deps.recordPath);
   if (existing && existing.state !== 'succeeded') {
     throw opError('invalid_params', `A swap run (${existing.run_id}) of this brain stopped at ${existing.state}.`,
@@ -125,16 +130,71 @@ export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: str
   const record: SwapRecord = {
     version: 1, run_id: randomUUID(), plan_hash: planHash, policy_hash: policyHash,
     brain: { key: deps.brainKey, engine: String(deps.primary.kind), database_path: String(deps.config.database_path ?? '') },
-    rust_store: deps.rustStore, shadow_dir: deps.shadowDir, state: 'planned', started_at: at, updated_at: at, error: null,
+    rust_store: deps.rustStore, shadow_dir: deps.shadowDir, state: 'planned', started_at: at, updated_at: at, managed, error: null,
     ...(seedPlanDigest ? { seed_plan_digest: seedPlanDigest } : {}),
   };
   writeSwapRecord(deps.recordPath, record, deps.fs ?? REAL_FS);
   return record;
 }
 
+/**
+ * The `checkpointed` step: puts the write fence up and records it. The plan's managed-storage check ran before the
+ * approval and the brain can turn managed since, so the fence runs it again (`managedRunGate`): a managed refusal is
+ * recorded as `managed_storage` and thrown as it is, and so is the `storage_error` of a missing or malformed persistence state;
+ * any other failure is `verification_incomplete`.
+ */
+async function fenceStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRunGate): Promise<void> {
+  const state = record.state;
+  try {
+    const fence = await fencePrimary(deps.primary, record.run_id, { hostId: deps.hostId, config: deps.config, gate });
+    record.fence = { tables: fence.tables, drained: fence.drained.length, at: (deps.now?.() ?? new Date()).toISOString() };
+  } catch (error) {
+    if (isManagedRefusal(error)) {
+      fail(record, deps, state, 'managed_storage', 'managed_storage');
+      throw error;
+    }
+    if (isStorageRefusal(error)) {
+      fail(record, deps, state, 'storage_error', null);
+      throw error;
+    }
+    fail(record, deps, state, error instanceof DrainBlockedError ? 'drain_blocked' : 'fence_failed', 'verification_incomplete');
+    throw swapRefusal('verification_incomplete', `the write fence could not be put in place (${(error as Error).message}).`,
+      'The drain must finish every admitted request before the fence; nothing was copied or switched.');
+  }
+}
+
+/**
+ * With the write fence up (`fenced`, `verified`), checks managed mode again before the final verification and before the
+ * switch. A run recorded there by a build without the fence check can hold a managed brain; this build's seed plan does not
+ * copy the managed-mode tables, so the run refuses with `managed_storage` and keeps the fence and the old authority.
+ */
+async function fencedManagedStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRunGate): Promise<void> {
+  try {
+    await gate(deps.primary, 'fenced');
+  } catch (error) {
+    if (isManagedRefusal(error)) fail(record, deps, record.state, 'managed_storage', 'managed_storage');
+    else if (isStorageRefusal(error)) fail(record, deps, record.state, 'storage_error', null);
+    throw error;
+  }
+}
+
+function isManagedRefusal(error: unknown): boolean {
+  return error instanceof OperationError && error.code === 'engine_swap_refused' && error.reason === 'managed_storage';
+}
+
+/** The typed `storage_error` of a missing or malformed persistence state (readManagedMode): kept as it is, with its fix. */
+function isStorageRefusal(error: unknown): boolean {
+  return error instanceof OperationError && error.code === 'storage_error';
+}
+
 /** Runs (or resumes) `record` to `succeeded`. Throws a typed error at the first state that cannot finish. */
 export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Promise<SwapRecord> {
   const fs = deps.fs ?? REAL_FS;
+  // One managed-mode gate per invocation, so the Rust seed plan is asked at most once.
+  const gate = managedRunGate(deps.managedSwapEnv, async () => {
+    const rust = await deps.openRust();
+    try { return await rustCarriesManagedMode(rust.rpc); } finally { await rust.close(); }
+  }, record.managed === true);
   for (;;) {
     const state = record.state;
     if (state === 'succeeded') return record;
@@ -163,14 +223,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
         'A checkpoint that changed after it was written is never trusted. The primary keeps authority.');
     }
     if (state === 'checkpointed') {
-      try {
-        const fence = await fencePrimary(deps.primary, record.run_id, { hostId: deps.hostId, config: deps.config });
-        record.fence = { tables: fence.tables, drained: fence.drained.length, at: (deps.now?.() ?? new Date()).toISOString() };
-      } catch (error) {
-        fail(record, deps, state, error instanceof DrainBlockedError ? 'drain_blocked' : 'fence_failed', 'verification_incomplete');
-        throw swapRefusal('verification_incomplete', `the write fence could not be put in place (${(error as Error).message}).`,
-          'The drain must finish every admitted request before the fence; nothing was copied or switched.');
-      }
+      await fenceStep(record, deps, gate);
       advance(record, deps, 'fenced');
       continue;
     }
@@ -178,6 +231,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       fail(record, deps, state, 'fence_missing', 'verification_incomplete');
       throw swapRefusal('verification_incomplete', 'the write fence on the primary is gone.', 'Without the fence a write could land after the final digest. Run --resume from the fence step.');
     }
+    if (state === 'fenced' || state === 'verified') await fencedManagedStep(record, deps, gate);
     if (state === 'fenced') {
       const rust = await deps.openRust();
       try {

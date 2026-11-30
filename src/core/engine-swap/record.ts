@@ -32,6 +32,9 @@ export interface SwapRecord {
   updated_at: string;
   /** The digest of the seed plan the plan's gap count used (seed-gap-recheck.ts seedPlanDigest). The fence step refuses when the store's differs; absent on older records. */
   seed_plan_digest?: string;
+  /** Whether the approved plan read the brain as managed (plan.ts `managed_known_losses`). Absent in a record an older build
+   * wrote: read as unmanaged, so a brain managed now is refused (plan.ts managedRunGate). */
+  managed?: boolean;
   /** PGLite: a data-directory dump (no `format`). Postgres: `format: 'pg_dump_custom'`. Path, size and hash only. */
   checkpoint?: { format?: 'pg_dump_custom'; path: string; sha256: string; bytes: number; tables: Record<string, number> };
   fence?: { tables: number; drained: number; at: string };
