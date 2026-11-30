@@ -175,3 +175,54 @@ describe('the barrier calls wait for the child queue', () => {
     }
   });
 });
+
+describe('a call after `state` that finds no child waits too, and a failed restore keeps its relations owed', () => {
+  const addonGone = (): Error => Object.assign(new Error('the Rust addon is unavailable'), { code: 'addon_unavailable' });
+  const failures: Array<[string, () => Error]> = [['child_unavailable', down], ['a barrier timeout', () => new Error('timeout')], ['addon_unavailable', addonGone]];
+
+  test.each(failures)('%s on the watermark restore: the wait ends with another pass for the same relations', async (_name, fail) => {
+    jest.useFakeTimers();
+    const dir = tmp();
+    let states = 0;
+    const watermarks: string[][] = [];
+    const rpc = (async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'state') { states++; return { valid: false, through: null, invalidated_reason: 'relation_dirty' }; }
+      if (method === 'seedPlan') return planOf(['pages']);
+      if (method === 'watermark') { watermarks.push([...(args!.relations as string[])]); if (watermarks.length === 1) throw fail(); return {}; }
+      throw new Error(`unexpected ${method}`);
+    }) as never;
+    const r = new Reconciler({ dir, rpc, reads: READS });
+    try {
+      r.markDirty('pages');
+      await advance(2_100);
+      expect(states).toBe(1);
+      await advance(800);
+      expect(states).toBe(1);
+      await advance(400);
+      expect(states).toBe(2);
+      expect(watermarks).toEqual([['pages'], ['pages']]);
+    } finally { r.stop(); await r.idle(1_000); }
+  });
+
+  test.each([['seedPlan'], ['watermark']])('%s answering child_unavailable gates the next pass for 1 s, and stop() ends that wait without another call', async (failing) => {
+    jest.useFakeTimers();
+    const dir = tmp();
+    const calls: string[] = [];
+    const rpc = (async (method: string) => {
+      calls.push(method);
+      if (method === failing) throw down();
+      if (method === 'state') return { valid: false, through: null, invalidated_reason: 'relation_dirty' };
+      return planOf(['pages']);
+    }) as never;
+    const r = new Reconciler({ dir, rpc, reads: READS });
+    await r.run('dirty', ['pages']);
+    const first = calls.length;
+    const gated = r.run('dirty', ['pages']);
+    await advance(900);
+    expect(calls.length).toBe(first);
+    r.stop();
+    await gated;
+    await advance(120_000);
+    expect(calls.length).toBe(first);
+  });
+});
