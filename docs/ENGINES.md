@@ -1986,6 +1986,7 @@ gbrain engine shadow reconcile [--full] [--json]   # compare the whole brain wit
 gbrain engine shadow status [--json]
 gbrain engine shadow report [--json]               # prints the report; writes reports/provisional.{json,md} only once the shadow directory exists
 gbrain engine shadow stop [--delete]               # turn it off; --delete removes the shadow directory
+                                                   # (takes the shadow directory's lock too: while a reseed, start, seed, drill or delete holds it, it refuses with shadow_directory_busy and stops nothing)
 ```
 
 - **Fail-open.** Mirroring never fails a primary call; a sampled read pays only the bounded copy described below. The queue is bounded (`--queue-bound`, default 256)
@@ -2426,7 +2427,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   beside a reseed). It reads the plan again under the lock: a plan that changed since is `plan_changed`, and a lock held by another
   reseed, seed, drill, delete or `start --yes` is `store_held` (nothing is written). `start --yes` takes the same lock, so a plain start
   and a reseed never run at the same time: a start that arrives while a reseed runs refuses with `shadow_directory_busy` (exit 1, nothing
-  written, run it again after the reseed), and a reseed that arrives while a start runs is `store_held`; the settings the reseed checks in
+  written, run it again after the reseed), and a reseed that arrives while a start runs is `store_held`; a plain `stop` takes the same lock, so it cannot remove the writer hooks a reseed's restart has just installed: it refuses with `shadow_directory_busy` (exit 1, nothing stopped) while a reseed runs, and the reseed's own stop, which already holds the lock, does not take it again; the settings the reseed checks in
   state.json and the settings it writes at the end are read and written under the lock, with no start in between. Before the lock the command only checks that the brain opens: it does not open the old store, which can upgrade an
   older store's format in place, so a run refused for the lock never touches the store. The Rust store is opened and held (its own lock) while the old
   `store/` and `seed.json` move, so nothing can open the store between the check and the move; a store it cannot open is never moved

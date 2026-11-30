@@ -1036,9 +1036,21 @@ function renderSeed(r: SeedRecord, path: string, out: (l: string) => void): void
     : '  unseeded gap rows: 0');
 }
 
-/** `stop`; with `--delete` it first takes the drill lock (made if no drill has run yet), so a delete never runs under a restore drill and no first drill starts under it: it refuses (exit 1) and changes nothing. The lock is held until the shadow is gone. */
+/**
+ * `stop` under the shadow directory's lock, so it never runs inside a reseed (which turns shadow mode off and on again with the writer
+ * hooks) or beside a start, seed or drill: a stop that finds the lock held refuses with `shadow_directory_busy` (exit 1) and changes nothing.
+ * Without `--delete` the lock is the plain one `start --yes` takes. With `--delete` it is the delete's lock (made if no drill has run yet),
+ * so a delete never runs under a restore drill and no first drill starts under it. That lock is held until the shadow is gone.
+ */
 async function stopWithDrillLock(brain: { key: string; dir: string; engine: string }, del: boolean, deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date): Promise<number> {
-  if (!del) return stop(brain, del, deps, out, err, now);
+  if (!del) {
+    const held = takeDrillLockForSeed(brain.dir);
+    if (!held) {
+      err('engine shadow: shadow_directory_busy: another start, stop, reseed, seed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was stopped. Wait for it to end, then run the same command again.');
+      return 1;
+    }
+    try { return await stop(brain, del, deps, out, err, now); } finally { held(); }
+  }
   let done: ReturnType<typeof takeDrillLockForDelete>;
   try { done = takeDrillLockForDelete(brain.dir); } catch (e) {
     if ((e as { code?: unknown } | null)?.code !== 'drills_not_directory') throw e;

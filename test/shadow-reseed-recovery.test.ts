@@ -1081,3 +1081,68 @@ describe('reseed recovery deletes a live store only when the old store is kept i
     });
   });
 });
+
+describe('reseed and a plain `stop` never run at the same time', () => {
+  /** A real `gbrain engine shadow stop` on the rig's brain. */
+  async function plainStop(r: Rig): Promise<{ code: number; err: string; out: string }> {
+    const config = { engine: 'pglite' as const, database_path: join(r.home, 'brain.pglite') };
+    const err: string[] = [];
+    const out: string[] = [];
+    const deps: EngineShadowDeps = { config: () => config, out: l => out.push(l), err: l => err.push(l), now: () => r.now };
+    const code = await runEngineShadow(['stop'], deps);
+    return { code, err: err.join('\n'), out: out.join('\n') };
+  }
+
+  test('a stop that lands while the reseed restarts shadow mode is refused with shadow_directory_busy, and shadow mode stays on', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      let other: { code: number; err: string; out: string } | null = null;
+      let stateDuring = '';
+      r.duringStart = async () => { other = await plainStop(r); stateDuring = readFileSync(join(r.dir, 'state.json'), 'utf8'); };
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(other).not.toBeNull();
+      expect(other!.code).toBe(1);
+      expect(other!.err).toContain('shadow_directory_busy');
+      expect(other!.err).toContain('drills/drill.lock');
+      expect(other!.out).not.toContain('Shadow mode is off');
+      expect(JSON.parse(stateDuring)).toMatchObject({ enabled: false });
+      expect(readShadowState(r.dir)?.enabled).toBe(true);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+    }, { on: true });
+  });
+
+  test('a stop refuses while any other command holds the shadow directory lock, and changes nothing', async () => {
+    await inRig(async r => {
+      const done = takeDrillLockForDelete(r.dir)!;
+      expect(done).not.toBeNull();
+      const state = readFileSync(join(r.dir, 'state.json'), 'utf8');
+      const stopped = await plainStop(r);
+      expect(stopped.code).toBe(1);
+      expect(stopped.err).toContain('shadow_directory_busy');
+      expect(readFileSync(join(r.dir, 'state.json'), 'utf8')).toBe(state);
+      done(false);
+    }, { on: true });
+  });
+
+  test('a stop with nothing holding the lock turns shadow mode off and leaves the lock free', async () => {
+    await inRig(async r => {
+      const stopped = await plainStop(r);
+      expect(stopped.code, stopped.err).toBe(0);
+      expect(stopped.out).toContain('Shadow mode is off');
+      expect(readShadowState(r.dir)?.enabled).toBe(false);
+      const again = takeDrillLockForDelete(r.dir);
+      expect(again).not.toBeNull();
+      again!(false);
+    }, { on: true });
+  });
+
+  test('a stop on a brain that has no shadow directory still works and leaves no directory behind', async () => {
+    await inRig(async r => {
+      rmSync(r.dir, { recursive: true, force: true });
+      const stopped = await plainStop(r);
+      expect(stopped.code, stopped.err).toBe(0);
+      expect(stopped.out).toContain('already off');
+      expect(existsSync(r.dir)).toBe(false);
+    });
+  });
+});
