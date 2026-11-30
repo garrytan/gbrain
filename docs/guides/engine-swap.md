@@ -196,7 +196,10 @@ The shadow child holds finished comparisons in memory for up to 2 s before it ap
 compares the first read of an evidence epoch, it writes a writer record, `evidence/writer.<epoch>.<pid>.<random>.json`,
 and flushes it to disk. If it can write neither that record nor a loss record, it exits before it compares anything. A
 clean end appends the last rows, syncs the day files and the ledger folder, and removes the record; a service stop
-(SIGTERM) does the same. If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
+(SIGTERM) does the same, after it gives a comparison still running up to 1 s to write its row. A comparison still
+running after that, or at the child's exit deadline, writes a loss record (`comparison_interrupted`): its row, and any
+privacy question it would have left open, is lost. A day file the child wrote that is gone at the clean end writes a
+loss record too (`ledger_file_missing`). If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
 names a process that is gone. An append that fails or stops short writes a loss record,
 `evidence/evidence-missing.<epoch>.json`; if that record cannot be written either, the child exits at once and leaves
 its writer record. A ledger file whose last line is cut off counts as a loss too.
@@ -204,16 +207,20 @@ its writer record. A ledger file whose last line is cut off counts as a loss too
 When any of these says the epoch lost rows, `gbrain engine shadow status` reads `evidence missing (<reason>)` and
 leaves reads, search and privacy out, and the swap plan reads criteria 2 to 6 as `missing`: "no evidence: the evidence
 epoch is missing rows (<reason>); a reseed starts a new epoch". Reasons: `writer_interrupted`, `writer_open_failed`,
-`append_failed:<code>` (for example `append_failed:enospc` or `append_failed:short_write`), `ledger_tail_cut`,
+`append_failed:<code>` (for example `append_failed:enospc` or `append_failed:short_write`), `comparison_interrupted`,
+`ledger_file_missing`, `ledger_tail_cut`,
 `integrity_record_unreadable` and `integrity_unreadable`. The fix is a reseed (stop shadow mode, `gbrain engine shadow seed --reseed`,
 then `gbrain engine shadow start`), which opens a new epoch, so the shadow days start again. The reseed also moves
 every ledger day file that cannot be read whole into its `retired/` folder, so a damaged file the new epoch would read
-does not keep it missing. A cut-off last line is the one reason that is not on disk as a record; it goes away when the
+does not keep it missing, and moves aside anything else that stands where the ledger folder goes (a plain file, or a
+link to nothing). When the ledger path is there and cannot be read, the reseed stops before it moves the store and names
+the error; fix the path, then run it again. A cut-off last line is the one reason that is not on disk as a record; it goes away when the
 day file is whole again. A record from another epoch
 does not count.
 
 Named limits: a child that dies before its first comparison writes no record and loses nothing. The record names its
-process by id, and on Linux also by boot and start time, so a reused process id reads as a dead writer. Where the
+process by id, and on Linux also by boot and start time, so a reused process id reads as a dead writer, and a process
+that exited but was not yet reaped reads as dead too. Where the
 system shows neither (no `/proc`), a process that later reuses the id makes a dead writer read as live until that
 process ends. A disk where neither record can be written records nothing: the child exits instead of comparing.
 
@@ -334,7 +341,9 @@ could not be asked), the row keeps the privacy question open (`privacy_open` in 
 shows, so check 6 waits as for any unsettled privacy check. A rerun answers a newer question and never settles the
 first one. A violation found on that second ask is `privacy_diverged`.
 A vector read taken while the follower was behind, while a table was dirty, or while the follower turned dirty during
-the read is not a recall@10 sample.
+the read is not a recall@10 sample. Nor is one taken after the follower lost coverage during its session (a failed
+apply, a gap in the change sequence, a write by another process) and before a full pass restored it. The doubt of the
+session start itself (writes made while no follower ran) does not stop recall samples.
 A read that starts while the same process still holds a committed write it has not yet handed to the Rust copy is
 marked as behind, and a difference on it is `stale` (no reason), the same as other measured lag.
 
