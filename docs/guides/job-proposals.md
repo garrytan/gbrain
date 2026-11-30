@@ -36,8 +36,10 @@ gbrain config set propose.minutes_per_unit.<signal> <minutes>; see dollars with 
 | `repasted_context` | The same pasted block of 200 or more characters in two or more conversations (Claude Code marks pastes; other agents' sessions have none to find) | the conversation archive |
 
 The three conversation signals share one bounded read of the archive and count conversations, not day pages: a
-conversation that runs over several days counts once. They read only your own messages, skip slash commands and the
-harness's own bookkeeping, and compare words or pasted text without saving any of it. A conversation that began before
+conversation that runs over several days counts once. They read only the messages the archive labels as yours, skip
+slash commands and the harness's own bookkeeping, and compare words or pasted text without saving any of it. Accepting
+`repasted_context` returns pages to read, not a command that saves the paste: keep any page you save from it in the
+conversations' own source, so nobody who cannot read them can read it. A conversation that began before
 the window opens with its first message inside it. The sentences for `repeat_task` and `repasted_context` also say how
 many conversations were read.
 
