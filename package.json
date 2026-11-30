@@ -1,6 +1,6 @@
 {
   "name": "gbrain-evals",
-  "version": "0.10.282",
+  "version": "0.10.283",
   "description": "BrainBench — public benchmark for personal knowledge agent stacks. Consumes gbrain as a library.",
   "type": "module",
   "license": "MIT",
