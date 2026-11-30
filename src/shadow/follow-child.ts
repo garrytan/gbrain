@@ -113,15 +113,19 @@ export function lostWriteRecorder(o: { dir: string; now?: () => number; retryMs?
  * never through the store's object form (`getAllConfig`), which drops a key named `__proto__`. The listing and the
  * read are two store reads: the keys are listed again after the read, and a list that moved in between (a store
  * transaction that added or deleted a key) refuses as `config_unreadable`, so the digest is never of a map the store
- * did not hold. Each read is one store snapshot.
+ * did not hold. Each read is one store snapshot. A read the store rejects (a corrupt or unreadable settings record)
+ * refuses as `config_unreadable` too, so the close invalidates the watermark rather than keep it as for `read_failed`;
+ * the original error goes to `report` first, so a Rust panic there is still recorded.
  */
-async function configHeld(store: FollowStore): Promise<HeldConfig> {
+async function configHeld(store: FollowStore, report: (error: unknown) => void): Promise<HeldConfig> {
+  const unreadable = (): Error => Object.assign(new Error('the store cannot list its settings'), { code: 'config_unreadable' });
   const brain = store.brain;
-  if (typeof brain?.listConfigKeys !== 'function' || typeof brain.getConfigValues !== 'function') throw Object.assign(new Error('the store cannot list its settings'), { code: 'config_unreadable' });
-  const keys: unknown = await brain.listConfigKeys('');
-  const rows: unknown = Array.isArray(keys) ? await brain.getConfigValues(keys) : null;
-  if (!Array.isArray(rows)) throw Object.assign(new Error('the store cannot list its settings'), { code: 'config_unreadable' });
-  const again: unknown = await brain.listConfigKeys('');
+  if (typeof brain?.listConfigKeys !== 'function' || typeof brain.getConfigValues !== 'function') throw unreadable();
+  const read = async (call: () => Promise<unknown>): Promise<unknown> => { try { return await call(); } catch (error) { report(error); throw unreadable(); } };
+  const keys: unknown = await read(() => brain.listConfigKeys(''));
+  const rows: unknown = Array.isArray(keys) ? await read(() => brain.getConfigValues(keys)) : null;
+  if (!Array.isArray(rows)) throw unreadable();
+  const again: unknown = await read(() => brain.listConfigKeys(''));
   const same = Array.isArray(again) && again.length === (keys as unknown[]).length && again.every((key, i) => key === (keys as unknown[])[i]);
   if (!same || rows.length !== again.length) throw Object.assign(new Error('the store settings changed while they were read'), { code: 'config_unreadable' });
   const held = heldConfigBuilder();
@@ -714,7 +718,7 @@ export class FollowChild {
       case 'seedPlan': return store.seedPlan();
       case 'relationDigest': return store.relationDigest(id, a.relation as string, lo, hi);
       case 'relationEntries': return store.relationEntries(id, a.relation as string, lo, hi, a.limit as number);
-      case 'configHeld': return configHeld(store);
+      case 'configHeld': return configHeld(store, (error) => this.o.onRustError?.('reconcile', error));
       case 'replaceInterval': {
         this.changes++;
         const result = await store.replaceInterval(id, a.relation as string, a.generation as number, lo, hi, a.rows as ApplyEvent['rows'], a.digests as ApplyEvent['digests']);
@@ -810,7 +814,7 @@ export class FollowChild {
   private async commitSeal(dbAt: string | null, checked: unknown, store: FollowStore): Promise<Watermark & { confirmed: boolean }> {
     // The settings the store holds now, against the ones the serving process's last check read compared with the
     // database's: a write since (through the owner socket, which reaches this child as no event, or an apply) refuses.
-    const now = await configHeld(store).catch((): null => null); // silent-read-ok: an unreadable store refuses the commit
+    const now = await configHeld(store, (error) => this.o.onRustError?.('reconcile', error)).catch((): null => null); // silent-read-ok: an unreadable store refuses the commit; a native error is reported first
     const file = this.file!;
     this.readForeign();
     const held = this.confirmedPending;

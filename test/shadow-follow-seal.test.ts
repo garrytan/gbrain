@@ -52,9 +52,9 @@ const rpc = (id: number, method: string, args: Record<string, unknown> = {}) => 
 const apply = (committed_at: number) => ({ t: 'apply' as const, seq: 1, committed_at, relation: 'pages', generation: 1, keys: [], rows: [{ fact: 'x' }], digests: [] });
 
 interface Session { child: FollowChild; lines: Array<Record<string, unknown>>; ask: <T = Record<string, unknown>>(method: string, args?: Record<string, unknown>) => Promise<T> }
-function session(dir: string, o: { clock?: () => number; epoch?: string | null; owner?: () => boolean; store?: FollowStore } = {}): Session {
+function session(dir: string, o: { clock?: () => number; epoch?: string | null; owner?: () => boolean; store?: FollowStore; onRustError?: (boundary: string, error: unknown) => void } = {}): Session {
   const lines: Array<Record<string, unknown>> = [];
-  const child = new FollowChild({ dir, store: async () => o.store ?? store(), owner: o.owner ?? (() => true), writeControl: (l) => lines.push(JSON.parse(l)), now: o.clock ?? (() => 1_000), ...(o.epoch !== undefined ? { epochId: () => o.epoch! } : {}) });
+  const child = new FollowChild({ dir, store: async () => o.store ?? store(), owner: o.owner ?? (() => true), writeControl: (l) => lines.push(JSON.parse(l)), now: o.clock ?? (() => 1_000), ...(o.epoch !== undefined ? { epochId: () => o.epoch! } : {}), ...(o.onRustError ? { onRustError: o.onRustError } : {}) });
   let id = 0;
   const ask = async <T,>(method: string, args: Record<string, unknown> = {}): Promise<T> => {
     const n = ++id;
@@ -1212,6 +1212,21 @@ describe('the settings check compares the settings the store holds', () => {
       expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'config_changed' });
     });
 
+    test('a Rust internal_error in the commit re-read refuses the commit and reaches the Rust error recorder', async () => {
+      const settings: Record<string, string> = { 'access.owner_member': 'alice' };
+      const { dir } = await sealed();
+      let fail = false;
+      const seen: string[] = [];
+      const live = { listConfigKeys: async () => { if (fail) throw Object.assign(new Error('panic'), { code: 'internal_error' }); return Object.keys(settings).sort(); }, getConfigValues: async (keys: string[]) => keys.map((key) => ({ key, value: settings[key]! })) };
+      const s = session(dir, { clock: () => 5_000, store: { ...store(), brain: live as never }, onRustError: (_b, e) => seen.push(String((e as { code?: unknown }).code)) });
+      const held = await s.ask('configHeld');
+      expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
+      fail = true;
+      expect(await s.ask('commitSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: false, confirmed: false });
+      expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'config_changed' });
+      expect(seen).toContain('internal_error');
+    });
+
     test('control: with no write in between the commit is taken', async () => {
       const { dir, s, held } = await pendingOver({ 'access.owner_member': 'alice' });
       expect(await s.ask('commitSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: true, confirmed: true });
@@ -1269,6 +1284,21 @@ describe('the settings check compares the settings the store holds', () => {
     test('a key deleted refuses (config_unreadable)', async () => {
       const answer = await heldAnswer(moving({ 'access.owner_member': 'alice', embedding_model: 'model-a' }, { embedding_model: 'model-a' }));
       expect(answer).toMatchObject({ ok: false, error: { code: 'config_unreadable' } });
+    });
+
+    // A native read that fails (a corrupt or unreadable settings record) is a store that cannot list its settings: it
+    // refuses as config_unreadable, which invalidates the watermark at close, never as read_failed, which keeps it. The
+    // original error still reaches the Rust error recorder, so a panic there counts.
+    test.each(['listConfigKeys', 'getConfigValues'] as const)('%s rejecting (store_corrupt) refuses as config_unreadable and reports the original error', async (method) => {
+      const base = listed({ 'access.owner_member': 'alice' }) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+      const brain = { ...base, [method]: async () => { throw Object.assign(new Error('bad record'), { code: 'store_corrupt' }); } };
+      const { dir } = await sealed();
+      const seen: string[] = [];
+      const s = session(dir, { store: { ...store(), brain: brain as never }, onRustError: (_b, e) => seen.push(String((e as { code?: unknown }).code)) });
+      s.child.handle(rpc(99, 'configHeld', {}));
+      await s.child.close();
+      expect(s.lines.find((l) => l.id === 99)).toMatchObject({ ok: false, error: { code: 'config_unreadable' } });
+      expect(seen).toContain('store_corrupt');
     });
 
     test('control: a store that does not change answers the digest of what it holds', async () => {
