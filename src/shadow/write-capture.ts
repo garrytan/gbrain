@@ -413,20 +413,25 @@ const keep = (name: string, result: unknown): Kept | undefined => {
   try { return { said: writeReturn(name, result), revision: name === 'putPage' ? (result as { knowledge_revision?: unknown } | null | undefined)?.knowledge_revision : undefined }; } catch { return undefined; } // the shadow never fails a write
 };
 
-/** What a sampler and its forks share: the write-capture reader of their Postgres primary (pg-capture.ts), made by `prepare`. */
-export interface SamplerShared { reader?: CaptureReader }
+/** What a sampler and its forks share: the write-capture reader of their Postgres primary (pg-capture.ts), made by `prepare`, and what their Postgres samples hold until they are handed to it. */
+export interface SamplerShared { reader?: CaptureReader; held?: { samples: number; bytes: number } }
+/** Most Postgres samples, and most bytes of their arguments, the sampler and its forks hold before the reader queues them (a transaction's are held until it ends): past either, a sample is `capture_queue_full` and keeps nothing. */
+const HELD_SAMPLES = 256;
+const HELD_BYTES = 64 * 1024 * 1024;
 /** Whether `engine` is a Postgres brain (its writes go through the write capture); one whose capabilities cannot be read is never held either. */
 const onPostgres = (engine: unknown): boolean => {
   try { return hasCapability(engine as BrainEngine, 'postgres_admin'); } catch { return true; } // silent-read-ok: an engine whose capabilities cannot be read is never held
 };
 const CAPTURE_READS: CaptureReads = { readPreimage, readStateColumns, readLinksAmong, reasonOf };
+/** The reserve of a sampler with no reservation hook (tests): no sample is reserved, and none is booked lost for it. */
+const NO_RESERVE = (): undefined => undefined;
 /** A sampled write of a capture scope, as the scope keeps it until the transaction ends. */
-interface CaptureSample { at: number; key: string; op: string; path: number[]; bad?: string; seen?: unknown[]; encoded?: unknown[]; bytes: number; token?: number; outcome?: Promise<{ failed: boolean; kept?: Kept; changed: boolean }> }
+interface CaptureSample { at: number; key: string; op: string; path: number[]; bad?: string; seen?: unknown[]; encoded?: unknown[]; bytes: number; token?: number; held?: number; outcome?: Promise<{ failed: boolean; kept?: Kept; changed: boolean }> }
 interface CaptureScope extends TxScope { capture: true; root: BrainEngine; log: Scope['log']; samples: CaptureSample[] }
 type Capture = (args: unknown[]) => { encoded: unknown[]; text: string; seen: unknown[] };
 type Watch = (name: string, value: unknown, args: unknown[], text: string, held: () => boolean) => { outcome: Promise<{ failed: boolean; kept?: Kept; changed: boolean; bypassed: boolean }> };
 /** What the capture paths use of their sampler. */
-interface CaptureEnv { shared: SamplerShared; send: (event: WriteEvent, token?: number) => void; reserve: () => number | undefined; track: (body: (alive: () => boolean) => Promise<void>, tokens?: number[]) => void; capture: Capture; watch: Watch; note: (sc: Pick<Scope, 'log'>) => TxScope['note'] }
+interface CaptureEnv { shared: SamplerShared; send: (event: WriteEvent, token?: number) => void; reserve: () => number | null | undefined; unreserved: () => void; track: (body: (alive: () => boolean) => Promise<void>, tokens?: number[], count?: number) => void; capture: Capture; watch: Watch; note: (sc: Pick<Scope, 'log'>) => TxScope['note'] }
 
 /**
  * The Postgres paths of a sampler (the write capture). A sampled write runs when it is called, with its arguments as its caller passed them, exactly as with sampling
@@ -435,7 +440,12 @@ interface CaptureEnv { shared: SamplerShared; send: (event: WriteEvent, token?: 
  * no wait and no hold: the scope notes the writes, judges the samples at the commit as before, and hands the reader one job for the transaction.
  */
 function captureSampling(env: CaptureEnv) {
-  const { shared, send, track, capture, watch, reserve } = env;
+  const { shared, send, track, capture, watch, reserve, unreserved } = env;
+  const held = (shared.held ??= { samples: 0, bytes: 0 });
+  /** Room for one more held sample (the bound is checked before its arguments are copied, so it is passed by at most one sample's encoding budget). */
+  const room = (): boolean => held.samples < HELD_SAMPLES && held.bytes < HELD_BYTES;
+  const hold = (bytes: number): number => { held.samples++; held.bytes += bytes; return bytes; };
+  const unhold = (bytes: number | undefined): void => { if (bytes === undefined) return; held.samples--; held.bytes -= bytes; };
   const uncomparable = (op: string, reason: string, token?: number): void => send({ t: 'write', op, outcome: 'uncomparable', reason }, token);
   /** Why the outcome of a call already rules its sample out, or null. A write that is neither a putPage nor counts rows cannot name its transaction outside one (`capture_unowned`). */
   const ruledOut = (name: string, out: { failed: boolean; kept?: Kept; changed: boolean }, root: boolean): string | null =>
@@ -451,31 +461,41 @@ function captureSampling(env: CaptureEnv) {
   const atRoot = (name: string, args: unknown[], call: () => unknown): unknown => {
     const mark = shared.reader?.mark(); // taken before anything of the write is sent: every transaction it does not see committed is "after the call" (conservative)
     const startedAt = performance.now();
+    if (!room()) { uncomparable(name, 'capture_queue_full'); return call(); }
     let kept: ReturnType<Capture>;
     try { kept = capture(args); } catch (error) { uncomparable(name, reasonOf(error)); return call(); }
     if (!knownOptions(name, kept.seen)) { uncomparable(name, 'unknown_option'); return call(); }
+    const reserved = reserve(); // owed from now, before the primary call sends anything (B1 item 11)
+    if (reserved === null) { unreserved(); return call(); } // could not be owed: booked lost now, never left owed by nothing while its comparison runs
+    const token = reserved;
     let value: unknown;
-    try { value = call(); } catch (error) { uncomparable(name, 'primary_write_failed'); throw error; }
-    const token = reserve(); // owed from now, before the write's statement reaches the driver (B1 item 11)
+    try { value = call(); } catch (error) { uncomparable(name, 'primary_write_failed', token); throw error; }
+    const bytes = hold(kept.text.length);
     const { outcome } = watch(name, value, args, kept.text, () => false);
     track(async (alive) => {
-      const out = await outcome;
-      const doneAt = performance.now();
-      if (!alive()) return;
-      const why = ruledOut(name, out, true);
-      if (why) { uncomparable(name, why, token); return; }
-      await run({ mark, startedAt, doneAt, inTransaction: false, items: [{ op: name, seen: kept.seen, encoded: kept.encoded, kept: out.kept! }], bytes: kept.text.length }, [token], alive);
+      try {
+        const out = await outcome;
+        const doneAt = performance.now();
+        if (!alive()) return;
+        const why = ruledOut(name, out, true);
+        if (why) { uncomparable(name, why, token); return; }
+        await run({ mark, startedAt, doneAt, inTransaction: false, items: [{ op: name, seen: kept.seen, encoded: kept.encoded, kept: out.kept! }], bytes: kept.text.length }, [token], alive);
+      } finally { unhold(bytes); }
     }, token === undefined ? [] : [token]);
     return value;
   };
   const inTransaction = (sc: CaptureScope, name: string, args: unknown[], path: number[], call: () => unknown): unknown => {
-    const s: CaptureSample = { at: sc.log.length, key: '', op: name, path, bytes: 0, token: reserve() }; // the wrapper notes the write (scope.note) just inside this call, at this index; owed from now (B1 item 11)
+    const reserved = reserve(); // owed from now (B1 item 11)
+    if (reserved === null) { unreserved(); return call(); } // could not be owed: booked lost now, and the scope keeps nothing of it
+    const s: CaptureSample = { at: sc.log.length, key: '', op: name, path, bytes: 0, token: reserved }; // the wrapper notes the write (scope.note) just inside this call, at this index
     sc.samples.push(s);
     let text = '';
     try {
       if (!plainArgs(args)) s.bad = 'unreadable_args';
+      else if (!room()) s.bad = 'capture_queue_full'; // its arguments are not copied: nothing of it is held until the commit
       else {
         const kept = capture(args);
+        s.held = hold(kept.text.length);
         Object.assign(s, { key: pageKey(name, kept.seen), seen: kept.seen, encoded: kept.encoded, bytes: kept.text.length });
         text = kept.text;
         if (!knownOptions(name, kept.seen)) s.bad = 'unknown_option';
@@ -489,7 +509,7 @@ function captureSampling(env: CaptureEnv) {
   const scope = (root: BrainEngine): CaptureScope => {
     const mark = shared.reader?.mark(); // the transaction's mark: taken when it opens, before any of its statements
     const startedAt = performance.now();
-    const rolledBack = (list: CaptureSample[]): void => { for (const s of list) uncomparable(s.op, 'rolled_back', s.token); };
+    const rolledBack = (list: CaptureSample[]): void => { for (const s of list) { unhold(s.held); uncomparable(s.op, 'rolled_back', s.token); } };
     const sc: CaptureScope = {
       capture: true, root, log: [], samples: [], hold: newHold(), inflight: 0, running: new Set(),
       note: (name, args, path) => env.note(sc)(name, args, path),
@@ -508,13 +528,15 @@ function captureSampling(env: CaptureEnv) {
         if (!taken.length) return;
         const doneAt = performance.now();
         track(async (alive) => {
-          const items: CapturedWrite[] = [];
-          for (const { s, bad, then } of taken) {
-            const out = s.outcome ? await s.outcome : undefined;
-            items.push({ op: s.op, seen: s.seen ?? [], encoded: s.encoded ?? [], kept: out?.kept ?? { said: {} }, then, bad: bad ?? (out ? ruledOut(s.op, out, false) ?? undefined : 'readback_failed') });
-          }
-          await run({ mark, startedAt, doneAt, inTransaction: true, items, bytes: taken.reduce((n, t) => n + t.s.bytes, 0) }, taken.map((t) => t.s.token), alive);
-        }, taken.flatMap((t) => (t.s.token === undefined ? [] : [t.s.token])));
+          try {
+            const items: CapturedWrite[] = [];
+            for (const { s, bad, then } of taken) {
+              const out = s.outcome ? await s.outcome : undefined;
+              items.push({ op: s.op, seen: s.seen ?? [], encoded: s.encoded ?? [], kept: out?.kept ?? { said: {} }, then, bad: bad ?? (out ? ruledOut(s.op, out, false) ?? undefined : 'readback_failed') });
+            }
+            await run({ mark, startedAt, doneAt, inTransaction: true, items, bytes: taken.reduce((n, t) => n + t.s.bytes, 0) }, taken.map((t) => t.s.token), alive);
+          } finally { for (const t of taken) unhold(t.s.held); }
+        }, taken.flatMap((t) => (t.s.token === undefined ? [] : [t.s.token])), taken.length);
       },
     };
     return sc;
@@ -557,7 +579,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   };
   const uncomparable = (op: string, reason: string): void => send({ t: 'write', op, outcome: 'uncomparable', reason });
   /** Read-backs still running; `abandoned` is set when settle() has counted one, so it sends nothing later (a sample is counted once). */
-  const reading = new Set<{ abandoned: boolean; done: Promise<void>; tokens?: number[] }>();
+  /** `count`: how many samples the task owes one event each; `tokens`: the reservations among them. */
+  const reading = new Set<{ abandoned: boolean; done: Promise<void>; tokens?: number[]; count?: number }>();
   /** Off the request path, and nothing in it may escape: an encode that throws (a segmented page's body getters) is one more uncomparable sample. */
   /** `own`: how much the sampled write itself moves the write counter (one follow batch; none in a transaction the follower does not see), so only a move beyond it is another write. */
   const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, kept: Kept | undefined, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1): void => {
@@ -581,9 +604,9 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
   };
-  /** Runs `body` off the request path as a tracked read-back: settle() waits for it, and once it is abandoned (`alive` false) it sends nothing. */
-  const track = (body: (alive: () => boolean) => Promise<void>, tokens: number[] = []): void => {
-    const sample = { abandoned: false, done: Promise.resolve(), tokens };
+  /** Runs `body` off the request path as a tracked read-back of `count` samples: settle() waits for it, and once it is abandoned (`alive` false) it sends nothing. */
+  const track = (body: (alive: () => boolean) => Promise<void>, tokens: number[] = [], count = 1): void => {
+    const sample = { abandoned: false, done: Promise.resolve(), tokens, count };
     sample.done = body(() => !sample.abandoned).catch(() => undefined);
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
   };
@@ -708,7 +731,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     });
     return value;
   };
-  const pg = captureSampling({ shared, send, track, capture, watch, note: noteInto, reserve: () => { try { return o.reserve?.() ?? undefined; } catch { return undefined; } } });
+  const pg = captureSampling({ shared, send, track, capture, watch, note: noteInto, reserve: o.reserve ? () => { try { return o.reserve!() ?? null; } catch { return null; } } : NO_RESERVE,
+    unreserved: () => { if (!o.lost?.('unreserved') && !o.refuse?.(1)) unsaid.push('unreserved'); } });
   return {
     fork: () => createWriteSampler(o, unsaid, shared),
     samples: () => rate > 0,
@@ -726,8 +750,9 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       clearTimeout(timer);
       for (const r of reading) {
         r.abandoned = true; // not sent later
-        if (r.tokens?.length) { for (const t of r.tokens) o.release?.(t); continue; } // reserved: owed already, the child books them (pipe_unflushed)
-        if (!(o.lost?.('readback_abandoned'))) unsaid.push('readback_abandoned');
+        for (const t of r.tokens ?? []) o.release?.(t); // reserved: owed already, the child books them (pipe_unflushed)
+        // Every sample of the task that has no reservation is booked lost once (a transaction's job holds one per sampled write).
+        for (let k = (r.tokens?.length ?? 0); k < (r.count ?? 1); k++) if (!(o.lost?.('readback_abandoned'))) unsaid.push('readback_abandoned');
       }
       reading.clear();
       for (const reason of unsaid.splice(0)) if (!o.lost?.(reason) && !o.refuse?.(1)) unsaid.push(reason); // the final handoff, whether or not another sample comes

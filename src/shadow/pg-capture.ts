@@ -11,7 +11,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { digestQuery } from '../core/persistence/graduation-digest.ts';
 import { isTemporalLinkType } from '../core/link-validity.ts';
-import { CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_STATE, CAPTURE_TRIGGERS, CAPTURED_RELATIONS, CAPTURE_FUNCTION } from './capture-hooks.ts';
+import { CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_MARKED_SQL, CAPTURE_STATE, CAPTURE_TRIGGERS, CAPTURED_RELATIONS, CAPTURE_FUNCTION, captureUncoveredSql, renewCaptureMarker } from './capture-hooks.ts';
 import { CAPTURE_BUDGET_BYTES, encodeArgs, encodeValue } from './codec.ts';
 import { SHADOW_ADAPTER_VERSION } from './evidence-epoch.ts';
 import { MAX_PRE_PAGES, movedOutsideFootprint, pageRefs, pageSet, readBack, temporalLinkWrite, WRITE_SAMPLE_FORMAT, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
@@ -19,6 +19,8 @@ import type * as WriteCapture from './write-capture.ts';
 
 /** How often the ticker takes a snapshot: a write's mark is at most this old plus one tick's round trip (four snapshot reads a second). */
 export const TICK_MS = 250;
+/** How often the ticker runs while there is no capture (never installed, or stopped while this process runs): a mark then only says "no capture". */
+const IDLE_TICK_MS = 5_000;
 /** A mark older than this (the reader's connection is stuck or gone) bounds nothing: the sample is `capture_unbounded`. */
 const MARK_MAX_AGE_MS = 10_000;
 /** Most jobs waiting, and most bytes of arguments they hold: past either, a sample is `capture_queue_full`. */
@@ -27,14 +29,16 @@ const QUEUE_BYTES = 64 * 1024 * 1024;
 /** A job not done this long after it was queued is `capture_deadline` (its statements are bounded by STATEMENT_MS each). */
 const JOB_DEADLINE_MS = 60_000;
 const STATEMENT_MS = 2_000;
-/** Images and gaps older than this are deleted (once a minute at most): a sample whose window is older is `capture_expired`. */
+/** Images and gaps older than this are deleted, by the ticker once a minute whether or not any sample is compared: a sample whose window is older is `capture_expired`. */
 const KEEP_MINUTES = 10;
 const PURGE_EVERY_MS = 60_000;
+/** How often at most the ticker starts a new generation when the triggers work but the generation's marker is gone (a crash emptied the UNLOGGED image table). */
+const RENEW_EVERY_MS = 30_000;
 /** How many of this process's own proven write transactions the reader remembers (`known`). */
 const KNOWN_KEPT = 4_096;
 
 /** One tick: the primary's snapshot, the capture's generation (null: no capture there) and the capture triggers as the catalog has them. */
-export interface CaptureMark { snap: string; generation: string | null; trig: string; intact: boolean; at: number }
+export interface CaptureMark { snap: string; generation: string | null; trig: string; intact: boolean; at: number; /** Writer roles with no way to record a capture gap (capture-hooks.ts captureUncoveredSql). */ uncovered: number }
 
 /** One sampled write, as the sampler hands it to a job. */
 export interface CapturedWrite {
@@ -80,12 +84,13 @@ export interface CaptureReader {
 }
 
 const readers = new WeakMap<BrainEngine, CaptureReader>();
-const open = new Set<CaptureReader>();
+/** Each open reader and its primary, so closing every reader also forgets it: a later captureReader() makes a live one. */
+const open = new Map<CaptureReader, BrainEngine>();
 
 /** The capture reader of `primary`, made on first use and shared by every sampler of it. */
 export function captureReader(primary: BrainEngine): CaptureReader {
   let reader = readers.get(primary);
-  if (!reader) { reader = newReader(primary); readers.set(primary, reader); open.add(reader); }
+  if (!reader) { reader = newReader(primary); readers.set(primary, reader); open.set(reader, primary); }
   return reader;
 }
 /** Closes `primary`'s reader (its ticker and connection), if it has one. */
@@ -98,7 +103,8 @@ export async function closeCaptureReader(primary: BrainEngine): Promise<void> {
 /** Closes every reader of this process (tests). */
 export async function closeCaptureReaders(): Promise<void> {
   const all = [...open]; open.clear();
-  await Promise.all(all.map((r) => r.close().catch(() => undefined)));
+  for (const [, primary] of all) readers.delete(primary);
+  await Promise.all(all.map(([r]) => r.close().catch(() => undefined)));
 }
 
 const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
@@ -107,7 +113,8 @@ const TRIGGERS_SQL = `(SELECT coalesce(string_agg(c.relname::text || '.' || t.tg
   FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace JOIN pg_proc p ON p.oid = t.tgfoid
   WHERE ns.nspname = current_schema() AND t.tgname = ANY($1::text[]) AND NOT t.tgisinternal AND p.proname = '${CAPTURE_FUNCTION}')`;
 const TICK_SQL = `/* shadow capture tick */ SELECT pg_current_snapshot()::text AS snap, (SELECT generation::text FROM ${CAPTURE_STATE}) AS generation, ${TRIGGERS_SQL} AS trig,
-  (SELECT count(*)::int FROM unnest($2::text[]) r WHERE to_regclass(format('%I.%I', current_schema(), r)) IS NOT NULL) AS present`;
+  (SELECT count(*)::int FROM unnest($2::text[]) r WHERE to_regclass(format('%I.%I', current_schema(), r)) IS NOT NULL) AS present,
+  ${CAPTURE_MARKED_SQL} AS marked, ${captureUncoveredSql('$2::text[]')} AS uncovered`;
 const BARE_TICK_SQL = `/* shadow capture tick */ SELECT pg_current_snapshot()::text AS snap`;
 
 const SEP = '\u001f';
@@ -126,7 +133,8 @@ function newReader(primary: BrainEngine): CaptureReader {
   let waiting: Array<() => void> = [];
   let chain: Promise<void> = Promise.resolve();
   let queued = 0; let queuedBytes = 0;
-  let purgedAt = 0;
+  let purgedAt = -Infinity; // the first tick purges: performance.now() starts near 0 in a fresh process
+  let renewedAt = -Infinity;
   /** This process's own proven write transactions and when their call was done: a later call's transaction saw them committed. */
   const known: Array<{ xid: string; doneAt: number }> = [];
 
@@ -146,13 +154,14 @@ function newReader(primary: BrainEngine): CaptureReader {
   const tick = async (): Promise<void> => {
     const own = await connect();
     try {
-      const [row] = await own.executeRaw<{ snap: string; generation: string | null; trig: string; present: number }>(TICK_SQL, [TRIGGER_NAMES, [...CAPTURED_RELATIONS]]);
-      latest = { snap: row!.snap, generation: row!.generation ?? null, trig: row!.trig ?? '', intact: isIntact(row!.trig ?? '', Number(row!.present)), at: performance.now() };
+      const [row] = await own.executeRaw<{ snap: string; generation: string | null; trig: string; present: number; marked: boolean; uncovered: number }>(TICK_SQL, [TRIGGER_NAMES, [...CAPTURED_RELATIONS]]);
+      latest = { snap: row!.snap, generation: row!.generation ?? null, trig: row!.trig ?? '', intact: isIntact(row!.trig ?? '', Number(row!.present)), at: performance.now(), uncovered: Number(row!.uncovered ?? 0) };
+      housekeep(own, latest, row!.marked === true);
       // capability-refusal-ok: the reader's own engine is always the Postgres primary, which raises no engine capability refusal
     } catch { // silent-read-ok: the reader engine is the Postgres primary (no Rust refusal); the fallback mark has no generation, so a sample in it is uncomparable, never a quiet pass
       // No capture tables (never installed, or being dropped): a mark with no generation, so a sample in it is capture_unavailable.
       const [row] = await own.executeRaw<{ snap: string }>(BARE_TICK_SQL);
-      latest = { snap: row!.snap, generation: null, trig: '', intact: false, at: performance.now() };
+      latest = { snap: row!.snap, generation: null, trig: '', intact: false, at: performance.now(), uncovered: 0 };
     }
   };
   const once = (): Promise<void> => {
@@ -161,14 +170,26 @@ function newReader(primary: BrainEngine): CaptureReader {
   };
   const loop = (): void => {
     if (closed) return;
-    timer = setTimeout(() => { void once().finally(loop); }, TICK_MS);
+    timer = setTimeout(() => { void once().finally(loop); }, latest && latest.generation === null ? IDLE_TICK_MS : TICK_MS);
     (timer as { unref?: () => void }).unref?.();
   };
 
+  /**
+   * Upkeep the ticker queues behind the jobs (one at a time on the reader's connection), never on a write's path: the purge once a minute while a capture
+   * is there, and a new generation when its triggers all work but its marker is gone (a crash emptied the UNLOGGED image table: every window of the old
+   * generation is capture_off, and without a new one every later window would be too).
+   */
+  const housekeep = (own: BrainEngine, m: CaptureMark, isMarked: boolean): void => {
+    if (closed || m.generation === null) return;
+    const now = performance.now();
+    if (now - purgedAt >= PURGE_EVERY_MS) { purgedAt = now; chain = chain.then(() => purge(own)).catch(() => undefined); }
+    if (!isMarked && m.intact && now - renewedAt >= RENEW_EVERY_MS) {
+      renewedAt = now;
+      chain = chain.then(() => renewCaptureMarker(own)).then(() => undefined, () => undefined); // silent-read-ok: a renewal that fails is tried again RENEW_EVERY_MS later; until then windows stay capture_off
+    }
+  };
   /** Deletes images and gaps older than KEEP_MINUTES that every snapshot now sees, and raises the floor to the newest deleted transaction: a window older than that is capture_expired. */
   const purge = async (own: BrainEngine): Promise<void> => {
-    if (performance.now() - purgedAt < PURGE_EVERY_MS) return;
-    purgedAt = performance.now();
     await own.transaction(async (tx) => {
       await tx.executeRaw(`SET LOCAL statement_timeout = ${STATEMENT_MS * 5}`);
       for (const table of [CAPTURE_IMAGES, CAPTURE_GAPS]) {
@@ -206,21 +227,22 @@ function newReader(primary: BrainEngine): CaptureReader {
         try {
           if (performance.now() - queuedAt > JOB_DEADLINE_MS) { all('capture_deadline'); return; }
           const own = await connect();
-          await purge(own);
           const before = known.filter((k) => k.doneAt < job.startedAt).map((k) => k.xid);
           let events: WriteEvent[] = [];
           let w: string | undefined;
+          let late = false;
           const work = own.transaction(async (tx) => {
-            const q = digestQuery(tx);
+            // Past the deadline no further statement is sent: the transaction ends within one statement's bound (STATEMENT_MS), and the job's slot is held until it has.
+            const gated = untilLate(tx, () => late);
+            const q = digestQuery(gated);
             await q('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); // the first statement: S is taken at the first read after it
             await q(`SET LOCAL statement_timeout = ${STATEMENT_MS}`);
-            const out = await compareJob(tx, job, before, reads);
+            const out = await compareJob(gated, job, before, reads);
             events = out.events; w = out.w;
           }, { readOnly: true });
-          let late = false;
           const deadline = new Promise<void>((resolve) => { const t = setTimeout(() => { late = true; resolve(); }, Math.max(1, JOB_DEADLINE_MS - (performance.now() - queuedAt))); (t as { unref?: () => void }).unref?.(); void work.finally(() => clearTimeout(t)).catch(() => undefined); });
           await Promise.race([work, deadline]);
-          if (late) { all('capture_deadline'); return; }
+          if (late) { all('capture_deadline'); await work.catch(() => undefined); return; } // silent-read-ok: the late job's own failure decides nothing more; its items are booked capture_deadline
           if (w) remember(w, job.doneAt);
           events.forEach((e, i) => emit(e, i)); // one event per item, in item order
         } catch (error) {
@@ -242,25 +264,32 @@ function newReader(primary: BrainEngine): CaptureReader {
 }
 
 type Q = <T>(sql: string, params?: unknown[]) => Promise<T[]>;
+/** `tx` whose executeRaw refuses (57014, as a statement timeout) once `late()` is true. */
+export function untilLate(tx: BrainEngine, late: () => boolean): BrainEngine {
+  const executeRaw = ((sql: string, params?: unknown[]) => (late() ? Promise.reject(Object.assign(new Error('capture job deadline'), { code: '57014' })) : tx.executeRaw(sql, params as never))) as BrainEngine['executeRaw'];
+  return new Proxy(tx, { get: (t, k) => (k === 'executeRaw' ? executeRaw : Reflect.get(t, k, t)) });
+}
 const uncomparable = (op: string, reason: string): WriteEvent => ({ t: 'write', op, outcome: 'uncomparable', reason });
 const pageAlt = (r: PageRef): string => `${r.source}${SEP}${r.slug}`;
 const VOID_OF_PROOF = (item: CapturedWrite): boolean => item.op !== 'putPage' && typeof item.kept.said.affected !== 'number';
 
 /**
  * Why nothing in the job's window can be compared, or null: the capture must have been on, unchanged, from the mark to S (the same generation, its marker
- * row there, the same trigger rows, all enabled ALWAYS), its images kept that far back, and no capture of a later transaction failed.
+ * row there, the same trigger rows, all enabled ALWAYS), every writer role able to record a gap, its images kept that far back, and no capture of a later transaction failed.
  */
 async function windowBroken(q: Q, mark: CaptureMark, before: string[]): Promise<string | null> {
   if (mark.generation === null) return 'capture_unavailable';
-  let row: { generation: string; floor_ok: boolean; marked: boolean; gap: boolean; trig: string } | undefined;
+  let row: { generation: string; floor_ok: boolean; marked: boolean; gap: boolean; trig: string; uncovered: number } | undefined;
   try {
     [row] = await q(`/* shadow capture state */ SELECT s.generation::text AS generation, (s.floor_xid IS NULL OR s.floor_xid < pg_snapshot_xmin($1::text::pg_snapshot)) AS floor_ok,
       EXISTS (SELECT 1 FROM ${CAPTURE_IMAGES} i WHERE i.op = 'M' AND i.xid = s.generation) AS marked,
       EXISTS (SELECT 1 FROM ${CAPTURE_GAPS} g WHERE g.xid >= pg_snapshot_xmin($1::text::pg_snapshot) AND NOT pg_visible_in_snapshot(g.xid, $1::text::pg_snapshot) AND NOT (g.xid::text = ANY($3::text[]))) AS gap,
-      ${TRIGGERS_SQL.replace('$1::text[]', '$2::text[]')} AS trig
-      FROM ${CAPTURE_STATE} s`, [mark.snap, TRIGGER_NAMES, before]);
+      ${TRIGGERS_SQL.replace('$1::text[]', '$2::text[]')} AS trig, ${captureUncoveredSql('$4::text[]')} AS uncovered
+      FROM ${CAPTURE_STATE} s`, [mark.snap, TRIGGER_NAMES, before, [...CAPTURED_RELATIONS]]);
   } catch { return 'capture_off'; } // the tables are gone: stopped (or stopped and started again) since the mark
   if (!row || row.generation !== mark.generation || !row.marked || !mark.intact || row.trig !== mark.trig) return 'capture_off';
+  // A role that can write the brain but cannot record a gap: its capture may have failed with only a WARNING, so no window can be compared.
+  if (mark.uncovered > 0 || Number(row.uncovered) > 0) return 'capture_uncovered';
   if (!row.floor_ok) return 'capture_expired';
   if (row.gap) return 'capture_gap';
   return null;

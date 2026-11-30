@@ -8,10 +8,16 @@
  * tables. There is no schema migration: the capture exists only while a shadow runs.
  *
  * The trigger function runs with the writer's own rights (no SECURITY DEFINER, as gbrain_note_writer, #7659). It never fails the writer:
- * each capture insert runs in a plpgsql EXCEPTION block, and an error becomes a row in engine_shadow_capture_gaps (or a WARNING when that
- * fails too). A block that writes takes a subtransaction, so the function counts its captures per transaction (`gbrain.shadow_capture_n`,
+ * each capture insert runs in a plpgsql EXCEPTION block and takes its side table's lock with NOWAIT (a held lock is 55P03 at once, and a
+ * function-scoped lock_timeout of 50 ms bounds any other wait), and an error becomes a row in engine_shadow_capture_gaps (or a WARNING when that
+ * fails too). The side tables have row-level security on with an insert-only policy: writers record, only the owner reads. A block that writes takes a subtransaction, so the function counts its captures per transaction (`gbrain.shadow_capture_n`,
  * a transaction-local setting that a rolled-back savepoint takes back) and stops after CAPTURE_STATEMENT_BUDGET of them: the next one
  * writes a 'C' marker (the transaction is not comparable) and later ones write nothing. The writer's own subtransactions are its own.
+ *
+ * The function's search_path is the brain's schema (current_schema() at install), so a brain outside `public` captures into its own side
+ * tables. A table that only shares a capture table's name (its comment does not start with CAPTURE_COMMENT) is never adopted or dropped:
+ * the install refuses (capture_unavailable) and `stop` leaves it. A purge removes the purged pages' images (scrubCapturedPages) and writes a
+ * 'purged' gap. After a crash empties the UNLOGGED image table, the reader starts a new generation (renewCaptureMarker).
  *
  * Image rows: `op` is I/U/D for row changes, T for a TRUNCATE, C for the budget marker and M for a generation marker (the install or a
  * repair). `xid` is the writer's top-level transaction id; `key` the row's primary key (parts joined by U+001F); `alt` the other keys the
@@ -21,12 +27,18 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 
-export const CAPTURE_IMAGES = 'engine_shadow_row_images';
+import { CAPTURE_GAPS, CAPTURE_IMAGES } from '../core/persistence/capture-scrub.ts';
+
+export { CAPTURE_GAPS, CAPTURE_IMAGES, scrubCapturedPages } from '../core/persistence/capture-scrub.ts';
 export const CAPTURE_STATE = 'engine_shadow_capture_state';
-export const CAPTURE_GAPS = 'engine_shadow_capture_gaps';
 export const CAPTURE_TABLES: readonly string[] = [CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_STATE];
 export const CAPTURE_FUNCTION = 'gbrain_shadow_capture';
+/** The insert-only policy on the image and gap tables: any role with INSERT may record a capture there, and no role but the owner (or one that bypasses row-level security) reads a row back. */
+export const CAPTURE_POLICY = 'gbrain_shadow_capture_insert';
+/** The capture's own tables carry this comment (CAPTURE_TABLES_SQL): a table of the same name without it is not the capture's, and is never adopted or dropped. */
+const CAPTURE_COMMENT = 'GBRAIN:RLS_EXEMPT reason=shadow write capture';
 /** Captures per transaction before the 'C' marker; with the marker, the capture adds at most this plus one subtransaction to a transaction (Condition C: 64). */
 export const CAPTURE_STATEMENT_BUDGET = 32;
 /** Oldest server: xid8, pg_current_xact_id, pg_current_snapshot and pg_visible_in_snapshot. */
@@ -95,18 +107,21 @@ CREATE TABLE IF NOT EXISTS ${CAPTURE_GAPS} (
   code TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_${CAPTURE_GAPS}_xid ON ${CAPTURE_GAPS} (xid);
-${CAPTURE_TABLES.map((t) => `COMMENT ON TABLE ${t} IS 'GBRAIN:RLS_EXEMPT reason=shadow write capture, exists only while a shadow runs; RLS is enabled when the role can';`).join('\n')}
+${CAPTURE_TABLES.map((t) => `COMMENT ON TABLE ${t} IS '${CAPTURE_COMMENT}, exists only while a shadow runs; row-level security is always on, with an insert-only policy for writers';`).join('\n')}
 DO $rls$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles pr WHERE pg_has_role(current_user, pr.oid, 'USAGE') AND (pr.rolbypassrls OR pr.rolsuper)) THEN
-    ALTER TABLE ${CAPTURE_IMAGES} ENABLE ROW LEVEL SECURITY;
-    ALTER TABLE ${CAPTURE_STATE} ENABLE ROW LEVEL SECURITY;
-    ALTER TABLE ${CAPTURE_GAPS} ENABLE ROW LEVEL SECURITY;
-  END IF;
+${CAPTURE_TABLES.map((t) => `  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('${t}')) THEN ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY; END IF;`).join('\n')}
+${[CAPTURE_IMAGES, CAPTURE_GAPS].map((t) => `  IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = to_regclass('${t}') AND polname = '${CAPTURE_POLICY}') THEN
+    CREATE POLICY ${CAPTURE_POLICY} ON ${t} FOR INSERT TO PUBLIC WITH CHECK (true);
+  END IF;`).join('\n')}
 END $rls$;`;
 
-export const CAPTURE_FUNCTION_SQL = `
+/**
+ * The capture function, created in the brain's schema (the installer's current_schema()) with that schema fixed as its search path: its unqualified side
+ * tables are the ones installed beside the captured relations, whatever the writer's own search path says.
+ */
+const captureFunctionSql = (schema: string): string => `
 CREATE OR REPLACE FUNCTION ${CAPTURE_FUNCTION}() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+LANGUAGE plpgsql SET search_path = pg_catalog, ${quotedSchema(schema)}, pg_temp SET lock_timeout = '50ms' AS $fn$
 DECLARE
   me text;
   cur text;
@@ -123,6 +138,8 @@ BEGIN
   -- Counted outside the block below, transaction-local: a savepoint the writer rolls back takes the count back with its subtransactions.
   PERFORM set_config('gbrain.shadow_capture_n', me || ':' || (n + 1), true);
   BEGIN
+    -- NOWAIT: a lock someone else holds on the side table is 55P03 at once (a gap), never a wait that a statement_timeout turns into a failed save.
+    LOCK TABLE ${CAPTURE_IMAGES} IN ROW EXCLUSIVE MODE NOWAIT;
     IF n = ${CAPTURE_STATEMENT_BUDGET} THEN
       INSERT INTO ${CAPTURE_IMAGES} (rel, op, key) VALUES (TG_TABLE_NAME, 'C', '');
     ELSIF TG_OP = 'TRUNCATE' THEN
@@ -132,6 +149,7 @@ BEGIN
     END IF;
   EXCEPTION WHEN OTHERS THEN
     BEGIN
+      LOCK TABLE ${CAPTURE_GAPS} IN ROW EXCLUSIVE MODE NOWAIT;
       INSERT INTO ${CAPTURE_GAPS} (code) VALUES (SQLSTATE);
     EXCEPTION WHEN OTHERS THEN
       RAISE WARNING '${CAPTURE_FUNCTION}: could not capture a write or record a gap (%)', SQLSTATE;
@@ -161,6 +179,17 @@ export function capturedFrom(xid: string): (rel: string) => string | undefined {
 }
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+/** A schema name as a quoted identifier (any name the server has: quotes doubled). */
+const quotedSchema = (schema: string): string => `"${schema.replace(/"/g, '""')}"`;
+const schemaOf = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string> => {
+  const [row] = await engine.executeRaw<{ s: string | null }>(`SELECT current_schema() AS s`);
+  if (!row?.s) throw new CaptureUnavailable('no current schema');
+  return row.s;
+};
+/** The capture tables here that are not the capture's own (no CAPTURE_COMMENT). */
+const foreignTables = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string[]> =>
+  (await engine.executeRaw<{ t: string }>(`SELECT t FROM unnest($1::text[]) t WHERE to_regclass(t) IS NOT NULL
+    AND coalesce(obj_description(to_regclass(t), 'pg_class'), '') NOT LIKE $2 || '%'`, [[...CAPTURE_TABLES], CAPTURE_COMMENT])).map((r) => r.t);
 function quoted(name: string): string {
   if (!IDENTIFIER.test(name)) throw Object.assign(new Error(`capture hooks: unexpected table name ${JSON.stringify(name)}`), { code: 'capture_bad_name' });
   return `"${name}"`;
@@ -203,11 +232,47 @@ async function presentRelations(engine: BrainEngine): Promise<string[]> {
 }
 
 /** Whether every present captured relation has all four working capture triggers. */
-export async function captureIntact(engine: BrainEngine): Promise<boolean> {
+async function triggersIntact(engine: BrainEngine): Promise<boolean> {
   const present = await presentRelations(engine);
   const working = new Map((await engine.executeRaw<{ name: string; n: number }>(WORKING_SQL, [Object.values(CAPTURE_TRIGGERS)])).map((r) => [r.name, Number(r.n)]));
   return present.length > 0 && present.every((r) => working.get(r) === 4);
 }
+/** Whether the current generation's marker row is there. A server crash empties the UNLOGGED image table, marker included, while the logged state row keeps the generation. */
+export const CAPTURE_MARKED_SQL = `EXISTS (SELECT 1 FROM ${CAPTURE_STATE} s JOIN ${CAPTURE_IMAGES} i ON i.op = 'M' AND i.xid = s.generation)`;
+async function marked(engine: BrainEngine): Promise<boolean> {
+  try {
+    const [r] = await engine.executeRaw<{ ok: boolean }>(`SELECT ${CAPTURE_MARKED_SQL} AS ok`);
+    return r?.ok === true;
+  } catch (err) { // silent-read-ok: no capture tables reads as not marked, so a repair runs
+    rethrowCapabilityRefusal(err);
+    return false;
+  }
+}
+/** Whether the capture is whole: every trigger working, and the current generation's marker there. */
+export async function captureIntact(engine: BrainEngine): Promise<boolean> {
+  return (await triggersIntact(engine)) && (await marked(engine));
+}
+const tablesPresent = async (engine: BrainEngine): Promise<boolean> =>
+  Number((await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM unnest($1::text[]) t WHERE to_regclass(t) IS NOT NULL`, [[...CAPTURE_TABLES]]))[0]?.n) === CAPTURE_TABLES.length;
+
+/**
+ * The login roles (and the roles a non-superuser login can SET ROLE to) that can change a captured relation but cannot record a capture gap: a save of
+ * theirs whose capture fails leaves only a WARNING, so no window they may have written in can be compared (`capture_uncovered`). A role is a writer of a
+ * relation when it may TRUNCATE it, or may insert, update or delete in it (a column privilege counts) with row-level security letting it in (not enabled,
+ * the role bypasses it, owns the table and it is not forced, or a policy applies to it or to PUBLIC). It is covered when it may insert into the gap table
+ * and row-level security lets it in there. `$rels` is the parameter holding the captured relation names.
+ */
+export const captureUncoveredSql = (rels: string): string => `(SELECT count(*)::int FROM pg_roles r
+  WHERE (r.rolcanlogin OR EXISTS (SELECT 1 FROM pg_roles l WHERE l.rolcanlogin AND NOT l.rolsuper
+      AND CASE WHEN current_setting('server_version_num')::int >= 160000 THEN pg_has_role(l.oid, r.oid, 'SET') ELSE pg_has_role(l.oid, r.oid, 'MEMBER') END))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace WHERE ns.nspname = current_schema() AND c.relname::text = ANY(${rels})
+      AND (has_table_privilege(r.oid, c.oid, 'TRUNCATE')
+        OR ((has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE') OR has_any_column_privilege(r.oid, c.oid, 'INSERT') OR has_any_column_privilege(r.oid, c.oid, 'UPDATE'))
+          AND ${rlsRoute('c')})))
+    AND NOT EXISTS (SELECT 1 FROM pg_class g JOIN pg_namespace gn ON gn.oid = g.relnamespace WHERE gn.nspname = current_schema() AND g.relname = '${CAPTURE_GAPS}'
+      AND has_table_privilege(r.oid, g.oid, 'INSERT') AND ${rlsRoute('g')}))`;
+const rlsRoute = (c: string): string => `(NOT ${c}.relrowsecurity OR r.rolsuper OR r.rolbypassrls OR (pg_has_role(r.oid, ${c}.relowner, 'USAGE') AND NOT ${c}.relforcerowsecurity)
+    OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = ${c}.oid AND (0 = ANY(p.polroles) OR EXISTS (SELECT 1 FROM unnest(p.polroles) pr WHERE pr <> 0 AND pg_has_role(r.oid, pr, 'USAGE')))))`;
 
 /** A new generation, in the caller's transaction: a sample whose window began before it is not compared (the capture may have been off). */
 const NEW_GENERATION = [
@@ -236,8 +301,10 @@ export async function installCaptureHooks(engine: BrainEngine, dir: string, o: {
     await engine.transaction(async (tx) => {
       await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
       await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
-      await tx.executeRaw(CAPTURE_TABLES_SQL);
-      await tx.executeRaw(CAPTURE_FUNCTION_SQL);
+      const foreign = await foreignTables(tx);
+      if (foreign.length) throw new CaptureUnavailable(`a table named ${foreign.join(', ')} is here and is not the capture's own`);
+      if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL); // present tables are left alone: CREATE INDEX and ENABLE ROW LEVEL SECURITY lock them against every writer
+      await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
       for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
       for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
     });
@@ -249,7 +316,7 @@ export async function installCaptureHooks(engine: BrainEngine, dir: string, o: {
   return relations;
 }
 
-/** Drops the triggers (whatever the manifest says), the function and the three tables, then the manifest. Idempotent. */
+/** Drops the triggers (whatever the manifest says), the function and the three tables (only those that carry the capture's own comment), then the manifest. Idempotent. */
 export async function removeCaptureHooks(engine: BrainEngine, dir: string): Promise<number> {
   const prior = readCaptureManifest(dir);
   if (existsSync(captureManifestPath(dir))) writeManifest(dir, { version: 1, state: 'removing', at: new Date().toISOString(), relations: prior?.relations ?? [] });
@@ -261,7 +328,8 @@ export async function removeCaptureHooks(engine: BrainEngine, dir: string): Prom
       WHERE ns.nspname = current_schema() AND t.tgname = ANY($1::text[])`, [Object.values(CAPTURE_TRIGGERS)]) as [{ n: number }];
     for (const rel of relations) for (const sql of dropTriggers(rel)) await tx.executeRaw(sql);
     await tx.executeRaw(`DROP FUNCTION IF EXISTS ${CAPTURE_FUNCTION}()`);
-    for (const t of CAPTURE_TABLES) await tx.executeRaw(`DROP TABLE IF EXISTS ${quoted(t)}`);
+    const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
+    for (const t of CAPTURE_TABLES) if (!foreign.has(t)) await tx.executeRaw(`DROP TABLE IF EXISTS ${quoted(t)}`);
     return Number(n);
   });
   rmSync(captureManifestPath(dir), { force: true });
@@ -269,19 +337,35 @@ export async function removeCaptureHooks(engine: BrainEngine, dir: string): Prom
 }
 
 /**
+ * Starts a new generation when the triggers are all working but the current generation's marker is gone (a server crash emptied the UNLOGGED image
+ * table): one short transaction under the hooks lock that touches no captured relation and no side-table lock but the marker insert. True when it renewed.
+ */
+export async function renewCaptureMarker(engine: BrainEngine): Promise<boolean> {
+  return engine.transaction(async (tx) => {
+    await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
+    await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+    if (!(await tablesPresent(tx)) || (await marked(tx)) || !(await triggersIntact(tx))) return false;
+    for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
+    return true;
+  });
+}
+
+/**
  * Full reconcile pass, capture on: puts back any capture trigger that is missing or does not fire for every write, in one transaction
- * that also starts a new generation, so no sample whose window crossed the repair is compared. Acts only while the manifest says `installed`.
+ * that also starts a new generation, so no sample whose window crossed the repair is compared. A lost marker alone (crash recovery) only
+ * starts a new generation (renewCaptureMarker). Side tables that exist are not touched (their locks would stall every writer). Acts only while the manifest says `installed`.
  */
 export async function ensureCaptureHooks(engine: BrainEngine, dir: string): Promise<boolean> {
   if (readCaptureManifest(dir)?.state !== 'installed') return false;
-  if (await captureIntact(engine)) return false;
+  if (await triggersIntact(engine)) return (await marked(engine)) ? false : renewCaptureMarker(engine);
   return engine.transaction(async (tx) => {
     await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
     await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
     if (readCaptureManifest(dir)?.state !== 'installed') return false;
     const relations = (await tx.executeRaw<{ name: string }>(PRESENT_SQL, [[...CAPTURED_RELATIONS]])).map((r) => r.name);
-    await tx.executeRaw(CAPTURE_TABLES_SQL);
-    await tx.executeRaw(CAPTURE_FUNCTION_SQL);
+    if ((await foreignTables(tx)).length) return false;
+    if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL);
+    await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
     for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
     for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
     return true;
