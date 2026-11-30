@@ -173,6 +173,7 @@ test/engine-swap-cli.test.ts	engine_swap_refused recovery table	1	readFileSync
 test/engine-swap-cli.test.ts	the swap report names each write type criterion 5 does not compare	10	readFileSync
 test/engine-swap-managed-storage.test.ts	engine swap refuses a managed brain unless this build's Rust can hold it and the managed-swap switch is on (${kind})	16	readFileSync
 test/engine-swap-managed-storage.test.ts	the managed known losses match the open managed-mode rows of the conflict table	3	readFileSync
+test/engine-swap-managed-storage.test.ts	the managed-storage refusals name no way out that drops a deletion review hold	2	readFileSync
 test/env-trust-protected-keys.test.ts	CWD_DOTENV_PROTECTED_KEYS covers every suspicious GBRAIN_* env read in src/	3	readFileSync
 test/error-catalogue.test.ts	error code registry (agent contract v1)	5	readFileSync
 test/error-registry-6317-contract.test.ts	#6317 codes are registered with a full envelope	3	readFileSync

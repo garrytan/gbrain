@@ -394,8 +394,10 @@ managed mode or the managed-swap switch (config `engine.swap.managed`, or `GBRAI
 off by default: the swap does not yet copy the managed-mode tables (`persistence_brain` and the rest) to the Rust store,
 so the brain would come up on Rust with its writer coordinator off. This is checked before the refresh journal and before
 any readiness criterion. A claimed source counts because the swap does not copy the claim either, and classic sync
-refuses a claimed source only while the claim is there: the refusal names the claimed sources. Needs the user's decision: keep the brain on its current engine (recommended; it keeps managed
-storage on), or turn managed storage off for it first. Turn the switch on only to test a build that carries managed mode
+refuses a claimed source only while the claim is there: the refusal names the claimed sources. Needs the user's decision:
+keep the brain on its current engine, with managed storage on, until a build carries managed mode across the swap. Do not
+turn managed storage off to swap: the swap does not carry the deletion review holds managed storage keeps, so retention
+could then delete a page that waits for review. Turn the switch on only to test a build that carries managed mode
 across the swap. A persistence state that is missing or malformed refuses with
 `storage_error` instead; it never reads as unmanaged.
 
@@ -431,9 +433,9 @@ stopped with the fence up on an older build.
 A `--resume` of a run whose brain is now managed is refused the same way. The refusal names the run and its recorded
 state, and says whether the write fence is up now (it reads the fence, not the record, because the fence commits before
 the record moves on). A fence that is up on only some tables is named as such: those tables still refuse writes, so the
-refusal treats it as up. With the fence down the brain keeps its current engine and takes writes: leave it, turn managed
-storage off and resume (the brain then runs on Rust without managed mode), or resume on a build whose swap copies the
-managed-mode tables. With the fence up only the last works. `gbrain engine swap --status --json` shows the recorded run.
+refusal treats it as up. With the fence down the brain keeps its current engine and takes writes: leave it, or resume
+on a build whose swap copies the managed-mode tables. Turning managed storage off is not a way out, for the deletion
+review holds above. With the fence up, the build that copies the managed-mode tables is the only way to finish the run. `gbrain engine swap --status --json` shows the recorded run.
 
 <a id="refresh_unsettled"></a>
 ### `refresh_unsettled`
