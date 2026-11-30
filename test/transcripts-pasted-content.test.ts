@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   isPasteOnly,
+  splitPastedContent,
   stripPastedContent,
   stripPastedContentFromCorpus,
 } from '../src/core/transcripts/pasted-content.ts';
@@ -63,6 +64,22 @@ describe('stripPastedContent — the one paste detector', () => {
 
   test('text without a paste is returned unchanged', () => {
     expect(stripPastedContent('plain words')).toEqual({ text: 'plain words', stripped: 0 });
+  });
+});
+
+describe('splitPastedContent — the blocks the strip removes', () => {
+  test('a real mixed turn returns the pasted block apart from the user\'s own words', () => {
+    const { text, blocks } = splitPastedContent(MIXED);
+    expect(text).toBe(stripPastedContent(MIXED).text);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toContain(PASTE_MARK);
+    expect(blocks[0]).not.toContain(OWN_WORDS);
+  });
+
+  test('an unclosed harness-shaped tail is a block; text without a paste has none', () => {
+    const { blocks } = splitPastedContent('I moved the sync to Tuesdays. <pasted_content id="7">\nthird party text');
+    expect(blocks).toEqual(['\nthird party text']);
+    expect(splitPastedContent('plain words only')).toEqual({ text: 'plain words only', blocks: [] });
   });
 });
 
