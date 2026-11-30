@@ -451,6 +451,9 @@ and every counted cell still runs at the commit named under "Recorded before cel
    first failed at planning: three cells planned in the same second and all three fetched the BEAM dataset into one
    cache file, and AO-graph read it half-written (`JSONDecodeError: Invalid control character`). It sent no request,
    and it ran again once the cache was complete.
+2. **A stage counts as done only when its cells finished.** The script had marked the interim half done even though its
+   C1 and AO runs had failed. The interim half is now marked done only when all 15 of its cells have predictions, and
+   the BEAM lane only when all six of its cells passed.
 
 ## Disclosures
 
