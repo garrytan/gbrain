@@ -139,7 +139,10 @@ Index files (manifest.json, RESOLVER.md) and repo test stubs belong only in a
 `project` or `gbrain_repo` folder; a harness folder gets just the skill's own
 files. `gbrain skillify scaffold` follows the same order and, in a harness
 folder or `skills.save_dir`, writes SKILL.md, the script stub and
-routing-eval.jsonl and says what it skipped.
+routing-eval.jsonl and says what it skipped. With `--dry-run` and no folder
+found, it lists the files it would write under `<skills folder>`, says how to
+name a folder and exits 0 (`--json`: `skillsDir: null` and
+`folder_unresolved`); a scaffold that writes still needs a folder.
 
 **The save log** (`GBRAIN_HOME/.gbrain/skill-saves/`, owner-only) holds one line
 per save: the folder, the skill's name, a SHA-256 of SKILL.md and the file
@@ -230,7 +233,8 @@ folder you cannot write. A name that is already live is replaced only from a
 draft `gbrain skills evolve` made in `GBRAIN_HOME/.gbrain/skill-drafts/<name>/`,
 and only while the live skill still matches the copy evolve took or the version
 that draft last put live, so the draft can be edited and activated again. Replacing rewrites each checked file over the live one (a
-temporary file, then a rename), removes the files the new version dropped,
+temporary file, then a rename), removes the files the new version dropped
+(the folders they leave keep their permissions),
 leaves the folder's dot files and `skillopt/` history alone, refuses a live
 folder that holds a symlink or a hard-linked file, and restores every file it
 touched if it fails part way. Each activation and undo writes one line to the
@@ -240,18 +244,25 @@ save log (saver `gbrain-activate` or `gbrain-undo`, with the replaced SKILL.md's
 **Undo.** gbrain keeps every version it puts live, the copy `evolve` starts
 from, and a hand edit it is told to keep, in
 `GBRAIN_HOME/.gbrain/skill-versions/<name>/` (owner-only, outside every
-harness folder): the newest 20 versions per skill, and none older than 90 days
-except the newest. `gbrain skills undo <name>` puts back the version that was
+harness folder): the newest 20 versions per skill in each skills folder, and
+none older than 90 days except the newest two. A version is its files' bytes
+and their execute permissions, so making a script executable (or not) is a
+version undo can step back over. `gbrain skills undo <name>` puts back the version that was
 live before the current one, byte for byte and with its file permissions, so a
 second undo goes one further back; `--to <version>` picks one from
 `gbrain skills versions`. When the live skill was edited by hand after
 gbrain last wrote it, undo refuses and names the live version; `--force` keeps
 that hand edit as a version first, so it can be restored too. One gbrain at a
-time replaces a skill: a second one waits up to 2 seconds, then refuses with
-`skill_activate_conflict`. Diff, evolve and undo refuse a live skill folder that
-is a symlink, as activate does. Evolving a skill again after activating its
-draft reuses that draft and its example requests; a draft that differs from the
-live skill refuses with `skill_draft_exists`.
+time replaces a skill and records the write: a second one waits 2 to 5
+seconds, then refuses with `skill_busy`, and running it again is safe. Diff,
+evolve and undo refuse a live skill folder that is a symlink, as activate does.
+`gbrain skills diff` shows anything the secret scan finds as `<REDACTED:…>` on
+both sides and in file names, lists a change to a file's execute bits, and summarises
+a file too long to compare line by line. Evolving a skill again after
+activating its draft reuses that draft and its example requests; a draft that
+differs from the live skill refuses with `skill_draft_exists`. A draft made with
+`gbrain skills draft` can be edited and activated again by name, like an evolve
+draft.
 
 ### Errors
 
@@ -260,6 +271,7 @@ live skill refuses with `skill_draft_exists`.
 | <a id="skills_subcommand_unavailable"></a>`skills_subcommand_unavailable` | 2 | That subcommand comes in a later release: `gbrain upgrade` |
 | <a id="skill_check_failed"></a>`skill_check_failed` | 1 | Fix what `gbrain skills check <draft> --json` lists under `lint` and `privacy` |
 | <a id="skill_activate_conflict"></a>`skill_activate_conflict` | 1 | A skill by that name is already live, or the live skill changed after the draft was made or after gbrain last wrote it: draft from the live copy with `gbrain skills evolve`, or pass `--force` to undo |
+| <a id="skill_busy"></a>`skill_busy` | 1 | Another gbrain was changing the same skill; run the command again in a few seconds |
 | <a id="skill_version_not_found"></a>`skill_version_not_found` | 1 | No live skill by that name in the folder, or no kept version to restore: `gbrain skills versions <name>` |
 | <a id="skill_managed_readonly"></a>`skill_managed_readonly` | 1 | Save into a skills folder you own |
 | <a id="skill_draft_exists"></a>`skill_draft_exists` | 1 | Edit or remove the existing draft, or pick a valid name |

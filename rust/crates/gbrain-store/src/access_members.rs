@@ -172,17 +172,38 @@ pub(crate) fn now(store: &Store) -> i64 {
 
 fn all_members(read: &dyn KvRead) -> Result<Vec<MemberRecord>> {
     let mut out = Vec::new();
+    each_member(read, &mut |m| {
+        out.push(m);
+        true
+    })?;
+    Ok(out)
+}
+
+/// Whether some member matches `pred`; the scan stops at the first match.
+pub(crate) fn any_member(read: &dyn KvRead, pred: impl Fn(&MemberRecord) -> bool) -> Result<bool> {
+    let mut hit = false;
+    each_member(read, &mut |m| {
+        hit = pred(&m);
+        !hit
+    })?;
+    Ok(hit)
+}
+
+/// Visit every member in key order until `f` returns `false`.
+fn each_member(read: &dyn KvRead, f: &mut dyn FnMut(MemberRecord) -> bool) -> Result<()> {
     let mut bad = None;
     scan_prefix(read, &[keys::ACCESS_MEMBERS, MEMBER], false, &mut |_, v| {
         match serde_json::from_slice::<MemberRecord>(v) {
-            Ok(m) => out.push(m),
-            Err(e) => bad = Some(e),
+            Ok(m) => f(m),
+            Err(e) => {
+                bad = Some(e);
+                false
+            }
         }
-        bad.is_none()
     })?;
     match bad {
         Some(e) => Err(e.into()),
-        None => Ok(out),
+        None => Ok(()),
     }
 }
 

@@ -25,7 +25,59 @@ export interface SkillDoc {
   deprecated: boolean;
   replacedBy?: string;
   audience?: 'owner';
+  /** The valid `gbrain_jobs` entries; a skill without the key declares none. */
+  jobs?: SkillJob[];
   body: string;
+}
+
+/** What a declared job needs in the brain before it can win its signal. */
+export const SKILL_JOB_REQUIRES = ['gmail', 'calendar', 'transcripts'] as const;
+export type SkillJobRequirement = (typeof SKILL_JOB_REQUIRES)[number];
+/**
+ * One `gbrain_jobs` entry, the shape gskills' registry/index.json uses too:
+ * `{signal, job, requires, est_minutes_per_unit?, install?}`. `install` is
+ * accepted and never kept: an installed skill needs no install line, and
+ * gbrain never shows one as a command to run.
+ */
+export interface SkillJob { signal: string; job: string; requires: SkillJobRequirement[]; est_minutes_per_unit?: number }
+
+export const SKILL_JOBS_MAX = 16;
+export const SKILL_JOB_TEXT_MAX = 80;
+export const SKILL_JOB_MINUTES_MAX = 600;
+const SIGNAL_ID = /^[a-z][a-z0-9_]{0,63}$/;
+const CONTROL = /\u001b\[[0-9;?]*[ -\/]*[@-~]|[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * `gbrain_jobs` from parsed front matter or an adapter's JSON entry: the
+ * valid entries (at most SKILL_JOBS_MAX, one per signal, the first kept) and
+ * a sentence per entry left out. The job line has escape sequences, control
+ * and bidi characters removed and whitespace folded, and is at most
+ * SKILL_JOB_TEXT_MAX characters. A signal is kept as declared; which signals
+ * exist is the reader's call.
+ */
+export function parseSkillJobs(v: unknown): { jobs: SkillJob[]; problems: string[] } {
+  if (v === undefined || v === null) return { jobs: [], problems: [] };
+  if (!Array.isArray(v)) return { jobs: [], problems: ['gbrain_jobs is not a list of jobs.'] };
+  const jobs: SkillJob[] = [];
+  const problems: string[] = [];
+  v.forEach((e, i) => {
+    const o = e && typeof e === 'object' && !Array.isArray(e) ? e as Record<string, unknown> : null;
+    const bad = (why: string) => problems.push(`gbrain_jobs entry ${i + 1} ${why}`);
+    if (!o) return bad('is not an object.');
+    if (typeof o.signal !== 'string' || !SIGNAL_ID.test(o.signal)) return bad('has no signal id (lowercase letters, digits and underscores).');
+    const job = typeof o.job === 'string' ? o.job.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim() : '';
+    if (!job) return bad('has no job line.');
+    if ([...job].length > SKILL_JOB_TEXT_MAX) return bad(`has a job line over ${SKILL_JOB_TEXT_MAX} characters.`);
+    const requires = o.requires === undefined ? [] : o.requires;
+    if (!Array.isArray(requires) || requires.some(r => !(SKILL_JOB_REQUIRES as readonly unknown[]).includes(r))) return bad(`has requires other than ${SKILL_JOB_REQUIRES.join(', ')}.`);
+    const minutes = o.est_minutes_per_unit;
+    if (minutes !== undefined && !(typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0 && minutes <= SKILL_JOB_MINUTES_MAX)) return bad(`has est_minutes_per_unit outside 0 to ${SKILL_JOB_MINUTES_MAX}.`);
+    if (o.install !== undefined && typeof o.install !== 'string') return bad('has an install that is not a string.');
+    if (jobs.some(j => j.signal === o.signal)) return bad(`repeats the signal ${o.signal}.`);
+    if (jobs.length >= SKILL_JOBS_MAX) return bad(`is past the first ${SKILL_JOBS_MAX} jobs.`);
+    jobs.push({ signal: o.signal, job, requires: [...new Set(requires as SkillJobRequirement[])].sort(), ...(minutes !== undefined ? { est_minutes_per_unit: minutes as number } : {}) });
+  });
+  return { jobs, problems };
 }
 
 export const cleanText = (s: unknown): string => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -85,6 +137,7 @@ export function parseSkillDoc(input: string): SkillDoc {
   const description = yamlDescription || cleanText(oneLineDescription(raw, bodyText.replace(/^\n/, '')));
   const whenToUse = fm ? cleanText(fm.when_to_use ?? fm['when-to-use'] ?? '') : '';
   const replacedBy = fm && typeof fm.replaced_by === 'string' ? cleanText(fm.replaced_by) : '';
+  const jobs = fm ? parseSkillJobs(fm.gbrain_jobs).jobs : [];
   return {
     name: fm && (typeof fm.name === 'string' || typeof fm.name === 'number') ? cleanText(fm.name) || undefined : undefined,
     description,
@@ -95,6 +148,7 @@ export function parseSkillDoc(input: string): SkillDoc {
     deprecated: isDeprecated(fm, raw),
     ...(replacedBy ? { replacedBy } : {}),
     ...(ownerOnly(text, m ? raw : null, fm) ? { audience: 'owner' as const } : {}),
+    ...(jobs.length ? { jobs } : {}),
     body: boundBody(text),
   };
 }
