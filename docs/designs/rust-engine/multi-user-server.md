@@ -633,6 +633,8 @@ arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-r
 - `store-guarded`: a test reads the member with `excludePrivate: false` and the store still applies the caller's
   policy. No member has this class yet: the store applies page privacy only when the flag asks for it.
 - `a1 row`: the member is a row of a1-arg-guards.tsv, which keeps the lock on.
+  `listKnownNames` has this class: the client names the sources and passes the read policy as an argument, and
+  the policy `none` reads every person page, so it keeps its a1-arg-guards.tsv row until a server guard sets both.
 
 **Claims for a member credential (A1 follow-up).** The owner's floor may serve callers that are not the owner: an HTTP MCP
 server of the owner sends, with each remote whole operation, the grant (`auth`, with its `principal`) and the access record
