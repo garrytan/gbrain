@@ -151,7 +151,9 @@ rewrote one leaf per key before the write's disk sync. A write instead stages ea
 document's pending record, unless the document's effective postings already equal the new set, and adds one to the
 pending count for a new record. Only a write that adds terms or changes positions stages. A write that removes a term
 the stored postings hold (an edit, a purge, a delete) writes the document's postings at once and drops its pending
-record, so no removed text stays in a live keyword record. A new record's add is an admission (`counter_below` under 64); only the write that reaches 64 reads
+record, so no removed text stays in a live keyword record. Dropping a pending record takes one off the count without reading it
+(`add_i64_or_remove`, which deletes the count record when it reaches 0), so writers of different documents never
+conflict on the count. A new record's add is an admission (`counter_below` under 64); only the write that reaches 64 reads
 the count and folds. When that fold lost and runs again holding the count, an admission waits for it to commit and does
 not take the count itself (`occ_kv.rs`, `counter_below`; inside an explicit transaction only while no other transaction
 waits for a page key it holds, see `transactions.md`), so the fold is not starved and other writers do not line up. A document with more than 512 postings

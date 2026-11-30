@@ -137,16 +137,12 @@ pub(super) fn stage(
 
 /// Drops the document's pending record, if any (its postings were just written directly). The
 /// last pending record takes the count with it, so a brain with nothing pending keeps no count
-/// record (`counter_below` re-checks at commit under concurrent writers).
+/// record. The count is not read (`add_i64_or_remove`), so writers of different documents never
+/// conflict on it.
 pub(super) fn drop_pending(w: &mut dyn KvWrite, pending: &[u8]) -> Result<()> {
     if w.get(pending)?.is_some() {
         w.delete(pending)?;
-        let count = keys::keyword_pending_count();
-        if w.counter_below(&count, 2)?.is_none() {
-            w.delete(&count)?;
-        } else {
-            w.add_i64(&count, -1)?;
-        }
+        w.add_i64_or_remove(&keys::keyword_pending_count(), -1)?;
     }
     Ok(())
 }
