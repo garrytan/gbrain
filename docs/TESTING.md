@@ -710,7 +710,7 @@ evidence for a change before it merges. `test.yml`'s security matrix,
 
 ### Keeping CI partitions balanced
 
-Required CI runs 46 weighted unit workers, four serial workers with bounded
+Required CI runs 64 weighted unit workers, four serial workers with bounded
 per-file pools, and up to 32 selected E2E workers (`MAX_E2E_WORKERS` in `scripts/e2e-matrix.ts`). E2E selection and exclusions
 run once before setup; the resulting file lists are frozen and executed against
 separate Postgres services. An explicit empty selection launches no tests;
@@ -1136,7 +1136,7 @@ normalizes `COVERAGE_DIR` to an absolute path before moving `HOME`, and
 coverage lane). Both names avoid the `GBRAIN_` prefix so the env scrub keeps
 them.
 
-**Two corpora.** `prCorpus` is the 52 coverage-collecting lanes in
+**Two corpora.** `prCorpus` is the 70 coverage-collecting lanes in
 `test.yml` (64 unit shards, 4 serial partitions, `slow-entity-resolve-perf` and
 `slow-brainbench-e2e`), identical on every PR; the gates run against it.
 `fullCorpus` is the nightly (or manual `full_corpus=true`) set in `e2e.yml`:
