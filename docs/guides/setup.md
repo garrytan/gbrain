@@ -26,14 +26,15 @@ Before it writes anything, setup resolves and prints:
 | Source | `--source`, else `GBRAIN_SOURCE`, else unpinned (the server uses the brain's default source). |
 | Transport | Local stdio: the harness starts `<launcher> serve --surface <surface>`, plus `--advertise verbs` on a new Claude Code registration that chose no surface. |
 | Launcher | `--gbrain-bin`, else the absolute `gbrain` on `PATH` (GUI-launched hosts inherit no `PATH`, so a bare name is never written). |
-| Surface | `--surface` (with `--advertise` to narrow its listing), else `GBRAIN_SURFACE`, else the surface already registered, else the harness default: Claude Code `starter`, listing only the seven memory verbs, `correct` and `request_tools` (`--advertise verbs`); Codex `full`, listed whole, because Codex does not reload its tool list and never calls a tool `request_tools` unlocks. A chosen surface is listed in full and recorded as pinned (`surface_origin: explicit` in the Codex receipt); an existing Claude Code registration keeps its surface and listing. A Codex entry that follows the default (`surface_origin: default`) moves with it on a re-run, and setup prints the move and the line that keeps the old entry; `gbrain setup codex --surface starter --advertise verbs` pins the old registration. `gbrain config set mcp.default_surface_<claude_code\|codex\|hermes> full\|starter` turns one harness's default (the activation and rollback knob; `config unset` restores the shipped default). |
+| Surface | `--surface` (with `--advertise` to narrow its listing), else `GBRAIN_SURFACE`, else the surface already registered, else the harness default: Claude Code `starter`, listing only the seven memory verbs, `correct` and `request_tools` (`--advertise verbs`); Codex `full`, listed whole, because Codex does not reload its tool list and never calls a tool `request_tools` unlocks. A chosen surface is listed in full and recorded as pinned (`surface_origin: explicit` in the Codex receipt); an existing Claude Code registration keeps its surface and listing. An adopted plain `<gbrain> serve` entry keeps the surface it served: `mcp_surface`, else `full`. A Codex entry that follows the default (`surface_origin: default`) moves with it on a re-run, and setup prints the move and the line that keeps the old entry; `gbrain setup codex --surface starter --advertise verbs` pins the old registration. `gbrain config set mcp.default_surface_<claude_code\|codex\|hermes> full\|starter` turns one harness's default (the activation and rollback knob; `config unset` restores the shipped default). |
 | Owner | Who owns the MCP name now: nobody, this setup (its receipt), or the gbrain Claude Code or Codex plugin (setup then adds hooks only). |
 
 It refuses with a coded error, before any write, when the target is not safe:
 a hosted brain is already connected (`setup_hosted_connection`: setup never
 creates a second, local brain), or another owner holds the target
 (`setup_owner_conflict`: a live PGLite server it did not register, an entry it
-did not write, another install's receipt, or the `bootstrap harness` lane;
+did not write (a plain `<gbrain> serve` entry of this install, as
+`claude mcp add gbrain -- <gbrain> serve` writes, is adopted instead and kept on `--remove`), another install's receipt, or the `bootstrap harness` lane;
 for Codex also the bootstrap Codex hook lane on an event setup would wire).
 Each code's fix is in [setup refusals](repair.md#setup-refusals).
 

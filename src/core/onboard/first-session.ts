@@ -46,11 +46,14 @@ export interface ProposalState {
   decision: ProposalDecision; at: string; by: StoppedBy;
   /** The estimate shown when the job was first accepted, kept as it was (null on answers recorded before estimates). */
   estimate?: Estimate | null;
-  /** The pages the accepted job rested on; status measures progress on these only. */
-  items?: Array<{ source_id: string; slug: string }>;
+  /** The pages the accepted job rested on (loop jobs: with the ids of the loops it counted); status measures these only. */
+  items?: Array<{ source_id: string; slug: string; loop_ids?: number[] }>;
 }
-/** The ranked list a `gbrain propose` listing printed last, so `accept <rank>` resolves against what the owner saw. */
-export interface ProposeListReceipt { list_id: string; at: string; days: number; entries: Array<{ signal: string; estimate: Estimate | null }> }
+/**
+ * The ranked list a `gbrain propose` listing printed last (per entry its estimate and a hash of its pages), so
+ * `accept <rank>` resolves against what the owner saw.
+ */
+export interface ProposeListReceipt { list_id: string; at: string; days: number; entries: Array<{ signal: string; estimate: Estimate | null; items?: string | null; count?: number }> }
 interface Reservation { token: string; session: string; harness: string; at: string; expires_at: string }
 export interface FirstSessionRecord {
   version: 1; install_id: string; delivered: Delivered[]; reservations: Reservation[];

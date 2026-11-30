@@ -19,6 +19,8 @@ import { readInterviewState } from '../bootstrap/interview.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
 import { hookLauncherInCommand, hookLauncherState, isHookLauncherPath, type HookLauncherState } from './hook-launcher.ts';
 import { localSetupRecords } from './local-receipts.ts';
+import { msysToNativePath } from '../path-confine.ts';
+import { absoluteGbrainBin } from '../gbrain-bin.ts';
 import { ownedEntryFingerprint } from '../bootstrap/adopted-connections.ts';
 import { readSetupReceipt, type ClaudeSetupReceipt } from './claude-code.ts';
 import { readCodexSetupReceipt } from './codex.ts';
@@ -55,13 +57,14 @@ function readJson(path: string): Record<string, unknown> | null {
 
 const record = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null);
 
-/** A stdio entry that starts gbrain serve, and the launcher state it starts through (null: none). */
-function serveEntryLauncher(entry: unknown): { launcher: string | null } | null {
+/** A stdio entry that starts gbrain serve, and the launcher it starts through (null: none); on Windows Git Bash runs the launcher (#10775). */
+export function serveEntryLauncher(entry: unknown, platform: NodeJS.Platform = process.platform): { launcher: string | null } | null {
   const e = record(entry);
   if (!e || typeof e.command !== 'string' || typeof e.url === 'string') return null;
   const args = Array.isArray(e.args) ? e.args.filter((a): a is string => typeof a === 'string') : [];
   if (!args.includes('serve')) return null;
-  return { launcher: isHookLauncherPath(e.command) ? e.command : null };
+  if (isHookLauncherPath(e.command, platform)) return { launcher: e.command };
+  return { launcher: platform === 'win32' && args[0] && isHookLauncherPath(args[0], platform) ? msysToNativePath(args[0], platform) : null };
 }
 
 function state(launcher: string | null): { reason: LauncherLaneFinding['reason']; why: string } | null {
@@ -78,7 +81,7 @@ function state(launcher: string | null): { reason: LauncherLaneFinding['reason']
 export function setupRerunArgv(harness: 'claude-code' | 'codex', receipt: Pick<ClaudeSetupReceipt, 'name' | 'consent' | 'source_id'> & Partial<Pick<ClaudeSetupReceipt, 'launcher'>>, projectDir?: string): string[] {
   return ['gbrain', 'setup', harness, ...(receipt.name === 'gbrain' ? [] : ['--name', receipt.name]), ...(projectDir ? ['--scope', 'project'] : []),
     ...(receipt.consent.wiring_scope.value.hooks === 'none' ? ['--no-hooks'] : []), ...(receipt.source_id ? ['--source', receipt.source_id] : []),
-    ...(receipt.launcher?.startsWith('/') && existsSync(receipt.launcher) ? ['--gbrain-bin', receipt.launcher] : [])];
+    ...(receipt.launcher && absoluteGbrainBin(receipt.launcher) && existsSync(receipt.launcher) ? ['--gbrain-bin', receipt.launcher] : [])];
 }
 
 function mcpFindings(): LauncherLaneFinding[] {

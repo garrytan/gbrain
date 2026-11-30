@@ -47,9 +47,32 @@ run_guard() {
   esac
 }
 
-# One guard's bad/good cases; prints its result line and exits non-zero per failure.
+# Every (guard, fixture tree) pair is an independent job (each reads only its
+# own fixture root), run GUARD_SELF_TEST_JOBS at once by xargs -P, which starts
+# the next pair as soon as any slot frees (bash 3.2 has no `wait -n`). Each
+# pair records its exit code; verdicts print in manifest order below.
+JOBS="${GUARD_SELF_TEST_JOBS:-4}"
+OUT_DIR="$(mktemp -d)"
+trap 'rm -rf "$OUT_DIR"' EXIT
+export OUT_DIR
+export -f run_guard
+guards=()
+while IFS=$'\t' read -r guard klass selftest _notes; do
+  case "$guard" in ''|'#'*) continue ;; esac
+  [ "$selftest" = "yes" ] || continue
+  guards+=("$guard")
+  for tree in "$FIXTURES/$guard"/bad "$FIXTURES/$guard"/bad-* "$FIXTURES/$guard"/good; do
+    [ -d "$tree" ] && printf '%s\0%s\0' "$guard" "$tree"
+  done
+done < "$MANIFEST" > "$OUT_DIR/cases"
+if ! xargs -0 -n 2 -P "$JOBS" "$BASH" -c 'run_guard "$1" "$2"; echo $? > "$OUT_DIR/$1.${2##*/}.rc"' _ < "$OUT_DIR/cases"; then
+  echo "FAIL  guard self-test: xargs could not run every fixture case"
+  failures=$((failures + 1))
+fi
+
+# One guard's verdict from its recorded exit codes; prints its result line and returns its failure count.
 self_test_guard() {
-  local guard="$1" bad good guard_ok=1 variants=0 failed=0 bad_tree
+  local guard="$1" bad good guard_ok=1 variants=0 failed=0 bad_tree rc
   bad="$FIXTURES/$guard/bad"
   good="$FIXTURES/$guard/good"
   if [ ! -d "$bad" ] || [ ! -d "$good" ]; then
@@ -62,13 +85,22 @@ self_test_guard() {
   for bad_tree in "$bad" "$FIXTURES/$guard"/bad-*; do
     [ -d "$bad_tree" ] || continue
     variants=$((variants + 1))
-    if run_guard "$guard" "$bad_tree"; then
+    rc="$(cat "$OUT_DIR/$guard.${bad_tree##*/}.rc" 2>/dev/null)"
+    if [ -z "$rc" ]; then
+      echo "FAIL  $guard: no exit code recorded for the known-bad fixture $(basename "$bad_tree")"
+      failed=$((failed + 1))
+      guard_ok=0
+    elif [ "$rc" = "0" ]; then
       echo "FAIL  $guard: did NOT flag the known-bad fixture $(basename "$bad_tree") — the guard is a no-op there (the check-no-double-retry class)"
       failed=$((failed + 1))
       guard_ok=0
     fi
   done
-  if ! run_guard "$guard" "$good"; then
+  rc="$(cat "$OUT_DIR/$guard.good.rc" 2>/dev/null)"
+  if [ -z "$rc" ]; then
+    echo "FAIL  $guard: no exit code recorded for the known-good fixture"
+    failed=$((failed + 1))
+  elif [ "$rc" != "0" ]; then
     echo "FAIL  $guard: flagged the known-good fixture — false positive"
     failed=$((failed + 1))
   elif [ "$guard_ok" = "1" ]; then
@@ -77,31 +109,10 @@ self_test_guard() {
   return "$failed"
 }
 
-# Guards are independent (each reads only its own fixture root), so run up to
-# GUARD_SELF_TEST_JOBS at once and print results in manifest order.
-JOBS="${GUARD_SELF_TEST_JOBS:-4}"
-OUT_DIR="$(mktemp -d)"
-trap 'rm -rf "$OUT_DIR"' EXIT
-guards=()
-while IFS=$'\t' read -r guard klass selftest _notes; do
-  case "$guard" in ''|'#'*) continue ;; esac
-  [ "$selftest" = "yes" ] || continue
-  guards+=("$guard")
-done < "$MANIFEST"
-pids=()
-for i in "${!guards[@]}"; do
-  if [ "${#pids[@]}" -ge "$JOBS" ]; then
-    wait "${pids[0]}"
-    pids=("${pids[@]:1}")
-  fi
-  ( self_test_guard "${guards[$i]}" > "$OUT_DIR/$i.out" 2>&1; echo $? > "$OUT_DIR/$i.rc" ) &
-  pids+=("$!")
-done
-wait
-for i in "${!guards[@]}"; do
+for guard in "${guards[@]}"; do
   tested=$((tested + 1))
-  cat "$OUT_DIR/$i.out"
-  failures=$((failures + $(cat "$OUT_DIR/$i.rc" 2>/dev/null || echo 1)))
+  self_test_guard "$guard"
+  failures=$((failures + $?))
 done
 
 # Manifest completeness: every scripts/check-* guard must have a manifest row

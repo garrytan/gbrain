@@ -100,7 +100,8 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
     const federated = unrestricted && unsourcedLocal && verified.principal.kind === 'local_cli' ? await localFederatedSourceIds(engine, sourceId, 'local_path') : undefined;
     // G8: the trusted local CLI's read comes back as a cold CLI run prints it: a fresh notice ledger per call, as per process.
     const withMeta = request.with_meta === true && !verified.remote && verified.principal.kind === 'local_cli';
-    const result = await dispatchToolCall(engine, request.operation, params, {
+    const marker = !verified.remote && verified.principal.kind === 'local_cli' ? request.agent_marker : undefined;
+    const result = await (await import('../interaction.ts')).withDelegatedAgentMarker(marker, async () => dispatchToolCall(engine, request.operation, params, {
       // #6696 (A5): a verified local registration is the user's CLI or agent, as on the in-process entry points.
       admissionOrigin: 'interactive', pendingAsError: true,
       config, remote: verified.remote, transport: verified.remote || localSkillAdministration || localCliLocalOnly ? 'stdio' : undefined, sourceId, auth,
@@ -109,7 +110,7 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
       ...(unrestricted ? (federated ? { localFederatedSourceIds: federated } : {}) : { localFederatedSourceIds: verified.grant.sourceIds }),
       ...(unsourcedLocal ? { localSourceImplicit: true } : {}),
       ...(unsourcedLocal && await sourceNamedByCheckout(engine, request.operation, request.routing.cwd, sourceId) ? { localSourceFromCheckout: true } : {}),
-    });
+    }));
     const body = JSON.parse(result.content[0].text) as Record<string, unknown>;
     // GBRA-498: the trusted local CLI's --room is marked here, where the brain is; any other lane's answer goes back
     // unmarked and the CLI marks every item unknown.

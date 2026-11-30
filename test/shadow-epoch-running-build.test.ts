@@ -17,7 +17,8 @@ import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts'
 import type { RustAddon, RustEngineAddonLoad } from '../src/core/rust-engine/addon-loader.ts';
 import { RUST_ENGINE_ABI } from '../src/core/rust-engine/addon-manifest.ts';
 import { buildEpochInputs, computeRunningInputs, setRunningInputsForTests } from '../src/shadow/epoch-inputs.ts';
-import { adapterIdentity, capabilitySetHash, ensureEpoch, epochWatch, readEpoch, readEpochRaw, readEpochState, SHADOW_ADAPTER_VERSION, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
+import { adapterIdentity, capabilitySetHash, ensureEpoch, epochWatch, readEpoch, readEpochRaw, readEpochState, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
+import { shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
 import { SHADOW_COMPARATOR_VERSION } from '../src/shadow/exactness.ts';
 import { appendPass, NOT_RUN_PROBE, writeFollowerFile } from '../src/shadow/follow-status.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
@@ -27,7 +28,7 @@ import { writeTallyPath } from '../src/shadow/write-compare.ts';
 /** What the running build would record. */
 const RUNNING: EpochInputs = {
   seed_id: 'seed-1', rust_addon_sha256: 'a'.repeat(64), comparator_version: SHADOW_COMPARATOR_VERSION,
-  adapter_version: adapterIdentity(RUST_ENGINE_ABI, '3', SHADOW_ADAPTER_VERSION), capability_set_hash: capabilitySetHash(['pages', 'search']),
+  adapter_version: adapterIdentity(RUST_ENGINE_ABI, '3', shadowAdapterVersion()), capability_set_hash: capabilitySetHash(['pages', 'search']),
   readiness_policy_hash: policyHash(READINESS_POLICY),
 };
 const STARTED = Date.parse('2026-11-01T00:00:00.000Z');
@@ -72,8 +73,8 @@ describe('an evidence epoch an older build opened is no evidence for this build'
     expect(writeBar(doc).state).toBe('pass');
   });
 
-  test('a version-27 manifest with 1,000 comparable write samples does not pass criterion 5 at version 53', async () => {
-    expect(SHADOW_ADAPTER_VERSION).toBe(53);
+  test('a version-27 manifest with 1,000 comparable write samples does not pass criterion 5 at this build\'s version', async () => {
+    expect(shadowAdapterVersion()).not.toBe('27'); // pregate-literal: SHADOW_ADAPTER_VERSION=27 the older build's adapter version, named on purpose
     const { dir } = shadowWith({ ...RUNNING, adapter_version: V27 }, MIN_WRITE_COMPARISONS);
     const doc = await statusOf(dir);
     expect(writeBar(doc).state).not.toBe('pass');
@@ -82,7 +83,7 @@ describe('an evidence epoch an older build opened is no evidence for this build'
   });
 
   test('the previous build\'s version-37 manifest (it compared Postgres writes) gives no comparable writes, no epoch and no shadow days to the sampling-off build (p19 review)', async () => {
-    expect(SHADOW_ADAPTER_VERSION).not.toBe(37); // pregate-literal: SHADOW_ADAPTER_VERSION=37 the previous build's adapter version, named on purpose
+    expect(shadowAdapterVersion()).not.toBe('37'); // pregate-literal: SHADOW_ADAPTER_VERSION=37 the previous build's adapter version, named on purpose
     const { dir } = shadowWith({ ...RUNNING, adapter_version: V37 }, MIN_WRITE_COMPARISONS);
     const doc = await statusOf(dir);
     expect(doc.epoch_id ?? null).toBeNull();
@@ -91,7 +92,7 @@ describe('an evidence epoch an older build opened is no evidence for this build'
     expect(shadowDays(doc).state).toBe('missing');
   });
 
-  test('a version-27 manifest gives no shadow-day count and no epoch at version 53', async () => {
+  test('a version-27 manifest gives no shadow-day count and no epoch at this build\'s version', async () => {
     const { dir } = shadowWith({ ...RUNNING, adapter_version: V27 }, 0);
     const doc = await statusOf(dir);
     expect(doc.epoch_id ?? null).toBeNull();

@@ -12,9 +12,9 @@ const correct: Operation = {
   idempotent: true,
   writeInference: 'none',
   outputRedaction: 'no_stored_text',
-  description: 'Only when the user corrects a wrong fact or asks for a standing rule: saves the rule and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Anything else to save: call remember. Branch on state and next.',
+  description: 'Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.',
   params: {
-    rule: { type: 'string', description: 'The rule, in the user\'s words.' },
+    rule: { type: 'string', description: 'Required; the user\'s words.' },
     fact_id: { type: 'string', description: 'The wrong fact.' },
     corrected_fact: { type: 'string', description: 'The right fact.' },
     entity: { type: 'string', description: 'Subject slug.' },

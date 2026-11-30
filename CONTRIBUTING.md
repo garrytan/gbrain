@@ -769,7 +769,7 @@ accepted contribution is credited in `CHANGELOG.md`.
 
 ### gstack repo config (`.gstack/`)
 
-Two committed files tell gstack (1.98.0.0 or later) about gbrain's own gates;
+Two committed files tell gstack (1.105.3.0 or later) about gbrain's own gates;
 gstack reads both from master, so a branch's edits take effect after it merges.
 
 - `.gstack/pregate.json`: `gstack-pregate run --allow-repo-commands` runs a
@@ -804,8 +804,8 @@ gstack reads both from master, so a branch's edits take effect after it merges.
   the stamp rule (the release stamp files and version patterns) and the
   migration numbering `gstack-pregate regate` and `gstack-tree-receipt` use
   to decide whether a head is the same tree that passed the gate, plus
-  `min_gstack_version` (1.98.0.0, the gstack this policy was checked
-  against; an older one refuses with an upgrade fix).
+  `min_gstack_version` (1.105.3.0, the first gstack that reads pregate.json's
+  `skippable.dispatch`; an older one refuses with an upgrade fix).
   `review_exclude_paths` (gstack 1.93.33.0 or newer, read from master only)
   keeps docs and generated goldens out of /ship's reviewer diffs, so a large
   wave stays under the reviewers' 2 MB ceiling: `docs/**`,

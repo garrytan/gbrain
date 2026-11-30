@@ -17,6 +17,7 @@ import { detectAddonTarget } from '../core/rust-engine/addon-target.ts';
 import { VERSION } from '../version.ts';
 import { runningEpochInputs } from './epoch-inputs.ts';
 import { appendFault, type ShadowFault } from './ledger.ts';
+import { shadowAdapterVersion } from './adapter-identity.ts';
 
 export interface EpochInputs {
   seed_id: string;
@@ -210,18 +211,11 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
 }
 
 /**
- * The version of the TS adapter that turns the Rust store's answers into engine results (src/core/rust-engine/
- * store-members/**, store-codec.ts, members.ts). It is an epoch input: bump it with any change to that mapping.
- * test/shadow-evidence.test.ts pins it to a digest of those files, so a change that forgets to bump it fails CI.
- * 27: the write comparison covers six more page and link writes (write-compare.ts PILOT_WRITES) and reads three more page columns; the adapter files are unchanged, and
- * the new epoch keeps no `comparable` an older epoch counted under the old rules. 37: each sample names the adapter version that sent it, so a sample counted
- * under the held-write rules moves to a new epoch again. 40: write sampling is off on Postgres (write-capture.ts POSTGRES_SAMPLING_OFF), so no Postgres write
- * an adapter-37 build compared counts in this build's epoch, and an adapter-37 producer's samples are uncomparable (producer_version). 53: the same rules as 40 on top of master's adapter 47. (Values 48 to 52 are taken or held by other branches.)
+ * The adapter identity an epoch records: the TS adapter version, the engine ABI and the addon's catalog version. The
+ * adapter version is computed from the adapter's source text and the shadow rule tags (adapter-identity.ts); nobody
+ * edits it by hand. `adapterVersion` replaces it (tests and the child's seams).
  */
-export const SHADOW_ADAPTER_VERSION = 53;
-
-/** The adapter identity an epoch records: the adapter version, the engine ABI and the addon's catalog version. */
-export function adapterIdentity(abi: number, catalog: string, adapterVersion: number = SHADOW_ADAPTER_VERSION): string {
+export function adapterIdentity(abi: number, catalog: string, adapterVersion: number | string = shadowAdapterVersion()): string {
   return `adapter${adapterVersion}.abi${abi}.catalog${catalog}`;
 }
 

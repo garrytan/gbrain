@@ -188,6 +188,7 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   get_chunks: { slug: WORLD_FENCE_SLUG },
   resolve_slugs: { partial: 'world-page' },
   whois: { query: WORLD.pageTitle },
+  known_names: {},
   policy_check: { verb: 'send' },
   log_action: { verb: 'send', summary: 'Sent the sweep note', request_id: '6007a5e0-0000-4000-8000-0000000000a1' },
   policy_reserve: { verb: 'spend', amount: 1, currency: 'USD', summary: 'Sweep hold', request_id: '6007a5e0-0000-4000-8000-0000000000a2' },
@@ -256,6 +257,8 @@ const EXPECTED_BY_SHAPE: Record<string, Partial<Record<Shape, Outcome>>> = {
   list_jobs: { scalar: 'error', federated: 'ok' },
   // The switch needs a connection that can call remember: the read-only federated grant cannot.
   memory_conversation_mode: { scalar: 'ok', federated: 'error' },
+  // known_names_unavailable/source_bound: the scalar default read cannot reach every source that holds pages.
+  known_names: { scalar: 'error', federated: 'data' },
 };
 
 // ── Expected outcome per op ──────────────────────────────────────────────
@@ -300,6 +303,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   get_chunks: 'data',
   resolve_slugs: 'data',
   whois: 'data',
+  known_names: 'data',
   get_backlinks: 'data',
   traverse_graph: 'data',
   rank_entities: 'data',

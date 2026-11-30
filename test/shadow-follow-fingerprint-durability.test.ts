@@ -65,18 +65,23 @@ interface Session {
 }
 function session(dir: string, owner: () => boolean = () => true, st: FollowStore = store()): Session {
   const lines: Array<Record<string, unknown>> = [];
+  type Answer = { ok: boolean; value?: unknown; error?: { code: string } };
+  // Each call's answer settles its own latch the moment the child writes it: no wall-clock deadline, so a slow runner only waits longer.
+  const answers = new Map<unknown, (line: Answer) => void>();
+  const control = (l: string): void => {
+    const line = JSON.parse(l) as Record<string, unknown>;
+    lines.push(line);
+    answers.get(line.id)?.(line as Answer);
+    answers.delete(line.id);
+  };
   // The clock stands still, so after the first write every unforced write is held by the one-second throttle.
-  const child = new FollowChild({ dir, store: async () => st, owner, writeControl: (l) => lines.push(JSON.parse(l)), now: () => 1_000 });
+  const child = new FollowChild({ dir, store: async () => st, owner, writeControl: control, now: () => 1_000 });
   let id = 0;
-  const send = async (method: string, args: Record<string, unknown> = {}) => {
+  const send = (method: string, args: Record<string, unknown> = {}): Promise<Answer> => {
     const n = ++id;
+    const answer = new Promise<Answer>((resolve) => answers.set(n, resolve));
     child.handle({ t: 'rpc', id: n, method, args });
-    for (let i = 0; i < 500; i++) {
-      const line = lines.find((l) => l.id === n);
-      if (line) return line as { ok: boolean; value?: unknown; error?: { code: string } };
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
-    throw new Error(`no answer to ${method}`);
+    return answer;
   };
   const ask = async (method: string, args: Record<string, unknown> = {}) => { const r = await send(method, args); await child.close(); return r.value; };
   return { child, send, ask, lines };
@@ -131,7 +136,8 @@ describe('a fingerprint mismatch is on disk before it is acknowledged', () => {
     await s.ask('watermark', { valid: true, since: 1_500 });
     const real = followStatus.writeFollowerFile;
     const calls: Array<{ durable: boolean }> = [];
-    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { calls.push({ durable: o?.durable === true }); real(d, f, o); });
+    // Only this brain's writes: another file's leftover follow child writing its own follower.json is not this check's write.
+    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { if (d === dir) calls.push({ durable: o?.durable === true }); real(d, f, o); });
     try {
       expect((await s.send('factCheck', factCheck(OTHER))).ok).toBe(true);
       expect(calls).toEqual([{ durable: true }]);
@@ -387,8 +393,9 @@ describe('once follower.json holds a mismatch or a failed probe, no later write 
 
 describe('a dirty pass for facts that fails is retried by itself', () => {
   const NO_READS = { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => undefined };
-  const waitUntil = async (done: () => boolean, ms: number): Promise<void> => {
-    for (const until = Date.now() + ms; !done() && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 5));
+  /** Waits for the retry with no wall-clock deadline of its own: the test's timeout bounds it, so a slow runner only waits longer. */
+  const waitUntil = async (done: () => boolean): Promise<void> => {
+    while (!done()) await new Promise((resolve) => setTimeout(resolve, 5));
   };
 
   test('a pass that fails before its fact check (the state call) queues the relations again and retries them', async () => {
@@ -402,7 +409,7 @@ describe('a dirty pass for facts that fails is retried by itself', () => {
     try {
       const pass = await r.run('dirty', ['facts']);
       expect(pass.error).toContain('store_busy');
-      await waitUntil(() => states >= 2, 2_000);
+      await waitUntil(() => states >= 2);
       expect(states).toBeGreaterThanOrEqual(2);
     } finally { r.stop(); await r.idle(2_000); }
   });
@@ -423,7 +430,7 @@ describe('a dirty pass for facts that fails is retried by itself', () => {
     try {
       const pass = await r.run('dirty', ['facts']);
       expect(pass.error).toBe('probe:probe_refused');
-      await waitUntil(() => probes >= 2, 2_000);
+      await waitUntil(() => probes >= 2);
       expect(probes).toBeGreaterThanOrEqual(2);
     } finally { r.stop(); await r.idle(2_000); }
   });
@@ -563,7 +570,7 @@ describe('a client promoted to store owner holds a full obligation, as a new own
     const { dir, child, promote } = await promotedWhileOpening();
     const real = followStatus.writeFollowerFile;
     const calls: boolean[] = [];
-    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { calls.push(o?.durable === true); real(d, f, o); });
+    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { if (d === dir) calls.push(o?.durable === true); real(d, f, o); });
     try {
       promote();
       child.handle({ t: 'rpc', id: 1, method: 'factCheck', args: factCheck(SAME) });

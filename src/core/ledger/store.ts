@@ -12,6 +12,7 @@
  * nothing and is listed in the digest as unconfirmed.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { withReservedConfigWrite } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
@@ -26,7 +27,9 @@ import { tryAcquireDbLock } from '../db-lock.ts';
 import { normalizeReaders, readersAllow } from '../access/principals.ts';
 import { callerAccessRecord, callerIdentities, currentCallerAccess, isPrivatePageForCaller, OWNER_MEMBER_KEY, withoutCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode } from '../access/scope-read.ts';
-import { callerScopes, checkPolicy, type PolicyCheckAnswer } from '../policy/check.ts';
+import { remotePageAccess } from '../persistence/page-visibility.ts';
+import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { budgetExhausted, callerScopes, checkPolicy, type PolicyCheckAnswer } from '../policy/check.ts';
 import type { PolicyLimit, PolicyRule } from '../policy/fence.ts';
 import { OperationError } from '../ops/contract.ts';
 import { ACTION_SOURCE, AGENT_ACTION_TYPE, MAX_SUMMARY, SERVER_STAMPED_KEYS, actionSlug, actionTimeKey, canTransition, isActionSlug, validateActionFrontmatter,
@@ -66,10 +69,33 @@ function readsActionSource(ctx: Pick<OperationContext, 'remote' | 'sourceId' | '
   } catch { return false; } // silent-read-ok: a connection with no readable source reads no actions
 }
 
-function readable(reader: LedgerReader, frontmatter: unknown): boolean {
+function labelledFor(reader: LedgerReader, frontmatter: unknown): boolean {
   if (reader.kind === 'brain') return true;
   if (reader.kind === 'none' || normalizeReaders(frontmatter) === null) return false;
   return reader.identities.every(identity => readersAllow(frontmatter, identity));
+}
+
+/**
+ * Which of `pages` (action pages of the ledger's source) the reader reads. A member reads what the page layer shows it
+ * (folder page_readers rules and private grants on the source included, GBRA-108 ruling a) and the actions labelled
+ * readable_by it that the member-access part (readers and folder rules) admits. Run inside the caller's access record.
+ * An engine that cannot run that read (engine_capability_missing, the Rust engine) falls back to the narrower rule: the
+ * actions whose readable_by names the member, never more.
+ */
+async function readableSlugs(engine: BrainEngine, reader: LedgerReader, pages: readonly { slug: string; frontmatter: unknown }[]): Promise<Set<string>> {
+  if (reader.kind === 'brain') return new Set(pages.map(p => p.slug));
+  if (reader.kind === 'none' || !pages.length) return new Set();
+  const access = await remotePageAccess(engine, pages.map(p => ({ source_id: ACTION_SOURCE, slug: p.slug }))).catch((error: unknown) => {
+    if (!isEngineCapabilityRefusal(error)) throw error;
+    return null;
+  });
+  if (!access) return new Set(pages.filter(p => labelledFor(reader, p.frontmatter)).map(p => p.slug));
+  const key = (slug: string) => `${ACTION_SOURCE}\u0000${slug}`;
+  return new Set(pages.filter(p => access.readable.has(key(p.slug)) || (access.accessible.has(key(p.slug)) && labelledFor(reader, p.frontmatter))).map(p => p.slug));
+}
+
+async function readableOne(engine: BrainEngine, reader: LedgerReader, page: { slug: string; frontmatter: unknown }): Promise<boolean> {
+  return (await readableSlugs(engine, reader, [page])).has(page.slug);
 }
 
 /** Who logged it, stamped from the call context and never taken from params. */
@@ -119,6 +145,32 @@ export interface ScanResult { rows: StoredAction[]; partial: boolean; scanned: n
  * the Rust engine serves listPages without omitBodies and the ledger must read the same on every engine.
  */
 export async function scanActions(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max = LEDGER_SCAN_MAX, liveHoldsAt?: Date): Promise<ScanResult> {
+  const walked = await scanBySlug(engine, reader, since, until, max, liveHoldsAt);
+  if (!liveHoldsAt || walked.partial) return walked;
+  const seen = new Set(walked.rows.map(r => r.slug));
+  const open = (await openDispatchedHolds(engine, reader, liveHoldsAt)).filter(r => !seen.has(r.slug));
+  const scanned = walked.scanned + open.length;
+  return scanned > max ? { rows: walked.rows, partial: true, scanned } : { rows: [...walked.rows, ...open], partial: false, scanned };
+}
+
+/**
+ * Open dispatched holds (R2-G): one reserved config key per hold that was let through and not settled yet, so a budget
+ * read finds it however long ago it was made (the slug walk above reaches back only HOLD_TTL_MS before the window).
+ */
+const DISPATCHED_PREFIX = 'ledger.dispatched.';
+const dispatchedKey = (slug: string) => DISPATCHED_PREFIX + createHash('sha256').update(slug).digest('hex').slice(0, 32);
+
+async function openDispatchedHolds(engine: BrainEngine, reader: LedgerReader, at: Date): Promise<StoredAction[]> {
+  const slugs = (await Promise.all((await engine.listConfigKeys(DISPATCHED_PREFIX)).map(k => engine.getConfig(k)))).filter((s): s is string => isActionSlug(s));
+  const pages = (await Promise.all(slugs.map(slug => withoutCallerAccess(() => engine.getPage(slug, { sourceId: ACTION_SOURCE }))))).filter(p => !!p && p.type === AGENT_ACTION_TYPE);
+  const visible = await readableSlugs(engine, reader, pages.map(p => ({ slug: p!.slug, frontmatter: p!.frontmatter })));
+  return pages.flatMap(p => {
+    const checked = visible.has(p!.slug) ? validateActionFrontmatter(p!.frontmatter ?? {}, { read: true }) : null;
+    return checked?.ok && holdLive(checked.record, at) ? [{ slug: p!.slug, record: checked.record }] : [];
+  });
+}
+
+async function scanBySlug(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max: number, liveHoldsAt?: Date): Promise<ScanResult> {
   const rows: StoredAction[] = [];
   if (reader.kind === 'none') return { rows, partial: false, scanned: 0 };
   const from = new Date(since.getTime() - HOLD_TTL_MS);
@@ -131,10 +183,12 @@ export async function scanActions(engine: BrainEngine, reader: LedgerReader, sin
     let after = prefix + low;
     for (;;) {
       const pages = await withoutCallerAccess(() => engine.listPages({ type: AGENT_ACTION_TYPE as never, slugPrefix: prefix, slugAfter: after, sort: 'slug', limit: SCAN_BATCH, sourceId: ACTION_SOURCE }));
-      for (const page of pages) {
-        if (page.slug.slice(prefix.length, prefix.length + 10) >= high) return { rows, partial: false, scanned };
+      const end = pages.findIndex(page => page.slug.slice(prefix.length, prefix.length + 10) >= high);
+      const inRange = end === -1 ? pages : pages.slice(0, end);
+      const visible = await readableSlugs(engine, reader, inRange.filter(page => isActionSlug(page.slug)));
+      for (const page of inRange) {
         if (++read > LEDGER_RAW_SCAN_MAX) return { rows, partial: true, scanned };
-        if (!isActionSlug(page.slug) || !readable(reader, page.frontmatter)) continue;
+        if (!visible.has(page.slug)) continue;
         const checked = validateActionFrontmatter(page.frontmatter ?? {}, { read: true });
         if (!checked.ok) continue;
         const at = Date.parse(checked.record.action.at);
@@ -142,6 +196,7 @@ export async function scanActions(engine: BrainEngine, reader: LedgerReader, sin
         if (++scanned > max) return { rows, partial: true, scanned };
         rows.push({ slug: page.slug, record: checked.record });
       }
+      if (end !== -1) return { rows, partial: false, scanned };
       if (pages.length < SCAN_BATCH) break;
       after = pages[pages.length - 1]!.slug;
     }
@@ -204,6 +259,8 @@ export interface LogActionInput {
   supersedes?: string;
   action_id?: string;
   request_id?: string;
+  /** Label the new entry readable_by the owner member only (GSKI-1); ledger.owner_only does it for every owner entry. */
+  owner_only?: boolean;
 }
 
 export interface LogActionResult { action_id: string; status: ActionStatus; claim_basis: ClaimBasis; evidence: EvidenceCheck[]; replayed: boolean; settled_hold?: boolean }
@@ -216,10 +273,26 @@ function renderActionPage(fm: Record<string, unknown>, summary: string): string 
   return `---\n${dumpFrontmatterYaml(fm).trimEnd()}\n---\n\n${summary}\n`;
 }
 
-async function memberReaders(engine: BrainEngine, actor: string): Promise<string[] | undefined> {
-  if (!actor.startsWith('member:')) return undefined;
+/** Brain setting (default off): label every owner and local entry readable_by the owner member (GBRA-108 ruling c). */
+export const LEDGER_OWNER_ONLY_KEY = 'ledger.owner_only';
+
+/**
+ * The readers a new entry is labelled with. A member's entry: the member and the owner member. An owner, local or
+ * unbound entry: none (the owner and members with private grants on the source read it), unless owner_only is asked
+ * for or ledger.owner_only is on, then the owner member alone; with no owner member named that refuses
+ * ledger_owner_member_missing rather than leave the entry unlabelled. Member-unbound owner tokens read a labelled entry
+ * through the ledger's own reads, but lose page-layer reads of it (get_page, search).
+ */
+async function entryReaders(engine: BrainEngine, actor: string, ownerOnly?: boolean): Promise<string[] | undefined> {
   const ownerMember = await engine.getConfig(OWNER_MEMBER_KEY);
-  return [...new Set([actor.slice('member:'.length), ...(ownerMember ? [ownerMember] : [])])];
+  if (actor.startsWith('member:')) return [...new Set([actor.slice('member:'.length), ...(ownerMember ? [ownerMember] : [])])];
+  if (ownerOnly !== true && !['true', 'on'].includes((await engine.getConfig(LEDGER_OWNER_ONLY_KEY))?.trim().toLowerCase() ?? '')) return undefined;
+  if (!ownerMember) {
+    throw opError('ledger_owner_member_missing', 'An owner-only entry needs the brain\'s owner member to label it for, and none is named, so nothing was recorded.',
+      'Record it without owner_only, or ask the brain owner to name their member on the brain host (gbrain access owner set <member>).',
+      { fix: { argv: ['gbrain', 'access', 'serves'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the members and whether an owner member is named; changes nothing.' } });
+  }
+  return [ownerMember];
 }
 
 function stillWriting(requestId: string): OperationError {
@@ -313,7 +386,7 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
     if (stored) return { action_id: replay, status: stored.record.action.status, claim_basis: stored.record.claim_basis, evidence: (stored.record.evidence ?? []).map(e => ({ ref: e.ref, resolved: stored.record.claim_basis === 'evidenced' })), replayed: true };
   }
   const existing = input.action_id ? await readStored(ctx.engine, input.action_id) : null;
-  if (input.action_id && (!existing || !readable(reader, existing.frontmatter) || (reader.kind !== 'brain' && existing.record.action.actor !== actor))) {
+  if (input.action_id && (!existing || !await readableOne(ctx.engine, reader, { slug: input.action_id, frontmatter: existing.frontmatter }) || (reader.kind !== 'brain' && existing.record.action.actor !== actor))) {
     throw opError('action_not_found', `No action ${input.action_id} that you logged was found, so nothing was changed.`, 'Pass the action_id log_action or policy_reserve returned, or log a new action without action_id.');
   }
   const prior = existing?.record;
@@ -338,12 +411,13 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
     throw opError('money_unevidenced', 'An amount was logged with no evidence gbrain could read and without estimated: true, so nothing was logged.',
       'Add evidence (the slug of a page that shows the amount, such as the saved receipt) or pass estimated: true.', { detail: checks.map(c => c.ref).join(', ') || 'no evidence' });
   }
-  const at = prior?.hold && status === 'done' ? now.toISOString() : prior ? prior.action.at : input.at ?? now.toISOString();
+  // A settled dispatched hold keeps the time it was let through, so the spend stays in the window it happened in.
+  const at = prior?.hold && status === 'done' ? prior.hold.dispatched_at ?? now.toISOString() : prior ? prior.action.at : input.at ?? now.toISOString();
   const summary = (input.summary ?? prior?.action.summary ?? '').trim();
   if (!summary) throw invalid('summary', 'summary is required');
   if (summary.length > MAX_SUMMARY) throw invalid('summary', `summary is at most ${MAX_SUMMARY} characters`);
   const claim: ClaimBasis = prior?.claim_basis === 'user_confirmed' ? 'user_confirmed' : evidenced ? 'evidenced' : 'estimated';
-  const readers = prior ? (existing!.frontmatter.readable_by as string[] | undefined) : await memberReaders(ctx.engine, actor);
+  const readers = prior ? (existing!.frontmatter.readable_by as string[] | undefined) : await entryReaders(ctx.engine, actor, input.owner_only);
   const keepHold = prior?.hold && (status === 'proposed' || status === 'approved');
   const fm: Record<string, unknown> = {
     type: AGENT_ACTION_TYPE, title: `${input.verb}: ${summary}`.slice(0, 120), visibility: 'private',
@@ -370,22 +444,28 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   if (!checked.ok) throw invalid(checked.field, checked.message);
   if (input.supersedes) {
     const target = await readStored(ctx.engine, input.supersedes);
-    if (!target || !readable(reader, target.frontmatter) || (reader.kind !== 'brain' && target.record.action.actor !== actor)) {
+    if (!target || !await readableOne(ctx.engine, reader, { slug: input.supersedes, frontmatter: target.frontmatter }) || (reader.kind !== 'brain' && target.record.action.actor !== actor)) {
       throw opError('action_not_found', `No action ${input.supersedes} that you logged was found, so nothing was logged.`, 'Set supersedes to the action_id of an action you logged.');
     }
   }
   const slug = input.action_id ?? actionSlug(new Date(at), actor, requestId);
   await writeAction(ctx, slug, fm, summary, requestId, wid, existing?.revision);
+  if (prior?.hold?.dispatched_at && !keepHold) await withReservedConfigWrite(() => ctx.engine.unsetConfig(dispatchedKey(slug)), [DISPATCHED_PREFIX]);
   return { action_id: slug, status, claim_basis: claim, evidence: checks, replayed: false, ...(prior?.hold && !keepHold ? { settled_hold: true } : {}) };
 }
 
-export interface ReserveInput { verb: AgentVerb; amount: PolicyLimit; merchant?: string; to?: RecipientClass; summary: string; counterparty?: string; harness?: string; purpose?: SpendPurpose; request_id?: string }
+/** dispatch: the action runs right after this answer (a harness hook letting a call through), so the hold counts until settled (R2-G). */
+export interface ReserveInput { verb: AgentVerb; amount: PolicyLimit; merchant?: string; to?: RecipientClass; summary: string; counterparty?: string; harness?: string; purpose?: SpendPurpose; request_id?: string; owner_only?: boolean; dispatch?: boolean }
 
-export interface ReserveResult extends PolicyCheckAnswer { reservation: { action_id: string; amount: string; expires_at: string } | null; replayed?: boolean }
+export interface ReserveResult extends PolicyCheckAnswer { reservation: { action_id: string; amount: string; expires_at: string; dispatched_at?: string } | null; replayed?: boolean }
 
 const reserveChains = new WeakMap<object, Promise<unknown>>();
 
-async function underReserveLock<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
+/**
+ * The ledger's one reservation lock (an in-process chain plus the gbrain-ledger-reserve db lock): policy_reserve checks
+ * and holds under it, and enforcement at dispatch (policy/dispatch-guard.ts) checks caps and claims approvals under it.
+ */
+export async function withReservationLock<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
   const prev = reserveChains.get(engine) ?? Promise.resolve();
   const run = prev.catch(() => undefined).then(async () => {
     const deadline = Date.now() + RESERVE_WAIT_MS;
@@ -407,7 +487,7 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
   assertLedgerWriteGrant(ctx, remote);
   const reader = ledgerReader(remote, ctx);
   await settleLedgerWrites(ctx.engine, Date.now() + RESERVE_WAIT_MS);
-  return underReserveLock(ctx.engine, async () => {
+  return withReservationLock(ctx.engine, async () => {
     const actor = actorFor(remote);
     let now = clock ?? new Date();
     const requestId = input.request_id ?? randomUUID();
@@ -423,18 +503,19 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
       const original = { ...answer, decision, rule_id: stored.record.approval.rule ?? null, policy_revision: stored.record.approval.policy_revision ?? null,
         requires_approval: answer.requires_approval || decision === 'ask', reason: `the answer this request_id got when it first held the amount (${stored.record.action.at})` } as PolicyCheckAnswer;
       const hold = stored.record.hold;
-      return { ...original, reservation: hold ? { action_id: replay!, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at } : null, replayed: true };
+      return { ...original, reservation: hold ? { action_id: replay!, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } : null, replayed: true };
     }
     await settleLedgerWrites(ctx.engine, Date.now() + RESERVE_WAIT_MS);
     now = clock ?? new Date();
     const answer = await checkPolicy(ctx.engine, { verb: input.verb, amount: input.amount, merchant: input.merchant, to: input.to }, callerScopes(remote),
-      { usage: usageLookup(ctx.engine, reader, now) });
+      { usage: usageLookup(ctx.engine, reader, now), now });
+    if (answer.exhausted && answer.enforcement === 'enforced') throw budgetExhausted('the reservation', answer.exhausted);
     if (answer.decision === 'deny') return { ...answer, reservation: null };
     const summary = input.summary.trim();
     if (!summary || summary.length > MAX_SUMMARY) throw invalid('summary', `summary is required, at most ${MAX_SUMMARY} characters`);
     const at = now.toISOString();
-    const hold = { amount: input.amount.amount, currency: input.amount.currency, expires_at: new Date(now.getTime() + HOLD_TTL_MS).toISOString() };
-    const readers = await memberReaders(ctx.engine, actor);
+    const hold = { amount: input.amount.amount, currency: input.amount.currency, expires_at: new Date(now.getTime() + HOLD_TTL_MS).toISOString(), ...(input.dispatch ? { dispatched_at: at } : {}) };
+    const readers = await entryReaders(ctx.engine, actor, input.owner_only);
     const fm: Record<string, unknown> = {
       type: AGENT_ACTION_TYPE, title: `${input.verb}: ${summary}`.slice(0, 120), visibility: 'private', ...(readers?.length ? { readable_by: readers } : {}),
       action: { verb: input.verb, ...(input.purpose ? { purpose: input.purpose } : {}), status: 'proposed', at, summary,
@@ -446,8 +527,10 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     const checked = validateActionFrontmatter(fm);
     if (!checked.ok) throw invalid(checked.field, checked.message);
     const slug = actionSlug(now, actor, requestId);
+    // Indexed before the page write, so a write that goes pending is already found; a key whose page never lands is skipped.
+    if (hold.dispatched_at) await withReservedConfigWrite(() => ctx.engine.setConfig(dispatchedKey(slug), slug), [DISPATCHED_PREFIX]);
     await writeAction(ctx, slug, fm, summary, requestId, writeRequestId(actor, requestId));
-    return { ...answer, reservation: { action_id: slug, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at } };
+    return { ...answer, reservation: { action_id: slug, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } };
   });
 }
 
@@ -571,7 +654,7 @@ export async function getLedgerAction(ctx: OperationContext, q: { action_id?: st
   }
   if (!slug || !isActionSlug(slug)) throw actionNotFound(slug ?? '');
   const page = reader.kind === 'none' ? null : await withoutCallerAccess(() => ctx.engine.getPage(slug!, { sourceId: ACTION_SOURCE }));
-  if (!page || page.type !== AGENT_ACTION_TYPE || !readable(reader, page.frontmatter)) throw actionNotFound(slug);
+  if (!page || page.type !== AGENT_ACTION_TYPE || !await readableOne(ctx.engine, reader, page)) throw actionNotFound(slug);
   const checked = validateActionFrontmatter(page.frontmatter ?? {}, { read: true });
   if (!checked.ok) throw actionNotFound(slug);
   return ledgerEntry(page.slug, checked.record);
