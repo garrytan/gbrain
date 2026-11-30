@@ -331,7 +331,7 @@ Some unmapped columns are expected, not losses:
 | `pages.generation` | unmapped, known value: the primary's cache clock; the Rust store keeps 1 | the `query_cache` freshness check (`query_cache` is not copied) and the dedupe plan fence (`identity-decisions.ts`, applied only when `p.generation = pl.generation`), which a Rust identity-decisions family must replace. The store refuses `applyIdentityDecisions` today, so no read differs yet |
 | `pages.content_author`, `pages.content_author_hash` | unmapped, any value: who wrote the page's live text and the hash they wrote (migration v342, GST-4056); the Rust store keeps neither | the importer-trust reads (`identity/speaker-owner.ts`, `transcripts/importer-provenance.ts`) run SQL on the primary only, so no store read differs yet; a Rust family serving them must keep both columns first |
 
-## Refusals
+## Read refusals
 
 A read of a shadow copy can refuse instead of answering. Each refusal names the code, what the copy lacks and the next step.
 Nothing is read or changed when a call refuses.
@@ -348,16 +348,12 @@ same way. The owner's reads, the closed form (which already hides every row whil
 no seed made are not refused.
 
 The next step is not an automatic one: ask the brain owner to confirm that the primary is authoritative and to approve
-replacing the shadow copy, then follow the documented shadow reseed steps (see "Claiming the store" above). Do not delete a
+replacing the shadow copy, then run `gbrain engine shadow reseed --plan` and the `--yes --expect <plan_hash>` step it
+prints (see "Claiming the store" above). Do not delete a
 Rust brain that is the authoritative one; a shadow copy is only a copy.
 
 Limit: the message labels the read by the kind of row (page, fact, take, timeline entry), not by the name of the engine
 member that made the call, because the store does not know the member's name at this depth.
-
-### seed_reads_limited
-
-Reserved for the TypeScript side (`src/shadow/seed.ts`): the reads of the primary a seed could not make in full. It is filled
-in with that code.
 
 ## The seed calls
 
