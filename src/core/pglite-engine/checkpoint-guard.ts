@@ -57,7 +57,6 @@ export class PgliteCheckpointGuard {
   private warned = false;
   private lastProbe: { at: number; walSinceRedo: number } | undefined;
   private tail: Promise<void> = Promise.resolve();
-  private outermost = 0;
 
   /** `query` replaces the admitted database's query function (tests inject failures here). */
   constructor(private readonly override?: Query, private readonly warn: (message: string) => void = message => console.warn(message)) {}
@@ -71,12 +70,11 @@ export class PgliteCheckpointGuard {
     const prior = this.tail;
     const turn = Promise.withResolvers<void>();
     this.tail = turn.promise;
-    this.outermost++;
     try {
       await prior;
       await this.beforeOutermostTransaction(this.override ?? query);
       return await transaction();
-    } finally { this.outermost--; turn.resolve(); }
+    } finally { turn.resolve(); }
   }
 
   /**
@@ -85,12 +83,13 @@ export class PgliteCheckpointGuard {
    * read issued after an unawaited write still sees it), and a CHECKPOINT the
    * probe calls for is queued before the caller can issue its next statement:
    * the probe after one statement is the probe before the next, with the same
-   * half-distance margin. While a guarded transaction is open or queued, its
-   * own probe covers the WAL and the statement adds none.
+   * half-distance margin. A statement queued behind a guarded transaction or a
+   * reservation is probed like one outside: the open transaction's probe ran
+   * before it began, so it says nothing of the WAL this statement writes.
    */
   async runStatement<T>(query: Query, statement: () => Promise<T>): Promise<T> {
     const result = statement();
-    if (this.outermost > 0 || this.probeFresh()) return result;
+    if (this.probeFresh()) return result;
     const probe = this.issueProbe(this.override ?? query);
     let value: T;
     try { value = await result; } catch (error) { void probe.catch(() => undefined); throw error; }

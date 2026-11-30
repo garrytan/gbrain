@@ -447,4 +447,31 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     expect(await title('lane-batch')).toBe('New Title');
     expect(await title('lane-other')).toBe('Other Title');
   });
+
+  test('a write queued behind a reservation takes the same WAL probe as the write outside one', async () => {
+    const inner = engine as unknown as { _checkpointGuard: PgliteCheckpointGuard | undefined; db: { query(sql: string): Promise<{ rows: Array<Record<string, unknown>> }> } };
+    let probes = 0;
+    const guard = new PgliteCheckpointGuard(async sql => {
+      if (sql.includes('pg_wal_lsn_diff')) probes++;
+      return inner.db.query(sql);
+    }, () => undefined);
+    const forgetProbe = () => { (guard as unknown as { lastProbe: undefined }).lastProbe = undefined; };
+    const write = () => engine.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Probed Title']);
+    inner._checkpointGuard = guard;
+    try {
+      forgetProbe();
+      await write();
+      const outside = probes;
+      const batch = await openBatch();
+      forgetProbe();
+      const before = probes;
+      const queued = write();
+      await settleOrWait(queued);
+      expect(await bounded(batch.end('COMMIT'), 10_000)).toBe('resolved');
+      expect(await bounded(queued, 10_000)).toBe('resolved');
+      expect({ outside, queued: probes - before }).toEqual({ outside: 1, queued: 1 });
+    } finally {
+      inner._checkpointGuard = undefined;
+    }
+  });
 });
