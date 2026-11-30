@@ -83,10 +83,10 @@ export function createRunAdmission(input: {
   return {
     memoryPrompt: renderOptMemoryForPrompt(prior.records),
     checklist: (skillText: string) => renderTurn0Checklist(buildTurn0Checklist(skillText)),
-    /** Baseline per-task medians; they become the incumbent's when the run starts from the baseline. */
-    setBaseline(perTask: PerTaskMedians, isIncumbent: boolean, resumed = false) {
+    /** Baseline per-task medians; they become the incumbent's when the run starts from the baseline. A resumed run whose stored best score is not this measurement keeps the scalar gate in force. */
+    setBaseline(perTask: PerTaskMedians, isIncumbent: boolean, storedScoreDiffers = false) {
       baselinePerTask = copy(perTask);
-      if (isIncumbent) { incumbentPerTask = baselinePerTask; requireScalar = resumed; }
+      if (isIncumbent) { incumbentPerTask = baselinePerTask; requireScalar = storedScoreDiffers; }
     },
     /** Records the promoted candidate's per-task medians; returns them for the checkpoint. */
     promoted(perTask: PerTaskMedians) {
