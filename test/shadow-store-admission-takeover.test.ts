@@ -46,10 +46,18 @@ async function ownerChild(db: string): Promise<ReturnType<typeof spawn>> {
 }
 
 class ConfigBrain { async open() {} async close() {} async getConfig(key: string): Promise<string | null> { return key === 'who' ? 'this-process' : null; } }
-const countedAddon = (opened: { n: number }) => ({ target: 'linux-x64-glibc', engine_abi: 1, Pool: class { async shutdown() {} }, Brain: class extends ConfigBrain { async open() { opened.n++; } } }) as never;
+/** `held`: the seed id the fake store reports (null: a store no seed wrote to). `closed` counts the stores the engine closed again. */
+const countedAddon = (opened: { n: number; closed?: number }, held: string | null = null) => ({
+  target: 'linux-x64-glibc', engine_abi: 1, Pool: class { async shutdown() {} },
+  Brain: class extends ConfigBrain {
+    async open() { opened.n++; }
+    async close() { opened.closed = (opened.closed ?? 0) + 1; }
+    async storedSeedId() { return held; }
+  },
+}) as never;
 
 /** A shadow directory with a seed and a store directory, an owner process on the store, and this engine as its client. */
-async function client() {
+async function client(held: string | null = 'old') {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-admission-takeover-'));
   dirs.push(root);
   const shadow = join(root, 'shadow');
@@ -57,9 +65,9 @@ async function client() {
   mkdirSync(store, { recursive: true });
   writeSeedRecord(shadow, seedRecord('old'));
   const owner = await ownerChild(store);
-  const opened = { n: 0 };
+  const opened: { n: number; closed?: number } = { n: 0 };
   const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
-  const rust: RustEngine = openRustEngine({ addon: countedAddon(opened), databasePath: store, ownerWaitMs: 5_000, admit: guard.admit });
+  const rust: RustEngine = openRustEngine({ addon: countedAddon(opened, held), databasePath: store, ownerWaitMs: 5_000, admit: guard.admit, verifyStore: guard.verifyStore });
   await rust.connect({});
   expect(rust.ownerRole).toBe('client');
   const old = ownerConnectionFor(rust)!;
@@ -111,6 +119,28 @@ describe('a client that takes over after its owner exits is admitted like the fi
       expect(await settle(c.brain.getConfig('who'))).toBe('ok:this-process');
       expect(c.rust.ownerRole).toBe('owner');
       expect(c.opened.n).toBe(1);
+      expect(existsSync(storeAdmissionPath(c.shadow))).toBe(false);
+    } finally { await c.rust.disconnect(); }
+  }, 60_000);
+
+  test('a store with no seed record is refused after it opened: store_unseeded, the store is closed and the engine is no owner', async () => {
+    const c = await client(null);
+    try {
+      expect(await settle(c.brain.getConfig('who'))).toBe('store_unseeded');
+      expect(c.opened.n).toBe(1);
+      expect(c.opened.closed).toBe(1);
+      expect(c.rust.ownerRole).not.toBe('owner');
+      expect(existsSync(storeAdmissionPath(c.shadow))).toBe(false); // the refusal let the lock go
+    } finally { await c.rust.disconnect(); }
+  }, 60_000);
+
+  test('the store of another seed is refused after it opened: store_seed_mismatch, the store is closed', async () => {
+    const c = await client('other');
+    try {
+      expect(await settle(c.brain.getConfig('who'))).toBe('store_seed_mismatch');
+      expect(c.opened.n).toBe(1);
+      expect(c.opened.closed).toBe(1);
+      expect(c.rust.ownerRole).not.toBe('owner');
       expect(existsSync(storeAdmissionPath(c.shadow))).toBe(false);
     } finally { await c.rust.disconnect(); }
   }, 60_000);

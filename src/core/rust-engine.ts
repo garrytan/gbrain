@@ -91,6 +91,12 @@ export interface OpenRustEngineOptions {
    * child uses it to keep its opens inside the store admission lock (shadow/store-admission.ts).
    */
   admit?: () => Promise<() => void>;
+  /**
+   * Runs once the store of an election that made this engine the owner is open, while `admit`'s release is still held. A throw
+   * closes the store, refuses the open the same way a refused `admit` does, and leaves the engine with no store. The shadow child
+   * uses it to hold a store to the seed its `seed.json` names (shadow/store-admission.ts `storeGuard`).
+   */
+  verifyStore?: (store: RustStore) => Promise<void>;
 }
 
 /**
@@ -198,6 +204,7 @@ export class RustEngine implements BrainEngine {
   get disconnecting(): boolean { return this._disconnecting > 0; }
   private readonly _ownerWaitMs: number | undefined;
   private readonly _openAdmission: (() => Promise<() => void>) | undefined;
+  private readonly _verifyStore: ((store: RustStore) => Promise<void>) | undefined;
   private _owner: OwnerRole | null = null;
   private _leaveOwner: (() => void) | null = null;
   /** Set on a transaction-bound clone (store-members/transactions.ts); null on the engine itself. */
@@ -245,6 +252,7 @@ export class RustEngine implements BrainEngine {
     this.databasePath = opts.databasePath;
     this._ownerWaitMs = opts.ownerWaitMs;
     this._openAdmission = opts.admit;
+    this._verifyStore = opts.verifyStore;
   }
 
   /** True between `connect()` and `disconnect()`. */
@@ -334,6 +342,13 @@ export class RustEngine implements BrainEngine {
       let store: RustStore;
       try {
         store = await openRustStore(this.addon, this.databasePath);
+        if (this._verifyStore) {
+          try { await this._verifyStore(store); } catch (refusal) {
+            // silent-read-ok: a failed close of the refused store must not hide the refusal that is rethrown next
+            await store.close().catch(() => undefined);
+            throw refusal;
+          }
+        }
       } catch (error) {
         if (this._owner === role) this._owner = null;
         this._connected = false;

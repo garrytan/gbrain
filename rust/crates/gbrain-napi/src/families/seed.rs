@@ -154,6 +154,12 @@ impl Brain {
         self.run(env, move |_| Ok(fact_fingerprints(&texts)))
     }
 
+    /// `storedSeedId()`: resolves the id of the seed that owns the open store, or `null` when no seed has written to it.
+    #[napi]
+    pub fn stored_seed_id<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.run(env, |s| s.stored_seed_id())
+    }
+
     /// `relationEntries(seedId, relation, lo, hi, limit)`: resolves `[{ sort, digest, generation }]`,
     /// the digest entries with a sort key in `[lo, hi)` in sort order, at most `limit` (1 to 5000).
     #[napi]

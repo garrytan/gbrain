@@ -1132,6 +1132,15 @@ impl Store {
         })
     }
 
+    /// `storedSeedId()`: the id of the seed that owns the store (the seed record every follow call checks), or `None`
+    /// for a store no seed has written to. Read only. A child that opens the store beside a `seed.json` asks it to
+    /// be sure the store is the one that file names.
+    pub fn stored_seed_id(&self) -> Result<Option<String>> {
+        let read = self.read()?;
+        Ok(get_json::<SeedManifest>(&*read, &keys::meta(MANIFEST))?
+            .map(|manifest| manifest.seed_id))
+    }
+
     /// `relationDigest(seedId, relation, lo, hi)`: the entry count and the digest of the entries
     /// with a sort key in `[lo, hi)`. Read only. The entries are hashed as the scan reaches them
     /// ([`relation_digest_stream`]), never collected: the seed's final count check digests whole

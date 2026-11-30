@@ -6545,7 +6545,13 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   while the first seed is still running (no `seed.json` or no `store/`, and no reseed in progress) keeps heartbeating and asks the
   admission again on its heartbeat, at most once per beat; when the finished seed is there it opens the store, opens the evidence
   epoch of that seed and starts its follower. A store still locked on that try (the seed writes `seed.json` before it closes its own
-  handle on the store) is asked again on a later beat the same way. The restore drill does not take this lock (the shadow keeps following while a drill runs).
+  handle on the store) is asked again on a later beat the same way. `seed.json` is not the whole identity: the store holds its own seed
+  record, and every open (the first and a takeover) asks the open store for it (`storedSeedId`, through the engine's `verifyStore` hook,
+  under the same lock). A store with no seed record (an empty `store/` beside a `seed.json`, as a partial restore leaves) is refused with
+  `store_unseeded`, and the store of another seed with `store_seed_mismatch`; either way the store is closed, the child names no evidence
+  epoch, and it stays up with no engine and answers `unavailable` (`open_failed:store_unseeded` or `open_failed:store_seed_mismatch`
+  in the ledger), so nothing is compared against a store that is not the seed's. It does not ask again: run `gbrain engine shadow reseed`
+  to replace the store. An addon built before `storedSeedId` fails the open the same way (`unknown`), since it cannot show the store is the right one. The restore drill does not take this lock (the shadow keeps following while a drill runs).
   A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
   file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
   sides still stops the run (`retire_blocked`). A `seed-progress.json` or `seed-incomplete.json` the finished seed left beside it (a crash

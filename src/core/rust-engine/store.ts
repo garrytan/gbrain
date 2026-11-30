@@ -56,6 +56,12 @@ export interface RustStore {
     seedId: string, relation: string, generation: number, lo: string | null, hi: string | null,
     rows: SeedRow[], digests: SeedDigest[],
   ): Promise<SeedFollowResult>;
+  /**
+   * The id of the seed that owns this store (the seed record every follow call checks), or null for a store no seed has
+   * written to. Read only (rust/docs/store/seed.md). An addon built before this read lacks it: the call rejects, never
+   * guesses. Not a BrainEngine member.
+   */
+  storedSeedId(): Promise<string | null>;
   /** The entry count and digest of the digest entries with a sort key in `[lo, hi)` (hex; null is unbounded). */
   relationDigest(seedId: string, relation: string, lo: string | null, hi: string | null): Promise<SeedIntervalDigest>;
   /**
@@ -257,6 +263,8 @@ export interface SeedImportResult {
 
 const NO_HELD_RECORD = 'this addon has no seedOwnerOnlyHeld: install the addon built with this gbrain';
 
+const NO_STORED_SEED_ID = 'this addon has no storedSeedId: install the addon built with this gbrain';
+
 /** Opens (or creates) the brain store at `databasePath`. A second open of the same directory rejects `rust_store_locked`. */
 export async function openRustStore(addon: object, databasePath: string): Promise<RustStore> {
   const { Pool, Brain } = addon as StoreAddon;
@@ -287,6 +295,10 @@ export async function openRustStore(addon: object, databasePath: string): Promis
     holdOwnerOnly: seedId => call('seedOwnerOnlyHeld', () => {
       if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
       return brain.seedOwnerOnlyHeld(seedId);
+    }),
+    storedSeedId: () => call('storedSeedId', () => {
+      if (typeof brain.storedSeedId !== 'function') throw new Error(NO_STORED_SEED_ID);
+      return brain.storedSeedId();
     }),
     replaceRelationRows: (seedId, relation, generation, keys, rows, digests) =>
       call('replaceRelationRows', () => brain.replaceRelationRows(seedId, relation, generation, keys, rows, digests)),

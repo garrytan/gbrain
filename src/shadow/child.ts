@@ -23,7 +23,7 @@ import type { RustAddon } from '../core/rust-engine/addon-loader.ts';
 import { loadRustEngineAddonOffline, type RustEngineAddonLoaderFn } from './addon.ts';
 import { RERUN_DEADLINE_MS } from './checks.ts';
 import { createAsker, createSerialQueue, createWaiter, membersDigest, policyApplies, privacyVerdict, RERUN_QUEUE_BOUND, resultDigest, safeCode } from './child-checks.ts';
-import { storeGuard } from './store-admission.ts';
+import { storeGuard, type StoreGuard } from './store-admission.ts';
 import { classifyError, classifyResult, type Classification } from './classify.ts';
 import { decodeValue, encodeValue } from './codec.ts';
 import { currentBuild, ensureEpoch, internalErrorRecorder, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
@@ -71,7 +71,7 @@ export interface ShadowChildDeps {
   /** Default: the offline loader (addon.ts); the child never fetches. */
   loadAddon?: RustEngineAddonLoaderFn;
   /** `admit` is the store admission hook (store-admission.ts): a real engine runs it before every election; a fake engine may call it to take part. */
-  openEngine?: (addon: RustEngineAddonHandle, storePath: string, admit: () => Promise<() => void>) => ShadowEngine;
+  openEngine?: (addon: RustEngineAddonHandle, storePath: string, admit: () => Promise<() => void>, verifyStore: StoreGuard['verifyStore']) => ShadowEngine;
   /** How long an open waits for the store admission lock before the child gives up and goes quiet to be restarted (default 2 s), and how often it asks. */
   admissionWaitMs?: number;
   admissionPollMs?: number;
@@ -241,9 +241,9 @@ async function openRustStore(
   // The first one must find the seed the child read before it opened, the seed its evidence epoch names.
   const guard = storeGuard(shadowDir, { waitMs: deps.admissionWaitMs, pollMs: deps.admissionPollMs, expectSeedId: startSeedId });
   try {
-    const open = deps.openEngine ?? ((addon, store, admit) => openRustEngine({ addon, databasePath: store, admit }) as unknown as ShadowEngine);
+    const open = deps.openEngine ?? ((addon, store, admit, verifyStore) => openRustEngine({ addon, databasePath: store, admit, verifyStore }) as unknown as ShadowEngine);
     const storePath = join(shadowDir, 'store');
-    engine = open(load.addon, storePath, guard.admit);
+    engine = open(load.addon, storePath, guard.admit, guard.verifyStore);
     // A connect that never returns would keep the exit deadline (armed after input ends) from ever starting; a child with a deadline gives up on it.
     const connecting = engine.connect({ database_path: storePath });
     if (deps.exit && (await withTimeout(connecting, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS)).timedOut) {
@@ -276,7 +276,10 @@ async function openRustStore(
     const notYet = code === 'store_absent' || code === 'seed_absent' || code === 'rust_store_locked';
     if (code === 'store_admission_busy' || code === 'seed_changed') openTimedOut = true;
     else if (notYet && existsSync(journalPath(shadowDir))) openTimedOut = true;
-    const refused = code === 'store_admission_busy' || code === 'seed_changed' || notYet;
+    // A store that holds no seed, or another seed than seed.json names, is no transient state: the child stays up with no engine
+    // (it names no evidence epoch) and answers `unavailable`, and does not ask again until a reseed replaces the store.
+    const wrongStore = code === 'store_unseeded' || code === 'store_seed_mismatch';
+    const refused = code === 'store_admission_busy' || code === 'seed_changed' || notYet || wrongStore;
     return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, refused, retryable: notYet && !openTimedOut, seedChanged: guard.changed };
   }
 }
@@ -510,7 +513,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const session = deps.session ?? process.env.GBRAIN_SHADOW_SESSION ?? '';
   // The tally saves once per event-loop turn, not once per sample, so the child keeps up with a burst of write samples.
   // The scratch store is a copy, not the shadow store: its opens need no admission, so the hook it is handed lets everything through.
-  const writes = createWriteComparer({ dir: shadowDir, load, tally: new WriteTally(shadowDir, curEpoch, () => !deleted(), process.pid, session, now, (save) => { setImmediate(save); }), alive: () => !deleted(), openEngine: deps.openEngine && ((addon, path) => deps.openEngine!(addon, path, async () => () => {})), onError: recordRustError, adapterVersion: deps.adapterVersion });
+  const writes = createWriteComparer({ dir: shadowDir, load, tally: new WriteTally(shadowDir, curEpoch, () => !deleted(), process.pid, session, now, (save) => { setImmediate(save); }), alive: () => !deleted(), openEngine: deps.openEngine && ((addon, path) => deps.openEngine!(addon, path, async () => () => {}, async () => {})), onError: recordRustError, adapterVersion: deps.adapterVersion });
   const ask = createAsker(deps.writeControl, session);
   // A client child's (or a retired one's) lost lines are written on the same 2 s beat, never one durable write per verdict.
   const lineFlusher = setInterval(() => { try { writes.flush(); } catch { /* the lines stay held; the next beat tries again */ } }, deps.flushMs ?? 2_000);

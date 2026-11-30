@@ -24,7 +24,9 @@ import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
 import { epochPath, readEpochRaw } from '../src/shadow/evidence-epoch.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { journalPath } from '../src/shadow/reseed-state.ts';
-import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
+import { admitStoreOpen, storeAdmissionPath, storeGuard, takeStoreAdmission } from '../src/shadow/store-admission.ts';
+import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { encodeValue } from '../src/shadow/codec.ts';
 import { shadowBrainKey, shadowDirFor, SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -523,6 +525,35 @@ describe('the shadow child opens the store only through admission', () => {
   });
 });
 
+describe('the store hook: the open store must hold the seed seed.json names', () => {
+  const guardAt = async (seed: string) => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord(seed));
+    const guard = storeGuard(dir, { waitMs: 50, pollMs: 5 });
+    (await guard.admit())();
+    return guard;
+  };
+  const stored = (id: string | null) => ({ storedSeedId: async () => id });
+  const settle = (call: Promise<unknown>) => call.then(() => 'ok', (e: { code?: string }) => e.code ?? 'unknown');
+
+  test('a store of the admitted seed passes; one with no seed record and one of another seed are refused by name', async () => {
+    const guard = await guardAt('old');
+    expect(await settle(guard.verifyStore(stored('old')))).toBe('ok');
+    expect(await settle(guard.verifyStore(stored(null)))).toBe('store_unseeded');
+    expect(await settle(guard.verifyStore(stored('other')))).toBe('store_seed_mismatch');
+  });
+
+  test('a store opened before any admission has no seed to be held to, and an addon that cannot say which seed it holds fails the open', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    expect(await settle(storeGuard(dir).verifyStore(stored('old')))).toBe('seed_absent');
+    const guard = await guardAt('old');
+    expect(await settle(guard.verifyStore({ storedSeedId: async () => { throw new Error('this addon has no storedSeedId'); } }))).toBe('unknown');
+  });
+});
+
 real('the shadow child with the real addon', () => {
   test('a child whose store directory is gone leaves the vacant path vacant (the addon alone would create a store there)', async () => {
     const dir = tmp();
@@ -535,6 +566,62 @@ real('the shadow child with the real addon', () => {
     expect((await loadAddon()).ok).toBe(true); // the addon was there to open a store: it made none
     expect(existsSync(join(dir, 'store'))).toBe(false);
     expect(existsSync(storeAdmissionPath(dir))).toBe(false);
+  });
+
+  // The store carries its own seed record (the one every follow call checks). seed.json is only a second reading of the same
+  // file; it cannot say that the store beside it is the store of that seed.
+  describe('a store that is not the store of the seed seed.json names', () => {
+    const loader = () => import('../src/core/rust-engine/addon-loader.ts').then(m => m.loadRustEngineAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }));
+
+    /** A store directory the way a restore leaves it: created by the addon, then holding the seed `held` names (none for null). */
+    async function storeHolding(dir: string, held: string | null): Promise<void> {
+      const load = await loader();
+      if (!load.ok) throw new Error(`the addon did not load: ${load.reason}`);
+      const store = await openRustStore(load.addon, join(dir, 'store'));
+      try { if (held !== null) await store.holdOwnerOnly(held); } finally { await store.close(); }
+    }
+
+    /** One child over `dir` that is sent one read; the ledger rows it wrote for it. */
+    async function childRows(dir: string): Promise<Array<{ outcome: string; reason?: string }>> {
+      const rows: Array<{ outcome: string; reason?: string }> = [];
+      const input = new PassThrough();
+      const done = runShadowChild(dir, { input, writeControl: () => {}, heartbeatMs: 60_000, childId: 'c1', loadAddon: loader, onRow: row => rows.push(row) });
+      input.write(`${JSON.stringify({ t: 'read', id: 1, at: Date.parse('2026-11-23T00:00:00Z'), op: 'listPages', primary_ms: 1, args: encodeValue([{}]), result: encodeValue([]) })}\n`);
+      input.end();
+      await done;
+      return rows;
+    }
+
+    test('an empty store directory beside seed.json is refused: the child serves nothing and names no evidence epoch', async () => {
+      const dir = tmp();
+      writeSeedRecord(dir, seedRecord('old'));
+      await storeHolding(dir, null);
+      const rows = await childRows(dir);
+      expect(rows.map(r => [r.outcome, r.reason])).toEqual([['error', 'open_failed:store_unseeded']]);
+      expect(existsSync(epochPath(dir))).toBe(false);
+      expect(existsSync(storeAdmissionPath(dir))).toBe(false); // the refusal let the lock go
+    });
+
+    test('the store of another seed is refused: its comparisons are never booked to the seed seed.json names', async () => {
+      const dir = tmp();
+      writeSeedRecord(dir, seedRecord('old'));
+      await storeHolding(dir, 'other');
+      const rows = await childRows(dir);
+      expect(rows.map(r => [r.outcome, r.reason])).toEqual([['error', 'open_failed:store_seed_mismatch']]);
+      expect(existsSync(epochPath(dir))).toBe(false);
+      expect(existsSync(storeAdmissionPath(dir))).toBe(false);
+    });
+
+    test('the store of the seed seed.json names is still admitted, and the child names its evidence epoch', async () => {
+      const dir = tmp();
+      writeSeedRecord(dir, seedRecord('old'));
+      await storeHolding(dir, 'old');
+      const rows = await childRows(dir);
+      expect(rows.map(r => r.reason)).not.toContain('open_failed:store_unseeded');
+      expect(rows.map(r => r.reason)).not.toContain('open_failed:store_seed_mismatch');
+      expect(rows.length).toBe(1);
+      expect(readEpochRaw(dir)?.inputs.seed_id).toBe('old');
+    });
   });
 });
 

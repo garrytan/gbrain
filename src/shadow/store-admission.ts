@@ -19,11 +19,18 @@
  * the next call asks again. A takeover that finds another seed (`seed_changed`) can never succeed in that child, whose seed
  * is fixed at its first open: the child goes quiet for good, and the restart opens the store under the new seed. The reseed waits a few seconds for the lock the same way.
  * The lock is held for the length of one open, never for a drill; a drill does not take it.
+ *
+ * `seed.json` is only half of the identity: the store holds its own seed record (the one every follow call checks). An admission
+ * therefore also asks the OPEN store which seed it holds, through the engine's `verifyStore` hook (`StoreGuard.verifyStore`), and
+ * refuses a store with no seed record (`store_unseeded`: an empty `store/` beside a `seed.json`, as a partial restore leaves) or the
+ * store of another seed (`store_seed_mismatch`). Both refusals close what was opened; neither names an evidence epoch, and neither
+ * is transient, so the child stays up with no engine and answers `unavailable` until a reseed replaces the store.
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { takeFileLock } from './file-lock.ts';
 import { readSeedRecord } from './seed.ts';
+import type { RustStore } from '../core/rust-engine/store.ts';
 
 export const storeAdmissionPath = (dir: string): string => join(dir, 'store-admission.lock');
 const takeoverPath = (dir: string): string => join(dir, 'store-admission.lock.takeover');
@@ -67,6 +74,12 @@ export function admitStoreOpen(dir: string, now: number = Date.now()): StoreAdmi
 export interface StoreGuard {
   /** The engine's admission hook (`OpenRustEngineOptions.admit`): waits briefly for the lock, admits, and checks the seed is the one first admitted. */
   admit(): Promise<() => void>;
+  /**
+   * The engine's store hook (`OpenRustEngineOptions.verifyStore`): the open store must hold the seed this guard admitted. Throws
+   * `store_unseeded` for a store with no seed record and `store_seed_mismatch` for another seed's; an addon that cannot say which
+   * seed a store holds fails the open too, since it cannot show the store is the right one.
+   */
+  verifyStore(store: Pick<RustStore, 'storedSeedId'>): Promise<void>;
   /** True while `seed.json` names the seed this guard first admitted (and before any admission). */
   same(): boolean;
   /** True once an admission was refused with `seed_changed`: every later one is refused too, so only a new child can open the store. */
@@ -111,6 +124,12 @@ export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; n
         if (now() >= deadline) throw refused('store_admission_busy', 'the Rust store is being moved or opened by another process');
         await new Promise<void>(resolve => setTimeout(resolve, o.pollMs ?? 50));
       }
+    },
+    async verifyStore(store: Pick<RustStore, 'storedSeedId'>): Promise<void> {
+      if (seedId === null) throw refused('seed_absent', 'the store was opened with no admitted seed to hold it to');
+      const held = await store.storedSeedId();
+      if (held === null) throw refused('store_unseeded', 'the Rust store holds no seed record, so it is not the store of any seed');
+      if (held !== seedId) throw refused('store_seed_mismatch', 'the Rust store holds another seed than the one seed.json names');
     },
     same: () => seedId === null || readSeedRecord(dir)?.seed_id === seedId,
     changed: () => changed,
