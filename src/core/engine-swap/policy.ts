@@ -58,16 +58,18 @@ export const READINESS_POLICY: ReadinessPolicy = {
   shadow_min: { kind: 'days', days: DEFAULT_SHADOW_MIN_DAYS },
   approved_by: 'D14 (docs/designs/RUST_ENGINE.md "Swap readiness")',
   overrides: [{
-    // The opt-in swap opens Thu 2026-12-03. Criterion 1's minimum shadow is 5 days for every brain that opts in until
-    // the end of Tue 2026-12-08 PST (2026-12-09 08:00 UTC); after that the 14-day default stands again. Shadow days
-    // still count only in the evidence epoch of the exact Rust build the brain switches to (shadow/evidence-epoch.ts).
-    id: 'c1-opt-in-short-shadow',
+    // Ruling B1 (the maintainer, "Do it", 2026-11-29 at 4:07 PM PST) replaces A1's 5 days until the end of Dec 8 PST:
+    // criterion 1's minimum shadow is 2 days for every brain that opts in until the end of Sun 2026-12-13 PST
+    // (2026-12-14 08:00 UTC); after that the 14-day default stands again. Shadow days still count only in the evidence
+    // epoch of the exact Rust build the brain switches to (shadow/evidence-epoch.ts). Neither value is a `policyHash()`
+    // input, so no epoch restarts.
+    id: 'c1-dec1-swap',
     applies_to: 'every_opt_in_brain',
-    shadow_min: { kind: 'days', days: 5 },
-    expires: '2026-12-09T08:00:00.000Z',
+    shadow_min: { kind: 'days', days: 2 },
+    expires: '2026-12-14T08:00:00.000Z',
     ruling: {
-      words: 'Do it', by: 'the maintainer', at: '2026-11-25 at 3:20 PM PST',
-      place: 'Slack channel C0CJDTJG5PE, message 1795648831.786269',
+      words: 'Do it', by: 'the maintainer', at: '2026-11-29 at 4:07 PM PST',
+      place: 'maintainer ruling (2026-11-29, B1)',
     },
   }],
 };

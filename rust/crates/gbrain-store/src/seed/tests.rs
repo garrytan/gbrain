@@ -991,6 +991,7 @@ fn the_not_copied_list_is_pinned_sorted_and_disjoint_from_the_relations() {
             "extract_rollup_7d",
             "file_migration_ledger",
             "gbrain_cycle_locks",
+            "git_canonical_brain",
             "ingest_log",
             "mcp_request_log",
             "mention_gazetteer_entries",
@@ -1039,6 +1040,7 @@ fn the_not_copied_list_is_pinned_sorted_and_disjoint_from_the_relations() {
             "retrieval_events",
             "search_telemetry",
             "session_context_state",
+            "shared_skill_state",
             "subagent_messages",
             "subagent_rate_leases",
             "subagent_tool_executions",
@@ -1105,6 +1107,40 @@ fn identity_downgrade_checkpoints_are_gap_rows_inside_a_not_copied_table() {
         .map(|n| n.table)
         .collect();
     assert_eq!(with_gap_rows, ["op_checkpoints"]);
+}
+
+/// Two singletons every brain gets at schema install are left behind on purpose, so a fresh brain
+/// has no gap: `git_canonical_brain` is a counter only the Postgres writer guard reads, and the
+/// store makes its own `shared_skill_state` (token secret on first use, serving epoch from the
+/// brain id). The other shared-skill tables hold catalog data the store does not copy yet, so a
+/// brain that uses shared skills still counts them as gaps and a swap stays refused.
+#[test]
+fn the_install_singletons_are_losses_and_the_shared_skill_catalog_stays_a_gap() {
+    let kind = |table: &str| NOT_COPIED.iter().find(|n| n.table == table).map(|n| n.kind);
+    assert_eq!(kind("git_canonical_brain"), Some(LossKind::Cache));
+    assert_eq!(kind("shared_skill_state"), Some(LossKind::MachineLocal));
+    let state = NOT_COPIED
+        .iter()
+        .find(|n| n.table == "shared_skill_state")
+        .unwrap();
+    assert!(state.read.contains("stop working once"), "{}", state.read);
+    assert_eq!(state.gap_rows, None);
+    let plan = plan();
+    let relations: Vec<_> = plan.relations.iter().map(|p| p.relation).collect();
+    for table in [
+        "shared_skill_delivery_batches",
+        "shared_skill_heads",
+        "shared_skill_members",
+        "shared_skill_packs",
+        "shared_skill_policies",
+        "shared_skill_policy_audit",
+        "shared_skill_revision_leases",
+        "shared_skill_revisions",
+    ] {
+        assert_eq!(kind(table), None, "{table} must stay a gap");
+        assert!(!relations.contains(&table), "{table} must stay a gap");
+        assert!(plan.carried.iter().all(|(t, _)| *t != table), "{table}");
+    }
 }
 
 /// The columns a copied row may hold that the store cannot keep yet: counted as gaps, never

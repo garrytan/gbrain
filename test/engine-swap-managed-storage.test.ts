@@ -1,22 +1,23 @@
 /**
- * The engine swap refuses a managed brain only where this build's Rust destination cannot hold it
- * (docs/guides/engine-swap.md#managed_storage).
+ * The engine swap refuses a managed brain unless this build's Rust destination can hold it AND the managed-swap switch
+ * (`engine.swap.managed` / `GBRAIN_SWAP_MANAGED=1`, off by default) is on (docs/guides/engine-swap.md#managed_storage).
  *
- * Authoring gate (docs/TESTING.md): (1) protects a managed brain from a swap the Rust engine cannot finish: a build whose
- * Rust engine does not serve managed_persistence would fail the cutover after the write fence is up. This build's Rust
- * engine serves managed mode on a single host (lane LM slice 2), so a managed brain gets its plan like any other; managed
- * mode on a multi-user Rust store waits for the multi-user branch (slice 3). (2) Fails when, on a build that holds
- * managed_persistence back, `gbrain engine swap --to rust --plan` shows a plan, reads a readiness criterion or writes
- * anything for a brain whose `persistence_brain.enabled` is true, when the refusal loses its reason, exit code, next step
- * or guide anchor, or when a managed brain on a build that serves managed mode is refused; when that managed plan names
- * any Rust known loss other than row 74a, the managed connector sync of every kind but GitHub (rows 61a, 64 and 74 are
- * closed, so `managed_known_losses` names row 74a only and the text plan has one "known loss" line, never "no loss") or
- * an unmanaged plan carries the field; and when `MANAGED_RUST_LOSSES` and the open managed-mode
- * rows of the RUST_ENGINE.md conflict table disagree (the table is read by its `#`, `Class` and `State` headers; a
- * synthetic table proves the check sees an open row and a mismatch). (3) No existing test sets
- * managed storage on a swap. (4) No seam: a real PGLite brain (Postgres too when DATABASE_URL is set) and the real
- * command; only the shadow status reader is injected, to prove it is never called, and the build that does not serve
- * managed mode is the real HELD_FOR_CALLERS table with the entry the lift removed put back for the test.
+ * Authoring gate (docs/TESTING.md): (1) protects a managed brain from a swap that would leave it unmanaged: the swap does
+ * not yet carry the managed-mode tables (persistence_brain and the rest are not copied to the Rust store), so a managed
+ * brain that swapped would wake up on Rust with its writer coordinator off. Serving managed mode on Rust is not enough;
+ * the switch stays off until the cutover carries that state. (2) Fails when, with the switch off (unset, `0`, or config
+ * `false`), `gbrain engine swap --to rust --plan` shows a plan, reads a readiness criterion or writes anything for a
+ * brain whose `persistence_brain.enabled` is true; when the refusal loses its reason, exit code, next step, the switch
+ * name or guide anchor; when a build that does not serve managed mode lets the switch through; when the switch (env or
+ * config) gives a managed brain a plan that names any Rust known loss other than row 74a, the managed connector sync of
+ * every kind but GitHub (rows 61a, 64 and 74 are closed, so `managed_known_losses` names row 74a only and the text plan
+ * has one "known loss" line, never "no loss"); when an unmanaged brain is refused or its plan carries the field; and when
+ * `MANAGED_RUST_LOSSES` and the open managed-mode rows of the RUST_ENGINE.md conflict table disagree (the table is read
+ * by its `#`, `Class` and `State` headers; a synthetic table proves the check sees an open row and a mismatch). (3) No
+ * existing test sets managed storage on a swap with the switch. (4) No seam: a real PGLite brain (Postgres too when
+ * DATABASE_URL is set) and the real command; only the shadow status reader is injected, to prove it is never called,
+ * and the build that does not serve managed mode is the real HELD_FOR_CALLERS table with the entry the lift removed put
+ * back for the test.
  */
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -25,9 +26,24 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { runEngineSwap } from '../src/commands/engine-swap.ts';
+import { MANAGED_MODE_RELATIONS, planEngineSwap } from '../src/core/engine-swap/plan.ts';
 import { HELD_FOR_CALLERS } from '../src/core/rust-engine/store-capabilities.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { swapRecordPath, SWAP_RECORD_VERSION } from '../src/core/engine-swap/record.ts';
+import { shadowBrainKey } from '../src/shadow/state.ts';
+import { toEngineConfig } from '../src/core/config.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { fencePrimary } from '../src/core/engine-swap/fence.ts';
+import { dropGraduationFence, graduationFenceStatus, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
+import { resolveSyncPersistenceMode } from '../src/core/persistence/sync-authority.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { managedResumeError, SWAP_RECOVERY } from '../src/core/engine-swap/refusals.ts';
+import { localHostId } from '../src/core/persistence/identity.ts';
+import type { GBrainConfig } from '../src/core/config.ts';
 
 interface Run { code: number; stdout: string; error: string; statusReads: number }
 
@@ -110,6 +126,34 @@ const openManagedRows = (markdown: string) => managedRows(markdown).filter(r => 
 const rowsNamed = (losses: readonly string[]) =>
   [...new Set(losses.flatMap(l => [...l.matchAll(/\brows? (\d+[a-z]?)\b/g)].map(m => m[1]!)))].sort();
 
+describe('the managed-storage refusals name no way out that drops a deletion review hold', () => {
+  // The swap does not carry persistence_* or op_checkpoints (rust/docs/store/seed.md), so a brain whose managed storage
+  // is turned off and then swapped loses each page's deletion review hold. No refusal and no guide text may offer that.
+  const unmanagedResume = /turn managed storage off (for this brain|for it first|and resume)|storage off and resume|runs on Rust without managed mode/i;
+  const cause = Object.assign(new OperationError('engine_swap_refused', 'managed'), { reason: 'managed_storage' });
+  const run = { run_id: '00000000-0000-4000-8000-00000000d1a1', state: 'checkpointed', plan_hash: 'abcd1234abcd1234' };
+
+  test('a resume refused with the fence down, partial or up offers only waiting for managed mode on Rust', () => {
+    for (const fence of [{ state: 'down' }, { state: 'partial', fenced: 3, tables: 9 }, { state: 'up' }] as const) {
+      const doc = managedResumeError(cause, run, fence).toJSON() as { fix: { user_message: string } };
+      expect(doc.fix.user_message).not.toMatch(unmanagedResume);
+      expect(doc.fix.user_message).toContain('copies the managed-mode tables to the Rust engine');
+    }
+    const down = managedResumeError(cause, run, { state: 'down' }).toJSON() as { fix: { user_message: string } };
+    expect(down.fix.user_message).toContain('deletion review');
+  });
+
+  test('the guide section and the recovery row offer no unmanaged swap either', () => {
+    const guide = readFileSync(new URL('../docs/guides/engine-swap.md', import.meta.url), 'utf8');
+    const start = guide.indexOf('<a id="managed_storage"></a>');
+    const section = guide.slice(start, guide.indexOf('<a id="refresh_unsettled"></a>', start));
+    expect(start).toBeGreaterThan(-1);
+    expect(section.replace(/\n/g, ' ')).not.toMatch(unmanagedResume);
+    expect(section).toContain('deletion review');
+    expect(SWAP_RECOVERY.managed_storage.retry).not.toMatch(/turning managed storage off is the user's decision/);
+  });
+});
+
 describe('the managed known losses match the open managed-mode rows of the conflict table', () => {
   const synthetic = (state: string) => [CONFLICT_HEADING, '', 'Intro.', '', '| # | Code | Class | State |', '|---|---|---|---|',
     '| 7 | Some keyword path | Resource use | Open |', '', 'A paragraph between rows; the table goes on.', '',
@@ -151,8 +195,58 @@ async function persistenceSnapshot(engine: BrainEngine): Promise<string> {
   return rows.map(r => r.t).join('|');
 }
 
+const CLAIMED = 'work-example';
+const WORKTREE = '00000000-0000-4000-8000-0000000c1a11';
+
+/** A source a writer claims at its current incarnation, on a brain whose managed mode is off (the claim classic sync refuses). */
+async function claimSource(engine: BrainEngine): Promise<void> {
+  await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('${CLAIMED}', '${CLAIMED}') ON CONFLICT (id) DO NOTHING`);
+  await engine.executeRaw(`INSERT INTO persistence_worktrees (id) VALUES ('${WORKTREE}') ON CONFLICT (id) DO NOTHING`);
+  await engine.executeRaw(`INSERT INTO persistence_source_bindings (source_id, source_incarnation, worktree_id)
+    SELECT id, incarnation, '${WORKTREE}' FROM sources WHERE id='${CLAIMED}' ON CONFLICT (source_id) DO NOTHING`);
+}
+
+async function unclaimSource(engine: BrainEngine): Promise<void> {
+  await engine.executeRaw(`DELETE FROM persistence_source_bindings WHERE source_id='${CLAIMED}'`);
+  await engine.executeRaw(`DELETE FROM persistence_worktrees WHERE id='${WORKTREE}'`);
+  await engine.executeRaw(`DELETE FROM sources WHERE id='${CLAIMED}'`);
+}
+
+interface Resumed { code: number; doc: Record<string, any> | null; stdout: string; started: boolean }
+
+/**
+ * `gbrain engine swap --to rust --resume` (plus `extra`) on `engine`, with a run record in `state` under a fresh GBRAIN_HOME.
+ * The run itself is never reached: the first state it would start throws, and `started` says whether it did.
+ */
+async function resumeRecorded(engine: BrainEngine, record: Record<string, unknown>, extra: string[] = [], env: Record<string, string> = {}): Promise<Resumed> {
+  const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-'));
+  const config = { engine: 'pglite' as const, database_path: join(gh, 'brain.pglite') };
+  mkdirSync(join(gh, '.gbrain'), { recursive: true });
+  writeFileSync(join(gh, '.gbrain', 'config.json'), JSON.stringify(config));
+  let error = '';
+  let stdout = '';
+  let started = false;
+  try {
+    const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, async () => {
+      const recordPath = swapRecordPath(shadowBrainKey(toEngineConfig(config as never))!);
+      mkdirSync(dirname(recordPath), { recursive: true });
+      writeFileSync(recordPath, JSON.stringify({ version: SWAP_RECORD_VERSION, plan_hash: 'abcd1234abcd1234', policy_hash: 'p', brain: { key: 'k', engine: 'pglite', database_path: config.database_path }, rust_store: '', shadow_dir: '', started_at: '2026-11-22T00:00:00Z', updated_at: '2026-11-22T00:00:00Z', error: null, ...record }));
+      return runEngineSwap(['--to', 'rust', '--resume', ...extra, '--json'], {
+        openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
+        readShadowStatus: async () => null, resolveBrain: () => 'host', env, home: '', now: new Date('2026-11-22T00:00:00Z'),
+        run: { brainInUse: () => false, beforeState: () => { started = true; throw new Error('the run started'); }, addonCheck: async () => null },
+        out: t => { stdout += t; },
+        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+      });
+    });
+    return { code, doc: error ? JSON.parse(error) : null, stdout, started };
+  } finally {
+    rmSync(gh, { recursive: true, force: true });
+  }
+}
+
 for (const kind of testBackends()) {
-describe(`engine swap refuses a managed brain only where this build's Rust cannot hold it (${kind})`, () => {
+describe(`engine swap refuses a managed brain unless this build's Rust can hold it and the managed-swap switch is on (${kind})`, () => {
   let engine: BrainEngine;
   let close: () => Promise<void>;
   beforeAll(async () => {
@@ -162,7 +256,10 @@ describe(`engine swap refuses a managed brain only where this build's Rust canno
   afterAll(async () => { await close(); });
   beforeEach(async () => {
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.unsetConfig('engine.swap.managed');
   });
+
+  const ON = { GBRAIN_SWAP_MANAGED: '1' };
 
   /** Runs `body` as a build whose Rust engine does not serve managed_persistence (the table entry the lift removed, put back). */
   async function withoutManagedMode<T>(body: () => Promise<T>): Promise<T> {
@@ -170,10 +267,10 @@ describe(`engine swap refuses a managed brain only where this build's Rust canno
     try { return await body(); } finally { delete HELD_FOR_CALLERS.managed_persistence; }
   }
 
-  test('on a build that does not serve managed mode, a managed brain is refused with managed_storage, before any criterion is read, and nothing is written', async () => {
+  test('on a build that does not serve managed mode, a managed brain is refused with managed_storage even with the switch on, before any criterion is read, and nothing is written', async () => {
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     const before = await persistenceSnapshot(engine);
-    const run = await withoutManagedMode(() => swapPlan(engine));
+    const run = await withoutManagedMode(() => swapPlan(engine, true, ON));
     expect(run.code).toBe(3);
     expect(run.stdout).toBe('');
     expect(run.statusReads).toBe(0);
@@ -192,36 +289,274 @@ describe(`engine swap refuses a managed brain only where this build's Rust canno
 
   test('the human-readable refusal names managed storage and the guide', async () => {
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    const run = await withoutManagedMode(() => swapPlan(engine, false));
+    const run = await withoutManagedMode(() => swapPlan(engine, false, ON));
     expect(run.code).toBe(3);
     expect(run.stdout).toBe('');
     expect(run.error).toContain('Error [engine_swap_refused]: The swap is refused: this brain uses managed storage, which this build of the Rust engine does not support.');
     expect(run.error).toContain('Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/engine-swap.md#managed_storage');
   });
 
-  test('on a build that serves managed mode, a managed brain gets its plan: the Rust engine holds managed storage on one host', async () => {
+  for (const [label, env, config] of [
+    ['unset', {}, null],
+    ['GBRAIN_SWAP_MANAGED=0', { GBRAIN_SWAP_MANAGED: '0' }, null],
+    ['config engine.swap.managed false', {}, 'false'],
+  ] as const) {
+    test(`with the managed-swap switch off (${label}), a managed brain is refused with managed_storage before any criterion is read, and nothing is written`, async () => {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      if (config !== null) await engine.setConfig('engine.swap.managed', config);
+      const before = await persistenceSnapshot(engine);
+      const run = await swapPlan(engine, true, { ...env });
+      expect(run.code).toBe(3);
+      expect(run.stdout).toBe('');
+      expect(run.statusReads).toBe(0);
+      const doc = JSON.parse(run.error);
+      expect(doc.code).toBe('engine_swap_refused');
+      expect(doc.reason).toBe('managed_storage');
+      expect(doc.class).toBe('consent');
+      expect(doc.docs).toBe('https://github.com/garrytan/gbrain/blob/master/docs/guides/engine-swap.md#managed_storage');
+      expect(doc.fix.next).toBe('ask_user');
+      expect(doc.fix.verify.argv).toEqual(['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json']);
+      expect(String(doc.why)).toContain('does not yet carry managed mode');
+      expect(String(doc.fix.user_message)).toContain('engine.swap.managed');
+      expect(String(doc.fix.user_message)).toContain('GBRAIN_SWAP_MANAGED=1');
+      expect(String(doc.fix.user_message)).not.toContain('cannot hold a managed brain');
+      expect(String(doc.detail)).toContain('The current engine keeps authority; nothing was written.');
+      expect(await persistenceSnapshot(engine)).toBe(before);
+      const text = await swapPlan(engine, false, { ...env });
+      expect(text.code).toBe(3);
+      expect(text.stdout).toBe('');
+      expect(text.error).toContain('Error [engine_swap_refused]: The swap is refused: this brain uses managed storage, and the swap does not yet carry managed mode to the Rust engine.');
+      expect(text.error).toContain('Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/engine-swap.md#managed_storage');
+    });
+  }
+
+  for (const [label, env, config] of [
+    ['GBRAIN_SWAP_MANAGED=1', ON, null],
+    ['config engine.swap.managed true', {}, 'true'],
+  ] as const) {
+    test(`with the managed-swap switch on (${label}) and a build that serves managed mode, a managed brain gets its plan with its known losses`, async () => {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      if (config !== null) await engine.setConfig('engine.swap.managed', config);
+      const before = await persistenceSnapshot(engine);
+      const run = await swapPlan(engine, true, { ...env });
+      expect(run.error).toBe('');
+      expect(run.code).toBe(0);
+      expect(run.statusReads).toBe(1);
+      expect(JSON.parse(run.stdout).from).toBe(kind);
+      // RUST_ENGINE.md conflict rows 61a, 64 and 74 are closed; row 74a (the managed connector sync of every kind but GitHub) is the one open loss.
+      expectNamedLosses(JSON.parse(run.stdout).managed_known_losses);
+      const text = await swapPlan(engine, false, { ...env });
+      expect(text.code).toBe(0);
+      expectKnownLossLines(text.stdout);
+      expect(await persistenceSnapshot(engine)).toBe(before);
+    });
+  }
+
+  test('the plan builder the run and --resume call refuses a managed brain with the switch off, whatever reaches it', async () => {
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    const before = await persistenceSnapshot(engine);
-    const run = await swapPlan(engine);
-    expect(run.error).toBe('');
-    expect(run.code).toBe(0);
-    expect(run.statusReads).toBe(1);
-    expect(JSON.parse(run.stdout).from).toBe(kind);
-    // RUST_ENGINE.md conflict rows 61a, 64 and 74 are closed; row 74a (the managed connector sync of every kind but GitHub) is the one open loss.
-    expectNamedLosses(JSON.parse(run.stdout).managed_known_losses);
-    const text = await swapPlan(engine, false);
-    expect(text.code).toBe(0);
-    expectKnownLossLines(text.stdout);
-    expect(await persistenceSnapshot(engine)).toBe(before);
+    let reads = 0;
+    await expect(planEngineSwap(engine, { readShadowStatus: async () => { reads++; return null; } })).rejects.toMatchObject({ code: 'engine_swap_refused', reason: 'managed_storage' });
+    expect(reads).toBe(0);
+    expect((await planEngineSwap(engine, { readShadowStatus: async () => { reads++; return null; }, managedSwapEnv: '1' })).from).toBe(kind);
   });
 
-  test('an unmanaged brain still gets its plan', async () => {
+  test('an unmanaged brain still gets its plan, with the switch off or on', async () => {
+    expect((await swapPlan(engine, true, ON)).code).toBe(0);
     const run = await swapPlan(engine);
     expect(run.code).toBe(0);
     expect(run.statusReads).toBe(1);
     expect(JSON.parse(run.stdout).from).toBe(kind);
     expect('managed_known_losses' in JSON.parse(run.stdout)).toBe(false);
     expect((await swapPlan(engine, false)).stdout).not.toContain('known loss');
+  });
+
+  test('GBRAIN_SWAP_MANAGED wins over the stored config both ways, and the refusal names the source that decided', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await engine.setConfig('engine.swap.managed', 'true');
+    const off = await swapPlan(engine, true, { GBRAIN_SWAP_MANAGED: '0' });
+    expect(off.code).toBe(3);
+    expect(JSON.parse(off.error).reason).toBe('managed_storage');
+    expect(String(JSON.parse(off.error).detail)).toContain('GBRAIN_SWAP_MANAGED is set and is not on');
+    await engine.setConfig('engine.swap.managed', 'false');
+    const on = await swapPlan(engine, true, ON);
+    expect(on.code).toBe(0);
+    expectNamedLosses(JSON.parse(on.stdout).managed_known_losses);
+    const stored = await swapPlan(engine, true, {});
+    expect(String(JSON.parse(stored.error).detail)).toContain('the stored config engine.swap.managed is not on');
+    await engine.unsetConfig('engine.swap.managed');
+    const unset = await swapPlan(engine, true, {});
+    expect(String(JSON.parse(unset.error).detail)).toContain('neither GBRAIN_SWAP_MANAGED nor config engine.swap.managed is set');
+  });
+
+  test('an empty GBRAIN_SWAP_MANAGED is set and reads as off: it does not fall back to a stored true', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await engine.setConfig('engine.swap.managed', 'true');
+    const run = await swapPlan(engine, true, { GBRAIN_SWAP_MANAGED: '' });
+    expect(run.code).toBe(3);
+    expect(run.statusReads).toBe(0);
+    expect(JSON.parse(run.error).reason).toBe('managed_storage');
+    expect((await swapPlan(engine, true, {})).code).toBe(0);
+  });
+
+  test('the plan hash binds managed mode: the same brain managed has a different hash, so an unmanaged preview cannot approve a managed run', async () => {
+    const unmanaged = JSON.parse((await swapPlan(engine, true, ON)).stdout);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const managed = JSON.parse((await swapPlan(engine, true, ON)).stdout);
+    expect(managed.managed_known_losses).toBeDefined();
+    expect(managed.plan_hash).not.toBe(unmanaged.plan_hash);
+    // Nothing else moved between the two reads: an unmanaged plan's hash is stable.
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    expect(JSON.parse((await swapPlan(engine, true, ON)).stdout).plan_hash).toBe(unmanaged.plan_hash);
+  });
+
+  test('the managed-mode tables a swap must carry are every persistence table of the schema except the graduation custody row', async () => {
+    const rows = await engine.executeRaw<{ relname: string }>(`SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = current_schema() AND c.relkind IN ('r','p') AND c.relname LIKE 'persistence\\_%' ORDER BY c.relname`);
+    const schema = rows.map(r => r.relname).filter(name => name !== 'persistence_graduation');
+    expect(schema.length).toBeGreaterThan(2);
+    expect([...MANAGED_MODE_RELATIONS].sort()).toEqual(schema);
+  });
+
+  test('--resume refused on a managed brain names the recorded run, its state and the live fence, and how to finish it', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const RUN_ID = '00000000-0000-4000-8000-00000000e5a1';
+    const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-managed-resume-'));
+    const config = { engine: 'pglite' as const, database_path: join(gh, 'brain.pglite') };
+    mkdirSync(join(gh, '.gbrain'), { recursive: true });
+    writeFileSync(join(gh, '.gbrain', 'config.json'), JSON.stringify(config));
+    try {
+      // The message follows the live fence, not the recorded state: the fence commits before the record advances, so a
+      // run recorded at `fenced` can have no fence and one recorded at `checkpointed` can have it up.
+      for (const [state, fenced] of [['fenced', false], ['checkpointed', true]] as const) {
+        if (fenced) {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          await fencePrimary(engine, RUN_ID, { hostId: localHostId(), config: { engine: kind, embedding_disabled: true } as GBrainConfig });
+          await withGraduationRun(engine, RUN_ID, async tx => { await tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); });
+        }
+        let error = '';
+        const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, async () => {
+          const recordPath = swapRecordPath(shadowBrainKey(toEngineConfig(config as never))!);
+          mkdirSync(dirname(recordPath), { recursive: true });
+          writeFileSync(recordPath, JSON.stringify({ version: SWAP_RECORD_VERSION, run_id: RUN_ID, plan_hash: 'abcd1234abcd1234', policy_hash: 'p', brain: { key: 'k', engine: 'pglite', database_path: config.database_path }, rust_store: '', shadow_dir: '', state, started_at: '2026-11-22T00:00:00Z', updated_at: '2026-11-22T00:00:00Z', error: null }));
+          return runEngineSwap(['--to', 'rust', '--resume', '--json'], {
+            openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
+            readShadowStatus: async () => null, resolveBrain: () => 'host', env: {}, home: '', now: new Date('2026-11-22T00:00:00Z'),
+            run: { brainInUse: () => false },
+            out: () => undefined,
+            writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+          });
+        });
+        expect(code).toBe(3);
+        const doc = JSON.parse(error);
+        expect(doc.reason).toBe('managed_storage');
+        expect(doc.message).toContain('The resume is refused');
+        expect(String(doc.why)).toContain(RUN_ID);
+        expect(String(doc.why)).toContain(`stopped at ${state}`);
+        expect(String(doc.message)).toContain(fenced ? 'with the write fence up' : 'the write fence is not up');
+        expect(doc.fix.requires_exclusive).toBe(fenced);
+        // A bare `--resume` would only repeat this refusal, so the fix asks the user and names no command to rerun.
+        expect(doc.fix.argv).toBeUndefined();
+        expect(String(doc.fix.user_message)).toContain(fenced ? 'the fence also refuses the write that would turn managed storage off' : 'Which do you want?');
+        expect(String(doc.fix.user_message)).not.toContain('GBRAIN_SWAP_MANAGED=1');
+        expect(String(doc.fix.user_message)).not.toContain('Nothing changed');
+      }
+    } finally {
+      await dropGraduationFence(engine);
+      await engine.executeRaw('DELETE FROM persistence_graduation');
+      rmSync(gh, { recursive: true, force: true });
+    }
+  });
+
+  test('a source a writer claims while managed storage is off makes the brain managed for the swap: the plan refuses without the switch and names the claim, the claim stays and classic sync still refuses the source', async () => {
+    await claimSource(engine);
+    try {
+      expect(await engine.isSourceClaimed(CLAIMED)).toBe(true);
+      const refused = await swapPlan(engine);
+      expect(refused.code).toBe(3);
+      expect(refused.statusReads).toBe(0);
+      const env = JSON.parse(refused.error);
+      expect(env.reason).toBe('managed_storage');
+      expect(String(env.why)).toContain(`a writer claims source(s) ${CLAIMED}`);
+      expect(String(env.why)).toContain('persistence_brain.enabled is false');
+      // With the switch on, the plan names the managed losses, so its hash approves a managed run: the run then asks whether
+      // the Rust seed plan copies the managed-mode tables (persistence_source_bindings among them) before any write.
+      const planned = await swapPlan(engine, true, ON);
+      expect(planned.code).toBe(0);
+      expectNamedLosses(JSON.parse(planned.stdout).managed_known_losses);
+      expect(await engine.isSourceClaimed(CLAIMED)).toBe(true);
+      const sync = await resolveSyncPersistenceMode(engine, { sourceId: CLAIMED } as never).then(() => null, (e: unknown) => e);
+      expect((sync as OperationError).code).toBe('writer_coordinator_required');
+    } finally {
+      await unclaimSource(engine);
+    }
+  });
+
+  test('--resume of a run whose write fence is not up reads the plan again: a plan that is not ready refuses before the run starts, and the record does not move', async () => {
+    const RUN_ID = '00000000-0000-4000-8000-00000000e5a2';
+    for (const state of ['planned', 'checkpointed'] as const) {
+      const r = await resumeRecorded(engine, { run_id: RUN_ID, state, managed: false });
+      expect(r.started).toBe(false);
+      expect(r.code).toBe(3);
+      expect(r.doc!.code).toBe('engine_swap_refused');
+      expect(r.doc!.reason).toBe('no_shadow');
+      expect(String(r.doc!.message)).toContain('NOT READY');
+    }
+  });
+
+  test('--resume of a checkpointed run whose write fence is up on only some tables reads the plan again: an OAuth client added on an unfenced table since the stop refuses the resume', async () => {
+    const RUN_ID = '00000000-0000-4000-8000-00000000e5a5';
+    try {
+      await fencePrimary(engine, RUN_ID, { hostId: localHostId(), config: { engine: kind, embedding_disabled: true } as GBrainConfig });
+      await engine.executeRaw('DROP TRIGGER gbrain_graduation_fence ON oauth_clients');
+      expect((await graduationFenceStatus(engine)).unfenced).toEqual(['oauth_clients']);
+      // A sign-in app registers while the run is stopped: the swap floor refuses a brain with remote callers.
+      await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, redirect_uris, grant_types, scope, token_endpoint_auth_method,
+        client_id_issued_at) VALUES ('app-example', 'x', 'app-example', '{}', '{client_credentials}', 'read', 'client_secret_post', 0)`);
+      const r = await resumeRecorded(engine, { run_id: RUN_ID, state: 'checkpointed', managed: false });
+      expect(r.started).toBe(false);
+      expect(r.code).not.toBe(0);
+      expect(r.doc!.code).toBe('engine_swap_refused');
+      expect(r.doc!.reason).toBe('remote_access_unserved');
+    } finally {
+      await engine.executeRaw(`DELETE FROM oauth_clients WHERE client_id = 'app-example'`).catch(() => undefined);
+      await dropGraduationFence(engine);
+      await engine.executeRaw('DELETE FROM persistence_graduation');
+    }
+  });
+
+  test('--resume refused on a managed brain whose write fence is up on only some tables says those tables refuse writes, never that the brain takes writes', async () => {
+    const RUN_ID = '00000000-0000-4000-8000-00000000e5a3';
+    try {
+      await fencePrimary(engine, RUN_ID, { hostId: localHostId(), config: { engine: kind, embedding_disabled: true } as GBrainConfig });
+      await withGraduationRun(engine, RUN_ID, async tx => { await tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); });
+      await engine.executeRaw('DROP TRIGGER gbrain_graduation_fence ON config');
+      const status = await graduationFenceStatus(engine);
+      expect(status.unfenced).toEqual(['config']);
+      const r = await resumeRecorded(engine, { run_id: RUN_ID, state: 'checkpointed', managed: true });
+      expect(r.started).toBe(false);
+      expect(r.code).toBe(3);
+      expect(r.doc!.reason).toBe('managed_storage');
+      expect(String(r.doc!.message)).toContain(`with the write fence up on ${status.fenced} of ${status.tables} tables`);
+      expect(String(r.doc!.message)).not.toContain('takes writes');
+      expect(r.doc!.fix.requires_exclusive).toBe(true);
+      expect(String(r.doc!.fix.user_message)).toContain('the fence also refuses the write that would turn managed storage off');
+    } finally {
+      await dropGraduationFence(engine);
+      await engine.executeRaw('DELETE FROM persistence_graduation');
+    }
+  });
+
+  test('--resume of a run that already succeeded is refused with nothing to resume, on an unmanaged brain and on a managed one', async () => {
+    const RUN_ID = '00000000-0000-4000-8000-00000000e5a4';
+    for (const managed of [false, true]) {
+      await engine.executeRaw(`UPDATE persistence_brain SET enabled=${managed} WHERE singleton=1`);
+      const r = await resumeRecorded(engine, { run_id: RUN_ID, state: 'succeeded', managed });
+      expect(r.code).not.toBe(0);
+      expect(r.stdout).toBe('');
+      expect(r.doc!.code).toBe('invalid_params');
+      expect(String(r.doc!.message)).toContain('already succeeded; there is nothing to resume');
+      expect(r.doc!.fix.argv).toEqual(['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json']);
+    }
   });
 });
 }

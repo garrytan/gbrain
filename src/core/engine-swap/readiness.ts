@@ -10,6 +10,7 @@
 import { DEFAULT_SHADOW_MIN_DAYS, effectiveShadowMin, READINESS_POLICY, type ReadinessPolicy } from './policy.ts';
 import type { SwapRefusalReason } from './refusals.ts';
 import { describeShortfall, describeWriteBar, writeBar, type QualifyingWrites } from '../../shadow/write-bar.ts';
+import { OBSERVATION_REFRESH_MS } from '../../shadow/writer-observations.ts';
 
 /** The fields S5a reads; S3 owns the document. Counts are epoch-scoped totals unless the name says otherwise. */
 export interface ShadowStatus {
@@ -84,8 +85,14 @@ export interface ShadowStatus {
     /** Writer hosts seen by durable writer observations in the last 7 days; null when no observation table exists. */
     writer_hosts_7d?: number | null;
     unknown_writer_paths?: number;
-    /** Observed writers of an older build (no write_protocol, or one below this build's) in the evidence epoch; counted in `unknown_writer_paths`. */
+    /** Observed writers of an older build (no write_protocol, or one below 2) in the evidence epoch; counted in `unknown_writer_paths`. */
     legacy_write_writers?: number;
+    /** The last time a writer whose write meter missed the warm transaction's writes (write_protocol below 3) was seen writing; null when none (criterion 5). */
+    old_counter_last_seen?: string | null;
+    /** The last time a writing session no process of this build claimed and no older row names was seen; null when none (criterion 5, no first-count cutoff). */
+    unclaimed_writer_last_seen?: string | null;
+    /** The newest trigger coverage gap recorded in the write bar's window; null when none (criterion 5, no first-count cutoff, no refresh slack). */
+    coverage_gap_last_seen?: string | null;
     team_brain?: boolean;
     preview_target?: boolean;
   };
@@ -338,7 +345,7 @@ function uncoveredWriteLines(byFamily: Record<string, unknown>): string[] {
 
 /**
  * Criterion 5: zero unexplained differences on at least the brain's own write bar of compared writes (write-bar.ts:
- * min(1000, max(100, window x W)), the window being criterion 1's shadow minimum in force).
+ * min(1000, max(100, window x W, K)), the window being criterion 1's shadow minimum in force).
  */
 function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check {
   const out = guarded(r, () => {
@@ -360,6 +367,35 @@ function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check 
     }
     const min = effectiveShadowMin(policy, now);
     const bar = writeBar(history, min.required ? min.days : DEFAULT_SHADOW_MIN_DAYS, now);
+    // Lines an earlier counter wrote may undercount W (it missed the warm transaction's writes), and a low W lowers the bar: no evidence until they leave the window.
+    // A known unexplained difference still fails: only the bar is untrusted, not the comparisons.
+    const untrusted = (detail: string): Check => (unexplained > 0
+      ? { state: 'fail', detail: `${unexplained} unexplained differences; the write bar is not judged: ${detail.replace(/^no evidence: /, '')}` }
+      : { state: 'missing', detail });
+    if (bar.unmarked_in_window > 0) {
+      return untrusted(`no evidence: ${bar.unmarked_in_window} write-count line(s) in the ${bar.window_days}-day window came from an earlier gbrain write counter that could undercount, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once those lines are older than the window`);
+    }
+    // A process of that earlier build that writes only in the warm transaction leaves no line at all, but the writer evidence still sees it write.
+    const oldWriter = r.peek<string | null>('eligibility.old_counter_last_seen');
+    // last_seen refreshes at most once per OBSERVATION_REFRESH_MS, so that writer may have written until that long after it.
+    const oldAt = typeof oldWriter === 'string' ? Date.parse(oldWriter) + OBSERVATION_REFRESH_MS : Number.NaN;
+    const firstAt = history.first_seen ? Date.parse(history.first_seen) : Number.NaN;
+    const windowStart = Date.parse(new Date(now.getTime() - (bar.window_days - 1) * 86_400_000).toISOString().slice(0, 10));
+    if (Number.isFinite(oldAt) && oldAt >= windowStart && !(oldAt < firstAt)) {
+      return untrusted(`no evidence: a gbrain process of an earlier build, whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after or less than 10 minutes before this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
+    }
+    // A session no process of this version claimed, or a coverage gap, names no build: its writes may be uncounted whenever they happened.
+    // A session's last_seen refreshes at most once per OBSERVATION_REFRESH_MS, so it may have written until that long after; a gap's time is exact.
+    const unclaimed = r.peek<string | null>('eligibility.unclaimed_writer_last_seen');
+    const unclaimedAt = typeof unclaimed === 'string' ? Date.parse(unclaimed) + OBSERVATION_REFRESH_MS : Number.NaN;
+    if (Number.isFinite(unclaimedAt) && unclaimedAt >= windowStart) {
+      return untrusted(`no evidence: a writing session no process of this version claimed was seen at ${unclaimed}, so its writes may be missing from the write count; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
+    }
+    const gap = r.peek<string | null>('eligibility.coverage_gap_last_seen');
+    const gapAt = typeof gap === 'string' ? Date.parse(gap) : Number.NaN;
+    if (Number.isFinite(gapAt) && gapAt >= windowStart) {
+      return untrusted(`no evidence: a writer trigger coverage gap was recorded at ${gap}, so writes may be missing from the write count; the check opens once that time is older than the ${bar.window_days}-day window`);
+    }
     const how = describeWriteBar(bar);
     const fails: string[] = [];
     if (comparable < bar.bar) {
@@ -470,6 +506,21 @@ function followerBehind(doc: ShadowStatus | null): boolean {
   return (num(f.lag_ms) && f.lag_ms > 0) || (num(f.queue_depth) && f.queue_depth > 0) || f.coverage_watermark?.valid === false;
 }
 
+/**
+ * The plan's own gap count (engine-swap/seed-gap-recheck.ts), which replaces the seed's number: `fresh` counted on the
+ * primary now; `unknown` when that count failed, which is missing evidence, never the stale seed number.
+ */
+export type GapEvidence = { source: 'fresh'; total: number; summary: string; observed_at: string } | { source: 'unknown'; error: string };
+
+/** Criterion 1 under the plan's gap count: a fail or a missing row, or null when the fresh count found no gap. */
+function freshGapCheck(r: Reader, gaps: GapEvidence): Check | null {
+  if (gaps.source === 'unknown') {
+    if (!r.missing.includes('seed_gaps.fresh')) r.missing.push('seed_gaps.fresh');
+    return { state: 'missing', detail: `no evidence: seed_gaps.fresh (the gap count on the primary failed: ${gaps.error})` };
+  }
+  return gaps.total > 0 ? { state: 'fail', detail: `${gaps.total} unseeded gap rows (counted on the primary at ${gaps.observed_at}: ${gaps.summary})` } : null;
+}
+
 export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [
   { n: 1, name: 'shadow duration, follower lag and clean reconciles' },
   { n: 2, name: 'read comparison coverage' },
@@ -488,7 +539,7 @@ export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [
  * Evaluates every criterion against the shadow status. `doc` null means no shadow runs for this brain: every gating
  * criterion is `missing` and the verdict is NOT READY (`no_shadow`).
  */
-export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy: ReadinessPolicy = READINESS_POLICY): ReadinessVerdict {
+export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy: ReadinessPolicy = READINESS_POLICY, gaps?: GapEvidence): ReadinessVerdict {
   const r = new Reader(doc);
   const elig = eligibility(r);
   const checks: Check[] = [
@@ -508,6 +559,7 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
   const gap = r.n('seed.unseeded_gap_rows_total');
   if (checks[0]!.state === 'pass') {
     if (gap === undefined) checks[0] = missingCheck(['seed.unseeded_gap_rows_total']);
+    else if (gaps) checks[0] = freshGapCheck(r, gaps) ?? checks[0]!;
     else if (gap > 0) checks[0] = { state: 'fail', detail: `${gap} unseeded gap rows` };
   }
   // Caught-up following can never be waived: a lagging follower fails criterion 1 whatever its p99 says (S3 rule).

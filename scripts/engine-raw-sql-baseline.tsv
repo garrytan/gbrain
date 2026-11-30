@@ -222,7 +222,9 @@ src/core/engine-swap/failback-copy.ts	execute_raw	18	failback writes the rows th
 src/core/engine-swap/failback-read.ts	execute_raw	1	failback's closed loss list reads the old primary's table and column names from information_schema; names only, read before any write
 src/core/engine-swap/fence.ts	execute_raw	1	the swap fence lists the tables to fence on the primary before installing gbrain_graduation_fence through the graduation helpers (same SQL family as graduation-schema.ts)
 src/core/engine-swap/gates.ts	execute_raw	2	the swap blockers count access_rules, access_tokens and oauth_clients rows on the primary; counts only, read before any write
+src/core/engine-swap/plan.ts	execute_raw	1	the swap plan and run list the sources a writer binding claims (persistence_source_bindings at the source's incarnation) on the primary being swapped; names only, read before any write and inside the fence transaction
 src/core/engine-swap/pg-checkpoint.ts	execute_raw	4	the Postgres swap checkpoint reads server_version_num, pg_database_size, the table list and other gbrain sessions in pg_stat_activity on the Postgres primary; counts and names only, read before any write
+src/core/engine-swap/seed-gap-recheck.ts	execute_raw	2	the swap plan recounts the seed plan's gap rows on the primary (countSeedGaps, the same SQL the seed runs) and counts shared_skill_state rows to name the token loss; counts only, read before any write
 src/core/enrichment-service.ts	execute_raw	2
 src/core/entities/near-name.ts	execute_raw	1
 src/core/entities/resolve-on-save.ts	execute_raw	1	GBRA-574 F #9674 (opened before this ratchet): the live-page check before keeping an unbacked name tag
@@ -306,7 +308,6 @@ src/core/onboard/first-session.ts	execute_raw	3	first-session suggestion: the on
 src/core/onboard/mcp-onboarding.ts	execute_raw	1
 src/core/onboard/propose.ts	execute_raw	7	master #10376 (GST-3955): job proposals read pages, links, open loops and mail from the brain; no typed engine members yet (sync 20)
 src/core/onboard/setup-history.ts	execute_raw	7	setup history import: install-receipt compare-and-swap in config and the card's archive-source counts; converts with src/core/transcripts/archive.ts
-src/core/ops/backlinks-paged.ts	execute_raw	1	sync 21: master 424b0fa0cf kept 3 here; the merged tree has one raw read left (the rest sit behind typed members); no typed member for the remaining read yet
 src/core/ops/jobs.ts	execute_raw	3
 src/core/ops/known-as-of.ts	execute_raw	3
 src/core/ops/page-upload.ts	execute_raw	2
@@ -506,7 +507,7 @@ src/core/shared-skills/optimizer.ts	execute_raw	1
 src/core/shared-skills/publication.ts	execute_raw	8
 src/core/shared-skills/restore.ts	execute_raw	25
 src/core/shared-skills/retention.ts	execute_raw	12
-src/core/shared-skills/setup.ts	execute_raw	6
+src/core/shared-skills/setup.ts	execute_raw	4
 src/core/shared-skills/source-opt-out.ts	execute_raw	2
 src/core/similar-pages.ts	execute_raw	1
 src/core/skillpack/shared-brain-bridge.ts	execute_raw	4
