@@ -36,7 +36,8 @@ interface GapHooks {
   /** Time of the status write; unset leaves the real clock. */
   writeAt?: string;
   beforeCount?: () => Promise<void>;
-  afterCount?: () => Promise<void>;
+  /** Called with the count statement's own time (the microsecond text the pass saves `counted_at` from). */
+  afterCount?: (countedAt: string) => Promise<void>;
 }
 
 /**
@@ -57,8 +58,9 @@ function hookGap(engine: BrainEngine, hooks: GapHooks): () => void {
   const countSpy = spyOn(engine, 'countPagesDueForMentionsAt').mockImplementation((async function (this: BrainEngine, q: Parameters<BrainEngine['countPagesDueForMentionsAt']>[0]) {
     await hooks.beforeCount?.();
     const counted = await originalCount.call(this, q);
-    await hooks.afterCount?.();
-    return hooks.countAt ? { ...counted, countedAt: hooks.countAt } : counted;
+    const reported = hooks.countAt ? { ...counted, countedAt: hooks.countAt } : counted;
+    await hooks.afterCount?.(reported.countedAt);
+    return reported;
   }) as never);
   return () => { spy.mockRestore(); countSpy.mockRestore(); };
 }
@@ -83,8 +85,13 @@ const statusRow = async (engine: BrainEngine) => (await engine.executeRaw<{ stat
 export interface LateWriter {
   /** Before the pass runs: a Postgres writer opens its transaction and writes the page, uncommitted. */
   open(): Promise<void>;
-  /** Right after the count statement returned: the page becomes visible, with `updated_at` this many seconds before now. */
-  commitAfterCount(backdateSeconds: number): Promise<void>;
+  /**
+   * Right after the count statement returned: the page becomes visible, with `updated_at` this many seconds before
+   * `countedAt`, the count statement's own time (so the case does not depend on how long the steps before it took).
+   */
+  commitAfterCount(backdateSeconds: number, countedAt: string): Promise<void>;
+  /** After the pass, whether or not it reached the count: ends the write so no transaction is left open; rethrows its failure. */
+  settle(): Promise<void>;
 }
 
 export type LateWriterFactory = (engine: BrainEngine) => LateWriter;
@@ -92,15 +99,20 @@ export type LateWriterFactory = (engine: BrainEngine) => LateWriter;
 /** The late writer both engines can run: a committed write after the count, `updated_at` set back by SQL. */
 export const backdatedWriter: LateWriterFactory = engine => ({
   open: async () => {},
-  commitAfterCount: async seconds => {
+  commitAfterCount: async (seconds, countedAt) => {
     await page(engine, 'notes/late', 'note', 'Late note', 'Acme Example came by.');
-    await engine.executeRaw("UPDATE pages SET updated_at = now() - ($1::int * interval '1 second') WHERE slug = 'notes/late'", [seconds]);
+    await engine.executeRaw(BACKDATE_LATE_NOTE, [countedAt, seconds]);
   },
+  settle: async () => {},
 });
 
+/** Sets the late note's `updated_at` to `$2` whole seconds before the count statement's time `$1`. */
+export const BACKDATE_LATE_NOTE = "UPDATE pages SET updated_at = $1::text::timestamptz - ($2::int * interval '1 second') WHERE slug = 'notes/late'";
+
 /**
- * The whole seconds a write transaction began before the count (the SQL takes `$1::int`): inside the margin, and
- * beyond it. The clock is the real one, so each keeps seconds of slack from the margin.
+ * The whole seconds a write transaction began before the count (the SQL takes `$2::int`): inside the margin, and
+ * beyond it. Both are measured from the count statement's own time, so each keeps seconds of slack from the margin
+ * however long the steps before the count took.
  */
 export const LONG_TX_WITHIN_S = Math.floor(MENTION_COUNT_MARGIN_SECONDS / 2);
 export const LONG_TX_BEYOND_S = MENTION_COUNT_MARGIN_SECONDS * 2;
@@ -182,14 +194,22 @@ export function defineCountGapCases(engine: () => BrainEngine, longWriter: LateW
   });
 
   describe('a page whose write transaction began before the count and committed after it', () => {
-    /** Runs the pass with the late page committed right after its count; the clock is the real one. */
+    /** Runs the pass with the late page committed right after its count; the clock is the real one, the backdate is from the count's time. */
     async function passWithLongWrite(seconds: number): Promise<void> {
       const e = engine();
       await scannedBrain(e);
       const writer = longWriter(e);
       await writer.open();
-      const restore = hookGap(e, { afterCount: () => writer.commitAfterCount(seconds) });
-      try { await runMentionPass(e); } finally { restore(); }
+      const restore = hookGap(e, { afterCount: countedAt => writer.commitAfterCount(seconds, countedAt) });
+      let passed = false;
+      try {
+        await runMentionPass(e);
+        passed = true;
+      } finally {
+        restore();
+        // A pass that failed before its count never committed the write: end it, and keep the pass's own error.
+        await writer.settle().catch(err => { if (passed) throw err; });
+      }
     }
 
     test('began well inside the margin: coverage counts it', async () => {
