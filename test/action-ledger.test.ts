@@ -4,7 +4,8 @@
  * 1. Protects: an action is logged only through log_action (remote put_page onto an action page is refused); its
  *    frontmatter is validated strictly; the actor is stamped by gbrain; an amount needs readable evidence or
  *    estimated: true; a replay with the same request_id names the same action; a done action is never edited;
- *    totals split evidenced, user_confirmed and estimated, never total minutes_saved and skip superseded actions;
+ *    totals split evidenced, user_confirmed and estimated, keep minutes_saved estimated when only the amounts are confirmed
+ *    (test/ledger-minutes-readback.test.ts covers minutes) and skip superseded actions;
  *    a member reads only its own actions and a guest none; two concurrent reserves at a budget boundary cannot
  *    both be allowed; an expired hold counts toward nothing; a partial scan returns no totals. Follow-ups: only rows the
  *    caller reads count toward the scan bound; a live hold counts in every window until it settles, and its spend in
@@ -126,14 +127,14 @@ for (const kind of testBackends()) describe(`action ledger (L2, ${kind}, repo-le
     expect(reversed.status).toBe('reversed');
   });
 
-  test('totals split by claim basis, user_confirmed only through gbrain ledger confirm, minutes_saved never totalled', async () => {
+  test('totals split by claim basis, user_confirmed only through gbrain ledger confirm, which leaves minutes_saved estimated', async () => {
     const ctx = ctxFor(engine, false);
     const a = await logAction(ctx, { verb: 'dispute', summary: 'Disputed a duplicate charge', saved: 25, saved_period: 'one_time', currency: 'EUR', estimated: true, minutes_saved: 30, counterparty: 'bank-example' });
     await confirmAction(ctx, a.action_id);
     const report = await ledgerReport(engine, ledgerReader(false), { since: new Date(Date.now() - 3600_000), until: new Date(Date.now() + 1000), counterparty: 'bank-example' });
     if (report.state !== 'complete') throw new Error('partial');
     expect(report.totals.saved.one_time.user_confirmed).toEqual({ EUR: 25 });
-    expect(JSON.stringify(report.totals)).not.toContain('minutes');
+    expect(report.totals.minutes).toEqual({ confirmed: 0, estimated: 30, confirmed_actions: 0, estimated_actions: 1, capped: 0 });
     const b = await logAction(ctx, { verb: 'dispute', summary: 'Disputed a late fee', saved: 5, saved_period: 'one_time', currency: 'EUR', estimated: true });
     await withEnv({ CLAUDECODE: '1' }, () => runLedger(engine, ['confirm', b.action_id]));
     expect(currentExitCode()).not.toBe(0);
