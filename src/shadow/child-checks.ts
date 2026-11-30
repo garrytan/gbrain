@@ -75,7 +75,7 @@ const chunkSig = (c: ChunkIdentity | undefined): string => (c === undefined ? '-
 
 /**
  * The Rust rows the primary's answer did not hold, at ROW identity. A row held by the primary is byte-equal to one of its rows
- * in every field but the ranking ones (a score is not identity). Not held, and then: a row with no page identity, or that
+ * in every field but the ranking ones (a score is not identity); a row with no page identity is held only by a primary row with none. Not held, and then: a row with no page identity, or that
  * claims a chunk it does not identify, or that has the page and chunk of a primary row but another payload (a substituted
  * title, flags, text) is UNIDENTIFIED: never cleared. A row on a page or chunk the primary did not return is extra, for the
  * serving process to judge (page policy, safe fence, the chunk is that page's with the text the primary stores).
@@ -84,10 +84,12 @@ export function extraIds(primary: RowIdentity[], rust: RowIdentity[]): { rows: E
   const chunky = primary.some((r) => typeof r.chunk === 'object');
   const full = new Set(primary.flatMap((r) => pageSigs(r).map((p) => `${p}|${chunkSig(r.chunk)}|${r.payload}`)));
   const ident = new Set(primary.flatMap((r) => pageSigs(r).map((p) => `${p}|${chunkSig(r.chunk)}`)));
+  const bare = new Set(primary.filter((r) => pageSigs(r).length === 0 && r.chunk === undefined).map((r) => r.payload)); // rows with no page identity (a tag, a link), held by payload alone
   const out: { rows: ExtraRow[]; unidentified: number } = { rows: [], unidentified: 0 };
   for (const r of rust) {
     const pages = pageSigs(r);
     if (pages.some((p) => full.has(`${p}|${chunkSig(r.chunk)}|${r.payload}`))) continue;
+    if (pages.length === 0 && r.chunk === undefined && bare.has(r.payload)) continue; // the primary served this caller that very row
     if (pages.length === 0 || r.chunk === 'invalid' || (chunky && r.chunk === undefined) || pages.some((p) => ident.has(`${p}|${chunkSig(r.chunk)}`))) { out.unidentified++; continue; }
     out.rows.push({ ...(r.id === undefined ? {} : { id: r.id }), ...(r.key === undefined ? {} : { key: r.key }), ...(r.chunk ? { chunk: r.chunk as { id: number; sum: string | null } } : {}), payload: r.payload });
   }

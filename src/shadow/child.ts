@@ -467,8 +467,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       if (complete) return c.outcome === 'diff' ? { ...c, reason: 'extra_rows_cleared' } : c;
     }
     const q = lagged === null ? c : qualifyMismatch(op, c, lagged, { args: encodedArgs, primary, rust });
-    // `stale` settles the privacy question (evidence.ts PRIVACY_SETTLING_OUTCOMES): a read under the read policy whose check did not judge every extra Rust row stays open and gets its rerun, whatever write was pending.
-    return q.outcome === 'stale' && policyApplies(args) && !complete ? { outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: c.outcome as 'diff' | 'order_diff' } : q;
+    // `stale` and `diff` settle the privacy question (evidence.ts PRIVACY_SETTLING_OUTCOMES): a read under the read policy whose check did not judge every extra Rust row stays open, gets its rerun (whatever write was pending), and a rerun that still differs closes `skipped:privacy_check_incomplete`.
+    return (q.outcome === 'stale' || q.outcome === 'diff') && policyApplies(args) && !complete ? { outcome: 'inconclusive', reason: 'privacy_check_incomplete', mismatch: c.outcome as 'diff' | 'order_diff' } : q;
   };
 
   /**

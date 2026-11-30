@@ -171,6 +171,24 @@ describe('a privacy-filtered read compared while an unrelated write is pending',
   });
 });
 
+describe('a privacy-filtered read whose Rust answer keeps a row the privacy check cannot judge', () => {
+  test('its rerun still differs and the check is still incomplete: the sample closes skipped:privacy_check_incomplete, never differed, so criterion 6 stays open', async () => {
+    const rig = await startRig({ primary: engine });
+    rigs.push(rig);
+    const opts = { limit: 100, excludePrivate: true };
+    rig.rust.listPages = async () => [...await engine.listPages(opts as never), { title: 'no page identity' }]; // on the sample and on the rerun
+    await rig.settled();
+    await rig.engine.listPages(opts as never); // nothing pending: the first comparison is inconclusive and gets its rerun
+    const [row] = await rows(rig);
+    expect(row).toMatchObject({ op: 'listPages', outcome: 'inconclusive', mismatch: 'diff', private_read: true, rerun: 'skipped:privacy_check_incomplete' }); // before the fix: diff, rerun 'differed'
+    const evidence = buildEvidenceStatus({ dir: rig.dir });
+    expect(evidence.privacy_diverged).toBeUndefined(); // before the fix: 0
+    expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(1);
+    const epoch = JSON.parse(readFileSync(join(rig.dir, 'evidence', 'epoch.json'), 'utf8')) as { epoch_id: string; started_at: string };
+    expect(evaluateReadiness({ epoch_id: epoch.epoch_id, epoch_started_at: epoch.started_at, ...evidence }).criteria.find((c) => c.n === 6)?.state).not.toBe('pass');
+  });
+});
+
 describe('rerun attempts', () => {
   test('two reruns of one sample keep their own result and position; an unknown attempt, or none, is never proven', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-attempts-'));
