@@ -87,11 +87,24 @@ export function validateCommandFlags(command: string, subArgs: string[]): string
     // Registry drift fails OPEN at runtime (never brick a command); the
     // drift-guard test fails the build instead.
     if (!legal) return null;
-    return findUnknownFlag(subArgs, new Set(legal));
+    const unknown = findUnknownFlag(subArgs, new Set(legal));
+    return unknown && command === 'engine' && subArgs[0] === 'shadow' ? redactedShadowFlag(subArgs, unknown) : unknown;
   }
   const op = cliOps.get(command) ?? cliAliases.get(command);
   if (op) return findUnknownOpFlag(op, op.name === 'put_page' ? subArgs.filter((a, i) => !/^--file(=|$)/.test(a) && subArgs[i - 1] !== '--file') : subArgs); // put --file: cli/commands/append.ts
   return null; // unknown command — the dispatcher's own error handles it
+}
+
+/**
+ * `engine shadow` never echoes a token it does not know: an unknown option
+ * can carry a pasted secret or a path. It is named by its position only
+ * (the subcommand's own parser follows the same rule).
+ */
+const SHADOW_SUBCOMMANDS = new Set(['start', 'status', 'stop', 'report', 'seed', 'drill', 'reconcile', 'bench', 'capture', 'replay']);
+function redactedShadowFlag(subArgs: string[], unknown: string): string {
+  const at = subArgs.findIndex(a => a === unknown || a.split('=', 1)[0] === unknown); // the token's position only; no value is read
+  const sub = SHADOW_SUBCOMMANDS.has(subArgs[1]) && at > 1 ? subArgs[1] : null;
+  return sub ? `(argument ${at - 1} of engine shadow ${sub}; it is not shown)` : '(an option of engine shadow; it is not shown)';
 }
 
 /** Op lane: mirrors parseOpArgs so flag VALUES starting with '--' are skipped. */

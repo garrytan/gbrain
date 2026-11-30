@@ -142,7 +142,7 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.
 
    **A pending marker.** If the command cannot make a session's owed record durable (a full disk, an I/O error), it keeps the exact record in memory, retries it (every 0.1 s at first, slowing to every 5 s) until the disk takes it, whatever the worker does, and at once leaves a marker, `write-pending.<session>.json`, in the shadow state directory (a hard link to a file that is already there, its directory entry flushed). While a marker exists `gbrain engine shadow status` reads no evidence (`pending_markers` names the path, and the swap check's criterion 5 says so with the step below); the marker stops orphan booking, settled-credit pruning and the removal of that session's owed file (samples already delivered are still settled as usual, and status stays blocked), and every removal of an owed file re-reads the record and the marker under the tally lock first. Publishing the record and removing the marker both take the tally lock, and the command removes the marker itself only once the full record is on disk (not necessarily in the same lock hold), and the next shadow worker books what the record says was never settled as `uncomparable` (`receipt_orphaned`, or capability_missing `receipt_orphaned_nonqualifying` for the part that was not page and link writes, by the record's `owed_qualifying`: a kept record states it like a written one). A sample refused while no worker runs, whose count could not be written either, is kept the same way (its kind is not known, so each counts as a page and link write). This holds before the first worker has opened an evidence epoch and after the command found shadow mode turned off, so no refused sample waits only in memory. A lost line the command wrote but could not flush counts once. The command flushes it again later and never also owes it. A running command clears its own marker, so the operator step is only for a marker left behind by a command that died while it held one: nothing clears that automatically, because no one knows how many samples it still held. **Operator step:** confirm the disk is healthy, then delete the file `write-pending.<session>.json` (in the shadow state directory, the path status prints), then restart shadow. On a managed or owner-operated brain, this step goes through Capy Workflow Improver, never to the brain's owner by hand. Named limits: the hard-link call itself can fail (the record is still kept and retried, but status cannot see it until the disk takes it), and a command killed before its first failed write loses what it had not yet written down (outside a flush window, as above; a kill inside one is booked as a lost window). A write the command makes with no live worker, after the worker exited, or for a session whose record is already kept takes the same lock; a write that cannot get it counts as a failed write (kept and retried), and a write made while a worker runs, in steady state, stays unlocked. Until this fix is in a brain's build, the opt-in swap write check stays closed for any brain whose status path is not covered by a landed fix.
-6. Zero `privacy_diverged` events (the field is absent, not zero, while any privacy check of the last 7 days is unsettled, so criterion 6 has no evidence until it settles). A private read whose privacy check could not judge every row is `inconclusive` (`privacy_check_incomplete`), never `stale` or `diff`, and counts as unsettled unless its rerun matches. The one exception is a read taken while a relation is dirty: it stays `stale` with reason `relation_dirty`, which is never counted as compared and also leaves the privacy check unsettled.
+6. Zero `privacy_diverged` events (the field is absent, not zero, while any privacy check of the last 7 days is unsettled, so criterion 6 has no evidence until it settles). A private read whose privacy check could not judge every row is `inconclusive` (`privacy_check_incomplete`), never `stale` or `diff`, and counts as unsettled unless its rerun matches. The one exception is a read taken while a relation is dirty, a ranked read whose rows only changed order (`order_diff` on `searchVector`, `searchTakes` or `searchTakesVector`) included: it is `stale` with reason `relation_dirty`, gets no rerun, is never counted as compared or as an unexplained difference, and also leaves the privacy check unsettled.
    The page, link, timeline and keyword-count reads (`getPage`, `listPages`, `getLinks`, `getBacklinks`, `getTimeline`,
    `countKeywordPages`) are compared under `excludePrivate`; a build before that wrote them `capability_missing`, which
    kept this check unsettled. That build also moves the shadow adapter version, so it opens a new evidence epoch: the
@@ -282,17 +282,49 @@ session takes it over, still starts invalid, and continues the pass. A brain ser
 therefore reaches valid only after a session completes a full pass, so waiting does not help. Keep one serving session open until a full pass finishes (status shows the
 watermark valid), or stop the serving processes and run `gbrain engine shadow reconcile`, then plan again.
 Before any shadowed process exits, it repairs the tables its writes left marked dirty in the Rust store, for at most 2
-seconds (`EXIT_RECONCILE_CAP_MS`). So a short `gbrain sync` or `gbrain extract` leaves no stale Rust rows for later reads
+seconds (`DRAIN_AT_CLOSE_MS`). So a short `gbrain sync` or `gbrain extract` leaves no stale Rust rows for later reads
 to trip on, and the next full pass finds nothing to repair and can count as clean. This does not make the watermark
 valid or let the close seal: those still need a full pass.
 A read that differs from the main engine while a table the follower marked dirty is still unrepaired is `stale` with
 reason `relation_dirty`: the Rust store is known to be behind there, so the read counts neither as a match nor against
 check 3, and it is not counted as compared. The mark is per process, not per table the read touched, so while any table
 is dirty every differing exact read in that process is set aside this way; a read that matches still counts as a match.
+A ranked read whose rows only changed order (`order_diff` on `searchVector`, `searchTakes` or `searchTakesVector`) is not
+set aside and stays `order_diff`, except on a read made under `excludePrivate` whose privacy check could not judge every
+extra Rust row: that read is `stale` with reason `relation_dirty` too.
 On a read made under `excludePrivate`, such a row also leaves the privacy question open, so check 6 waits as for any
-unsettled privacy check.
+unsettled privacy check. The shadow child writes such a row to the ledger at once. If that write fails, it keeps up to
+1,000 of these rows in memory (the oldest are dropped past that) and retries them on its flush timer, one day file at a
+time; any other row of a failed write is lost, as before. A read whose options also hold a key that looks like an
+internal codec tag (for example `$date`) is still marked private, so its open privacy check is not lost.
 A read that starts while the same process still holds a committed write it has not yet handed to the Rust copy is
 marked as behind, and a difference on it is `stale` (no reason), the same as other measured lag.
+
+The `config` table's counter is not counted by that check, because every session writes its own notes there; the
+counters of `persistence_consumers`, `sync_notifier_leases`, `engine_writer_sessions` and `engine_writer_observations`
+are not counted either. `config` also holds real settings, so the seal compares every `config` row of the brain, read
+inside the seal's own snapshot, with the copy's, and any difference refuses: `seal: not_sealed (config_differs)` from a
+close, `seal: refused (config_differs)` from the next start's confirmation. The swap
+report reads it as: "The shadow copy's settings differ from the brain's, so the copy cannot seal." The copy's side is one
+digest (a row count and an interval digest) that the check asks the Rust child for before the read transaction opens, so a
+setting written while the child answers is in the rows the comparison reads and refuses. The digest is of the settings the
+copy was told (SHA-256 over each key and its values, the reconciler's contract); the check does not hash the values the Rust
+store holds. It fails closed: a settings write the copy has not applied yet refuses a carried seal and costs one full pass
+(the confirmation first waits up to 2 s for the follower and reads again before it refuses a config difference), and a child
+that does not answer refuses as `read_failed`.
+
+A serving process closing with shadow mode still on and unrepaired relations waits up to 2 seconds for one last repair pass
+before it stops, so a close can take up to 2 s longer. On PGLite the drain gets at most the configured close timeout (`GBRAIN_PGLITE_CLOSE_TIMEOUT_MS`, 5 s by default) minus elapsed close time and a 2.5 s reserve for the pipe flush and database close, never less than zero or more than 2 s. This bounds the added repair wait, not the entire disconnect. A pass that does not finish in that time is stopped, and its relations stay owed to the
+next session. If the close coalesced relations still waiting for repair, hitting the bound attempts to append an `exit_cap`
+pass to `reconcile/passes.jsonl` (`error` is `exit_cap`, `unreconciled` lists only those coalesced relations). A dirty pass
+already queued or running with no newly coalesced relations writes no `exit_cap` record; a failed log write also leaves
+none. A recorded `exit_cap` makes status read `reconcile.state: error` while it is the latest pass counted in the evidence
+epoch; no readiness criterion reads that field. When the wait runs out the close does not ask the child to confirm a seal (it would queue behind the same slow repair),
+and it tells the child the seal is refused (`drain_capped`), so the close writes no seal at all: the next session starts with an invalid watermark and a full obligation. That obligation is
+not recorded per relation; only an `exit_cap` pass, when written, names the coalesced relations.
+
+On Postgres, shadow mode hooks every table in the brain's schema, including tables gbrain did not create; stop removes the
+hooks. Saves to those tables are slower and write evidence rows while shadow runs.
 
 A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) leaves none of its direct
 connections out of the seal. Until the driver proves each socket, they are checked as any other connection. One that
