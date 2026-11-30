@@ -51,6 +51,7 @@ pub mod link_slug_reads;
 pub mod links;
 pub mod lock_skips;
 pub mod occ_kv;
+pub mod open_writes;
 mod owner_only;
 mod owner_only_marks;
 mod page_columns;
@@ -360,6 +361,9 @@ pub struct Store {
     pub(crate) last_position: Arc<Mutex<Option<CommitPosition>>>,
     /// `OpenOptions::multiuser` as the brain was opened; bound and sibling stores copy it.
     multiuser: bool,
+    /// The start times of this brain's open writes in multi-user mode (`open_writes.rs`), shared by
+    /// every store of the brain; the cycle's listing instant stays before the oldest.
+    pub(crate) open_writes: Arc<open_writes::OpenWrites>,
     /// The primary's write fence (`primary.rs`), shared with bound and sibling stores.
     pub(crate) primary: Arc<primary::PrimarySlot>,
     /// Replica acks (`replica.rs`), shared with bound and sibling stores.
@@ -894,6 +898,7 @@ impl Store {
             stamp_rows: multiuser.write_origin && origin.is_some(),
             origin,
             multiuser: multiuser_on,
+            open_writes: Arc::default(),
             primary: Arc::new(primary::PrimarySlot::new(primary_state)),
             replicas: Arc::new(replica::ReplicaSet::new(replica_settings)),
         })
@@ -924,6 +929,7 @@ impl Store {
             log_since: self.log_since,
             last_position: self.last_position.clone(),
             multiuser: self.multiuser,
+            open_writes: self.open_writes.clone(),
             primary: self.primary.clone(),
             replicas: self.replicas.clone(),
         }
@@ -993,10 +999,14 @@ impl Store {
     pub(crate) fn bound_to(&self, tx: Arc<transactions::OpenTransaction>) -> Store {
         Store {
             kv: self.kv.clone(),
-            // One time for the whole transaction, as PGLite's now() (`transactions.rs`, "Time").
-            env: Arc::new(transactions::TransactionClock::starting_now(
-                self.env.clone(),
-            )),
+            // One time for the whole transaction, as PGLite's now() (`transactions.rs`, "Time"): in
+            // multi-user mode the start the transaction registered as an open write (`open_writes.rs`).
+            env: Arc::new(match tx.registration.start() {
+                Some(started_us) => {
+                    transactions::TransactionClock::starting_at(self.env.clone(), started_us)
+                }
+                None => transactions::TransactionClock::starting_now(self.env.clone()),
+            }),
             // The cache holds committed snapshots only; a transaction reads its own uncommitted
             // writes, so its store starts with an empty cache of its own, which a savepoint or
             // transaction rollback clears (`transactions.rs`).
@@ -1019,6 +1029,7 @@ impl Store {
             log_since: self.log_since,
             last_position: self.last_position.clone(),
             multiuser: self.multiuser,
+            open_writes: self.open_writes.clone(),
             primary: self.primary.clone(),
             replicas: self.replicas.clone(),
         }
@@ -1177,6 +1188,13 @@ impl Store {
                 Ok(value)
             });
         }
+        // Multi-user mode: the write is open from here until it commits or gives up, every rerun
+        // included, so the cycle's listing instant stays before its stamps (`open_writes.rs`).
+        let _open = if self.multiuser {
+            self.open_writes.open(&*self.env).1
+        } else {
+            open_writes::OpenWrite::none()
+        };
         // The primary fence is judged again in every run: a state or lease change before a retry is seen.
         let fencer = self.fencer();
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
