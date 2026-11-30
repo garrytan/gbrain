@@ -41,6 +41,9 @@ import { readShadowState } from './state.ts';
 // `brain` answers the seal's settings check (`configHeld`); a store without it refuses that check, never the follow.
 export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'> & Partial<Pick<RustStore, 'brain'>>;
 
+/** A confirmed seal waiting for its commit (`committed` unset) or, once committed, for `finalizeSeal`. */
+interface ConfirmedSeal { seal: { db_at: string | null; watermark: Watermark }; reason: string | null; committed?: true }
+
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
 /** The watermark reason while a confirmed seal waits for its commit (seal.ts reads the primary a second time first). */
@@ -244,9 +247,11 @@ export class FollowChild {
   private pendingSeal: { db_at: string | null; watermark: Watermark } | null = null;
   /**
    * The seal the serving process confirmed after its first read, waiting for `commitSeal` (sent only after its second
-   * read was quiet too), with the reason the watermark showed before. Held invalid until then (`seal_confirm_pending`).
+   * read was quiet too) and then `finalizeSeal` (sent only after the settings were read once more), with the reason the
+   * watermark showed before. `committed`: the commit was taken and the seal waits for `finalizeSeal`. Held invalid until
+   * then (`seal_confirm_pending`).
    */
-  private confirmedPending: { seal: { db_at: string | null; watermark: Watermark }; reason: string | null } | null = null;
+  private confirmedPending: ConfirmedSeal | null = null;
   /** The seal this session wrote; dropped by anything that happens after it. */
   private seal: FollowerSeal | null = null;
 
@@ -736,6 +741,7 @@ export class FollowChild {
       case 'state': this.readForeign(); return { ...file.watermark, continuity: this.pendingSeal ? null : this.continuity, pending_seal: this.pendingSeal ? { db_at: this.pendingSeal.db_at } : null };
       case 'confirmSeal': return this.confirmSeal((a.db_at ?? null) as string | null, a.ok === true, typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'refused');
       case 'commitSeal': return this.commitSeal((a.db_at ?? null) as string | null, a.held, store);
+      case 'finalizeSeal': return this.finalizeSeal((a.db_at ?? null) as string | null, a.held, store);
       case 'revokeSeal': return this.withdrawConfirmation(typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'refused');
       case 'barrier': return { stamp: this.barrier() };
       case 'seedPlan': return store.seedPlan();
@@ -828,29 +834,34 @@ export class FollowChild {
   }
 
   /**
-   * The second phase: the serving process read the primary again after the confirmation and it was still quiet. Only
-   * now does the session's own full obligation go, the sealed watermark come back when nothing else is owed, and the
-   * continuity become visible (so a half-done pass can resume). Written at once. A commit for another mark, or with no
-   * confirmation waiting, drops the seal like a refusal (`seal_commit_mismatch`); so does a store whose settings are no
-   * longer the ones (`checked`) the second read compared with the database's, or that cannot list them (`config_changed`).
+   * The second phase: the serving process read the primary again after the confirmation and it was still quiet. The
+   * commit is taken only while the store holds the settings (`checked`) that read compared with the database's; it makes
+   * nothing valid yet. The seal stays invalid (`seal_confirm_pending`), with no continuity and the session's own full
+   * obligation, until `finalizeSeal`, which the serving process sends only after it read the database's settings once
+   * more. So a serving process that dies between the commit and that read leaves no valid watermark on disk. A commit
+   * for another mark, or with no confirmation waiting (or one already committed), drops the seal like a refusal
+   * (`seal_commit_mismatch`); so does a store whose settings are no longer the ones checked, or that cannot list them
+   * (`config_changed`).
    */
   private async commitSeal(dbAt: string | null, checked: unknown, store: FollowStore): Promise<Watermark & { confirmed: boolean }> {
-    // The settings the store holds now, against the ones the serving process's last check read compared with the
-    // database's: a write since (through the owner socket, which reaches this child as no event, or an apply) refuses.
-    const now = await configHeld(store, (error) => this.o.onRustError?.('reconcile', error)).catch((): null => null); // silent-read-ok: an unreadable store refuses the commit; a native error is reported first
+    const held = await this.heldSeal(dbAt, checked, store, false);
+    if (!held) return { ...this.file!.watermark, confirmed: false };
+    held.committed = true;
+    this.changes++;
+    return { ...this.file!.watermark, confirmed: true };
+  }
+
+  /**
+   * The last phase: the serving process read the database's settings once more after the commit and they still match
+   * the copy's (`checked`, the store digest that read compared). Only now does the session's own full obligation go, the
+   * sealed watermark come back when nothing else is owed, and the continuity become visible (so a half-done pass can
+   * resume). Written at once. A finalize with no committed seal for this mark drops the seal (`seal_commit_mismatch`),
+   * and settings that moved since that read drop it too (`config_changed`).
+   */
+  private async finalizeSeal(dbAt: string | null, checked: unknown, store: FollowStore): Promise<Watermark & { confirmed: boolean }> {
+    const held = await this.heldSeal(dbAt, checked, store, true);
     const file = this.file!;
-    this.readForeign();
-    const held = this.confirmedPending;
-    if (!held || held.seal !== this.pendingSeal || held.seal.db_at !== dbAt) {
-      if (this.pendingSeal || held) { this.changes++; this.dropPendingSeal(SEAL_COMMIT_MISMATCH); this.write(true); }
-      return { ...file.watermark, confirmed: false };
-    }
-    if (!now || !sameHeldConfig(checked, now)) {
-      this.changes++;
-      this.dropPendingSeal(SEAL_CONFIG_CHANGED);
-      this.write(true);
-      return { ...file.watermark, confirmed: false };
-    }
+    if (!held) return { ...file.watermark, confirmed: false };
     this.pendingSeal = null;
     this.confirmedPending = null;
     this.provisionalAt = null;
@@ -860,6 +871,30 @@ export class FollowChild {
     else if (!file.watermark.valid && file.watermark.invalidated_reason === SEAL_CONFIRM_PENDING) file.watermark = { ...file.watermark, invalidated_reason: held.reason };
     this.write(true);
     return { ...file.watermark, confirmed: true };
+  }
+
+  /**
+   * The confirmation `commitSeal` (`committed` false) or `finalizeSeal` (true) acts on, once the store's settings are
+   * read again and equal `checked`: null when it does not match (the seal is dropped and written, `seal_commit_mismatch`
+   * or `config_changed`).
+   */
+  private async heldSeal(dbAt: string | null, checked: unknown, store: FollowStore, committed: boolean): Promise<ConfirmedSeal | null> {
+    // The settings the store holds now, against the ones the serving process's last read compared with the
+    // database's: a write since (through the owner socket, which reaches this child as no event, or an apply) refuses.
+    const now = await configHeld(store, (error) => this.o.onRustError?.('reconcile', error)).catch((): null => null); // silent-read-ok: an unreadable store refuses the commit; a native error is reported first
+    this.readForeign();
+    const held = this.confirmedPending;
+    if (!held || held.seal !== this.pendingSeal || held.seal.db_at !== dbAt || (held.committed === true) !== committed) {
+      if (this.pendingSeal || held) { this.changes++; this.dropPendingSeal(SEAL_COMMIT_MISMATCH); this.write(true); }
+      return null;
+    }
+    if (!now || !sameHeldConfig(checked, now)) {
+      this.changes++;
+      this.dropPendingSeal(SEAL_CONFIG_CHANGED);
+      this.write(true);
+      return null;
+    }
+    return held;
   }
 
   /** A seal refused (or a commit that does not match): dropped, a new continuity drawn, the obligation kept, the reason shown. */

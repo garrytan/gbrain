@@ -111,7 +111,7 @@ async function holdWrite(app: string, key: string): Promise<{ release: () => Pro
   return { sql, release: async () => { release(); await tx; } };
 }
 
-/** The rpc a serving process holds to its follow child: records every call; `onConfirm` runs inside the `confirmSeal` call, `onCommit` inside `commitSeal`. */
+/** The rpc a serving process holds to its follow child: records every call; `onConfirm` runs inside the `confirmSeal` call, `onCommit` inside `commitSeal`; `finalizeSeal` is taken. */
 function fakeRpc(token: string | null, onConfirm?: (args: Record<string, unknown>) => Promise<void>, onCommit?: () => Promise<void>) {
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
   const rpc = (async (method: string, args: Record<string, unknown> = {}) => {
@@ -121,6 +121,7 @@ function fakeRpc(token: string | null, onConfirm?: (args: Record<string, unknown
     if (method === 'state') return { pending_seal: { db_at: token } };
     if (method === 'confirmSeal') await onConfirm?.(args);
     if (method === 'commitSeal') { await onCommit?.(); return { confirmed: true }; }
+    if (method === 'finalizeSeal') return { confirmed: true };
     return {};
   }) as never;
   return { calls, rpc };
@@ -465,7 +466,7 @@ d('the seal change token on Postgres', () => {
       test('control: the same write with no settings difference keeps the commit (no revoke)', async () => {
         const { basis, outcome, calls } = await confirmOver("UPDATE config SET value = 'alice' WHERE key = 'access.owner_member'");
         expect(await configDigestNow()).toEqual(copy!); // a write ran, and the settings still match the copy
-        expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
+        expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal', 'finalizeSeal']);
         expect(outcome).toEqual({ doubt: null, basis });
       }, 60_000);
     });
@@ -491,7 +492,7 @@ d('the seal change token on Postgres', () => {
         let settled = 0;
         const d = { ...deps(), rpc, settle: async () => { settled++; await copyNow(); } }; // the follower catches the copy up
         expect(await confirmSeal(d)).toEqual({ doubt: null, basis });
-        expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
+        expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal', 'finalizeSeal']);
         expect(calls[1]!.args).toEqual({ db_at: basis, ok: true, reason: null });
         expect(settled).toBe(1);
       }, 60_000);
@@ -528,11 +529,12 @@ d('the seal change token on Postgres', () => {
     expect(await quietSince(deps(), token)).toEqual({ ok: true });
     const { calls, rpc } = fakeRpc(token);
     await confirmSeal({ ...deps(), rpc });
-    // The commit is sent only after the second read was quiet too.
-    expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
+    // The commit is sent only after the second read was quiet too, the finalize only after the settings read after it.
+    expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal', 'finalizeSeal']);
     expect(calls[1]!.args).toEqual({ db_at: token, ok: true, reason: null });
     // The commit hands back the store settings digest the second read compared (the copy mirrors Postgres here).
     expect(calls[2]!.args).toEqual({ db_at: token, held: (await configDigestNow()).held });
+    expect(calls[3]!.args).toEqual({ db_at: token, held: (await configDigestNow()).held });
   }, 60_000);
 
   test('a commit the child does not acknowledge is revoked (seal_commit_unacknowledged): a lost answer does not prove it was not applied', async () => {

@@ -46,12 +46,14 @@
  *    `track_counts = off` in its own session is not detectable.
  * Confirming takes two messages. After the first read the child takes the confirmation but stays invalid
  * (`seal_confirm_pending`, no continuity, its own full obligation kept). The check is then read once more: quiet, the
- * serving process sends `commitSeal` and only that makes the child valid; a write that began in between makes it send
- * `revokeSeal` instead, which invalidates the watermark again with a full obligation (follow-child.ts). A commit that
- * was sent but not acknowledged is revoked (`seal_commit_unacknowledged`); a commit the child cannot match to the
- * confirmation it holds drops the seal (`seal_commit_mismatch`). After a commit the child took, the settings are
- * compared once more in a fresh snapshot (`settingsMovedSince`), since a setting committed between the second read and
- * the commit is in neither read; a difference or a failed read revokes the committed seal.
+ * serving process sends `commitSeal`; a write that began in between makes it send `revokeSeal` instead, which
+ * invalidates the watermark again with a full obligation (follow-child.ts). A commit that was sent but not acknowledged
+ * is revoked (`seal_commit_unacknowledged`); a commit the child cannot match to the confirmation it holds drops the seal
+ * (`seal_commit_mismatch`). After a commit the child took, the settings are compared once more in a fresh snapshot
+ * (`settingsMovedSince`), since a setting committed between the second read and the commit is in neither read; a
+ * difference or a failed read revokes the committed seal. The commit itself still leaves the child invalid: only
+ * `finalizeSeal`, sent once that settings read matched, makes it valid, so a serving process that dies during the read
+ * leaves no valid watermark. A finalize sent but not acknowledged is revoked (`seal_finalize_unacknowledged`).
  * The `config` counter is not counted (`SEAL_BOOKKEEPING_RELATIONS`: every session writes its own notes there), but `config`
  * also holds real settings (the access settings, for one). So the last check at close and at the next start compares every
  * `config` row of the database, read in a snapshot opened after the check's activity read (a setting committed by a connection
@@ -116,6 +118,8 @@ export interface SealDeps {
 export const SEAL_CONFIRM_UNACKNOWLEDGED = 'seal_confirm_unacknowledged';
 /** A commit the child may have applied (it was sent) but did not acknowledge: revoked, named by this reason. */
 export const SEAL_COMMIT_UNACKNOWLEDGED = 'seal_commit_unacknowledged';
+/** A finalize the child may have applied (it was sent) but did not acknowledge: revoked, named by this reason. */
+export const SEAL_FINALIZE_UNACKNOWLEDGED = 'seal_finalize_unacknowledged';
 /** The sealing process's own connections could not be proven: its pool reports no backend pids, or a proven connection closed during the read. */
 export const OWN_BACKENDS_UNPROVEN = 'own_backends_unproven';
 /** A close with no verified point (no full pass restored the watermark and no carried seal was committed): no seal. */
@@ -588,10 +592,18 @@ export async function confirmSeal(d: SealDeps): Promise<SealConfirmOutcome> {
     return revoke(d, SEAL_COMMIT_UNACKNOWLEDGED); // a lost answer does not prove the child did not apply it
   }
   if (committed?.confirmed !== true) return SETTLED; // refused: the child dropped the seal and kept its own obligation
-  // A setting committed after the second read and before the commit is in neither read: check once more, now committed.
+  // A setting committed after the second read and before the commit is in neither read: check once more. The child
+  // holds the commit invalid until `finalizeSeal`, so a process that dies before this read ends leaves nothing valid.
   const moved = await settingsMovedSince(d);
-  if (moved !== null) return revoke(d, moved);
-  // Committed: the child is valid from the carried token, which is the previous session's own basis.
+  if ('reason' in moved) return revoke(d, moved.reason);
+  let finalized: { confirmed?: unknown } | null | undefined;
+  try {
+    finalized = await d.rpc<{ confirmed?: unknown }>('finalizeSeal', { db_at: pending.db_at ?? null, held: moved.held }, 10_000);
+  } catch {
+    return revoke(d, SEAL_FINALIZE_UNACKNOWLEDGED); // a lost answer does not prove the child did not apply it
+  }
+  if (finalized?.confirmed !== true) return SETTLED; // refused: the child dropped the seal and kept its own obligation
+  // Finalized: the child is valid from the carried token, which is the previous session's own basis.
   return { doubt: null, basis: pending.db_at ?? null };
 }
 
@@ -601,15 +613,16 @@ export async function confirmSeal(d: SealDeps): Promise<SealConfirmOutcome> {
  * the commit is in neither of the checks' reads, and the child's commit re-read compares the store only with what that
  * read saw, not with the database. A difference that is still there after one settle (this process's own setting
  * write the follower had not yet sent) returns `config_differs`; a read that fails or times out returns its reason. The
- * caller revokes on either, so the watermark goes invalid with a full obligation. `null`: the settings match.
+ * caller revokes on either, so the watermark goes invalid with a full obligation. `held`: the settings match, and this
+ * is the store digest the read compared (the finalize hands it back to the child).
  */
-async function settingsMovedSince(d: SealDeps): Promise<string | null> {
-  const once = (): Promise<string | null> => bounded(
-    copyConfigDigest(d).then((copy) => configDiffersAfter(d, copy)).then((differs) => (differs ? CONFIG_DIFFERS : null), (error: unknown) => failedReason(error)),
-    'read_timeout',
+async function settingsMovedSince(d: SealDeps): Promise<{ reason: string } | { held: HeldConfig }> {
+  const once = (): Promise<{ reason: string } | { held: HeldConfig }> => bounded(
+    copyConfigDigest(d).then(async (copy) => (await configDiffersAfter(d, copy) ? { reason: CONFIG_DIFFERS } : { held: copy.held! }), (error: unknown) => ({ reason: failedReason(error) })),
+    { reason: 'read_timeout' },
   );
   const moved = await once();
-  return moved !== CONFIG_DIFFERS || !d.settle ? moved : d.settle().then(once);
+  return !('reason' in moved) || moved.reason !== CONFIG_DIFFERS || !d.settle ? moved : d.settle().then(once);
 }
 
 /**

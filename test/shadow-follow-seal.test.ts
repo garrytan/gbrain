@@ -109,7 +109,8 @@ describe('a sealed close', () => {
     // Two phases: the confirmation is held invalid until the commit the serving process sends after its second read.
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, invalidated_reason: 'seal_confirm_pending', confirmed: true });
     expect(await s.ask<State>('state')).toMatchObject({ valid: false, continuity: null, pending_seal: { db_at: 'mark-1' } });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: true }); // committed, still invalid until the finalize
+    expect(await s.ask('finalizeSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
     expect(await s.ask<State>('state')).toMatchObject({ valid: true, continuity, pending_seal: null });
     expect(sealShown(dir)).toMatchObject({ outcome: 'confirmed', reason: null });
   });
@@ -119,7 +120,8 @@ describe('a sealed close', () => {
     const { dir } = await sealed({ beforeSeal: (_s, d) => { appendPass(d, { id: 'p-1', kind: 'full', started_at: '2026-01-01T00:01:30.000Z', finished_at: finished, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0 }); } });
     const s = next(dir);
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: true }); // committed, still invalid until the finalize
+    expect(await s.ask('finalizeSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
     expect(readPasses(dir).map((p) => p.id)).toEqual(['p-1']);
     // Criterion 1's 24 h rule reads this time: carrying a seal over does not make the last pass any newer.
     expect(buildFollowStatus(dir, STATE, new Date('2026-01-03T00:00:00.000Z')).reconcile).toMatchObject({ consecutive_clean_full_passes: 1, last_clean_full_pass_at: finished });
@@ -129,7 +131,8 @@ describe('a sealed close', () => {
     const { dir } = await sealed({ beforeSeal: (s) => { s.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags' }); } });
     const s = next(dir);
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty', confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: true }); // committed, still invalid until the finalize
+    expect(await s.ask('finalizeSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty', confirmed: true });
     expect(await s.ask('watermark', { valid: true, since: 6_000, relations: ['tags'] })).toMatchObject({ valid: true });
   });
 
@@ -139,7 +142,8 @@ describe('a sealed close', () => {
     expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
     const s = next(dir);
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ confirmed: true });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: true }); // committed, still invalid until the finalize
+    expect(await s.ask('finalizeSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: true });
     expect(readFollowerFile(dir)!.lag.epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(0); // not settled yet
     expect(await s.ask('watermark', { valid: true, since: 6_000, relations: ['tags'] })).toMatchObject({ valid: true });
     const lag = readFollowerFile(dir)!.lag.epoch;
@@ -779,7 +783,8 @@ describe('revokeSeal: the serving process saw a writer after it confirmed the se
     const { dir, continuity } = await sealed();
     const s = next(dir);
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: true }); // committed, still invalid until the finalize
+    expect(await s.ask('finalizeSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
     expect(await s.ask('revokeSeal', { reason: 'other_writer_open' })).toMatchObject({ valid: false });
     const st = await s.ask<State>('state');
     expect(st).toMatchObject({ valid: false, pending_seal: null });
@@ -945,7 +950,8 @@ describe('commitSeal: the child is valid only after the commit that follows the 
     await held();
     s.child.tick(); // the heartbeat: a forced write
     await held();
-    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: true }); // committed, still invalid until the finalize
+    expect(await s.ask('finalizeSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
     expect(readFollowerFile(dir)!.watermark.valid).toBe(true); // written at once
     expect(await s.ask<State>('state')).toMatchObject({ valid: true, continuity, pending_seal: null });
     expect(sealShown(dir)).toMatchObject({ outcome: 'confirmed', reason: null });
@@ -1033,13 +1039,65 @@ describe('commitSeal: the child is valid only after the commit that follows the 
     expect(readFileSync(join(dir, FOREIGN), 'utf8')).toContain('seal_revoked:seal_commit_unacknowledged');
   });
 
+  /**
+   * Regression it catches: the commit made the child valid and wrote that to disk before the serving process read the
+   * settings once more after it. A serving process that died in between left a valid watermark the next swap check
+   * read, with no revoke ever sent for a setting written in that window.
+   */
+  test('over the real child: a serving process that dies after the commit, before its settings read ends, leaves no valid watermark on disk', async () => {
+    const { dir, s } = await takenOver();
+    const calls: string[] = [];
+    let dead = false;
+    let committed!: () => void;
+    const atCommit = new Promise<void>((resolve) => { committed = resolve; });
+    const rpc: Rpc = async (method, args) => {
+      if (dead) return new Promise<never>(() => {}); // the process is gone: no later call reaches the child
+      calls.push(method);
+      const value = await s.ask(method, args ?? {});
+      if (method === 'commitSeal') { dead = true; committed(); }
+      return value;
+    };
+    void confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never);
+    await atCommit;
+    expect(calls).toEqual(['state', 'confirmSeal', 'commitSeal']);
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: false });
+    expect(buildFollowStatus(dir, STATE, new Date(5_000)).follower.coverage_watermark.valid).toBe(false);
+    expect((await s.ask<State>('state')).valid).toBe(false);
+  });
+
+  test('over the real child: a finalize the child applied but whose answer was lost is revoked (seal_finalize_unacknowledged), and the child does not stay valid', async () => {
+    const { dir, s } = await takenOver();
+    const calls: string[] = [];
+    const rpc: Rpc = async (method, args) => {
+      calls.push(method);
+      const value = await s.ask(method, args ?? {});
+      if (method === 'finalizeSeal') throw new Error('timeout'); // applied in the child; the answer never came back
+      return value;
+    };
+    expect(await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never)).toEqual({ doubt: null });
+    expect(calls).toEqual(['state', 'confirmSeal', 'commitSeal', 'finalizeSeal', 'revokeSeal']);
+    expect((await s.ask<State>('state')).valid).toBe(false);
+    expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'seal_finalize_unacknowledged' });
+  });
+
+  test('a finalize with no commit taken, or a second commit, drops the seal (seal_commit_mismatch)', async () => {
+    for (const step of ['finalize first', 'commit twice'] as const) {
+      const { dir, s } = await takenOver();
+      expect(await s.ask('confirmSeal', { db_at: mark, ok: true })).toMatchObject({ confirmed: true });
+      if (step === 'commit twice') expect(await s.ask('commitSeal', { db_at: mark, held: NO_HELD })).toMatchObject({ confirmed: true });
+      expect(await s.ask(step === 'commit twice' ? 'commitSeal' : 'finalizeSeal', { db_at: mark, held: NO_HELD })).toMatchObject({ valid: false, confirmed: false });
+      expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'seal_commit_mismatch' });
+      expect(readFollowerFile(dir)!.watermark.valid).toBe(false);
+    }
+  });
+
   test('over the real child: both reads quiet and the commit acknowledged leaves it valid, with nothing in doubt', async () => {
     const { dir, s } = await takenOver();
     const calls: string[] = [];
     const rpc: Rpc = async (method, args) => { calls.push(method); return s.ask(method, args ?? {}); };
     // Committed: the carried token is handed back as the session's verified point (what its close may seal with).
     expect(await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpc as never } as never)).toEqual({ doubt: null, basis: mark });
-    expect(calls).toEqual(['state', 'confirmSeal', 'commitSeal']);
+    expect(calls).toEqual(['state', 'confirmSeal', 'commitSeal', 'finalizeSeal']);
     expect((await s.ask<State>('state')).valid).toBe(true);
     expect(sealShown(dir)).toMatchObject({ outcome: 'confirmed', reason: null });
   });
@@ -1246,7 +1304,8 @@ describe('the settings check compares the settings the store holds', () => {
 
     test('control: with no write in between the commit is taken', async () => {
       const { dir, s, held } = await pendingOver({ 'access.owner_member': 'alice' });
-      expect(await s.ask('commitSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: true, confirmed: true });
+      expect(await s.ask('commitSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: false, confirmed: true }); // committed, still invalid until the finalize
+    expect(await s.ask('finalizeSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: true, confirmed: true });
       expect(sealShown(dir)).toMatchObject({ outcome: 'confirmed', reason: null });
     });
 
@@ -1258,7 +1317,8 @@ describe('the settings check compares the settings the store holds', () => {
         return method === 'state' ? { pending_seal: { db_at: mark } } : method === 'commitSeal' ? { confirmed: committed } : { confirmed: true };
       }) as never;
       expect(await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpcFor(true) })).toEqual({ doubt: null, basis: mark });
-      expect(calls.at(-1)).toEqual(['commitSeal', { db_at: mark, held: heldConfig([]) }]);
+      // The finalize carries the digest the settings read after the commit compared.
+      expect(calls.slice(-2)).toEqual([['commitSeal', { db_at: mark, held: heldConfig([]) }], ['finalizeSeal', { db_at: mark, held: heldConfig([]) }]]);
       calls.length = 0;
       expect(await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpcFor(false) })).toEqual({ doubt: null });
       expect(calls.map(([m]) => m)).toEqual(['state', 'confirmSeal', 'commitSeal']); // refused by the child: its obligation stays, nothing to revoke
