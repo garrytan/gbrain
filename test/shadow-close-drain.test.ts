@@ -12,12 +12,12 @@
  * Regression it catches: a raw write inside the last 2 s of a session is lost to the shadow store at close.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { FollowChild } from '../src/shadow/follow-child.ts';
-import { readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
+import { passesPath, readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { DRAIN_AT_CLOSE_MS, Reconciler } from '../src/shadow/reconcile.ts';
@@ -466,6 +466,26 @@ describe('Reconciler.drainThenStop (no database)', () => {
     expect(runs).toBe(0);
     expect(capRecords(dir).map((p) => p.unreconciled)).toEqual([['timeline_entries']]);
     expect((rec as unknown as { stopped: boolean }).stopped).toBe(true);
+  });
+
+  // The exit_cap record's id is new, so appending it must not read the pass log first: that read grows with the log, and
+  // the close has no time for it. A log that can be appended to but not read (mode 0200) shows whether it was read: a
+  // read throws, and the record is lost.
+  test('the exit_cap record is appended without reading the pass log', async () => {
+    if (process.getuid?.() === 0) return; // root reads a 0200 file, so the check cannot discriminate
+    const dir = mkdtempSync(join(root, 'rec-'));
+    mkdirSync(join(dir, 'reconcile'), { recursive: true });
+    writeFileSync(passesPath(dir), JSON.stringify({ id: 'earlier', kind: 'full' }) + '\n', { mode: 0o600 });
+    chmodSync(passesPath(dir), 0o200);
+    const rec = new Reconciler({ dir, reads, rpc: (async () => ({})) as never });
+    (rec as unknown as { run: Reconciler['run'] }).run = (() => Promise.resolve({})) as never;
+    rec.markDirty('timeline_entries');
+    try {
+      expect(await rec.drainThenStop(0)).toBe(true);
+    } finally {
+      chmodSync(passesPath(dir), 0o600);
+    }
+    expect(capRecords(dir).map((p) => p.unreconciled)).toEqual([['timeline_entries']]);
   });
 
   // `fitReads` (a PGLite close): each read takes 350 ms, the bound is 1 s. The first read starts at 0 and the second at

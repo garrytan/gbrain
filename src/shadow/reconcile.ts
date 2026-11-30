@@ -314,11 +314,12 @@ export class Reconciler {
    * The line the close leaves when its drain hit the bound: a dirty pass with `error: 'exit_cap'` that names the relations
    * still owed (`unreconciled`). The same record PR 10623's `drainDirty` writes: same fields, same order, same values.
    * Only the relations this close took from the dirty set are named; a dirty pass already running (its set empty) is not.
+   * Its id is new, so the pass log is not read to check it (`fresh`): that read grows with the log and the close has no time for it.
    */
   private recordExitCap(relations: string[]): void {
     const at = new Date().toISOString();
     const rec: PassRecord = { id: `pass-${at.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind: 'dirty', started_at: at, finished_at: at, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'exit_cap', unreconciled: relations };
-    try { appendPass(this.o.dir, rec); } catch { /* a full disk loses the record; the next session's full obligation repairs the relation anyway */ } // silent-read-ok: the record only names the relations; the obligation the child keeps is what makes the next session repair them
+    try { appendPass(this.o.dir, rec, { fresh: true }); } catch { /* a full disk loses the record; the next session's full obligation repairs the relation anyway */ } // silent-read-ok: the record only names the relations; the obligation the child keeps is what makes the next session repair them
   }
 
   stop(): void {
