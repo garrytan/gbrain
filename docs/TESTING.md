@@ -704,7 +704,7 @@ evidence for a change before it merges. `test.yml`'s security matrix,
 ### Keeping CI partitions balanced
 
 Required CI runs 46 weighted unit workers, four serial workers with bounded
-per-file pools, and up to eight selected E2E workers. E2E selection and exclusions
+per-file pools, and up to 20 selected E2E workers (`MAX_E2E_WORKERS` in `scripts/e2e-matrix.ts`). E2E selection and exclusions
 run once before setup; the resulting file lists are frozen and executed against
 separate Postgres services. An explicit empty selection launches no tests;
 selection errors, failed workers, cancellations, and unexpected skips fail the
