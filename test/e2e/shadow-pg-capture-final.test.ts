@@ -27,6 +27,12 @@ import { createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { CAPTURE_FUNCTION, CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_LOST, CAPTURE_STATE, CAPTURE_TRIGGERS, captureIntact, installCaptureHooks, removeCaptureHooks, scrubCapturedPages } from '../../src/shadow/capture-hooks.ts';
 import { captureReader, closeCaptureReader, closeCaptureReaders, type CaptureJob, type CaptureReads } from '../../src/shadow/pg-capture.ts';
 import { runEngineShadow } from '../../src/commands/engine-shadow.ts';
+import { deleteSourceRow } from '../../src/core/source-delete.ts';
+import { runManagedSourceLifecycle } from '../../src/core/persistence/source-lifecycle.ts';
+import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
+import { claimWorktree } from '../../src/core/persistence/ownership.ts';
+import { join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { operations } from '../../src/core/operations.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { beliefBrain, beliefPage } from '../helpers/belief-ledger.ts';
@@ -364,6 +370,79 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
       gate.resolve();
       await other.end({ timeout: 5 });
       await closeCaptureReaders();
+      await removeCaptureHooks(e, d);
+    }
+  }, 120_000);
+  const imagesHolding = async (e: PostgresEngine, text: string): Promise<number> =>
+    Number((await e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM ${CAPTURE_IMAGES} WHERE old::text LIKE $1 OR n::text LIKE $1`, [`%${text}%`]))[0]!.n);
+
+  test('a purge under search_path "tenant, public" in a schema with no capture leaves public\'s capture untouched (p4 outside-voice#1)', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    const d = dir();
+    await installCaptureHooks(e, d);
+    const tenant = `pgfin_tenant_${process.pid}`;
+    const sql = postgres(urlOf(e), { max: 1, onnotice: () => undefined });
+    try {
+      await e.putPage(SLUG, page('public body'));
+      await e.putPage(SLUG, page('public body, edited'));
+      const [img] = await e.executeRaw<{ key: string; n: number }>(`SELECT min(key) AS key, count(*)::int AS n FROM ${CAPTURE_IMAGES} WHERE rel = 'pages'`);
+      expect(Number(img!.n)).toBeGreaterThan(0);
+      await sql.unsafe(`CREATE SCHEMA IF NOT EXISTS ${tenant}`);
+      await sql.unsafe(`SET search_path = ${tenant}, public`);
+      const tenantEngine = { executeRaw: (q: string, params?: unknown[]) => sql.unsafe(q, params as never[]) } as never;
+      // The tenant brain purges its page with the same id: public's images of that id are another brain's.
+      await scrubCapturedPages(tenantEngine, 'default', [], [Number(img!.key)]);
+      const [after] = await e.executeRaw<{ n: number; g: number }>(`SELECT (SELECT count(*)::int FROM ${CAPTURE_IMAGES} WHERE rel = 'pages') AS n, (SELECT count(*)::int FROM ${CAPTURE_GAPS} WHERE code = 'purged') AS g`);
+      expect({ images: Number(after!.n), purgedGaps: Number(after!.g) }).toEqual({ images: Number(img!.n), purgedGaps: 0 });
+    } finally {
+      await sql.unsafe(`DROP SCHEMA IF EXISTS ${tenant} CASCADE`).catch(() => undefined);
+      await sql.end({ timeout: 5 });
+      await removeCaptureHooks(e, d);
+    }
+  }, 120_000);
+
+  test('deleting a source leaves no capture copy of its pages\' bodies (p4 outside-voice#4)', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    const d = dir();
+    await installCaptureHooks(e, d);
+    const src = `capsrc${process.pid}`;
+    const secret = `Vault phrase ${Math.floor(1e5 + Math.random() * 9e5)} of a removed source`;
+    try {
+      await e.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [src]);
+      await e.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth) VALUES($1,'notes/secret','note','Secret',$2)`, [src, secret]);
+      expect(await deleteSourceRow(e, src)).toBe(true);
+      expect(await imagesHolding(e, secret)).toBe(0);
+    } finally {
+      await e.executeRaw('DELETE FROM sources WHERE id = $1', [src]).catch(() => undefined);
+      await removeCaptureHooks(e, d);
+    }
+  }, 120_000);
+
+  test('a managed source purge leaves no capture copy of its pages\' bodies (p4 outside-voice#4)', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    const src = `capret${process.pid}`;
+    const secret = `Vault phrase ${Math.floor(1e5 + Math.random() * 9e5)} of a purged source`;
+    const home = dir();
+    const d = dir();
+    try {
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        await registerLocalWriter(e, 'cli');
+        const root = join(home, src); mkdirSync(root);
+        writeFileSync(join(root, 'example.md'), '---\ntitle: Example\ntype: note\n---\n\nCanonical\n');
+        await e.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [src, root]);
+        await claimWorktree(e, src, root);
+        await e.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth) VALUES($1,'notes/secret','note','Secret',$2)`, [src, secret]);
+        await e.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        await installCaptureHooks(e, d);
+        await runManagedSourceLifecycle(e, { operation: 'archive', sourceId: src });
+        expect(await runManagedSourceLifecycle(e, { operation: 'purge', sourceId: src, confirmDestructive: true })).toMatchObject({ state: 'committed', operation: 'purge' });
+        expect(await imagesHolding(e, secret)).toBe(0);
+      });
+    } finally {
+      await e.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1').catch(() => undefined);
       await removeCaptureHooks(e, d);
     }
   }, 120_000);
