@@ -121,7 +121,7 @@ describe('gbrain init on a new brain: setup migrations and the first-run memory 
   test('a database URL in the brain home .env does not redirect the migrations either', async () => {
     const b = box();
     mkdirSync(join(b.home, '.gbrain'), { recursive: true });
-    writeFileSync(join(b.home, '.gbrain', '.env'), 'GBRAIN_DATABASE_URL=postgresql://gbrain:gbrain@127.0.0.1:1/not_this_brain\n');
+    writeFileSync(join(b.home, '.gbrain', '.env'), 'GBRAIN_DATABASE_URL=postgresql://gbrain:gbrain@127.0.0.1:1/not_this_brain\nGBRAIN_JOB_CHILD_CLI=' + join(b.root, 'not-gbrain') + '\n');
     const r = await init(b, ['--json']);
     expect(r.exitCode, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout).first_value.setup_migrations).toMatchObject({ pending: [] });

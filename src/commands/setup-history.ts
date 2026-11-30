@@ -185,7 +185,7 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
       const query = questions.find(q => q.query)?.query;
       if (query && o.status !== 'accepted' && importedSlugs.size && importSource) o.recall = recallCheck(ctx.launcher, query, importSource, importedSlugs, deadline);
       const verified = o.recall?.status === 'passed';
-      o.card = verified || !questions.length ? card.doc : { ...card.doc, questions: [] };
+      o.card = verified || !questions.length ? card.doc : { ...card.doc, questions: [], lines: lines.slice(0, 1) };
       o.lines.unshift(...(!o.recall ? (questions.length ? lines.slice(0, 1) : lines) : verified
         ? [lines[0]!, 'Recall check: passed: ' + shellQuote(['gbrain', 'search', '--match', 'keyword', query!]) + ' returned ' + o.recall.slug + ', a session from this import.', ...lines.slice(1)]
         : [lines[0]!, 'Recall check: ' + shellQuote(['gbrain', 'search', '--match', 'keyword', query!]) + (o.recall.status === 'failed' ? ' failed' : ' returned none of the imported sessions')

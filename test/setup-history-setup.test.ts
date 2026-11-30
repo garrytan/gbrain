@@ -333,13 +333,13 @@ describe('the history readout claims recall only after an imported session comes
     const o = (await run({ RUN: imported('imported'), CARD: JSON.stringify(card), QUERY: '[]' }))!;
     expect(o.recall).toBeUndefined();
     expect(o.lines).toEqual(['Your brain now knows: 2 conversations [measured].']);
-    expect((o.card as { questions: unknown[] }).questions).toEqual([]);
+    expect(o.card).toMatchObject({ questions: [], lines: ['Your brain now knows: 2 conversations [measured].'] });
   });
 
   test('a failed or empty recall check leaves no question in the JSON card either', async () => {
     const o = (await run({ RUN: imported('imported'), CARD, QUERY: JSON.stringify([{ slug: 'notes/other' }]) }))!;
     expect(o.recall).toMatchObject({ status: 'not_found' });
-    expect((o.card as { questions: unknown[] }).questions).toEqual([]);
+    expect(o.card).toMatchObject({ questions: [], lines: ['Your brain now knows: 2 conversations [measured].'] });
   });
 
   test('an accepted import is reported as pending and recall is not checked', async () => {
