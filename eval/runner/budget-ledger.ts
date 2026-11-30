@@ -1587,13 +1587,21 @@ export interface PaidRequestGuard {
 const baseFetch = globalThis.fetch;
 let active: { handle: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> } | null = null;
 /**
- * The init of the request a guard is sending right now. A fetch wrapper installed after this module (a timing
- * clock, say) wraps the delegate, so a guard installed later sends through that wrapper and the wrapper calls the
- * delegate again; the request the guard already priced goes straight out instead of looping back into the guard.
+ * The request a guard is sending right now. A fetch wrapper installed after this module (a timing clock, say) wraps
+ * the delegate, so a guard installed later sends through that wrapper and the wrapper calls the delegate again; the
+ * request the guard priced goes straight out once instead of looping back into the guard, and any second send of it
+ * (a wrapper's retry) goes through the guard again. Such a wrapper sits inside the guard: it sees a request only
+ * after the guard priced and reserved it, and never sees a refusal, so refusal watchers and host filters are
+ * installed after the guard.
  */
-const forwarding = new AsyncLocalStorage<RequestInit>();
+const forwarding = new AsyncLocalStorage<{ init: RequestInit; sent: boolean }>();
 const delegatingFetch = Object.assign(
-  (input: RequestInfo | URL, init?: RequestInit) => (active && !(init && forwarding.getStore() === init) ? active.handle(input, init) : baseFetch(input, init)),
+  (input: RequestInfo | URL, init?: RequestInit) => {
+    const sending = forwarding.getStore();
+    if (active && !(init && sending?.init === init && !sending.sent)) return active.handle(input, init);
+    if (sending) sending.sent = true;
+    return baseFetch(input, init);
+  },
   { preconnect: baseFetch.preconnect?.bind(baseFetch) },
 ) as typeof fetch;
 globalThis.fetch = delegatingFetch;
@@ -1634,7 +1642,7 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
   if (active) throw new Error('a paid-request guard is already installed in this process');
   const previous = globalThis.fetch;
   const send = options.fetchImpl ?? (previous === delegatingFetch ? baseFetch : previous);
-  const forward = (input: RequestInfo | URL, init: RequestInit) => forwarding.run(init, () => send(input, init));
+  const forward = (input: RequestInfo | URL, init: RequestInit) => forwarding.run({ init, sent: false }, () => send(input, init));
   const state: { exhausted: boolean; unpriced: string | null } = { exhausted: false, unpriced: null };
   const refuseAfterUnpriced = () => { if (state.unpriced) throw new BudgetExceededError(`refused before sending: an earlier response in this run reported usage the ledger cannot price (${state.unpriced})`); };
   /** Usage the ledger cannot price: every later paid request here is refused, and the run is closed so no process reserves against it again. */

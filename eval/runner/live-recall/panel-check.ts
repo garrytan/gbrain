@@ -15,7 +15,8 @@
  * Everything item-level stays in --out, which only its owner can read: items.local.json, the vote log and
  * panel-check.local.json (pilot.local.json for a pilot). What may leave the machine is summary.json (pilot-summary.json
  * for a pilot), which it also prints: the check's counts, kappa and interval, counts per class and per answering model,
- * failed votes and the voters' token usage. A keyless run adds `.keyless` before each file's extension.
+ * failed votes and the voters' token usage. The paid window's spending limit, the ledger's spend and the check's
+ * disclosure line stay in the .local.json reports. A keyless run adds `.keyless` before each file's extension.
  */
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -127,13 +128,13 @@ export async function main(argv: string[]) {
     const status = ledgerStatus({ ledgerPath: r.ledgerPath, runId: r.runId });
     const failedVotes = Object.fromEntries(panel.voters.map(m => [m.model, panel.labels.filter(l => l.votes.find(v => v.model === m.model)?.label == null).length]));
     const base = {
-      preregistration: PREREGISTRATION, attestation: r.attestation, window: r.window, keyless: r.upstream !== null, judge: PANEL_JUDGE, voters: panel.voters.map(m => m.model), seed: SEED,
+      preregistration: PREREGISTRATION, attestation: r.attestation, window: r.window && { unit: r.window.unit }, keyless: r.upstream !== null, judge: PANEL_JUDGE, voters: panel.voters.map(m => m.model), seed: SEED,
       eligible: drawn.eligible, items: items.length, failed_votes: failedVotes, votes_sent_this_run: r.sent(),
       usage: usageByVoter(join(out, r.upstream === null ? 'votes.jsonl' : 'votes.keyless.jsonl')),
-      ledger: { run_committed_usd: status.run?.committed_usd ?? null, ledger_committed_usd: status.totals.committed_usd },
     };
+    const spend = { window: r.window, ledger: { run_committed_usd: status.run?.committed_usd ?? null, ledger_committed_usd: status.totals.committed_usd } };
     if (pilot !== undefined) {
-      local(join(out, `pilot${r.suffix}.local.json`), { ...base, errors: panel.labels.flatMap(l => l.votes.filter(v => v.error).map(v => ({ id: l.id, model: v.model, error: v.error }))) });
+      local(join(out, `pilot${r.suffix}.local.json`), { ...base, ...spend, errors: panel.labels.flatMap(l => l.votes.filter(v => v.error).map(v => ({ id: l.id, model: v.model, error: v.error }))) });
       writeFileSync(join(out, `pilot-summary${r.suffix}.json`), JSON.stringify(base, null, 1) + '\n');
       console.log(JSON.stringify(base));
       if (Object.values(failedVotes).some(n => n > 0)) process.exitCode = 7;
@@ -149,8 +150,9 @@ export async function main(argv: string[]) {
       return [model, { n: k.n, kappa: k.kappa, ci95: k.ci95, counts: k.counts, refusal: k.refusal }];
     }));
     const agreement = Object.fromEntries(TASK.labels.flatMap(p => TASK.labels.map(j => [`panel_${p}__judge_${j}`, counted.filter(l => l.label === p && verdicts.get(l.id) === j).length])));
-    const summary = { ...base, check: { ...check, kappa: { n: check.kappa.n, kappa: check.kappa.kappa, ci95: check.kappa.ci95, po: check.kappa.po, counts: check.kappa.counts, refusal: check.kappa.refusal } }, agreement, per_answering_model: perModel };
-    local(join(out, `panel-check${r.suffix}.local.json`), { ...summary, task: TASK, labels: panel.labels.map(l => ({ id: l.id, answered_by: answeredBy.get(l.id), label: l.label, judge: verdicts.get(l.id), votes: l.votes })) });
+    const { disclosure, ...published } = check;
+    const summary = { ...base, check: { ...published, kappa: { n: check.kappa.n, kappa: check.kappa.kappa, ci95: check.kappa.ci95, po: check.kappa.po, counts: check.kappa.counts, refusal: check.kappa.refusal } }, agreement, per_answering_model: perModel };
+    local(join(out, `panel-check${r.suffix}.local.json`), { ...summary, ...spend, check: { ...summary.check, disclosure }, task: TASK, labels: panel.labels.map(l => ({ id: l.id, answered_by: answeredBy.get(l.id), label: l.label, judge: verdicts.get(l.id), votes: l.votes })) });
     writeFileSync(join(out, `summary${r.suffix}.json`), JSON.stringify(summary, null, 1) + '\n');
     console.log(JSON.stringify(summary));
     if (!check.passes) process.exitCode = 7;

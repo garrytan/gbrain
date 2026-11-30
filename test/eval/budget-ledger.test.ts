@@ -481,6 +481,26 @@ describe('a fetch wrapper installed before the guard', () => {
     expect(read(path).entries.map(e => e.status)).toEqual(['reconciled']);
     expect(side).toBeInstanceOf(BudgetExceededError);
   });
+
+  test('a second send of the same request through the wrapper, such as a retry, goes through the guard again', async () => {
+    const path = ledgerPath();
+    let hits = 0;
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => (++hits === 1 ? new Response('busy', { status: 503 }) : Response.json({ ok: true })) });
+    const prev = globalThis.fetch;
+    const inits: unknown[] = [];
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      inits.push(init);
+      const first = await prev(input, init);
+      return first.status === 503 ? prev(input, init) : first;
+    }, { preconnect: prev.preconnect }) as typeof fetch;
+    const run = BudgetRun.open({ runner: 'test', budgetUsd: 1, ledgerPath: path });
+    const guard = installPaidRequestGuard(run);
+    try { expect(await (await fetch(`http://127.0.0.1:${server.port}/v1/x`)).json()).toEqual({ ok: true }); }
+    finally { guard.uninstall(); globalThis.fetch = prev; server.stop(true); }
+    expect(hits).toBe(2);
+    expect(inits).toHaveLength(2);
+    expect(inits[1]).not.toBe(inits[0]);
+  });
 });
 
 describe('provider SDKs that capture fetch', () => {

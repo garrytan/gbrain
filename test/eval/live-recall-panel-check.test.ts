@@ -112,7 +112,8 @@ describe('labelling', () => {
       expect(new Set(up.seen.map(s => `${s.path} ${s.model}`))).toEqual(new Set(['/v1beta/openai/chat/completions gemini-4-neon', '/v1beta/openai/chat/completions gemini-4-carbon', '/v1/messages claude-opus-5-5']));
       const text = readFileSync(join(out, 'summary.keyless.json'), 'utf8') + readFileSync(join(out, 'pilot-summary.keyless.json'), 'utf8');
       for (const item of drawn.items) for (const part of [item.question, item.answer]) expect(text).not.toContain(part);
-      expect(text).not.toMatch(/"id"/);
+      expect(text).not.toMatch(/"id"|_usd|"ledger"|"disclosure"/);
+      expect(Object.keys(JSON.parse(readFileSync(join(out, 'panel-check.keyless.local.json'), 'utf8')))).toEqual(expect.arrayContaining(['ledger', 'window']));
       expect(statSync(out).mode & 0o777).toBe(0o700);
       for (const f of readdirSync(out).filter(f => f.includes('.local.') || f.startsWith('votes'))) expect(statSync(join(out, f)).mode & 0o777).toBe(0o600);
     } finally { up.stop(); }
