@@ -24,6 +24,8 @@
 - A remote call on a served Rust brain that carries no member claim, or names no source in its grant, now reads nothing and gets the answer for a scope with no readable source. The "no readable source" notice is no longer hidden from it.
 - A remote read on a served Rust brain now reads the sources the caller named that are in its grant, instead of the whole grant. An empty source list reads nothing.
 - A remote read by page id on a served Rust brain is refused for a page outside the caller's sources, even when the page itself is readable.
+- A remote caller bound to one source reads only the core pages of the default source by page id, as in process, and no other default-source page.
+- The private-slug check behind a remote page lookup on a served Rust brain now refuses a list of more than 64 slugs and checks pages in bounded batches, so one call cannot make the brain host build a very large list at once.
 - On a served Rust brain whose operator lets remote callers read private pages, remote reads now show those pages as they do in process.
 
 ### Changed

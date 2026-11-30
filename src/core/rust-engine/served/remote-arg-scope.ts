@@ -56,6 +56,7 @@
  * call paths (a call frame and a call in a transaction the caller holds).
  */
 import { currentMemberClaim } from '../../member-claim.ts';
+import { CORE_MAX_PAGES } from '../../core-memory.ts';
 import { callerIsOwner, isPrivatePageForCaller, resolveExcludePrivatePages, worldOnlyFacts } from '../../search/private-visibility.ts';
 import { phrasePattern } from '../../search/exact-scan.ts';
 import { isScopeSourceConfig } from '../../sources-load.ts';
@@ -95,14 +96,28 @@ function grantedSources(): Grant | null {
 }
 
 /**
- * The sources whose pages a remote caller reads by page id: the claim's grant, plus the default source for a claim with
- * no allowlist (the default core block a bound caller reads in process: core-memory.ts sessionCoreSources). Empty with
- * no claim.
+ * The sources whose core pages a remote caller reads: the claim's grant, plus the default source for a claim with no
+ * allowlist (the default core block a bound caller reads in process: core-memory.ts sessionCoreSources). Empty with no
+ * claim.
  */
-export function pageIdGrant(): Grant {
+function coreGrant(): Grant {
   const grant = grantedSources();
   if (!grant) return new Set();
   return currentMemberClaim()?.allowedSources?.length ? grant : new Set([...grant, 'default']);
+}
+
+/**
+ * The page refs (each with its page id) a remote caller may name by page id: those in the claim's grant, and a page of
+ * the default source outside it only when it is a core page the caller's core block lists (coreGrant). Every other
+ * page, and every page for a call with no claim, is left out.
+ */
+export async function pageIdRefsInGrant<R extends Ref & { id: number | string }>(engine: BrainEngine, refs: readonly R[]): Promise<R[]> {
+  const grant = grantedSources() ?? new Set<string>();
+  const extra = [...coreGrant()].filter(id => !grant.has(id));
+  const asked = refs.filter(r => extra.includes(r.source_id));
+  const core = asked.length === 0 ? new Set<number>()
+    : new Set((await engine.listCorePageRows({ sourceIds: extra, limit: CORE_MAX_PAGES * 4 })).map(r => Number(r.id)));
+  return refs.filter(r => grant.has(r.source_id) || (extra.includes(r.source_id) && core.has(Number(r.id))));
 }
 
 const obj = (given: unknown): Raw => (typeof given === 'object' && given !== null && !Array.isArray(given) ? { ...(given as Raw) } : {});
@@ -160,6 +175,31 @@ const briefOpts = (given: unknown): Raw => {
 
 type Ref = { source_id: string; slug: string };
 const refKey = (r: Ref) => `${r.source_id}\u0000${r.slug}`;
+
+/** At most this many slugs in one private-slug probe, and this many (source, slug) pairs in one page access read. */
+const MAX_PRIVATE_SLUGS = 64;
+const PAIR_BATCH = 1024;
+
+/** The slugs among `slugs` with a page row in one of `sources`, read a batch of pairs at a time; a found slug is not read again. */
+async function slugsWithPages(engine: BrainEngine, sources: readonly string[], slugs: readonly string[]): Promise<Set<string>> {
+  const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
+  const found = new Set<string>();
+  let batch: Ref[] = [];
+  const flush = async () => {
+    const { known } = await remotePageAccess(engine, batch);
+    for (const r of batch) if (known.has(refKey(r))) found.add(r.slug);
+    batch = [];
+  };
+  for (const source_id of sources) {
+    for (const slug of slugs) {
+      if (found.has(slug)) continue;
+      batch.push({ source_id, slug });
+      if (batch.length >= PAIR_BATCH) await flush();
+    }
+  }
+  if (batch.length > 0) await flush();
+  return found;
+}
 
 /** The keys (`refKey`) of the refs among `refs` in a granted source that name a page the caller may read. */
 async function readableRefKeys(engine: BrainEngine, grant: Grant, refs: readonly Ref[]): Promise<Set<string>> {
@@ -320,7 +360,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const s = obj(spec);
     if (grant.size === 0) return empty([]);
     // An empty list reads no source, as in process; only an absent list means the whole core grant.
-    const sourceIds = narrowList(s.sourceIds, pageIdGrant());
+    const sourceIds = narrowList(s.sourceIds, coreGrant());
     if (sourceIds.length === 0) return empty([]);
     // A withdrawn page's stored body is its text before the withdrawal (forget): only the caller's snapshot read applies
     // it (core-memory.ts listCorePages), so the row crosses with no text.
@@ -524,16 +564,20 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // get_page's fuzzy candidates drop the slugs named here (ops/pages.ts dropPrivateSlugs). The scope is narrowed to the
   // grant, and a slug with no page row there is named too, so a slug of another source and a missing slug answer alike
   // (fail closed: the caller drops both); a scope with no granted source names every slug.
+  // In process the list is get_page's few fuzzy candidates; a longer one is refused, and the (source, slug) pairs are
+  // checked a bounded batch at a time, so a wide grant never makes the owner build every pair at once.
   readPrivateOnlySlugs: (engine, grant, [slugs, scope, ...rest]) => {
     const list = strings(slugs);
+    if (list.length > MAX_PRIVATE_SLUGS) {
+      throw refusedForm('readPrivateOnlySlugs', 'The private-slug probe', 'too_many_slugs', `the list names more than ${MAX_PRIVATE_SLUGS} slugs`);
+    }
     const s = narrowSources(obj(scope), grant);
     if (!s) return empty(list);
     const sources = Array.isArray(s.sourceIds) ? (s.sourceIds as string[]) : [s.sourceId as string];
     return { args: [list, s, ...rest], mapAnswer: async (hidden: unknown) => {
-      const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
-      const { known } = await remotePageAccess(engine, sources.flatMap(source_id => list.map(slug => ({ source_id, slug }))));
+      const known = await slugsWithPages(engine, sources, list);
       const named = new Set(strings(hidden));
-      for (const slug of list) if (!sources.some(source_id => known.has(refKey({ source_id, slug })))) named.add(slug);
+      for (const slug of list) if (!known.has(slug)) named.add(slug);
       return list.filter(slug => named.has(slug)).filter((slug, i, all) => all.indexOf(slug) === i);
     } };
   },
