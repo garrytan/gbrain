@@ -2457,8 +2457,12 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   the seed starts from the start), and a progress file with a `seed.json` of another seed and a `store/` beside it is a finished new seed with only the restart left.
   A run that stops anywhere (a crash after any rename, the seed's 30-minute budget, a brain that closes, a failed restart) is finished by the
   same command with the same `--expect` hash: `--plan` prints that hash and says which phase is left. A rerun that only has the restart
-  left starts shadow mode again with the recorded settings (and does nothing when it is already on); when shadow mode was off it only
-  finishes the record. `reseed.json` moves into `retired/<date-time>/reseed.json` as the record of what ran only after the restart
+  left starts shadow mode again with the recorded settings. Shadow mode that is already on counts as this reseed's own start only when state.json
+  holds the recorded sample rate, write sample rate and queue bound and the new seed as its writer-evidence seed (an earlier run of this
+  reseed started it and stopped before it finished); then nothing is started and `started_again` is `true`. Any other shadow mode that is on at
+  that point, or one that is on when it was off at the start, was started by another command during the reseed: the run stops with
+  `shadow_started_elsewhere` (exit 1, the progress file kept, `started_again` not claimed), and `gbrain engine shadow stop` followed by the same command
+  starts shadow mode with the recorded settings and finishes. When shadow mode was off it only finishes the record. `reseed.json` moves into `retired/<date-time>/reseed.json` as the record of what ran only after the restart
   succeeded, so it stays through a failed restart. If that last move fails (a permission, another volume, a full disk) the run stops with
   `journal_finalize_failed` (exit 1, one `--json` document, the progress file kept) and the same command finishes it; only a move that
   finds the file already gone, with the record already in `retired/<date-time>/`, counts as done.
@@ -2469,7 +2473,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   second one): `reseeded: false`, the seed's typed failure kept whole when it has one (`code` such as `seed_reads_limited`, with its `tables`, `role`,
   `schema`, `outcome`, `requirement`, `doc` and the next step in `fix`), `code: seed_stopped` with its `message`, or `code: seed_failed`
   with an `error_code` when the seed threw (a dropped connection, for example; no host or path is printed); the other stops
-  (`stop_failed`, `store_held`, `store_unreadable`, `retire_blocked`, `partial_store_kept`, `shadow_start_failed`) carry `code` and `message` the same way; and always
+  (`stop_failed`, `store_held`, `store_unreadable`, `retire_blocked`, `partial_store_kept`, `shadow_start_failed`, `shadow_started_elsewhere`) carry `code` and `message` the same way; and always
   `plan_hash`, `old_seed_id`, `retired_to`, `retry` (the command to run again) and `notes`. Paths are written `$GBRAIN_HOME/.gbrain/shadow/<brain>/...`.
 
 [Shadow capture](guides/shadow-capture.md) records engine calls for a later replay.

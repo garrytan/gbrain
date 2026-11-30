@@ -111,7 +111,7 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
           start: async s => {
             r.events.push('start');
             if (r.startFails) return 1;
-            writeShadowState(dir, { ...readShadowState(dir)!, enabled: true, sample_rate: s.sample_rate });
+            writeShadowState(dir, { ...readShadowState(dir)!, enabled: true, sample_rate: s.sample_rate, write_sample_rate: s.write_sample_rate, queue_bound: s.queue_bound, writer_evidence_seed: readSeedRecord(dir)?.seed_id ?? null });
             return 0;
           },
         };
@@ -398,6 +398,83 @@ describe('reseed recovery after the new seed, before the restart (finding 4)', (
       expect(existsSync(join(r.dir, 'store'))).toBe(true);
       expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
     });
+  });
+
+  test('a start with other rates during the seed step is not taken for the restart: shadow_started_elsewhere, journal kept; after a stop the rerun finishes with the recorded settings', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      let started = false;
+      r.between = step => {
+        if (step !== 'seeded' || started) return;
+        started = true;
+        writeShadowState(r.dir, { ...readShadowState(r.dir)!, enabled: true, sample_rate: 0.9, write_sample_rate: 0.5, queue_bound: 8, writer_evidence_seed: null });
+      };
+      r.out.length = 0; r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+      const doc = JSON.parse(r.out.join('\n')) as Record<string, unknown>;
+      expect(doc.reseeded).toBe(false);
+      expect(doc.code).toBe('shadow_started_elsewhere');
+      expect(String(doc.message)).toContain('gbrain engine shadow stop');
+      expect(r.err.join('\n')).toContain('gbrain engine shadow stop');
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+      expect(r.events).not.toContain('start');
+      expect(readShadowState(r.dir)?.sample_rate).toBe(0.9); // the other start is left as it is
+      // The user stops it, and the same command starts shadow mode with the recorded settings and finishes.
+      writeShadowState(r.dir, { ...readShadowState(r.dir)!, enabled: false });
+      r.out.length = 0; r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json']), r.err.join('\n')).toBe(0);
+      const done = JSON.parse(r.out.join('\n')) as { reseeded: boolean; shadow: { started_again: boolean } };
+      expect(done.reseeded).toBe(true);
+      expect(done.shadow.started_again).toBe(true);
+      expect(r.events).toContain('start');
+      const state = readShadowState(r.dir)!;
+      expect([state.enabled, state.sample_rate, state.write_sample_rate, state.queue_bound]).toEqual([true, 0.3, 0.02, 64]);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+    }, { on: true });
+  });
+
+  test('shadow mode that was off and is found on after the seed is another command\'s start: shadow_started_elsewhere, and started_again is not claimed', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      let started = false;
+      r.between = step => {
+        if (step !== 'seeded' || started) return;
+        started = true;
+        writeShadowState(r.dir, { ...readShadowState(r.dir)!, enabled: true, writer_evidence_seed: 'new-seed' });
+      };
+      r.out.length = 0; r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+      const doc = JSON.parse(r.out.join('\n')) as Record<string, unknown>;
+      expect(doc.code).toBe('shadow_started_elsewhere');
+      expect(doc.reseeded).toBe(false);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+      // After a stop the same command finishes and leaves shadow mode off.
+      writeShadowState(r.dir, { ...readShadowState(r.dir)!, enabled: false });
+      r.out.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json']), r.err.join('\n')).toBe(0);
+      const done = JSON.parse(r.out.join('\n')) as { reseeded: boolean; shadow: { started_again: boolean } };
+      expect([done.reseeded, done.shadow.started_again]).toEqual([true, false]);
+      expect(readShadowState(r.dir)?.enabled).toBe(false);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+    });
+  });
+
+  test('a shadow mode an earlier run of this reseed started, then died before finalizing, still finishes and reports the start', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'seeded';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      // What the restart writes: the recorded settings and the new seed as the writer-evidence seed.
+      writeShadowState(r.dir, { ...readShadowState(r.dir)!, enabled: true, sample_rate: 0.3, write_sample_rate: 0.02, queue_bound: 64, writer_evidence_seed: 'new-seed' });
+      r.out.length = 0; r.err.length = 0; r.events.length = 0;
+      expect(await r.run(['--yes', '--expect', hash, '--json']), r.err.join('\n')).toBe(0);
+      const doc = JSON.parse(r.out.join('\n')) as { reseeded: boolean; shadow: { started_again: boolean } };
+      expect(doc.reseeded).toBe(true);
+      expect(doc.shadow.started_again).toBe(true);
+      expect(r.events).not.toContain('start');
+      expect(r.events).not.toContain('stop');
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+    }, { on: true });
   });
 
   test('a failed restart keeps the journal, and the rerun starts it again', async () => {

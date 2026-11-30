@@ -33,7 +33,7 @@ import {
   allocatedBytes, gather, journalPath, oldStoreBytes, readJournal, reseedPlan, RESEED_COMMAND, retiredDir, retiredEntry, shown, writeJournal,
   type Facts, type Journal, type RefusalFound, type ReseedPlan, type ReseedSettings,
 } from '../shadow/reseed-state.ts';
-import { readShadowState } from '../shadow/state.ts';
+import { readShadowState, writeSampleRate } from '../shadow/state.ts';
 
 export { allocatedBytes, reseedPlan };
 export type { ReseedPlan, ReseedSettings };
@@ -489,14 +489,30 @@ function finalizeJournal(r: Run, aside: string): string | null {
   }
 }
 
+/**
+ * Shadow mode is already on when the restart is reached. It counts as this reseed's own start only when it is what this run
+ * would have started: the recorded rates and queue bound, and the new seed as the writer-evidence seed (an earlier run of this
+ * reseed that died before it finalized). Plain `start` takes no reseed lock, so another start can land during the seed.
+ */
+function isOwnStart(state: NonNullable<ReturnType<typeof readShadowState>>, settings: ReseedSettings, record: ReturnType<typeof readSeedRecord>): boolean {
+  return record !== null && state.sample_rate === settings.sample_rate && writeSampleRate(state) === settings.write_sample_rate
+    && state.queue_bound === settings.queue_bound && state.writer_evidence_seed === record.seed_id;
+}
+
 /** The last phase: shadow mode on again when it was on, then the progress file becomes the record next to the old store. */
 async function restartAndFinish(r: Run, record: ReturnType<typeof readSeedRecord>): Promise<number> {
   const { facts, brain } = r;
   const settings = facts.shadowWasOn ? facts.settings : null;
   let startedAgain = false;
+  const now = readShadowState(brain.dir);
+  if (now?.enabled === true && !(settings && isOwnStart(now, settings, record))) {
+    const why = settings ? 'with other settings than the recorded ones' : 'although shadow mode was off when the reseed began';
+    const then = settings ? 'starts shadow mode with the recorded settings and finishes' : 'finishes and leaves shadow mode off';
+    return stopped(r, 'shadow_started_elsewhere', `the new seed is finished${record ? ` (${record.seed_id})` : ''}, but another command started shadow mode during the reseed ${why}. Run gbrain engine shadow stop, then run the same command again: it ${then}.`);
+  }
   if (settings) {
-    // A run that stopped after state.json went on has nothing left to start.
-    if (readShadowState(brain.dir)?.enabled !== true && (await r.steps.start(settings, r.io)) !== 0) {
+    // A run that stopped after state.json went on with this reseed's own settings has nothing left to start.
+    if (now?.enabled !== true && (await r.steps.start(settings, r.io)) !== 0) {
       return stopped(r, 'shadow_start_failed', `the new seed is finished${record ? ` (${record.seed_id})` : ''}, but shadow mode did not start again.`);
     }
     startedAgain = true;
