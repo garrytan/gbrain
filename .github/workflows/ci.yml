@@ -15,6 +15,23 @@
 # the size of GitHub's hosted runner, and 2 vCPU for the small jobs. GitHub's
 # hosted runners are one pool for every repository on the account, and a PR
 # run waited about 42 minutes for them at p95 in November 2026 (GST-3302).
+#
+# The repository is about 2.3 GiB at its tip, nearly all of it published
+# receipts under docs/benchmarks/ that no job reads. So every job but
+# receipt-secrets clones with filter: blob:none (all commits and trees, about
+# 6 MiB, and no file contents) and then checks out only the files CI reads,
+# set by scripts/ci-sparse-checkout.ts: everything outside docs/benchmarks/,
+# the files directly in it, every Markdown file, every artifact
+# docs/receipts-manifest.json pins and the receipts listed in
+# scripts/ci-sparse-paths.txt: about 135 MiB to download and 415 MiB on disk,
+# against 1.9 GB and 2.3 GiB for a full checkout. A test that starts reading
+# another receipt fails with ENOENT until its path is listed there. Full history
+# without contents also lets the tests that look for a pinned commit run (five
+# cases in test/eval/q1-reuse-check.test.ts); a file one reads from an older
+# commit is fetched on demand, and the Q1 reuse check fetches an old eval/ tree
+# in one request (eval/runner/git-blobs.ts). This replaced an Actions cache of the whole .git
+# (about 1.9 GB per entry, GST-1253), which the 10 GB cache could hold for only
+# about five commits.
 name: ci
 
 on:
@@ -30,96 +47,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # One copy of the repository's git objects for every job (GST-1253). The tip
-  # tree is about 1.3 GB packed, nearly all of it receipts under docs/benchmarks/,
-  # and every job used to fetch it from GitHub. From 2026-11-03 GitHub served
-  # those packs slowly enough that 5- and 15-minute jobs ran out of time inside
-  # actions/checkout. This job keeps the whole .git (every branch, full history)
-  # in the Actions cache: a push to main refreshes it for the new commit, and a
-  # pull request builds one only when neither the PR nor main has one yet. Every
-  # other job but tested-tree, which reads only scripts/ and the tracked file
-  # list, restores it before actions/checkout, which then fetches only what
-  # is new and checks out the same commit at the same depth as before. A depth-1
-  # job's .git now also holds older commits' objects, so tests that look for a
-  # pinned commit (five cases in test/eval/q1-reuse-check.test.ts) run instead of
-  # skipping; without a cache they skip, as before. The save follows a checkout
-  # with persist-credentials: false and refuses a stored credential. The jobs
-  # that run checks don't wait for this one: they start at once and restore the
-  # newest cache already saved, which main's last push left (a pull request run
-  # found one every time from 2026-11-16 to 2026-11-20), so the cache no longer
-  # adds a wave of runner start-up to every run. Without one they check out from
-  # GitHub as before, so a broken cache never turns a check into a skipped one.
-  # Each restore step stops after 2 minutes, and one that times out drops whatever
-  # it had restored, so a hung cache service leaves the job to check out from
-  # GitHub instead of failing it; prereg-order and receipt-secrets get 10 minutes
-  # so that checkout still fits. On a pull request git-cache treats a timed-out
-  # lookup as a hung service, not a miss, and builds nothing, and its save stops
-  # after 5 minutes without failing the job, so a hung .git cache can't fail
-  # merge-gate. The harness job's pack cache has the same 2- and 5-minute bounds.
-  # A run that finds no cache skips the five pinned-commit cases while git-cache
-  # builds one, and tested-tree still records that run as tested. A save that
-  # fails or times out leaves the run green, and the next push to main saves a
-  # fresh cache. If git-cache's checkout or credential check fails, the run fails
-  # on git-cache, and tested-tree, which runs no tests, needs git-cache and keeps
-  # its default condition, so it is skipped and that run carries nothing.
-  git-cache:
-    runs-on: ubicloud-standard-2-ubuntu-2604
-    timeout-minutes: 20
-    steps:
-      - id: cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          path: .git
-          key: ${{ format('git-objects-v1-{0}', github.sha) }}
-          restore-keys: git-objects-v1-
-          lookup-only: ${{ github.event_name != 'push' }}
-
-      - if: steps.cache.outcome == 'failure'
-        name: Drop a partly restored git cache
-        run: rm -rf .git
-
-      - if: steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || (steps.cache.outcome == 'success' && steps.cache.outputs.cache-matched-key == ''))
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - if: steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || (steps.cache.outcome == 'success' && steps.cache.outputs.cache-matched-key == ''))
-        name: Refuse to cache a stored credential
-        run: test -z "$(git config --local --get-regexp 'extraheader')$(git config --local --get-regexp '^includeif\.')"
-
-      - if: steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || (steps.cache.outcome == 'success' && steps.cache.outputs.cache-matched-key == ''))
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        continue-on-error: true
-        timeout-minutes: 5
-        with:
-          path: .git
-          key: ${{ format('git-objects-v1-{0}', github.sha) }}
-
   checks:
     runs-on: ubicloud-standard-4-ubuntu-2604
     timeout-minutes: 20
     steps:
-      - id: git-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          path: .git
-          key: ${{ format('git-objects-v1-{0}', github.sha) }}
-          restore-keys: git-objects-v1-
-
-      - if: steps.git-cache.outcome == 'failure'
-        name: Drop a partly restored git cache
-        run: rm -rf .git
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          sparse-checkout: scripts
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+
+      - name: Check out the files CI reads (scripts/ci-sparse-checkout.ts)
+        run: bun scripts/ci-sparse-checkout.ts apply
 
       # Installs gbrain from the pinned SHA in package.json: the
       # packaged-install proof (no bun link anywhere in CI).
@@ -173,24 +116,18 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - id: git-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          path: .git
-          key: ${{ format('git-objects-v1-{0}', github.sha) }}
-          restore-keys: git-objects-v1-
-
-      - if: steps.git-cache.outcome == 'failure'
-        name: Drop a partly restored git cache
-        run: rm -rf .git
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          sparse-checkout: scripts
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+
+      - name: Check out the files CI reads (scripts/ci-sparse-checkout.ts)
+        run: bun scripts/ci-sparse-checkout.ts apply
 
       - name: Install (frozen lockfile)
         run: bun install --frozen-lockfile
@@ -231,24 +168,18 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
-      - id: git-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          path: .git
-          key: ${{ format('git-objects-v1-{0}', github.sha) }}
-          restore-keys: git-objects-v1-
-
-      - if: steps.git-cache.outcome == 'failure'
-        name: Drop a partly restored git cache
-        run: rm -rf .git
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          sparse-checkout: scripts
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+
+      - name: Check out the files CI reads (scripts/ci-sparse-checkout.ts)
+        run: bun scripts/ci-sparse-checkout.ts apply
 
       - name: Install (frozen lockfile)
         run: bun install --frozen-lockfile
@@ -260,29 +191,23 @@ jobs:
     runs-on: ubicloud-standard-2-ubuntu-2604
     timeout-minutes: 10
     steps:
-      - id: git-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          path: .git
-          key: ${{ format('git-objects-v1-{0}', github.sha) }}
-          restore-keys: git-objects-v1-
-
-      - if: steps.git-cache.outcome == 'failure'
-        name: Drop a partly restored git cache
-        run: rm -rf .git
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          filter: blob:none
           fetch-depth: 0
+          sparse-checkout: scripts
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
 
+      - name: Check out the files CI reads (scripts/ci-sparse-checkout.ts)
+        run: bun scripts/ci-sparse-checkout.ts apply --prereg-results
+
       # Every experiment listed in docs/benchmarks/preregistrations.json must
       # have its preregistration committed before any of its result files.
+      # --prereg-results above checks out every JSON result file the registry
+      # names, because prereg.ts reads each one's attestation.
       - name: Preregistration order
         run: bun eval/runner/prereg.ts
 
@@ -294,24 +219,18 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
-      - id: git-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          path: .git
-          key: ${{ format('git-objects-v1-{0}', github.sha) }}
-          restore-keys: git-objects-v1-
-
-      - if: steps.git-cache.outcome == 'failure'
-        name: Drop a partly restored git cache
-        run: rm -rf .git
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          sparse-checkout: scripts
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+
+      - name: Check out the files CI reads (scripts/ci-sparse-checkout.ts)
+        run: bun scripts/ci-sparse-checkout.ts apply
 
       - name: Install (frozen lockfile)
         run: bun install --frozen-lockfile
@@ -356,7 +275,7 @@ jobs:
   # (.gstack/pregate.json run_profiles and ship_lanes_from) instead of running
   # the suite again. It runs no tests itself.
   tested-tree:
-    needs: [git-cache, checks, tests, harness]
+    needs: [checks, tests, harness]
     runs-on: ubicloud-standard-2-ubuntu-2604
     timeout-minutes: 5
     steps:
@@ -398,7 +317,7 @@ jobs:
   # path-filtered, so every pull request, docs-only ones included, reports it.
   merge-gate:
     if: always()
-    needs: [git-cache, checks, tests, harness, tested-tree, prereg-order, scoreboard, receipt-secrets, brainbench, person-isolation-postgres]
+    needs: [checks, tests, harness, tested-tree, prereg-order, scoreboard, receipt-secrets, brainbench, person-isolation-postgres, added-files]
     runs-on: ubicloud-standard-2-ubuntu-2604
     timeout-minutes: 5
     steps:
@@ -423,24 +342,18 @@ jobs:
     runs-on: ubicloud-standard-2-ubuntu-2604
     timeout-minutes: 10
     steps:
-      - id: git-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          path: .git
-          key: ${{ format('git-objects-v1-{0}', github.sha) }}
-          restore-keys: git-objects-v1-
-
-      - if: steps.git-cache.outcome == 'failure'
-        name: Drop a partly restored git cache
-        run: rm -rf .git
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          sparse-checkout: scripts
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+
+      - name: Check out the files CI reads (scripts/ci-sparse-checkout.ts)
+        run: bun scripts/ci-sparse-checkout.ts apply
 
       - name: Install (frozen lockfile)
         run: bun install --frozen-lockfile
@@ -455,28 +368,68 @@ jobs:
   # test/eval/fixtures/reviewed-compressed-receipts.json; a tarball GNU tar
   # cannot list cleanly, or one with a repeated name or a special entry, is
   # refused unread. gitleaks is pinned by version and sha256; findings are
-  # redacted in the log.
+  # redacted in the log. It is the one job that checks out the whole tree (at
+  # depth 1), so it also runs the other checks that read every committed file:
+  # the comparator-name scan (also part of bun run validate, which on the
+  # sparse checks job scans only the files checked out), the product-name guard
+  # (eval/runner/name-guard.ts) and the machine-path scan of every receipt in
+  # test/eval/receipt-machine-paths.test.ts. Those two tests' whole-tree cases
+  # skip on the sparse test jobs.
   receipt-secrets:
     runs-on: ubicloud-standard-2-ubuntu-2604
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
-      - id: git-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          path: .git
-          key: ${{ format('git-objects-v1-{0}', github.sha) }}
-          restore-keys: git-objects-v1-
-
-      - if: steps.git-cache.outcome == 'failure'
-        name: Drop a partly restored git cache
-        run: rm -rf .git
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: gitleaks on docs/benchmarks/**/receipts, scoreboard receipts and compressed receipts
         run: bash scripts/scan-receipts.sh
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Comparator name in every tracked file
+        run: bun scripts/check-comparator-name.ts
+
+      - name: Product names in every tracked file
+        run: bun eval/runner/name-guard.ts
+
+      - name: Machine-local paths in every committed receipt
+        run: bun test test/eval/receipt-machine-paths.test.ts
+
+  # Refuses a change that adds a file over 5 MiB, or more than 25 MiB of new
+  # file content in all, unless each large file is allowlisted by path and blob
+  # id in scripts/added-file-allowlist.json (docs/receipt-archives.md). Large
+  # receipt archives go to release assets instead. A pull request run checks out
+  # GitHub's merge of the branch into main, so HEAD^1 is main's tip and
+  # HEAD^1..HEAD holds the branch's commits, each checked, because a blob a later
+  # commit removes still lands when the branch merges as a merge commit; a push
+  # checks every pushed commit, from the push's previous main tip. It clones
+  # every commit without file contents, and the new blobs are fetched in one
+  # request to read their sizes.
+  added-files:
+    runs-on: ubicloud-standard-2-ubuntu-2604
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          sparse-checkout: |
+            scripts
+            eval/runner
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+
+      - name: No new file over 5 MiB, and no more than 25 MiB added (scripts/check-added-files.ts)
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '' }}
+        run: bun scripts/check-added-files.ts --base "${BEFORE:-HEAD^1}" --head HEAD
 
   # The pinned agent-memory benchmark harness (eval/harness-provider/): CPU-only
   # install, the Python wrapper tests (scorer conformance, projection and leak
@@ -494,9 +447,9 @@ jobs:
   # this job caches under the lock file's hash. A later setup reads the pack into
   # a fresh repository and checks it against the lock's pinned commit (see
   # eval/runner/harness-env.ts), so a stale, corrupt or wrong pack is dropped
-  # and the commit is fetched as before. That check covers the pack only; like
-  # the .git cache, the entry itself is trusted because only main's runs and a
-  # pull request's own runs write the entries a run restores. A pack refused on
+  # and the commit is fetched as before. That check covers the pack only; the
+  # entry itself is trusted because only main's runs and a pull request's own
+  # runs write the entries a run restores. A pack refused on
   # a cache hit is never replaced, since the save runs only on a miss: the setup
   # prints a warning on the run, and bumping the key's v1 replaces the entry.
   # The venv is still built on every run.
@@ -510,24 +463,18 @@ jobs:
     env:
       MPW_REQUIRE_HARNESS: '1'
     steps:
-      - id: git-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          path: .git
-          key: ${{ format('git-objects-v1-{0}', github.sha) }}
-          restore-keys: git-objects-v1-
-
-      - if: steps.git-cache.outcome == 'failure'
-        name: Drop a partly restored git cache
-        run: rm -rf .git
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          sparse-checkout: scripts
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+
+      - name: Check out the files CI reads (scripts/ci-sparse-checkout.ts)
+        run: bun scripts/ci-sparse-checkout.ts apply
 
       - name: Install uv 0.12.3
         run: pipx install uv==0.12.3
@@ -535,8 +482,7 @@ jobs:
       - name: Install (frozen lockfile)
         run: bun install --frozen-lockfile
 
-      # The pack cache uses the same cache service as the .git cache, so it gets the
-      # same bounds: a restore that hangs stops after 2 minutes and drops what it had
+      # The pack cache gets these bounds so a hung cache service can't fail the job: a restore that hangs stops after 2 minutes and drops what it had
       # restored, harness:setup then fetches the pinned commit and builds the pack, as
       # on a cache miss, and that fetch still has to fit the job's 30 minutes. The save
       # is skipped after a hung restore and otherwise stops after 5 minutes without

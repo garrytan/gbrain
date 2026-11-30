@@ -33,6 +33,12 @@ const historicalCapy = (JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/
 const reviewed = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/reviewed-compressed-receipts.json'), 'utf8')) as { exempt_machine_paths: Record<string, string>; files: Record<string, { sha256: string; gitleaks?: string }> };
 const VM_OVERLAY = Object.keys(reviewed.exempt_machine_paths)[0]!;
 /** Capy machine paths: the /workspace/ checkout root and the agent scratch under ~/.capy/, which home scrubbing turns into `~/.capy/...` and MACHINE_LOCAL_PATH accepts. */
+/**
+ * CI's test jobs check out a sparse tree that holds only the receipts tests read (scripts/ci-sparse-checkout.ts), so
+ * the scans of every committed receipt skip there; CI's receipt-secrets job, which checks out the whole tree, runs
+ * this file in full.
+ */
+const SPARSE = spawnSync('git', ['config', '--get', 'core.sparseCheckout'], { cwd: ROOT, encoding: 'utf8' }).stdout.trim() === 'true';
 const CAPY_LOCAL_PATH = /(?:^|[\s"'=(:,\[])(?:\/workspace\/|~\/\.capy\/|\$HOME\/\.capy\/)/;
 
 describe('scrubMachinePaths', () => {
@@ -214,13 +220,13 @@ describe('compressed receipts', () => {
     expect(MACHINE_LOCAL_PATH.test(`"${VM_OVERLAY}d7467d1cf/src/cli.ts"`)).toBe(true);
   });
 
-  test('reviewed compressed receipts are unchanged', () => {
+  test.skipIf(SPARSE)('reviewed compressed receipts are unchanged', () => {
     const changed = Object.entries(reviewed.files).filter(([f, entry]) => sha256(join(ROOT, f)) !== entry.sha256);
     expect(changed).toEqual([]);
   }, 60_000);
 });
 
-describe('committed receipts', () => {
+describe.skipIf(SPARSE)('committed receipts', () => {
   const files = execFileSync('git', ['ls-files', 'docs/benchmarks', 'results', 'baselines', 'qrels'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
     .split('\n').filter(Boolean);
 

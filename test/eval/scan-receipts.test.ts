@@ -234,3 +234,27 @@ describe('scan-receipts.sh', () => {
     expect(run(['docs/benchmarks/a/receipts'], KEY_STUB, setup(sha)).code).toBe(1);
   });
 });
+
+describe('scan-receipts.sh on named files (receipt-artifacts.ts publish)', () => {
+  test('scans only the named files: a clean one passes; a key, an unreadable format or a missing file fails', () => {
+    const root = mkdtempSync(join(tmpdir(), 'scan-receipts-files-'));
+    try {
+      mkdirSync(join(root, 'scripts'));
+      copyFileSync(SCRIPT, join(root, 'scripts/scan-receipts.sh'));
+      mkdirSync(join(root, 'docs/benchmarks/a/receipts'), { recursive: true });
+      writeFileSync(join(root, 'docs/benchmarks/a/receipts/leak.txt'), `${FAKE_KEY}\n`);
+      const stub = join(root, 'stub-scanner');
+      writeFileSync(stub, `#!/usr/bin/env bash\n${KEY_STUB}\n`);
+      chmodSync(stub, 0o755);
+      writeFileSync(join(root, 'clean.jsonl'), '{"cell":"a"}\n');
+      writeFileSync(join(root, 'clean.jsonl.gz'), gzipSync('{"cell":"a"}\n'));
+      writeFileSync(join(root, 'key.jsonl.gz'), gzipSync(`{"k":"${FAKE_KEY}"}\n`));
+      writeFileSync(join(root, 'cells.tar.zst'), Buffer.from('28b52ffd00', 'hex'));
+      const scan = (...files: string[]) => Bun.spawnSync(['bash', join(root, 'scripts/scan-receipts.sh'), ...files.map(f => join(root, f))], { env: { PATH: process.env.PATH!, GITLEAKS: stub }, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 }).exitCode;
+      expect(scan('clean.jsonl', 'clean.jsonl.gz')).toBe(0);
+      expect(scan('clean.jsonl', 'key.jsonl.gz')).toBe(1);
+      expect(scan('cells.tar.zst')).toBe(1);
+      expect(scan('missing.jsonl')).toBe(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
