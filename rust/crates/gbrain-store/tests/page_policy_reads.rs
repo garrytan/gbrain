@@ -1,0 +1,303 @@
+//! The six limited or single-page reads a remote caller's page policy must reach before they rank,
+//! limit or answer: the prefix title match (limit 3), the prefix candidate list (limit and
+//! `connection_count`), the seed title read (limit 2), the anchored pages (limit 10), the page
+//! title and the page reference date. A page the policy hides never takes a place, never moves a
+//! count and never answers.
+
+mod common;
+
+use common::{TempDir, open};
+use gbrain_store::Store;
+use gbrain_store::facts::PrivacyPolicy;
+use gbrain_store::links::AddLinkOptions;
+use gbrain_store::pages::{PageInput, PutPageOptions};
+use gbrain_store::sources::SourceInput;
+use serde_json::{Value, json};
+
+fn put(store: &Store, source: &str, slug: &str, page: Value) {
+    let input: PageInput = serde_json::from_value(page).unwrap();
+    let opts: PutPageOptions = serde_json::from_value(json!({"sourceId": source})).unwrap();
+    store.put_page(slug, &input, &opts).unwrap();
+}
+
+fn page(t: &str, title: &str, body: &str, fm: Value) -> Value {
+    json!({"type": t, "title": title, "compiled_truth": body, "frontmatter": fm})
+}
+
+fn hidden() -> Value {
+    json!({"visibility": "private"})
+}
+
+fn policy() -> PrivacyPolicy {
+    PrivacyPolicy {
+        honor_aliases: true,
+        entity_privacy: true,
+        ..Default::default()
+    }
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+fn link(store: &Store, from: &str, to: &str) {
+    let options: AddLinkOptions =
+        serde_json::from_value(json!({"linkType": "works_at", "context": "c"})).unwrap();
+    store.add_link(from, to, &options).unwrap();
+}
+
+fn open_with_other(dir: &TempDir) -> Store {
+    let store = open(dir);
+    store
+        .upsert_source(&SourceInput {
+            id: "other".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    store
+}
+
+#[test]
+fn the_prefix_title_read_skips_hidden_pages_before_its_limit_of_three() {
+    let dir = TempDir::new("pp-title-matches");
+    let store = open(&dir);
+    // The hidden pages sort first by slug, so a limit applied before the policy would give them
+    // all three places and answer nothing.
+    for n in 0..4 {
+        put(
+            &store,
+            "default",
+            &format!("companies/acme-a{n}"),
+            page("company", "Acme", "Acme.", hidden()),
+        );
+    }
+    put(
+        &store,
+        "default",
+        "companies/acme-z",
+        page("company", "Acme", "Acme.", json!({})),
+    );
+    let read = |policy: Option<&PrivacyPolicy>| -> Vec<String> {
+        store
+            .read_prefix_title_matches("default", &strings(&["companies/acme-%"]), "Acme", policy)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.slug)
+            .collect()
+    };
+    assert_eq!(read(Some(&policy())), strings(&["companies/acme-z"]));
+    assert_eq!(read(None).len(), 3);
+}
+
+#[test]
+fn the_seed_title_read_skips_hidden_pages_before_its_limit_of_two() {
+    let dir = TempDir::new("pp-seed-title");
+    let store = open(&dir);
+    for n in 0..2 {
+        put(
+            &store,
+            "default",
+            &format!("companies/a{n}"),
+            page("company", "Widget Co", "Widget.", hidden()),
+        );
+    }
+    put(
+        &store,
+        "default",
+        "companies/z",
+        page("company", "Widget Co", "Widget.", json!({})),
+    );
+    let read = |policy: Option<&PrivacyPolicy>| {
+        store
+            .read_seed_title_slugs("default", &strings(&["company"]), "widget co", policy)
+            .unwrap()
+    };
+    assert_eq!(read(Some(&policy())), strings(&["companies/z"]));
+    assert_eq!(read(None).len(), 2);
+}
+
+#[test]
+fn the_prefix_candidate_read_applies_the_policy_before_the_limit_and_counts_only_readable_links() {
+    let dir = TempDir::new("pp-candidates");
+    let store = open_with_other(&dir);
+    for n in 0..10 {
+        put(
+            &store,
+            "default",
+            &format!("people/alice-{n:02}"),
+            page("person", "Alice", "Alice.", json!({})),
+        );
+    }
+    // A hidden candidate with more links and chunks than any readable one ranks first when the
+    // policy comes after the limit, and takes a place.
+    put(
+        &store,
+        "default",
+        "people/alice-hidden",
+        page("person", "Alice", "Alice.", hidden()),
+    );
+    put(
+        &store,
+        "default",
+        "notes/ally",
+        page("note", "Ally", "Ally.", json!({})),
+    );
+    link(&store, "notes/ally", "people/alice-hidden");
+    let read = |policy: Option<&PrivacyPolicy>, sources: Option<&[String]>| -> Vec<(String, i64)> {
+        store
+            .read_prefix_candidates(
+                "default",
+                &strings(&["people/alice-%"]),
+                10,
+                policy,
+                sources,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.slug, r.connection_count))
+            .collect()
+    };
+    let readable = read(Some(&policy()), None);
+    assert_eq!(readable.len(), 10);
+    assert!(
+        readable
+            .iter()
+            .all(|(slug, _)| slug != "people/alice-hidden")
+    );
+    assert_eq!(read(None, None)[0].0, "people/alice-hidden");
+
+    // A link to or from a page the policy hides, or one outside the granted sources, adds no
+    // count and moves no order.
+    put(
+        &store,
+        "default",
+        "notes/hush",
+        page("note", "Hush", "Hush.", hidden()),
+    );
+    put(
+        &store,
+        "other",
+        "notes/elsewhere",
+        page("note", "Elsewhere", "Elsewhere.", json!({})),
+    );
+    let before = read(Some(&policy()), Some(&strings(&["default"])));
+    link(&store, "notes/hush", "people/alice-05");
+    link(&store, "people/alice-05", "notes/hush");
+    assert_eq!(read(Some(&policy()), Some(&strings(&["default"]))), before);
+    // The unfiltered count does see the links.
+    let plain = read(None, None);
+    let count = |rows: &[(String, i64)], slug: &str| rows.iter().find(|r| r.0 == slug).unwrap().1;
+    assert!(count(&plain, "people/alice-05") > count(&before, "people/alice-05"));
+
+    // A readable link from a granted source counts; the same link counts for no source outside it.
+    link(&store, "notes/ally", "people/alice-03");
+    let granted = read(Some(&policy()), Some(&strings(&["default"])));
+    assert_eq!(
+        count(&granted, "people/alice-03"),
+        count(&before, "people/alice-03") + 1
+    );
+    let none_granted = read(Some(&policy()), Some(&strings(&["other"])));
+    assert_eq!(
+        count(&none_granted, "people/alice-03"),
+        count(&before, "people/alice-03")
+    );
+}
+
+#[test]
+fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden_entity() {
+    let dir = TempDir::new("pp-anchored");
+    let store = open(&dir);
+    put(
+        &store,
+        "default",
+        "people/nova-example",
+        page("person", "Nova Example", "Nova.", json!({})),
+    );
+    put(
+        &store,
+        "default",
+        "people/hush-example",
+        page("person", "Hush Example", "Hush.", hidden()),
+    );
+    // Two readable older mentions against ten newer hidden ones.
+    for n in 0..2 {
+        put(
+            &store,
+            "default",
+            &format!("notes/old-{n}"),
+            page("note", "Old", "Nova Example was here.", json!({})),
+        );
+    }
+    for n in 0..10 {
+        put(
+            &store,
+            "default",
+            &format!("notes/new-{n:02}"),
+            page("note", "New", "Nova Example was here.", hidden()),
+        );
+    }
+    let read = |slug: &str, policy: Option<&PrivacyPolicy>| {
+        store
+            .read_entity_anchored_pages("default", slug, policy)
+            .unwrap()
+    };
+    let readable = read("people/nova-example", Some(&policy()));
+    let mut slugs: Vec<&str> = readable.pages.iter().map(|p| p.slug.as_str()).collect();
+    slugs.sort();
+    assert_eq!(slugs, ["notes/old-0", "notes/old-1"]);
+    assert!(readable.entity.is_some());
+    assert_eq!(read("people/nova-example", None).pages.len(), 10);
+
+    // A hidden entity answers exactly like a missing one.
+    let hush = read("people/hush-example", Some(&policy()));
+    let missing = read("people/missing", Some(&policy()));
+    assert!(hush.entity.is_none() && hush.pages.is_empty());
+    assert!(missing.entity.is_none() && missing.pages.is_empty());
+    assert!(read("people/hush-example", None).entity.is_some());
+}
+
+#[test]
+fn the_page_title_and_reference_date_answer_only_a_live_page_the_policy_admits() {
+    let dir = TempDir::new("pp-title-date");
+    let store = open(&dir);
+    put(
+        &store,
+        "default",
+        "notes/open",
+        page("note", "Open", "Open.", json!({})),
+    );
+    put(
+        &store,
+        "default",
+        "notes/hush",
+        page("note", "Hush", "Hush.", hidden()),
+    );
+    put(
+        &store,
+        "default",
+        "notes/gone",
+        page("note", "Gone", "Gone.", json!({})),
+    );
+    store
+        .soft_delete_page("notes/gone", Some("default"))
+        .unwrap();
+    let p = policy();
+    let title = |slug: &str, policy: Option<&PrivacyPolicy>| {
+        store.read_page_title("default", slug, policy).unwrap()
+    };
+    let date = |slug: &str, policy: Option<&PrivacyPolicy>| {
+        store
+            .read_page_reference_date("default", slug, policy)
+            .unwrap()
+    };
+    assert_eq!(title("notes/open", Some(&p)).as_deref(), Some("Open"));
+    assert_eq!(title("notes/hush", Some(&p)), None);
+    assert_eq!(title("notes/gone", Some(&p)), None);
+    assert_eq!(title("notes/missing", Some(&p)), None);
+    assert_eq!(title("notes/hush", None).as_deref(), Some("Hush"));
+    assert_eq!(title("notes/gone", None).as_deref(), Some("Gone"));
+    assert!(date("notes/open", Some(&p)).is_some());
+    assert_eq!(date("notes/hush", Some(&p)), None);
+    assert_eq!(date("notes/gone", Some(&p)), None);
+    assert!(date("notes/hush", None).is_some());
+}

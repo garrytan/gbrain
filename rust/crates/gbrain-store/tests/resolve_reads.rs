@@ -256,7 +256,7 @@ fn the_prefix_candidate_read_counts_ranking_links_and_chunks() {
     );
     let read = |patterns: &[&str], limit: usize| -> Vec<(String, i64)> {
         store
-            .read_prefix_candidates("default", &strings(patterns), limit)
+            .read_prefix_candidates("default", &strings(patterns), limit, None, None)
             .unwrap()
             .into_iter()
             .map(|r| (r.slug, r.connection_count))
@@ -355,6 +355,7 @@ fn the_prefix_title_read_matches_the_name_ignoring_case() {
                 "default",
                 &strings(&["companies/acme", "companies/acme-%", "organizations/%"]),
                 title,
+                None,
             )
             .unwrap()
             .into_iter()

@@ -1,0 +1,167 @@
+/**
+ * BrainEngine parity — the six limited, slug-keyed reads that take the page policy inside the read (slice g3, review
+ * round 1): readPrefixCandidates, readPrefixTitleMatches, readSeedTitleSlugs, readEntityAnchoredPages, readPageTitle and
+ * readPageReferenceDate.
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate):
+ *  - Contract: under `privacy` `caller` (or `floor`) each read answers exactly what it answers with no hidden page in
+ *    the brain: a page the policy hides takes no place under the limit, moves no count or order, names no entity and
+ *    has no title or date. With `privacy` left out (`none`) the read is unchanged. Every arm answers the same rows.
+ *  - Regression: a read that filters its rows after the limit lets a private page that matches take the place of a
+ *    readable one (so the caller sees fewer rows, or none, and learns that a hidden match exists); a read that counts
+ *    links to a hidden page lets that page move the ranking; a title or date read that checks the page in one read and
+ *    answers in another can answer a page that became private in between.
+ *  - Why existing coverage misses it: the reads took no policy, so no case could ask for one; the served guard filtered
+ *    the rows it was sent after the limit.
+ *  - Seam: none. Typed methods only (no executeRaw: D18). Hidden pages are written with `visibility: private`.
+ */
+import { describe, expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+type PageInput = Parameters<BrainEngine['putPage']>[1];
+const page = (type: string, title: string, frontmatter: Record<string, unknown> = {}, body = `${title} body.`): PageInput =>
+  ({ type, title, compiled_truth: body, frontmatter }) as PageInput;
+const hush = { visibility: 'private' };
+
+async function put(engine: BrainEngine, slug: string, input: PageInput, sourceId = 'default'): Promise<void> {
+  await engine.putPage(slug, input, { sourceId });
+}
+
+describe('engine parity: page policy inside the limited reads', () => {
+  parityTest('readPrefixTitleMatches: a page the policy hides never takes one of the three places',
+    { methods: ['readPrefixTitleMatches'] }, async (engine) => {
+      for (const slug of ['companies/acme-a', 'companies/acme-b', 'companies/acme-c', 'companies/acme-d']) await put(engine, slug, page('company', 'Acme', hush));
+      await put(engine, 'companies/acme-zz', page('company', 'ACME'));
+      const patterns = ['companies/acme-%'];
+      const result = {
+        none: (await engine.readPrefixTitleMatches('default', patterns, 'acme')).length,
+        unset: (await engine.readPrefixTitleMatches('default', patterns, 'acme', undefined)).length,
+        caller: await engine.readPrefixTitleMatches('default', patterns, 'acme', 'caller'),
+        floor: await engine.readPrefixTitleMatches('default', patterns, 'acme', 'floor'),
+        withoutHidden: await engine.readPrefixTitleMatches('default', ['companies/acme-zz'], 'acme', 'none'),
+      };
+      expect(result).toEqual({
+        none: 3,
+        unset: 3,
+        caller: [{ slug: 'companies/acme-zz', title: 'ACME' }],
+        floor: [{ slug: 'companies/acme-zz', title: 'ACME' }],
+        withoutHidden: [{ slug: 'companies/acme-zz', title: 'ACME' }],
+      });
+    });
+
+  parityTest('readSeedTitleSlugs: a page the policy hides never takes one of the two places',
+    { methods: ['readSeedTitleSlugs'] }, async (engine) => {
+      await put(engine, 'companies/aaa-widget-1', page('company', 'Widget Co', hush));
+      await put(engine, 'companies/aaa-widget-2', page('company', 'WIDGET CO', hush));
+      await put(engine, 'companies/zzz-widget', page('company', 'widget co'));
+      const result = {
+        none: (await engine.readSeedTitleSlugs('default', ['company'], 'Widget Co')).length,
+        caller: await engine.readSeedTitleSlugs('default', ['company'], 'Widget Co', 'caller'),
+        floor: await engine.readSeedTitleSlugs('default', ['company'], 'Widget Co', 'floor'),
+      };
+      expect(result).toEqual({ none: 2, caller: ['companies/zzz-widget'], floor: ['companies/zzz-widget'] });
+    });
+
+  parityTest('readPrefixCandidates: the policy runs before the ranking and the limit, and a hidden or out-of-source page moves no count',
+    { methods: ['readPrefixCandidates'] }, async (engine, backend) => {
+      await createSource(engine, backend, 'other');
+      const controls = Array.from({ length: 10 }, (_, i) => `people/zed-${String(i + 1).padStart(2, '0')}`);
+      for (const slug of controls) await put(engine, slug, page('person', `Zed ${slug.slice(-2)}`));
+      // The hidden page ranks first by its chunks, so a read that cut at the limit before the policy would drop control 10.
+      await put(engine, 'people/zed-hush', page('person', 'Zed Hush', hush));
+      await engine.upsertChunks('people/zed-hush', [
+        { chunk_index: 0, chunk_text: 'Zed Hush body.', chunk_source: 'compiled_truth' },
+        { chunk_index: 1, chunk_text: 'More of Zed Hush.', chunk_source: 'compiled_truth' },
+      ], { sourceId: 'default' });
+      const list = { patterns: ['people/zed-%'] };
+      const rows = (slugs: string[]) => slugs.map(slug => ({ slug, connection_count: 0 }));
+      expect({
+        none: (await engine.readPrefixCandidates('default', list)).map(r => r.slug),
+        caller: await engine.readPrefixCandidates('default', { ...list, privacy: 'caller' }),
+        floor: await engine.readPrefixCandidates('default', { ...list, privacy: 'floor' }),
+        single: await engine.readPrefixCandidates('default', { pattern: 'people/zed-%', privacy: 'caller' }),
+      }).toEqual({
+        none: ['people/zed-hush', ...controls.slice(0, 9)],
+        caller: rows(controls),
+        floor: rows(controls),
+        single: rows(controls.slice(0, 5)),
+      });
+
+      // A hidden page that links to a readable one adds nothing to it, so the order stays as the readable pages alone make it.
+      await put(engine, 'people/yan-a', page('person', 'Yan A'));
+      await put(engine, 'people/yan-b', page('person', 'Yan B'));
+      await put(engine, 'notes/yan-hush-note', page('note', 'Yan Hush Note', hush));
+      await put(engine, 'notes/yan-open-note', page('note', 'Yan Open Note'));
+      await engine.addLink('notes/yan-hush-note', 'people/yan-b', '', 'mentions');
+      await engine.addLink('people/yan-b', 'notes/yan-hush-note', '', 'mentions');
+      await engine.addLink('notes/yan-open-note', 'people/yan-a', '', 'mentions');
+      const yan = { pattern: 'people/yan-%' };
+      expect({
+        none: await engine.readPrefixCandidates('default', yan),
+        caller: await engine.readPrefixCandidates('default', { ...yan, privacy: 'caller' }),
+        // A link counts only when its other page sits in a counted source: no page of `default` is counted here.
+        otherSourcesOnly: await engine.readPrefixCandidates('default', { ...yan, privacy: 'caller', countSources: ['other'] }),
+        defaultSource: await engine.readPrefixCandidates('default', { ...yan, privacy: 'caller', countSources: ['default'] }),
+        sourcesWithoutPolicy: await engine.readPrefixCandidates('default', { ...yan, countSources: ['default'] }),
+      }).toEqual({
+        none: [{ slug: 'people/yan-b', connection_count: 2 }, { slug: 'people/yan-a', connection_count: 1 }],
+        caller: [{ slug: 'people/yan-a', connection_count: 1 }, { slug: 'people/yan-b', connection_count: 0 }],
+        otherSourcesOnly: [{ slug: 'people/yan-a', connection_count: 0 }, { slug: 'people/yan-b', connection_count: 0 }],
+        defaultSource: [{ slug: 'people/yan-a', connection_count: 1 }, { slug: 'people/yan-b', connection_count: 0 }],
+        sourcesWithoutPolicy: [{ slug: 'people/yan-b', connection_count: 2 }, { slug: 'people/yan-a', connection_count: 1 }],
+      });
+    });
+
+  parityTest('readEntityAnchoredPages: the policy runs before the order and the limit, and a hidden entity answers like a missing one',
+    { methods: ['readEntityAnchoredPages'] }, async (engine) => {
+      await put(engine, 'people/nova-example', page('person', 'Nova Example'));
+      const open = ['notes/nova-open-1', 'notes/nova-open-2'];
+      // The readable mentions are older than ten private ones, so a read that cut at the limit first would drop both.
+      for (const slug of open) await put(engine, slug, page('note', slug, {}, 'A note that names Nova Example.'));
+      const hidden = Array.from({ length: 10 }, (_, i) => `notes/nova-hush-${String(i + 1).padStart(2, '0')}`);
+      for (const slug of hidden) await put(engine, slug, page('note', slug, hush, 'A private note that names Nova Example.'));
+      const read = (privacy?: 'none' | 'caller' | 'floor') => engine.readEntityAnchoredPages('default', 'people/nova-example', privacy);
+      const none = await read();
+      expect(none.pages.map(p => p.slug)).toEqual([...hidden].reverse());
+      const entity = { id: none.entity!.id, title: 'Nova Example' };
+      const expected = { entity, pages: [...open].reverse().map(slug => expect.objectContaining({ slug })) };
+      expect(await read('caller')).toEqual(expected);
+      expect(await read('floor')).toEqual(expected);
+
+      await put(engine, 'people/hush-entity', page('person', 'Hush Entity', hush));
+      await put(engine, 'notes/names-hush-entity', page('note', 'Names Hush Entity', {}, 'A note that names Hush Entity.'));
+      const hiddenEntity = (privacy: 'none' | 'caller') => engine.readEntityAnchoredPages('default', 'people/hush-entity', privacy);
+      expect({
+        none: (await hiddenEntity('none')).pages.map(p => p.slug),
+        callerEntity: (await hiddenEntity('caller')).entity,
+        callerPages: (await hiddenEntity('caller')).pages,
+        missing: await engine.readEntityAnchoredPages('default', 'people/never-written', 'caller'),
+      }).toEqual({ none: ['notes/names-hush-entity'], callerEntity: null, callerPages: [], missing: { entity: null, pages: [] } });
+    });
+
+  parityTest('readPageTitle and readPageReferenceDate answer only a live page the policy admits, in the read itself',
+    { methods: ['readPageTitle', 'readPageReferenceDate'] }, async (engine) => {
+      await put(engine, 'people/alice-example', page('person', 'Alice Example'));
+      await put(engine, 'notes/hush-note', page('note', 'Hush Note', hush));
+      await put(engine, 'people/gone-example', page('person', 'Gone Example'));
+      await engine.softDeletePage('people/gone-example', { sourceId: 'default' });
+      const slugs = ['people/alice-example', 'notes/hush-note', 'people/gone-example', 'people/missing-example'];
+      const titles = async (privacy?: 'none' | 'caller' | 'floor') => Promise.all(slugs.map(slug => engine.readPageTitle('default', slug, privacy)));
+      const dates = async (privacy?: 'none' | 'caller' | 'floor') => (await Promise.all(slugs.map(slug => engine.readPageReferenceDate('default', slug, privacy)))).map(d => d !== null);
+      expect({
+        titlesNone: await titles(), titlesCaller: await titles('caller'), titlesFloor: await titles('floor'),
+        datesNone: await dates(), datesCaller: await dates('caller'), datesFloor: await dates('floor'),
+      }).toEqual({
+        titlesNone: ['Alice Example', 'Hush Note', 'Gone Example', null],
+        titlesCaller: ['Alice Example', null, null, null],
+        titlesFloor: ['Alice Example', null, null, null],
+        datesNone: [true, true, false, false],
+        datesCaller: [true, false, false, false],
+        datesFloor: [true, false, false, false],
+      });
+    });
+});

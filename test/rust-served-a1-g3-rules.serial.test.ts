@@ -144,6 +144,28 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     await put('aaa-hush/alice-note', PAGE('note', 'Hush A', 'Private directory page.', HIDDEN));
     await put('aab-hush/alice-note', PAGE('note', 'Hush B', 'Private directory page.', HIDDEN));
     await put(BOB, PAGE('person', 'Bob Example', 'Bob Example works at Acme.'), 'team');
+    // The displacement pages live in the `spare` source, which no other test reads: readable controls that fill a limit, and private
+    // pages that sort or rank ahead of them, so a policy applied after the limit would take their places.
+    const spare = (slug: string, page: ReturnType<typeof PAGE>) => put(slug, page, 'spare');
+    for (let n = 0; n < 10; n += 1) await spare(`ledger/co-${String(n).padStart(2, '0')}`, PAGE('note', 'Ledger Co', 'A ledger company.'));
+    await spare('ledger/co-hid', PAGE('note', 'Ledger Co', 'A private ledger company.', HIDDEN));
+    await spare('ledger/ref', PAGE('note', 'Ledger Ref', 'A readable page that links to a private one.'));
+    await spare('ledger/ref2', PAGE('note', 'Ledger Ref Two', 'A second readable page that links to a private one.'));
+    await spare('ledger/hush-ref', PAGE('note', 'Ledger Hush Ref', 'A private page that links to readable ones.', HIDDEN));
+    for (let n = 0; n < 4; n += 1) await spare(`ledger/tt-a${n}`, PAGE('note', 'Ledger Title', 'Private.', HIDDEN));
+    await spare('ledger/tt-z', PAGE('note', 'Ledger Title', 'Readable.'));
+    for (let n = 0; n < 2; n += 1) await spare(`ledger/seed-a${n}`, PAGE('ledgerseed', 'Ledger Seed', 'Private.', HIDDEN));
+    await spare('ledger/seed-z', PAGE('ledgerseed', 'Ledger Seed', 'Readable.'));
+    await spare('ledger/zephyr', PAGE('person', 'Zephyrine Quill', 'The entity.'));
+    await spare('ledger/zephyr-hush', PAGE('person', 'Zephyrine Hush', 'A private entity.', HIDDEN));
+    for (let n = 0; n < 2; n += 1) await spare(`ledger/mention-${n}`, PAGE('note', 'Mention', 'Zephyrine Quill came by.'));
+    for (let n = 0; n < 10; n += 1) await spare(`ledger/hushmention-${String(n).padStart(2, '0')}`, PAGE('note', 'Hush Mention', 'Zephyrine Quill came by in private.', HIDDEN));
+    const spareLink = (from: string, to: string, fromSourceId = 'spare') => owner.addLink(from, to, 'ctx', 'mentions', 'markdown', undefined, undefined, { fromSourceId, toSourceId: 'spare' });
+    await spareLink('ledger/ref', 'ledger/co-hid');
+    await spareLink('ledger/ref2', 'ledger/co-hid');
+    await spareLink('ledger/hush-ref', 'ledger/co-03');
+    await spareLink('ledger/ref', 'ledger/co-07');
+    await spareLink('notes/alice-meeting', 'ledger/co-05', 'default');
     for (const slug of [ALICE, 'notes/alice-meeting', 'notes/hush', 'people/eve', 'people/alice-hush', 'notes/gone-hush']) {
       ids[slug] = Number((await owner.getPage(slug, { sourceId: 'default' }))!.id);
     }
@@ -337,6 +359,50 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     });
   });
 
+  test('the limited reads apply the caller\'s page policy before their limit, so private pages take no place and move no count, on both routes', async () => {
+    const SPARE = claim('spare', ['spare', 'default']);
+    const SPARE_ONLY = claim('spare', ['spare']);
+    const controls = Array.from({ length: 10 }, (_, n) => `ledger/co-${String(n).padStart(2, '0')}`);
+    const countOf = (v: unknown, slug: string) => Number((v as Array<{ slug: string; connection_count: number }>).find(r => r.slug === slug)?.connection_count ?? -1);
+    // The owner sees the private page first (more links and chunks), so a limit before the policy would push a control out.
+    const local = (await owner.readPrefixCandidates('spare', { pattern: 'ledger/co-%' })) as Array<{ slug: string }>;
+    expect(local[0]!.slug).toBe('ledger/co-hid');
+    // The answer holds the ten readable pages and no private one; the links of a private page add no count, and a link from a granted source does.
+    const rows = await both('readPrefixCandidates', ['spare', { patterns: ['ledger/co-%'] }], SPARE, same);
+    expect({ count: countOf(rows.frame, 'ledger/co-03'), linked: countOf(rows.frame, 'ledger/co-07'), fromDefault: countOf(rows.frame, 'ledger/co-05') })
+      .toEqual({ count: 0, linked: 1, fromDefault: 1 });
+    expect([...(rows.frame as Array<{ slug: string }>).map(r => r.slug)].sort()).toEqual(controls);
+    expect(rows.frame).toEqual(rows.txn);
+    // A link from a source outside the grant adds no count.
+    const narrow = await both('readPrefixCandidates', ['spare', { patterns: ['ledger/co-%'] }], SPARE_ONLY, same);
+    expect({ fromDefault: countOf(narrow.frame, 'ledger/co-05'), linked: countOf(narrow.frame, 'ledger/co-07') }).toEqual({ fromDefault: 0, linked: 1 });
+    // The single-pattern form keeps its limit of five and still fills it from readable pages.
+    const single = await both('readPrefixCandidates', ['spare', { pattern: 'ledger/co-%' }], SPARE, v => (v as unknown[]).length);
+    expect(single).toEqual(twice(5));
+
+    const owned = (await owner.readPrefixTitleMatches('spare', ['ledger/tt-%'], 'ledger title')) as Array<{ slug: string }>;
+    expect(owned.map(r => r.slug)).toEqual(['ledger/tt-a0', 'ledger/tt-a1', 'ledger/tt-a2']);
+    expect({
+      titles: await both('readPrefixTitleMatches', ['spare', ['ledger/tt-%'], 'ledger title'], SPARE, field('slug')),
+      seeds: await both('readSeedTitleSlugs', ['spare', ['ledgerseed'], 'Ledger Seed'], SPARE, sorted),
+    }).toEqual({ titles: twice(['ledger/tt-z']), seeds: twice(['ledger/seed-z']) });
+    expect((await owner.readSeedTitleSlugs('spare', ['ledgerseed'], 'Ledger Seed')).length).toBe(2);
+    expect(await both('readSeedTitleSlugs', ['spare', ['ledgerseed'], 'Ledger Seed'], SPARE_ONLY, sorted)).toEqual(twice(['ledger/seed-z']));
+  });
+
+  test('the anchored pages read fills its ten places from readable pages only, and a private entity answers as a missing one, on both routes', async () => {
+    const SPARE = claim('spare', ['spare']);
+    const names = (v: unknown) => (v as { entity: { title: string | null } | null; pages: Array<{ id: number }> }).pages.length;
+    // The owner gets ten private pages, all newer than the two readable ones.
+    expect(names(await owner.readEntityAnchoredPages('spare', 'ledger/zephyr'))).toBe(10);
+    const found = await both('readEntityAnchoredPages', ['spare', 'ledger/zephyr'], SPARE, v => ({ entity: (v as { entity: { title: string } | null }).entity?.title ?? null, pages: names(v) }));
+    expect(found).toEqual(twice({ entity: 'Zephyrine Quill', pages: 2 }));
+    expect({
+      hidden: await both('readEntityAnchoredPages', ['spare', 'ledger/zephyr-hush'], SPARE, same),
+      missing: await both('readEntityAnchoredPages', ['spare', 'ledger/no-such'], SPARE, same),
+    }).toEqual({ hidden: twice({ entity: null, pages: [] }), missing: twice({ entity: null, pages: [] }) });
+  });
+
   test('the belief history read sends only rows the caller may read, and a page it may not read answers as a missing page, on both routes', async () => {
     const spec = (over: Row = {}) => ({ sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false, ...over });
     const raw = (await owner.readBeliefHistoryRows(spec() as never)) as Row[];
@@ -455,7 +521,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     }
     expect(relaxed).toEqual({
       live: twice(['notes/hush', ALICE, 'people/eve']),
-      title: twice('Hush'),
+      // The single-page reads now take the caller's own page policy natively, so a relaxed brain answers null where get_page answers the page (loss 1, extended).
+      title: twice(null),
       // The directory read keeps the caller's own page policy (members' readers and the caller's hatch), which a relaxed brain does not lift:
       // it answers less than get_page does (the named fail-closed loss).
       dirs: twice(1),

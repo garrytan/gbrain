@@ -989,7 +989,11 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
     b.page("undated");
     b.page("gone");
     b.store.soft_delete_page("gone", Some("default")).unwrap();
-    let read = |slug: &str| b.store.read_page_reference_date("default", slug).unwrap();
+    let read = |slug: &str| {
+        b.store
+            .read_page_reference_date("default", slug, None)
+            .unwrap()
+    };
     assert_eq!(
         read("dated").as_deref(),
         Some("2026-01-02T03:04:05.123000Z")
@@ -1001,7 +1005,7 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
     assert_eq!(read("never"), None);
     assert_eq!(
         b.store
-            .read_page_reference_date("elsewhere", "dated")
+            .read_page_reference_date("elsewhere", "dated", None)
             .unwrap(),
         None
     );

@@ -562,7 +562,7 @@ fn entity_anchored_pages_name_or_link_the_entity_newest_first() {
     link("notes/linked", "works_at");
     link("notes/amends", "amends");
     let anchored = store
-        .read_entity_anchored_pages("default", "people/nova-example")
+        .read_entity_anchored_pages("default", "people/nova-example", None)
         .unwrap();
     let entity = anchored.entity.unwrap();
     assert_eq!(entity.title, "Nova Example");
@@ -570,7 +570,7 @@ fn entity_anchored_pages_name_or_link_the_entity_newest_first() {
     assert_eq!(slugs, ["notes/linked", "notes/tail", "notes/title"]);
     // No live entity page: only the slug tail names it, and no link counts.
     let missing = store
-        .read_entity_anchored_pages("default", "people/missing")
+        .read_entity_anchored_pages("default", "people/missing", None)
         .unwrap();
     assert!(missing.entity.is_none() && missing.pages.is_empty());
     // Titles read each page id once; an id outside integer is refused.
