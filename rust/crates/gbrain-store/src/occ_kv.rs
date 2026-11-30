@@ -387,6 +387,11 @@ impl KeyLocks {
             owner,
             keys: Vec::with_capacity(keys.len()),
         };
+        // A retry whose deadline has passed takes no key, not even a free one: a write whose wait
+        // reached its deadline commits nothing.
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            return Err(key_wait_timeout());
+        }
         let mut table = self.table.lock().unwrap_or_else(|p| p.into_inner());
         for key in keys {
             if table.held.get(key) == Some(&owner) {
@@ -1826,9 +1831,14 @@ impl KvWrite for OccTxn {
             }
             Some(Op::Max(_) | Op::AddBe(_)) => {
                 // Another counter encoding at the key: after the same wait, a plain read decides.
-                self.wait_lock(key)?;
+                let waited = self.wait_lock(key)?;
                 let value = decode_i64(self.get(key)?.as_deref())?;
                 let after = then.apply(value).unwrap_or(0);
+                if after >= cap && waited {
+                    // As below: the holder changed the key after this snapshot.
+                    self.shared.stats.conflict_on(key);
+                    return Err(conflict(key));
+                }
                 return Ok(if after >= cap {
                     CounterCheck::Refused(after)
                 } else {

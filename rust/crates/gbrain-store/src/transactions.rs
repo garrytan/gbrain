@@ -1000,6 +1000,17 @@ impl State {
         let Some(combined) = combined else {
             // A key a layer set outright (its value is the layers' own) or holds in another
             // encoding: decide on the value itself, which `get` gives with the layers applied.
+            let set = self
+                .layers_top_down()
+                .any(|layer| matches!(layer.writes.get(key), Some(LayerOp::Set(_))));
+            if !set {
+                // The value depends on the base's: first the same wait as any admission. Under
+                // `i64::MIN` every value is refused, so the base decides nothing here; it returns
+                // the value it read, or `write_conflict` when it waited (its snapshot is older
+                // than the holder's commit).
+                let base = self.base.as_mut().ok_or_else(closed)?;
+                base.counter_check(key, &CounterOp::add(0), i64::MIN)?;
+            }
             let value = decode_le_i64(self.get(key)?.as_deref())?;
             return Ok((value >= cap).then_some(value));
         };
