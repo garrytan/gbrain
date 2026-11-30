@@ -130,7 +130,7 @@ describe('outcome typing', () => {
       expect(sol.url).toBe('/v1/responses');
       expect(sol.body).toMatchObject({ reasoning: { effort: 'medium' }, max_output_tokens: 32_000, store: false, include: ['reasoning.encrypted_content'], tool_choice: 'auto' });
       expect(sol.body.reasoning_effort).toBeUndefined();
-      expect(sol.body.tools.map((t: { type: string; name: string }) => [t.type, t.name])).toEqual([['function', 'run_sql'], ['function', 'submit']]);
+      expect(sol.body.tools.map((t: { type: string; name: string; strict: boolean }) => [t.type, t.name, t.strict])).toEqual([['function', 'run_sql', false], ['function', 'submit', false]]);
       const particle = s.requests.find(r => r.body?.model === 'particle-1')!;
       expect(particle.body.reasoning_effort).toBe('high');
       expect(particle.headers.get('authorization')).toBe('Bearer test-not-a-key');

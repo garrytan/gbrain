@@ -101,6 +101,8 @@ describe('alias routing, one stub upstream per provider', () => {
       input: [{ role: 'user', content: 'Q' }, { type: 'function_call', call_id: 'call_a', name: 'lookup', arguments: '{"q":"x"}' }, { type: 'function_call_output', call_id: 'call_a', output: 'found' }],
     });
     expect(t.body.stop).toBeUndefined();
+    const loose = translateAoRequest('/chat/completions', { model: 'openai/gpt-6.2-sol', tools: [{ type: 'function', function: { name: 'f', parameters: { type: 'object' } } }], messages: [{ role: 'user', content: 'x' }] });
+    expect((loose.body.tools as Array<{ strict: boolean }>)[0].strict).toBe(false);
     expect(t.notes.join(' ')).toContain('AO_SAMPLING_DROPPED: stop');
     const back = t.respond!({ id: 'r', status: 'completed', model: 'gpt-6.2-sol', output: [{ type: 'reasoning', summary: [] }, { type: 'function_call', call_id: 'call_b', name: 'lookup', arguments: '{"q":"y"}' }],
       usage: { input_tokens: 7, input_tokens_details: { cached_tokens: 2 }, output_tokens: 3, output_tokens_details: { reasoning_tokens: 1 } } }) as any;

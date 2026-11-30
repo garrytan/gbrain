@@ -231,7 +231,7 @@ function toOpenAiResponses(name: string, alias: AoAlias, b: Record<string, any>)
     const t = obj(raw);
     if (t.type !== 'function') throw bad(`a tool has type ${JSON.stringify(t.type)}; the AO route translates function tools only`);
     const fn = obj(t.function);
-    return { type: 'function', name: String(fn.name), ...(typeof fn.description === 'string' ? { description: fn.description } : {}), parameters: fn.parameters ?? { type: 'object', properties: {} }, ...(typeof fn.strict === 'boolean' ? { strict: fn.strict } : {}) };
+    return { type: 'function', name: String(fn.name), ...(typeof fn.description === 'string' ? { description: fn.description } : {}), parameters: fn.parameters ?? { type: 'object', properties: {} }, strict: typeof fn.strict === 'boolean' ? fn.strict : false };
   });
   const choice = b.tool_choice;
   const toolChoice = choice === 'auto' || choice === 'none' || choice === 'required' ? choice

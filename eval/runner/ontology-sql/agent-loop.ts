@@ -348,7 +348,7 @@ export function openaiClient(model: string, env: Record<string, string | undefin
       assertLoopback(model, base);
       const body = {
         model, instructions: system, input: responsesWire(messages),
-        tools: tools.map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.input_schema })), tool_choice: 'auto',
+        tools: tools.map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.input_schema, strict: false })), tool_choice: 'auto',
         reasoning: { effort: setting.reasoning_effort }, max_output_tokens: CHAT_MAX_COMPLETION_TOKENS, store: false, include: ['reasoning.encrypted_content'],
       };
       const json = await post('openai', `${base}/responses`, { 'content-type': 'application/json', authorization: `Bearer ${key}`, 'x-mpw-tag': tag }, body, fetchImpl) as Record<string, any>;

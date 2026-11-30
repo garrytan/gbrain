@@ -356,6 +356,10 @@ build, then stopped on setup failures (R111). No counted cell has run. Its findi
    so its C1 and AO would have failed as well. Sol keeps `reasoning_effort: medium`, sent as `reasoning: { effort:
    medium }` to `/v1/responses` with `store: false`, in both the agent loop and the Auto-Ontology route. The agent loop
    sends back each turn's encrypted reasoning along with its tool calls, the way the Responses API expects for tool loops.
+   Auto-Ontology's route carries no reasoning between turns, because NVIDIA's Chat Completions client has no field for
+   it, so Sol on C1 and AO reasons afresh on each call, as it would have on Chat Completions. Function tools go out with
+   `strict: false` (the Responses API's default is strict), so Sol gets the same unconstrained tool schemas Chat
+   Completions would have sent; a tool NVIDIA marks strict keeps its own setting.
    On the Auto-Ontology route, a Chat Completions request from NVIDIA's code is translated to a Responses request (tools,
    tool choice, earlier tool calls and results, and a JSON-schema response format) and the reply back into a chat
    completion. Sampling and stop fields, which a reasoning request does not take, are dropped with a note in the request
