@@ -16,14 +16,16 @@
  *      answers that writer's requests only;
  *    - it stays refused for a `local_cli` principal, for a `local_stdio` principal whose id is not a live stdio
  *      registration (the cli writer's id, an unknown id, a revoked stdio registration), for a claim that names a credential, and with no claim;
+ *    - a stdio registration revoked after the guard reads it and before the receipts are read gets no receipts;
  *    - readWriterSlugFence for the stdio writer stays refused (only the receipt read is admitted);
  *    - a local caller's call still runs with the arguments it sent.
  *    The served wire keeps refusing a local principal: test/rust-served-a1-hazards.serial.test.ts.
  * 2. Fails on: a guard that refuses the stdio writer's own receipts on the owner socket, or that admits a local principal
  *    it cannot tie to a live stdio registration.
- * 3. Seam: none below the engine (a real owner, a real owner socket, the real owner client connection).
+ * 3. Seam: none below the engine (a real owner, a real owner socket, the real owner client connection), except one
+ *    spy on the owner's readLocalWriterRow that revokes the registration right after the guard's first read of it.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,6 +50,7 @@ const BOB_REQUEST = 'd0000000-0000-4000-8000-0000000000c3';
 const UNKNOWN_WRITER = 'e0000000-0000-4000-8000-0000000000ff';
 const REVOKED_WRITER = 'e0000000-0000-4000-8000-0000000000fe';
 const REVOKED_REQUEST = 'd0000000-0000-4000-8000-0000000000c4';
+const RACE_REQUEST = 'd0000000-0000-4000-8000-0000000000c5';
 let dir = '';
 let owner: RustEngine;
 let server: { socketPath: string; close(): Promise<void> } | null = null;
@@ -131,6 +134,25 @@ describeAddon('a stdio caller\'s own write receipts over the owner socket (multi
       noClaim: 'permission_denied',
       fence: 'permission_denied',
     });
+  }, 60_000);
+
+  test('a stdio registration revoked between the guard\'s check and the receipt read gets no receipts', async () => {
+    const racer = (await registerLocalWriter(owner as never, 'stdio')).id;
+    await seedRequest(owner, { kind: 'local_stdio', id: racer }, RACE_REQUEST, 'race/x');
+    const original = owner.readLocalWriterRow.bind(owner);
+    let reads = 0;
+    const spy = spyOn(owner, 'readLocalWriterRow').mockImplementation(async (id: string) => {
+      const row = await original(id);
+      if (id === racer && ++reads === 1) await owner.revokeLocalWriterRow(racer);
+      return row;
+    });
+    try {
+      const got = view(await remote('readWriteRequestsByRequestIds', ['local_stdio', racer, [RACE_REQUEST]], LOCAL), slugs);
+      expect({ revokedMidCall: (await original(racer))?.revoked_at != null, reads: reads >= 1 }).toEqual({ revokedMidCall: true, reads: true });
+      expect(got).toBe('permission_denied');
+    } finally {
+      spy.mockRestore();
+    }
   }, 60_000);
 
   test('a local caller\'s call runs with the arguments it sent', async () => {
