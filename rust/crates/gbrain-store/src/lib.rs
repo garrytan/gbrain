@@ -216,6 +216,9 @@ pub struct Store {
     /// True when the open-time scan could not store the member-access flag and this process reads
     /// it as `'1'` (`access_flag::scan_at_open`).
     pub(crate) flag_assumed: bool,
+    /// A read-only open met an older native store it could not mark: every read of this handle sees the brain as held
+    /// (`owner_only_marks::mark_native_at_open`, `AssumedHeldRead`).
+    pub(crate) held_assumed: bool,
     /// The brain directory, when the store was opened on one (`open_dir`, `open_dir_read_only`):
     /// the snapshot copies its `FORMAT` (`snapshot.rs`). `None` over `open_kv`.
     pub(crate) dir: Option<PathBuf>,
@@ -353,6 +356,7 @@ impl Store {
         let snapshot = kv.snapshot()?;
         let stored: Option<StoredFormat> = get_json(&*snapshot, &keys::meta("format"))?;
         drop(snapshot);
+        let mut held_assumed = false;
         let (stored, created) = match stored {
             Some(stored) => {
                 format::check_version_in(stored.format_version, known)?;
@@ -361,7 +365,7 @@ impl Store {
                 } else {
                     stored
                 };
-                owner_only_marks::mark_native_at_open(&*kv)?;
+                held_assumed = owner_only_marks::mark_native_at_open(&*kv)?;
                 (stored, false)
             }
             None => {
@@ -409,6 +413,7 @@ impl Store {
             builder: Mutex::new(None),
             runs_builder: options.keyword_index_builder,
             flag_assumed,
+            held_assumed,
             dir: None,
         })
         .inspect(|store| {
@@ -430,6 +435,7 @@ impl Store {
             builder: Mutex::new(None),
             runs_builder: false,
             flag_assumed: self.flag_assumed,
+            held_assumed: self.held_assumed,
             dir: self.dir.clone(),
         }
     }
@@ -505,6 +511,7 @@ impl Store {
             builder: Mutex::new(None),
             runs_builder: false,
             flag_assumed: self.flag_assumed,
+            held_assumed: self.held_assumed,
             dir: self.dir.clone(),
         }
     }
@@ -546,8 +553,15 @@ impl Store {
         };
         // A process whose open-time scan could not store the member-access flag reads it as '1'
         // everywhere, the privacy policies' own reads of it included (`access_flag.rs`).
-        Ok(if self.flag_assumed {
+        let read = if self.flag_assumed {
             access_flag::AssumedFlagRead::wrap(read)
+        } else {
+            read
+        };
+        // A read-only open of an older native store could not record the owner-only hold: this handle reads it as held
+        // (`owner_only_marks::mark_native_at_open`).
+        Ok(if self.held_assumed {
+            owner_only_marks::AssumedHeldRead::wrap(read)
         } else {
             read
         })

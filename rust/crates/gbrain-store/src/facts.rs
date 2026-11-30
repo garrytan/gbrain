@@ -141,7 +141,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-const ROW: u8 = 0x01;
+pub(crate) const ROW: u8 = 0x01;
 const BY_SOURCE: u8 = 0x02;
 const BY_ENTITY: u8 = 0x03;
 const BY_PAGE: u8 = 0x04;
