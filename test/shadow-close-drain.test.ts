@@ -317,6 +317,24 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     expect(Date.now() - started).toBeLessThan(5_000);
   }, 60_000);
 
+  // The wait for a pass still in flight after the drain (attach.ts `idle`) shares the same PGLite budget. With nothing dirty
+  // the drain returns at once, uncapped, while a full pass sits at a store that never answers; a follower that never settles
+  // (2 s) and a pipe that never flushes (2 s) leave that wait only what is left of the 5 s, not a fixed second on top.
+  test('a full pass held at the store with nothing dirty, a follower that never settles and a full pipe still fit the PGLite 5 s budget', async () => {
+    const never = gate();
+    let entered = false;
+    const s = await open(async () => { entered = true; await never.wait; });
+    cleanups.push(() => never.open());
+    void s.rig.attached.reconciler!.run('full');
+    await until(() => entered);
+    const follower = s.rig.attached.follower!;
+    follower.settle = () => never.wait as never;
+    (s.rig.attached.supervisor as unknown as { flight: Set<{ bytes: number; weight: number }> }).flight.add({ bytes: 0, weight: 0 });
+    const started = Date.now();
+    await withEnv({ GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: undefined }, () => s.primary.disconnect()); // rejects PgliteClosingError past the budget
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 60_000);
+
   // PR 10623's `exit_cap` record (src/shadow/reconcile.ts `drainDirty`), field for field and in its key order: one dirty line
   // whose start and finish are the same instant, no repaired rows, `error: 'exit_cap'`, and the relations left owed.
   test('a drain that hits its bound appends one exit_cap record naming the owed relations, in PR 10623\'s format', async () => {
