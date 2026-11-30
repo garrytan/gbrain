@@ -41,6 +41,8 @@ describe('ontology-sql BEAM lane cells', () => {
       expect(cfg.extraction_model).toBe(`anthropic:${ONTOLOGY_BUILDER_MODEL}`);
       expect(cfg.extraction_source).toBeUndefined();
       expect(cfg.expand).toBe(false);
+      expect(cfg.delivered_tokens).toBe(8100);
+      expect(cfg.trim_to_delivered).toBe(true);
       expect((cfg.search_config as Record<string, string>)['search.reranker.model']).toBe('voyage:rerank-3-lite');
       expect(cfg.embedding_model).toBe('voyage:voyage-4');
     }

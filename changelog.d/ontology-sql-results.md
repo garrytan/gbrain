@@ -22,3 +22,7 @@
   migrations from the pinned checkout.
 - NVIDIA's C1 and Auto-Ontology arms now run FDABench-Lite questions that the dataset repeats on one database,
   matching each to ours by question id instead of refusing.
+- A BEAM answer the reader refused now records the context it was sent, so the delivered-context gate counts it
+  instead of reading 0 tokens.
+- gbrain's BEAM arm cuts its delivered context to its 8,100-token budget before the reader sees it, dropping trailing
+  pages and shortening the last one kept; the facts block is never cut, and each read records what was cut.

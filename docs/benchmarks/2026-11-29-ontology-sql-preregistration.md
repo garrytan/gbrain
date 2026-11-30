@@ -391,6 +391,19 @@ build, then stopped on setup failures (R111). No counted cell has run. Its findi
    context was sent, and that dragged the delivered-context gate's mean below its band. Each refusal now records the
    context its prompt carried. Recounted from the pilot's receipts, the AO-graph and AO-vector cells pass the gate
    (means 7,951 and 7,929, p95 7,997 and 7,993 against 8,000 ± 10%).
+7. **gbrain's delivered context is cut to its budget.** Item 6 left out that the recount still fails the gbrain cell:
+   with its refusals counted, its delivered context averages 8,565 tokens with p95 9,551 over 39 answered questions,
+   against 8,000 ± 10%. gbrain's page fill returns whole pages, so the last pages it adds run past the `token_budget`
+   the lane asks for, and asking for less would not bring the context inside the band. The combined-v2 lane now cuts
+   the rendered context to `delivered_tokens` (8,100) before the reader sees it (`trim_to_delivered` in the three
+   gbrain BEAM cells). Trailing documents are dropped, then the last one kept is cut short at the longest prefix that
+   fits. The facts block is never cut. Each read records its tokens before and after the cut, the tokens cut, and the
+   documents dropped or cut short. Applied offline to the pilot's 40 gbrain reads, the cut changes 37 of them and removes
+   19,582 of 343,429 tokens (5.7%): at most 1,487 from one read, a median of 287 among the reads it changes. It drops
+   164 documents and cuts 37 short, and the delivered context then averages 8,096 tokens with p95 8,100. gbrain's
+   build, settings, retrieval calls and reader prompt are unchanged, and the arm is not exempted from the gate. The
+   gbrain cell reruns its two pilot conversations at the commit that carries this item. If its p95 is still outside
+   the band, the pilot stops there.
 
 The pilot continues at the commit that carries this amendment, under the same pilot window.
 
