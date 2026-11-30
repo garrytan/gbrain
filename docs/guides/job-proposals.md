@@ -44,8 +44,8 @@ split a long message across blocks or pages. A paste cut off before its closing 
 nothing is saved. `repeat_task` suggests `gbrain skillify scaffold <name> --description "<what the task does>"
 --dry-run`, a preview that writes nothing. Accepting
 `repasted_context` returns pages to read, not a command that saves the paste. A page saved from it must have readers no
-broader than those of every conversation it came from (`readable_by` is set per page, so the same source is not
-enough); when that cannot be shown, leave it as a draft. A conversation that began before
+broader than those of every conversation the brief cites, up to three (`readable_by` is set per page, so the same source
+is not enough); when that cannot be shown, leave it as a draft. A conversation that began before
 the window opens with its first message inside it. The sentences for `repeat_task` and `repasted_context` also say how
 many conversations were read.
 

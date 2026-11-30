@@ -2,7 +2,7 @@
 
 ### Added
 - `repeat_task`: three or more conversations that opened with the same request (the first sentence of the whole opening message, at least 4 words, not a question) become one job, estimated at 5 minutes per repeat beyond the first. It suggests `gbrain skillify scaffold <name> --description "<what the task does>" --dry-run`, a preview that writes nothing.
-- `repasted_context`: the same closed paste of 200 or more characters in two or more conversations becomes one job, estimated at 2 minutes per repeat. Accepting it returns the pages to read (`gbrain get`), never a command that writes the paste, and the brief says a saved page must have readers no broader than every conversation it came from, or stay a draft. Claude Code marks pastes; other agents' sessions have none to find.
+- `repasted_context`: the same closed paste of 200 or more characters in two or more conversations becomes one job, estimated at 2 minutes per repeat. Accepting it returns the pages to read (`gbrain get`), never a command that writes the paste, and the brief says a saved page must have readers no broader than every conversation it cites (up to three), or stay a draft. Claude Code marks pastes; other agents' sessions have none to find.
 - Both sentences say how many conversations were read, and accepting either returns a first-unit brief of page references with a preview action; nothing pasted is saved as your own words.
 
 ### Changed
@@ -11,6 +11,6 @@
 - A job listed past the five shown is bound to the count it was listed with, so `accept 6 --expect <signal>@<list id>` refuses when that job was turned off or changed, and a listing whose shown jobs are all answered no longer empties the job offered at session start.
 
 ### Fixed
-- `gbrain onboard --propose` reports `sync_running` for a Google source only when that source's own sync lock is held, and `gbrain sync` reports a lock held inside its work as that lock, not as the source's sync being busy.
+- `gbrain onboard --propose` reports `sync_running` for a Google source only when that source's own sync lock is held, and `gbrain sync` reports a lock held inside its work as that lock, not as the source's sync being busy. On a source with no checkout folder, a cycle or sync job that hits such a lock now reports a failure instead of a skip.
 
 <!-- behavior-change: propose_transcript_jobs_gst4184 -->
