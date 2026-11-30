@@ -21,6 +21,8 @@ export const POLICY_APPROVAL_PREFIX = 'policy.approved.';
 export const POLICY_ENFORCEMENT_KEY = 'policy.enforcement';
 /** One-time owner approvals of single actions (approvals.ts). */
 export const ACTION_APPROVAL_PREFIX = 'policy.approval.';
+/** The tool map the harness hooks read (tool-map.ts): owner-confirmed like the enforcement mode. */
+export const POLICY_TOOL_MAP_KEY = 'policy.tool_map';
 export const BRAIN_FIRST_CONFIG_PREFIX = 'brain_first.';
 export const OWNER_SESSION_ROUTE = 'POST /admin/api/policy/accept';
 export const OWNER_SESSION_ENFORCE_ROUTE = 'POST /admin/api/policy/enforce';
@@ -55,6 +57,7 @@ export function assertConfigKeyWritable(key: string): void {
       ? 'Approve a policy change with gbrain policy accept <revision>, run by the owner in their own terminal.'
       : key.startsWith(POLICY_ENFORCEMENT_KEY) ? 'Change the mode with gbrain policy enforce advisory|enforced|host, run by the owner in their own terminal.'
       : key.startsWith(ACTION_APPROVAL_PREFIX) ? 'Approve one action with gbrain policy approve <approval_id>, run by the owner in their own terminal.'
+      : key.startsWith(POLICY_TOOL_MAP_KEY) ? 'Only the owner changes the tool map, from their own terminal; until then the hooks use the shipped default map.'
       : 'Change it with gbrain config set run by the owner in their own terminal, outside any agent session; it asks for confirmation.',
     { fix: { argv: key.startsWith(POLICY_APPROVAL_PREFIX) ? ['gbrain', 'policy', 'show'] : ['gbrain', 'config', 'get', key], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Shows the current state; the change itself needs the owner.' } });

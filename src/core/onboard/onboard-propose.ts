@@ -14,9 +14,9 @@ import type { OperationContext } from '../ops/contract.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { readConnectorCursorState, type ConnectorSourceRow } from '../connectors/item-holds-store.ts';
 import { SyncLockBusyError } from '../sync-lock.ts';
-import { LockUnavailableError } from '../db-lock.ts';
+import { LockUnavailableError, syncLockId } from '../db-lock.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { PROPOSE_DEFAULT_DAYS, proposeJobs, refreshProposalCache, type ProposeResult } from './propose.ts';
+import { PROPOSE_DEFAULT_DAYS, proposeJobs, refreshProposalCache, type ProposeResult, type ProposeSignal } from './propose.ts';
 import { recordProposeList } from './propose-accept.ts';
 import type { EstimateSettings } from './propose-estimate.ts';
 import { HISTORY_MAX_DAYS, onboardBlocker, offerOnboardImport, previewOnboardImport, runOnboardImport, type OnboardPreview } from './history-import.ts';
@@ -114,7 +114,7 @@ async function googleStage(engine: BrainEngine, opts: OnboardProposeOpts, deadli
       if (short) partial++;
       per.push({ source_id: source.id, status: short ? 'partial' : 'done', ...(r.status === 'blocked_by_failures' ? { reason: 'held_items' } : {}), pages: (r.added ?? 0) + (r.modified ?? 0) });
     } catch (e) {
-      if (e instanceof SyncLockBusyError || e instanceof LockUnavailableError) { busy++; per.push({ source_id: source.id, status: 'skipped', reason: 'sync_running' }); continue; }
+      if ((e instanceof SyncLockBusyError && e.lockKey === syncLockId(source.id)) || (e instanceof LockUnavailableError && e.lockId === syncLockId(source.id))) { busy++; per.push({ source_id: source.id, status: 'skipped', reason: 'sync_running' }); continue; }
       failed++;
       per.push({ source_id: source.id, status: 'failed', ...syncFailure(e, controller.signal.aborted) });
     } finally { clearTimeout(timer); }
@@ -190,8 +190,9 @@ export async function runOnboardPropose(engine: BrainEngine, opts: OnboardPropos
   const google = opts.ingest ? await googleStage(engine, opts, deadlineAtMs, since).catch((e: unknown) => ({ stage: failedStage('google', e, 'onboard_ingest_google_failed'), coverage: [] as GoogleCoverage[] }))
     : { stage: { name: 'google', status: 'skipped', reason: 'no_ingest' } as StageReport, coverage: [] };
   const sessions = await sessionsStage(engine, opts, deadlineAtMs).catch((e: unknown) => failedStage('sessions', e, 'onboard_import_failed'));
-  const proposals = await proposeJobs(engine, { days: opts.days, now, settings: opts.settings, examples: opts.examples });
-  if (proposals.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { now, jobs: proposals.jobs }).catch(() => null); // silent-read-ok: the session-start cache is optional
+  const ranking: Array<{ signal: ProposeSignal; sentence: string }> = [];
+  const proposals = await proposeJobs(engine, { days: opts.days, now, settings: opts.settings, examples: opts.examples, ranking });
+  if (proposals.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { now, ranking }).catch(() => null); // silent-read-ok: the session-start cache is optional
   const list_id = await recordProposeList(engine, proposals, now);
   const stages: StageReport[] = [google.stage, sessions, { name: 'proposals', status: 'done', detail: { jobs: proposals.jobs.length, more: proposals.more.length } }];
   const degraded = stages.filter(s => s.status === 'partial' || s.status === 'failed').map(s => `${s.name}_${s.status}`)

@@ -134,18 +134,39 @@ impl TokenRecord {
 
 pub(super) fn all_tokens(read: &dyn KvRead) -> Result<Vec<TokenRecord>> {
     let mut rows = Vec::new();
-    let mut bad = None;
-    scan_prefix(read, &prefix(TOKEN), false, &mut |_, v| {
-        match serde_json::from_slice::<TokenRecord>(v) {
-            Ok(r) => rows.push(r),
-            Err(e) => {
-                bad = Some(StoreError::invalid(format!("unreadable token record: {e}")));
-                return false;
-            }
-        }
+    each_token(read, &mut |r| {
+        rows.push(r);
         true
     })?;
-    bad.map_or(Ok(rows), Err)
+    Ok(rows)
+}
+
+/// Whether some token matches `pred`; the scan stops at the first match.
+pub(super) fn any_token(read: &dyn KvRead, pred: impl Fn(&TokenRecord) -> bool) -> Result<bool> {
+    let mut hit = false;
+    each_token(read, &mut |r| {
+        hit = pred(&r);
+        !hit
+    })?;
+    Ok(hit)
+}
+
+/// Visit every token in key order until `f` returns `false`.
+fn each_token(read: &dyn KvRead, f: &mut dyn FnMut(TokenRecord) -> bool) -> Result<()> {
+    let mut bad = None;
+    scan_prefix(
+        read,
+        &prefix(TOKEN),
+        false,
+        &mut |_, v| match serde_json::from_slice::<TokenRecord>(v) {
+            Ok(r) => f(r),
+            Err(e) => {
+                bad = Some(StoreError::invalid(format!("unreadable token record: {e}")));
+                false
+            }
+        },
+    )?;
+    bad.map_or(Ok(()), Err)
 }
 
 /// The shadow seed (`seed/state.rs`): stores a token copied from another engine, as the primary holds it: its own id, hash,

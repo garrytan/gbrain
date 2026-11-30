@@ -341,15 +341,17 @@ export async function abortedHeldStatementIsNotSent(engine: BrainEngine): Promis
   await engine.setConfig('outer.k', 'before');
   let outcome: unknown;
   const ended = await engine.transaction(async (tx) => {
-    const sibling = tx.transaction(async (s) => { await s.setConfig('sibling.k', 'x'); await wait(100); });
-    await wait(20);
+    // Latches, not timers: the sibling is open when the delete is made and stays open until the abort, however slow the event loop is.
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const sibling = tx.transaction(async (s) => { await s.setConfig('sibling.k', 'x'); entered.resolve(); await release.promise; });
+    await entered.promise;
     const abort = new AbortController();
     const deleted = tx.executeRaw("DELETE FROM config WHERE key = 'outer.k'", [], { signal: abort.signal }).then(() => 'sent', () => 'refused');
-    await wait(10);
     abort.abort();
+    release.resolve(); // the sibling ends only after the abort, so the held delete is refused when it is released
     outcome = await deleted;
     await sibling;
-    await wait(20);
   }).then(() => null, (error: unknown) => error);
   expect(outcome).toBe('refused');
   expect(await engine.getConfig('outer.k')).toBe('before'); // without the fix (PGLite): the delete is sent when the sibling ends, and commits

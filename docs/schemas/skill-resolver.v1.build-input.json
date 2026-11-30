@@ -63,6 +63,21 @@
         "replaced_by": {
           "type": "string",
           "description": "The skill to use instead of a deprecated one; shown in the reason when the deprecated skill is named."
+        },
+        "gbrain_jobs": {
+          "type": "array",
+          "description": "The jobs the skill does for gbrain propose, like gbrain_jobs in SKILL.md. An entry that does not fit is left out (gbrain skills check lists why); at most 16, one per signal.",
+          "items": {
+            "type": "object",
+            "required": ["signal", "job"],
+            "properties": {
+              "signal": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+              "job": { "type": "string", "description": "One line, at most 80 characters after escape, control and bidi characters are removed." },
+              "requires": { "type": "array", "items": { "enum": ["gmail", "calendar", "transcripts"] } },
+              "est_minutes_per_unit": { "type": "number", "exclusiveMinimum": 0, "maximum": 600, "description": "The skill's own estimate; shown beside gbrain's and never ranked on." },
+              "install": { "type": "string", "description": "Accepted and never kept or shown." }
+            }
+          }
         }
       }
     },

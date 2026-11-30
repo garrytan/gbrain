@@ -59,4 +59,21 @@ describe('the Postgres sampling switch is for tests only', () => {
     const own = readFileSync(join(import.meta.dir, '..', 'src/shadow/write-capture.ts'), 'utf8');
     expect(own.match(/samplePostgresWritesForTests\(/g)).toHaveLength(1); // its definition only
   });
+
+  test('nothing in src/ turns the in-transaction sampling switch on: its setter is defined once, in write-capture.ts, and called nowhere', () => {
+    const root = join(import.meta.dir, '..');
+    const hits: string[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        const p = join(dir, name);
+        if (statSync(p).isDirectory()) walk(p);
+        else if (/\.(ts|tsx|mjs|js)$/.test(name) && readFileSync(p, 'utf8').includes('sampleTransactionWritesForTests')) hits.push(p.slice(root.length + 1));
+      }
+    };
+    walk(join(root, 'src'));
+    expect(hits).toEqual(['src/shadow/write-capture.ts']);
+    // test-reads-source-ok[structural]: the claim is that no production code calls a test-only switch; no runtime probe can show a call site is absent.
+    const own = readFileSync(join(root, 'src/shadow/write-capture.ts'), 'utf8');
+    expect(own.match(/sampleTransactionWritesForTests\(/g)).toHaveLength(1); // its definition only
+  });
 });

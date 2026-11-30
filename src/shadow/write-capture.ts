@@ -12,7 +12,7 @@ import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/gradua
 import { CAPTURE_BUDGET_BYTES, decodeValue, encodeArgs, encodeValue } from './codec.ts';
 import { pageSearchVectorSql } from '../core/fts-language.ts';
 import { relationRead } from './seed.ts';
-import { SHADOW_ADAPTER_VERSION } from './evidence-epoch.ts';
+import { shadowAdapterVersion } from './adapter-identity.ts';
 import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
 import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
@@ -41,7 +41,7 @@ export interface WriteSamplerOptions {
   generation?: () => number | undefined;
   active: () => boolean;
   /** Records a sample that will never reach the child (`send_shed`, `readback_abandoned`) for the child to count uncomparable; false when it could not be recorded, and the count then rides on the next accepted line. */
-  lost?: (reason: string) => boolean;
+  lost?: (reason: string, n?: number) => boolean;
   /** Makes `n` samples the sampler could not send owed in the serving process's durable record (supervisor.ts `owe`), so the worker books them and status cannot read measured past them; false when it could not (no running worker), and they then wait in the sampler as a refused send's do. */
   owe?: (n: number) => boolean;
   /** Makes `n` samples whose count `lost` could not write down owed in a kept record (supervisor.ts `oweRefused`: with or without a running worker), so none lives only in this sampler's memory; false when it could not, and they then stay in `unsaid`. */
@@ -67,9 +67,13 @@ export interface TxScope {
   beforeCommit(tx: BrainEngine): Promise<void>;
   /** The transaction committed: the samples are judged against the writes it made, read back and sent. A rolled-back transaction never calls this. */
   commit(): void;
+  /** The transaction ended without committing: its samples are dropped and no longer waited for. */
+  release(): void;
   /** The transaction ends while calls it started are still running (the wrapper's drain gave up waiting): every sample whose write has not finished is uncomparable with `reason`. */
   unsettled(reason: string): void;
 }
+/** What a sampler lets its parent wait for and abandon: its own read-backs and its forks'. */
+interface Peer { idle(): Promise<unknown>; busy(): boolean; abandon(): void }
 export interface WriteSampler {
   wrap(name: string, fn: Function, ctx: { engine: any; inTransaction: boolean; mayWrite: (name: string, args: unknown[]) => boolean; scope?: TxScope; nested?: boolean }): Function;
   /** True when this sampler samples any write (a rate above zero): only then does the wrapper run members on a held facade (statement-hold.ts). */
@@ -299,7 +303,7 @@ const pageKey = (name: string, args: unknown[]): string => {
 
 /** The target page as the transaction commits it (beforeCommit): its revision, and its compared fields as `readBackText` writes them. */
 interface Pin { revision: string; text: string }
-interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][]) => void }
+interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][]) => void; held?: { abandoned: boolean }; free?: () => void }
 interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number }
 
 const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved', 'temporal_state']);
@@ -405,6 +409,11 @@ export const POSTGRES_SAMPLING_OFF = 'postgres_sampling_off';
 let postgresWritesSampled = false;
 /** Tests only: samples Postgres writes again, with the hold that can reorder them (POSTGRES_SAMPLING_OFF). */
 export function samplePostgresWritesForTests(on: boolean): void { postgresWritesSampled = on; }
+let transactionWritesSampled = false;
+/** Tests only: lifts the `in_transaction` rule, so a write made in a transaction is sampled again (the wrapper opens a sampler scope for it); nothing in src/ calls it. */
+export function sampleTransactionWritesForTests(on: boolean): void { transactionWritesSampled = on; }
+/** Whether the wrapper opens a sampler scope in a transaction: only once that setter has turned it on. */
+export const transactionWritesSampledForTests = (): boolean => transactionWritesSampled;
 /** Whether a sampled write on this engine runs unsampled (POSTGRES_SAMPLING_OFF); in a transaction, the engine that opened it decides. */
 const samplingOff = (engine: unknown): boolean => {
   if (postgresWritesSampled) return false;
@@ -412,7 +421,7 @@ const samplingOff = (engine: unknown): boolean => {
 };
 
 /** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
-export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []): WriteSampler {
+export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = [], parent?: Set<Peer>): WriteSampler {
   const random = o.random ?? Math.random;
   const rate = Math.min(1, Math.max(0, o.rate));
   /** Samples the pipe refused since the last one it took: the next line carries the count, so a shed sample is counted `uncomparable`, never lost as if it were not sampled. */
@@ -455,7 +464,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision) : undefined;
         const pinMoved = pin !== undefined && readBackText(encodeValue({ pages: [back.pages[0]], links: [] })) !== pin.text;
         const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || (pin === undefined && counterMoved);
-        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
+        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
@@ -496,6 +505,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   const inTransaction = (scope: Scope, tx: BrainEngine, name: string, args: unknown[], run: () => unknown): unknown => {
     const s: TxSample = { at: scope.log.length, key: '', op: name };
     scope.samples.push(s);
+    let free = (): void => {}; const held = { abandoned: false, done: new Promise<void>((resolve) => { free = resolve; }) }; // settle() waits for the commit or the rollback too
+    reading.add(held); s.held = held; s.free = () => { reading.delete(held); free(); };
     const h = scope.hold;
     let kept: { encoded: unknown[]; text: string; seen: unknown[] } | undefined; let targets: PageRef[] = [];
     try {
@@ -587,18 +598,24 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     });
     return value;
   };
+  const forks = new Set<Peer>(); // the live forks of this sampler: the root's settle waits for theirs too, and one that settles itself leaves
+  const peer: Peer = {
+    idle: () => Promise.all([...[...reading].map((r) => r.done), ...[...forks].map((f) => f.idle())]),
+    busy: () => reading.size > 0 || [...forks].some((f) => f.busy()),
+    abandon: () => { for (const r of reading) r.abandoned = true; let left = reading.size; reading.clear(); while (left > 0) { const k = Math.min(left, MAX_DROPPED); if (!o.lost?.('readback_abandoned', k)) { for (let i = 0; i < left; i++) unsaid.push('readback_abandoned'); break; } left -= k; } // one append and flush per MAX_DROPPED samples (recordLost's cap), not per sample: the event loop is not held; a refused batch and the rest after it are carried
+      for (const f of forks) f.abandon(); }, // not sent later
+  };
+  parent?.add(peer);
   return {
-    fork: () => createWriteSampler(o, unsaid),
+    fork: () => createWriteSampler(o, unsaid, forks),
     samples: () => rate > 0,
     async settle(ms) {
       // Waits until no read-back runs, within `ms`: a tracked root task that finishes starts its read-back then (readBackAndSend), so one snapshot of `reading` would miss it.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let late = false;
-      const budget = new Promise<void>((resolve) => { timer = setTimeout(() => { late = true; resolve(); }, ms); });
-      while (reading.size > 0 && !late) await Promise.race([Promise.all([...reading].map((r) => r.done)), budget]);
+      let over = false; let timer: ReturnType<typeof setTimeout> | undefined; // one timer for the whole wait: a clock that moves cannot stretch it
+      const bound = new Promise<void>((resolve) => { timer = setTimeout(() => { over = true; resolve(); }, ms); });
+      while (!over && peer.busy()) await Promise.race([bound, peer.idle()]); // a read-back that starts while waiting (a selected write's, once the write returns) is waited for too
       clearTimeout(timer);
-      for (const r of reading) { r.abandoned = true; if (!(o.lost?.('readback_abandoned'))) unsaid.push('readback_abandoned'); } // not sent later
-      reading.clear();
+      peer.abandon(); parent?.delete(peer);
       for (const reason of unsaid.splice(0)) if (!o.lost?.(reason) && !o.refuse?.(1)) unsaid.push(reason); // the final handoff, whether or not another sample comes
     },
     wrap(name, fn, ctx) {
@@ -613,7 +630,11 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         // Off on Postgres: the write runs as with sampling off; nothing is held, deferred or read before it (POSTGRES_SAMPLING_OFF).
         if (samplingOff(ctx.scope ? (ctx.scope as Scope).root : ctx.engine)) { uncomparable(name, POSTGRES_SAMPLING_OFF); return run(); }
         // Write sampling is off inside transactions: the write runs as with sampling off, nothing it sends is held, and its arguments are not read.
-        if (ctx.inTransaction) { uncomparable(name, 'in_transaction'); return run(); }
+        if (ctx.inTransaction) {
+          const scope = transactionWritesSampled && !ctx.nested ? ctx.scope as Scope | undefined : undefined; // tests only: an outermost transaction's pilot writes are compared after its commit
+          if (!scope) { uncomparable(name, 'in_transaction'); return run(); }
+          return inTransaction(scope, ctx.engine, name, args, run);
+        }
         // Read as plain data only: a getter, a Proxy, a class instance (a query builder) or a callable value is never read by the shadow, and that sample is not compared.
         if (!plainArgs(args)) { uncomparable(name, 'unreadable_args'); return run(); }
         // Another sampled write's root hold on this engine is closed or still sending: this write is not held, so it overtakes that hold as any other caller
@@ -654,7 +675,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         unsettled: (reason) => { for (const s of sc.samples) if (!s.read) s.bad ??= reason; },
         open: () => ++sc.nested,
         drop: (id) => { for (let i = sc.log.length - 1; i >= 0; i--) if (sc.log[i]!.path.includes(id)) { sc.log.splice(i, 1); for (const s of sc.samples) if (s.at > i) s.at--; } },
-        commit: () => { for (const s of sc.samples) { const bad = s.bad ?? judge(sc, s); if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction'); else s.read(s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!) : []); } },
+        release: () => { for (const s of sc.samples) s.free?.(); },
+        commit: () => { for (const s of sc.samples) { if (s.held?.abandoned) continue; const bad = s.bad ?? judge(sc, s); if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction'); else s.read(s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!) : []); s.free?.(); } },
       };
       return sc;
     },

@@ -2338,7 +2338,10 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   it does not count as a clean pass, and a one-shot `reconcile` exits 1.
   A `facts` interval the pass repairs is fingerprint-checked before it is rewritten (the counts go
   into `fingerprints`); if that check fails, the pass reports `fact_fingerprint:<code>`, leaves the interval unrewritten
-  for the next pass, and restores no coverage, and a dirty pass that failed this way runs again by itself after 2
+  for the next pass, and restores no coverage; it also takes coverage away at once (`facts` goes dirty, reason
+  `fact_fingerprint_failed`, whether the check failed in the Rust process or never reached it, as when the primary's
+  fingerprint read fails or the call times out), until a pass for `facts` settles it, by the rule for a dirty relation above.
+  A dirty pass that failed this way runs again by itself after 2
   seconds, then after a doubling delay of at most 15 minutes. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
   matches is still rewritten, so its generation fence stops a follower read that began before the pass from
   overwriting what the pass verified; every full pass therefore rewrites rows that were already correct.
@@ -2405,15 +2408,15 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   watermark claimed coverage), `consecutive_clean_full_passes`, `last_clean_full_pass_at` (when the newest full pass
   finished, if it was clean; `null` otherwise), `next_full_pass_due` (24 hours after the newest full pass finished, or
   its finish time when it was stopped: due at once); `fingerprints` (`checked_rows`,
-  `mismatches`, `relation_level_fact_writes`: fact writes followed relation-level, which the follower does not fingerprint; the
+  `mismatches`, `relation_level_fact_writes`: fact writes followed relation-level, which the follower does not fingerprint (a failed fact check of a repair pass adds one for each mark that reached the Rust process); the
   reconcile pass that repairs their rows fingerprint-checks them into `checked_rows` and `mismatches`; criterion 7 reads no
   evidence while `checked_rows` is 0, and names these writes when they are counted; and a `probe`, described below); `allocators`;
   `seed`; `primary_refreshes` (`nonterminal_rows`: primary `gbrain sources refresh` rows that are neither completed nor
   aborted, counted by the last full pass, with its `checked_at`; `null` before one; a swap must drain them first, and
   this is a reading, not the swap's own check); and `write_comparisons` (the pilot page and link writes only; `capability_missing` until a comparison has a verdict (`comparable` or `unexplained_difference`), and while any replay has none or a sample owed to a session is not yet settled, `outstanding_sessions`, and for the rest of the epoch once a write window is lost in a crash, `write_windows_lost`). The
   `write_comparisons` and `fingerprints` counts are totals for the current evidence epoch. An epoch is not a seed: `epoch_id`
-  names the candidate whose evidence counts (the seed, the Rust addon's SHA-256, the comparator and adapter versions, the
-  capability set and the hash of the swap's readiness policy, `src/core/engine-swap/policy.ts`), and a change to any of them
+  names the candidate whose evidence counts (the seed, the Rust addon's SHA-256, the comparator version, the adapter version
+  computed from the SHA-256 of each TS adapter file listed in `src/shadow/adapter-files.ts`, `store.ts` included, and the shadow rule tags in `src/shadow/rule-tags.ts`, the capability set and the hash of the swap's readiness policy, `src/core/engine-swap/policy.ts`), and a change to any of them
   starts every count over.
 - **Evidence fields.** `status --json` also carries the swap's read and search evidence for the current epoch (`report` prints
   the same counts):
