@@ -28,7 +28,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import postgres from '#postgres';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -42,7 +42,7 @@ import { relationRead, runSeed, SeedBudgetError, type SeedTarget } from '../../s
 import { runPieceSeed, SeedStop, type PieceTarget } from '../../src/shadow/seed-pieces.ts';
 import { createFixtureDatabase, fixtureDbName, loadFixture, PROFILES, probeFixture, urlForDatabase, withFixtureBuildLock, copiedRows, type Profile } from './shadow-seed-synthetic-fixture.ts';
 import { startBackendSampler, startDelayProxy, startMemorySampler, startPgbouncer, type BackendSample, type MemorySample } from './shadow-seed-synthetic-net.ts';
-import { claimRunDir } from './shadow-seed-run-dir.ts';
+import { claimRunDir, isRefusal, writeTrace } from './shadow-seed-run-dir.ts';
 
 const BENCH_VERSION = 1;
 const DEFAULT_ADMIN_URL = 'postgresql://postgres@127.0.0.1:5545/postgres';
@@ -116,15 +116,6 @@ interface FailureRecord { ok: false; bench_version: number; run_id: string; stag
 function safeCause(e: unknown): string {
   const code = (e as { code?: unknown } | null)?.code;
   return typeof code === 'string' && SAFE_CODE.test(code) ? code : 'unexpected_error';
-}
-
-function writeTrace(a: Args, stage: Stage, e: unknown): string | null {
-  try {
-    mkdirSync(a.workDir, { recursive: true, mode: 0o700 });
-    const path = join(a.workDir, `trace-${a.runId}.log`);
-    writeFileSync(path, `stage=${stage}\n${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`, { mode: 0o600 });
-    return path;
-  } catch { return null; }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -307,13 +298,19 @@ async function seedOnce(c: RunContext, engine: BrainEngine, target: PieceTarget,
 
 const r1 = (n: number): number => Math.round(n * 10) / 10;
 
+const runDirOf = (a: Args, variant: string): string => join(a.workDir, `${a.runId}-${variant}`);
+
+/** Created exclusively before its cleanup is registered: a run never removes a directory it did not create. A run directory that exists is refused before the fixture is touched. */
+function claimVariantDir(c: RunContext): void {
+  const runDir = runDirOf(c.a, c.variant);
+  claimRunDir(runDir);
+  c.cleanups.push(async () => { if (!c.a.keep) rmSync(runDir, { recursive: true, force: true }); else c.retained.push({ kind: 'directory', name: runDir, note: 'store and progress, kept by --keep' }); });
+}
+
 async function runVariant(c: RunContext): Promise<Record<string, unknown>> {
   const { a, spec } = c;
-  const runDir = join(a.workDir, `${a.runId}-${c.variant}`);
+  const runDir = runDirOf(a, c.variant);
   const storePath = join(runDir, 'store');
-  // Created exclusively before its cleanup is registered: a run never removes a directory it did not create.
-  claimRunDir(runDir);
-  c.cleanups.push(async () => { if (!a.keep) rmSync(runDir, { recursive: true, force: true }); else c.retained.push({ kind: 'directory', name: runDir, note: 'store and progress, kept by --keep' }); });
   c.stage = 'transport';
   const url = await startTransport(c);
   const sampler = await startBackendSampler(c.fixtureUrl, new URL(c.fixtureUrl).pathname.slice(1));
@@ -379,12 +376,13 @@ async function runCleanups(c: RunContext): Promise<string[]> {
 async function runOne(a: Args, variant: string): Promise<Record<string, unknown>> {
   const c: RunContext = { a, stage: 'fixture', variant, spec: VARIANTS[variant]!, fixtureUrl: '', cleanups: [], retained: [] };
   try {
+    if (!a.setupOnly) claimVariantDir(c);
     await ensureFixture(c);
     c.fixtureUrl = urlForDatabase(a.adminUrl, fixtureDbName(a.profile, a.seed));
     if (a.setupOnly) return { ok: true, bench_version: BENCH_VERSION, run_id: a.runId, setup_only: true, retained: c.retained };
     return await runVariant(c);
   } catch (e) {
-    const trace = writeTrace(a, c.stage, e);
+    const trace = isRefusal(e) ? null : writeTrace(a.workDir, a.runId, c.stage, e);
     const rec: FailureRecord = { ok: false, bench_version: BENCH_VERSION, run_id: a.runId, stage: c.stage, cause: safeCause(e), retained: c.retained, trace };
     if (trace) rec.retained.push({ kind: 'file', name: trace, note: 'private trace (0600), holds the raw error' });
     return rec as unknown as Record<string, unknown>;

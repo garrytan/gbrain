@@ -37,7 +37,7 @@ import { Reconciler } from '../../src/shadow/reconcile.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState, shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
 import { coverageFromStatus, type Coverage } from './shadow-seed-coverage-gate.ts';
-import { claimRunOwner } from './shadow-seed-run-dir.ts';
+import { claimRunOwner, isRefusal, writeTrace } from './shadow-seed-run-dir.ts';
 import { fixtureDbName, urlForDatabase } from './shadow-seed-synthetic-fixture.ts';
 
 const BENCH_VERSION = 1;
@@ -86,15 +86,6 @@ const safeCause = (e: unknown): string => {
   const code = (e as { code?: unknown } | null)?.code;
   return typeof code === 'string' && SAFE_CODE.test(code) ? code : 'unexpected_error';
 };
-
-function writeTrace(a: Args, stage: Stage, e: unknown): string | null {
-  try {
-    mkdirSync(a.workDir, { recursive: true, mode: 0o700 });
-    const path = join(a.workDir, `trace-${a.runId}.log`);
-    writeFileSync(path, `stage=${stage}\n${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`, { mode: 0o600 });
-    return path;
-  } catch { return null; }
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Processes: the CLI as a child, and RSS of every process that belongs to this run's home.
@@ -641,7 +632,7 @@ async function main(): Promise<number> {
     if (result.ok === false) code = 1;
   } catch (e) {
     const stage = ((e as { stage?: Stage }).stage ?? r.stage) as Stage;
-    result = { ok: false, bench_version: BENCH_VERSION, run_id: a.runId, stage, cause: safeCause(e), retained: r.retained, trace: writeTrace(a, stage, e) };
+    result = { ok: false, bench_version: BENCH_VERSION, run_id: a.runId, stage, cause: safeCause(e), retained: r.retained, trace: isRefusal(e) ? null : writeTrace(a.workDir, a.runId, stage, e) };
     code = 1;
   }
   r.stage = 'cleanup';

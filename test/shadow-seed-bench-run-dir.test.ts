@@ -9,10 +9,10 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claimRunDir } from '../scripts/bench/shadow-seed-run-dir.ts';
+import { claimRunDir, writeTrace } from '../scripts/bench/shadow-seed-run-dir.ts';
 import { takeLifecycleLock } from '../src/shadow/lifecycle-lock.ts';
 
 const dirs: string[] = [];
@@ -42,6 +42,36 @@ describe('bench run directory', () => {
   });
 });
 
+describe('bench trace file', () => {
+  const traces = (d: string): string[] => readdirSync(d).filter(n => n.startsWith('trace-'));
+
+  test('a second trace with the same run id leaves the first one intact', () => {
+    const work = workDir();
+    const first = writeTrace(work, 'same-id', 'seed', new Error('first failure'));
+    const second = writeTrace(work, 'same-id', 'seed', new Error('second failure'));
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+    expect(readFileSync(first!, 'utf8')).toContain('first failure');
+    expect(readFileSync(second!, 'utf8')).toContain('second failure');
+    expect(statSync(first!).mode & 0o777).toBe(0o600);
+    expect(traces(work).length).toBe(2);
+  });
+
+  test('a refused run directory writes no trace (synthetic bench)', () => {
+    const work = workDir();
+    mkdirSync(join(work, 'r2-baseline', 'store'), { recursive: true });
+    writeFileSync(join(work, 'r2-baseline', 'store', 'kept'), 'a store kept by --keep');
+    // Port 1 refuses at once: a run that went on to the fixture would fail there and write a trace.
+    const res = spawnSync(process.execPath, [join(import.meta.dir, '..', 'scripts', 'bench', 'shadow-seed-synthetic.ts'), '--variant', 'baseline', '--database-url',
+      'postgresql://postgres@127.0.0.1:1/postgres', '--work-dir', work, '--run-id', 'r2'], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, DATABASE_URL: '' } });
+    expect(res.status).toBe(1);
+    expect(JSON.parse(res.stdout.trim().split('\n').at(-1)!).cause).toBe('run_dir_exists');
+    expect(traces(work)).toEqual([]);
+    expect(existsSync(join(work, 'r2-baseline', 'store', 'kept'))).toBe(true);
+  });
+});
+
 describe('coverage run owner', () => {
   test('a resume of a run database another run owns is refused before it registers any cleanup, and the home stays', () => {
     const work = workDir();
@@ -62,6 +92,7 @@ describe('coverage run owner', () => {
       expect(res.status).toBe(1);
       expect(existsSync(join(home, 'store-and-progress'))).toBe(true);
       expect(JSON.parse(readFileSync(out, 'utf8')).cause).toBe('run_busy');
+      expect(readdirSync(work).filter(n => n.startsWith('trace-'))).toEqual([]);
     } finally {
       if (owner.ok) owner.release();
     }
