@@ -385,6 +385,22 @@ storage on), or turn managed storage off for it first. Turn the switch on only t
 across the swap. A persistence state that is missing or malformed refuses with
 `storage_error` instead; it never reads as unmanaged.
 
+`GBRAIN_SWAP_MANAGED` wins whenever it is set, and an empty value reads as off. `gbrain config get engine.swap.managed`
+shows only the stored value, so the refusal's `detail` names which of the two decided. A `.env` file in the working
+directory cannot set `GBRAIN_SWAP_MANAGED`; export it in the shell.
+
+The run checks again at the write fence, because a brain can turn managed between the plan and the run. Before the
+drain it asks the build's Rust engine whether its seed plan copies the managed-mode tables (`persistence_brain` and
+`persistence_host_bindings`); this build's does not, so a managed brain is refused there even with the switch on. Inside
+the fence it re-reads managed mode under the fence's table locks, and a brain that turned managed there is refused and the
+fence is rolled back. Either way the run stops before anything is copied or switched, keeps its recovery checkpoint and
+leaves the brain on its current engine.
+
+A `--resume` of a run whose brain is now managed is refused the same way, and the refusal names the run, its state and
+whether the write fence is up. Turn managed storage off and resume, or, only to test a build that carries managed mode,
+resume with `GBRAIN_SWAP_MANAGED=1 gbrain engine swap --to rust --resume`. `gbrain engine swap --status --json` shows the
+recorded run.
+
 <a id="refresh_unsettled"></a>
 ### `refresh_unsettled`
 

@@ -17,10 +17,12 @@ import { readManagedMode } from '../persistence/managed-mode.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
 import { evaluateReadiness, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
 import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
+import type { SeedPlan } from '../rust-engine/store.ts';
+import type { Rpc } from './verify.ts';
 import { capabilityReport, estimateWritePause, type CapabilityReport, type WritePauseEstimate } from './capability.ts';
 import { swapBlockers, type SwapBlocker } from './gates.ts';
 import { policyInForce, READINESS_POLICY, type PolicyInForce, type ReadinessPolicy } from './policy.ts';
-import { managedStorageError, refreshUnsettledError, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
+import { managedStorageError, refreshUnsettledError, type ManagedRefusalStage, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
 
 /** Environment variables that can select the current engine or its database (names only; values are never read out). */
 export const ENGINE_SELECTING_ENV = ['GBRAIN_DATABASE_URL', 'DATABASE_URL', 'GBRAIN_HOME', 'GBRAIN_BRAIN_ID'] as const;
@@ -152,26 +154,67 @@ export const MANAGED_SWAP_CONFIG_KEY = 'engine.swap.managed';
 export const MANAGED_SWAP_ENV = 'GBRAIN_SWAP_MANAGED';
 const SWITCH_ON = new Set(['1', 'true', 'on', 'yes']);
 
+/** Where the effective switch value came from: the environment variable (set, even empty), the stored config key, or neither. */
+export type ManagedSwapSwitchSource = 'env' | 'config' | 'default';
+
 /**
- * Whether a managed brain may be swapped to Rust: `GBRAIN_SWAP_MANAGED` when it is set (non-empty), else config
- * `engine.swap.managed`. Off unless the value is 1, true, on or yes. The swap does not yet carry the managed-mode tables to
- * the Rust store (persistence_brain and the rest stay behind), so serving managed mode on Rust is not enough: the switch
- * stays off by default until the cutover carries that state.
+ * The managed-swap switch in effect: `GBRAIN_SWAP_MANAGED` whenever it is set (an empty value counts, and reads as off), else
+ * config `engine.swap.managed`. On only for 1, true, on or yes. `gbrain config get engine.swap.managed` shows the stored value
+ * only; the refusal names the source that decided. The variable is protected from a checkout's `.env` (env-trust.ts).
  */
+export async function managedSwapSwitch(engine: BrainEngine, envValue: string | undefined): Promise<{ on: boolean; source: ManagedSwapSwitchSource }> {
+  const stored = envValue === undefined ? await engine.getConfig(MANAGED_SWAP_CONFIG_KEY) : null;
+  const raw = envValue ?? stored;
+  const source: ManagedSwapSwitchSource = envValue !== undefined ? 'env' : stored !== null && stored !== undefined ? 'config' : 'default';
+  return { on: raw !== null && raw !== undefined && SWITCH_ON.has(raw.trim().toLowerCase()), source };
+}
+
+/** Whether the managed-swap switch is on (managedSwapSwitch). */
 export async function managedSwapSwitchOn(engine: BrainEngine, envValue: string | undefined): Promise<boolean> {
-  const raw = envValue !== undefined && envValue !== '' ? envValue : await engine.getConfig(MANAGED_SWAP_CONFIG_KEY);
-  return raw !== null && raw !== undefined && SWITCH_ON.has(raw.trim().toLowerCase());
+  return (await managedSwapSwitch(engine, envValue)).on;
 }
 
 /** Throws `engine_swap_refused` / `managed_storage` when the brain uses managed storage and either this build's Rust engine
- * cannot hold it (rustHoldsManagedStorage) or the managed-swap switch is off (managedSwapSwitchOn). A persistence state
+ * cannot hold it (rustHoldsManagedStorage) or the managed-swap switch is off (managedSwapSwitch). A persistence state
  * that is missing or malformed refuses `storage_error` (readManagedMode), never reads as unmanaged. */
-export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string): Promise<boolean> {
+export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string, stage: ManagedRefusalStage = 'plan'): Promise<boolean> {
   const managed = await readManagedMode(engine, { refusal: { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' } });
   if (!managed) return false;
-  if (!rustHoldsManagedStorage()) throw managedStorageError('unserved');
-  if (!(await managedSwapSwitchOn(engine, managedSwapEnv))) throw managedStorageError('switch_off');
+  if (!rustHoldsManagedStorage()) throw managedStorageError('unserved', { stage });
+  const sw = await managedSwapSwitch(engine, managedSwapEnv);
+  if (!sw.on) throw managedStorageError('switch_off', { source: sw.source, stage });
   return true;
+}
+
+/** The managed-mode tables a swap must carry to the Rust store before a managed brain may cut over: the mode row and the host
+ * bindings. The Rust seed plan names every relation the cutover copies and then digests (verify.ts). */
+export const MANAGED_MODE_RELATIONS: readonly string[] = ['persistence_brain', 'persistence_host_bindings'];
+
+/** Whether the Rust store's seed plan copies every managed-mode table (MANAGED_MODE_RELATIONS). */
+export async function rustCarriesManagedMode(rpc: Rpc): Promise<boolean> {
+  const plan = await rpc<SeedPlan>('seedPlan', {}, 30_000);
+  const carried = new Set(plan.relations.map(r => r.relation));
+  return MANAGED_MODE_RELATIONS.every(name => carried.has(name));
+}
+
+/** When the run checks managed mode: before the drain, and inside the transaction that puts the write fence up. */
+export type ManagedGatePhase = 'before_drain' | 'in_fence';
+export type ManagedRunGate = (engine: BrainEngine, phase: ManagedGatePhase) => Promise<void>;
+
+/**
+ * The run's managed-mode check (fence.ts fencePrimary). The plan check runs before the approval, so a brain can turn managed
+ * between the plan and the fence; this check runs again before the drain and inside the fence transaction, after the fence
+ * triggers lock every table, so the mode it reads is the mode the copy carries. A managed brain passes only when this build
+ * serves managed mode, the switch is on, and the Rust seed plan copies the managed-mode tables (asked once, before the drain;
+ * a brain that turned managed inside the fence was never asked, and refuses).
+ */
+export function managedRunGate(managedSwapEnv: string | undefined, carries: () => Promise<boolean>): ManagedRunGate {
+  let carried: boolean | null = null;
+  return async (engine, phase) => {
+    if (!(await assertNotManaged(engine, managedSwapEnv, 'run'))) return;
+    if (carried === null && phase === 'before_drain') carried = await carries();
+    if (carried !== true) throw managedStorageError('not_carried', { stage: 'run' });
+  };
 }
 
 /**
@@ -192,6 +235,9 @@ function planHash(p: Omit<SwapPlan, 'plan_hash'>): string {
     to: p.to, from: p.from, verdict: p.verdict, reason: p.reason,
     criteria: p.criteria.map(c => [c.n, c.state]), routes: p.routes,
     policy: p.policy.hash, blockers: p.blockers.map(b => b.reason), lost: p.capability_report.lost.map(l => l.capability),
+    // A managed plan binds its mode and losses, so an unmanaged preview's hash never approves a managed run (an unmanaged
+    // plan's hash is unchanged).
+    ...(p.managed_known_losses ? { managed: true, managed_losses: p.managed_known_losses } : {}),
   };
   return createHash('sha256').update(JSON.stringify(bound)).digest('hex').slice(0, 16);
 }

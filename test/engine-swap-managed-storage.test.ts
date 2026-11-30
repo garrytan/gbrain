@@ -24,6 +24,13 @@ import { runEngineSwap } from '../src/commands/engine-swap.ts';
 import { planEngineSwap } from '../src/core/engine-swap/plan.ts';
 import { HELD_FOR_CALLERS } from '../src/core/rust-engine/store-capabilities.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { swapRecordPath, SWAP_RECORD_VERSION } from '../src/core/engine-swap/record.ts';
+import { shadowBrainKey } from '../src/shadow/state.ts';
+import { toEngineConfig } from '../src/core/config.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 interface Run { code: number; stdout: string; error: string; statusReads: number }
@@ -199,6 +206,79 @@ describe(`engine swap refuses a managed brain unless this build's Rust can hold 
     expect(JSON.parse(run.stdout).from).toBe(kind);
     expect('managed_known_losses' in JSON.parse(run.stdout)).toBe(false);
     expect((await swapPlan(engine, false)).stdout).not.toContain('known loss');
+  });
+
+  test('GBRAIN_SWAP_MANAGED wins over the stored config both ways, and the refusal names the source that decided', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await engine.setConfig('engine.swap.managed', 'true');
+    const off = await swapPlan(engine, true, { GBRAIN_SWAP_MANAGED: '0' });
+    expect(off.code).toBe(3);
+    expect(JSON.parse(off.error).reason).toBe('managed_storage');
+    expect(String(JSON.parse(off.error).detail)).toContain('GBRAIN_SWAP_MANAGED is set and is not on');
+    await engine.setConfig('engine.swap.managed', 'false');
+    const on = await swapPlan(engine, true, ON);
+    expect(on.code).toBe(0);
+    expectNamedLosses(JSON.parse(on.stdout).managed_known_losses);
+    const stored = await swapPlan(engine, true, {});
+    expect(String(JSON.parse(stored.error).detail)).toContain('the stored config engine.swap.managed is not on');
+    await engine.unsetConfig('engine.swap.managed');
+    const unset = await swapPlan(engine, true, {});
+    expect(String(JSON.parse(unset.error).detail)).toContain('neither GBRAIN_SWAP_MANAGED nor config engine.swap.managed is set');
+  });
+
+  test('an empty GBRAIN_SWAP_MANAGED is set and reads as off: it does not fall back to a stored true', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await engine.setConfig('engine.swap.managed', 'true');
+    const run = await swapPlan(engine, true, { GBRAIN_SWAP_MANAGED: '' });
+    expect(run.code).toBe(3);
+    expect(run.statusReads).toBe(0);
+    expect(JSON.parse(run.error).reason).toBe('managed_storage');
+    expect((await swapPlan(engine, true, {})).code).toBe(0);
+  });
+
+  test('the plan hash binds managed mode: the same brain managed has a different hash, so an unmanaged preview cannot approve a managed run', async () => {
+    const unmanaged = JSON.parse((await swapPlan(engine, true, ON)).stdout);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const managed = JSON.parse((await swapPlan(engine, true, ON)).stdout);
+    expect(managed.managed_known_losses).toBeDefined();
+    expect(managed.plan_hash).not.toBe(unmanaged.plan_hash);
+    // Nothing else moved between the two reads: an unmanaged plan's hash is stable.
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    expect(JSON.parse((await swapPlan(engine, true, ON)).stdout).plan_hash).toBe(unmanaged.plan_hash);
+  });
+
+  test('--resume refused on a managed brain names the recorded run, its state and its fence, and how to finish it', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-managed-resume-'));
+    const config = { engine: 'pglite' as const, database_path: join(gh, 'brain.pglite') };
+    mkdirSync(join(gh, '.gbrain'), { recursive: true });
+    writeFileSync(join(gh, '.gbrain', 'config.json'), JSON.stringify(config));
+    try {
+      for (const [state, fenced] of [['fenced', true], ['checkpointed', false]] as const) {
+        let error = '';
+        const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, async () => {
+          const recordPath = swapRecordPath(shadowBrainKey(toEngineConfig(config as never))!);
+          mkdirSync(dirname(recordPath), { recursive: true });
+          writeFileSync(recordPath, JSON.stringify({ version: SWAP_RECORD_VERSION, run_id: 'run-example', plan_hash: 'abcd1234abcd1234', policy_hash: 'p', brain: { key: 'k', engine: 'pglite', database_path: config.database_path }, rust_store: '', shadow_dir: '', state, started_at: '2026-11-22T00:00:00Z', updated_at: '2026-11-22T00:00:00Z', error: null }));
+          return runEngineSwap(['--to', 'rust', '--resume', '--json'], {
+            openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
+            readShadowStatus: async () => null, resolveBrain: () => 'host', env: {}, home: '', now: new Date('2026-11-22T00:00:00Z'),
+            run: { brainInUse: () => false },
+            out: () => undefined,
+            writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+          });
+        });
+        expect(code).toBe(3);
+        const doc = JSON.parse(error);
+        expect(doc.reason).toBe('managed_storage');
+        expect(doc.message).toContain('The resume is refused');
+        expect(String(doc.why)).toContain('run-example');
+        expect(String(doc.why)).toContain(`stopped at ${state}`);
+        expect(String(doc.message)).toContain(fenced ? 'with the write fence up' : 'before the write fence');
+        expect(String(doc.fix.user_message)).toContain('GBRAIN_SWAP_MANAGED=1 gbrain engine swap --to rust --resume');
+        expect(String(doc.fix.user_message)).not.toContain('Nothing changed');
+      }
+    } finally { rmSync(gh, { recursive: true, force: true }); }
   });
 });
 }

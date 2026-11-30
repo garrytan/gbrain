@@ -18,13 +18,14 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
-import { opError, type OperationError } from '../ops/contract.ts';
+import { opError, OperationError } from '../ops/contract.ts';
 import { verifyCheckpoint, writeCheckpoint } from './checkpoint.ts';
 import { DrainBlockedError, fencePrimary, markPrimaryCutover, primaryFenced } from './fence.ts';
 import {
   readSwapRecord, REAL_FS, swapRunDir, writeSwapRecord, type SwapFs, type SwapRecord, type SwapState,
 } from './record.ts';
 import { swapRefusal, type SwapRefusalReason } from './refusals.ts';
+import { managedRunGate, rustCarriesManagedMode } from './plan.ts';
 import { probePassed, restoreAuthority, switchAuthority, type RouteProber } from './route.ts';
 import { SwapVerifyError, verifyEngines, type Rpc } from './verify.ts';
 import type { ReadSource } from '../../shadow/read-pool.ts';
@@ -53,6 +54,9 @@ export interface SwapRunDeps {
   /** Test-only: called as each state is about to start; tests throw here to simulate a kill. */
   beforeState?: (state: SwapState) => void;
   intervalRows?: number;
+  /** The value of `GBRAIN_SWAP_MANAGED` (read by name); unset falls back to config. The fence step checks managed mode again
+   * with it (plan.ts managedRunGate). */
+  managedSwapEnv?: string;
 }
 
 const DIAG = (): string => randomUUID().slice(0, 8);
@@ -89,6 +93,31 @@ export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: str
   return record;
 }
 
+/**
+ * The `checkpointed` step: puts the write fence up and records it. The plan's managed-storage check ran before the
+ * approval and the brain can turn managed since, so the fence runs it again (`managedRunGate`): a managed refusal is
+ * recorded as `managed_storage` and thrown as it is; any other failure is `verification_incomplete`.
+ */
+async function fenceStep(record: SwapRecord, deps: SwapRunDeps): Promise<void> {
+  const state = record.state;
+  const gate = managedRunGate(deps.managedSwapEnv, async () => {
+    const rust = await deps.openRust();
+    try { return await rustCarriesManagedMode(rust.rpc); } finally { await rust.close(); }
+  });
+  try {
+    const fence = await fencePrimary(deps.primary, record.run_id, { hostId: deps.hostId, config: deps.config, gate });
+    record.fence = { tables: fence.tables, drained: fence.drained.length, at: (deps.now?.() ?? new Date()).toISOString() };
+  } catch (error) {
+    if (error instanceof OperationError && error.code === 'engine_swap_refused' && error.reason === 'managed_storage') {
+      fail(record, deps, state, 'managed_storage', 'managed_storage');
+      throw error;
+    }
+    fail(record, deps, state, error instanceof DrainBlockedError ? 'drain_blocked' : 'fence_failed', 'verification_incomplete');
+    throw swapRefusal('verification_incomplete', `the write fence could not be put in place (${(error as Error).message}).`,
+      'The drain must finish every admitted request before the fence; nothing was copied or switched.');
+  }
+}
+
 /** Runs (or resumes) `record` to `succeeded`. Throws a typed error at the first state that cannot finish. */
 export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Promise<SwapRecord> {
   const fs = deps.fs ?? REAL_FS;
@@ -120,14 +149,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
         'A checkpoint that changed after it was written is never trusted. The primary keeps authority.');
     }
     if (state === 'checkpointed') {
-      try {
-        const fence = await fencePrimary(deps.primary, record.run_id, { hostId: deps.hostId, config: deps.config });
-        record.fence = { tables: fence.tables, drained: fence.drained.length, at: (deps.now?.() ?? new Date()).toISOString() };
-      } catch (error) {
-        fail(record, deps, state, error instanceof DrainBlockedError ? 'drain_blocked' : 'fence_failed', 'verification_incomplete');
-        throw swapRefusal('verification_incomplete', `the write fence could not be put in place (${(error as Error).message}).`,
-          'The drain must finish every admitted request before the fence; nothing was copied or switched.');
-      }
+      await fenceStep(record, deps);
       advance(record, deps, 'fenced');
       continue;
     }

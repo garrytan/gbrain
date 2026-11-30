@@ -10,6 +10,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
+import type { ManagedRunGate } from './plan.ts';
 import { drainForGraduation } from '../persistence/graduation-drain.ts';
 import {
   GRADUATION_FENCE_TRIGGER, graduationFenceStatus, readGraduationRow, setSourceState, withGraduationRun,
@@ -33,9 +34,12 @@ export class DrainBlockedError extends Error {
 
 /**
  * Drains, records the source row of `runId` and installs the fence on every table. Idempotent for the same run: a
- * resume repairs a missing trigger and keeps the row.
+ * resume repairs a missing trigger and keeps the row. `gate` (plan.ts managedRunGate) runs before the drain and again inside
+ * the fence transaction, after every trigger is in place: the trigger DDL locks each table against a concurrent write, so
+ * the state it reads there is the state the copy carries, and a refusal there rolls the fence back.
  */
-export async function fencePrimary(primary: BrainEngine, runId: string, opts: { hostId: string; config: GBrainConfig; drainTimeoutMs?: number }): Promise<FenceResult> {
+export async function fencePrimary(primary: BrainEngine, runId: string, opts: { hostId: string; config: GBrainConfig; drainTimeoutMs?: number; gate?: ManagedRunGate }): Promise<FenceResult> {
+  await opts.gate?.(primary, 'before_drain');
   const row = await readGraduationRow(primary);
   let drained: readonly string[] = [];
   if (!row || row.run_id !== runId) {
@@ -52,6 +56,7 @@ export async function fencePrimary(primary: BrainEngine, runId: string, opts: { 
         END IF;
         EXECUTE format('ALTER TABLE %I ENABLE ALWAYS TRIGGER ${GRADUATION_FENCE_TRIGGER}', r.relname);
       END LOOP; END $install$`);
+    await opts.gate?.(tx, 'in_fence');
   });
   const status = await graduationFenceStatus(primary);
   if (status.unfenced.length) throw new Error(`the write fence is missing on ${status.unfenced.length} table(s)`);

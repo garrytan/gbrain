@@ -25,7 +25,7 @@ import { loadConfig, loadConfigFileOnly, toEngineConfig, type GBrainConfig } fro
 import { getCliOptions } from '../core/cli-options.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { noBrainError } from '../core/engine-connect.ts';
-import { opError, type OperationError } from '../core/ops/contract.ts';
+import { opError, OperationError } from '../core/ops/contract.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
 import { localHostId } from '../core/persistence/identity.ts';
 import { blockerRefusal } from '../core/engine-swap/gates.ts';
@@ -36,7 +36,7 @@ import { readConfiguredShadowStatus } from '../shadow/status-document.ts';
 import type { ShadowStatus } from '../core/engine-swap/readiness.ts';
 import { shadowBrainKey, shadowDirFor } from '../shadow/state.ts';
 import { ENGINE_SELECTING_ENV, MANAGED_SWAP_ENV, planEngineSwap, type ServiceDefinition, type SwapPlan, type SwapPlanInputs } from '../core/engine-swap/plan.ts';
-import { mountedBrainError, swapRefusal, SWAP_RECOVERY } from '../core/engine-swap/refusals.ts';
+import { managedResumeError, mountedBrainError, swapRefusal, SWAP_RECOVERY } from '../core/engine-swap/refusals.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { failbackRecordPath, runEngineFailback, type FailbackCliDeps } from './engine-swap-failback.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
@@ -320,6 +320,10 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       disk: { path: dataDir, free_bytes: dataDir ? freeBytes(dataDir) : null },
       remoteMcpConfigured: !!configured?.remote_mcp,
       managedSwapEnv: env[MANAGED_SWAP_ENV],
+    }).catch((e: unknown) => {
+      // A refused resume names the recorded run and its fence, never "nothing changed" (refusals.ts managedResumeError).
+      const recorded = parsed.resume && brainKey && e instanceof OperationError && e.reason === 'managed_storage' ? readSwapRecord(swapRecordPath(brainKey)) : null;
+      throw recorded ? managedResumeError(e as OperationError, recorded) : e;
     });
     if (!running && parsed.plan) {
       out(parsed.json ? JSON.stringify(plan, null, 2) : renderPlanText(plan));
@@ -342,6 +346,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       routeCheck: () => routeOverrideRefusal(envNames, services),
       recordPath, fs: deps.run?.fs, now: deps.now ? () => deps.now! : undefined,
       progress: line => err(line), beforeState: deps.run?.beforeState, intervalRows: deps.run?.intervalRows,
+      managedSwapEnv: env[MANAGED_SWAP_ENV],
     };
     let record: SwapRecord;
     if (parsed.resume) {

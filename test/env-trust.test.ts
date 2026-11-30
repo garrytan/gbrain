@@ -138,6 +138,19 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
     expect(quarantineCwdDotenv(exported, tmpProject({ '.env': 'PROJECT_NAME=demo\n' }), { warn: () => {} })).toEqual([]);
     expect(exported.GBRAIN_SURFACE).toBe('full');
   });
+
+  test('GBRAIN_SWAP_MANAGED from a cwd .env is dropped, so a checkout cannot turn on managed swaps over the stored false; the same value exported from the shell is kept', () => {
+    expect(CWD_DOTENV_PROTECTED_KEYS).toContain('GBRAIN_SWAP_MANAGED');
+    expect(isCwdDotenvProtectedKey('GBRAIN_SWAP_MANAGED')).toBe(true);
+    const env: Record<string, string | undefined> = { GBRAIN_SWAP_MANAGED: '1' };
+    const warnings: string[] = [];
+    expect(quarantineCwdDotenv(env, tmpProject({ '.env': 'GBRAIN_SWAP_MANAGED=1\n' }), { warn: (m) => warnings.push(m) })).toEqual(['GBRAIN_SWAP_MANAGED']);
+    expect('GBRAIN_SWAP_MANAGED' in env).toBe(false);
+    expect(warnings[0]).toContain('GBRAIN_SWAP_MANAGED');
+    const exported: Record<string, string | undefined> = { GBRAIN_SWAP_MANAGED: '1' };
+    expect(quarantineCwdDotenv(exported, tmpProject({ '.env': 'PROJECT_NAME=demo\n' }), { warn: () => {} })).toEqual([]);
+    expect(exported.GBRAIN_SWAP_MANAGED).toBe('1');
+  });
 });
 
 // ── Parse once (A2-7): the pre-parsed list is interchangeable with `dir` ─────
