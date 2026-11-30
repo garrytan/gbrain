@@ -82,6 +82,18 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
     });
     expect(await engine.getConfig('race.k')).toBe('outer'); // without the fix: the outer write is sent first and the nested one overwrites it
   }, 60_000);
+  test('round 8: a statement sent after a nested transaction is asked for stays ahead of a query made earlier but sent later (the order the driver sends them in)', async () => {
+    await engine.setConfig('order.k', '');
+    const append = "UPDATE config SET value = value || $1 WHERE key = 'order.k'";
+    await engine.transaction(async (tx) => {
+      const sql = (tx as unknown as { sql: postgres.TransactionSql }).sql;
+      const madeFirst = sql.unsafe(append, ['L']); // made now, sent when Promise.all awaits it
+      const nested = tx.transaction(async (n) => { await n.executeRaw(append, ['N']); });
+      const sentFirst = tx.executeRaw(append, ['S']); // sent by this call
+      await Promise.all([madeFirst, nested, sentFirst]);
+    });
+    expect(await engine.getConfig('order.k')).toBe('NSL'); // before the fix: 'NLS', the later-sent query overtook the held one
+  }, 60_000);
   test('round 5: a SQL file query started on a nested transaction that ends before the file is read is refused with NestedTransactionUnsafeError', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tx-file-'));
     try {

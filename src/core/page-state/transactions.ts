@@ -248,9 +248,10 @@ function gated<T>(scope: Scope, result: T, read?: (query: PendingQuery) => Promi
   result.handle = function (this: PendingQuery) {
     if (this.executed) return Promise.resolve();
     if (!read) {
-      // A query made after a nested transaction was asked for, before that one is admitted, goes through the driver's own
-      // handle: it reaches the handler one microtask later, after the admission, and the scope is checked there.
-      if (behindOpen) { const sent = handle.call(this); this.catch(() => undefined); return sent; }
+      // A query made after a nested transaction was asked for, sent before that one is admitted, goes through the driver's own
+      // handle: it reaches the handler one microtask later, after the admission, and the scope is checked there. Sent once no
+      // open waits, it is checked now, as any other: queries sent after it on a busy scope must not get ahead of it.
+      if (behindOpen && deferredOpens > 0) { const sent = handle.call(this); this.catch(() => undefined); return sent; }
       let owner: Scope | null = null;
       try { owner = routeOf(scope).owner; } catch { /* refused below, through the handler */ }
       if (owner?.idle) { admitted = true; return handle.call(this); }
