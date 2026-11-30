@@ -28,6 +28,7 @@ step=$(sed -n "$n"p "$FIXTURE_PLAN")
 case "$step" in
   ABRT|KILL) kill -s "$step" $$ ;;
   hang) sleep 30 ;;
+  orphan) ( trap '' TERM; echo "$BASHPID" > "$FIXTURE_LOG.child"; sleep 30 ) & trap 'exit 143' TERM; sleep 30 & wait ;;
   *) exit "$step" ;;
 esac
 `;
@@ -70,7 +71,17 @@ function run(plan: string[], seconds = '20', opts: { env?: Record<string, string
     attempts: readFileSync(join(root, 'log'), 'utf8').split('\n').filter(Boolean),
     output: readFileSync(join(root, 'output'), 'utf8').trim(),
     buildinfoLeft: existsSync(join(root, BUILDINFO)),
+    log: join(root, 'log'),
   };
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 describe('scripts/ci-typecheck.sh', () => {
@@ -128,6 +139,14 @@ describe('scripts/ci-typecheck.sh', () => {
     expect(r).toMatchObject({ status: 124, attempts: ['warm'], output: 'state_written=false', buildinfoLeft: true });
     expect(r.stdout).toContain('::error title=typecheck time limit::tsc ran past 1s');
     expect(performance.now() - started).toBeLessThan(25_000); // the hang's own 30 s sleep was ended with it
+  });
+
+  test('without a timeout binary, a child that ignores SIGTERM is gone once its leader exits on the limit\'s SIGTERM', () => {
+    const r = run(['orphan'], '1', { noTimeoutBin: true });
+    expect(r).toMatchObject({ status: 124, attempts: ['warm'] });
+    const child = Number(readFileSync(`${r.log}.child`, 'utf8').trim());
+    expect(child).toBeGreaterThan(0);
+    expect(alive(child)).toBe(false);
   });
 
   test('without a timeout binary, the other outcomes are unchanged: a pass, a type error, and an abort retried cold', () => {

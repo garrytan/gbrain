@@ -87,7 +87,7 @@ jobs:
               && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] \
               && [ "$(gh api "repos/$REPO/pulls/$number" --jq "$fields")" = "$pr" ]; then
               # The head is read again after the list, so a push in between runs the jobs. A renamed file is judged by its old path too.
-              macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || macos=run
+              macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh --validation) || macos=run
               echo "pull request #$number at $head: $changed changed files"
             fi
           fi

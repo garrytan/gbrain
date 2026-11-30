@@ -61,6 +61,22 @@ describe('macos-validation.yml: which events start the macOS jobs', () => {
       expect(spawnSync('bash', [join(root, 'scripts/ci-macos-scope.sh')], { input: `${file}\n`, encoding: 'utf8' }).stdout.trim(), file).toBe('run');
     }
   });
+
+  test('the gate runs the jobs for every file they run: each script and test their steps name, what verify and the device-identity tests run, and the harness\'s imports', () => {
+    expect(workflow.jobs.changes!.steps!.find(s => s.id === 'macos')!.run).toContain('bash scripts/ci-macos-scope.sh --validation');
+    const steps = ['macos-26', 'typecheck'].flatMap(name => workflow.jobs[name]!.steps!.map(s => s.run ?? '')).join('\n');
+    const named = [...new Set(steps.match(/(?:test|scripts)\/[\w./-]+\.(?:ts|sh)/g) ?? [])];
+    expect(named).toContain('test/persistence-physical-root-device.test.ts');
+    expect(named).toContain('scripts/pglite-checkpoint-harness/supervisor.ts');
+    expect(named).toContain('scripts/ci-typecheck.sh');
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
+    const verify = ['verify', 'check:bash32'].flatMap(s => pkg.scripts[s]!.match(/scripts\/[\w./-]+\.(?:ts|sh)/g) ?? []);
+    const imports = [...named.filter(f => f.endsWith('.ts')), 'scripts/pglite-checkpoint-harness/worker.ts'].flatMap(f =>
+      [...readFileSync(join(root, f), 'utf8').matchAll(/from '(\.{1,2}\/[^']+\.ts)'/g)].map(m => join(dirname(f), m[1]!)));
+    const scope = (file: string) => spawnSync('bash', [join(root, 'scripts/ci-macos-scope.sh'), '--validation'], { input: `${file}\n`, encoding: 'utf8' }).stdout.trim();
+    for (const file of [...named, ...verify, ...imports, 'scripts/check-bash32.sh', 'bun.lock']) expect(scope(file), file).toBe('run');
+    expect(scope('src/core/search/hybrid.ts')).toBe('skip');
+  });
 });
 
 describe('macos-validation.yml: the dispatch gate step', () => {

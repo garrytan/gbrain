@@ -87,6 +87,8 @@ attempt() {
   set +m
   wait "$pid"
   status=$?
+  # On a fired limit, a child that outlived its leader's SIGTERM is killed now, before any cold retry starts.
+  [ -e "$fired" ] && kill -KILL -- "-$pid" 2>/dev/null
   kill -TERM -- "-$dog" 2>/dev/null
   wait "$dog" 2>/dev/null
   if [ -e "$fired" ]; then rm -f "$fired"; return 124; fi

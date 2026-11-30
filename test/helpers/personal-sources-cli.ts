@@ -68,23 +68,28 @@ export async function personalSourcesBrain(opts: { tokens: boolean }): Promise<P
     return out;
   };
 
-  await must(['init', '--pglite', '--no-embedding', '--non-interactive']);
-  for (const key of PERSONAL_KEYS) await must(['sources', 'add', PERSONAL_PAGES[key].source]);
-  for (const member of MEMBERS) await must(['access', 'member', 'add', member]);
-  await must(['access', 'owner', 'set', OWNER_MEMBER]);
-  for (const key of PERSONAL_KEYS) {
-    const p = PERSONAL_PAGES[key];
-    if (p.member) await must(['access', 'member', 'source', 'add', p.member, p.source]);
-    await must(['put', p.slug, '--source-id', p.source], personalPageText(key));
-  }
-  if (opts.tokens) {
-    for (const [name, member, sources] of [['owner-key', OWNER_MEMBER, null], ['pat-key', 'pat-example', null], ['quin-key', 'quin-example', null],
-      ['quin-named', 'quin-example', `${PERSONAL_PAGES.team.source},${PERSONAL_PAGES.pat.source}`]] as const) {
-      const r = await must(['auth', 'create', name, '--member', member, ...(sources ? ['--sources', sources] : [])]);
-      const token = /gbrain_[A-Za-z0-9_-]+/.exec(r.stdout + r.stderr)?.[0];
-      if (!token) throw new Error(`auth create ${name} printed no token`);
-      tokens[name] = token;
+  try {
+    await must(['init', '--pglite', '--no-embedding', '--non-interactive']);
+    for (const key of PERSONAL_KEYS) await must(['sources', 'add', PERSONAL_PAGES[key].source]);
+    for (const member of MEMBERS) await must(['access', 'member', 'add', member]);
+    await must(['access', 'owner', 'set', OWNER_MEMBER]);
+    for (const key of PERSONAL_KEYS) {
+      const p = PERSONAL_PAGES[key];
+      if (p.member) await must(['access', 'member', 'source', 'add', p.member, p.source]);
+      await must(['put', p.slug, '--source-id', p.source], personalPageText(key));
     }
+    if (opts.tokens) {
+      for (const [name, member, sources] of [['owner-key', OWNER_MEMBER, null], ['pat-key', 'pat-example', null], ['quin-key', 'quin-example', null],
+        ['quin-named', 'quin-example', `${PERSONAL_PAGES.team.source},${PERSONAL_PAGES.pat.source}`]] as const) {
+        const r = await must(['auth', 'create', name, '--member', member, ...(sources ? ['--sources', sources] : [])]);
+        const token = /gbrain_[A-Za-z0-9_-]+/.exec(r.stdout + r.stderr)?.[0];
+        if (!token) throw new Error(`auth create ${name} printed no token`);
+        tokens[name] = token;
+      }
+    }
+  } catch (e) {
+    rmSync(root, { recursive: true, force: true });
+    throw e;
   }
   return { root, tokens, env, cli, must, previewSeenBy, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
