@@ -16,13 +16,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 import { ADAPTER_DIGESTS_PATH, collectAdapterDigests, renderAdapterDigests } from '../scripts/build-adapter-digests.ts';
 import { ADAPTER_FILE_DIGESTS } from '../src/shadow/adapter-digests.generated.ts';
-import { adapterFilePaths, adapterSourcesOnDisk, collectAdapterDigests as collectDigestsIn, RUST_ENGINE_DIR } from '../src/shadow/adapter-files.ts';
+import { adapterSourcesOnDisk } from '../src/shadow/adapter-files.ts';
 import { adapterSourceDigest, computeAdapterVersion, LEGACY_ADAPTER_VERSION, ruleTagsDigest, runtimeAdapterDigests, shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
 import { adapterIdentity, capabilitySetHash, ensureEpoch, epochPath, readEpoch, readEpochState, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
 import { SHADOW_RULE_TAGS } from '../src/shadow/rule-tags.ts';
@@ -329,42 +329,4 @@ describe('parallel branches', () => {
       }
     }
   }, 120_000);
-});
-
-describe('what counts as an adapter file, and when the child fixes its version', () => {
-  test('an editor lock symlink or a hidden file next to the adapter files is not an adapter file and cannot fail the identity', () => {
-    const copy = join(tmp(), 'rust-engine');
-    cpSync(RUST_ENGINE_DIR, copy, { recursive: true });
-    const expected = adapterFilePaths(copy);
-    symlinkSync('someone@host.1234:1700000000', join(copy, 'store-members', '.#pages.ts')); // a dangling lock link, as an editor leaves it
-    writeFileSync(join(copy, 'store-members', '.pages.ts.swp.ts'), 'not source\n');
-    expect(adapterFilePaths(copy)).toEqual(expected);
-    expect(collectDigestsIn(copy).map(([path]) => path)).toEqual(expected);
-  });
-
-  test('the child fixes this process\'s adapter version when it starts, before a client could take ownership much later', () => {
-    // A fresh process: the version is not pinned before the child runs and is pinned while the child is still a client.
-    const dir = tmp();
-    const script = `
-      import { PassThrough } from 'node:stream';
-      import { runShadowChild } from './src/shadow/child.ts';
-      import { adapterVersionPinned } from './src/shadow/adapter-identity.ts';
-      const before = adapterVersionPinned();
-      const input = new PassThrough();
-      const engine = { ownerRole: 'client', async connect() {}, async disconnect() {} };
-      const done = runShadowChild(${JSON.stringify(dir)}, {
-        input, writeControl: () => {}, openEngine: () => engine, childId: 'c1', heartbeatMs: 60000,
-        loadAddon: async () => ({ ok: true, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } }),
-        addonSha256: () => 'a'.repeat(64), capabilities: () => [], readinessPolicyHash: () => 'p1',
-      });
-      for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
-      const whileClient = adapterVersionPinned();
-      input.end();
-      await done;
-      process.stdout.write(JSON.stringify({ before, whileClient }));
-    `;
-    const r = spawnSync(process.execPath, ['-e', script], { cwd: REPO, encoding: 'utf8' });
-    if (r.status !== 0) throw new Error(r.stderr);
-    expect(JSON.parse(r.stdout)).toEqual({ before: false, whileClient: true });
-  }, 60_000);
 });

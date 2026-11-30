@@ -28,7 +28,6 @@ import { RERUN_DEADLINE_MS } from './checks.ts';
 import { createAsker, createSerialQueue, createWaiter, membersDigest, policyApplies, privacyVerdict, RERUN_QUEUE_BOUND, resultDigest, safeCode } from './child-checks.ts';
 import { classifyError, classifyResult, type Classification } from './classify.ts';
 import { decodeValue, encodeValue } from './codec.ts';
-import { shadowAdapterVersion } from './adapter-identity.ts';
 import { adapterIdentity, capabilitySetHash, currentBuild, ensureEpoch, internalErrorRecorder, readEpoch, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
 import { exactnessArm, qualifyMismatch, SHADOW_COMPARATOR_VERSION } from './exactness.ts';
 import { FollowChild, type FollowEvent, type FollowStore } from './follow-child.ts';
@@ -313,11 +312,6 @@ function bookPipeLoss(writes: Pick<WriteTally, 'missing'>, owedRecord: OwedRecor
 
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
 export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): Promise<number> {
-  // Fix this process's adapter version now, while the adapter files on disk are the ones it just loaded. A client that takes
-  // ownership much later must not hash files edited since and put its evidence in the new build's epoch (adapter-identity.ts).
-  if (deps.adapterVersion === undefined) {
-    try { shadowAdapterVersion(); } catch { /* an unreadable source tree: the first epoch use tries again */ }
-  }
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? SHADOW_CHILD_CALL_TIMEOUT_MS;
   const childId = deps.childId ?? `${process.pid}-${now()}`;
