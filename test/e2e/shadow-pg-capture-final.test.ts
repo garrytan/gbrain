@@ -449,6 +449,34 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
       await removeCaptureHooks(e, d);
     }
   }, 120_000);
+  test('a managed source purge also removes the capture copies of a page deleted before the purge, when the source has no live page left (bundle p1 adversarial-native#1, outside-voice#5)', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    const src = `capold${process.pid}`;
+    const secret = `Vault phrase ${Math.floor(1e5 + Math.random() * 9e5)} of a page deleted before its source was purged`;
+    const home = dir();
+    const d = dir();
+    try {
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        await registerLocalWriter(e, 'cli');
+        const root = join(home, src); mkdirSync(root);
+        writeFileSync(join(root, 'example.md'), '---\ntitle: Example\ntype: note\n---\n\nCanonical\n');
+        await e.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [src, root]);
+        await claimWorktree(e, src, root);
+        await installCaptureHooks(e, d);
+        await e.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth) VALUES($1,'notes/secret','note','Secret',$2)`, [src, secret]);
+        await e.executeRaw(`DELETE FROM pages WHERE source_id = $1`, [src]); // an ordinary delete: its capture image keeps the body
+        expect(await imagesHolding(e, secret)).toBeGreaterThan(0);
+        await e.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        await runManagedSourceLifecycle(e, { operation: 'archive', sourceId: src });
+        expect(await runManagedSourceLifecycle(e, { operation: 'purge', sourceId: src, confirmDestructive: true })).toMatchObject({ state: 'committed', operation: 'purge' });
+        expect(await imagesHolding(e, secret)).toBe(0);
+      });
+    } finally {
+      await e.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1').catch(() => undefined);
+      await removeCaptureHooks(e, d);
+    }
+  }, 120_000);
   test('closing a reader whose connection is still being opened returns within seconds (p4 outside-voice#13, adversarial-native#2)', async () => {
     const e = clone!.engine;
     await closeCaptureReaders();
