@@ -140,6 +140,7 @@ The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
 | `R 0x05 page_id chunk_index`, `R 0x06 page_id` | the forward record: the postings the document owns, `kind(1) len(2) text` each |
 | `R 0x07 page_id chunk_index`, `R 0x08 page_id` | a pending record (store format 13): the document's whole posting set as the last write left it, `kind(1) len(2) text vlen(2) value` each; a write that removes a term, or leaves the document with more than 512 postings, writes the postings instead |
 | `R 0x09` | the pending count: how many pending records exist (an `add_i64` counter) |
+| `R 0x0A` | the pre-fold cursor: the posting key after which the next pre-fold step starts (store format 19); absent when the walk starts at the first pending entry |
 
 The postings are the output of the same `chunk_vector` and page vector code the scan reads, so the store has one
 tokenizer. A vector past the tsvector size cap has no postings and matches nothing, as in the scan. A reindex deletes
@@ -165,24 +166,26 @@ What moves the pending records into the postings depends on the store (`lib.rs` 
 
 - One writer, a write with its own commit or a statement of an explicit transaction (every save the TypeScript import
   makes, and a bulk import): the flush runs one pre-fold step (`keyword/prefold.rs`) after it stages.
-  The step walks the posting keys of every pending document together, in key order, from the store's cursor. For each
+  The step walks the posting keys of every pending document together, in key order, after the cursor record (`R 0x0A`;
+  from the first key when it is absent). For each
   key it reads the stored value and puts the pending value when they differ. Forward records are not written during
   the walk. A step visits at most `ceil(pending entries / 128)` keys (`PREFOLD_SLICES`; at least 16, at most 8,192)
-  and spends at most 256 units in the commit (`PREFOLD_BUDGET`: 1 per key put, and for a retirement 1 plus 1 per
-  started 4 KB of the forward record plus 2). A document retires when every one of its posting keys holds its pending
-  value: its full forward record is put and its pending record dropped (`drop_pending`). The cursor and a decode cache
-  live in the `Store` (`PrefoldHint`); the cache is checked byte for byte against the records the write reads, the
-  cursor is kept only when the write or statement succeeds, and both are dropped when a write fails, so they cost time, never a
-  result. Nothing folds every pending record at once. When 512 records are pending (`SW_PENDING_LIMIT`), a document
+  and spends at most 256 units in the commit (`PREFOLD_BUDGET`: 1 per key put, 1 for a changed cursor record, and for
+  a retirement 1 plus 1 per started 4 KB of the forward record plus 2). A document retires when every one of its
+  posting keys holds its pending value: its full forward record is put and its pending record dropped
+  (`drop_pending`). A retirement that costs more than the whole budget runs in a step that put no key, so no record
+  waits forever. The step writes the cursor record in the same commit: after the last key it visited, or deleted
+  when the walk took every entry. A full fold and a rebuild delete it too, and a document that loses a term
+  deletes it when it holds one of that document's posting keys, so no removed text stays in it. Because the cursor
+  is a record, a process that opens the brain for each save goes on where the last one stopped. The `Store` keeps a
+  decode cache and the waiting retirements (`PrefoldHint`); the cache is checked byte for byte against the records
+  the write reads, each waiting retirement is checked against the record before it runs, and both are dropped when
+  a write fails, so they cost time, never a result. Nothing folds every pending record at once. When 512 records are pending (`SW_PENDING_LIMIT`), a document
   with no pending record writes its postings at once; so does a document whose forward record put alone would cost
   more than half the budget.
-  A statement's step is part of the statement's writes, so a rolled-back statement, savepoint or transaction loses it
-  and leaves no key. The statement's store shares the hint, which takes the step's cursor when the statement succeeds,
-  before the transaction commits. So the hint also keeps, per such statement, the cursor from before its step, the last
-  posting key the step put and the pending key of each document it retired. The next step checks those keys and, when a
-  rollback changed one, goes back to that cursor, so the walk redoes the undone work at once (at most 1,024 statements
-  are kept; past that the oldest two merge). A retirement alone cannot show a rollback of a document the statement
-  itself staged, since its pending key was absent before the statement too, so the posting key is kept with it.
+  A statement's step is part of the statement's writes, cursor record included, so a rolled-back statement,
+  savepoint or transaction loses it and leaves no key; the next step starts from the cursor as it was before the
+  statement and redoes the undone work at once.
 - Concurrent writers: the write that brings the count to 64 (`FOLD_AT`) folds every pending record into the postings
   and forward records (a reindex, as above) and deletes the pending records, in the same transaction. A brain opened
   this way after one-writer use may hold up to 512 pending records and folds them on its first write.
