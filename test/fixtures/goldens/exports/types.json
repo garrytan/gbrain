@@ -10743,7 +10743,7 @@
           "catalog: string",
           "est_minutes_per_unit?: number | undefined",
           "id: string",
-          "job?: string | undefined",
+          "job: string",
           "name: string",
           "requires: (\"transcripts\" | \"gmail\" | \"calendar\")[]",
           "signal: string"

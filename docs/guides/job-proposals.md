@@ -101,9 +101,8 @@ reads mail or calendar, or one of your archived conversations), does that job ah
 qualify, the first in catalog order wins. Its job line shows beside the skill, and its `est_minutes_per_unit` as "the
 skill's own figure: about N minutes each, estimated" under gbrain's own estimate. gbrain never ranks on that figure and
 never shows `install`. gbrain reads only skills already in a built skill index (rebuild it with
-`gbrain skills index build` after adding the field), never a deprecated, ineligible or hidden skill, and for a
-catalog that shows names only (a cloned repository's skills) it keeps the skill's name but not its job line or
-minutes. An entry naming a signal this gbrain does not know is ignored with a `propose_skill_jobs_ignored` notice;
+`gbrain skills index build` after adding the field), never a deprecated, ineligible or hidden skill, and never one from a
+catalog that shows names only (a cloned repository's skills), whose author it does not trust to claim one of your jobs. An entry naming a signal this gbrain does not know is ignored with a `propose_skill_jobs_ignored` notice;
 `gbrain skills check <skill folder>` lists it, and any entry it had to leave out, as a row.
 
 Otherwise, for each job, gbrain asks the [skill resolver](skill-resolver.md) which installed skill fits, using the same word match

@@ -97,8 +97,8 @@ function sentenceFor(signal: ProposeSignal, n: number, days: number, read = 0): 
 export interface Cite { source_id: string; slug: string }
 /** A page an accepted job stores; for loop jobs, with the ids of its open loops the job counted. */
 export interface JobItem extends Cite { loop_ids?: number[] }
-/** What an installed skill declared for the job (`gbrain_jobs`): its requirements, and, unless its catalog shows names only, its own job line and minutes per unit (an estimate). */
-export interface DeclaredBy { requires: SkillJobRequirement[]; job?: string; est_minutes_per_unit?: number }
+/** What an installed skill declared for the job (`gbrain_jobs`): its requirements, its own job line, and its minutes per unit (an estimate). */
+export interface DeclaredBy { requires: SkillJobRequirement[]; job: string; est_minutes_per_unit?: number }
 export type HandledBy = { kind: 'skill'; id: string; name: string; catalog: string; declared?: DeclaredBy } | { kind: 'command'; command: string };
 export interface ProposedJob {
   signal: ProposeSignal;
@@ -554,7 +554,7 @@ async function declaredSkillFor(signal: ProposeSignal, declared: readonly Declar
     for (const r of d.requires) if (!(await met(r))) { ok = false; break; }
     if (!ok) continue;
     return { kind: 'skill', id: d.id, name: d.name, catalog: d.catalog,
-      declared: { requires: d.requires, ...(d.job !== undefined ? { job: d.job } : {}), ...(d.est_minutes_per_unit !== undefined ? { est_minutes_per_unit: d.est_minutes_per_unit } : {}) } };
+      declared: { requires: d.requires, job: d.job, ...(d.est_minutes_per_unit !== undefined ? { est_minutes_per_unit: d.est_minutes_per_unit } : {}) } };
   }
   return null;
 }

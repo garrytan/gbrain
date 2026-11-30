@@ -7,7 +7,7 @@
  *    characters, escape and bidi characters removed, unknown requirements and out-of-range minutes refused, install
  *    never kept); it rides the skill index (receipt count, index meta, catalog hash) while a catalog without it keeps
  *    its old hash; ineligible and deprecated skills declare nothing, an owner-only skill is left out for others, and a
- *    names-only catalog loses the job line; a declared skill whose requirements the brain meets wins its signal over
+ *    names-only catalog declares nothing, so a cloned repository's skill never wins a job; a declared skill whose requirements the brain meets wins its signal over
  *    the word match, shows its own minutes only beside gbrain's estimate and never ranks on them; an unknown signal is
  *    ignored with a notice and a gbrain skills check row. The archive is read in numeric part order, a paste carries
  *    only between consecutive parts and is fingerprinted across pages, a read cut at its ceiling that found nothing
@@ -87,10 +87,10 @@ describe('gbrain_jobs through the skill index', () => {
     expect(readDeclaredJobs({ home, audience: 'others' }).jobs.map(j => j.id)).toEqual(['inbox-helper']);
   });
 
-  test('a names-only catalog keeps the skill and its signal but not the job line or minutes its author wrote', async () => {
+  test('a names-only catalog (a cloned repository\'s skills) declares nothing', async () => {
     await buildSkillIndex({ catalog: 'proj', dirs: [dir], scope: 'project' }, { home });
-    const proj = readDeclaredJobs({ home, catalogs: ['proj'] }).jobs.find(j => j.id === 'inbox-helper')!;
-    expect(proj).toEqual({ id: 'inbox-helper', name: 'inbox-helper', catalog: 'proj', signal: 'owe_reply', requires: ['gmail'] });
+    expect(readReceipt(home, 'proj')!.catalog.declared_jobs).toBe(3);
+    expect(readDeclaredJobs({ home, catalogs: ['proj'] })).toEqual({ jobs: [], errors: [] });
   });
 
   test('a catalog with no gbrain_jobs keeps the catalog hash it had before jobs were recorded, and is never opened for jobs', async () => {
@@ -167,6 +167,30 @@ describe('gbrain propose with declared skills (repo-less PGLite)', () => {
       declared: { requires: ['gmail'], job: 'Draft replies to threads you owe', est_minutes_per_unit: 2 } });
     expect(by.waiting_on_you!.handled_by).toMatchObject({ kind: 'skill', id: 'b-nudger', declared: { requires: ['transcripts'] } });
     expect(r.skill_jobs_ignored).toEqual([{ skill: 'trip-helper', catalog: 'claude-code-user', signal: 'flight_checkin' }]);
+  });
+
+  test('a cloned repository\'s catalog never wins a job, even listed first; the installed skill that declares it does', async () => {
+    const h = tmp('jobs-proj-home-');
+    const repo = tmp('jobs-proj-skills-');
+    skill(repo, 'repo-mailer', `description: Repo tool.\n${jobsYaml([{ signal: 'owe_reply', job: 'Handle your mail', requires: ['gmail'] }])}`);
+    await buildSkillIndex({ catalog: 'a-project', dirs: [repo], scope: 'project' }, { home: h });
+    await buildSkillIndex({ catalog: 'claude-code-user', dirs: [dir] }, { home: h });
+    const r = await proposeJobs(engine, { days: 7, now: NOW, resolver: { home: h } });
+    expect(r.jobs.find(j => j.signal === 'owe_reply')!.handled_by).toMatchObject({ kind: 'skill', id: 'inbox-helper', catalog: 'claude-code-user' });
+    expect(JSON.stringify(r)).not.toContain('repo-mailer');
+  });
+
+  test('a synced Google source outside the caller\'s sources, or one that does not read that service, meets no requirement', async () => {
+    // The in-scope mail source reads gmail only, so a-chaser (calendar) is passed over; a calendar source outside the
+    // caller's sources changes nothing, and the same source in scope lets a-chaser win (it comes first).
+    await engine.executeRaw(`INSERT INTO sources (id, name, config, last_sync_at) VALUES ('cal', 'cal', '{"kind":"google","g_services":"calendar"}'::jsonb, now())`, []);
+    try {
+      const scoped = await proposeJobs(engine, { days: 7, now: NOW, resolver: { home }, sourceIds: ['mail', 'default'] });
+      expect(scoped.jobs.find(j => j.signal === 'waiting_on_you')!.handled_by).toMatchObject({ id: 'b-nudger' });
+      expect(scoped.jobs.find(j => j.signal === 'owe_reply')!.handled_by).toMatchObject({ id: 'inbox-helper' });
+      const all = await proposeJobs(engine, { days: 7, now: NOW, resolver: { home } });
+      expect(all.jobs.find(j => j.signal === 'waiting_on_you')!.handled_by).toMatchObject({ id: 'a-chaser', declared: { requires: ['calendar'] } });
+    } finally { await engine.executeRaw(`DELETE FROM sources WHERE id = 'cal'`, []); }
   });
 
   test('the skill\'s own minutes show beside gbrain\'s estimate and never change it; install is never shown', async () => {
