@@ -67,13 +67,13 @@ describe('eval gates verdict', () => {
     ['a release candidate tag marked FINAL', (f: Record<string, unknown>) => { f.gbrain_tag = 'v0.60.764.0-rc.1'; }, 'eval_gates_provisional'],
     ['another build\'s commit', (f: Record<string, unknown>) => { f.gbrain_commit = OTHER_COMMIT; }, 'eval_gates_pin_mismatch'],
     ['another addon file', (f: Record<string, unknown>) => { f.rust_addon_sha256 = OTHER_ADDON_SHA; }, 'eval_gates_addon_mismatch'],
-    ['another store format', (f: Record<string, unknown>) => { f.engine_format_version = 4; }, 'eval_gates_format_mismatch'],
+    ['another store format', (f: Record<string, unknown>) => { f.engine_format_version = '4'; }, 'eval_gates_format_mismatch'],
     ['E2 NOT_RUN', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E2 = { ...passGate(), verdict: 'NOT_RUN' }; }, 'eval_gates_not_run:E2'],
     ['E3 FAIL', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E3 = { ...passGate(), verdict: 'FAIL' }; }, 'eval_gates_failed:E3'],
     ['E1 with a verdict nobody defined', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E1 = { ...passGate(), verdict: 'MAYBE' }; }, 'eval_gates_unreadable'],
     ['a gate that is null', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E1 = null; }, 'eval_gates_unreadable'],
     ['a gate missing', (f: Record<string, unknown>) => { delete (f.gates as Record<string, unknown>).E3; }, 'eval_gates_unreadable'],
-    ['a measured value that is text', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E1 = { ...passGate(), measured: '0.95' }; }, 'eval_gates_unreadable'],
+    ['a threshold that is a number', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E1 = { ...passGate(), threshold: 0.95 }; }, 'eval_gates_unreadable'],
     ['an unknown schema version', (f: Record<string, unknown>) => { f.schema_version = 2; }, 'eval_gates_unreadable'],
     ['a null commit', (f: Record<string, unknown>) => { f.gbrain_commit = null; }, 'eval_gates_unreadable'],
   ])('%s is NOT READY with its reason', (_name, patch, reason) => {
@@ -448,8 +448,7 @@ describe('the eval-gates file gbrain-evals emits', () => {
       p.url = evalUrl(EVALS_REF, REAL_TAG, real.evals_commit); p.target = real.target;
     }));
     const verdict = readEvalGatesVerdict(dir, epoch, TARGET);
-    const doc = { drills: buildDrillStatus(dir, epoch, TARGET).drills } as ShadowStatus;
-    return { verdict, status: doc.drills.eval_gates_reason };
+    return { verdict, status: buildDrillStatus(dir, epoch, TARGET).drills.eval_gates_reason };
   }
   /** One wrong shape: the real file, with the one field changed, is unreadable, where the unchanged file is read. */
   const unreadable = (patch: (f: Record<string, any>) => void): void => {
