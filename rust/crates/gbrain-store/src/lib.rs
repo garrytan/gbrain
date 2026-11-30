@@ -268,6 +268,9 @@ pub struct Store {
     /// The keyword pre-fold's progress hint (`keyword/prefold.rs`): a cache, checked at every
     /// step, that only a store with one writer uses.
     pub(crate) prefold: Arc<keyword::PrefoldHint>,
+    /// The number the hint knows this store's transaction by (`keyword/prefold.rs`); 0 on the
+    /// brain's own store.
+    pub(crate) prefold_transaction: u64,
 }
 
 /// The record file of a brain directory, with one writer or many. Only for the storage bake-off:
@@ -546,6 +549,7 @@ impl Store {
             flag_assumed,
             dir: None,
             prefold: Arc::new(keyword::PrefoldHint::default()),
+            prefold_transaction: 0,
         };
         if index.needs_build && store.runs_builder {
             store.start_keyword_index_builder();
@@ -567,6 +571,7 @@ impl Store {
             flag_assumed: self.flag_assumed,
             dir: self.dir.clone(),
             prefold: Arc::new(keyword::PrefoldHint::default()),
+            prefold_transaction: 0,
         }
     }
 
@@ -645,6 +650,7 @@ impl Store {
             // One hint for the brain's writes, in a transaction or not: the walk goes on where
             // the last step left it (`keyword/prefold.rs`).
             prefold: Arc::clone(&self.prefold),
+            prefold_transaction: keyword::prefold_transaction(),
         }
     }
 
@@ -741,8 +747,9 @@ impl Store {
                 return tx.statement(|w| write_chain(w, keyword::Upkeep::Fold, &mut f));
             }
             // A statement stages and steps as a write of its own does, under the hint it shares
-            // with the store that opened the transaction (`keyword/prefold.rs`).
-            let ticket = self.prefold.ticket();
+            // with the store that opened the transaction (`keyword/prefold.rs`). The hint keeps
+            // what it needs to undo the step if a rollback takes the statement back.
+            let ticket = self.prefold.ticket_in(self.prefold_transaction);
             let out = tx.statement(|w| {
                 write_chain(
                     w,

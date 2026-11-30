@@ -88,7 +88,7 @@ pub(crate) use index_writer::{IndexingWriter, Upkeep};
 pub(crate) use pending::FOLD_AT_OVERRIDE;
 #[cfg(test)]
 pub(crate) use pending::fold_all as fold_pending;
-pub(crate) use prefold::Hint as PrefoldHint;
+pub(crate) use prefold::{Hint as PrefoldHint, transaction_number as prefold_transaction};
 pub use titles::{TitleAttempt, TitleAttemptKind};
 pub(crate) use titles::{check_page_vector, check_sealed_page_vector};
 

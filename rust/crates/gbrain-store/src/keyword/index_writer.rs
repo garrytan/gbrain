@@ -66,7 +66,7 @@ pub(crate) enum Upkeep<'h> {
     /// `ticket`.
     Prefold {
         hint: &'h super::prefold::Hint,
-        ticket: u64,
+        ticket: super::prefold::Ticket,
     },
     /// A store with concurrent writers: stage, then fold every pending record at `FOLD_AT`.
     Fold,
