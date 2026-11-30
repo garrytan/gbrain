@@ -252,7 +252,10 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
       const escape = adjacent && /^[Ee]$/.test(prefix!.text);
       const end = quoted("'", i + 1, escape);
       if (end < 0) return undefined;
-      tokens.push({ kind: 'string', text: sql.slice(i + 1, end - 1), end, plain: !adjacent && sql[i - 1] !== '&' });
+      const text = sql.slice(i + 1, end - 1);
+      // PostgreSQL joins string constants separated only by whitespace that holds a newline; join any two in a row.
+      if (prefix?.kind === 'string' && !adjacent) { prefix.text += text; prefix.end = end; }
+      else tokens.push({ kind: 'string', text, end, plain: !adjacent && sql[i - 1] !== '&' });
       i = end;
       continue;
     }
@@ -269,7 +272,7 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
       if (tag) {
         const end = sql.indexOf(tag, i + tag.length);
         if (end < 0) return undefined;
-        tokens.push({ kind: 'string', text: sql.slice(i + tag.length, end), end: end + tag.length });
+        tokens.push({ kind: 'string', text: sql.slice(i + tag.length, end), end: end + tag.length, plain: true });
         i = end + tag.length;
         continue;
       }
@@ -325,18 +328,19 @@ function changesTransactionMode(sql: string): boolean {
     if (first === 'SET') {
       if (name === 'TRANSACTION') return true;
       if (name === 'LOCAL' || name === 'SESSION') {
-        const [next] = settingNameAt(sql, afterName);
+        const [next, afterNext] = settingNameAt(sql, afterName);
         if (name === 'SESSION' && next === 'CHARACTERISTICS') return true;
-        name = next;
+        [name, afterName] = [next, afterNext];
       }
     }
-    // RESET ALL resets default_transaction_read_only too.
-    return name === '' || READ_ONLY_SETTINGS.has(name) || (first === 'RESET' && name === 'ALL');
+    // RESET ALL resets default_transaction_read_only too. A dotted name (transaction_read_only.note) is a custom setting.
+    return name === '' || (READ_ONLY_SETTINGS.has(name) && !/^\s*\./.test(sql.slice(afterName))) || (first === 'RESET' && name === 'ALL');
   }
   // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters. A comment, or a
   // current_setting read of a constant name, never changes the mode, so set_config of another setting beside it still runs.
   if (!namesReadOnlySetting(sql)) return false;
-  return first === 'DO' || /set_config/i.test(sql);
+  // A Unicode-escaped name (U&"...") may spell set_config, so it counts as a call of it.
+  return first === 'DO' || /set_config|u&/i.test(sql);
 }
 
 /**
@@ -508,15 +512,18 @@ export class PgliteStatementCache {
    * with no transaction open; inside an open transaction only when `inTransaction` (the statement wrote WAL there), under
    * a savepoint; else it resolves undefined, so the first statement of a transaction COMMIT AND CHAIN opened can still
    * set its isolation level. `after` runs only when the statement succeeded and must not throw. Same cached path, stale-plan
-   * retry and refusals as the root handle's query. An instance override of the handle's `query` (a test seam or wrapper)
-   * owns the statement, as on the root handle; the probe then runs in the next turn on the connection.
+   * retry and refusals as the root handle's query. When the caller passes another handle than the root one (`handle`: a
+   * wrapper or recorder in front of `engine.db`), or the root handle carries an instance override of `query` (a test
+   * seam), that `query` owns the statement, as it would on the root handle; the probe then runs in the next turn on the
+   * connection, and only when no transaction is open by then (a BEGIN queued behind the statement may have opened one).
    */
-  readonly statementThen = (sql: string, params: unknown[], inTransaction: boolean, after: (run: ProbeQuery) => Promise<void>): Promise<Results> => {
+  readonly statementThen = (sql: string, params: unknown[], inTransaction: boolean, after: (run: ProbeQuery) => Promise<void>, handle?: PGlite): Promise<Results> => {
     const refusal = this.refusal();
     if (refusal) return Promise.reject(refusal);
     const db = this.db as ExclusiveDatabase;
-    if (Object.hasOwn(db, 'query')) {
-      return (db.query(sql, params) as Promise<Results>).then(result => db._runExclusiveTransaction(() => after(text => this.probeNow(text, inTransaction))).then(() => result));
+    const owner = handle ?? (Object.hasOwn(db, 'query') ? db : undefined);
+    if (owner) {
+      return (owner.query(sql, params) as Promise<Results>).then(result => db._runExclusiveTransaction(() => after(text => this.probeNow(text, false))).then(() => result));
     }
     return db._checkReady().then(() => db._runExclusiveTransaction(async () => {
       const result = await db._runExclusiveQuery(async () => {

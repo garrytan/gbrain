@@ -150,12 +150,15 @@ export class PgliteCheckpointGuard {
     }
   }
 
-  /** Issues the settings read (first time only) and the WAL read immediately, in that order. */
+  /**
+   * Issues the settings read (first time only) and the WAL read immediately, in that order. Every function and type is
+   * named with `pg_catalog.`: a probe can run inside the caller's transaction, under the caller's search_path.
+   */
   private issueProbe(query: Query): Promise<{ settings: Record<string, unknown> | undefined; since: Record<string, unknown> | undefined } | undefined> {
-    const settings = this.threshold === undefined ? query(`SELECT pg_size_bytes(current_setting('max_wal_size'))::float8 AS max_wal,
-          pg_size_bytes(current_setting('wal_segment_size'))::float8 AS segment,
-          current_setting('checkpoint_completion_target')::float8 AS target`) : null;
-    const since = query('SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), redo_lsn)::float8 AS since_redo FROM pg_control_checkpoint()');
+    const settings = this.threshold === undefined ? query(`SELECT pg_catalog.pg_size_bytes(pg_catalog.current_setting('max_wal_size'))::pg_catalog.float8 AS max_wal,
+          pg_catalog.pg_size_bytes(pg_catalog.current_setting('wal_segment_size'))::pg_catalog.float8 AS segment,
+          pg_catalog.current_setting('checkpoint_completion_target')::pg_catalog.float8 AS target`) : null;
+    const since = query('SELECT pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_lsn(), redo_lsn)::pg_catalog.float8 AS since_redo FROM pg_catalog.pg_control_checkpoint()');
     // A reading skipped because a transaction was open is no reading at all.
     return Promise.all([settings, since]).then(([s, w]) => s === undefined || w === undefined ? undefined : ({ settings: s?.rows[0], since: w.rows[0] }));
   }

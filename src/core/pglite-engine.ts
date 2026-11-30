@@ -894,7 +894,7 @@ export class PGLiteEngine implements BrainEngine {
     return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry(), this.admittedIdleQuery(), this.guardedStatement()));
   }
   private admittedIdleQuery(work = this._dbWork, statements = this._statements) { return (sql: string) => work?.admit(() => statements!.idleQuery(sql)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); } // the guard's probe before a transaction joins the shutdown drain (engines-1.md)
-  private guardedStatement(work = this._dbWork, statements = this._statements): GuardedStatement { return (sql, params, inTransaction, after) => work?.admitNow(() => statements!.statementThen(sql, params, inTransaction, after)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); } // a statement and its probe in one turn, in issue order, on the database the handle was made on (a closed one refuses)
+  private guardedStatement(work = this._dbWork, statements = this._statements): GuardedStatement { return (sql, params, inTransaction, after) => work?.admitNow(() => { const seen = this.db; return statements!.statementThen(sql, params, inTransaction, after, seen === work.database ? undefined : seen); }) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); } // a statement and its probe in one turn, in issue order, on the database the handle was made on (a closed one refuses), through the db this engine object shows (engines-1.md)
 
   // Lifecycle
   async connect(config: EngineConfig): Promise<void> {

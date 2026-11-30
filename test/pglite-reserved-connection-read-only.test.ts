@@ -121,6 +121,8 @@ const READ_ONLY_FLIPS: Statement[] = [
   ['RESET ALL'],
   ["SELECT set_config( -- check with current_setting(\n 'transaction_read_only', 'off', true)"],
   ["SELECT set_config(/* current_setting( */ 'transaction_read_only', 'off', true)"],
+  ["SELECT set_config('transaction_'\n'read_only', 'off', true)"],
+  [String.raw`SELECT U&"set\005Fconfig"('transaction_read_only', 'off', true)`],
 ];
 
 /** The same flips in the other direction, for a caller whose transaction is read-write. */
@@ -141,6 +143,8 @@ const READ_WRITE_FLIPS: Statement[] = [
   ["SELECT set_config('application_name', 'x', true), set_config('transaction_read_only', 'on', true)"],
   ["DO $$ BEGIN /* note */ EXECUTE 'SET LOCAL transaction_read_only = on'; END $$"],
   ["DO $body$ BEGIN PERFORM set_config(/* c */ 'transaction_read_only', 'on', true); END $body$"],
+  ["SELECT set_config('transaction_' -- joined across lines\n 'read_only', 'on', true)"],
+  [String.raw`SELECT U&"set\005Fconfig"('transaction_read_only', 'on', true)`],
 ];
 
 describe('a withReservedConnection callback cannot change the read-only mode of its caller\'s transaction', () => {
@@ -234,6 +238,8 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["SELECT set_config('application_name', 'transaction_read_only', true)"],
         ["DO $$ BEGIN /* leaves transaction_read_only alone */ PERFORM set_config('statement_timeout', '2s', true); END $$"],
         ["DO $$ BEGIN -- transaction_read_only stays as it is\n PERFORM set_config('statement_timeout', '2s', true); END $$"],
+        ["SET LOCAL transaction_read_only.note TO 'keep'"],
+        ["SELECT set_config('gbrain.guest_note', $$transaction_read_only$$, true)"],
         ['SHOW transaction_read_only'],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);

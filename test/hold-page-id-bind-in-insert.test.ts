@@ -48,10 +48,10 @@ const shape = (records: readonly StatementRecord[]) => records.map(r => {
  * put's, and are matched by their exact text. Only the PGLite arm sends them.
  */
 const CHECKPOINT_GUARD_SQL = new Set([
-  `SELECT pg_size_bytes(current_setting('max_wal_size'))::float8 AS max_wal,
-          pg_size_bytes(current_setting('wal_segment_size'))::float8 AS segment,
-          current_setting('checkpoint_completion_target')::float8 AS target`,
-  'SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), redo_lsn)::float8 AS since_redo FROM pg_control_checkpoint()',
+  `SELECT pg_catalog.pg_size_bytes(pg_catalog.current_setting('max_wal_size'))::pg_catalog.float8 AS max_wal,
+          pg_catalog.pg_size_bytes(pg_catalog.current_setting('wal_segment_size'))::pg_catalog.float8 AS segment,
+          pg_catalog.current_setting('checkpoint_completion_target')::pg_catalog.float8 AS target`,
+  'SELECT pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_lsn(), redo_lsn)::pg_catalog.float8 AS since_redo FROM pg_catalog.pg_control_checkpoint()',
   'CHECKPOINT',
 ]);
 

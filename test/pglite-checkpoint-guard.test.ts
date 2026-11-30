@@ -574,6 +574,49 @@ describe('handles and overrides around the guarded statement path', () => {
     expect(await engine.executeRaw('SELECT id FROM override_rows')).toEqual([{ id: 1 }]);
   });
 
+  test('with a query override installed, a write probe never lands inside a BEGIN queued behind the write', async () => {
+    await engine.executeRaw('CREATE TABLE override_begin_rows (id int)');
+    (engine as unknown as Guarded)._checkpointGuard = new PgliteCheckpointGuard();
+    const db = (engine as unknown as { db: { query: (...args: unknown[]) => Promise<unknown> } }).db;
+    const query = db.query.bind(db);
+    db.query = (...args: unknown[]) => query(...args);
+    try {
+      await Promise.all([engine.executeRaw('INSERT INTO override_begin_rows VALUES (1)'), engine.executeRaw('BEGIN')]);
+      // A probe inside that transaction would have taken its snapshot, and this would fail with 25001.
+      await engine.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      expect(await engine.executeRaw('SHOW transaction_isolation')).toEqual([{ transaction_isolation: 'repeatable read' }]);
+    } finally {
+      delete (db as { query?: unknown }).query;
+      await engine.executeRaw('ROLLBACK');
+    }
+  });
+
+  test("the probe resolves its functions in pg_catalog, not through the caller's search_path", async () => {
+    await engine.executeRaw('CREATE TABLE search_path_rows (id int)');
+    await engine.executeRaw('CREATE SCHEMA probe_shadow');
+    await engine.executeRaw(`CREATE FUNCTION probe_shadow.pg_current_wal_lsn() RETURNS pg_lsn LANGUAGE plpgsql AS $$
+      BEGIN DELETE FROM public.search_path_rows; RETURN pg_catalog.pg_current_wal_lsn(); END $$`);
+    try {
+      // Inside a caller's transaction, after a reservation that wrote.
+      (engine as unknown as Guarded)._checkpointGuard = new PgliteCheckpointGuard();
+      await engine.executeRaw('BEGIN');
+      await engine.withReservedConnection(async (conn) => {
+        await conn.executeRaw('SET LOCAL search_path = probe_shadow, pg_catalog, public');
+        await conn.executeRaw('INSERT INTO search_path_rows VALUES (1)');
+      });
+      await engine.executeRaw('COMMIT');
+      expect(await engine.executeRaw('SELECT id FROM search_path_rows')).toEqual([{ id: 1 }]);
+      // In autocommit, under a session search_path.
+      (engine as unknown as Guarded)._checkpointGuard = new PgliteCheckpointGuard();
+      await engine.executeRaw('SET search_path = probe_shadow, pg_catalog, public');
+      await engine.executeRaw('INSERT INTO search_path_rows VALUES (2)');
+      expect(await engine.executeRaw('SELECT id FROM search_path_rows ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
+    } finally {
+      await engine.executeRaw('RESET search_path');
+      await engine.executeRaw('DROP SCHEMA probe_shadow CASCADE');
+    }
+  });
+
   test('an engine-sql handle taken before a reconnect is refused on the newly opened database instead of writing into it', async () => {
     const old = (engine as unknown as { engineSql: { executeRaw(sql: string): Promise<unknown> } }).engineSql;
     await engine.disconnect();

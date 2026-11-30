@@ -27,7 +27,7 @@ const squash = (sql: string): string => sql.replace(/\s+/g, ' ').trim();
  * how far the log is past the last checkpoint (src/core/pglite-engine/checkpoint-guard.ts, #5449). It is a read, sent for every autocommit
  * write of any member, and it is still run through the write classifier below (it writes nothing).
  */
-const ENGINE_CHECKPOINT_PROBE = squash('SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), redo_lsn)::float8 AS since_redo FROM pg_control_checkpoint()');
+const ENGINE_CHECKPOINT_PROBE = squash('SELECT pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_lsn(), redo_lsn)::pg_catalog.float8 AS since_redo FROM pg_catalog.pg_control_checkpoint()');
 
 /** An engine whose database handle notes every statement it is given. Works on a root engine and on a transaction engine. */
 export function recordingEngine<E extends BrainEngine>(kind: 'pglite' | 'postgres', base: E): Recording<E> {
