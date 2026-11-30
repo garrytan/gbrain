@@ -277,6 +277,33 @@ describe('activate', () => {
     expect(existsSync(join(plugin, 'skills'))).toBe(false);
   });
 
+  test('a nested SKILL.md fails the check, because the harness would load it as an unchecked second skill', async () => {
+    const { root, env } = sandbox();
+    const draft = skill(join(root, 'drafts'), 'outer', 'Outer skill', ['outer skill'], 'ok', ['a', 'b', 'c']);
+    skill(draft, 'inner', 'Inner skill', ['inner skill'], 'TODO');
+    const r = await checkSkill(draft, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('fail');
+    expect(r.lint.map(l => l.code)).toContain('skill_nested_manifest');
+  });
+
+  test('a secret in the frontmatter name is never echoed in the result', async () => {
+    const { root, env } = sandbox();
+    const planted = ['sk', 'proj', 'Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8L9z0X1c2V3b4'].join('-');
+    const dir = join(root, 'dl', 'leaky');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), '---\nname: ' + planted + '\ndescription: "Leaky"\ntriggers:\n  - "leaky"\n---\nbody\n');
+    const r = await checkSkill(dir, { env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.verdict).toBe('fail');
+    expect(JSON.stringify(r)).not.toContain(planted);
+  });
+
+  test('a flag value that is another flag is a usage error, and nothing is written', () => {
+    const { env } = sandbox();
+    const r = cli(env, ['skills', 'draft', 'weekly-report', '--description', '--help', '--json']);
+    expect(r.code).toBe(2);
+    expect(existsSync(join(env.GBRAIN_HOME, '.gbrain', 'skill-drafts', 'weekly-report'))).toBe(false);
+  });
+
   test('refuses to replace a hardlinked live file and leaves the live skill unchanged', async () => {
     const { root, env, userSkills } = sandbox();
     const live = skill(userSkills, 'linked', 'Linked skill', ['linked skill'], 'v1');

@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { resolverHome } from './resolver/paths.ts';
-import { checkSkill, inventoryHash, skillInventory, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckResult } from './check.ts';
+import { checkSkillBytes, inventoryHash, skillInventory, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckResult } from './check.ts';
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MANAGED_SEGMENTS = [sep + 'plugins' + sep + 'cache' + sep, sep + 'plugins' + sep + 'marketplaces' + sep, sep + 'node_modules' + sep];
@@ -66,7 +66,7 @@ function nearestRealAncestor(p: string): string {
 
 function assertWritableSkillsDir(skillsDir: string): string {
   if (!isAbsolute(skillsDir)) throw new TypeError('skillsDir must be an absolute path: ' + skillsDir);
-  const managed = (p: string) => MANAGED_SEGMENTS.some(s => (p + sep).includes(s));
+  const managed = (p: string) => MANAGED_SEGMENTS.some(s => (p + sep).toLowerCase().includes(s));
   if (managed(resolvePath(skillsDir)) || managed(nearestRealAncestor(skillsDir))) throw new SkillCheckError('skill_managed_readonly', resolvePath(skillsDir) + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
   mkdirSync(skillsDir, { recursive: true });
   const real = realpathSync(skillsDir);
@@ -124,7 +124,7 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
 export async function activateDraft(draftArg: string, opts: { skillsDir: string; harness?: CheckHarness | null; expectLive?: string | null; writeThrough?: boolean; env: NodeJS.ProcessEnv }): Promise<ActivateResult> {
   const draft = resolveDraft(draftArg, opts.env);
   if (!existsSync(draft)) throw new SkillCheckError('skill_check_failed', 'No draft at ' + draft + '.', 'Create one with gbrain skills draft <name>, or pass the draft folder.');
-  const receipt = await checkSkill(draft, { harness: opts.harness ?? null, env: opts.env });
+  const { result: receipt, contents: bytes } = await checkSkillBytes(draft, { harness: opts.harness ?? null, env: opts.env, extraDirs: [resolvePath(opts.skillsDir)] });
   if (receipt.verdict === 'fail' || !receipt.name || !NAME_RE.test(receipt.name)) throw new SkillCheckError('skill_check_failed', 'The check failed: ' + [...receipt.lint.filter(l => l.level === 'error').map(l => l.code), ...(receipt.privacy.secrets.length ? ['secret_found'] : [])].join(', ') + '.', 'Fix the draft and run gbrain skills check ' + draft + ' --json.');
   const name = receipt.name;
   const root = assertWritableSkillsDir(opts.skillsDir);
@@ -153,7 +153,7 @@ export async function activateDraft(draftArg: string, opts: { skillsDir: string;
   try {
     for (const f of receipt.inventory) {
       mkdirSync(dirname(join(staging, f.path)), { recursive: true });
-      copyFileSync(join(draft, f.path), join(staging, f.path));
+      writeFileSync(join(staging, f.path), bytes.get(f.path)!, { mode: 0o644 });
     }
     if (inventoryHash(skillInventory(staging).files) !== receipt.inventory_sha256) throw new SkillCheckError('skill_activate_conflict', 'The draft changed while it was being copied.', 'Run gbrain skills activate again.');
     if (exists) replaceInPlace(staging, target, receipt.inventory.map(f => f.path), rnd);

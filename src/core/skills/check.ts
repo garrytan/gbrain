@@ -42,7 +42,7 @@ export type CheckHarness = 'claude-code' | 'codex';
 export type CheckTarget = 'local' | 'personal' | 'shared';
 export interface InventoryFile { path: string; sha256: string; bytes: number }
 export interface LintFinding { code: string; level: 'error' | 'warn'; message: string }
-export interface OverlapRow { skill: string; dir: string | null; score: number; stolen: string[] }
+export interface OverlapRow { skill: string; dir: string | null; score: number; stolen: string[]; tested: number }
 export interface CheckResult {
   schema_version: 1;
   verdict: 'pass' | 'advisory' | 'fail';
@@ -52,7 +52,7 @@ export interface CheckResult {
   harness: CheckHarness | null;
   catalog: 'harness' | 'transient' | 'none';
   ranker: 'words';
-  routing: { own_phrases: number; routed: number; examples: number; examples_routed: number; misses: string[] };
+  routing: { own_phrases: number; phrases_skipped: number; routed: number; examples: number; examples_routed: number; misses: string[] };
   overlap: OverlapRow[];
   overlap_mode: 'advisory';
   privacy: { secrets: { file: string; line: number; pattern: string }[]; names: number; names_source: 'unavailable' };
@@ -163,9 +163,14 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 }
 const skillWords = (s: Pick<SkillRecord, 'name' | 'description' | 'triggers'>) => tokens([s.name, s.description, ...s.triggers].join(' '));
 
-export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env: NodeJS.ProcessEnv; home?: string }
+export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env: NodeJS.ProcessEnv; home?: string; extraDirs?: readonly string[] }
 
 export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<CheckResult> {
+  return (await checkSkillBytes(dirArg, opts)).result;
+}
+
+/** The check plus the exact bytes it read, so activate stages what was scanned. */
+export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promise<{ result: CheckResult; contents: Map<string, Buffer> }> {
   const dir = resolvePath(dirArg);
   if (!existsSync(dir) || !lstatSync(dir).isDirectory()) throw new SkillCheckError('skill_check_failed', dir + ' is not a skill folder.', 'Pass the folder that holds SKILL.md (gbrain skills draft <name> prints one).');
   const home = opts.home ?? resolverHome(opts.env);
@@ -175,6 +180,7 @@ export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<Ch
   const base = lintSkill(dir, inv.files, inv.contents);
   const ex = readExamples(dir, opts.examples ?? []);
   const lint = [...inv.lint, ...base.lint, ...ex.lint];
+  for (const f of inv.files) if (f.path !== 'SKILL.md' && basename(f.path) === 'SKILL.md') lint.push({ code: 'skill_nested_manifest', level: 'error', message: f.path + ' is a second SKILL.md; the harness would load it as its own skill without this check. Keep one SKILL.md at the top of the folder.' });
 
   const allow = loadWorkspaceAllowlist(dir);
   const secrets = [
@@ -182,9 +188,10 @@ export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<Ch
     ...scanText([ex.raw, ...(opts.examples ?? [])].join('\n'), { allowlist: allow, workspaceRoot: dir }).map(s => ({ file: EXAMPLES_FILE, line: s.line, pattern: s.pattern })),
   ];
 
-  const routing = { own_phrases: base.triggers.length, routed: 0, examples: ex.examples.length, examples_routed: 0, misses: [] as string[] };
+  const routing = { own_phrases: Math.min(base.triggers.length, 20), phrases_skipped: Math.max(0, base.triggers.length - 20), routed: 0, examples: ex.examples.length, examples_routed: 0, misses: [] as string[] };
   const overlap: OverlapRow[] = [];
-  const hd = harnessDirs(harness, home, opts.env);
+  const harnessHd = harnessDirs(harness, home, opts.env);
+  const hd = { ...harnessHd, dirs: [...new Set([...harnessHd.dirs, ...(opts.extraDirs ?? []).filter(d => existsSync(d))])] };
   if (base.name && NAME_RE.test(base.name) && secrets.length === 0 && !lint.some(l => l.level === 'error' && l.code.startsWith('skill_md'))) {
     const tmp = join(home, 'skill-checks', 'tmp-' + randomBytes(6).toString('hex'));
     try {
@@ -209,7 +216,7 @@ export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<Ch
           if (o.suggestions[0]?.id === base.name) stolen.push(p);
         }
         const share = phrases.length ? stolen.length / phrases.length : 0;
-        overlap.push({ skill: s.id, dir: s.path ? dirname(s.path) : null, score: Math.round(Math.max(j, share) * 100) / 100, stolen });
+        overlap.push({ skill: s.id, dir: s.path ? dirname(s.path) : null, score: Math.round(Math.max(j, share) * 100) / 100, stolen, tested: phrases.length });
       }
       overlap.sort((a, b) => b.score - a.score);
       overlap.splice(3);
@@ -220,11 +227,12 @@ export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<Ch
 
   const failed = lint.some(l => l.level === 'error') || secrets.length > 0;
   const weakRouting = (routing.own_phrases > 0 && routing.routed * 2 < routing.own_phrases) || (routing.examples > 0 && routing.examples_routed * 2 < routing.examples);
-  const overlapping = overlap.some(o => o.score >= OVERLAP_ADVISORY || (o.stolen.length > 0 && o.stolen.length / Math.max(1, PHRASES_PER_SKILL) >= STOLEN_SHARE_ADVISORY));
+  const overlapping = overlap.some(o => o.score >= OVERLAP_ADVISORY || (o.stolen.length > 0 && o.stolen.length / Math.max(1, o.tested) >= STOLEN_SHARE_ADVISORY));
   const verdict: CheckResult['verdict'] = failed ? 'fail' : weakRouting || overlapping ? 'advisory' : 'pass';
   const inventory_sha256 = inventoryHash(inv.files);
-  const body = { schema_version: CHECK_SCHEMA_VERSION, verdict, name: base.name, dir, target, harness, catalog: hd.catalog, ranker: 'words' as const, routing, overlap, overlap_mode: 'advisory' as const, privacy: { secrets, names: 0, names_source: 'unavailable' as const }, lint, inventory: inv.files, inventory_sha256 };
-  return { ...body, receipt_sha256: sha256(JSON.stringify(body)) };
+  const body = { schema_version: CHECK_SCHEMA_VERSION, verdict, name: base.name && NAME_RE.test(base.name) ? base.name : null, dir, target, harness, catalog: hd.catalog, ranker: 'words' as const, routing, overlap, overlap_mode: 'advisory' as const, privacy: { secrets, names: 0, names_source: 'unavailable' as const }, lint, inventory: inv.files, inventory_sha256 };
+  const result: CheckResult = { ...body, receipt_sha256: sha256(JSON.stringify(body)) };
+  return { result, contents: inv.contents };
 }
 
 /** Writes the receipt beside the draft (a dot file: harnesses and the resolver skip it, and activate never copies it). */

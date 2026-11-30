@@ -42,7 +42,7 @@ function parse(args: string[], valued: readonly string[], booleans: readonly str
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === '--help' || a === '-h') { process.stdout.write(HELP); process.exit(0); }
-    if (valued.includes(a)) { const v = args[++i]; if (v === undefined) exitCliError(usageError(a + ' needs a value.', 'Pass it as ' + a + ' <value>, for example gbrain skills check weekly-report --harness claude-code.'), CMD); (vals[a] ??= []).push(v); continue; }
+    if (valued.includes(a)) { const v = args[++i]; if (v === undefined || v.startsWith('--') || v === '-h') exitCliError(usageError(a + ' needs a value.', 'Pass it as ' + a + ' <value>, for example gbrain skills check weekly-report --harness claude-code.'), CMD); (vals[a] ??= []).push(v); continue; }
     if (booleans.includes(a)) { flags.add(a); continue; }
     if (a.startsWith('--')) exitCliError(usageError('Unknown flag ' + a + '.', 'Remove ' + a + '; this subcommand takes ' + [...valued, ...booleans].join(', ') + '.', { code: 'unknown_flag' }), CMD);
     pos.push(a);
@@ -81,7 +81,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       if (resolvePath(r.dir).startsWith(draftsRoot(process.env) + sep)) writeCheckReceipt(r);
       out(r, json, [
         'verdict: ' + r.verdict + (r.name ? ' (' + r.name + ')' : ''),
-        'routing: ' + r.routing.routed + ' of ' + r.routing.own_phrases + ' trigger phrases, ' + r.routing.examples_routed + ' of ' + r.routing.examples + ' example requests (catalog: ' + r.catalog + ', word ranking)',
+        'routing: ' + r.routing.routed + ' of ' + r.routing.own_phrases + ' trigger phrases' + (r.routing.phrases_skipped ? ' (' + r.routing.phrases_skipped + ' more not tested)' : '') + ', ' + r.routing.examples_routed + ' of ' + r.routing.examples + ' example requests (catalog: ' + r.catalog + ', word ranking)',
         ...r.overlap.map(o => 'nearest: ' + o.skill + ' ' + o.score + (o.stolen.length ? ', would take ' + o.stolen.length + ' of its phrases' : '')),
         r.privacy.secrets.length ? 'secrets: ' + r.privacy.secrets.map(s => s.file + ':' + s.line + ' ' + s.pattern).join(', ') : 'secrets: none',
         ...r.lint.map(l => l.level + ' ' + l.code + ': ' + l.message),
