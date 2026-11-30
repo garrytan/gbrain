@@ -1994,7 +1994,18 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   1 MiB (every value counts, even a null), so a huge result is counted as too large and never built. A
   call that stays stuck in the Rust engine holds one of four slots; past that new reads are recorded as `timeout` (stalled) without being replayed and the child goes
   quiet so it is restarted. When a process closes, it first waits up to 2 seconds for its pipe to the child to flush (Bun drops what a pipe still holds when a process exits), then reads still queued are handed to the child and the child records them: it drops the CLI's pipe handlers so a closed pipe cannot kill it, drains what it received, writes its ledger and summary, and exits at most 30 seconds after its input ends (the parent's kill timer dies with the parent, so the child carries its own deadline). Finished comparisons are written every 2 seconds. A read still queued when a process is killed, or one the child had not yet written when it is killed, is lost. The child restarts with backoff, and mirroring turns itself off after 5 child exits in 10 minutes, a
-  child silent for 60 seconds is killed, and a privacy divergence pauses comparison.
+  child silent for 60 seconds is killed, and a privacy divergence pauses comparison. The restart wait goes back to its
+  minimum after a child that ran for at least 5 minutes. A child that is still opening its store (an open can include a
+  long repair) sends heartbeats, which show its loop is alive but not that the repair advances; the open has a 4 hour
+  deadline (`SHADOW_CHILD_OPEN_DEADLINE_MS`), after which the child exits with status 75 and mirroring turns off with
+  `store_open_timeout`, with no restart. The store is kept: read `gbrain engine shadow status`, `child.log` and
+  `faults.jsonl`, fix the cause, then retry once from a fresh serving process. When a call to the child times out, the
+  serving process tells that child to skip it if it is still queued; a call already running finishes and its answer is
+  dropped. The child keeps a content-free record of calls in `<shadow dir>/calls/<UTC day>.jsonl` (directory 0700,
+  files 0600): one line per rpc call and exclusive read, and per apply whose wait plus run is 1 s or more, with the
+  method, relation, operation kind, key count, call id, child pid, wait and run times and outcome (`ok`, `cancelled`,
+  `error:<code>`), never keys, rows, arguments or error text. Nothing deletes those day files, so they grow without
+  bound until you remove them.
 - **What a privacy divergence is.** Before any equality check, every row of the Rust result is tested against the call's own
   arguments, and one hit records `privacy_diverged` and pauses mirroring (a plain `diff` can never hide it). A hit is a row with
   a source outside the call's scope, read the way the primary applies it: `sourceIds` first, else `sourceId`, else the
@@ -2138,12 +2149,19 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
     `warnings` field) says `PGLite has no hard 60 s piece cap; run large brains on Postgres`. It does not stop the seed.
   A piece that times out drops to 100 rows, then halves down to 1 row; a 1-row timeout or 8 timeouts in one piece stop
   the seed with `seed_piece_timeout`, even with no budget. `seed.json` records `copy.piece_cap_ms`,
-  `copy.longest_piece_ms` and `copy.cap_mechanism`.
+  `copy.longest_piece_ms` and `copy.cap_mechanism`. A row over the per-row size cap stops the seed wherever it sits
+  in a read, not only when it is the first row.
   **Resume and the crash receipt.** Each committed piece is recorded in `seed-progress.json` (0600, written through a
   staged file, fsync and rename), with the import call's intent written first. A stopped seed (its budget, Ctrl-C, a
   dropped connection, a crash) resumes from the last checkpoint when you run `gbrain engine shadow seed` again. A call
   that committed before a crash and was not checkpointed is settled from the store's own receipt and replayed through
-  the interval, and each one is its own entry in `copy.uncertain`. A resume checks that the progress file belongs to
+  the interval, and each one is its own entry in `copy.uncertain`. A replay read that times out shrinks the same way
+  a copy read does (100 rows, then halving), at the same cursor and deadline, and stops with `seed_piece_timeout`
+  (reason `one_row` or `attempts`) with the intent kept, so the next run replays again. When the brain changed under
+  that call and the store refuses the replay on a known race (a missing parent page or chunk, or a duplicate natural
+  key), the whole failing piece is deferred to catch-up: its rows are listed under `deferred`, the call is recorded in
+  `copy.uncertain` as `unknown`, the store entries it left are counted as `retained_entries` in the progress file, and
+  the seed goes on. Any other store refusal still stops with `seed_import_failed`. A resume checks that the progress file belongs to
   this brain (brain id, database oid, schema, and the system identifier and timeline when readable), this addon build
   and these table shapes, and that the store holds nothing past the saved cursor; anything else stops with a typed
   `seed_progress_*` reason and its fix. Two runs in a row that copy no row stop with `seed_budget` reason
@@ -2155,7 +2173,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   read size; without it a call holds up to 10000 rows or 16 MiB of text, which copies faster. **Do not use `--budget-minutes none` on a large brain**: run it with a budget and rerun it, so
   each run ends at a checkpoint you chose and the store, the lifecycle lock and the disk floor are checked again.
   **Restart and reseed.** `seed --restart` deletes the partial store and its progress and seeds from the start. It
-  refuses a finished seed, a store another process holds and a `store` path that is a symbolic link. It deletes the
+  refuses a finished seed, a store another process holds and a `store` path that is a symbolic link. Before it deletes
+  anything it checks that the login reads every owner-only mark; a login that cannot stops with
+  `seed_marks_unreadable` and the partial store is kept. It deletes the
   store by renaming it away while it holds the store's lock. `seed --reseed` previews replacing a finished seed;
   `seed --reseed --yes` needs shadow mode stopped, moves `seed.json` (first), the store, and any progress file or marker a
   crash left beside them to `retired/<timestamp>/` (nothing is deleted; the ledger, reconcile records, reports and drills
@@ -2342,8 +2362,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   overwriting what the pass verified; every full pass therefore rewrites rows that were already correct.
   **A seed written before follow existed has no digest entries**, so nothing is followed and `reconcile` refuses it:
   `status` says the brain needs a reseed (`follower.state` is `needs_reseed`, with the steps in `follower.action`).
-  Reseed with `gbrain engine shadow stop --delete`, then `gbrain engine shadow seed`, then `gbrain engine shadow start --plan`,
-  then `gbrain engine shadow start --yes --expect <plan_hash>` (a bare `start` only prints the plan).
+  Reseed with `gbrain engine shadow stop`, then `gbrain engine shadow seed --reseed --yes` (it keeps the old store under
+  `retired/`), then `gbrain engine shadow start --plan`, then `gbrain engine shadow start --yes --expect <plan_hash>`
+  (a bare `start` only prints the plan). `stop --delete` is not needed and removes the whole shadow directory.
 - **Privacy, stable rerun and vector recall evidence.** Each sampled read carries the caller's access record (none, when there was
   none), and the shadow runs Rust under it. On a mismatch of a read made under `excludePrivate` (plain, under `remote`, or a find's `untrusted`
   policy), every Rust row the primary's own answer lacked is judged on the primary with its read
