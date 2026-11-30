@@ -3,7 +3,8 @@
  *
  * 1. Protects: the owner is read again after the holder read, and an answer counts only when the owner did not change
  *    around it. A brain shared in every committed state is never reported unshared because the holder read used an
- *    owner that was already replaced; an owner that keeps changing makes the answer unknown (whoami reports null).
+ *    owner that was already replaced; an owner that keeps changing makes the answer unknown (whoami reports null). The
+ *    live owner reads leave the request config snapshot in place, so whoami's other settings come from one snapshot.
  * 2. Fails when: brainShared answers from a holder read whose owner changed before it returned, or retries without
  *    bound.
  * 3. Existing coverage: rust-cli-parity.serial.test.ts (whoami's shared on PGLite and Rust brains at rest).
@@ -165,6 +166,25 @@ for (const kind of ['pglite', 'rust'] as const) {
         expect(shared).toBe(true);
       } finally {
         engine.hasNonOwnerAccessHolder = holders;
+      }
+    });
+
+    // Only PGLite answers getConfig from the request snapshot; the Rust store keeps none, so the case is PGLite's alone.
+    if (kind === 'pglite') test('the live owner read keeps the request snapshot that the rest of whoami reads', async () => {
+      // whoami reads other settings after shared (access.members_read_lineage among them); they must come from the
+      // snapshot the request started with, not from a fresh one that the owner read left behind.
+      const KEY = 'access.members_read_lineage';
+      await engine.setConfig(KEY, 'false');
+      try {
+        const seen = await withRequestConfigSnapshot(engine, async () => {
+          const before = await engine.getConfig(KEY);
+          await engine.executeRaw('UPDATE config SET value = $1 WHERE key = $2', ['true', KEY]);
+          await brainShared(engine).catch(() => null);
+          return [before, await engine.getConfig(KEY)];
+        });
+        expect(seen).toEqual(['false', 'false']);
+      } finally {
+        await engine.unsetConfig(KEY);
       }
     });
 
