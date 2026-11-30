@@ -329,6 +329,38 @@ describe('the integrity records', () => {
     expect(readEvidenceIntegrity(dir, 'e1')).toEqual({ intact: false, reason: 'ledger_file_missing' }); // before the fix: whole, the file skipped and the writer record removed
   });
 
+  test('a day file removed after an append and created again by a later append records the epoch as missing (ledger_file_missing)', () => {
+    for (const late of ['push', 'flush'] as const) {
+      const dir = seeded();
+      const w = createEvidenceWriter({ dir, now: () => DAY1 });
+      w.push(row('e1'));
+      w.flush(true);
+      rmSync(join(dir, 'ledger', readdirSync(join(dir, 'ledger'))[0]!)); // the first row is gone with the file
+      w.push(row('e1'));
+      if (late === 'flush') w.flush(true); // the second append makes a new file under the same name
+      w.finish();
+      expect(readEvidenceIntegrity(dir, 'e1')).toEqual({ intact: false, reason: 'ledger_file_missing' }); // before the fix: whole (finish's own append made the file again) and the writer record removed
+    }
+  });
+
+  test('a day file cut shorter between appends records the epoch as missing (ledger_file_missing); appends that only grow it stay whole', () => {
+    const dir = seeded();
+    const w = createEvidenceWriter({ dir, now: () => DAY1 });
+    w.push(row('e1'));
+    w.flush(true);
+    w.push(row('e1'));
+    w.flush(true);
+    const day = join(dir, 'ledger', readdirSync(join(dir, 'ledger'))[0]!);
+    writeFileSync(day, ''); // truncated in place: same file, fewer bytes
+    w.finish();
+    expect(readEvidenceIntegrity(dir, 'e1')).toEqual({ intact: false, reason: 'ledger_file_missing' }); // before the fix: whole
+    const ok = seeded();
+    const w2 = createEvidenceWriter({ dir: ok, now: () => DAY1 });
+    for (let i = 0; i < 3; i++) { w2.push(row('e2')); w2.flush(true); }
+    w2.finish();
+    expect(readEvidenceIntegrity(ok, 'e2')).toEqual({ intact: true });
+  });
+
   test('a comparison still running at the end records its epoch as missing (comparison_interrupted); one that finished does not', () => {
     const dir = seeded();
     const w = createEvidenceWriter({ dir, now: () => DAY1 });

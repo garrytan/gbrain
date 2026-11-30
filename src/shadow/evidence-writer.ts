@@ -9,13 +9,15 @@
  *   - At a clean end, after the final append succeeded, each day file written is synced and the writer records are removed.
  *     A comparison still running then (a service stop, the exit deadline) records its epoch as lost
  *     (`comparison_interrupted`): its row, and any privacy question it would have left open, is never written. A day file
- *     written that is gone by then records the epochs of its rows as lost (`ledger_file_missing`).
+ *     written that is gone by then, or by the next append to it, records the epochs of its rows as lost
+ *     (`ledger_file_missing`); so does one that is another file under its name, or shorter than this writer left it.
  *
  * A private read set aside as relation_dirty is the only row that holds its privacy check open (no rerun says it again),
  * so a failed append keeps such rows for the next flush (at most SHADOW_PRIVATE_DIRTY_HOLD_ROWS). Written twice, a kept row
  * adds one more open check (fail closed); a compared row written twice would count twice, so it is never kept.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { flushDirectory, flushFile } from '../core/fs-durable.ts';
 import { appendFailure, closeWriter, markEvidenceMissing, openWriter } from './evidence-integrity.ts';
 import { appendLedgerRows, ledgerDir, type ShadowLedgerRow } from './ledger.ts';
@@ -56,11 +58,23 @@ export interface EvidenceWriter {
   finish(): void;
 }
 
+/** A day file as this writer last appended to it: its device and inode, and its size then. */
+interface FileMark { id: string; size: number }
+interface DayFile { epochs: Set<string>; mark: FileMark | null }
+const fileMark = (path: string): FileMark | null => {
+  try {
+    const st = statSync(path, { throwIfNoEntry: false });
+    return st ? { id: `${st.dev}:${st.ino}`, size: st.size } : null;
+  } catch { return null; } // silent-read-ok: an unreadable file reads as gone, which records its rows as lost
+};
+/** The same file, never cut shorter: other children may append to it too, so it may only grow. */
+const sameFile = (prev: DayFile, now: FileMark | null): boolean => prev.mark !== null && now !== null && now.id === prev.mark.id && now.size >= prev.mark.size;
+
 export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
   const rows: ShadowLedgerRow[] = [];
   let held: ShadowLedgerRow[] = [];
   const writers = new Map<string, string>(); // epoch id -> writer record path
-  const written = new Map<string, Set<string>>(); // day files appended since the start -> the epochs of their rows
+  const written = new Map<string, DayFile>(); // day files appended since the start -> the epochs of their rows, and the file as last appended
   const active = new Map<string, number>(); // epoch id -> comparisons running
   let idleWaiters: Array<() => void> = [];
   let lost = false; // an epoch's rows were lost, and its loss record could not be written: no record may be closed
@@ -77,6 +91,14 @@ export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
     }
   };
 
+  /** Records the epochs of `path`'s earlier rows as lost when the file is no longer the one this writer appended to: gone, another file under its name, or shorter. The entry then starts over. */
+  const checkDayFile = (path: string): void => {
+    const prev = written.get(path);
+    if (!prev || sameFile(prev, fileMark(path))) return;
+    written.delete(path);
+    lose(prev.epochs, 'ledger_file_missing');
+  };
+
   const flush = (force: boolean): void => {
     if (!force && rows.length < 50 && o.now() - lastFlush < 2_000) return;
     lastFlush = o.now();
@@ -84,11 +106,17 @@ export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
     if (batch.length > 0 && !existsSync(o.dir)) return; // `stop --delete` removed the shadow and every epoch with it: nothing is left to protect
     for (const day of new Set(batch.map((r) => r.ts.slice(0, 10)))) { // one day file at a time: a day that takes no write never costs another day its rows
       const dayRows = batch.filter((r) => r.ts.slice(0, 10) === day);
+      checkDayFile(join(ledgerDir(o.dir), `${day}.jsonl`)); // before the append, which would make a removed file again
       try {
         const paths = appendLedgerRows(o.dir, dayRows);
         if (paths === null) return; // removed between the check and the append, as above
         const epochs = dayRows.flatMap((r) => (r.epoch_id ? [r.epoch_id] : []));
-        for (const p of paths) { const set = written.get(p) ?? new Set<string>(); for (const e of epochs) set.add(e); written.set(p, set); }
+        for (const p of paths) {
+          const entry = written.get(p) ?? { epochs: new Set<string>(), mark: null };
+          for (const e of epochs) entry.epochs.add(e);
+          entry.mark = fileMark(p);
+          written.set(p, entry);
+        }
       } catch (error) {
         held.push(...dayRows.filter((r) => r.private_read === true && r.reason === 'relation_dirty'));
         lose(new Set(dayRows.flatMap((r) => (r.epoch_id ? [r.epoch_id] : []))), appendFailure(error));
@@ -144,11 +172,9 @@ export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
       flush(true);
       if (lost || rows.length > 0 || held.length > 0 || !existsSync(o.dir)) return; // an unclean end: the records stay and the epoch reads missing
       if (active.size > 0) { lose([...active.keys()], 'comparison_interrupted'); if (lost) return; } // a comparison never finished: its row is lost
-      const gone = new Set<string>();
-      for (const [p, epochs] of written) if (!existsSync(p)) for (const e of epochs) gone.add(e);
-      if (gone.size > 0) { lose(gone, 'ledger_file_missing'); if (lost) return; } // rows that reached a file no longer there are lost
+      for (const p of [...written.keys()]) { checkDayFile(p); if (lost) return; } // rows that reached a file no longer there (or no longer whole) are lost
       try {
-        for (const p of written.keys()) if (existsSync(p)) flushFile(p);
+        for (const p of written.keys()) flushFile(p);
         // A day file this child created is durable only once its folder is: the folder entries (and the ledger folder's own entry, when this child made it) are synced before any writer record goes.
         if (written.size > 0) { flushDirectory(ledgerDir(o.dir)); flushDirectory(o.dir); }
         for (const p of writers.values()) if (p) closeWriter(o.dir, p);
