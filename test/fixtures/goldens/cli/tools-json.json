@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 345338,
-    "stdoutSha256": "f7daf4d4f4d5e39cf006dc95f24932ad3271e925282493c4e3bf11f97f8b0acf",
+    "stdoutBytes": 345593,
+    "stdoutSha256": "cde170fa768a77e194aa5b05e5c018c2ba3d46ba5fae12ef1ee2d34ff64055d9",
     "toolNames": [
       "remember",
       "entity",
@@ -5454,6 +5454,7 @@
         "parameters": {
           "amount": "number",
           "currency": "string",
+          "dispatch": "boolean?",
           "harness": "string?",
           "merchant": "string?",
           "owner_only": "boolean?",
@@ -5473,6 +5474,10 @@
             "currency": {
               "description": "Three-letter currency code, like USD.",
               "type": "string"
+            },
+            "dispatch": {
+              "description": "You act right after this answer: the hold counts until log_action settles it, never expiring, so a lost result never leaves the budget.",
+              "type": "boolean"
             },
             "harness": {
               "description": "The agent or harness that will act.",

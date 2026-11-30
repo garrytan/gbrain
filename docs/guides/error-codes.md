@@ -5309,7 +5309,7 @@ More: [docs/guides/agent-policy.md#policy_revision_stale](../../docs/guides/agen
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The agent policy's approval no longer verifies after an upgrade or rollback, so every outside action answers ask until the owner accepts the revision again. | An approval is bound to a digest of the exact rules; a record whose form a gbrain version cannot verify is never served, and it is reported instead of silently reading as unapproved. | Ask the owner to review gbrain policy show and run the gbrain policy accept <revision> it names in their own terminal. Run: gbrain policy show | user | `repeat the read that failed` | 3 | no |
+| The agent policy's approval no longer verifies after an upgrade or rollback, so every outside action answers ask until the owner accepts the revision again. | An approval is bound to a digest of the exact rules; a record whose form a gbrain version cannot verify is never served, and it is reported instead of silently reading as unapproved. | Ask the owner to review gbrain policy show and run the gbrain policy accept <revision> it names in their own terminal; for a stored enforcement mode, the gbrain policy enforce <mode> line the answer names. Run: gbrain policy show | user | `repeat the read that failed` | 3 | no |
 
 More: [docs/guides/agent-policy.md#policy_upgrade_reapproval](../../docs/guides/agent-policy.md#policy_upgrade_reapproval)
 

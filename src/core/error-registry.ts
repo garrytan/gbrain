@@ -901,7 +901,7 @@ export const CODES = {
   policy_upgrade_reapproval: { class: 'consent', actor: 'user', exit: 3, retryable: false, summary: "The agent policy's approval no longer verifies after an upgrade or rollback, so every outside action answers ask until the owner accepts the revision again.",
     why: 'An approval is bound to a digest of the exact rules; a record whose form a gbrain version cannot verify is never served, and it is reported instead of silently reading as unapproved.',
     docs: 'docs/guides/agent-policy.md#policy_upgrade_reapproval',
-    suggestion: 'Ask the owner to review gbrain policy show and run the gbrain policy accept <revision> it names in their own terminal.',
+    suggestion: 'Ask the owner to review gbrain policy show and run the gbrain policy accept <revision> it names in their own terminal; for a stored enforcement mode, the gbrain policy enforce <mode> line the answer names.',
     fix: { argv: ['gbrain', 'policy', 'show'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the policy state and the revision to accept; changes nothing.' } },
   policy_revision_stale: { class: 'caller', retryable: false, summary: "The revision named for approval is not the policy page's current revision, so nothing was approved.",
     why: 'Approval binds one exact revision; approving an older one would serve rules the owner did not see.',

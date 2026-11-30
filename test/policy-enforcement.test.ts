@@ -202,13 +202,14 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
   });
 
-  test('only the owner sets the mode; an agent, a plain config write and a forged value all leave it advisory', async () => {
+  test('only the owner sets the mode; an agent and a plain config write leave it advisory, and a forged value fails closed as unverified', async () => {
     expect(code(await caught(() => setEnforcement(engine, 'enforced', { probe: agentProbe })))).toBe('policy_confirm_required');
     await expect(engine.setConfig('policy.enforcement', JSON.stringify({ mode: 'enforced' }))).rejects.toThrow();
     expect(await enforcementMode(engine)).toBe('advisory');
     const forged = { method: 'terminal', at: new Date().toISOString(), digest: 'f'.repeat(64), by: 'agent' };
     await withReservedConfigWrite(() => engine.setConfig('policy.enforcement', JSON.stringify({ mode: 'enforced', proof: forged })));
-    expect(await enforcementMode(engine)).toBe('advisory');
+    expect(await enforcementMode(engine)).toBe('enforced');
+    expect((await describePolicy(engine, ['owner'])).enforcement_unverified?.code).toBe('policy_upgrade_reapproval');
     expect((await setEnforcement(engine, 'enforced', { proof: d => ownerSessionProof(d, 'owner-session') })).mode).toBe('enforced');
     expect(await enforcementMode(engine)).toBe('enforced');
     await setEnforcement(engine, 'advisory', { probe: owner });
