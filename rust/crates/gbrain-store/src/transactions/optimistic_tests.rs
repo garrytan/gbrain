@@ -394,6 +394,43 @@ fn an_optimistic_admission_wait_stops_when_the_holder_comes_to_wait_for_its_page
     t2.commit_transaction().unwrap();
 }
 
+/// An admission wait ends at the transaction's own deadline ([`TxnOptions::deadline`]), with no
+/// call deadline set, while the retried holder of the count stays open: the wait never outlives
+/// the transaction (the TS path sets only this deadline, and its rollback runs on the same thread).
+#[test]
+fn an_optimistic_admission_wait_ends_at_the_transaction_deadline() {
+    let s = mu_store();
+    s.write(|w| w.add_i64(b"ycount", 3)).unwrap();
+    let holder = s
+        .begin_bound(TxnOptions {
+            retry_keys: vec![b"ycount".to_vec()],
+            deadline: Some(Instant::now() + Duration::from_secs(10)),
+            ..optimistic()
+        })
+        .unwrap();
+    let t1 = s
+        .begin_bound(TxnOptions {
+            deadline: Some(Instant::now() + Duration::from_millis(150)),
+            ..optimistic()
+        })
+        .unwrap();
+    std::thread::scope(|sc| {
+        let start = Instant::now();
+        let t1 = &t1;
+        let admission = sc.spawn(move || t1.write(|w| w.counter_below(b"ycount", 64)));
+        while !admission.is_finished() && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ended = admission.is_finished();
+        // Let a wait that did not end go on.
+        holder.rollback_transaction().unwrap();
+        let got = admission.join().unwrap();
+        assert!(ended, "the admission still waited after 3 s: {got:?}");
+        assert!(got.is_err(), "{got:?}");
+    });
+    t1.rollback_transaction().unwrap();
+}
+
 /// An optimistic transaction that holds a page key nobody waits for does wait at the count key for
 /// the retried holder, and commits after it: holding a page key alone does not refuse the wait.
 #[test]

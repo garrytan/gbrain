@@ -366,3 +366,76 @@ fn the_commit_log_records_an_add_or_remove_as_the_put_or_delete_it_made() {
         vec![LogOp::Put(1i64.to_le_bytes().to_vec()), LogOp::Delete]
     );
 }
+
+/// A key freed just as the deadline passed does not let a waiting admission go on after it: the
+/// admission ends `write_conflict`, as a key wait in `acquire` does. The guard frees the key past
+/// the deadline, during the wait.
+#[test]
+fn a_key_freed_after_the_deadline_does_not_let_the_admission_go_on() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+    let (free_it, freed_rx) = mpsc::channel::<()>();
+    let (freed, freed_ack) = mpsc::channel::<()>();
+    let freed_ack = std::sync::Mutex::new(freed_ack);
+    let free_it = std::sync::Mutex::new(free_it);
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    std::thread::scope(|sc| {
+        let (kv, calls) = (&kv, calls.clone());
+        let admission = sc.spawn(move || {
+            let mut w = kv.begin_write().unwrap();
+            w.set_key_wait_guard(std::sync::Arc::new(move || {
+                // The first ask comes before the wait; the second during it.
+                if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                    std::thread::sleep(
+                        deadline + std::time::Duration::from_millis(20) - std::time::Instant::now(),
+                    );
+                    free_it.lock().unwrap().send(()).unwrap();
+                    freed_ack.lock().unwrap().recv().unwrap();
+                }
+                false
+            }));
+            crate::call_context::with_deadline(Some(deadline), || w.counter_below(COUNT, 64))
+        });
+        freed_rx.recv().unwrap();
+        drop(holder);
+        freed.send(()).unwrap();
+        let got = admission.join().unwrap();
+        assert_eq!(got.map_err(|e| e.code), Err(WRITE_CONFLICT));
+    });
+}
+
+/// An owner waiting in line for a key nobody holds any more (a handoff, before the waiter has
+/// woken to take it) keeps the key busy: an admission waits for it as for a held key, here until
+/// its deadline, instead of going on ahead of the line.
+#[test]
+fn an_admission_does_not_pass_a_waiter_in_line_for_a_free_key() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    // Owner 0 is never handed out (owners start at 1): a waiter that has not woken yet.
+    {
+        let mut table = kv.shared.locks.table.lock().unwrap();
+        kv.shared.locks.join_line(&mut table, COUNT, 0);
+    }
+    let mut w = kv.begin_write().unwrap();
+    let start = std::time::Instant::now();
+    let got = crate::call_context::with_deadline(
+        Some(start + std::time::Duration::from_millis(100)),
+        || w.counter_below(COUNT, 64),
+    );
+    assert_eq!(got.map_err(|e| e.code), Err(WRITE_CONFLICT));
+    assert!(start.elapsed() >= std::time::Duration::from_millis(90));
+    {
+        let mut table = kv.shared.locks.table.lock().unwrap();
+        kv.shared.locks.leave_line(&mut table, COUNT, 0);
+    }
+    let mut after = kv.begin_write().unwrap();
+    assert_eq!(after.counter_below(COUNT, 64).unwrap(), None);
+}

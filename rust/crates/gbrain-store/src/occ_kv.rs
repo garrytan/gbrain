@@ -386,18 +386,14 @@ impl KeyLocks {
                 continue;
             }
             if !table.turn(key, owner) {
-                table
-                    .queued
-                    .entry(key.clone())
-                    .or_default()
-                    .push_back(owner);
+                self.join_line(&mut table, key, owner);
                 while !table.turn(key, owner) {
                     table = match deadline {
                         None => self.released.wait(table).unwrap_or_else(|p| p.into_inner()),
                         Some(at) => {
                             let now = Instant::now();
                             if now >= at {
-                                table.leave(key, owner);
+                                self.leave_line(&mut table, key, owner);
                                 // Release the table before the guard gives back the keys it took.
                                 drop(table);
                                 self.released.notify_all();
@@ -411,7 +407,7 @@ impl KeyLocks {
                         }
                     };
                 }
-                table.leave(key, owner);
+                self.leave_line(&mut table, key, owner);
                 // A key freed just as the deadline passed is not taken after it; the next waiter is.
                 if deadline.is_some_and(|at| Instant::now() >= at) {
                     drop(table);
@@ -478,6 +474,20 @@ impl KeyLocks {
             }
         }
         Ok(true)
+    }
+
+    /// Puts `owner` at the back of `key`'s line.
+    fn join_line(&self, table: &mut KeyTable, key: &[u8], owner: u64) {
+        table
+            .queued
+            .entry(key.to_vec())
+            .or_default()
+            .push_back(owner);
+    }
+
+    /// Takes `owner` out of `key`'s line, if it is there.
+    fn leave_line(&self, table: &mut KeyTable, key: &[u8], owner: u64) {
+        table.leave(key, owner);
     }
 
     /// True when some retried transaction holds `key`.
