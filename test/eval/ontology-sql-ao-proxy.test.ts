@@ -595,6 +595,18 @@ describe('particle resend guard (ruling A on #674)', () => {
     expect(c.stub.hits.total).toBe(0);
   });
 
+  test('a proxy error after a body was sent and answered holds it, so the same body is never sent again', async () => {
+    const c = await cell();
+    rmSync(c.requestLogPath, { force: true });
+    mkdirSync(c.requestLogPath);
+    expect((await post(c, '/chat/completions', ask('q11'))).status).toBe(400);
+    rmSync(c.requestLogPath, { recursive: true });
+    const again = await post(c, '/chat/completions', ask('q11'));
+    expect(again.status).toBe(409);
+    expect(await errorType(again)).toBe('mpw_particle_resend_refused');
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+  });
+
   test('a budget refusal sends nothing and does not hold the body', async () => {
     const c = await cell({ drained: true });
     expect((await post(c, '/chat/completions', ask('q5'))).status).toBe(402);

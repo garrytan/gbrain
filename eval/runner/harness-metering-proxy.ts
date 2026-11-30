@@ -462,7 +462,8 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
     if (particleKey) {
       resendKey = particleKey; particleHeld.set(particleKey, 'in-flight'); particleSettled.set(particleKey, Promise.withResolvers<void>());
       slot.abandon = () => {
-        if (particleHeld.get(particleKey) === 'in-flight') { if (sent) particleHeld.set(particleKey, 'failed'); else particleHeld.delete(particleKey); }
+        if (sent) particleHeld.set(particleKey, 'failed');
+        else if (particleHeld.get(particleKey) === 'in-flight') particleHeld.delete(particleKey);
         leaveInFlight(particleKey);
       };
     }
