@@ -28,6 +28,13 @@
  * are none; the fact cache watermark of a source outside the grant is the empty watermark. The guest ref pages
  * (coordinator rulings EMBER-L3:0912-PST red 2 and EMBER-L3-g1-cap:1313-PST note 3c) read under the caller's remote read
  * policy and the grant, with the caller's own page check on each row.
+ * The typed reads of the remote write path (coordinator rulings EMBER-L3-a1-hazards:1722-PST and
+ * EMBER-L3-g1-split:1727-PST) name a source or a principal: a source read (worktree binding, admission source,
+ * membership) answers null for a source outside the grant, the shared skill pack roots keep only granted sources, the
+ * owner-only source config refuses a source outside the grant (access/owner-only.ts sourceIsOwnerOnly reads a refusal
+ * as owner-only, so it fails closed) and answers only the owner-only mark, and a principal read (a token or OAuth
+ * client grant, a writer slug fence, write requests) refuses any principal but the caller's own: a remote credential
+ * (an OAuth client or a legacy token) whose id is the claim's client id.
  * The page check and the member's own read are two reads: a page whose readers change between them is answered as the
  * check saw it.
  * `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`; anything else is `read`): both
@@ -41,6 +48,7 @@ import { currentMemberClaim } from '../../member-claim.ts';
 import { isPrivatePageForCaller, resolveExcludePrivatePages, worldOnlyFacts } from '../../search/private-visibility.ts';
 import { phrasePattern } from '../../search/exact-scan.ts';
 import { isScopeSourceConfig } from '../../sources-load.ts';
+import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../../access/owner-only.ts';
 import { opError } from '../../ops/contract.ts';
 import type { BrainEngine } from '../../engine.ts';
 
@@ -53,7 +61,7 @@ type Grant = ReadonlySet<string>;
  * how a row maps back onto the client's arguments; when the caller's own row check applies after the read, which rows
  * it keeps), or the answer given without a read.
  */
-type Verdict = { args: unknown[]; mapRow?: (row: Raw) => Raw; keep?: (row: Raw) => boolean } | { empty: unknown };
+type Verdict = { args: unknown[]; mapRow?: (row: Raw) => Raw; keep?: (row: Raw) => boolean; mapAnswer?: (answer: unknown) => unknown } | { empty: unknown };
 /** One member's scope for a remote caller with source grant `grant`. */
 type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[]) => Promise<Verdict> | Verdict;
 
@@ -205,6 +213,30 @@ function refusedForm(member: string, what: string, reason: string, why: string):
     { reason, retryable: false, detail: `member=${member} via=served read=nothing` });
 }
 
+/** A read keyed by one source `(sourceId, ...)`: a source outside the grant answers null and is not read. */
+const oneSource: ArgScope = (_e, grant, [sourceId, ...rest]) =>
+  (typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, ...rest) : empty(null));
+
+/** The principal kinds a remote caller writes as (served/remote-claim.ts claimedPrincipal). */
+const REMOTE_PRINCIPAL_KINDS: readonly string[] = ['oauth_client', 'legacy_token'];
+
+/**
+ * A read keyed by a principal the client named: only the caller's own (its claim's client id, which is its OAuth client
+ * or legacy token id) runs; another principal, a local writer or a call with no claim is refused, so nothing is read. A
+ * refusal, not an empty answer: a missing slug fence or grant reads as unfenced or revoked to its callers.
+ */
+function ownPrincipal(member: string, what: string, kind: unknown, id: unknown): void {
+  const mine = currentMemberClaim()?.clientId;
+  if (kind !== undefined && !REMOTE_PRINCIPAL_KINDS.includes(kind as string)) throw principalRefused(member, what);
+  if (typeof id !== 'string' || !mine || id !== mine) throw principalRefused(member, what);
+}
+const principalRefused = (member: string, what: string) =>
+  refusedForm(member, `The ${what} read`, 'principal_not_caller', 'a remote caller reads only its own credential\'s grant, slug fence and write requests');
+
+/** A source config as a remote caller sees it: only the owner-only mark (access/owner-only.ts isOwnerOnlySourceConfig). */
+const ownerOnlyMark = (answer: unknown): unknown =>
+  (answer && typeof answer === 'object' ? { config: isOwnerOnlySourceConfig((answer as Raw).config) ? { [OWNER_ONLY_FLAG]: true } : {} } : answer);
+
 /** The closed table: members whose privacy or sources come from arguments a remote client chose. */
 const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   getPage: async (engine, grant, [slug, opts, ...rest]) => {
@@ -353,6 +385,33 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const excludePrivate = await resolveExcludePrivatePages(engine, true);
     return { args: [keptIds, keptKeys, excludePrivate], ...(excludePrivate ? { keep: (row: Raw) => !isPrivatePageForCaller(row) } : {}) };
   },
+  getWorktreeBinding: oneSource,
+  readAdmissionSource: oneSource,
+  readSourceMembership: oneSource,
+  listSharedSkillPackRoots: (_e, grant, args) => (grant.size > 0 ? { args, keep: row => grant.has(row.source_id as string) } : empty([])),
+  readOwnerOnlySourceConfig: (_e, grant, [sourceId, ...rest]) => {
+    if (!(typeof sourceId === 'string' && grant.has(sourceId))) {
+      throw refusedForm('readOwnerOnlySourceConfig', 'The source config read', 'source_not_granted', 'the source is outside this caller\'s grant');
+    }
+    return { args: [sourceId, ...rest], mapAnswer: ownerOnlyMark };
+  },
+  readAccessTokenWriteGrant: (_e, _grant, [id, ...rest]) => {
+    ownPrincipal('readAccessTokenWriteGrant', 'token grant', undefined, id);
+    return run(id, ...rest);
+  },
+  readOAuthClientWriteGrant: (_e, _grant, [id, ...rest]) => {
+    ownPrincipal('readOAuthClientWriteGrant', 'OAuth client grant', undefined, id);
+    return run(id, ...rest);
+  },
+  readWriterSlugFence: (_e, _grant, [principal, ...rest]) => {
+    const p = obj(principal);
+    ownPrincipal('readWriterSlugFence', 'writer slug fence', p.kind, p.id);
+    return run(principal, ...rest);
+  },
+  readWriteRequestsByRequestIds: (_e, _grant, [kind, id, ...rest]) => {
+    ownPrincipal('readWriteRequestsByRequestIds', 'write request', kind, id);
+    return run(kind, id, ...rest);
+  },
   scanExactBatch: (_e, grant, [opts, ...rest]) => {
     const o = obj(opts);
     const s = narrowSources(o, grant);
@@ -374,8 +433,9 @@ export function remoteArgScope(engine: object, member: string, plain: Member, is
     if ('empty' in verdict) return verdict.empty;
     if (grant.size === 0) throw new Error(`the ${member} scope ran a read with no granted source`);
     const read = await plain(...verdict.args);
-    const { keep, mapRow } = verdict;
+    const { keep, mapRow, mapAnswer } = verdict;
     const rows = keep && Array.isArray(read) ? read.filter(row => keep(row as Raw)) : read;
-    return mapRow && Array.isArray(rows) ? rows.map(row => mapRow(row as Raw)) : rows;
+    const mapped = mapRow && Array.isArray(rows) ? rows.map(row => mapRow(row as Raw)) : rows;
+    return mapAnswer ? mapAnswer(mapped) : mapped;
   };
 }
