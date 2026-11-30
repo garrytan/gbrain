@@ -173,15 +173,16 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
           recover: 'Integrity check failed; existing binary retained. Retry or download manually.',
         });
       } else {
+        const brew = result.reason === 'managed_by_homebrew';
         console.error(`Binary self-update failed (${result.reason}${result.error ? `: ${result.error}` : ''}).`);
-        console.error('Your existing binary is unchanged. Download manually if needed:');
-        console.error('  https://github.com/garrytan/gbrain/releases');
+        console.error(brew ? 'Your existing binary is unchanged. Upgrade it through Homebrew with the command above.' : 'Your existing binary is unchanged. Download manually if needed:');
+        if (!brew) console.error('  https://github.com/garrytan/gbrain/releases');
         recordUpgradeError({
           phase: 'binary-self-update',
           fromVersion: oldVersion,
           toVersion: opts.targetVersion ?? result.targetVersion ?? 'unknown',
           error: `${result.reason}${result.error ? `: ${result.error}` : ''}`,
-          recover: 'Download from https://github.com/garrytan/gbrain/releases',
+          recover: brew ? 'brew upgrade gbrain && gbrain post-upgrade' : 'Download from https://github.com/garrytan/gbrain/releases',
         });
       }
       break;
