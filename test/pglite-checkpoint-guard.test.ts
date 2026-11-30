@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { CHECKPOINT_GUARD_MAX_BYTES, CHECKPOINT_PROBE_REUSE_MS, PGLITE_WAL_BYTES_PER_SECOND_BOUND, PgliteCheckpointGuard, callerTransactionChange, checkpointGuardThreshold, writesWal } from '../src/core/pglite-engine/checkpoint-guard.ts';
+import { CHECKPOINT_GUARD_MAX_BYTES, CHECKPOINT_PROBE_REUSE_MS, PGLITE_WAL_BYTES_PER_SECOND_BOUND, PgliteCheckpointGuard, checkpointGuardThreshold, writesWal } from '../src/core/pglite-engine/checkpoint-guard.ts';
 import { GBrainError } from '../src/core/types.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -19,10 +19,10 @@ type Guarded = { _checkpointGuard: PgliteCheckpointGuard | undefined; db: { quer
 function install(engine: PGLiteEngine, opts: { threshold?: number; fail?: RegExp; warnings?: string[] } = {}) {
   const calls: string[] = [];
   const inner = engine as unknown as Guarded;
-  const guard = new PgliteCheckpointGuard(async sql => {
+  const guard = new PgliteCheckpointGuard(async (sql, next) => {
     calls.push(sql);
     if (opts.fail?.test(sql)) throw new Error('synthetic failure');
-    return inner.db.query(sql);
+    return next(sql);
   }, message => opts.warnings?.push(message));
   if (opts.threshold !== undefined) (guard as unknown as { threshold: number }).threshold = opts.threshold;
   inner._checkpointGuard = guard;
@@ -211,22 +211,19 @@ describe('guarded transactions and shutdown', () => {
 
   test('disconnect waits for the checkpoint the guard runs after an autocommit write, so the write settles and close never overlaps it', async () => {
     await engine.executeRaw('CREATE TABLE IF NOT EXISTS guard_close (id int)');
-    const guard = new PgliteCheckpointGuard();
-    (guard as unknown as { threshold: number }).threshold = 0;
-    (engine as unknown as Guarded)._checkpointGuard = guard;
-    const root = engine as unknown as { _statements: { db: { close(): Promise<void> }; idleQuery: (sql: string) => Promise<unknown> } };
-    const statements = root._statements;
-    const raw = statements.db;
-    const idle = statements.idleQuery;
-    const close = raw.close.bind(raw);
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     let holding = false;
     let closedWhileHeld = false;
-    statements.idleQuery = async (sql: string) => {
+    // The CHECKPOINT runs in the write's own turn on the connection (statementThen); hold it there.
+    const guard = new PgliteCheckpointGuard(async (sql, next) => {
       if (sql === 'CHECKPOINT') { holding = true; entered.resolve(); await release.promise; holding = false; }
-      return idle(sql);
-    };
+      return next(sql);
+    }, () => undefined);
+    (guard as unknown as { threshold: number }).threshold = 0;
+    (engine as unknown as Guarded)._checkpointGuard = guard;
+    const raw = (engine as unknown as { _statements: { db: { close(): Promise<void> } } })._statements.db;
+    const close = raw.close.bind(raw);
     raw.close = async () => { closedWhileHeld ||= holding; await close(); };
     const settle = (work: Promise<unknown>, ms = 2_000) => Promise.race([work.then(() => 'resolved', (error: { code?: string; message?: string }) => error?.code ?? error?.message ?? String(error)), Bun.sleep(ms).then(() => 'hang')]);
     const write = settle(engine.executeRaw('INSERT INTO guard_close VALUES (1)'));
@@ -268,13 +265,6 @@ describe('autocommit write statements take the guard', () => {
       'CREATE INDEX i ON t (v)', 'ANALYZE t', 'VACUUM t']) expect(writesWal(sql)).toBe(true);
     for (const sql of ['SELECT 1', '  select * from t', 'WITH x AS (SELECT 1) SELECT * FROM x', 'EXPLAIN SELECT 1', 'SHOW max_wal_size',
       'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT s', 'SET search_path = public', 'CHECKPOINT']) expect(writesWal(sql)).toBe(false);
-  });
-
-  test('the caller-transaction view opens on BEGIN and closes on COMMIT, ROLLBACK and PREPARE, but not on AND CHAIN or ROLLBACK TO', () => {
-    for (const sql of ['BEGIN', ' begin isolation level serializable', 'START TRANSACTION', '/* x */ BEGIN', '-- note\nBEGIN']) expect(callerTransactionChange(sql)).toBe('open');
-    for (const sql of ['COMMIT', 'END', 'ROLLBACK', 'ABORT', 'rollback work', "PREPARE TRANSACTION 'p'", '/* x */ COMMIT']) expect(callerTransactionChange(sql)).toBe('closed');
-    for (const sql of ['COMMIT AND CHAIN', 'ROLLBACK AND CHAIN', 'ROLLBACK TO SAVEPOINT s', 'ROLLBACK TO s', 'rollback transaction to s',
-      'SAVEPOINT s', 'INSERT INTO t VALUES (1)', 'SELECT 1', 'PREPARE q AS SELECT 1']) expect(callerTransactionChange(sql)).toBeUndefined();
   });
 
   test('an autocommit write past the threshold checkpoints before the next statement; a read never does', async () => {
@@ -395,6 +385,68 @@ describe('autocommit write statements take the guard', () => {
       expect(await count('pipe')).toBe(1);
     });
 
+    test('a fully pipelined run of INSERT, COMMIT, BEGIN checkpoints after each write, inside its transaction', async () => {
+      const before = await arm();
+      await engine.executeRaw('BEGIN');
+      const sent: Promise<unknown>[] = [];
+      for (const id of [281, 282, 283]) sent.push(engine.executeRaw("INSERT INTO autocommit_probe VALUES ($1, 'fullpipe')", [id]), engine.executeRaw('COMMIT'), engine.executeRaw('BEGIN'));
+      await Promise.all(sent);
+      const inside = await redo();
+      await engine.executeRaw('COMMIT');
+      expect(inside).not.toBe(before);
+      expect(await count('fullpipe')).toBe(3);
+    });
+
+    test('a write pipelined with COMMIT AND CHAIN is probed in its own transaction, so the chained one can still set its isolation level', async () => {
+      await arm();
+      await engine.executeRaw('BEGIN');
+      await Promise.all([engine.executeRaw("INSERT INTO autocommit_probe VALUES (291, 'chained')"), engine.executeRaw('COMMIT AND CHAIN')]);
+      await engine.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      await engine.executeRaw('COMMIT');
+      expect(await count('chained')).toBe(1);
+    });
+
+    for (const [name, opener] of [['PREPARE transaction AS SELECT 1', 'PREPARE transaction AS SELECT 1'], ['ROLLBACK /* c */ TO a savepoint', 'SAVEPOINT before_batch; ROLLBACK /* c */ TO before_batch']] as const) {
+      test(`writes after ${name} inside a BEGIN still checkpoint inside it`, async () => {
+        const before = await arm();
+        await engine.executeRaw('BEGIN');
+        for (const statement of opener.split('; ')) await engine.executeRaw(statement);
+        for (const id of [301, 302, 303]) await engine.executeRaw("INSERT INTO autocommit_probe VALUES ($1, 'opener')", [id]);
+        const inside = await redo();
+        await engine.executeRaw('ROLLBACK');
+        if (opener.startsWith('PREPARE')) await engine.executeRaw('DEALLOCATE ALL');
+        expect(inside).not.toBe(before);
+      });
+    }
+
+    test('a reservation inside a BEGIN that writes and then throws is still probed, so a caller that catches and continues checkpoints', async () => {
+      const before = await arm();
+      await engine.executeRaw('BEGIN');
+      for (const id of [311, 312, 313]) {
+        await expect(engine.withReservedConnection(async conn => {
+          await conn.executeRaw("INSERT INTO autocommit_probe VALUES ($1, 'thrown')", [id]);
+          throw new Error('callback failed after its write');
+        })).rejects.toThrow('callback failed after its write');
+      }
+      const inside = await redo();
+      await engine.executeRaw('COMMIT');
+      expect(inside).not.toBe(before);
+      expect(await count('thrown')).toBe(3);
+    });
+
+    test('a root COMMIT refused inside a reservation leaves the caller transaction open and later writes still probed', async () => {
+      const before = await arm();
+      await engine.executeRaw('BEGIN');
+      await engine.withReservedConnection(async () => {
+        await expect(engine.executeRaw('COMMIT')).rejects.toThrow();
+      });
+      for (const id of [321, 322, 323]) await engine.executeRaw("INSERT INTO autocommit_probe VALUES ($1, 'refused')", [id]);
+      const inside = await redo();
+      await engine.executeRaw('COMMIT');
+      expect(inside).not.toBe(before);
+      expect(await count('refused')).toBe(3);
+    });
+
     test('SET TRANSACTION ISOLATION LEVEL right after BEGIN still works with the guard armed', async () => {
       await arm();
       await engine.executeRaw('BEGIN');
@@ -418,7 +470,7 @@ describe('autocommit write statements take the guard', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 120_000);
 
-  for (const mode of ['rollback', 'chain', 'pipelined', 'reserved']) {
+  for (const mode of ['rollback', 'chain', 'pipelined', 'fullpipe', 'reserved']) {
     test(`a run of manual transactions (${mode}) writing about 120 MB of WAL past a 64 MB max_wal_size completes instead of wedging`, async () => {
       const dir = mkdtempSync(join(tmpdir(), `gbrain-manual-wal-${mode}-`));
       try {

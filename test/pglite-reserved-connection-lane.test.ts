@@ -609,9 +609,9 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     const inner = engine as unknown as { _checkpointGuard: PgliteCheckpointGuard | undefined; db: { query(sql: string): Promise<{ rows: Array<Record<string, unknown>> }> } };
     const events: string[] = [];
     // Threshold 0: every outermost transaction's WAL probe requests a CHECKPOINT first.
-    const guard = new PgliteCheckpointGuard(async sql => {
+    const guard = new PgliteCheckpointGuard(async (sql, next) => {
       if (sql === 'CHECKPOINT') events.push('guard-checkpoint');
-      return inner.db.query(sql);
+      return next(sql);
     }, () => undefined);
     (guard as unknown as { threshold: number }).threshold = 0;
     inner._checkpointGuard = guard;
@@ -640,9 +640,9 @@ describe('PGLite withReservedConnection holds the single connection for the whol
   test('a write queued behind a reservation takes the same WAL probe as the write outside one', async () => {
     const inner = engine as unknown as { _checkpointGuard: PgliteCheckpointGuard | undefined; db: { query(sql: string): Promise<{ rows: Array<Record<string, unknown>> }> } };
     let probes = 0;
-    const guard = new PgliteCheckpointGuard(async sql => {
+    const guard = new PgliteCheckpointGuard(async (sql, next) => {
       if (sql.includes('pg_wal_lsn_diff')) probes++;
-      return inner.db.query(sql);
+      return next(sql);
     }, () => undefined);
     const forgetProbe = () => { (guard as unknown as { lastProbe: undefined }).lastProbe = undefined; };
     const write = () => engine.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Probed Title']);

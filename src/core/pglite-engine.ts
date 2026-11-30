@@ -144,7 +144,7 @@ import * as factsImpl from './engine-sql/facts.ts';
 import * as openLoopsImpl from './engine-sql/open-loops.ts';
 import type { ListLoopsOpts as OpenLoopListOpts, LoopStatus as OpenLoopStatus, OpenLoopUpsert as OpenLoopUpsertInput } from './loops/loops-store.ts';
 import * as takesImpl from './engine-sql/takes.ts';
-import { PgliteCheckpointGuard, guardedHandle } from './pglite-engine/checkpoint-guard.ts';
+import { PgliteCheckpointGuard, guardedHandle, takesStatementGuard, writesWal, type GuardedStatement } from './pglite-engine/checkpoint-guard.ts';
 import { pgliteExecutor } from './engine-sql/dialect-pglite.ts';
 import type { SqlExecutor } from './engine-sql/executor.ts';
 import { scopedRead, unscopedExecutor } from './engine-sql/brands.ts';
@@ -891,9 +891,10 @@ export class PGLiteEngine implements BrainEngine {
    * returns the tx handle) runs migrated domain SQL inside its transaction.
    */
   private get engineSql(): SqlExecutor {
-    return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry(), this.admittedIdleQuery));
+    return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry(), this.admittedIdleQuery, this.guardedStatement));
   }
-  private readonly admittedIdleQuery = (sql: string, inTransaction?: boolean | (() => boolean)) => this._dbWork?.admit(() => this._statements!.idleQuery(sql, inTransaction)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); // the guard's probe and CHECKPOINT join the shutdown drain like their statement (engines-1.md)
+  private readonly admittedIdleQuery = (sql: string) => this._dbWork?.admit(() => this._statements!.idleQuery(sql)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); // the guard's probe before a transaction joins the shutdown drain (engines-1.md)
+  private readonly guardedStatement: GuardedStatement = (sql, params, inTransaction, after) => this._dbWork?.admitNow(() => this._statements!.statementThen(sql, params, inTransaction, after)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); // a statement and its probe, in one turn and in issue order
 
   // Lifecycle
   async connect(config: EngineConfig): Promise<void> {
@@ -1299,8 +1300,8 @@ export class PGLiteEngine implements BrainEngine {
     const work = this._dbWork, statements = this._statements;
     if (!work || !statements) throw new Error('PGLite not connected. Call connect() first.');
     statements.refuseReentry(); statements.refuseOutOfOrder();
-    const guard = this._checkpointGuard ??= new PgliteCheckpointGuard(), inCaller = guard.sameCallerTransaction();
-    return work.admit(raw => guard.runOutermost(statements.idleQuery, () => statements.reserve(fn), inCaller));
+    const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
+    return work.admit(raw => guard.runOutermost(statements.idleQuery, () => statements.reserve(fn, guard.afterStatement)));
   }
 
   async transaction<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T> {
@@ -1317,7 +1318,7 @@ export class PGLiteEngine implements BrainEngine {
     }));
     if (this._pageTransaction || !this._dbWork) return run();
     this._statements?.refuseReentry(); this._statements?.refuseOutOfOrder(); // the guard below queues behind a held reservation
-    const guard = this._checkpointGuard ??= new PgliteCheckpointGuard(); guard.transactionIssued(); // it commits the caller's own BEGIN
+    const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
     return this._dbWork.admit(db => guard.runOutermost(this._statements!.idleQuery, () => run(db)));
   }
 
@@ -3430,8 +3431,8 @@ export class PGLiteEngine implements BrainEngine {
       throw new DOMException('aborted', 'AbortError');
     }
     // #5449: an autocommit write is its own outermost transaction, so it takes the WAL checkpoint guard.
-    const queryPromise = !this._pageTransaction && this._dbWork !== null && (this._checkpointGuard ??= new PgliteCheckpointGuard()).issue(sql)
-      ? this._checkpointGuard.runStatement(this.admittedIdleQuery, sql, () => this.db.query(sql, params)).then((r) => r.rows as T[])
+    const queryPromise = !this._pageTransaction && this._dbWork !== null && takesStatementGuard(sql)
+      ? this.guardedStatement(sql, params ?? [], writesWal(sql), (this._checkpointGuard ??= new PgliteCheckpointGuard()).afterStatement).then((r) => r.rows as T[])
       : withStatementSignal(opts?.signal, () => this.db.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
     if (!opts?.signal) return queryPromise;
     const abortPromise = new Promise<T[]>((_resolve, reject) => {

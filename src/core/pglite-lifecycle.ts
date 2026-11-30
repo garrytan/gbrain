@@ -27,6 +27,7 @@ export function trackPgliteDatabase<T extends object>(database: T): {
   stopAndDrain(): Promise<void>;
   checkpoint(): Promise<void>;
   admit<R>(run: (database: T) => Promise<R>): Promise<R>;
+  admitNow<R>(run: (database: T) => Promise<R>): Promise<R>;
 } {
   const pending = new Set<Promise<unknown>>();
   const tracked = new Set(['query', 'exec', 'transaction', 'runExclusive']);
@@ -65,6 +66,15 @@ export function trackPgliteDatabase<T extends object>(database: T): {
     admit<R>(run: (raw: T) => Promise<R>): Promise<R> {
       if (!accepting) return Promise.reject(new Error('PGLite not connected: datastore is closing'));
       const result = Promise.resolve().then(() => run(database));
+      pending.add(result);
+      void result.then(() => pending.delete(result), () => pending.delete(result));
+      return result;
+    },
+    /** Like `admit`, but starts `run` now, so a statement keeps its issue order beside ones sent through `database`. */
+    admitNow<R>(run: (raw: T) => Promise<R>): Promise<R> {
+      if (!accepting) return Promise.reject(new Error('PGLite not connected: datastore is closing'));
+      let result: Promise<R>;
+      try { result = Promise.resolve(run(database)); } catch (error) { return Promise.reject(error); }
       pending.add(result);
       void result.then(() => pending.delete(result), () => pending.delete(result));
       return result;

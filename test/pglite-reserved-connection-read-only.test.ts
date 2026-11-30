@@ -220,6 +220,8 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["SELECT current_setting('transaction_read_only') AS mode"],
         ["SELECT set_config('statement_timeout', '2s', true), current_setting('transaction_read_only')"],
         ["SELECT set_config('statement_timeout', '2s', true), current_setting /* mode */ (/* name */ 'transaction_read_only')"],
+        ["SELECT set_config('statement_timeout', '2s', true), pg_catalog.\"current_setting\"('transaction_read_only')"],
+        ["SELECT set_config('statement_timeout', '2s', true), current_setting --name\r('transaction_read_only')"],
         ['SHOW transaction_read_only'],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);
