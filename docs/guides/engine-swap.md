@@ -313,7 +313,9 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
 5. Zero unexplained differences on at least the brain's own write bar of compared writes:
    `min(1000, max(100, window x W, K))`. The window is criterion 1's shadow minimum in force (2 days while the opt-in
    override applies, until the end of Sun 2026-12-13 PST; 14 days after). W is the brain's qualifying writes a day
-   (`putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`), from the shadow's own call counts with
+   (every write criterion 5 compares: `putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`,
+   `refreshPageBody`, `setEmotionalWeightBatch`, `removeLinksByPagesAndSource`, `markPagesExtractedBatch`,
+   `markPagesAttendanceBlocked`, `setPageEmbeddingSignature`), from the shadow's own call counts with
    sampled-out calls included, over the window (a shorter call history is scaled to a per-day rate). The plan names
    the bar, the window, how W was computed and the compared count. Below the floor of 100 the check stays closed. A
    shadow that cannot compare writes (`capability_missing`) has no evidence. A brain that can opt in (one without
@@ -330,7 +332,8 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    were compared (no write-usage file yet, or one that began late), `write_bar_not_reached` says the call history is
    missing writes and gives no day estimate. The bar is never lowered and an uncompared write never counts.
    W counts the writes of the warm single-write transaction too (on Postgres, a writer claim sends most page writes
-   there), with or without a write sampler. Call counts saved by an earlier gbrain could miss those writes and read low,
+   there), with or without a write sampler. Call counts saved by an earlier gbrain could miss those writes, or the six
+   compared writes after `removeLink` in the list above, and read low,
    so W reads only count lines this version marks, and the call history starts at the first marked line. K is every
    qualifying write the window's lines count, the earlier counter's lines from before the first marked line included,
    scaled to the window over the days since the first line of any kind (as the earlier counter scaled its history):
