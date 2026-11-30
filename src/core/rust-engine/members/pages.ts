@@ -453,6 +453,7 @@ export const PAGES_MEMBERS = {
   countMentionDueSince: 'pages',
   recountMentionIndexStatus: 'pages',
   countPagesDueForMentions: 'pages',
+  countPagesDueForMentionsAt: 'pages',
   readIdentitySiblingCandidates: 'pages',
   readSiblingGroupRows: 'pages',
   findExactSlug: 'pages',

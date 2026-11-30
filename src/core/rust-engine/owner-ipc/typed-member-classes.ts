@@ -71,6 +71,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'countLeasePressure', 'countLegacyDerivedPages', 'countLegacyFactsPending', 'countMcpResolvedTakes',
   'countOffGridTakeWeights', 'countOpenJobsByOwner', 'countOrphanChunks', 'countOutstandingBySource',
   'countOversizedEmbedSkips', 'countPageConversationFacts', 'countPagePurgeTombstones', 'countPagesDueForMentions',
+  'countPagesDueForMentionsAt',
   'countPendingProjectionPages', 'countPendingWakeForgets', 'countPurgeFingerprintResidue', 'countPurgeReviewRows',
   'countPurgeVersionsCarryingClaim', 'countPurgedPageFacts', 'countRecentCompletedJobs',
   'countRecentDreamSynthSubmissions', 'countRedactedFacts', 'countRelinkCandidates', 'countSearchVectorRows',
