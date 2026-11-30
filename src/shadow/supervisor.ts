@@ -239,7 +239,7 @@ export class ShadowSupervisor implements MirrorTransport {
   /**
    * Reserves one page or link write sample (B1 item 11): it is owed from now, before its line exists, and the returned token is handed back with its line (`send`) or to `release`.
    * Inside an open flush window the window's durable marker covers it (a crash books the window lost); with no window open it opens one (a durable marker written here, before the
-   * write runs), and otherwise it is published with the next record of this turn, like `owe`. Null when it could not be owed (no running worker, a close in doubt, a marker that
+   * write runs), and otherwise (a flush pending) the owed record is written here too, so the sample is on disk before the write runs. Null when it could not be owed (no running worker, a close in doubt, a marker that
    * failed): the sample's line is then counted when it is sent, as before.
    */
   reserve(): number | null {
@@ -256,7 +256,7 @@ export class ShadowSupervisor implements MirrorTransport {
       this.stagedWeight += 1;
       if (!this.windowTimer) { this.windowTimer = setTimeout(() => { this.windowTimer = null; this.flushStaged(); }, this.o.owedWindowMs); (this.windowTimer as { unref?: () => void }).unref?.(); }
       if (this.stagedWeight >= OWED_WINDOW_SAMPLES) this.scheduleFlush();
-    } else this.scheduleFlush();
+    } else this.flushStaged(); // durable before the write runs: a crash right after this returns finds the sample owed (a failed write keeps the record, marked, and retries)
     const token = this.nextToken++;
     this.tokens.set(token, this.session);
     return token;
