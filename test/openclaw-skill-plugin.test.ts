@@ -1386,6 +1386,19 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expectExit(await runCli(['setup', 'openclaw', '--skills-index-only', '--json'], { env: b.env, timeoutMs: 110_000 }), 0);
   });
 
+  test('GST-4377: a multi-agent run that asks for the send guard but skips an agent with no skill directory fails closed and names it', async () => {
+    const b = box();
+    const ops = join(b.state, 'workspace-ops');
+    mkdirSync(ops, { recursive: true });
+    writeFileSync(join(b.state, 'openclaw.json'), JSON.stringify({ agents: { list: [{ id: 'main', workspace: join(b.state, 'workspace') }, { id: 'ops', workspace: ops }] } }));
+    const r = await setup(b, ['--skill-loading', 'resolve', '--all-agents', '--send-guard', 'ask', '--workspace', join(b.state, 'workspace')]);
+    expect(r.exitCode, r.stdout + r.stderr).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('skill_resolver_setup_incomplete');
+    expect(r.stdout + r.stderr).toContain('the send guard included, were not applied to ops.');
+    expect(readState(b).agents.main.send_guard).toBe('ask');
+    expect(readState(b).agents.ops).toBeUndefined();
+  });
+
   test('GST-4004: doctor does not let a memory audience logged before OpenClaw\'s config last changed clear the owner warning', async () => {
     const b = box();
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
@@ -2334,6 +2347,12 @@ describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
     const mixed = await runCli(['setup', 'openclaw', '--status', '--skills-index-only', '--send-guard', 'off'], { env: b.env });
     expectExit(mixed, 2);
     expect(mixed.stderr).toContain('--status only reads the send guard state');
+    expect(readFileSync(statePath(b), 'utf8')).toBe(before);
+    const envOff = { ...b.env, GBRAIN_SKILL_LOADING: 'off' };
+    expectExit(await runCli(['setup', 'openclaw', '--status', '--json'], { env: envOff }), 0);
+    const envDrop = await runCli(['setup', 'openclaw', '--skills-index-only', '--agent', 'main', '--send-guard', 'off'], { env: envOff, timeoutMs: 110_000 });
+    expectExit(envDrop, 2);
+    expect(envDrop.stderr).toContain('cannot be set while turning the OpenClaw skill resolver off');
     expect(readFileSync(statePath(b), 'utf8')).toBe(before);
 
     rmSync(statePath(b));

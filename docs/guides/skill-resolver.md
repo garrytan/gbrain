@@ -1310,6 +1310,9 @@ skill in the directories it scanned (named in the message), the catalog build
 failed, or no absolute gbrain binary was found for the hook. Nothing was
 written (an empty catalog is removed). Add a skill there, or pass
 `--gbrain-bin`, and run setup again; `--dry-run` shows what it would scan.
+On OpenClaw, a run that sets `--send-guard ask` or `owner-direct` and skips an
+agent for one of these reasons ends with this code and names the agent, since
+that agent has no guard yet; the agents it built keep their new settings.
 
 ### skill_resolver_internal
 
@@ -1455,7 +1458,9 @@ the opt-in record names too, so a missing or damaged state file refuses the
 same way. Add `--send-guard off` to the same command
 (`gbrain setup openclaw --skill-loading off --send-guard off`) to drop the
 guard with the plugin, or use `--remove` to take the plugin, the state and the
-guard out in one step.
+guard out in one step. With `--agent`, `--send-guard off` drops only the named
+agents' guards, so the run still refuses while any other agent has one; the
+message names the command that drops them all.
 
 ### skill_resolver_owner_unverified
 

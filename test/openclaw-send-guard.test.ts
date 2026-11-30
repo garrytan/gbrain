@@ -11,12 +11,13 @@
  * block wins and two approval requests show one card with the stricter terms; each decision logs metadata only.
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
 import { effectiveSendGuard, parseSendGuardFlags, readSendGuardOptin, recordSendGuardOptin, SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST, sendGuardStatus, sendGuardToolNames } from '../src/core/setup/openclaw-send-guard.ts';
 import { operations } from '../src/core/operations.ts';
+import { removeOpenclawSkillPlugin } from '../src/core/setup/openclaw-skill-plugin.ts';
 
 setDefaultTimeout(120_000);
 const roots: string[] = [];
@@ -148,6 +149,21 @@ describe('the pinned action list', () => {
     expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 12 }).agents[0]).toMatchObject({ effective: 'ask', opted_in: true });
     rmSync(b.optinPath);
     expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 12 }).agents[0]).toMatchObject({ effective: 'off', summary: 'reminder only' });
+    expect(recordSendGuardOptin(root(), { constructor: { send_guard: 'ask' as const }, toString: { send_guard: 'owner-direct' as const } })).toEqual(['constructor', 'toString']);
+  });
+
+  test('--send-guard off with --agent drops only the named agents\' guards: turning the resolver off still refuses for any other guarded agent', () => {
+    const b = box();
+    const doc = JSON.parse(agentState({}));
+    doc.agents.y = { ...doc.agents.main, mode: 'off', catalog: 'openclaw-y', send_guard: 'ask' };
+    writeFileSync(b.statePath, JSON.stringify(doc));
+    recordSendGuardOptin(b.home, { y: { send_guard: 'ask' } });
+    const one = removeOpenclawSkillPlugin({ home: b.home, agents: ['main'], dryRun: true, dropGuard: true })!;
+    expect(one.error).toMatchObject({ code: 'skill_resolver_send_guard_set', commands: ['gbrain setup openclaw --skill-loading off --agent main --agent y --send-guard off'] });
+    expect(one.error!.message).toContain('for y (this command drops only the guards of the agents it names)');
+    expect(removeOpenclawSkillPlugin({ home: b.home, agents: ['main'], dryRun: true })!.error).toMatchObject({ code: 'skill_resolver_send_guard_set' });
+    expect(removeOpenclawSkillPlugin({ home: b.home, agents: ['main', 'y'], dryRun: true, dropGuard: true })!.error).toBeUndefined();
+    expect(removeOpenclawSkillPlugin({ home: b.home, agents: null, dryRun: true, dropGuard: true })!.error).toBeUndefined();
   });
 });
 
@@ -320,6 +336,8 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     rmSync(b.optinPath);
     writeFileSync(b.statePath, agentState({ send_guard: 'ask' }));
     expect(asked([{ event: email(), ctx: user(OWNER) }, { rm: b.statePath }, { event: email(), ctx: user(OWNER) }])).toEqual([true, true]);
+    symlinkSync(b.optinPath, b.optinPath);
+    expect(asked([{ rm: b.statePath }, { event: email(), ctx: user(OWNER) }])).toEqual([true]);
   });
 
   test('fails closed when the guard itself throws on a listed call', () => {

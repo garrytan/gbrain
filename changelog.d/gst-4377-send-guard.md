@@ -6,6 +6,7 @@
 - The list of tools that ask ships inside the plugin with a version and a digest, so it only changes with a gbrain release. OpenClaw's `message` tool asks by action, and a reply into the conversation the turn came from passes.
 - An agent that once had the guard on keeps asking if the plugin's state file goes missing or cannot be read.
 - `gbrain setup openclaw --status --json` lists each agent's guard, its allow list, the list version and digest, and whether the gateway runs plugin code that enforces it.
+- Turning the resolver off refuses with `skill_resolver_send_guard_set` while any agent still has the guard on, and a run that asks for the guard but has to skip an agent fails and names it, so a guard never goes missing without a message.
 - Doctor warns with `skill_resolver_send_guard_outdated` when a guard is set but the plugin code in the gateway predates it.
 
 ### Changed

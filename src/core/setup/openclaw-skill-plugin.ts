@@ -698,10 +698,12 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
       if (loader === null || loader < SEND_GUARD_PLUGIN_VERSION) out.notes.push(`agent ${id}: --send-guard ${a.send_guard} is saved, but the installed plugin code (${loader === null ? 'none readable' : `version ${loader}`}) predates the send guard (version ${SEND_GUARD_PLUGIN_VERSION}), so nothing asks yet: run ${sendGuardReinstall(id, a.mode)} (keep the --workspace and --name flags you installed with), then restart the OpenClaw gateway (skill_resolver_send_guard_outdated)`);
     }
   };
-  const unapplied = explicit.size ? skipped.filter((s) => (prior?.agents[s.id]?.mode ?? 'off') !== 'off') : [];
+  const guardAsked = tune.send_guard === 'ask' || tune.send_guard === 'owner-direct';
+  const wasOn = (id: string) => (prior?.agents[id]?.mode ?? 'off') !== 'off';
+  const unapplied = explicit.size ? skipped.filter((s) => wasOn(s.id) || guardAsked) : [];
   const unappliedIds = unapplied.map((s) => s.id).join(', ');
   const partial: OpenclawSkillError | null = unapplied.length ? { code: 'skill_resolver_setup_incomplete',
-    message: `${unapplied.map((s) => `agent ${s.id}: ${s.why}`).join('; ')}, so the settings this run gives were not applied to ${unappliedIds}, which stay${unapplied.length === 1 ? 's' : ''} on with ${unapplied.length === 1 ? 'its' : 'their'} earlier settings.`,
+    message: `${unapplied.map((s) => `agent ${s.id}: ${s.why}`).join('; ')}, so the settings this run gives${guardAsked ? ', the send guard included,' : ''} were not applied to ${unappliedIds}${unapplied.every((s) => wasOn(s.id)) ? `, which stay${unapplied.length === 1 ? 's' : ''} on with ${unapplied.length === 1 ? 'its' : 'their'} earlier settings` : ''}.`,
     recovery: `partial: the state was written for ${[...built.keys()].join(', ')}; fix what is named above for ${unappliedIds}, then run setup again with the same flags` } : null;
   const done = (r: OpenclawSkillResult): OpenclawSkillResult => (partial ? { ...r, error: partial } : r);
   const dir = openclawSkillPluginDir();
@@ -848,12 +850,15 @@ function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dry
   }
   const writeOff = () => atomicWriteTextFile(openclawSkillStatePath(opts.home), `${JSON.stringify({ ...state!, agents }, null, 2)}\n`, { freshMode: 0o600 });
   const anyOn = Object.values(agents).some((a) => a.mode !== 'off');
-  const optin = opts.remove || opts.dropGuard || anyOn ? null : readSendGuardOptin(opts.home);
-  const guarded = opts.remove || opts.dropGuard || anyOn ? [] : optin === 'unreadable' ? ['every agent (the opt-in record is unreadable)']
-    : [...new Set([...Object.keys(agents), ...(optin ?? [])])].filter((id) => effectiveSendGuard(agents[id]?.send_guard, !!optin?.has(id)).mode !== 'off');
+  const skipCheck = opts.remove || anyOn || (opts.dropGuard && !opts.agents);
+  const optin = skipCheck ? null : readSendGuardOptin(opts.home);
+  const dropped = new Set(opts.dropGuard ? opts.agents ?? [] : []);
+  const guarded = skipCheck ? [] : optin === 'unreadable' ? ['every agent (the opt-in record is unreadable)']
+    : [...new Set([...Object.keys(agents), ...(optin ?? [])])].filter((id) => !dropped.has(id) && effectiveSendGuard(agents[id]?.send_guard, !!optin?.has(id)).mode !== 'off');
   if (guarded.length) {
-    const dropCmd = `gbrain setup openclaw --skill-loading off${(opts.agents ?? []).map((id) => ` --agent ${id}`).join('')} --send-guard off`;
-    return { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_send_guard_set', message: `Turning the resolver off here leaves no agent with it on, which would uninstall the plugin and with it the send guard set for ${guarded.join(', ')}, so nothing was written.`, commands: [dropCmd], recovery: `nothing changed: add --send-guard off to this command to drop the guard with the plugin (${dropCmd}), or use --remove to take everything out` } };
+    const named = optin === 'unreadable' ? [] : [...new Set([...(opts.agents ?? []), ...(opts.agents ? guarded : [])])];
+    const dropCmd = `gbrain setup openclaw --skill-loading off${named.map((id) => ` --agent ${id}`).join('')} --send-guard off`;
+    return { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_send_guard_set', message: `Turning the resolver off here leaves no agent with it on, which would uninstall the plugin and with it the send guard set for ${guarded.join(', ')}${opts.dropGuard ? ' (this command drops only the guards of the agents it names)' : ''}, so nothing was written.`, commands: [dropCmd], recovery: `nothing changed: drop every one of those guards with the plugin (${dropCmd}), or use --remove to take everything out` } };
   }
   if (state && anyOn) {
     if (!opts.dryRun) writeOff();

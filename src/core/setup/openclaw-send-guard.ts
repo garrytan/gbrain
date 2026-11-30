@@ -130,7 +130,7 @@ export function recordSendGuardOptin(home: string, agents: Record<string, SendGu
   if (!opted.length || known === 'unreadable') return [];
   const doc: { v: 1; agents: Record<string, { since: string }> } = { v: 1, agents: {} };
   if (known) doc.agents = JSON.parse(readFileSync(sendGuardOptinPath(home), 'utf8')).agents;
-  const added = opted.filter((id) => !doc.agents[id]);
+  const added = opted.filter((id) => !Object.prototype.hasOwnProperty.call(doc.agents, id));
   if (!added.length) return [];
   for (const id of added) doc.agents[id] = { since: now.toISOString() };
   atomicWriteTextFile(sendGuardOptinPath(home), `${JSON.stringify(doc, null, 2)}\n`, { freshMode: 0o600 });
@@ -277,10 +277,11 @@ const guardOptinCache = { key: null, value: null };
 // A file read keyed by its inode, size and mtime, so an atomic rewrite is always seen; text null: missing, undefined: unreadable.
 function guardRead(path, cache, parse) {
   let key = 'missing';
-  try { const st = statSync(path); key = st.ino + ':' + st.size + ':' + st.mtimeMs; } catch { /* missing */ }
+  try { const st = statSync(path); key = st.ino + ':' + st.size + ':' + st.mtimeMs; } catch (e) { if (!e || (e.code !== 'ENOENT' && e.code !== 'ENOTDIR')) key = 'error'; }
   if (key !== cache.key) {
     let text = null;
-    if (key !== 'missing') { try { text = readFileSync(path, 'utf8'); } catch { text = undefined; } }
+    if (key === 'error') text = undefined;
+    else if (key !== 'missing') { try { text = readFileSync(path, 'utf8'); } catch { text = undefined; } }
     cache.key = key;
     cache.value = parse(text);
   }
