@@ -59,6 +59,7 @@ export async function resolveProposeTarget(engine: BrainEngine, raw: string | un
     if (expect && expect !== raw) return { ok: false, code: 'invalid_params', message: `${raw} and --expect ${expect} name different jobs; nothing was recorded.`, suggestion: `Pass the signal once, for example gbrain propose accept ${raw}.` };
     // Only a named list (signal@id) lends its window and estimate; a bare signal takes the job as found now.
     const entry = expectList ? list!.entries.find(e => e.signal === raw) : undefined;
+    if (expectList && !entry) return { ok: false, code: 'propose_list_changed', message: `The list you read (${expectList}) does not include ${raw}, so there is no listed job to accept. Nothing was recorded.`, suggestion: `Run gbrain propose --days ${list!.days} and choose again, or pass the signal alone: gbrain propose accept ${raw}.` };
     return { ok: true, signal: raw, rank: null, days: entry ? list!.days : PROPOSE_DEFAULT_DAYS, estimate: entry?.estimate ?? null, items: entry?.items ?? null, list_id: entry ? list!.list_id : null };
   }
   if (!raw || !/^[1-9][0-9]{0,2}$/.test(raw)) return { ok: false, code: 'invalid_params', message: `Name the job by its rank in the list or by its signal; nothing was recorded.`, suggestion: `For example gbrain propose accept 1 --expect owe_reply, or one of ${signals}.` };
