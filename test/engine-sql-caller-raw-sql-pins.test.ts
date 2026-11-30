@@ -2055,13 +2055,17 @@ const PINS: Pin[] = [
          ORDER BY connection_count DESC, p.slug COLLATE "C" ASC
          LIMIT 5`],
   },
-  {
-    from: 'src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs',
-    case: { method: 'readPrefixDirs', variant: 'default', run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%']) },
-    texts: () => [`SELECT DISTINCT split_part(slug, '/', 1) AS dir FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND slug LIKE ANY($2::text[])
+  ...([
+    ['none', () => ''],
+    ['caller', () => `AND ${privatePagesFilterForCaller('p')}`],
+    ['floor', () => `AND ${remoteReadFloorSql('p')}`],
+  ] as const).map(([privacy, predicate]): Pin => ({
+    from: `src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs (privacy ${privacy}; the page policy is slice g3's, so a remote caller reads only directories of pages it may read)`,
+    case: { method: 'readPrefixDirs', variant: privacy, run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%'], privacy) },
+    texts: () => [`SELECT DISTINCT split_part(p.slug, '/', 1) AS dir FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')} AND p.slug LIKE ANY($2::text[]) ${predicate()}
         LIMIT 2`],
-  },
+  })),
   {
     from: 'src/core/entities/resolve.ts:739 tryUnambiguousPrefixExpansion exact titles',
     case: { method: 'readPrefixTitleMatches', variant: 'default', run: e => e.readPrefixTitleMatches('default', ['companies/acme', 'companies/acme-%'], 'Acme') },
@@ -3379,13 +3383,17 @@ const PINS: Pin[] = [
     texts: () => [`SELECT p.slug, p.type FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) ${predicate()}`],
   })),
-  {
-    from: 'src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs',
-    case: { method: 'readPrefixDirs', variant: 'default', run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%']) },
-    texts: () => [`SELECT DISTINCT split_part(slug, '/', 1) AS dir FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND slug LIKE ANY($2::text[])
+  ...([
+    ['none', () => ''],
+    ['caller', () => `AND ${privatePagesFilterForCaller('p')}`],
+    ['floor', () => `AND ${remoteReadFloorSql('p')}`],
+  ] as const).map(([privacy, predicate]): Pin => ({
+    from: `src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs (privacy ${privacy}; the page policy is slice g3's, so a remote caller reads only directories of pages it may read)`,
+    case: { method: 'readPrefixDirs', variant: privacy, run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%'], privacy) },
+    texts: () => [`SELECT DISTINCT split_part(p.slug, '/', 1) AS dir FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')} AND p.slug LIKE ANY($2::text[]) ${predicate()}
         LIMIT 2`],
-  },
+  })),
   {
     from: 'src/core/entities/resolve.ts:739 tryUnambiguousPrefixExpansion exact titles',
     case: { method: 'readPrefixTitleMatches', variant: 'default', run: e => e.readPrefixTitleMatches('default', ['companies/acme', 'companies/acme-%'], 'Acme') },
