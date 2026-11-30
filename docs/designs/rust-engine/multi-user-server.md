@@ -530,6 +530,23 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
 - Open loop evidence. A served `listOpenLoops` for a remote caller answers each loop with empty evidence, as the remote
   `open_loops` op does (ops/loops.ts keeps the quote and the deep link for a trusted local caller), so a loop's
   verbatim quote and message id do not cross (`test/rust-served-arg-scope-b.serial.test.ts`, both routes).
+- Typed reads of the remote write path (coordinator rulings EMBER-L3-a1-hazards:1722-PST and
+  EMBER-L3-g1-split:1727-PST). For a remote caller, `ARG_SCOPES` now guards nine reads that named a source or a
+  principal the client chose. `getWorktreeBinding`, `readAdmissionSource` and `readSourceMembership` answer null for a
+  source outside the claim's grant. `listSharedSkillPackRoots` keeps only the packs of granted sources.
+  `readOwnerOnlySourceConfig` refuses a source outside the grant (`source_not_granted`; access/owner-only.ts
+  `sourceIsOwnerOnly` reads the refusal as owner-only, so it fails closed) and answers only the owner-only mark for a
+  granted source. `readAccessTokenWriteGrant`, `readOAuthClientWriteGrant`, `readWriterSlugFence` and
+  `readWriteRequestsByRequestIds` refuse any principal but the caller's own remote credential (`principal_not_caller`).
+  A call with no claim reads nothing (`test/rust-served-a1-hazards.serial.test.ts`, both routes). `readSourcesNotReadable`
+  was already pinned to the grant (`test/rust-served-arg-scope.serial.test.ts`). Each of the ten keeps its
+  a1-arg-guards.tsv row by ruling.
+- `readJournalLimitRows` needs no row: it takes no argument, and its one brain-wide number (the largest segmented page)
+  is always null on the Rust store, which keeps no segmented pages.
+- Six typed reads are pending rows (owner L3, due 2026-12-03, slice g2): `listExactIdentityCandidates`,
+  `listNameVariantCardCandidates`, `listReferrerTargetSources`, `listVersionReasonWriters`, `readPrivateOnlySlugs` and
+  `readWriteVisibilityProbe`. A pending row keeps the lock on, its member has no server guard, and multi-user mode stays
+  default-off while any pending row exists (`test/rust-served-a1-lock.test.ts`).
 - Residual (fail-closed while the A1 lock holds): `PAGE_ID_GUARDS` check the caller's page policy, not the claim's
   source grant, so a readable page id in a source outside the grant passes the guard. Only the owner is admitted while
   a1-arg-guards.tsv has rows; slice g2 adds the grant check and keeps the default-source exception of the core block.
