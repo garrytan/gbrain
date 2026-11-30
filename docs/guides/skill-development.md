@@ -151,7 +151,7 @@ change.
   `pending` save of `<folder>/<name>`: if no `created` or `updated` line for
   that folder follows, a reader knows exactly which folder to look at.
 - `gbrain skills saved <skill folder> --saver <name>` records a finished save
-  (`created` the first time, `updated` after). SKILL.md must start with a
+  (`created` the first time and after a retire, `updated` after). SKILL.md must start with a
   frontmatter block that has a name, or it is `skill_save_invalid`.
 - `gbrain skills saves --after <cursor> --json` lists saves after a cursor,
   takes no lock and is safe to run at every session start. Store `next_cursor`
