@@ -22,6 +22,7 @@ import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { openRustStore } from '../../src/core/rust-engine/store.ts';
+import { openRustEngine } from '../../src/core/rust-engine.ts';
 import type { ReseedStep } from '../../src/commands/engine-shadow-reseed.ts';
 import { SeedReadsLimitedError } from '../../src/shadow/seed-reads.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
@@ -276,6 +277,105 @@ d('gbrain engine shadow reseed on Postgres', () => {
       }
     });
   }, 120_000);
+
+  const LOGIN = 'gbrain_reseed_schema_login';
+
+  /**
+   * A login that is not a superuser (a superuser skips the USAGE check), whose `search_path` is `brain_b, public`, with table
+   * privileges in both schemas and USAGE on `public` only: it resolves to `public`, and to `brain_b` once USAGE on it is granted.
+   * `brain_b` holds a copy of the brain's tables with its own pages. Roles are cluster-wide, so the caller holds the Postgres lock
+   * (flock) around the whole run; the role goes before the database does.
+   */
+  async function schemaLogin(): Promise<{ login: BrainEngine; grant: () => Promise<void>; revoke: () => Promise<void>; drop: () => Promise<void> }> {
+    const [{ name }] = await engine.executeRaw<{ name: string }>('SELECT current_database() AS name');
+    await engine.executeRaw('CREATE SCHEMA brain_b');
+    await engine.executeRaw(`DO $copy$ DECLARE t text; BEGIN
+      FOR t IN SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition LOOP
+        EXECUTE format('CREATE TABLE brain_b.%I (LIKE public.%I INCLUDING DEFAULTS)', t, t);
+      END LOOP; END $copy$`);
+    await engine.executeRaw('INSERT INTO brain_b.sources SELECT * FROM public.sources');
+    await engine.executeRaw('INSERT INTO brain_b.pages SELECT * FROM public.pages');
+    await engine.executeRaw("UPDATE brain_b.pages SET slug = 'brain-b/' || slug, title = 'Brain B ' || title");
+    await engine.executeRaw(`DROP ROLE IF EXISTS ${LOGIN}`);
+    await engine.executeRaw(`CREATE ROLE ${LOGIN} LOGIN PASSWORD 'shadow-example' NOSUPERUSER BYPASSRLS`);
+    for (const g of ['USAGE ON SCHEMA public', 'SELECT ON ALL TABLES IN SCHEMA public', 'SELECT ON ALL TABLES IN SCHEMA brain_b', 'EXECUTE ON ALL FUNCTIONS IN SCHEMA public']) {
+      await engine.executeRaw(`GRANT ${g} TO ${LOGIN}`);
+    }
+    await engine.executeRaw(`ALTER ROLE ${LOGIN} SET search_path = brain_b, public`);
+    const url = new URL(process.env.DATABASE_URL!);
+    url.pathname = `/${name}`; url.username = LOGIN; url.password = 'shadow-example';
+    const reader = new PostgresEngine();
+    await reader.connect({ engine: 'postgres', database_url: url.toString(), poolSize: 3 } as never);
+    const login = Object.create(reader, { disconnect: { value: async () => undefined } }) as BrainEngine;
+    return {
+      login,
+      grant: async () => { await engine.executeRaw(`GRANT USAGE ON SCHEMA brain_b TO ${LOGIN}`); },
+      revoke: async () => { await engine.executeRaw(`REVOKE USAGE ON SCHEMA brain_b FROM ${LOGIN}`); },
+      drop: async () => {
+        await reader.disconnect().catch(() => undefined);
+        await engine.executeRaw(`DROP OWNED BY ${LOGIN}`);
+        await engine.executeRaw(`DROP ROLE IF EXISTS ${LOGIN}`);
+      },
+    };
+  }
+
+  /** The run of one reseed on `schemaLogin`: the plan, then `--yes` with `change` landing inside the open of the new store. */
+  async function reseedWhileSchemaChanges(startUsable: boolean, change: 'grant' | 'revoke'): Promise<void> {
+    const c = reseedCase();
+    await inSeedHome(c, {}, async dir => {
+      await fillSeedFixture(engine);
+      await expectFinishedSeed(c, dir, await runSeedCommand(c, ['seed']));
+      const { login, grant, revoke, drop } = await schemaLogin();
+      try {
+        if (startUsable) await grant();
+        const as = { openPrimary: async () => login };
+        const plan = await runSeedCommand(c, ['reseed', '--plan'], as);
+        expect(plan.code, plan.err).toBe(0);
+        expect(plan.out).toContain(`PostgreSQL schema ${startUsable ? 'brain_b' : 'public'}`);
+        const hash = hashOf(plan.out);
+        // The new store is the one open of the run at a path that is not there (the old store was moved aside): the change lands inside it.
+        const openStore = async (a: object, path: string): Promise<Awaited<ReturnType<typeof openRustStore>>> => {
+          const fresh = !existsSync(path);
+          const store = await openRustStore(a as RustAddon, path);
+          if (fresh) await (change === 'grant' ? grant() : revoke());
+          return store;
+        };
+        const asked = ['reseed', '--yes', '--expect', hash, '--json'];
+        const first = await runSeedCommand(c, asked, { ...as, openStore: openStore as never });
+        const pageTitles = async (): Promise<[string | undefined, boolean]> => {
+          const rust = openRustEngine({ addon, databasePath: join(dir, 'store') });
+          await rust.connect({ engine: 'pglite', database_path: join(dir, 'store') } as never);
+          try { return [(await rust.getPage('people/alice-example'))?.title, (await rust.getPage('brain-b/people/alice-example')) !== null]; } finally { await rust.disconnect(); }
+        };
+        if (startUsable) {
+          // The plan approved brain_b and public; brain_b is no longer usable, so the resolved list is not the approved one.
+          expect(first.code, first.err).toBe(1);
+          expect(JSON.parse(first.out).code).toBe('brain_changed');
+          expect(readSeedRecord(dir)).toBeNull();
+          await grant();
+          expect((await runSeedCommand(c, ['reseed', '--yes', '--expect', hash], as)).code).toBe(0);
+          expect(await pageTitles()).toEqual([undefined, true]);
+        } else {
+          // The plan approved public alone; brain_b becoming usable changes nothing the seed reads: it is held to the approved list.
+          expect(first.code, first.err).toBe(0);
+          expect(await pageTitles()).toEqual(['Alice Example', false]);
+        }
+      } finally {
+        await drop();
+      }
+    });
+  }
+
+  // Fails on the unfixed code: the schema was checked once, when the brain opened, and the seed's own discovery and snapshot ran
+  // later on whatever the login resolved to by then. USAGE on brain_b granted while the seed waited for the new store made every
+  // seed read resolve to brain_b, and its rows were copied under the plan made for public.
+  withAddon('a schema that becomes usable while the seed waits for the new store is not read: the new store holds the planned schema\'s rows only', async () => {
+    await reseedWhileSchemaChanges(false, 'grant');
+  }, 180_000);
+
+  withAddon('a schema of the approved list that stops being usable while the seed waits for the new store refuses with brain_changed and copies no row', async () => {
+    await reseedWhileSchemaChanges(true, 'revoke');
+  }, 180_000);
 
   withAddon('a store another process holds (a real open handle) refuses with store_held and moves nothing', async () => {
     const c = reseedCase();

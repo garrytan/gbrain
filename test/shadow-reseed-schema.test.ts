@@ -36,10 +36,12 @@ const fakeStore = async () => ({
 });
 
 /** What the fake primary answers to the schema query; a test changes it the way `ALTER ROLE ... SET search_path` would. */
-interface Resolved { schema: string; search_path: string }
-const PUBLIC: Resolved = { schema: 'public', search_path: '"$user", public' };
-const OTHER: Resolved = { schema: 'brain_b', search_path: 'brain_b, public' };
-const SAME_SCHEMA_OTHER_PATH: Resolved = { schema: 'public', search_path: 'public' };
+interface Resolved { schema: string; search_path: string; schemas: string[] }
+const PUBLIC: Resolved = { schema: 'public', search_path: '"$user", public', schemas: ['public'] };
+const OTHER: Resolved = { schema: 'brain_b', search_path: 'brain_b, public', schemas: ['brain_b', 'public'] };
+const SAME_SCHEMA_OTHER_PATH: Resolved = { schema: 'public', search_path: 'public', schemas: ['public'] };
+/** Same schema and path text, but a schema of the path that the login may now use: the pinned list differs. */
+const SAME_SCHEMA_MORE_USABLE: Resolved = { schema: 'public', search_path: '"$user", public', schemas: ['public', 'brain_b'] };
 
 interface Case {
   dir: string;
@@ -76,7 +78,7 @@ async function inCase(fn: (c: Case) => Promise<void>): Promise<void> {
         now: () => new Date('2026-11-29T10:20:30.000Z'), statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
         openPrimary: async () => ({
           disconnect: async () => undefined,
-          executeRaw: async () => { c.queries++; return [{ ...c.resolved }]; },
+          executeRaw: async () => { c.queries++; return [{ ...c.resolved, schemas: JSON.stringify(c.resolved.schemas) }]; },
         }) as unknown as BrainEngine,
         ...extra,
       }),
@@ -112,12 +114,14 @@ describe('gbrain engine shadow reseed binds the PostgreSQL schema to its plan', 
       expect(await c.hash()).not.toBe(hashA);
       c.resolved = SAME_SCHEMA_OTHER_PATH;
       expect(await c.hash()).not.toBe(hashA);
+      c.resolved = SAME_SCHEMA_MORE_USABLE;
+      expect(await c.hash()).not.toBe(hashA);
       c.resolved = PUBLIC;
       expect(await c.hash()).toBe(hashA);
     });
   });
 
-  for (const [name, changed] of [['schema', OTHER], ['search_path alone', SAME_SCHEMA_OTHER_PATH]] as const) {
+  for (const [name, changed] of [['schema', OTHER], ['search_path alone', SAME_SCHEMA_OTHER_PATH], ['list of usable schemas alone', SAME_SCHEMA_MORE_USABLE]] as const) {
     test(`a ${name} that changed between --plan and --yes refuses before anything is changed`, async () => {
       await inCase(async c => {
         const hash = await c.hash();

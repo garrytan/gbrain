@@ -25,6 +25,8 @@ import type { SeedDigest, SeedImportResult, SeedPlan, SeedRow } from '../core/ru
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
 import { outsideQuery } from './read-pool.ts';
+import type { SchemaIdentity } from './reseed-state.ts';
+import { confirmSchema, inApprovedSchema, pinSearchPath } from './schema-bound.ts';
 import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, retryOnce, type MarksState } from './marks-probe.ts';
 import { countSeedGaps, primaryTables, type SeedCount, type SeedQuery } from './seed-gaps.ts';
 import {
@@ -124,6 +126,12 @@ export interface SeedOptions {
   lockTimeoutMs?: number;
   now?: () => Date;
   seedId?: string;
+  /**
+   * The PostgreSQL schema a reseed's plan approved. With it, the discovery and the snapshot each pin `search_path` to its resolved
+   * schemas and confirm them inside their own transaction before they read, and a mismatch refuses with `brain_changed` before any row
+   * is copied. Absent for a plain seed and for a brain that is not on PostgreSQL.
+   */
+  schema?: SchemaIdentity | null;
   /** Called after each batch, for progress on stderr; the seed waits for a returned promise. */
   onBatch?: (relation: string, rowsRead: number) => void | Promise<void>;
 }
@@ -297,12 +305,14 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
   // fix the snapshot too early); a change the snapshot finds rolls the attempt back before any store call, once.
   return retryOnce(async () => {
     touched = false;
-    const run = outsideQuery(primary);
-    const marks = await probeOwnerOnlyMarks(run);
-    const found = await discoverSeedTables(run);
+    // Held to the approved schema, when there is one, in a transaction of its own (not the snapshot: its first query would fix it too early).
+    const { marks, found } = await inApprovedSchema(primary, opts.schema, async source => {
+      const run = outsideQuery(source);
+      return { marks: await probeOwnerOnlyMarks(run), found: await discoverSeedTables(run) };
+    });
     // A table this login cannot select is refused without a lock attempt on it.
     if (unselectable(found).length) throw new SeedReadsLimitedError(unselectable(found), found.role, found.schema, 'none');
-    return seedAttempt(primary, store, opts, { plan, seedId, started, now, batchRows, budgetMs, lockTimeoutMs, marks, found, touched: () => touched });
+    return seedAttempt(primary, store, opts, { plan, seedId, started, now, batchRows, budgetMs, lockTimeoutMs, marks, found, schema: opts.schema ?? null, touched: () => touched });
   });
 }
 
@@ -316,6 +326,7 @@ interface SeedAttempt {
   lockTimeoutMs: number;
   marks: MarksState;
   found: SeedTables;
+  schema: SchemaIdentity | null;
   touched: () => boolean;
 }
 
@@ -333,6 +344,9 @@ async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedO
     // The first non-utility statement of the transaction fixes its snapshot for every later read: the locks come before
     // it, so a row-level security policy on a table the seed reads cannot change between the snapshot and the read.
     await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    // The approved schemas, for every statement of this transaction (a utility statement: it fixes no snapshot). The locks below are
+    // qualified by discovery; the confirmation is the first query, after them, so the snapshot is taken under the pinned path.
+    if (a.schema) await pinSearchPath(query, a.schema);
     // A marks table this login cannot read ends the attempt below (a refusal, or a restart once it is readable): no lock then.
     const names = marks === 'present_unreadable' ? [] : lockNames(found, marks === 'present_lockable');
     if (names.length) {
@@ -340,6 +354,7 @@ async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedO
       await lockTables(query, names);
     }
     await query(DIGEST_SESSION_SETTINGS);
+    if (a.schema) await confirmSchema(query, a.schema);
     const inSnapshot = await checkMarksInSnapshot(query, marks);
     await checkTablesInSnapshot(query, found);
     // A marks table this login cannot read: refused, with no lock taken and no function consulted.

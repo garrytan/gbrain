@@ -32,9 +32,9 @@ import {
   SeedBudgetError, writeSeedRecord, type SeedRecord, type SeedTarget,
 } from '../shadow/seed.ts';
 import { SeedReadsLimitedError } from '../shadow/seed-reads.ts';
-import type { SchemaIdentity } from '../shadow/reseed-state.ts';
+import { sameSchema, type SchemaIdentity } from '../shadow/reseed-state.ts';
 import { outsideQuery } from '../shadow/read-pool.ts';
-import { hasSchemaIdentity, readSchemaIdentity } from '../shadow/schema-bound.ts';
+import { bindEngineToSchema, hasSchemaIdentity, inApprovedSchema, readSchemaIdentity, schemaChanged } from '../shadow/schema-bound.ts';
 import { seedStatus, shadowStatusDocument } from '../shadow/status-document.ts';
 import { installWriterHooks, primaryTakesWriterHooks, removeWriterHooks } from '../shadow/writer-hooks.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown, writeProvisionalReport } from '../shadow/report.ts';
@@ -175,7 +175,7 @@ function parseStart(args: string[]): StartOpts {
   return o;
 }
 
-interface SeedOpts { json: boolean; reseed: boolean; restart: boolean; budgetMs: number | null; batchRows: number }
+interface SeedOpts { json: boolean; reseed: boolean; restart: boolean; budgetMs: number | null; batchRows: number; schema?: SchemaIdentity | null }
 
 /** `seed`'s flags. `--budget-minutes` wins over GBRAIN_SHADOW_SEED_BUDGET_MINUTES; a bad value of either is a usage error. */
 function parseSeed(args: string[], env: Record<string, string | undefined>): SeedOpts {
@@ -622,7 +622,7 @@ function bindPrimary(brain: ResolvedBrain, deps: EngineShadowDeps): { deps: Engi
         try {
           const read = await readSchemaIdentity(outsideQuery(engine));
           schema ??= read;
-          if (schema.schema !== read.schema || schema.search_path !== read.search_path) throw brainChanged('the PostgreSQL schema the brain resolves to changed after the reseed began; this run opens only the schema its plan was made for');
+          if (!sameSchema(schema, read)) throw schemaChanged('the PostgreSQL schema the brain resolves to changed after the reseed began; this run opens only the schema its plan was made for');
         } catch (e) {
           await engine.disconnect().catch(() => undefined);
           throw e;
@@ -647,6 +647,9 @@ function reseedSteps(
       return typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed';
     }
   };
+  // The writer hooks (stop and start) open their own transactions on the primary: held to the approved schema, so a hook is never
+  // removed from or put on a table of another schema than the one the plan was made for.
+  const hookDeps: EngineShadowDeps = { ...deps, openPrimary: async () => bindEngineToSchema(await (deps.openPrimary ?? openConfiguredPrimary)(), pinnedSchema()) };
   return {
       lock: () => {
         const done = takeDrillLockForDelete(brain.dir);
@@ -673,16 +676,16 @@ function reseedSteps(
         const code = await openBrain();
         return code === null ? { ok: true as const, schema: pinnedSchema() } : { ok: false as const, code };
       },
-      stop: io => stop(brain, false, deps, io.out, io.err, now),
+      stop: io => stop(brain, false, hookDeps, io.out, io.err, now),
       async clearPartialStore(io) {
         const load = await loadAddon();
         if (!load.ok) { io.err(`engine shadow: ${load.code} (${load.reason}): ${load.message}`); return false; }
         return await clearPartialStore(brain.dir, load.addon, openStore, io.err);
       },
-      seed: (o, io) => seed(brain, { json: o.json, reseed: false, restart: false, budgetMs: o.budgetMs, batchRows: o.batchRows }, deps, io.out, io.err, now),
+      seed: (o, io) => seed(brain, { json: o.json, reseed: false, restart: false, budgetMs: o.budgetMs, batchRows: o.batchRows, schema: pinnedSchema() }, deps, io.out, io.err, now),
       start: (s, io) => {
         const o = { plan: false, yes: true, sampleRate: s.sample_rate, writeSampleRate: s.write_sample_rate, queueBound: s.queue_bound };
-        return start(brain, { ...o, expect: shadowPlan(brain.key, brain.engine, brain.dir, o).hash }, deps, io.out, io.err, now);
+        return start(brain, { ...o, expect: shadowPlan(brain.key, brain.engine, brain.dir, o).hash }, hookDeps, io.out, io.err, now);
       },
   };
 }
@@ -845,13 +848,13 @@ async function seedFrom(
   }
   try {
     // Read right before the snapshot, outside its transaction: a failed read there would abort the snapshot. Never throws.
-    const storage = await readManagedStorage(primary, now());
+    const storage = await inApprovedSchema(primary, opts.schema, tx => readManagedStorage(tx, now()));
     if (!json) {
       const budget = opts.budgetMs === null ? 'no time limit' : `a ${Number((opts.budgetMs / 60_000).toFixed(2))}-minute budget`;
       err(`engine shadow: seeding with ${budget} and ${opts.batchRows} rows per batch, in one read-only snapshot of the brain.`);
     }
     const record = await runSeed(primary, store, {
-      primaryEngine: brain.engine, now, storage, budgetMs: opts.budgetMs, batchRows: opts.batchRows,
+      primaryEngine: brain.engine, now, storage, budgetMs: opts.budgetMs, batchRows: opts.batchRows, schema: opts.schema,
       onBatch: json ? undefined : (relation, rows) => err(`  seeding ${relation}: ${rows} rows`),
     });
     const path = writeSeedRecord(brain.dir, record);
@@ -861,6 +864,13 @@ async function seedFrom(
   } catch (e) {
     if (e instanceof SeedBudgetError) {
       err(`engine shadow: ${e.message}.`);
+      return 1;
+    }
+    if ((e as { code?: unknown } | null)?.code === 'brain_changed') {
+      // Raised before the first row is copied: the schema this run reads is not the one its plan approved.
+      const message = 'the PostgreSQL schema the brain resolves to is not the one this reseed was planned for, so no row was copied';
+      if (json) out(JSON.stringify({ code: 'brain_changed', message }, null, 2));
+      err(`engine shadow: brain_changed: ${message}. Put the connection back as it was when the plan was made (the same database_url, and the same search_path and schema privileges for its database and role), then run the same command again.`);
       return 1;
     }
     if (e instanceof SeedReadsLimitedError) {

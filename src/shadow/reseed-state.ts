@@ -41,10 +41,16 @@ export interface ReseedSettings { sample_rate: number; write_sample_rate: number
  * open of a run. The brain key leaves both out (two schemas of one database share a shadow directory), so the plan hash and the
  * progress file carry them. A brain that is not on PostgreSQL has none (null).
  */
-export interface SchemaIdentity { schema: string; search_path: string }
+export interface SchemaIdentity {
+  schema: string;
+  search_path: string;
+  /** The usable schemas of the path, in order (`current_schemas(false)`): what a run of the plan pins its transactions to. */
+  schemas: string[];
+}
 
 export const sameSchema = (a: SchemaIdentity | null, b: SchemaIdentity | null): boolean =>
-  a === null || b === null ? a === b : a.schema === b.schema && a.search_path === b.search_path;
+  a === null || b === null ? a === b
+    : a.schema === b.schema && a.search_path === b.search_path && a.schemas.length === b.schemas.length && a.schemas.every((s, i) => s === b.schemas[i]);
 
 export interface ReseedPlan {
   brain: string;
@@ -99,7 +105,8 @@ export const shown = (key: string, ...rest: string[]): string => ['$GBRAIN_HOME/
 export const journalPath = (dir: string): string => join(dir, 'reseed.json');
 
 const validSchema = (v: unknown): boolean => v === undefined || v === null
-  || (typeof v === 'object' && typeof (v as SchemaIdentity).schema === 'string' && typeof (v as SchemaIdentity).search_path === 'string');
+  || (typeof v === 'object' && typeof (v as SchemaIdentity).schema === 'string' && typeof (v as SchemaIdentity).search_path === 'string'
+    && Array.isArray((v as SchemaIdentity).schemas) && (v as SchemaIdentity).schemas.every(n => typeof n === 'string'));
 
 export function readJournal(dir: string): Journal | null {
   if (!existsSync(journalPath(dir))) return null;
@@ -321,7 +328,7 @@ export function reseedPlan(brain: { key: string; engine: string }, facts: Facts)
   ];
   const plan: ReseedPlan = { brain: brain.key, primary_engine: brain.engine, schema: facts.schema, old_seed_id: facts.oldSeedId, shadow_was_on: facts.shadowWasOn, settings: s, steps };
   // The schema joins the hash only when there is one, so the hash of a brain that is not on PostgreSQL does not depend on it.
-  const bound = plan.schema ? { schema: { schema: plan.schema.schema, search_path: plan.schema.search_path } } : {};
+  const bound = plan.schema ? { schema: { schema: plan.schema.schema, search_path: plan.schema.search_path, schemas: plan.schema.schemas } } : {};
   const hash = createHash('sha256').update(JSON.stringify({ brain: plan.brain, old_seed_id: plan.old_seed_id, settings: plan.settings, steps: plan.steps, ...bound })).digest('hex').slice(0, 16);
   return { plan, hash };
 }
