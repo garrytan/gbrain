@@ -15,17 +15,21 @@
  *      caller named (a granted source with no page is not readable), an empty source list on an open loop list reads no
  *      loop, and a list left out reads the grant;
  *    - a page-id read refuses a page in a source outside the claim's grant even when the page policy lets the caller read
- *      it, except a default-source page for a caller with no allowlist (the core block a bound caller reads in process);
+ *      it, except a default-source core page (always_load) for a caller with no allowlist (the core block a bound caller
+ *      reads in process); any other default-source page stays refused;
+ *    - the private-slug probe takes at most 64 slugs and checks the (granted source, slug) pairs in batches of at most
+ *      1024, so one call cannot make the owner build every pair of a long list and a wide grant at once;
  *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
  *      whose operator relaxed privacy for remote reads (and holds no member-access restriction) a private page reads as
  *      it does in process; on a brain that hides private pages it never reads.
  * 2. Fails on: a server that answers a call with no claim as "your sources hold readable pages"; that reads the grant in
- *    place of the sources the caller named; that admits a page id outside the grant; or that hides a private page from
- *    a remote caller of a relaxed brain while in process it reads.
+ *    place of the sources the caller named; that admits a page id outside the grant; that hides a private page from
+ *    a remote caller of a relaxed brain while in process it reads; that admits a non-core default page by id to a caller
+ *    bound to another source; or that builds the pairs of an unbounded slug list.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client); the local answers are the owner's own calls.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -96,6 +100,9 @@ const TEAM_LIST = claim('team', ['team', 'spare']);
 const PROBE_OPTS = { facts: false, excludePrivate: true };
 const VARIANTS = { types: ['note'], slugPatterns: [], probes: ['%open%', '%secret%'], limit: 20 };
 const SLUGS = ['notes/open', 'notes/secret'];
+/** Seventeen granted sources with no page: 64 slugs then make 1152 pairs, more than one batch of 1024. */
+const BULK = Array.from({ length: 17 }, (_, i) => `bulk-${i}`);
+const BULK_CLAIM = claim('default', ['default', ...BULK]);
 
 for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of the served argument scope (${route} route)`, () => {
   beforeAll(async () => {
@@ -121,7 +128,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     await owner.putPage('notes/open', NOTE('Open', 'Open text.'), { sourceId: 'default' });
     await owner.putPage('notes/secret', NOTE('Secret', 'Private text.', { visibility: 'private' }), { sourceId: 'default' });
     await owner.putPage('notes/team', NOTE('Team', 'Team text.'), { sourceId: 'team' });
-    for (const [key, slug, sourceId] of [['open', 'notes/open', 'default'], ['team', 'notes/team', 'team']] as const) {
+    // A core page: the default core block a caller bound to another source reads in process (core-memory.ts sessionCoreSources).
+    await owner.putPage('notes/core', NOTE('Core', 'Core text.', { always_load: true }), { sourceId: 'default' });
+    for (const id of BULK) await createRustSource(owner, id, {});
+    for (const [key, slug, sourceId] of [['open', 'notes/open', 'default'], ['team', 'notes/team', 'team'], ['core', 'notes/core', 'default']] as const) {
       ids[key] = Number((await owner.getPage(slug, { sourceId }))!.id);
     }
     // A private page in the trash: the guest marks read admits a deleted page only where the page policy reads it.
@@ -187,6 +197,9 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
   test('a page-id read refuses a page outside the claim\'s grant, except the default core block of a caller with no allowlist', async () => {
     const REFUSED = 'permission_denied:read_out_of_scope';
     expect({
+      'a default core page, caller bound to team with no allowlist': await both('readPageDateFieldsByIds', [[ids.core]], BOUND_TEAM, count),
+      'a default core page, caller whose allowlist leaves default out': await both('readPageDateFieldsByIds', [[ids.core]], TEAM_LIST, count),
+      'a default core page and a default page, caller bound to team': await both('readPageDateFieldsByIds', [[ids.core, ids.open]], BOUND_TEAM, count),
       'a team page, caller bound to default': await both('readPageDateFieldsByIds', [[ids.team]], BOUND_DEFAULT, count),
       'a default page, caller whose allowlist leaves default out': await both('readPageDateFieldsByIds', [[ids.open]], TEAM_LIST, count),
       'a default page, caller bound to team with no allowlist': await both('readPageDateFieldsByIds', [[ids.open]], BOUND_TEAM, count),
@@ -196,10 +209,36 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     }).toEqual({
       'a team page, caller bound to default': twice(REFUSED),
       'a default page, caller whose allowlist leaves default out': twice(REFUSED),
-      'a default page, caller bound to team with no allowlist': twice(1),
+      'a default core page, caller bound to team with no allowlist': twice(1),
+      'a default core page, caller whose allowlist leaves default out': twice(REFUSED),
+      'a default core page and a default page, caller bound to team': twice(REFUSED),
+      // Only the core block crosses: an ordinary default page is outside a team-bound caller's sources, as in process.
+      'a default page, caller bound to team with no allowlist': twice(REFUSED),
       'a team page, caller granted team': twice(1),
       'a team page, no claim': twice(REFUSED),
       'a default page, no claim': twice(REFUSED),
+    });
+  });
+
+  test('the private-slug probe takes at most 64 slugs and checks the pairs in batches of at most 1024', async () => {
+    const slugs = (n: number) => ['notes/open', ...Array.from({ length: n - 1 }, (_, i) => `notes/none-${i}`)];
+    const sizes: number[] = [];
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      sizes.push(args[0].length);
+      return orig(...args);
+    }) as never);
+    let longest: unknown;
+    let full: unknown;
+    try {
+      longest = await both('readPrivateOnlySlugs', [slugs(65), { sourceIds: ['default', ...BULK] }], BULK_CLAIM, sorted);
+      full = await both('readPrivateOnlySlugs', [slugs(64), { sourceIds: ['default', ...BULK] }], BULK_CLAIM, sorted);
+    } finally { spy.mockRestore(); }
+    expect({ longest, full, batches: sizes.length > 0 && sizes.every(n => n <= 1024) }).toEqual({
+      longest: twice('permission_denied:too_many_slugs'),
+      // Every slug with no page in a granted source is named; notes/open has a page and is not private.
+      full: twice(slugs(64).slice(1).sort()),
+      batches: true,
     });
   });
 
