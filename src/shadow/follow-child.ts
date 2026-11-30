@@ -381,6 +381,9 @@ export class FollowChild {
     const apply = event.t === 'apply';
     if (apply && this.depth >= FOLLOW_CHILD_QUEUE_BOUND) { this.invalidate('child_queue_full'); return; }
     if (apply) { this.depth++; this.servingQueued = event.queued ?? 0; this.waiting.push(event.committed_at); }
+    // A relation the serving process reports as unverified goes dirty at once, not behind the queue: a fact check that never
+    // returns holds every line behind it. It only marks, and `changes` moves, so a read waiting on the queue is dropped.
+    if (event.t === 'rpc' && event.method === 'relationDirty') { void this.run(event); return; }
     this.chain = this.chain.then(() => this.run(event)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; });
   }
 
