@@ -18,6 +18,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
+import { DELETE_STALE_PAGE_WRITE_GATE_RECEIPTS_SQL } from './engine-sql/trust-write-gate.ts';
 import { noteBelief } from './belief/ledger.ts';
 import {
   assessFactForGate, assessTakeForGate, normalizeForGate,
@@ -81,8 +82,11 @@ export async function recordPageGateReceipt(tx: Exec, input: {
  * verdict of the content it replaced, so receipts on the page for any other
  * content hash are removed (an allowed benign rewrite stops being suppressed).
  */
-export async function clearStalePageGateReceipts(tx: Pick<BrainEngine, 'deleteStalePageWriteGateReceipts'>, input: { slug: string; sourceId: string; contentHash: string | null }): Promise<void> {
-  await tx.deleteStalePageWriteGateReceipts(input.sourceId, input.slug, input.contentHash);
+export async function clearStalePageGateReceipts(tx: Pick<BrainEngine, 'kind' | 'executeRaw' | 'deleteStalePageWriteGateReceipts'>, input: { slug: string; sourceId: string; contentHash: string | null }): Promise<void> {
+  // A Rust brain serves no raw SQL. PGLite and Postgres keep the member's raw statement: the shadow write sampler judges
+  // it by its text, so the put_page that clears the receipts stays comparable.
+  if (tx.kind === 'rust') await tx.deleteStalePageWriteGateReceipts(input.sourceId, input.slug, input.contentHash);
+  else await tx.executeRaw(DELETE_STALE_PAGE_WRITE_GATE_RECEIPTS_SQL, [input.sourceId, input.slug, input.contentHash]);
 }
 
 /** Dedupe key for a held row: its kind plus the normalized text of every gated field. */

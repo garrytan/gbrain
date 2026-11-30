@@ -441,6 +441,15 @@ export function materializedHistoryRanges(body: string): Array<[number, number]>
 interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string }
 
 export { TAKE_COLLISIONS_SQL } from '../engine-sql/takes.ts';
+import { DELETE_TAKE_ROWS_SQL } from '../engine-sql/takes.ts';
+import { INSERT_CANONICAL_TIMELINE_SQL, REMOVE_TIMELINE_ROWS_SQL, UPDATE_TIMELINE_DETAILS_SQL } from '../engine-sql/timeline.ts';
+
+/**
+ * The projection writes below run as the typed member on a Rust brain, which serves no raw SQL. On PGLite and Postgres
+ * they stay the raw statements the member runs (same text), because the shadow write sampler judges a raw statement by
+ * its text and a typed member outside its journal list as an unmapped write: a put_page sample stays comparable.
+ */
+const typedWrites = (tx: BrainEngine): boolean => tx.kind === 'rust';
 
 /** A page's own (non-event) timeline rows, in date order. */
 export { STORED_TIMELINE_SQL } from '../engine-sql/timeline-reads.ts';
@@ -600,8 +609,10 @@ function timelineChunks(timeline: ReadonlyMap<string, ExtractedTimelineEntry>): 
  * row lock (lockPageKeys), so the rows go straight to its id; free text is sanitized as addTimelineEntry does (#2011).
  */
 function insertCanonicalTimeline(tx: BrainEngine, pageId: number, entries: ExtractedTimelineEntry[]) {
-  return tx.insertCanonicalTimelineRows(pageId, entries.map(entry => ({ date: entry.date, source: sanitizeForJsonb(entry.source || ''),
-    summary: sanitizeForJsonb(entry.summary), detail: sanitizeForJsonb(entry.detail || '') })));
+  const rows = entries.map(entry => ({ date: entry.date, source: sanitizeForJsonb(entry.source || ''),
+    summary: sanitizeForJsonb(entry.summary), detail: sanitizeForJsonb(entry.detail || '') }));
+  return typedWrites(tx) ? tx.insertCanonicalTimelineRows(pageId, rows)
+    : tx.executeRaw(INSERT_CANONICAL_TIMELINE_SQL, [pageId, JSON.stringify(rows.map((row, ord) => ({ ord, ...row })))]);
 }
 
 /** The page body's own entry for one timeline row (same date, source and summary), inserted when the page carries it. */
@@ -771,7 +782,8 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       [sourceId, slug, fieldRows]) : Promise.resolve([]);
     const checkTakes = () => refuseCollisions(tx, id);
     const dropTakes = (held: boolean) => () => held ? Promise.resolve([])
-      : tx.deleteTakeRows(id, takeRowsGone.filter(n => !heldRowNums.has(n)));
+      : typedWrites(tx) ? tx.deleteTakeRows(id, takeRowsGone.filter(n => !heldRowNums.has(n)))
+      : tx.executeRaw(DELETE_TAKE_ROWS_SQL, [id, takeRowsGone.filter(n => !heldRowNums.has(n))]);
     // A fence row's resolution cells are written as Markdown says, so a revert to a version that carries them restores
     // them. A row without resolution cells keeps the stored resolution (a database-only grade, e.g. unmanaged
     // grade_takes) unless its claim changed in place, which drops the old claim's grade. A held take keeps its grade:
@@ -798,10 +810,12 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     // Event-page references have a different canonical origin and remain intact;
     // new rows carry their Markdown detail on insert, pinned rows refresh only from their preimage.
     const timelineRows = [
-      () => tx.removeTimelineRows(id, deletions)
+      () => (typedWrites(tx) ? tx.removeTimelineRows(id, deletions)
+        : tx.executeRaw<{ date: string; removed: boolean }>(REMOVE_TIMELINE_ROWS_SQL, [id, JSON.stringify(deletions)]))
         .then(rows => { for (const row of rows) if (row.removed) removedDates.push(row.date); return rows; }),
       ...timelineChunks(timeline).map(rows => () => insertCanonicalTimeline(tx, id, rows)),
-      () => tx.updateTimelineDetails(id, refreshes),
+      () => typedWrites(tx) ? tx.updateTimelineDetails(id, refreshes)
+        : tx.executeRaw(UPDATE_TIMELINE_DETAILS_SQL, [id, JSON.stringify(refreshes)]),
     ];
     const started = Date.now();
     const steps: Array<[string, number]> = [];

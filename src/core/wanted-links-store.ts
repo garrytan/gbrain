@@ -6,6 +6,7 @@
 import type { BrainEngine } from './engine.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
 import { validateSlug } from './utils.ts';
+import { lockRegisteredSourceIds, replaceWantedLinkRows } from './engine-sql/wanted-links.ts';
 
 export type WantedProducer = 'body' | 'frontmatter';
 
@@ -45,12 +46,14 @@ export async function wantedReadAt(engine: Pick<BrainEngine, 'readDatabaseClock'
  * and the page-guard lock; the origin's own source needs no read.
  */
 export async function possibleWantedRows<T extends Pick<WantedLinkInput, 'ref_kind' | 'target_source_id' | 'target_ref'>>(
-  tx: Pick<BrainEngine, 'lockRegisteredSourceIds'>, originSourceId: string, rows: readonly T[],
+  tx: Pick<BrainEngine, 'lockRegisteredSourceIds'> & Partial<Pick<BrainEngine, 'kind' | 'executeRaw'>>, originSourceId: string, rows: readonly T[],
 ): Promise<T[]> {
   const shaped = rows.filter(row => row.ref_kind !== 'slug' || pageSlugShaped(row.target_ref));
   const foreign = [...new Set(shaped.map(row => row.target_source_id).filter(id => id !== originSourceId))];
   if (!foreign.length) return shaped;
-  const registered = new Set(await tx.lockRegisteredSourceIds(foreign));
+  // PGLite and Postgres send the member's raw statement (same text), as the links preparation did before the member.
+  const registered = new Set(tx.kind !== 'rust' && tx.executeRaw
+    ? await lockRegisteredSourceIds(tx as Pick<BrainEngine, 'executeRaw'>, foreign) : await tx.lockRegisteredSourceIds(foreign));
   return shaped.filter(row => row.target_source_id === originSourceId || registered.has(row.target_source_id));
 }
 
@@ -70,7 +73,7 @@ function pageSlugShaped(target: string): boolean {
  * after that read wakes the origin once, and the next extraction settles it.
  */
 export async function replaceWantedLinks(
-  tx: Pick<BrainEngine, 'lockRegisteredSourceIds' | 'lockPageKeys' | 'replaceWantedLinkRows'>,
+  tx: Pick<BrainEngine, 'kind' | 'executeRaw' | 'lockRegisteredSourceIds' | 'lockPageKeys' | 'replaceWantedLinkRows'>,
   origin: { pageId: number; sourceId: string },
   replacement: WantedLinksReplacement,
 ): Promise<number> {
@@ -84,7 +87,10 @@ export async function replaceWantedLinks(
   const slugTargets = rows.filter(row => row.ref_kind === 'slug')
     .map(row => ({ sourceId: row.target_source_id, slug: row.target_ref }));
   if (slugTargets.length) await tx.lockPageKeys(slugTargets);
-  return tx.replaceWantedLinkRows(origin, { rows, producers: replacement.producers, readAt: replacement.readAt });
+  // A Rust brain serves no raw SQL. PGLite and Postgres send the member's raw statements (wanted-links.ts, same text):
+  // the shadow write sampler judges them by their text, so the links effect's addLinksBatch sample stays comparable.
+  const rowsReplacement = { rows, producers: replacement.producers, readAt: replacement.readAt };
+  return tx.kind === 'rust' ? tx.replaceWantedLinkRows(origin, rowsReplacement) : replaceWantedLinkRows(tx, origin, rowsReplacement);
 }
 
 export interface WantedPageRow {

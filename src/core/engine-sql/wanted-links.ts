@@ -6,10 +6,10 @@
  */
 import type { WantedLinkRowsReplacement } from '../engine.ts';
 import { executeRawJsonb } from '../sql-query.ts';
-import type { SqlExecutor } from './executor.ts';
+import type { RawQuery } from './executor.ts';
 
 /** The registered ids among `sourceIds`, by id, read `FOR SHARE` so none disappears before the caller's page-guard lock. */
-export async function lockRegisteredSourceIds(exec: SqlExecutor, sourceIds: readonly string[]): Promise<string[]> {
+export async function lockRegisteredSourceIds(exec: RawQuery, sourceIds: readonly string[]): Promise<string[]> {
   if (!sourceIds.length) return [];
   const rows = await exec.executeRaw<{ id: string }>(
     'SELECT id FROM sources WHERE id = ANY($1::text[]) ORDER BY id FOR SHARE', [[...sourceIds]]);
@@ -21,7 +21,7 @@ export async function lockRegisteredSourceIds(exec: SqlExecutor, sourceIds: read
  * then every row of `rows` is inserted or updated in place (its first_seen_at kept). `checked_at` is `-infinity` for a
  * slug target that is a live page, `readAt` for a bare name, the current time otherwise. Returns the rows written.
  */
-export async function replaceWantedLinkRows(exec: SqlExecutor, origin: { pageId: number; sourceId: string },
+export async function replaceWantedLinkRows(exec: RawQuery, origin: { pageId: number; sourceId: string },
   replacement: WantedLinkRowsReplacement): Promise<number> {
   const { rows, producers } = replacement;
   if (!producers.length) return 0;
