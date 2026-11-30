@@ -51,7 +51,7 @@ Two plan items wait for the run's machinery, and the plan names them instead of 
 ## Readiness criteria
 
 The plan reads the shadow status (`gbrain engine shadow status --json`). A missing or malformed field is `missing`,
-never a pass: a count below zero or not a whole number, a negative lag and a recall outside 0 to 1 are malformed. With no shadow running, every criterion is `missing`.
+never a pass: a count below zero or not a whole number, a read minimum of 0, a negative lag and a recall outside 0 to 1 are malformed. With no shadow running, every criterion is `missing`.
 
 1. At least 14 days of shadowing in the epoch (a dated override can lower this: until the end of 2026-12-08 PST, 5 days count
    for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` and `gbrain engine shadow report` use the same minimum for their earliest READY date and time, in UTC, rounded up to the next minute (when rounding up would reach the override's expiry, they print the exact time to the millisecond instead, since the brain is not ready at the expiry, and name the time the override ends); when `start`
@@ -272,7 +272,9 @@ of your own brain. The preview swaps personal brains only. Not retried; ask whet
 
 The shadow follower has lag, a queue, or an invalid coverage watermark, or its state is not `following`. Wait, up to 3
 times 60 s apart, reading the shadow status; then report. A follower in state `stopped`, `needs_reseed` or `not_seeded`
-does not catch up by waiting: criterion 1 names the state, and `gbrain engine shadow status` prints the step for it.
+does not catch up by waiting: criterion 1 names the state. `stopped` means shadow mode is off or no live shadow child
+wrote the follower file in the last minute; `not_seeded` needs `gbrain engine shadow seed` (see [`no_shadow`](#no_shadow));
+for `needs_reseed`, `gbrain engine shadow status` prints the reseed steps.
 
 When criterion 1's other checks pass, its detail names why the watermark is invalid and the last seal decision, as
 `engine shadow status` does (`coverage watermark: invalid (<reason>)`, `seal: <outcome> (<reason>)`). A short serving session that wrote to
