@@ -29,6 +29,8 @@ impl CounterOp {
 
     /// This one, then `next`, as one operation.
     pub(crate) fn then(&self, next: &CounterOp) -> CounterOp {
+        #[cfg(test)]
+        STEPS_COPIED.with(|c| c.set(c.get() + self.steps.len()));
         let mut steps = self.steps.clone();
         let mut rest = next.steps.iter().copied();
         if let Some(last) = steps.last_mut()
@@ -58,6 +60,12 @@ impl CounterOp {
             .map(|&(delta, remove)| if remove { Err(delta) } else { Ok(delta) })
             .collect()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many steps `then` copied on this thread (tests count copies to keep composition linear).
+    pub(crate) static STEPS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

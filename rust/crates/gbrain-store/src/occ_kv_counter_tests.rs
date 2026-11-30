@@ -907,6 +907,60 @@ fn an_admission_that_reaches_the_table_after_its_deadline_does_not_go_on() {
     assert_eq!(got, Err(crate::error::TIMEOUT));
 }
 
+/// Many add-or-removes of one counter in one writer, or in one transaction over several
+/// statements, keep composition linear: each call extends the pending operation instead of
+/// copying its whole history (a bulk rebuild drops one pending record per document).
+#[test]
+fn many_counter_calls_in_one_writer_do_not_copy_the_history_each_time() {
+    use crate::counter_op::STEPS_COPIED;
+    let kv = std::sync::Arc::new(crate::test_support::occ_kv());
+    let mut w = kv.begin_write().unwrap();
+    STEPS_COPIED.with(|c| c.set(0));
+    for _ in 0..1000 {
+        w.add_i64_or_remove(COUNT, -1).unwrap();
+        w.add_i64(COUNT, 2).unwrap();
+    }
+    let copied = STEPS_COPIED.with(|c| c.get());
+    assert!(
+        copied < 10_000,
+        "a writer copied {copied} steps for 2000 calls"
+    );
+    w.commit().unwrap();
+    assert_eq!(le(&kv, COUNT), Some(1001));
+
+    seed_counter(&kv, None);
+    let s = mu_store_on(&kv);
+    let t = s
+        .begin_bound(crate::transactions::TxnOptions {
+            mode: crate::transactions::TxnMode::Optimistic,
+            ..crate::transactions::TxnOptions::default()
+        })
+        .unwrap();
+    STEPS_COPIED.with(|c| c.set(0));
+    t.write(|w| {
+        for _ in 0..1000 {
+            w.add_i64_or_remove(COUNT, -1)?;
+            w.add_i64(COUNT, 2)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    for _ in 0..100 {
+        t.write(|w| {
+            w.add_i64_or_remove(COUNT, -1)?;
+            w.add_i64(COUNT, 2)
+        })
+        .unwrap();
+    }
+    let copied = STEPS_COPIED.with(|c| c.get());
+    assert!(
+        copied < 20_000,
+        "a transaction copied {copied} steps for 2200 calls"
+    );
+    t.commit_transaction().unwrap();
+    assert_eq!(le(&kv, COUNT), Some(1101));
+}
+
 /// The give-up path checks the deadline too: an admission whose wait guard already answers true
 /// and that reaches the key table only after its deadline (another key is busy, so it must look)
 /// does not go on, even though its own key is free.
@@ -977,4 +1031,49 @@ fn a_guarded_admission_wait_that_reaches_the_call_deadline_first_ends_timeout() 
         );
     }
     drop(holder);
+}
+
+/// A give-up guard that turns true only after the call's deadline has passed (the guard itself was
+/// slow) does not turn the expired wait into a conflict: the transaction would run again and queue
+/// for the key past the statement's deadline. The wait ends `timeout`.
+#[test]
+fn a_give_up_that_comes_after_the_call_deadline_ends_timeout() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let got = std::thread::scope(|sc| {
+        let kv = &kv;
+        let admission = sc.spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+            let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut w = kv.begin_write().unwrap();
+            w.set_key_wait_guard(
+                std::sync::Arc::new(move || {
+                    // The first ask comes before the wait and answers false; the next one, during
+                    // the wait, holds on until past the deadline and then answers true.
+                    if asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        return false;
+                    }
+                    std::thread::sleep(
+                        (deadline + std::time::Duration::from_millis(50))
+                            .saturating_duration_since(std::time::Instant::now()),
+                    );
+                    true
+                }),
+                None,
+            );
+            let got =
+                crate::call_context::with_deadline(Some(deadline), || w.counter_below(COUNT, 64));
+            let _ = tx.send(());
+            got.map_err(|e| e.code)
+        });
+        let ended = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert!(ended.is_ok(), "the wait went on past the call's deadline");
+        admission.join().unwrap()
+    });
+    drop(holder);
+    assert_eq!(got, Err(crate::error::TIMEOUT));
 }
