@@ -342,14 +342,15 @@ describe('PGLite withReservedConnection holds the single connection for the whol
       await engine.executeRaw('INSERT INTO lane_caller_tx VALUES (1)');
       await engine.withReservedConnection(async conn => {
         await conn.executeRaw('INSERT INTO lane_caller_tx VALUES (2)');
-        for (const sql of ['ROLLBACK', '  -- note\n/* c */ commit', 'END', 'ABORT', 'BEGIN', 'START TRANSACTION', 'SAVEPOINT s1', 'RELEASE SAVEPOINT s1', 'ROLLBACK TO SAVEPOINT s1']) {
+        for (const sql of ['ROLLBACK', '  -- note\n/* c */ commit', '/* outer /* inner */ tail */ COMMIT', '; COMMIT', 'END', 'ABORT', 'BEGIN',
+          'START /* x */ TRANSACTION', "PREPARE /* x */ TRANSACTION 'lane_p1'", 'SAVEPOINT s1', 'RELEASE SAVEPOINT s1', 'ROLLBACK TO SAVEPOINT s1']) {
           refused.push(await bounded(conn.executeRaw(sql)));
         }
       });
     } finally {
       await engine.executeRaw('COMMIT');
     }
-    expect(refused).toEqual(Array(9).fill('pglite_reservation_caller_transaction'));
+    expect(refused).toEqual(Array(12).fill('pglite_reservation_caller_transaction'));
     expect(await engine.executeRaw('SELECT id FROM lane_caller_tx ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
   });
 
@@ -357,15 +358,17 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     await engine.executeRaw('CREATE TABLE IF NOT EXISTS lane_caller_tx (id int)');
     await engine.executeRaw('DELETE FROM lane_caller_tx');
     let inner = '';
+    let nested = '';
     const outcome = await bounded(engine.transaction(async tx => {
       await tx.executeRaw('INSERT INTO lane_caller_tx VALUES (1)');
       await tx.withReservedConnection(async conn => {
         await conn.executeRaw('INSERT INTO lane_caller_tx VALUES (2)');
         inner = await bounded(conn.executeRaw('COMMIT'));
+        nested = await bounded(conn.executeRaw('/* outer /* inner */ tail */ COMMIT'));
       });
       throw new Error('caller fails');
     }));
-    expect({ inner, outcome }).toEqual({ inner: 'pglite_reservation_caller_transaction', outcome: 'Error: caller fails' });
+    expect({ inner, nested, outcome }).toEqual({ inner: 'pglite_reservation_caller_transaction', nested: 'pglite_reservation_caller_transaction', outcome: 'Error: caller fails' });
     expect(await engine.executeRaw('SELECT id FROM lane_caller_tx')).toEqual([]);
   });
 

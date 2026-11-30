@@ -137,10 +137,36 @@ function recheckBrokenUnderMutex(db: GuardedDatabase): void {
   };
 }
 
-/** Transaction control, after any leading comments. */
+/** The index after whitespace, empty statements (`;`), `--` comments and nested `/* *\/` comments, as PostgreSQL's lexer skips them. */
+function skipTrivia(sql: string, from: number): number {
+  let i = from;
+  for (;;) {
+    while (i < sql.length && (/\s/.test(sql[i]) || sql[i] === ';')) i++;
+    if (sql.startsWith('--', i)) {
+      const end = sql.indexOf('\n', i);
+      i = end < 0 ? sql.length : end + 1;
+    } else if (sql.startsWith('/*', i)) {
+      let depth = 0;
+      while (i < sql.length) {
+        if (sql.startsWith('/*', i)) { depth++; i += 2; } else if (sql.startsWith('*/', i)) { depth--; i += 2; if (depth === 0) break; } else i++;
+      }
+    } else return i;
+  }
+}
+
+/** The keyword at `from` after any trivia, upper-cased, and the index after it. */
+function keywordAt(sql: string, from: number): [string, number] {
+  const start = skipTrivia(sql, from);
+  const word = /^[A-Za-z_]+/.exec(sql.slice(start))?.[0] ?? '';
+  return [word.toUpperCase(), start + word.length];
+}
+
+const TRANSACTION_CONTROL_KEYWORDS = new Set(['BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'ABORT', 'SAVEPOINT', 'RELEASE']);
+
+/** Transaction control, after any leading trivia (START only ever starts START TRANSACTION; PREPARE only with TRANSACTION). */
 function isTransactionControl(sql: string): boolean {
-  const statement = sql.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '');
-  return /^(?:BEGIN|START\s+TRANSACTION|COMMIT|END|ROLLBACK|ABORT|SAVEPOINT|RELEASE|PREPARE\s+TRANSACTION)\b/i.test(statement);
+  const [first, next] = keywordAt(sql, 0);
+  return TRANSACTION_CONTROL_KEYWORDS.has(first) || (first === 'PREPARE' && keywordAt(sql, next)[0] === 'TRANSACTION');
 }
 
 type Execute = <R>(sql: string, params?: unknown[]) => Promise<R[]>;
