@@ -70,12 +70,12 @@ const ALICE_CLAIM: MemberClaim = { clientId: 'alice-client', sourceId: 'default'
  */
 const PAGES: ReadonlyArray<[string, string, Record<string, unknown>, boolean, ('purged' | 'marked')?]> = [
   ['default', 'notes/open', {}, false],
-  ['default', 'notes/secret', { visibility: 'private' }, false],
+  ['default', 'notes/hush', { visibility: 'private' }, false],
   ['default', 'notes/bob', { readable_by: ['bob-example'] }, false],
   ['default', 'notes/alice', { readable_by: ['alice-example'] }, false],
   ['team', 'notes/team', {}, false],
   ['default', 'notes/gone-open', {}, true],
-  ['default', 'notes/gone-secret', { visibility: 'private' }, true],
+  ['default', 'notes/gone-hush', { visibility: 'private' }, true],
   ['default', 'notes/gone-bob', { readable_by: ['bob-example'] }, true],
   ['default', 'notes/purged', {}, false, 'purged'],
   ['default', 'notes/rederive-live', {}, false, 'marked'],
@@ -188,12 +188,12 @@ for (const route of ['env', 'config'] as const) describeAddon(`served guest-note
       got[label] = { frame: markIdsOf(out.frame), txn: markIdsOf(out.txn) };
     };
     await ask('readable, one soft-deleted', readable);
-    for (const slug of ['notes/secret', 'notes/bob', 'notes/gone-secret', 'notes/gone-bob', 'notes/purged']) await ask(slug, [...readable, id[`default:${slug}`]!]);
+    for (const slug of ['notes/hush', 'notes/bob', 'notes/gone-hush', 'notes/gone-bob', 'notes/purged']) await ask(slug, [...readable, id[`default:${slug}`]!]);
     const REFUSED = 'permission_denied:read_out_of_scope';
     const both = (answer: unknown) => ({ frame: answer, txn: answer });
     expect(got).toEqual({
       'readable, one soft-deleted': both([...readable].sort((a, b) => a - b)),
-      'notes/secret': both(REFUSED), 'notes/bob': both(REFUSED), 'notes/gone-secret': both(REFUSED), 'notes/gone-bob': both(REFUSED),
+      'notes/hush': both(REFUSED), 'notes/bob': both(REFUSED), 'notes/gone-hush': both(REFUSED), 'notes/gone-bob': both(REFUSED),
       'notes/purged': both(REFUSED),
     });
   });
