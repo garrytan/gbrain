@@ -27,22 +27,37 @@ import type { EpochManifest } from './evidence-epoch.ts';
 export const GATE_NAMES = ['E1', 'E2', 'E3'] as const;
 export type GateName = (typeof GATE_NAMES)[number];
 export type GateVerdict = 'PASS' | 'FAIL' | 'NOT_RUN';
+/** The `schema_version` gbrain-evals writes (its `EVAL_GATES_SCHEMA_VERSION`); the pin's own `schema_version` is the number 1 and is separate. */
+export const EVAL_GATES_SCHEMA_VERSION = 'engine-bench.eval-gates/1';
 
-export interface EvalGate { verdict: GateVerdict; threshold: number | null; measured: number | null; rows: number | null; losses: number | unknown[] | null }
+/** A loss as gbrain-evals writes it: the row or suite it belongs to, why, and whether it gates. */
+export interface EvalGateLoss { id: string; reason: string; gating: boolean }
+/** One row of a gate, as `GateRow` in gbrain-evals `eval/runner/engine-bench/eval-gates.ts`. */
+export interface EvalGateRow { id: string; benchmark: string; gating: boolean; verdict: GateVerdict; reason?: string; measured?: Record<string, unknown>; reading?: string; losses?: Array<{ id: string; reason: string }> }
+/** One gate, as `Gate` in gbrain-evals: `threshold` is the plan's sentence and `measured` is whatever the emitter recorded (a list, an object or null). */
+export interface EvalGate { verdict: GateVerdict; threshold: string; measured: unknown; rows: EvalGateRow[]; losses: EvalGateLoss[] }
+/** A receipt the file was built from: its role, its path in gbrain-evals and the SHA-256 of its bytes. */
+export interface EvalGateReceiptLink { role: string; path: string; sha256: string }
 
-/** The published file (gbrain-evals `eval/results/engine-bench/eval-gates/<gbrain_tag>/<evals_commit>.json`). */
+/**
+ * The published file (gbrain-evals `eval/results/engine-bench/eval-gates/<gbrain_tag>/<evals_commit>.json`), in the schema
+ * gbrain-evals writes: `schema_version` is the text `engine-bench.eval-gates/1`, `engine_format_version` is the store format as
+ * decimal text, and a PROVISIONAL file has no `gbrain_tag` (read as null here). The file carries more fields than the verdict
+ * reads (`provisional`, `provisional_note`, `engine_modes`, `design_source`, `swap_readiness_criterion_8`); they are kept
+ * and ignored, and none of them can change a verdict.
+ */
 export interface EvalGatesFile {
-  schema_version: 1;
+  schema_version: typeof EVAL_GATES_SCHEMA_VERSION;
   gbrain_commit: string;
   gbrain_tag: string | null;
   rust_addon_sha256: string;
-  engine_format_version: number;
+  engine_format_version: string | null;
   evals_commit: string;
   generated_at: string;
   target: string;
   status: 'FINAL' | 'PROVISIONAL';
   gates: Record<GateName, EvalGate>;
-  receipt_links: string[];
+  receipt_links: EvalGateReceiptLink[];
 }
 
 /** What the release's pin asset says about the file. `evals_ref` is the gbrain-evals commit the file was read at. */
@@ -74,28 +89,39 @@ export const pinAssetUrl = (tag: string): string => `https://github.com/garrytan
 const sha256 = (data: string | Uint8Array): string => createHash('sha256').update(data).digest('hex');
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const finiteOrNull = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isFinite(v));
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+const isGateVerdict = (v: unknown): v is GateVerdict => v === 'PASS' || v === 'FAIL' || v === 'NOT_RUN';
+const optionalText = (v: unknown): boolean => v === undefined || typeof v === 'string';
+const idAndReason = (v: unknown): boolean => isObject(v) && typeof v.id === 'string' && typeof v.reason === 'string';
+const gateLoss = (v: unknown): boolean => idAndReason(v) && typeof (v as Record<string, unknown>).gating === 'boolean';
+const gateRow = (v: unknown): boolean => isObject(v) && typeof v.id === 'string' && typeof v.benchmark === 'string' && typeof v.gating === 'boolean'
+  && isGateVerdict(v.verdict) && optionalText(v.reason) && (v.measured === undefined || isObject(v.measured)) && optionalText(v.reading)
+  && (v.losses === undefined || (Array.isArray(v.losses) && v.losses.every(idAndReason)));
+const receiptLink = (v: unknown): boolean => isObject(v) && typeof v.role === 'string' && typeof v.path === 'string' && typeof v.sha256 === 'string' && HEX64.test(v.sha256);
+/** The store format as gbrain-evals writes it: decimal digits as text, or null when the run did not record one. */
+const DECIMAL = /^[0-9]+$/;
 
-/** Strict parse: every field the verdict reads must be present and of its kind, or the file is unreadable. */
+/**
+ * Strict parse of the file gbrain-evals emits: every field the verdict reads must be present and of its kind, or the file is
+ * unreadable. A field the verdict does not read is not checked beyond the shapes below, and unknown extra fields are kept.
+ */
 export function parseEvalGatesFile(raw: string): EvalGatesFile | null {
   let v: unknown;
   try { v = JSON.parse(raw); } catch { return null; } // silent-read-ok: unparseable text is the typed marker (`eval_gates_unreadable`)
-  if (!isObject(v) || v.schema_version !== 1 || !isObject(v.gates)) return null;
+  if (!isObject(v) || v.schema_version !== EVAL_GATES_SCHEMA_VERSION || !isObject(v.gates)) return null;
   const gates = v.gates as Record<string, unknown>;
   const out: Partial<Record<GateName, EvalGate>> = {};
   for (const name of GATE_NAMES) {
     const g = gates[name];
-    if (!isObject(g) || (g.verdict !== 'PASS' && g.verdict !== 'FAIL' && g.verdict !== 'NOT_RUN')) return null;
-    if (!finiteOrNull(g.threshold) || !finiteOrNull(g.measured) || !finiteOrNull(g.rows)) return null;
-    if (!(g.losses === null || (typeof g.losses === 'number' && Number.isFinite(g.losses)) || Array.isArray(g.losses))) return null;
-    out[name] = { verdict: g.verdict, threshold: g.threshold, measured: g.measured, rows: g.rows, losses: g.losses as EvalGate['losses'] };
+    if (!isObject(g) || !isGateVerdict(g.verdict) || typeof g.threshold !== 'string' || !Object.hasOwn(g, 'measured')) return null; // measured may hold any JSON value, but the key must be there
+    if (!Array.isArray(g.rows) || !g.rows.every(gateRow) || !Array.isArray(g.losses) || !g.losses.every(gateLoss)) return null;
+    out[name] = { verdict: g.verdict, threshold: g.threshold, measured: g.measured, rows: g.rows as EvalGateRow[], losses: g.losses as EvalGateLoss[] };
   }
-  const ok = HEX40.test(String(v.gbrain_commit)) && (v.gbrain_tag === null || text(v.gbrain_tag)) && HEX64.test(String(v.rust_addon_sha256))
-    && typeof v.engine_format_version === 'number' && Number.isInteger(v.engine_format_version) && text(v.evals_commit)
+  const ok = typeof v.gbrain_commit === 'string' && HEX40.test(v.gbrain_commit) && (v.gbrain_tag === undefined || v.gbrain_tag === null || text(v.gbrain_tag)) && typeof v.rust_addon_sha256 === 'string' && HEX64.test(v.rust_addon_sha256)
+    && (v.engine_format_version === null || (typeof v.engine_format_version === 'string' && DECIMAL.test(v.engine_format_version))) && text(v.evals_commit)
     && text(v.generated_at) && text(v.target) && (v.status === 'FINAL' || v.status === 'PROVISIONAL')
-    && Array.isArray(v.receipt_links) && v.receipt_links.every(l => typeof l === 'string');
-  return ok ? { ...(v as unknown as EvalGatesFile), gates: out as Record<GateName, EvalGate> } : null;
+    && Array.isArray(v.receipt_links) && v.receipt_links.every(receiptLink);
+  return ok ? { ...(v as unknown as EvalGatesFile), gbrain_tag: (v.gbrain_tag ?? null) as string | null, gates: out as Record<GateName, EvalGate> } : null;
 }
 
 const PIN_URL = /^https:\/\/raw\.githubusercontent\.com\/garrytan\/gbrain-evals\/([0-9a-f]{40})\/eval\/results\/engine-bench\/eval-gates\/([^/]+)\/([^/]+)\.json$/;
@@ -154,7 +180,7 @@ export function evalGatesReason(i: VerdictInput): string | null {
   if (file.target !== i.hostTarget) return `eval_gates_target_mismatch: the file is for ${file.target}, this host is ${i.hostTarget ?? 'unknown'}`;
   if (file.gbrain_commit !== build.gbrain_commit) return 'eval_gates_commit_mismatch';
   if (file.rust_addon_sha256 !== i.epoch.inputs.rust_addon_sha256) return 'eval_gates_addon_mismatch';
-  if (i.storeFormat === null || file.engine_format_version !== i.storeFormat) return 'eval_gates_format_mismatch';
+  if (i.storeFormat === null || file.engine_format_version !== String(i.storeFormat)) return 'eval_gates_format_mismatch';
   for (const gate of GATE_NAMES) {
     const verdict = file.gates[gate].verdict;
     if (verdict === 'NOT_RUN') return `eval_gates_not_run:${gate}`;
