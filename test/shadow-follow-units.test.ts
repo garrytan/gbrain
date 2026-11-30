@@ -38,7 +38,7 @@ const RESULT = { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, droppe
 function fakeStore(over: Partial<FollowStore> = {}): FollowStore {
   return {
     replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
-    relationEntries: async () => [], allocatorCheck: async () => [], factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
+    relationEntries: async () => [], allocatorCheck: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
     seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never, ...over,
   };
 }
@@ -74,9 +74,31 @@ describe('follow child', () => {
     child.handle(apply(9_000));
     await child.close();
     const file = readFollowerFile(dir)!;
-    expect(file).toMatchObject({ epoch_id: 'seed-1', seed_id: 'seed-1', applied_rows: 1, last_seq: 1, watermark: { valid: true, through: new Date(9_000).toISOString() } });
+    // The pass restored coverage through 10_500; a write that committed earlier, applied after it, never moves the watermark back.
+    expect(file).toMatchObject({ epoch_id: 'seed-1', seed_id: 'seed-1', applied_rows: 1, last_seq: 1, watermark: { valid: true, through: new Date(10_500).toISOString() } });
     expect(file.lag.epoch[lagBucket(1000)]).toBe(1);
     expect(lines[1]).toMatchObject({ t: 'resp', id: 2, ok: true });
+  });
+
+  test('two writes that commit out of call order: the watermark never claims the one still queued, and never moves back', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    let clock = 10_000;
+    const during: Array<string | null> = [];
+    let calls = 0;
+    // Each apply moves the clock past the flush interval, so follower.json shows the watermark after every apply.
+    const { child } = childOn(dir, {
+      replaceRelationRows: async () => { if (calls++ > 0) during.push(readFollowerFile(dir)!.watermark.through); clock += 5_000; return RESULT; },
+    }, true, () => clock);
+    child.handle(rpc(1, 'watermark', { valid: true, since: 10_500 }));
+    child.handle(apply(12_000, { seq: 1 })); // called first, committed later
+    child.handle(apply(11_951, { seq: 2 })); // called second, committed 49 ms earlier
+    await child.close();
+    // While the second write waited, the watermark stayed before its commit time: the store did not hold its row yet.
+    expect(during).toHaveLength(1);
+    expect(Date.parse(during[0]!)).toBeLessThan(11_951);
+    // Once both are applied, every write up to the later commit time is in the store, and the watermark says so.
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: true, through: new Date(12_000).toISOString() });
   });
 
   test('an evidence epoch that differs from the seed id still follows, digests and replaces intervals under the real seed id', async () => {

@@ -567,7 +567,7 @@ describe('a page with a withdrawal or a purge: the Rust brain does not overlay t
 describe('owner-only marks the store does not judge: a private read under the lineage form refuses, never serves', () => {
   // The SQL reads every derived row and synthesized concept or question as owner-only while a global ('*', 'unguarded') or
   // ('*', 'row_security') mark stands, and a timeline row by its own recorded marks. The store follows neither: the seed
-  // carries the global marks and a sticky record of the marks it drops (owner_only_marks.rs), and the members refuse.
+  // carries the global marks and the primary's held flag (owner_only_marks.rs), and the members refuse.
   const PAGE = 'notes/plain';
   const OTHER = 'notes/plain-two';
   type Brain = { dir: string; primary: PGLiteEngine; rust: RustEngine };
@@ -590,6 +590,8 @@ describe('owner-only marks the store does not judge: a private read under the li
     }
     await p.addLink(PAGE, OTHER, 'plain to two', 'mentions');
     for (const [table, id] of marks) await p.executeRaw('INSERT INTO owner_only_marks (row_table, row_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [table, id]);
+    // SQL's own mark writers set the held flag with every mark; a raw insert does not, so the fixture sets it as they do.
+    if (marks.length) await p.executeRaw('SELECT gbrain_owner_only_hold()');
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(p, addon, d, 'pglite');
     const r = openRustEngine({ addon, databasePath: storePath });
@@ -632,7 +634,7 @@ describe('owner-only marks the store does not judge: a private read under the li
     }
   }
 
-  withAddon('getTimeline: a timeline-row mark the seed drops still holds the guard, so the sample refuses (owner_only_lineage); a page read still compares', async () => {
+  withAddon('getTimeline: a timeline-row mark the seed drops leaves the held flag on, so the guard holds, so the sample refuses (owner_only_lineage); a page read still compares', async () => {
     const b = brains.get('row')!;
     const timeline = await sample(b, 'getTimeline', MARK_READS[5]![1]);
     expect(timeline).toMatchObject({ op: 'getTimeline', outcome: 'capability_missing', private_read: true, reason: expect.stringMatching(/:owner_only_lineage$/) });

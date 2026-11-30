@@ -12,6 +12,7 @@ use sha2::{Digest as _, Sha256};
 
 mod displace;
 mod fences;
+mod owner_only;
 mod stream;
 mod swaps;
 
