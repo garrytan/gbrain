@@ -52,7 +52,7 @@ or the owner session calls `POST /admin/api/policy/approve` with `{"approval_id"
 - can be used once, within 10 minutes of your approval; a request you have not approved expires after 24 hours;
 - comes only from you: no parameter, flag or claim from the agent counts as one.
 
-The approved call may carry any `request_id` (the CLI picks a new one each run). A retry with the same `request_id` after a lost response is the same call, so it is answered without a second effect; pass your own `--request-id` when you want that. When `gbrain serve` holds the brain, it checks an agent's call against the policy as that agent's.
+The approved call may carry any `request_id` (the CLI picks a new one each run). A retry with the same `request_id` after a lost response is the same call, so it is answered without a second effect; pass your own `--request-id` when you want that. When `gbrain serve` holds the brain, it checks an agent's call against the policy as that agent's. A `gbrain serve` started by an older gbrain cannot make that check, so it refuses an agent's purge with `owner_unavailable` until you restart it on this release; a plain soft delete still runs.
 
 ## Quick start
 
