@@ -365,15 +365,22 @@ export async function abortedHeldExecutorStatementIsNotSent(engine: BrainEngine)
   let outcome: unknown;
   const ended = await engine.transaction(async (tx) => {
     const exec = (tx as unknown as { engineSql: { executeRaw(sql: string, params?: unknown[], opts?: { signal?: AbortSignal }): Promise<unknown> } }).engineSql;
-    const sibling = tx.transaction(async (s) => { await s.setConfig('sibling.k', 'x'); await wait(100); });
-    await wait(20);
+    // Latches, not timers: the sibling stays open until the abort has been answered, however slow the event loop is.
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const sibling = tx.transaction(async (s) => { await s.setConfig('sibling.k', 'x'); entered.resolve(); await release.promise; });
+    await entered.promise;
     const abort = new AbortController();
     const deleted = exec.executeRaw("DELETE FROM config WHERE key = 'outer.k'", [], { signal: abort.signal }).then(() => 'sent', (error: unknown) => (error as { name?: string }).name ?? 'refused');
-    await wait(10);
     abort.abort();
-    outcome = await deleted;
-    await sibling;
-    await wait(20);
+    try {
+      // Without the fix the held delete ignores the abort and waits for the sibling: report that instead of hanging.
+      outcome = await Promise.race([deleted, wait(1000).then(() => 'still held after abort')]);
+    } finally {
+      release.resolve();
+      await sibling;
+      await deleted;
+    }
   }).then(() => null, (error: unknown) => error);
   expect(outcome).toBe('AbortError');
   expect(await engine.getConfig('outer.k')).toBe('before'); // without the fix (PGLite): the caller gets AbortError, yet the delete is sent when the sibling ends, and commits
