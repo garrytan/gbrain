@@ -37,7 +37,7 @@ import { join } from 'node:path';
 import { quoteIdent, readKeysetRows, type DigestPlan, type KeysetRow } from '../core/persistence/graduation-digest.ts';
 import type { SeedEntry, SeedFollowResult, SeedIntervalDigest, SeedPlan, SeedRelationPlan } from '../core/rust-engine/store.ts';
 import { hasFingerprintFunctions, probeOnPrimary, sqlFingerprints } from './fingerprints.ts';
-import { appendPass, NIGHTLY_MS, progressPath, readPasses, unrecordedStoppedPass, type PassRecord, type Watermark } from './follow-status.ts';
+import { appendPass, NIGHTLY_MS, progressPath, readFollowerFile, readPasses, unrecordedStoppedPass, type PassRecord, type Watermark } from './follow-status.ts';
 import { intervalDigest, rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import { nextGeneration, type ShadowFollower } from './follower.ts';
 import { primaryTables } from './seed-gaps.ts';
@@ -53,6 +53,16 @@ const DEBOUNCE_MS = 2_000;
 /** The retry of a dirty pass whose fact check failed: first after the debounce, then doubling, at most every 15 minutes. */
 const FACT_RETRY_MS = { first: DEBOUNCE_MS, max: 15 * 60_000 };
 const TICK_MS = 15 * 60_000;
+/** The wait after a pass found no child or timed out at a barrier call: first 1 s, doubling, at most 60 s (the supervisor's own restart backoff). */
+const CHILD_WAIT = { first: 1_000, max: 60_000 };
+/** The barrier calls (`state`, `seedPlan`, the watermark restore) wait 30 s plus 250 ms per request the child has queued, at most 300 s. */
+const BARRIER_MS = { base: 30_000, perQueued: 250, max: 300_000 };
+
+/** The child is gone or cannot serve at all: no child, a restart in progress, or no Rust addon. */
+const childGone = (error: unknown): boolean => {
+  const e = error as { code?: string; message?: string } | null;
+  return e?.message === 'child_unavailable' || e?.message === 'addon_unavailable' || e?.code === 'addon_unavailable';
+};
 
 /**
  * True when `ms` has passed since `at`. A time that cannot be read, or one in the future (the clock was set back, or the
@@ -169,6 +179,14 @@ export class Reconciler {
   private nightly: ReturnType<typeof setInterval> | null = null;
   private firstCheck: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+  /** The wait after a pass found no child (or its barrier call timed out): no pass starts until it fires; the dirty relations stay owed. */
+  private childWait: ReturnType<typeof setTimeout> | null = null;
+  /** How many waits in a row; the first `state` that answers sets it to 0. */
+  private childFailures = 0;
+  /** Passes that are waiting for `childWait` to fire. */
+  private readonly waiting: Array<() => void> = [];
+  /** A dirty pass is queued and has not started: at most one is, and it reads the dirty set when it starts. */
+  private dirtyQueued = false;
   /** A seal confirmation the child may hold that no revoke was acknowledged for (seal.ts), until a check withdraws it. */
   private doubt: string | null = null;
   /** The basis of the resumable full pass in progress (or stopped, its resume point kept): what a close seals with. */
@@ -180,8 +198,8 @@ export class Reconciler {
    * Runs one pass after any pass already running. Never rejects: failures are in the record's `error`. `resume` lets a
    * full pass continue the one a closed process left half done (same continuity, seed and evidence epoch).
    */
-  run(kind: 'full' | 'dirty', relations?: string[], o: { resume?: boolean } = {}): Promise<PassRecord> {
-    const next = this.chain.then(() => this.pass(kind, relations, o.resume === true));
+  run(kind: 'full' | 'dirty', relations?: string[], o: { resume?: boolean; fromDirty?: boolean } = {}): Promise<PassRecord> {
+    const next = this.chain.then(() => this.pass(kind, relations, o.resume === true, o.fromDirty === true));
     this.chain = next.catch(() => undefined);
     return next;
   }
@@ -201,12 +219,52 @@ export class Reconciler {
     unref(this.debounce);
   }
 
-  /** Runs one dirty pass for every relation marked so far; nothing when another timer already took them. */
+  /**
+   * Queues one dirty pass for the relations marked so far, which it reads when it starts; nothing when one is already queued
+   * (it takes what is marked by then), when nothing is marked, or while a pass waits for the child (the wait's timer calls this).
+   */
   private runDirty(): void {
-    if (this.dirty.size === 0) return;
+    if (this.dirty.size === 0 || this.dirtyQueued || this.childWait) return;
+    this.dirtyQueued = true;
+    void this.run('dirty', undefined, { fromDirty: true });
+  }
+
+  /** Reads the dirty set as a dirty pass starts. */
+  private takeDirty(): string[] {
+    this.dirtyQueued = false;
     const relations = [...this.dirty];
     this.dirty.clear();
-    void this.run('dirty', relations);
+    return relations;
+  }
+
+  /** Starts the wait after a pass found no child, or timed out at a barrier call: 1 s, then doubling, at most 60 s. */
+  private waitForChild(): void {
+    if (this.stopped || this.childWait) return;
+    const delay = Math.min(CHILD_WAIT.first * 2 ** Math.min(this.childFailures, 30), CHILD_WAIT.max);
+    this.childFailures++;
+    this.childWait = setTimeout(() => {
+      this.childWait = null;
+      for (const wake of this.waiting.splice(0)) wake();
+      this.runDirty();
+    }, delay);
+    unref(this.childWait);
+  }
+
+  /** Resolves true when it had to wait for the child's wait to end. */
+  private async untilChildWait(): Promise<boolean> {
+    if (!this.childWait) return false;
+    await new Promise<void>((resolve) => { this.waiting.push(resolve); });
+    return true;
+  }
+
+  /** A barrier call: its timeout grows with the child's queue, and a timeout means a busy child, so the next pass waits. */
+  private async barrier<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
+    const depth = readFollowerFile(this.o.dir)?.queue_depth;
+    const ms = typeof depth === 'number' && Number.isFinite(depth) && depth > 0 ? Math.min(BARRIER_MS.base + BARRIER_MS.perQueued * depth, BARRIER_MS.max) : BARRIER_MS.base;
+    try { return await this.o.rpc<T>(method, args, ms); } catch (error) {
+      if ((error as Error | null)?.message === 'timeout') this.waitForChild();
+      throw error;
+    }
   }
 
   /**
@@ -274,7 +332,9 @@ export class Reconciler {
     if (this.debounce) clearTimeout(this.debounce);
     if (this.retry) clearTimeout(this.retry);
     if (this.firstCheck) clearTimeout(this.firstCheck);
-    this.nightly = this.debounce = this.retry = this.firstCheck = null;
+    if (this.childWait) clearTimeout(this.childWait);
+    this.nightly = this.debounce = this.retry = this.firstCheck = this.childWait = null;
+    for (const wake of this.waiting.splice(0)) wake(); // a pass waiting for the child ends as stopped
   }
 
   private readonly read: ReadSource['read'] = (fn) => (this.stopped ? Promise.reject(new Error('reconciler stopped')) : this.o.reads.read(fn));
@@ -290,7 +350,7 @@ export class Reconciler {
     } catch { /* the next tick tries again */ }
   }
 
-  private async pass(kind: 'full' | 'dirty', only?: string[], resume = false): Promise<PassRecord> {
+  private async pass(kind: 'full' | 'dirty', only?: string[], resume = false, fromDirty = false): Promise<PassRecord> {
     const startedAt = new Date().toISOString();
     const rec: PassRecord = { id: `pass-${startedAt.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind, started_at: startedAt, finished_at: startedAt, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0 };
     let verified = true;
@@ -314,9 +374,12 @@ export class Reconciler {
     let basis: string | null = null;
     if (resumable) this.progressBasis = null;
     try {
+      if (await this.untilChildWait() && this.stopped) throw new Error('reconciler stopped');
+      if (fromDirty) only = this.takeDirty();
       await this.o.follower?.settle();
-      const barrier = await this.o.rpc<StateReply>('state', {}, 30_000);
-      const plan = await this.o.rpc<SeedPlan>('seedPlan', {}, 30_000);
+      const barrier = await this.barrier<StateReply>('state');
+      this.childFailures = 0; // the child answered: the next wait starts at 1 s again
+      const plan = await this.barrier<SeedPlan>('seedPlan');
       if (resumable && this.o.basis) { try { basis = await this.o.basis(); } catch { basis = null; } } // silent-read-ok: no basis only means this pass leaves no verified point, so the close does not seal
       passStart = Date.now();
       let validAtStart = barrier.valid && (this.o.follower?.lastInvalidatedAt ?? 0) < passStart;
@@ -462,6 +525,7 @@ export class Reconciler {
         return rec;
       }
       repairFailed = true;
+      if (childGone(error)) this.waitForChild();
       // The child still holds what it was told is dirty; a later pass for these relations repairs it.
       for (const relation of only ?? []) this.dirty.add(relation);
       rec.error = `${(error as { code?: string }).code ?? (error instanceof Error ? error.name : 'failed')}: ${error instanceof Error ? error.message.slice(0, 200) : ''}`;
@@ -510,7 +574,7 @@ export class Reconciler {
   private async restore(kind: 'full' | 'dirty', passStart: number, verified: boolean, relations: string[]): Promise<boolean> {
     if ((this.o.follower?.lastInvalidatedAt ?? 0) >= passStart) return false;
     if (kind === 'full' ? !verified : relations.length === 0) return false;
-    try { await this.o.rpc('watermark', { valid: true, since: passStart, ...(kind === 'dirty' ? { relations } : {}) }, 30_000); return true; } catch { return false; } // silent-read-ok: no acknowledgement leaves the watermark invalid and hands no basis over
+    try { await this.barrier('watermark', { valid: true, since: passStart, ...(kind === 'dirty' ? { relations } : {}) }); return true; } catch (error) { if (childGone(error)) this.waitForChild(); return false; } // silent-read-ok: no acknowledgement leaves the watermark invalid and hands no basis over
   }
 
   /** The basis of the resumable full pass in progress, or of one stopped whose resume point was kept; null otherwise. */
