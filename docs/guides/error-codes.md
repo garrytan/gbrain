@@ -24,7 +24,9 @@ Under contract v1 an `error` value never changes. Where a surface sends a legacy
 | `page_identity_changed` | `page_not_found` | No page with that slug exists in the selected source. |
 | `invalid_params` | `page_too_large_for_inline` | The whole page does not fit one result on this connection, so get_page did not return its body. |
 | `invalid_params` | `profile_entity_not_self` | remember with facet named an entity other than the caller's own profile, or came from a credential that has no profile; nothing was saved. |
-| `invalid_params` | `profile_facet_unknown` | remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, other); nothing was saved. |
+| `invalid_params` | `profile_facet_unknown` | remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, instruction, other); nothing was saved. |
+| `invalid_params` | `profile_flag_conflict` | profile import --from or profile export --for named a product whose format differs from the --format passed with it; nothing was read, sent or written. |
+| `invalid_params` | `profile_format_unknown` | profile import or export was given a --format, --from or --for value it does not know; nothing was read, sent or written. |
 | `invalid_params` | `profile_metric_reserved` | remember's claim_metric used the reserved profile. prefix, or was passed together with facet; nothing was saved. |
 | `invalid_params` | `result_too_large` | The tool's result is larger than this connection can carry in one response, so it was replaced by this error; nothing was cut. |
 | `invalid_params` | `revision_changed` | The page changed since the cursor or chunk id was issued, so that position no longer names the same text. |
@@ -664,6 +666,36 @@ More: [docs/guides/conversation-archive.md#privacy](../../docs/guides/conversati
 | Another conversation archive run holds this source, so this run read and wrote nothing. | A run decides each day from the archive ledger it read when it started, so two runs at once could publish older history over newer; runs on one source take turns on a database lease. | Wait for the other run to finish, then rerun gbrain transcripts archive run. Run: gbrain status --section locks --json | agent | `repeat the read that failed` | 1 | yes |
 
 More: [docs/guides/conversation-archive.md#openclaw](../../docs/guides/conversation-archive.md#openclaw)
+
+### at_risk_digest_stale
+
+<a id="at_risk_digest_stale"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The at_risk candidate cache is older than the newest household write and could not be rebuilt in this read, so the section said it was incomplete instead of showing a count. | A count from a cache that missed a write could hide a new record or show a changed one, so a stale cache is rebuilt before it is read, and never shown when that fails. | Call at_risk (gbrain at-risk), which reads every record in scope. Run: gbrain at-risk --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/household.md#at-risk-digest](../../docs/guides/household.md#at-risk-digest)
+
+### at_risk_digest_unverifiable
+
+<a id="at_risk_digest_unverifiable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| More records need the user than the at_risk section checks against their pages in one read, so it said it was incomplete instead of showing a count. | Every item the section counts is read again under the caller's own access first; a count it could not check is not shown. | Call at_risk (gbrain at-risk), which ranks every record in scope. Run: gbrain at-risk --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/household.md#at-risk-digest](../../docs/guides/household.md#at-risk-digest)
+
+### at_risk_read_failed
+
+<a id="at_risk_read_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| at_risk could not read every record in scope, so it returned state partial with no items and no counts instead of an all-clear. | An empty answer after a failed read would read as nothing needing the user; the answer says it is partial and names the call that reads again. | Call at_risk again (gbrain at-risk), or narrow it with kinds, team or source_id. Run: gbrain at-risk --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/household.md#at_risk_read_failed](../../docs/guides/household.md#at_risk_read_failed)
 
 ### atom_drain_incomplete
 
@@ -3503,6 +3535,36 @@ More: [docs/guides/household.md#household_reclassify](../../docs/guides/househol
 
 More: [docs/guides/household.md#household_scale](../../docs/guides/household.md#household_scale)
 
+### household_team_needs_members
+
+<a id="household_team_needs_members"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A team record was refused because the brain serves one person, so no team group can read it; nothing was written. | A team record is read by the owner and one access group; on a brain that serves one person there are no other readers, and an explicit access.serves one stays one person whatever members exist. | Run the read-only diagnosis (gbrain access serves), then ask the brain owner to take the step the refusal names: gbrain access serves several --members <id,...> when the brain is set to one person, or gbrain access member add <id> --groups <team> when it has fewer than two members. Run: gbrain access serves | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/household.md#household_team_needs_members](../../docs/guides/household.md#household_team_needs_members)
+
+### household_team_not_member
+
+<a id="household_team_not_member"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A team record write was refused because the connection is not in the team's group and is not the brain owner; nothing was written. | Only a team's members and the brain owner write its records, so one team cannot place records in another team's folder or readers. | Ask the brain owner to add you to the team (gbrain access group add <team> --members <your member id>), or write a home record instead. Run: gbrain whoami --json | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/household.md#household_team_not_member](../../docs/guides/household.md#household_team_not_member)
+
+### household_team_unknown
+
+<a id="household_team_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A team record was refused because it names no team, or a team that is not an access group on this brain; nothing was written. | A team record's readers are the owner and the team's group; a group that does not exist would leave the record readable by the owner alone, or by a group created later for someone else. | Name an existing group (gbrain access group list), or ask the brain owner to create it with gbrain access group add <team> --members <id,...>. Run: gbrain access group list --json | host_admin | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/household.md#household_team_unknown](../../docs/guides/household.md#household_team_unknown)
+
 ### household_transition
 
 <a id="household_transition"></a>
@@ -3862,6 +3924,16 @@ More: [docs/guides/repair.md#known-as-of-unproven](../../docs/guides/repair.md#k
 Reasons: `file_differs`, `label_line`.
 
 More: [docs/guides/write-refusals.md#label_edit_refused](../../docs/guides/write-refusals.md#label_edit_refused)
+
+### ledger_action_not_found
+
+<a id="ledger_action_not_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| get_action found no action with that action_id or request_id that this caller can read; nothing was written. | A missing action and one the caller may not read answer the same, so no caller learns whether another member's action exists. | Pass the action_id log_action or policy_reserve returned, or the request_id you sent with it; list what you can read with ledger_entries. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/action-ledger.md#ledger_action_not_found](../../docs/guides/action-ledger.md#ledger_action_not_found)
 
 ### ledger_busy
 
@@ -5141,9 +5213,29 @@ More: [docs/guides/profile.md#who-a-profile-belongs-to](../../docs/guides/profil
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, other); nothing was saved. | Profile facts are typed by a fixed facet list so every connected agent reads the same profile shape; an unlisted facet would be a facet no reader knows. | Pass one of the listed facets (size takes an item, e.g. size.shoe), or "other", or omit facet to save an ordinary fact. | agent | `repeat the read that failed` | 2 | no |
+| remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, instruction, other); nothing was saved. | Profile facts are typed by a fixed facet list so every connected agent reads the same profile shape; an unlisted facet would be a facet no reader knows. | Pass one of the listed facets (size takes an item, e.g. size.shoe), or "other", or omit facet to save an ordinary fact. | agent | `repeat the read that failed` | 2 | no |
 
 More: [docs/guides/profile.md#facets](../../docs/guides/profile.md#facets)
+
+### profile_flag_conflict
+
+<a id="profile_flag_conflict"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| profile import --from or profile export --for named a product whose format differs from the --format passed with it; nothing was read, sent or written. | A preset sets the format the product actually gives or takes (ChatGPT memories, custom instructions, a Claude export, a Muse Memory.md), so a second, different format would make the preview hash and the provenance name the wrong one. | Drop --format to use the format the product gives or takes, or drop --from/--for and keep --format. | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/profile.md#presets](../../docs/guides/profile.md#presets)
+
+### profile_format_unknown
+
+<a id="profile_format_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| profile import or export was given a --format, --from or --for value it does not know; nothing was read, sent or written. | Each format is a parser or renderer with fixed rules (headings, dates, box limits), so an unknown name would guess at the input or the destination. | Pass one of the values the refusal lists (gbrain profile import --help and gbrain profile export --help list them too). | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/profile.md#presets](../../docs/guides/profile.md#presets)
 
 ### profile_incompatible
 
