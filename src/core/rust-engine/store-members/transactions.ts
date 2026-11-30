@@ -186,6 +186,8 @@ function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: Held
     snapshotTo: refuseSeed('snapshotTo'), snapshotCancel: () => { throw capabilityMissing('transactions', 'snapshotCancel'); },
     // The restore census and quarantine run on the restored store's own handle (gbrain backup restore), never inside a transaction.
     restoreCensus: refuseSeed('restoreCensus'), restoreQuarantine: refuseSeed('restoreQuarantine'),
+    // The engine swap fences the store from the shadow child's own handle, never inside a transaction.
+    swapFence: refuseSeed('swapFence'),
   };
   return Object.create(parent, {
     _txScope: { value: scope, writable: false, enumerable: false },

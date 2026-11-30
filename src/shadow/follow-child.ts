@@ -35,7 +35,9 @@ import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
 /** The store calls the follower makes; RustStore has them all. */
-export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan'>;
+export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan'>
+  // The engine swap's store fence (docs/guides/engine-swap.md#write-fence); a store without it refuses the call.
+  & Partial<Pick<RustStore, 'swapFence'>>;
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -615,6 +617,10 @@ export class FollowChild {
         return file.probe;
       }
       case 'probeReset': file.probe = NOT_RUN_PROBE; return file.probe;
+      // The engine swap's store fence (rust/docs/store/swap-fence.md): installed before the authority switch, accepted after the route probe passes.
+      case 'swapFence':
+        if (!store.swapFence) throw new Error('this Rust store has no swap fence');
+        return store.swapFence(a.op as 'install' | 'accept' | 'read', a.runId as string | undefined);
       case 'watermark': {
         this.readForeign();
         this.restore(a.since as number, a.relations as string[] | undefined);

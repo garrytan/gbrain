@@ -282,6 +282,8 @@ export const PAGES_MEMBERS = {
   readStoredSlugSpellings: 'pages',
   advanceSyncCheckpoint: 'sources',
   readSourceState: 'sources',
+  readFreshContentDatabase: 'sources',
+  readContentSetupSource: 'sources',
   readAdmissionSource: 'sources',
   attachSourcePath: 'sources',
   sharedSkillPackTablePresent: 'sources',
