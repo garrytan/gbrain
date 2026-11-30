@@ -303,8 +303,11 @@ Nothing yet.
    proxy never retries but meters each retried request". NeMo Gym's client and Auto-Ontology's own model calls still
    resend failed requests (their retry counts are fixed in NVIDIA's code), and the proxy meters every resent request.
    For particle-1, the proxy now refuses a request whose body is byte-identical to one still in flight, or to one that
-   failed in a way not proven to happen before sending (HTTP 409, `mpw_particle_resend_refused`, nothing sent), so a
-   particle-1 request that may have been billed is never sent twice. Gym runs with `NEMO_GYM_MAX_ROLLOUT_ATTEMPTS=1`.
+   failed in a way not proven to happen before sending, or to one whose answer arrived after the client had given up
+   (HTTP 409, `mpw_particle_resend_refused`, nothing sent), so within one run a particle-1 request that may have been
+   billed is never sent twice. The proxy remembers bodies only while it runs, so a particle-1 resume or rerun happens
+   only inside a granted paid window, and never on a question whose earlier attempt may have been billed. Gym runs
+   with `NEMO_GYM_MAX_ROLLOUT_ATTEMPTS=1`.
 3. **Retry in NVIDIA's arms.** C1 and AO follow the same named rule as the agent arms: a question whose first attempt
    failed in transport or in the harness runs once more as a second Gym run on just those questions (attempt 2), except
    on particle-1. Each run of NVIDIA's harness holds exactly the questions it was given (a task-id list, joined to
@@ -332,9 +335,12 @@ Nothing yet.
    rerun once the database is back.
 9. **Paid windows, resumes and budget stops.** Both runners refuse a paid run without the granted paid window. The agent
    runner resumes only the same cell (dataset, arm, model, evidence condition, seed, task selection and settings),
-   continues attempt numbers from earlier attempts, and records a gbrain unit that was running when the run paused on a
-   budget refusal as budget-refused; its receipt is publishable only when every planned unit finished. A run of
-   NVIDIA's arms in which the proxy refused any request on the budget is not scored and is rerun into a fresh output.
+   continues attempt numbers from earlier attempts, records a gbrain unit that was running when the run paused on a
+   budget refusal as budget-refused, and drops a particle-1 unit whose refused attempt was billed for a turn instead of
+   asking again; its receipt is publishable only when every planned unit finished. A run of NVIDIA's arms in which the
+   proxy refused any request on the budget is not scored. For Opus and Sol it is rerun into a fresh output; a
+   particle-1 cell stays paused for the experiment's owner to decide, and any rerun covers only questions with no
+   particle-1 request in its log.
 10. **Auto-Ontology as shipped.** Its rows carry the label `as-shipped` and stay out of every analysis set, health gate
    and contrast; they are reported in their own descriptive table.
 

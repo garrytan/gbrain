@@ -477,6 +477,25 @@ describe('particle resend guard (ruling A on #674)', () => {
     expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(2);
   });
 
+  test('a 200 the client already gave up on still holds the body, so the client\'s retry is never sent', async () => {
+    const c = await cell();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    c.stub.respond('particle.chat', async () => { await gate; return undefined; });
+    const abort = new AbortController();
+    const gaveUp = post(c, '/chat/completions', ask('q7'), abort.signal).catch(() => null);
+    await Bun.sleep(100);
+    abort.abort();
+    await gaveUp;
+    await Bun.sleep(50);
+    release();
+    for (let i = 0; i < 50 && c.stub.hits.byPath['/particle/v1/chat/completions'] !== 1; i++) await Bun.sleep(20);
+    await Bun.sleep(200);
+    const retry = await post(c, '/chat/completions', ask('q7'));
+    expect(retry.status).toBe(409);
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+  });
+
   test('a send proven never to leave (unreachable upstream) releases the body, so it may go again', async () => {
     const port = await deadPort();
     const c = await cell({ stubbed: false, upstreams: { particle: 'http://127.0.0.1:' + port } });

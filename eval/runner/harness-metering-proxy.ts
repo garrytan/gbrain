@@ -43,7 +43,8 @@
  * it succeeds: an identical body that arrives while the first is in flight, or
  * after it failed in any way not proven to happen before sending (an upstream
  * 4xx or 5xx, `mpw_proxy_upstream_lost`, a stream that broke), is answered 409
- * `mpw_particle_resend_refused` and nothing is sent (ruling A on #674; #287,
+ * `mpw_particle_resend_refused` and nothing is sent (a 200 the client had already given up on counts as such a
+ * failure, since the client's own retry would otherwise go out once the first request finished) (ruling A on #674; #287,
  * #293). A body whose send was proven never to leave (`mpw_proxy_upstream_unreachable`)
  * is released, so that one may go again.
  *
@@ -520,7 +521,7 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
         const message = `metering proxy lost the ${provider} response: ${(error as Error).message}`;
         return finish(provider === 'particle' ? errorResponse(504, 'mpw_proxy_upstream_lost', message) : errorResponse(502, 'mpw_proxy_upstream_unreachable', message), { ...settle(null, upstream.status, message), error: message });
       }
-      settleHeld(upstream.ok ? 'ok' : 'failed');
+      settleHeld(upstream.ok && !req.signal.aborted ? 'ok' : 'failed');
       let parsed: unknown = null;
       try { parsed = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
       const { cost, error } = priced(() => (price && parsed !== null ? usageCost(price, parsed) : null));
@@ -542,7 +543,7 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
         const text = await new Response(toMeter).text();
         const { cost, error } = priced(() => (price ? streamUsageCost(price, text) : null));
         patch = { ...settle(cost, status, error), ...responseFields(provider, streamResponse(text)), ...(error ? { error } : {}) };
-        settleHeld(status >= 200 && status < 300 ? 'ok' : 'failed');
+        settleHeld(status >= 200 && status < 300 && !req.signal.aborted ? 'ok' : 'failed');
       } catch (error) {
         settleHeld('failed');
         const message = `stream from ${provider} ended early: ${(error as Error).message}`;

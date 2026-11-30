@@ -710,7 +710,10 @@ function readJsonFile(path: string, code: StatsErrorCode, fix: string): unknown 
   try { return JSON.parse(readFileSync(path, 'utf8')); } catch { throw new OsqlStatsError(code, path + ' is missing or not JSON', fix); }
 }
 
-/** `stats.ts manifest`: write the frozen manifest, and with --task-ids-dir each dataset's interim and remaining id lists. */
+/**
+ * `stats.ts manifest`: write the frozen manifest, and with --task-ids-dir each dataset's interim and remaining id lists,
+ * plus <dataset>.apart.txt for the questions reported apart (WWI's leaked questions), which run too but count in no contrast.
+ */
 export function manifestMain(argv: string[]): string {
   const tasksFiles: string[] = [];
   let cells: string | undefined, out: string | undefined, idsDir: string | undefined, seed = 1;
@@ -740,6 +743,9 @@ export function manifestMain(argv: string[]): string {
       writeFileSync(join(idsDir, d + '.interim.txt'), m.interim[d]!.join('\n') + '\n');
       writeFileSync(join(idsDir, d + '.rest.txt'), ids.filter(id => !first.has(id)).join('\n') + '\n');
     }
+    const apart = new Map<string, string[]>();
+    for (const t of tasks) if (!pooled({ dataset: t.dataset, task_id: t.id })) apart.set(t.dataset, [...(apart.get(t.dataset) ?? []), t.id]);
+    for (const [d, ids] of apart) writeFileSync(join(idsDir, d + '.apart.txt'), [...new Set(ids)].sort().join('\n') + '\n');
   }
   return 'manifest ' + out + ' sha256 ' + manifestSha256(m) + ': ' + Object.entries(m.datasets).map(([d, ids]) => d + ' ' + ids.length + ' planned, ' + m.interim[d]!.length + ' at the interim look').join('; ') + '\n';
 }

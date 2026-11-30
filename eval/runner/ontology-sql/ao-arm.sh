@@ -52,7 +52,8 @@
 #      stored bodies and stats to <output>/proxy, and <output>/spend.json (spend.ts; the ontology build's log lines
 #      named) on every exit once the proxy has started. A run in which the proxy refused a request on the budget
 #      writes predictions.paused.jsonl instead, skips the retry, and exits 3: rerun the cell into a fresh output
-#      after the cap is extended.
+#      after the cap is extended, except on particle-1, whose paused cell stays paused for the Captain to decide (a
+#      rerun would resend requests Particle may already have billed).
 #
 # VM egress allowlist (everything else, NVIDIA's gateways above all, should be blocked):
 #   proxy upstreams, reached only by the proxy process: api.anthropic.com, api.openai.com, api.particle.ai,
@@ -377,7 +378,11 @@ printf '{"arm":"%s","dataset":"%s","model":"%s","mode":"%s","evidence_condition"
   "$arm" "$dataset" "$model" "$mode" "$evidence" "$run_id" "$paid_window" "$(wc -l < "$selected")" "$retried" "$build_lines" "$paused" \
   "$AOE_PIN" "$AO_PIN" "$GYM_PIN" "$(git -C "$REPO" rev-parse HEAD)" > "$output/run.json"
 if [[ "$paused" == true ]]; then
-  echo "PAUSED AO_ARM_BUDGET: the metering proxy refused $refused request(s) on the budget, so answers after the cap may be degraded or missing; rows are in $final, not predictions.jsonl. Fix: ask for a cap extension, then rerun this cell into a fresh --output" >&2
+  if [[ "$model" == particle:* ]]; then
+    echo "PAUSED AO_ARM_BUDGET: the metering proxy refused $refused request(s) on the budget, so answers after the cap may be degraded or missing; rows are in $final, not predictions.jsonl. This is a particle-1 cell: a rerun would send again requests Particle may already have billed, so it stays paused. Fix: report it to the Captain, who decides; a rerun, if granted, runs inside a paid window and only on questions with no particle request in $request_log, passed with --task-ids" >&2
+  else
+    echo "PAUSED AO_ARM_BUDGET: the metering proxy refused $refused request(s) on the budget, so answers after the cap may be degraded or missing; rows are in $final, not predictions.jsonl. Fix: ask for a cap extension, then rerun this cell into a fresh --output" >&2
+  fi
   exit 3
 fi
 echo "ao-arm: $arm $dataset $model done; predictions in $output/predictions.jsonl"

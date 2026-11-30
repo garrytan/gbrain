@@ -394,13 +394,14 @@ describe('manifest CLI and the interim look through it', () => {
   test('stats.ts manifest writes the manifest and per-dataset id lists, and --interim reads through it', () => {
     const dir = mkdtempSync(join(tmpdir(), 'osql-manifest-'));
     const rows = campaign();
-    writeFileSync(join(dir, 'tasks.jsonl'), tasksOf(rows).map(t => JSON.stringify(t)).join('\n') + '\n');
+    writeFileSync(join(dir, 'tasks.jsonl'), [...tasksOf(rows), { id: 'wwi-18', dataset: 'wwi' }].map(t => JSON.stringify(t)).join('\n') + '\n');
     writeFileSync(join(dir, 'cells.json'), JSON.stringify(CELLS));
     const env = { PATH: process.env.PATH ?? '' };
     const made = spawnSync('bun', ['eval/runner/ontology-sql/stats.ts', 'manifest', '--tasks', join(dir, 'tasks.jsonl'), '--cells', join(dir, 'cells.json'), '--out', join(dir, 'manifest.json'), '--seed', '7', '--task-ids-dir', join(dir, 'ids')], { encoding: 'utf8', env });
     expect(made.status).toBe(0);
     const m = parseManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')));
     expect(m).toEqual(buildManifest(tasksOf(rows), CELLS, 7));
+    expect(readFileSync(join(dir, 'ids', 'wwi.apart.txt'), 'utf8')).toBe('wwi-18\n');
     const interimIds = readFileSync(join(dir, 'ids', 'wwi.interim.txt'), 'utf8').trim().split('\n');
     const restIds = readFileSync(join(dir, 'ids', 'wwi.rest.txt'), 'utf8').trim().split('\n');
     expect(interimIds).toEqual(m.interim.wwi);
