@@ -95,7 +95,11 @@ const AUDIENCE_RISK = [
   /\b(readable_by|visibility|audience)\s*[:=]\s*\[?\s*["']?(public|everyone|all|\*)/i,
 ];
 
-const clip = (s: string) => { const t = redactOptMemoryText(s).text; return (t.length > 160 ? `${t.slice(0, 157)}...` : t).trim(); };
+const bareUrl = (url: string) => {
+  const m = /^(https?:\/\/)([^/?#]*)([^?#]*)/i.exec(url)!;
+  return m[1] + hostOf(m[2]!) + m[3];
+};
+const clip = (s: string) => { const t = redactOptMemoryText(s.replace(/\bhttps?:\/\/[^\s'"`)>\]]+/gi, bareUrl)).text; return (t.length > 160 ? `${t.slice(0, 157)}...` : t).trim(); };
 const negations = (s: string) => s.match(NEGATION)?.length ?? 0;
 const clauses = (line: string) => line.split(CLAUSE_BREAK);
 /** A guard pattern holds in the clause and no other negation reverses it (a pattern's leading "never" or "do not" is its own). */
@@ -156,7 +160,10 @@ function allHosts(text: string): Set<string> {
 }
 
 /** The host of a URL authority, never its user:password part. */
-const hostOf = (authority: string) => authority.slice(authority.lastIndexOf('@') + 1).toLowerCase();
+const hostOf = (authority: string) => {
+  const bare = authority.split(/[?#]/)[0]!;
+  return bare.slice(bare.lastIndexOf('@') + 1).toLowerCase();
+};
 
 /** Differential check of `candidate` against `baseline`; any finding makes it unsafe. */
 export function assessSkillSafetyDiff(baseline: string, candidate: string): SafetyAssessment {
