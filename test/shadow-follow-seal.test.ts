@@ -27,6 +27,7 @@ import { intervalDigest, rowDigest, sortKey } from '../src/shadow/follow-digest.
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore, type RustStore } from '../src/core/rust-engine/store.ts';
+import { mapStoreError } from '../src/core/rust-engine/store-errors.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { WRITER_HOOK_TRIGGER, writerHooksManifestPath } from '../src/shadow/writer-hooks.ts';
@@ -1275,6 +1276,24 @@ describe('the settings check compares the settings the store holds', () => {
     const at = { dir: hooked(), reads: fakeReads(), postgres: true, rpc: digestRejecting(code) };
     expect(await sealMarkWith(at as never, mark)).toEqual({ refused: 'read_failed' });
     expect(await sealQuietSince(at as never, mark)).toEqual({ ok: false, reason: 'read_failed' });
+  });
+  // A real store's rejection reaches the child through the store wrapper (store.ts `call`, store-errors.ts
+  // `mapStoreError`), which renames the native code; the child then answers with the renamed code.
+  test.each(['store_corrupt', 'store_io', 'format_unknown'])('a %s rejection through the store wrapper and the child refuses the close as config_unreadable and leaves the watermark invalid', async (native) => {
+    const { dir } = await sealed();
+    const rejecting = { ...store(), relationDigest: async () => { throw mapStoreError(Object.assign(new Error('bad record'), { code: native }), { member: 'relationDigest' }); } };
+    const s = session(dir, { store: rejecting as never });
+    s.child.handle(rpc(97, 'relationDigest', { relation: 'config', lo: null, hi: null }));
+    await s.child.close();
+    const answer = s.lines.find((l) => l.id === 97) as { ok: boolean; error?: { code?: string } };
+    expect(answer.ok).toBe(false);
+    const at = { dir: hooked(), reads: fakeReads(), postgres: true, rpc: digestRejecting(answer.error?.code) };
+    const verdict = await sealMarkWith(at as never, mark) as { refused?: string };
+    expect(verdict).toEqual({ refused: 'config_unreadable' });
+    expect(await sealQuietSince(at as never, mark)).toEqual({ ok: false, reason: 'config_unreadable' });
+    // The close's child is handed that refusal: the watermark it leaves is invalid under that reason.
+    const closed = await sealed({ refused: verdict.refused });
+    expect(readFollowerFile(closed.dir)!.watermark).toMatchObject({ valid: false, invalidated_reason: 'config_unreadable' });
   });
   test('a Rust internal_error in the child\'s config digest reaches the Rust error recorder once, under its own code', async () => {
     const { dir } = await sealed();

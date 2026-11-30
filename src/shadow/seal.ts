@@ -374,11 +374,13 @@ const copyConfigDigest = async (d: Pick<SealDeps, 'rpc'>): Promise<CopyConfig> =
 });
 
 /**
- * The codes a Rust store rejects a read with when it cannot read its own records (rust/README.md "Error codes";
- * store-errors.ts) or panics in it. A child that does not answer (`timeout`, `child_unavailable`) or refuses for another
- * reason (`not_owner`, `not_seeded`) is not one: that stays `read_failed`.
+ * The codes a Rust store rejects a read with when it cannot read its own records, or panics in it: the store wrapper's
+ * `rust_store_unreadable` (store-errors.ts `mapStoreError`, the code a real store's `format_unknown`, `store_corrupt`
+ * and `store_io` reach the child as), those native codes themselves (rust/README.md "Error codes"), and
+ * `internal_error`. A child that does not answer (`timeout`, `child_unavailable`) or refuses for another reason
+ * (`not_owner`, `not_seeded`) is not one: that stays `read_failed`.
  */
-const STORE_REJECTIONS: ReadonlySet<string> = new Set(['format_unknown', 'store_corrupt', 'store_io', 'internal_error']);
+const STORE_REJECTIONS: ReadonlySet<string> = new Set(['rust_store_unreadable', 'format_unknown', 'store_corrupt', 'store_io', 'internal_error']);
 const storeRead = <T>(read: Promise<T>): Promise<T> => read.catch((error: unknown) => {
   const code = (error as { code?: unknown } | null)?.code;
   throw typeof code === 'string' && STORE_REJECTIONS.has(code) ? Object.assign(new Error('the store rejected its config read'), { code: CONFIG_UNREADABLE }) : error;
