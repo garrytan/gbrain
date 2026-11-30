@@ -84,10 +84,13 @@ rollback, and a savepoint rollback sets the thirteen back to what they were when
   set, with `invalid_argument`, and the context is unchanged:
   - a tier or promotion name that is no tier (PGLite accepts it in `set_config`, raises `22023` in the stamp
     trigger, and ranks it 0 in the fence read);
-  - a `write_origin` or a `write_sources` that is not JSON (PGLite raises at the trigger's `::jsonb` cast);
+  - a `write_origin` that is not JSON (PGLite raises at the trigger's `::jsonb` cast);
   - a setting name outside the thirteen (the engine routes no other name here);
   - lists of different lengths.
   TypeScript sets none of these.
+- A `write_sources` that is not JSON is kept as set, as `set_config` keeps it. A guarded write on a managed brain
+  then reads it as no source and refuses `managed_writer_guard` (`allowed: []`) and writes nothing, where PGLite's
+  trigger raises `22P02` at its `::jsonb` cast (`write_scope.rs`). No gbrain caller sets such text.
 - A `write_request` that is not a UUID is kept as set, as `set_config` keeps it. A page, page version, fact, take or
   timeline write then refuses with `invalid_argument` and writes nothing, as PGLite's attribution triggers raise at
   their `::uuid` cast on those tables (`WriteAttribution::refuse_request_not_uuid`).
