@@ -6843,6 +6843,16 @@ More: [docs/guides/shared-brain-skills.md#migrate-an-existing-brain](../../docs/
 |---|---|---|---|---|---|---|
 | The server does not expose the shared-skills protocol. | A capability this request needs is not configured or not reachable on this brain. | A required capability is not available on this brain. Run `gbrain doctor --json` to see what is missing. | agent | `gbrain doctor --json` | 1 | no |
 
+### skill_activate_conflict
+
+<a id="skill_activate_conflict"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The destination already holds that skill, or the live skill changed after the draft was made, so nothing was replaced. | The request itself was wrong or no longer matches the brain; nothing was changed. | Save the draft under another name (change name: in its SKILL.md); replacing a live skill comes with gbrain skills evolve in a later release. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_activate_conflict](../../docs/guides/skill-development.md#skill_activate_conflict)
+
 ### skill_asset_not_found
 
 <a id="skill_asset_not_found"></a>
@@ -6897,6 +6907,26 @@ More: [docs/guides/skill-resolver.md#skill_catalog_too_large](../../docs/guides/
 
 More: [docs/guides/skill-resolver.md#skill_catalog_unknown](../../docs/guides/skill-resolver.md#skill_catalog_unknown)
 
+### skill_check_failed
+
+<a id="skill_check_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The skill check found an error (missing SKILL.md, bad frontmatter, a placeholder, a size limit, a symlink or a secret), so the skill was not put live. | A skill loads into every session of the harness, so a broken one or one holding a secret is stopped before it goes live. | Fix what gbrain skills check <draft> --json lists under lint and privacy, then check again. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_check_failed](../../docs/guides/skill-development.md#skill_check_failed)
+
+### skill_draft_exists
+
+<a id="skill_draft_exists"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A draft with that name already exists, or the name is not valid; nothing was written. | The request itself was wrong or no longer matches the brain; nothing was changed. | Edit the existing draft, remove it, or pick a lowercase name with digits and dashes. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_draft_exists](../../docs/guides/skill-development.md#skill_draft_exists)
+
 ### skill_index_incompatible
 
 <a id="skill_index_incompatible"></a>
@@ -6936,6 +6966,16 @@ More: [docs/guides/skill-resolver.md#skill_index_missing](../../docs/guides/skil
 | The catalog was removed while a build ran, so the build published nothing (a remove always wins). | The request itself was wrong or no longer matches the brain; nothing was changed. | Run the build again if the catalog should exist. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-resolver.md#skill_index_removed](../../docs/guides/skill-resolver.md#skill_index_removed)
+
+### skill_managed_readonly
+
+<a id="skill_managed_readonly"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The target folder belongs to a plugin, marketplace or package, or is not writable by you; gbrain never writes there. | The request itself was wrong or no longer matches the brain; nothing was changed. | Save into a skills folder you own (--skills-dir). | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_managed_readonly](../../docs/guides/skill-development.md#skill_managed_readonly)
 
 ### skill_not_found
 
@@ -7272,6 +7312,16 @@ More: [docs/guides/skillpacks-as-scaffolding.md#updating-installed-skills](../..
 | Another gbrain skillpack command holds this workspace's writer lock (.gbrain-skillpack.lock). | One writer per skills root keeps an update and a restore from interleaving. Side effects: nothing was written. A lock left by a crash is reclaimed after 10 minutes. | Wait for the other command to finish and run this one again. Run: gbrain skillpack restore --list --json | agent | `repeat the read that failed` | 2 | yes |
 
 More: [docs/guides/skillpacks-as-scaffolding.md#updating-installed-skills](../../docs/guides/skillpacks-as-scaffolding.md#updating-installed-skills)
+
+### skills_subcommand_unavailable
+
+<a id="skills_subcommand_unavailable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The gbrain skills subcommand is planned but not in this release; nothing ran. | The request itself was wrong or no longer matches the brain; nothing was changed. | Upgrade gbrain (gbrain upgrade), then check gbrain skills --help. | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/skill-development.md#skills_subcommand_unavailable](../../docs/guides/skill-development.md#skills_subcommand_unavailable)
 
 ### slug_page_mismatch
 
