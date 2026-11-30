@@ -76,11 +76,15 @@ export interface StoreGuard {
 /**
  * The admission of one child, for all of its opens. The first admission fixes the seed id; a later one (a takeover after the owner
  * went away) that finds another seed releases the lock and refuses with `seed_changed`, so a child never opens a store under a seed
- * it did not start with. A busy lock is retried every `pollMs` for up to `waitMs`, then refused (`store_admission_busy`).
+ * it did not start with. With `expectSeedId` (the seed the child read before it opened, null when it read none), the first
+ * admission is held to that seed the same way. A busy lock is retried every `pollMs` for up to `waitMs`, then refused (`store_admission_busy`).
  */
-export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; now?: () => number } = {}): StoreGuard {
+export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; now?: () => number; expectSeedId?: string | null } = {}): StoreGuard {
   const now = o.now ?? Date.now;
   let seedId: string | null = null;
+  // The seed the child read before its first open (its evidence epoch names it): when given, the first admission must find that
+  // seed too, or a reseed that finished in between would be admitted while the child's evidence names the old one.
+  const expected = o.expectSeedId;
   let changed = false;
   /** One try: the admission, or null while the lock is held by someone else. Any other refusal is thrown. */
   const attempt = (): StoreAdmission | null => {
@@ -95,7 +99,8 @@ export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; n
       for (;;) {
         const admitted = attempt();
         if (admitted) {
-          if (seedId !== null && admitted.seedId !== seedId) {
+          const want = seedId ?? expected;
+          if (want !== undefined && admitted.seedId !== want) {
             admitted.release();
             changed = true;
             throw refused('seed_changed', 'the seed changed since this child opened its store');

@@ -35,7 +35,7 @@ import { createWriteComparer } from './write-compare-child.ts';
 import { droppedWeight, readOwed, sampleQualifyingWeight, sampleWeight, WriteTally, type OwedRecord } from './write-compare.ts';
 import { appendRecall, IntervalGate, recallEligible, RECALL_INTERVAL_MS, scoreRecall, type RankedKey } from './recall.ts';
 import { isShadowReadMember, SHADOW_READ_MEMBERS, type ShadowReadMember } from './reads.ts';
-import { readSeedRecord } from './seed.ts';
+import { readSeedRecord, type SeedRecord } from './seed.ts';
 import { shadowStatePath } from './state.ts';
 
 export const SHADOW_CHILD_CALL_TIMEOUT_MS = 10_000;
@@ -222,7 +222,7 @@ interface OpenedStore {
 /** Opens the Rust store for the child; a failure leaves no engine and names the reason, it never throws. */
 async function openRustStore(
   shadowDir: string, deps: ShadowChildDeps, load: Awaited<ReturnType<RustEngineAddonLoaderFn>>,
-  deleted: () => boolean, recordRustError: (where: string, error: unknown) => void,
+  deleted: () => boolean, recordRustError: (where: string, error: unknown) => void, startSeedId: string | null,
 ): Promise<OpenedStore> {
   const never = (): boolean => false;
   if (!load.ok) return { engine: null, unavailable: { outcome: 'addon_unavailable', reason: `${load.code}:${load.reason}` }, openTimedOut: false, seedChanged: never };
@@ -230,7 +230,8 @@ async function openRustStore(
   let engine: ShadowEngine | null = null;
   let openTimedOut = false;
   // Every open that can take ownership, this first one and a takeover later, runs under the store admission lock and the seed check.
-  const guard = storeGuard(shadowDir, { waitMs: deps.admissionWaitMs, pollMs: deps.admissionPollMs });
+  // The first one must find the seed the child read before it opened, the seed its evidence epoch names.
+  const guard = storeGuard(shadowDir, { waitMs: deps.admissionWaitMs, pollMs: deps.admissionPollMs, expectSeedId: startSeedId });
   try {
     const open = deps.openEngine ?? ((addon, store, admit) => openRustEngine({ addon, databasePath: store, admit }) as unknown as ShadowEngine);
     const storePath = join(shadowDir, 'store');
@@ -288,11 +289,10 @@ function createWedgeWatch(pending: () => Promise<unknown>, track: (chain: Promis
  */
 function childEpoch(
   shadowDir: string, deps: ShadowChildDeps, load: Awaited<ReturnType<RustEngineAddonLoaderFn>>,
-  deleted: () => boolean, isClient: () => boolean, now: () => number,
+  deleted: () => boolean, isClient: () => boolean, now: () => number, seed: SeedRecord | null,
 ): () => EpochManifest | null {
   let epoch: EpochManifest | null = null;
   let epochTried = false;
-  const seed = readSeedRecord(shadowDir);
   return () => {
     if (isClient()) return null;
     if (!epochTried) {
@@ -340,10 +340,12 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const hadState = existsSync(shadowStatePath(shadowDir));
   const deleted = (): boolean => !existsSync(shadowDir) || (hadState && !existsSync(shadowStatePath(shadowDir)));
   const isClient = (): boolean => (engine as { ownerRole?: string | null } | null)?.ownerRole === 'client';
-  const epochNow = childEpoch(shadowDir, deps, load, deleted, isClient, now);
+  // Read once: the evidence epoch names this seed, and the store's first admission must find the same one.
+  const startSeed = readSeedRecord(shadowDir);
+  const epochNow = childEpoch(shadowDir, deps, load, deleted, isClient, now, startSeed);
   const curEpoch = (): string | null => epochNow()?.epoch_id ?? null;
   const recordRustError = internalErrorRecorder(shadowDir, () => epochNow()?.epoch_id ?? null, now);
-  const opened = await openRustStore(shadowDir, deps, load, deleted, recordRustError);
+  const opened = await openRustStore(shadowDir, deps, load, deleted, recordRustError, startSeed?.seed_id ?? null);
   engine = opened.engine;
   unavailable = opened.unavailable;
   openTimedOut = opened.openTimedOut;

@@ -207,31 +207,26 @@ describe('reseed exclusion: the lock and the held store (finding 2)', () => {
     });
   });
 
-  test('a second reseed started while the first holds the lock is refused; the first finishes alone', async () => {
+  test('a second reseed started while the first is between its two renames is refused; the first finishes alone', async () => {
     await inRig(async r => {
       const hash = await r.hash();
-      let second = -1;
-      r.crashAfter = null;
-      const outer = r.run;
-      // The second run starts while the first is between its two renames (the lock is held).
-      const orig = r.events;
-      Object.defineProperty(orig, 'push', {
-        value: (...items: string[]) => {
-          for (const i of items) if (i === 'after:store_moved' && second === -1) second = -2;
-          return Array.prototype.push.apply(orig, items);
-        },
-      });
-      const first = outer(['--yes', '--expect', hash]);
-      expect(await first, r.err.join('\n')).toBe(0);
+      const second: { code: number | null; err: string; events: string[] } = { code: null, err: '', events: [] };
+      r.between = async step => {
+        if (step !== 'store_moved' || second.code !== null) return;
+        second.code = -1; // the second run starts here, once, while the first holds the lock with the store path vacant
+        const errAt = r.err.length; const eventsAt = r.events.length;
+        second.code = await r.run(['--yes', '--expect', hash]);
+        second.err = r.err.slice(errAt).join('\n');
+        second.events = r.events.slice(eventsAt);
+      };
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(second.code).toBe(1);
+      expect(second.err).toContain('store_held');
+      expect(second.events).toContain('lock_refused');
+      expect(second.events.filter(e => ['lock', 'hold', 'stop', 'clear', 'seed', 'start'].includes(e))).toEqual([]); // the second run touched nothing
       expect(r.events.filter(e => e === 'lock')).toHaveLength(1);
-      // Now while a lock is held by an in-process taker, a run is refused (same code path as a concurrent process).
-      const done = takeDrillLockForDelete(r.dir)!;
-      r.err.length = 0;
-      writeSeedRecord(r.dir, seedRecord('old-seed')); // pretend the next brain state; the hash differs now, so ask for the plan first
-      const next = await r.hash();
-      expect(await r.run(['--yes', '--expect', next])).toBe(1);
-      expect(r.err.join('\n')).toContain('store_held');
-      done(false);
+      expect(retired(r)).toHaveLength(1);
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
     });
   });
 

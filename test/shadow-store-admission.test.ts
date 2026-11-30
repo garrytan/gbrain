@@ -222,6 +222,33 @@ describe('the shadow child opens the store only through admission', () => {
     await done;
   });
 
+  // Fails on the old code: the child read seed 'old' for its evidence epoch, a reseed finished before its first admission, and
+  // that admission took seed 'new' with no check, so the child heartbeat with evidence named for a seed the store no longer held.
+  test('a seed that changes between the child reading it and its first admission: refused with seed_changed, no heartbeat', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    let heartbeats = 0; let refusal: unknown = null;
+    const input = new PassThrough(); // left open: this is a child that is still running
+    const done = runShadowChild(dir, {
+      input, writeControl: () => { heartbeats++; }, ...BASE, heartbeatMs: 20,
+      openEngine: (_addon, _path, admit) => ({
+        async connect() {
+          writeSeedRecord(dir, seedRecord('new')); // the reseed finishes after the child read 'old', before the open is admitted
+          try { (await admit())(); refusal = 'none'; } catch (e) { refusal = (e as { code?: string }).code; throw e; }
+        },
+        async disconnect() {},
+      }) as never,
+    });
+    await waitUntil(() => refusal !== null);
+    expect(refusal).toBe('seed_changed');
+    await new Promise(resolve => setTimeout(resolve, 200)); // gstack-timing-ok: the contract is silence for several heartbeat periods, input still open
+    expect(heartbeats).toBe(0);
+    expect((await openOnce(dir)).opened).toBe(1); // the restarted child reads 'new' and opens under it
+    input.end();
+    await done;
+  });
+
   // Fails on the old code: a first open refused because a reseed had moved the store or its seed.json away left the child
   // heartbeating with no engine, so its watchdog never restarted it and it never opened the new seed.
   test.each([
