@@ -219,9 +219,9 @@ export async function scoreWithReruns(env: RecallEnv, event: ReadEvent, args: un
 /** The result of opening the Rust store: the engine, or why there is none (`unavailable`), and whether the open gave up waiting. */
 interface OpenedStore {
   engine: ShadowEngine | null; unavailable: Classification | null; openTimedOut: boolean;
-  /** True when the store admission refused the open (busy, seed changed, store or seed absent): this child then names no evidence epoch. */
+  /** True when the store admission refused the open (busy, seed changed, store or seed absent, store still locked): this child then names no evidence epoch. */
   refused: boolean;
-  /** True when the refusal was an absent store or seed with no reseed in progress: a seed that finishes later admits this child (`runShadowChild` asks again). */
+  /** True when the refusal was an absent store or seed, or a store still locked, with no reseed in progress: a seed that finishes later admits this child (`runShadowChild` asks again). */
   retryable: boolean;
   /** True once a takeover was refused because the seed changed since the first open: no later open can succeed in this child. */
   seedChanged: () => boolean;
@@ -271,12 +271,13 @@ async function openRustStore(
     // serving with no engine for good. A store or seed.json that is missing means the same only while a reseed is in progress
     // (its progress file exists): the new seed may be back for the next child. With no reseed the brain was never seeded, so
     // the child stays up with no engine, keeps heartbeating and answers `unavailable`, and asks again once a finished seed is there.
+    // A store still locked is asked again the same way: the seed writes seed.json before it closes its own handle on the store.
     const code = (error as { code?: unknown } | null)?.code;
-    const absent = code === 'store_absent' || code === 'seed_absent';
+    const notYet = code === 'store_absent' || code === 'seed_absent' || code === 'rust_store_locked';
     if (code === 'store_admission_busy' || code === 'seed_changed') openTimedOut = true;
-    else if (absent && existsSync(journalPath(shadowDir))) openTimedOut = true;
-    const refused = code === 'store_admission_busy' || code === 'seed_changed' || absent;
-    return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, refused, retryable: absent && !openTimedOut, seedChanged: guard.changed };
+    else if (notYet && existsSync(journalPath(shadowDir))) openTimedOut = true;
+    const refused = code === 'store_admission_busy' || code === 'seed_changed' || notYet;
+    return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, refused, retryable: notYet && !openTimedOut, seedChanged: guard.changed };
   }
 }
 

@@ -2515,7 +2515,8 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   never the owner of the store: it does not rewrite `follower.json`, take a seal or truncate the invalidation lines. A child started
   while the first seed is still running (no `seed.json` or no `store/`, and no reseed in progress) keeps heartbeating and asks the
   admission again on its heartbeat, at most once per beat; when the finished seed is there it opens the store, opens the evidence
-  epoch of that seed and starts its follower. The restore drill does not take this lock (the shadow keeps following while a drill runs).
+  epoch of that seed and starts its follower. A store still locked on that try (the seed writes `seed.json` before it closes its own
+  handle on the store) is asked again on a later beat the same way. The restore drill does not take this lock (the shadow keeps following while a drill runs).
   A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
   file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
   sides still stops the run (`retire_blocked`).

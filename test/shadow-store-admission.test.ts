@@ -455,6 +455,36 @@ describe('the shadow child opens the store only through admission', () => {
     input.end();
     await done;
   });
+
+  // The seed writes seed.json before it closes its own handle on the store, so the child's first try in that gap finds the store
+  // locked. The lock is the seed's, and it goes away: the child asks again on a later heartbeat instead of serving with no engine
+  // for good while its heartbeats keep the watchdog from restarting it.
+  test('a child whose first try after the first seed finds the store still locked by the seed opens it on a later heartbeat', async () => {
+    const dir = tmp();
+    writeShadowState(dir, { version: SHADOW_STATE_VERSION, enabled: true, started_at: 's1', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as ShadowState);
+    const counts = { tries: 0, opened: 0 };
+    const input = new PassThrough(); // left open: this is a child that is still running
+    const done = runShadowChild(dir, {
+      input, writeControl: () => undefined, ...BASE, heartbeatMs: 20,
+      openEngine: (_addon, _path, admit) => ({
+        async connect() {
+          const release = await admit();
+          try {
+            if (++counts.tries === 1) throw Object.assign(new Error('Another gbrain process or engine has this brain open'), { code: 'rust_store_locked' });
+            counts.opened++;
+          } finally { release(); }
+        },
+        async disconnect() {},
+      }) as never,
+    });
+    mkdirSync(join(dir, 'store')); // the first seed publishes its store, then seed.json, and still holds the store
+    writeSeedRecord(dir, seedRecord('first'));
+    await waitUntil(() => counts.opened === 1 && existsSync(join(dir, 'follower.json')) && existsSync(epochPath(dir)), 3_000);
+    expect(counts.tries).toBe(2);
+    expect(readEpochRaw(dir)?.inputs.seed_id).toBe('first');
+    input.end();
+    await done;
+  });
 });
 
 real('the shadow child with the real addon', () => {
