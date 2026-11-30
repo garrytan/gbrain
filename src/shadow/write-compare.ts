@@ -663,12 +663,13 @@ function retryLostFlush(): void {
   (lostFlushTimer as { unref?: () => void }).unref?.();
 }
 /**
- * The serving process's lost line for one sample it could not send (the write sampler's `lost`). As `recordLost`, except once the append has put the line in the file it is the sample's record: true even when the flush that follows fails,
+ * The serving process's lost line for `n` samples (one by default; a settle's batch) it could not send (the write sampler's `lost`). As `recordLost`, except once the append has put the line in the file it is the sample's record: true even when the flush that follows fails,
  * because the owner folds the line from the file either way, and handing the sample to another route (the next line's count, an owed record, a second append) would count it twice. The failed flush is retried until it takes; a machine
  * crash before then can drop the line (counted too low, never twice). False only when the append failed: the line is not in the file.
  */
-export function recordSampleLost(dir: string, epoch: string, reason: string): boolean {
-  try { appendLostLines(dir, epoch, reason, 1, ''); } catch { return false; } // silent-read-ok: false is the answer, never a pass: the sampler then owes the sample another way
+export function recordSampleLost(dir: string, epoch: string, reason: string, n = 1): boolean {
+  if (!Number.isInteger(n) || n < 1 || n > MAX_LOST_PER_RECORD) return false; // one append stands for exactly n samples (a settle's batch is at most MAX_DROPPED)
+  try { appendLostLines(dir, epoch, reason, n, ''); } catch { return false; } // silent-read-ok: false is the answer, never a pass: the sampler then owes the sample another way
   try { flushLostFile(dir); } catch { unflushedLost.add(dir); retryLostFlush(); } // silent-read-ok: the line is in the file and is retried for durability; it is never written twice
   return true;
 }

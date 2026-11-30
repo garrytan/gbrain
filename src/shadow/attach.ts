@@ -88,6 +88,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     onAsk: (ask) => asks(ask),
     // Each new child is asked once whether the last session's seal holds; deferred, as start() runs inside a send.
     onStart: () => { confirm = undefined; revoking = null; basis = null; setImmediate(() => { if (sealDeps) askConfirm(); }); },
+    settle: (): Promise<void> => writes?.settle(2_000) ?? Promise.resolve(), // a disable (shadow stop, a pause, the restart budget) ends the child's input only after this, like a disconnect
     ...deps.supervisor,
   });
   let confirm: Promise<SealConfirmOutcome> | undefined; // the running child's seal confirmation (seal.ts), once asked
@@ -247,8 +248,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
  * The sampler's two ways to write down a sample it could not send: a lost line under the current epoch (`lost`), or else an owed record (`refuse`, supervisor.ts `oweRefused`). The owed record needs no epoch and no running worker, so a sample
  * refused before the first worker opened an epoch, or as its send found shadow mode turned off, is owed durably and the next owner worker books it (`receipt_orphaned`); it never waits in memory for a line that may not come.
  */
-export function samplerLossHooks(dir: string, supervisor: Pick<ShadowSupervisor, 'oweRefused'>): { refuse: (n: number) => boolean; lost: (reason: string) => boolean } {
-  return { refuse: (n) => supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordSampleLost(dir, epoch, reason); } };
+export function samplerLossHooks(dir: string, supervisor: Pick<ShadowSupervisor, 'oweRefused'>): { refuse: (n: number) => boolean; lost: (reason: string, n?: number) => boolean } {
+  return { refuse: (n) => supervisor.oweRefused(n), lost: (reason, n = 1) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordSampleLost(dir, epoch, reason, n); } };
 }
 
 /** The write sampler's count of this process's writes that can change a compared row (follower.pageLinkWrites, not every batch: `published` stays what the stable rerun in checks.ts reads). */

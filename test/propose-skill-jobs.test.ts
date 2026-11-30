@@ -26,7 +26,9 @@ import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
 import { INSTALL_RECEIPT_KEY, type InstallReceipt } from '../src/core/onboard/setup-history.ts';
 import { FIRST_SESSION_KEY } from '../src/core/onboard/first-session.ts';
 import { proposeJobs, refreshProposalCache, transcriptSignals, type ConversationRow, type ProposeSignal } from '../src/core/onboard/propose.ts';
-import { proposeNotices, renderProposeResult } from '../src/commands/propose.ts';
+import { proposeNotices, renderBrief, renderProposeResult } from '../src/commands/propose.ts';
+import { answerProposal } from '../src/core/onboard/propose-accept.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { parseSkillJobs } from '../src/core/skills/resolver/frontmatter.ts';
 import { buildSkillIndex, readDeclaredJobs } from '../src/core/skills/resolver/index.ts';
 import { catalogHash } from '../src/core/skills/resolver/build.ts';
@@ -206,6 +208,16 @@ describe('gbrain propose with declared skills (repo-less PGLite)', () => {
     expect(proposeNotices(r)).toEqual(['[gbrain notice propose_skill_jobs_ignored] Ignored 1 gbrain_jobs entry naming a signal this gbrain does not know: trip-helper (flight_checkin). Check: gbrain skills check <skill folder>.']);
   });
 
+  test('a listed command that holds placeholders is marked to fill in first', async () => {
+    const r = await proposeJobs(engine, { days: 7, now: NOW, resolver: { home } });
+    const tpl = 'gbrain skillify scaffold <name> --description "<what the task does>" --dry-run';
+    const j = r.jobs.find(x => x.handled_by.kind === 'skill')!;
+    const text = renderProposeResult({ ...r, jobs: [{ ...j, fallback_command: tpl }, { ...j, rank: 2, handled_by: { kind: 'command', command: tpl }, fallback_command: tpl }] }).join('\n');
+    expect(text).toContain(`; or (replace each <...> first): ${tpl}`);
+    expect(text).toContain(`   Do it with (replace each <...> first): ${tpl}`);
+    expect(renderProposeResult(r).join('\n')).toContain(`; or: ${j.fallback_command}`);
+  });
+
   test('the first-session cache reuses the one ranking pass: no second read of the archive', async () => {
     await engine.executeRaw('DELETE FROM config WHERE key IN ($1, $2)', [INSTALL_RECEIPT_KEY, FIRST_SESSION_KEY]);
     const receipt: InstallReceipt = { version: 1, install_id: randomUUID(), created_at: NOW.toISOString(), created_by: 'setup', harness: 'claude-code', eligible: true, stages: {} };
@@ -225,6 +237,20 @@ describe('gbrain propose with declared skills (repo-less PGLite)', () => {
       expect(top).toMatchObject({ signal: ranking[0]!.signal });
       expect(reads).toBe(1);
     } finally { spy.mockRestore(); }
+  });
+
+  test('accepting names the skill the listing named, and says only the acceptance was saved', async () => {
+    const gh = tmp('jobs-accept-gh-');
+    await buildSkillIndex({ catalog: 'claude-code-user', dirs: [dir] }, { home: join(gh, '.gbrain') });
+    const a = await withEnv({ GBRAIN_HOME: gh }, () => answerProposal(engine, { signal: 'owe_reply', decision: 'accepted', by: 'cli', now: NOW }));
+    expect(a.brief!.skill).toEqual({ id: 'inbox-helper', name: 'inbox-helper', catalog: 'claude-code-user', job: 'Draft replies to threads you owe' });
+    const text = renderBrief(a.brief!).join('\n');
+    expect(text).toContain('First unit (a preview: only your acceptance was saved; no work has started):');
+    expect(text).toContain('Do it with: skill inbox-helper (claude-code-user), which says it can "Draft replies to threads you owe"');
+    expect(text).not.toContain('changed nothing');
+    expect(text).toContain('  Command: gbrain loops list');
+    const task = renderBrief({ ...a.brief!, signal: 'repeat_task', command: 'gbrain skillify scaffold <name> --description "<what the task does>" --dry-run' }).join('\n');
+    expect(task).toContain('  Command (replace each <...> first): gbrain skillify scaffold <name>');
   });
 });
 

@@ -27,7 +27,7 @@ import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
-import { type TxScope, type WriteSampler } from './write-capture.ts';
+import { transactionWritesSampledForTests, type TxScope, type WriteSampler } from './write-capture.ts';
 import { holdFacade, holdIdle, rootHoldOf, whenIdle } from './statement-hold.ts';
 import { types } from 'node:util';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
@@ -386,7 +386,8 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const outer = txWrites;
     // On Postgres the outermost transaction gets a capture scope (write-capture.ts captureScope): it notes the writes and keeps the samples, and adds nothing to the
     // transaction (no statement, no wait, no hold). On PGLite write sampling is off inside transactions: a pilot write made in one is counted uncomparable (`in_transaction`).
-    const scope = outer ? outer.scope : opts.writes?.captureScope?.(engine as unknown as BrainEngine, { followed: !!follow });
+    // On PGLite a sampler scope opens only after the tests-only switch (write-capture.ts transactionWritesSampledForTests); nothing in src/ turns it on.
+    const scope = outer ? outer.scope : opts.writes?.captureScope?.(engine as unknown as BrainEngine, { followed: !!follow }) ?? (transactionWritesSampledForTests() ? opts.writes?.scope(engine) : undefined);
     const writes: TxWrites = { wrote: false, scope, nested: !!outer, path: outer && scope ? [...outer.path, scope.open()] : [] };
     const quiet = !scope || scope.capture === true; // a capture scope's transaction is never drained or given a last look: the callback's own outcome ends it
     const call = (frame: Frame | null) => fn.apply(self, [
@@ -450,7 +451,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   const committed = (out: unknown, scope: TxScope | undefined): unknown => {
     if (!scope) return out;
     const done = (): void => { try { scope.commit(); } catch { /* the shadow never fails a call */ } };
-    const undone = (error: unknown): never => { try { scope.rollback?.(); } catch { /* the shadow never fails a call */ } throw error; };
+    const undone = (error: unknown): never => { try { scope.rollback?.(); scope.release?.(); } catch { /* the shadow never fails a call */ } throw error; };
     if (!isThenable(out)) { done(); return out; }
     return out.then((value: unknown) => { done(); return value; }, undone);
   };
