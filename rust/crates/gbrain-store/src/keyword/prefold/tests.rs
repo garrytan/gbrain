@@ -854,8 +854,11 @@ fn a_statement_that_steps_and_then_rolls_back_leaves_no_stale_key_and_no_skipped
     }
 }
 
-/// Every pending record: its key and the posting key and value of each of its entries.
-fn pending_postings(store: &Store) -> std::collections::BTreeMap<Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>> {
+/// A pending record's entries: the posting key and value of each.
+type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Every pending record: its key and its entries.
+fn pending_postings(store: &Store) -> std::collections::BTreeMap<Vec<u8>, Entries> {
     let read = store.read().unwrap();
     let mut out = std::collections::BTreeMap::new();
     for kind in [keys::KW_CHUNK_PENDING, keys::KW_PAGE_PENDING] {
@@ -894,7 +897,7 @@ fn a_rolled_back_step_that_retired_a_new_document_leaves_no_skipped_work() {
                 .prefold
                 .set_cursor(Some(super::Cursor::new(first.clone())));
             with_slices(1 << 20, || page(&probe, "notes/new", "aaa"));
-            let chunk: Vec<(Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>)> = pending_postings(&probe)
+            let chunk: Vec<(Vec<u8>, Entries)> = pending_postings(&probe)
                 .into_iter()
                 .filter(|(k, _)| !before.contains_key(k) && k[1] == keys::KW_CHUNK_PENDING)
                 .collect();
