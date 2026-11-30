@@ -9,7 +9,7 @@
  * Needs the addon `bun run rust:build` writes (or GBRAIN_TEST_RUST_ENGINE_ADDON).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
@@ -21,6 +21,8 @@ import { selfChecked } from '../src/core/rust-engine/access-self-check.ts';
 import { engineScopeStore } from '../src/core/engine-scope-store.ts';
 import { noteSchemaVersion, schemaVersionSeen } from '../src/core/migrate-pending.ts';
 import { rustArmAddonPath } from './engine-parity/rust-arm.ts';
+
+if (!existsSync(rustArmAddonPath()) && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
 
 const SWITCHES = ['GBRAIN_RUST_MULTIUSER'] as const;
 const saved: Record<string, string | undefined> = {};
