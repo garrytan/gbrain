@@ -8,7 +8,7 @@
  * that another run owns and that removed that run's home when it failed.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -178,6 +178,52 @@ describe('coverage run resume through a nested work directory', () => {
       expect(JSON.parse(readFileSync(out, 'utf8')).cause).toBe('run_busy');
     } finally {
       if (owner.ok) owner.release();
+    }
+  });
+});
+
+describe('coverage run resume while the stopped run\'s seed child is still running', () => {
+  const db = 'gbrain_seedbench_cov_busy1';
+
+  test('killing only the bench parent leaves the seed child running, and the next run refuses to adopt its home', async () => {
+    const work = workDir();
+    const home = join(work, 'cov-busy1-abc123');
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: `postgresql://postgres@127.0.0.1:1/${db}` }));
+    writeFileSync(join(home, 'store-and-progress'), 'the seed child\'s files');
+    // The stopped run: a bench parent that owns the database and runs a seed child on the home (the child's environment names the home, as runCli does).
+    const parentCode = `
+      const { spawn } = require('node:child_process');
+      const { takeLifecycleLock } = require(${JSON.stringify(join(import.meta.dir, '..', 'src', 'shadow', 'lifecycle-lock.ts'))});
+      if (!takeLifecycleLock(${JSON.stringify(join(work, '.owners', db))}, 'bench').ok) process.exit(3);
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { env: { ...process.env, GBRAIN_HOME: ${JSON.stringify(home)} }, stdio: 'ignore' });
+      process.stdout.write(child.pid + '\\n');
+      setInterval(() => {}, 1000);
+    `;
+    const parent = spawn(process.execPath, ['-e', parentCode], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let childPid = 0;
+    try {
+      childPid = await new Promise<number>((res, rej) => { parent.stdout.once('data', d => res(Number(String(d).trim()))); parent.once('exit', c => rej(new Error(`parent exited ${c}`))); });
+      expect(childPid).toBeGreaterThan(0);
+      // Kill ONLY the parent: its owner lock is now a dead process's, and the seed child keeps running.
+      const gone = new Promise(res => parent.once('exit', res));
+      parent.kill('SIGKILL');
+      await gone;
+      expect(() => process.kill(childPid, 0)).not.toThrow();
+      const out = join(work, 'out.json');
+      const res = spawnSync(process.execPath, [join(import.meta.dir, '..', 'scripts', 'bench', 'shadow-seed-coverage.ts'), '--database-url', 'postgresql://postgres@127.0.0.1:1/postgres', '--work-dir', work,
+        '--resume-database', db, '--resume-home', home, '--run-id', 'busy2', '--out', out], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, DATABASE_URL: '' } });
+      expect(res.status).toBe(1);
+      expect(existsSync(join(home, 'store-and-progress'))).toBe(true);
+      const doc = JSON.parse(readFileSync(out, 'utf8'));
+      expect(doc.cause).toBe('run_busy');
+      expect(doc.refusal.owner_pid).toBe(childPid);
+      expect(doc.refusal.effects).toBe('none');
+      expect(doc.retained).toEqual([]);
+      expect(() => process.kill(childPid, 0)).not.toThrow();
+    } finally {
+      parent.kill('SIGKILL');
+      if (childPid > 0) { try { process.kill(childPid, 'SIGKILL'); } catch { /* gone */ } }
     }
   });
 });

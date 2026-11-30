@@ -340,6 +340,17 @@ function resumeRunDatabase(r: Run, name: string): { url: string; name: string } 
   return { url: urlForDatabase(r.a.adminUrl, name), name };
 }
 
+/** Pids of other live processes whose environment names `home` as GBRAIN_HOME: the seed, start and follow children of the run that made it (`runCli` sets it for each). */
+function workersOfHome(home: string): number[] {
+  const want = `GBRAIN_HOME=${home}`;
+  const out: number[] = [];
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+    try { if (readFileSync(`/proc/${name}/environ`, 'latin1').split('\0').includes(want)) out.push(Number(name)); } catch { /* gone, or not ours to read */ }
+  }
+  return out;
+}
+
 function resumeHome(r: Run, home: string, url: string): { home: string; config: EngineConfig; dir: string } {
   // The cleanup below removes `home` recursively, so it must be a home this benchmark made for this database, directly
   // inside the work directory whose owner locks this run takes: through an ancestor work directory the lock of the run
@@ -353,6 +364,10 @@ function resumeHome(r: Run, home: string, url: string): { home: string; config: 
   try { bound = JSON.parse(readFileSync(join(real, '.gbrain', 'config.json'), 'utf8'))?.database_url === url; } catch { /* not a benchmark home */ }
   if (!bound) refuse('resume_home_not_bound');
   home = real;
+  // The owner lock is the bench parent's: it dies with the parent while a seed child it started goes on. A home that a
+  // live process still works on is that run's, whoever holds the lock, so it is refused before any cleanup is registered.
+  const worker = workersOfHome(home)[0];
+  if (worker !== undefined) throw Object.assign(new Error(`a process (pid ${worker}) of the run that owns ${home} is still running; nothing was changed or removed`), { code: 'run_busy', ownerPid: worker });
   r.cleanups.push(async () => { if (r.a.keep) r.retained.push({ kind: 'directory', name: home, note: 'home, store and shadow files, kept by --keep' }); else rmSync(home, { recursive: true, force: true }); });
   const config: EngineConfig = { engine: 'postgres', database_url: url };
   process.env.GBRAIN_HOME = home;
