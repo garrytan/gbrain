@@ -110,6 +110,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/commands/autopilot/install-consent.ts', expr: 'k', why: P },
   { file: 'src/commands/config.ts', expr: 'key', why: 'gbrain config get <key>: the operator names the key' },
   { file: 'src/core/heal-audit.ts', expr: 'key', why: P },
+  { file: 'src/core/ledger/store.ts', expr: 'k', why: P },
   { file: 'src/core/people/candidates.ts', expr: 'key', why: P },
   { file: 'src/commands/decide/probe-query.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/keyword-plan.ts', expr: 'key', why: P },

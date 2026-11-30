@@ -286,7 +286,8 @@ const entity: Operation = {
       const notice = ambientMissNotice('entity', walk, misses.filter(m => m.foundIn !== walk.ambient?.sourceId));
       if (notice) ctx.emitNotice?.(notice);
     };
-    if (p.names !== undefined) {
+    const emptyNamesBesideName = Array.isArray(p.names) && p.names.length === 0 && typeof p.name === 'string' && p.name.trim() !== '';
+    if (p.names !== undefined && !emptyNamesBesideName) {
       const { ENTITY_NAMES_MAX, lookupEntityNames } = await import('./verbs/entity-names.ts');
       const names = Array.isArray(p.names) ? p.names.filter((n): n is string => typeof n === 'string' && n.trim() !== '') : [];
       if (p.name !== undefined || !names.length || names.length > ENTITY_NAMES_MAX) {

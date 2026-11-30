@@ -341,19 +341,69 @@ export async function abortedHeldStatementIsNotSent(engine: BrainEngine): Promis
   await engine.setConfig('outer.k', 'before');
   let outcome: unknown;
   const ended = await engine.transaction(async (tx) => {
-    const sibling = tx.transaction(async (s) => { await s.setConfig('sibling.k', 'x'); await wait(100); });
-    await wait(20);
+    // Latches, not timers: the sibling is open when the delete is made and stays open until the abort, however slow the event loop is.
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const sibling = tx.transaction(async (s) => { await s.setConfig('sibling.k', 'x'); entered.resolve(); await release.promise; });
+    await entered.promise;
     const abort = new AbortController();
     const deleted = tx.executeRaw("DELETE FROM config WHERE key = 'outer.k'", [], { signal: abort.signal }).then(() => 'sent', () => 'refused');
-    await wait(10);
     abort.abort();
+    release.resolve(); // the sibling ends only after the abort, so the held delete is refused when it is released
     outcome = await deleted;
     await sibling;
-    await wait(20);
   }).then(() => null, (error: unknown) => error);
   expect(outcome).toBe('refused');
   expect(await engine.getConfig('outer.k')).toBe('before'); // without the fix (PGLite): the delete is sent when the sibling ends, and commits
   return ended;
+}
+
+/**
+ * Silent loss 1: the same abort, made through the engine SQL executor (the path `renewWriteClaim` and the other
+ * migrated storage methods use) instead of `executeRaw`. Returns how the transaction ended (null when it committed).
+ */
+export async function abortedHeldExecutorStatementIsNotSent(engine: BrainEngine): Promise<unknown> {
+  await engine.setConfig('outer.k', 'before');
+  let outcome: unknown;
+  const ended = await engine.transaction(async (tx) => {
+    const exec = (tx as unknown as { engineSql: { executeRaw(sql: string, params?: unknown[], opts?: { signal?: AbortSignal }): Promise<unknown> } }).engineSql;
+    // Latches, not timers: the sibling stays open until the abort has been answered, however slow the event loop is.
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const sibling = tx.transaction(async (s) => { await s.setConfig('sibling.k', 'x'); entered.resolve(); await release.promise; });
+    await entered.promise;
+    const abort = new AbortController();
+    const deleted = exec.executeRaw("DELETE FROM config WHERE key = 'outer.k'", [], { signal: abort.signal }).then(() => 'sent', (error: unknown) => (error as { name?: string }).name ?? 'refused');
+    abort.abort();
+    try {
+      // Without the fix the held delete ignores the abort and waits for the sibling: report that instead of hanging.
+      outcome = await Promise.race([deleted, wait(1000).then(() => 'still held after abort')]);
+    } finally {
+      release.resolve();
+      await sibling;
+      await deleted;
+    }
+  }).then(() => null, (error: unknown) => error);
+  expect(outcome).toBe('AbortError');
+  expect(await engine.getConfig('outer.k')).toBe('before'); // without the fix (PGLite): the caller gets AbortError, yet the delete is sent when the sibling ends, and commits
+  return ended;
+}
+
+/**
+ * Silent loss 2: an insert made right after an un-awaited rollback() on the top-level PGLite handle. Without the fix it
+ * runs after the ROLLBACK, outside the transaction, and commits, while the rollback, the insert and the transaction all
+ * report success. With it the insert is refused, and the write made before the rollback is still undone.
+ */
+export async function insertAfterUnawaitedRollbackIsRefused(engine: BrainEngine): Promise<{ insert: unknown; rollback: unknown; ended: unknown; before: string | null; after: string | null }> {
+  let insert: unknown; let rollback: unknown;
+  const ended = await engine.transaction(async (tx) => {
+    const db = (tx as unknown as { db: PGlite & { rollback(): Promise<void> } }).db;
+    await db.query("INSERT INTO config(key, value) VALUES ('before.k', 'x')");
+    const rolling = db.rollback().then(() => 'rolled back', (error: unknown) => error);
+    insert = await db.query("INSERT INTO config(key, value) VALUES ('after.k', 'x')").then(() => 'sent', (error: unknown) => error);
+    rollback = await rolling;
+  }).then(() => null, (error: unknown) => error);
+  return { insert, rollback, ended, before: await engine.getConfig('before.k'), after: await engine.getConfig('after.k') };
 }
 
 /**

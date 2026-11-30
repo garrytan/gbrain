@@ -189,6 +189,30 @@ export function hookShellPath(path: string): string {
   return drive ? `/${drive[1]!.toLowerCase()}/${drive[2]!.replace(/\\/g, '/')}` : path;
 }
 
+/**
+ * Git for Windows' bash.exe, the shell Claude Code runs hooks in on Windows: CLAUDE_CODE_GIT_BASH_PATH, else the bin\\bash.exe
+ * of the Git install whose git is on PATH, else the default install; null when none exists.
+ */
+export function gitBashPath(deps: { env?: NodeJS.ProcessEnv; which?: (cmd: string) => string | null; exists?: (path: string) => boolean } = {}): string | null {
+  const env = deps.env ?? process.env;
+  const git = (deps.which ?? ((cmd: string) => Bun.which(cmd)))('git');
+  let root = git && win32.isAbsolute(git) ? win32.dirname(win32.dirname(git)) : null;
+  if (root && win32.basename(root).toLowerCase() === 'mingw64') root = win32.dirname(root);
+  const candidates = [env.CLAUDE_CODE_GIT_BASH_PATH, root && win32.join(root, 'bin', 'bash.exe'), env.ProgramFiles && win32.join(env.ProgramFiles, 'Git', 'bin', 'bash.exe'), 'C:\\Program Files\\Git\\bin\\bash.exe'];
+  return candidates.find((p): p is string => !!p && win32.isAbsolute(p) && (deps.exists ?? existsSync)(p)) ?? null;
+}
+
+/**
+ * The stdio MCP command that starts gbrain through the launcher. Windows cannot start a #!/bin/sh script as a process,
+ * so there Git Bash runs it by its /c/... path, which the launcher's own check wants (#10775).
+ */
+export function launcherStdioCommand(launcher: string, platform: NodeJS.Platform = process.platform, bash: () => string | null = gitBashPath): { command: string; args: string[] } {
+  if (platform !== 'win32') return { command: launcher, args: [] };
+  const shell = bash();
+  if (!shell) throw new Error('on Windows the harness starts gbrain through Git Bash, and no bash.exe was found; install Git for Windows, or set CLAUDE_CODE_GIT_BASH_PATH to its bin\\bash.exe, then run setup again');
+  return { command: shell, args: [hookShellPath(launcher)] };
+}
+
 /** The launcher a hook command runs gbrain through, as a path this platform's file calls can read, or null for a command that starts gbrain in the session directory. */
 export function hookLauncherInCommand(command: string, platform: NodeJS.Platform = process.platform): string | null {
   const launcher = shellWords(command)?.find((word) => isHookLauncherPath(word, platform));

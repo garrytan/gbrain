@@ -27,7 +27,7 @@ import { formatLimit, parseLimit, parsePolicyFence, POLICY_WINDOWS, renderPolicy
 import { ledgerReader, usageLookup } from '../core/ledger/store.ts';
 import { DEFAULT_PRESET, POLICY_PRESETS, findPreset, layerPreset } from '../core/policy/presets.ts';
 import { acceptRevision, applyPolicyChange, POLICY_SCOPES, POLICY_SLUGS, renderPolicyPage, resolvePolicy, type PolicyApproval, type PolicyScope } from '../core/policy/store.ts';
-import { describeMode, enforcementMode, parseEnforcementMode, setEnforcement, ENFORCEMENT_MODES } from '../core/policy/enforcement.ts';
+import { describeMode, parseEnforcementMode, readEnforcement, setEnforcement, unverifiedFix, ENFORCEMENT_MODES } from '../core/policy/enforcement.ts';
 import { approveAction, describeEffect } from '../core/policy/approvals.ts';
 import { checkPolicy, describePolicy, stateFix } from '../core/policy/check.ts';
 import { confirmRequiredError, terminalAuthorityProblem } from '../core/policy/authority.ts';
@@ -226,9 +226,11 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
       case 'status': {
         const served = await Promise.all(POLICY_SCOPES.map(s => resolvePolicy(engine, s)));
         const fetches = await lastFetches(engine);
-        const mode = await enforcementMode(engine);
-        out({ enforcement: mode, scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision, ...(p.reapproval ? { code: 'policy_upgrade_reapproval' } : {}) })), clients: fetches },
-          [`Enforcement: ${describeMode(mode)}`, ...served.map(p => `${p.scope}: ${p.state}${p.served_revision ? ` (revision ${p.served_revision})` : ''}${p.reapproval ? ' (policy_upgrade_reapproval: run gbrain policy show, then accept the revision it names)' : ''}`),
+        const enforcement = await readEnforcement(engine);
+        const mode = enforcement.mode;
+        const reset = unverifiedFix(enforcement);
+        out({ enforcement: mode, ...(enforcement.unverified ? { enforcement_unverified: enforcement.unverified } : {}), scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision, ...(p.reapproval ? { code: 'policy_upgrade_reapproval' } : {}) })), clients: fetches },
+          [`Enforcement: ${describeMode(mode)}`, ...(reset ? [`Warning: ${reset.why} Next: ${reset.argv!.join(' ')}`] : []), ...served.map(p => `${p.scope}: ${p.state}${p.served_revision ? ` (revision ${p.served_revision})` : ''}${p.reapproval ? ' (policy_upgrade_reapproval: run gbrain policy show, then accept the revision it names)' : ''}`),
             fetches === null ? 'The MCP request log could not be read, so the last fetch per client is unknown.'
               : fetches.length ? 'Last fetched by:' : 'No client has fetched the policy over MCP yet.',
             ...(fetches ?? []).map(f => `  ${f.client}: ${f.operation} at ${f.last_fetched}`)].join('\n'));

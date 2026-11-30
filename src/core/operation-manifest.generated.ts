@@ -4302,11 +4302,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": true,
     "writeInference": "none",
     "outputRedaction": "no_stored_text",
-    "description": "Only when the user corrects a wrong fact or asks for a standing rule: saves the rule and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Anything else to save: call remember. Branch on state and next.",
+    "description": "Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.",
     "params": {
       "rule": {
         "type": "string",
-        "description": "The rule, in the user's words."
+        "description": "Required; the user's words."
       },
       "fact_id": {
         "type": "string",
@@ -4913,6 +4913,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "owner_only": {
         "type": "boolean",
         "description": "Label the hold readable by the owner member only."
+      },
+      "dispatch": {
+        "type": "boolean",
+        "description": "You act right after this answer: the hold counts until log_action settles it, never expiring, so a lost result never leaves the budget."
       }
     },
     "callShape": "{\"verb\":\"spend\",\"amount\":40,\"currency\":\"USD\",\"merchant\":\"acme-example\",\"summary\":\"Reorder printer ink\",\"request_id\":\"<uuid>\"}",
@@ -9573,7 +9577,9 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "owe_reply",
           "meeting_prep",
           "repeat_question",
-          "bulk_senders"
+          "bulk_senders",
+          "repeat_task",
+          "repasted_context"
         ],
         "description": "The job's signal, as propose_jobs returns it."
       },
