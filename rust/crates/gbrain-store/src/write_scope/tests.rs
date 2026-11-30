@@ -713,3 +713,37 @@ fn a_fence_passed_in_a_rolled_back_savepoint_is_dropped_and_a_released_one_holds
     tx.commit_transaction().unwrap();
     assert!(page_record(&s, "default", "a").is_some());
 }
+
+#[test]
+fn an_origin_only_update_of_an_unknown_tier_take_passes_and_a_tier_change_is_refused() {
+    let s = managed(store());
+    set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    let pid = put(&s, "a", "default", "A").unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let input = serde_json::from_value(json!({"page_id": pid, "row_num": 1, "claim": "x",
+        "kind": "take", "holder": "alice", "weight": 0.5, "active": true}))
+    .unwrap();
+    s.add_takes_batch(&[input]).unwrap();
+    let id = crate::takes::take_at(&*s.read().unwrap(), pid, 1)
+        .unwrap()
+        .unwrap()
+        .id;
+    s.clear_write_trust();
+    // The stored take has no trust field: its tier is the default and it has no origin.
+    assert_eq!(
+        s.set_row_trust_tier("takes", id as f64, "unknown", "{}")
+            .unwrap(),
+        vec![id]
+    );
+    let take = crate::takes::read_take(&*s.read().unwrap(), id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(take.trust.write_origin, Some(json!({"owner_decision": {}})));
+    assert_eq!(take.trust.trust_tier, None);
+    let t = refused(
+        s.set_row_trust_tier("takes", id as f64, "external_untrusted", "{}")
+            .unwrap_err(),
+    );
+    assert_eq!(t["table"], json!("takes"));
+}

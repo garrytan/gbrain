@@ -222,7 +222,9 @@ fn same(old: &Option<Value>, new: &Option<Value>, names: &[&str]) -> bool {
     })
 }
 
-/// A row with the named top-level fields (and `trust.write_origin` for a take) removed.
+/// A row with the named top-level fields (and `trust.write_origin` for a take) removed. A take's
+/// `trust` left with only the default tier (null, the column default `unknown`) is removed too, as
+/// the take record omits it: an origin-only update of a default-tier take compares equal.
 fn stripped(row: &Option<Value>, names: &[&str]) -> Option<Value> {
     let mut row = row.clone()?;
     if let Some(map) = row.as_object_mut() {
@@ -231,6 +233,12 @@ fn stripped(row: &Option<Value>, names: &[&str]) -> Option<Value> {
         }
         if let Some(Value::Object(trust)) = map.get_mut("trust") {
             trust.remove("write_origin");
+            if trust.get("trust_tier").is_some_and(Value::is_null) {
+                trust.remove("trust_tier");
+            }
+            if trust.is_empty() {
+                map.remove("trust");
+            }
         }
     }
     Some(row)
