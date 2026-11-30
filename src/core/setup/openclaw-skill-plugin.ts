@@ -55,6 +55,7 @@ import { openclawPluginRegistered, runOpenclawCli } from './openclaw-turn-plugin
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { catalogSkillPaths, pinnedBlockFor, type PinClass } from './skill-pins.ts';
 import { readResolverConfig } from './skill-resolver-config.ts';
+import { recordSendGuardOptin, removeSendGuardOptin, SEND_GUARD_LIST_PIN, SEND_GUARD_PLUGIN_VERSION, sendGuardConfigured, sendGuardEntry, sendGuardReinstall, type SendGuardAgentFields, type SendGuardTuning } from './openclaw-send-guard.ts';
 import { laneTurnSettings } from '../skills/resolver/config.ts';
 
 export const OPENCLAW_SKILL_PLUGIN_ID = 'gbrain-skill-resolver';
@@ -67,7 +68,7 @@ export interface OpenclawSkillRoot { dir: string; source: string }
 /** How the agent's model may read files by path: anywhere, only inside its workspace (tools.fs.workspaceOnly), or not at all (a sandbox). */
 export type OpenclawPathReads = 'any' | 'workspace' | 'none';
 
-export interface OpenclawSkillAgentState {
+export interface OpenclawSkillAgentState extends SendGuardAgentFields {
   mode: OpenclawSkillMode;
   catalog: string;
   /** The skill roots in OpenClaw's precedence, highest first (what the catalog is built from). */
@@ -436,7 +437,7 @@ export function openclawHostDrift(agentId: string, catalogIds: string[], exclude
 const someNames = (ids: string[]) => `${ids.slice(0, 10).join(', ')}${ids.length > 10 ? ` and ${ids.length - 10} more` : ''}`;
 
 /** Rollout knobs from setup flags; an empty operator rule clears it. */
-export interface OpenclawSkillTuning { live_fraction?: number; pins_route?: 'system' | 'first_turn'; owner_sender_ids?: string[]; suggest_classes?: PinClass[]; operator_rule?: string; conversation_operator_rule?: string; require_owner_sender?: boolean; owner_skills_add?: string[]; owner_skills_remove?: string[] }
+export interface OpenclawSkillTuning extends SendGuardTuning { live_fraction?: number; pins_route?: 'system' | 'first_turn'; owner_sender_ids?: string[]; suggest_classes?: PinClass[]; operator_rule?: string; conversation_operator_rule?: string; require_owner_sender?: boolean; owner_skills_add?: string[]; owner_skills_remove?: string[] }
 
 /**
  * Whether OpenClaw may put another person's direct message on this agent's shared main session: session.dmScope is
@@ -515,7 +516,7 @@ export const openclawGuardRuns = (loader: number | null, running: number | null)
   loader !== null && loader >= OPENCLAW_SKILL_PLUGIN_CODE_VERSION && running !== null && running >= OPENCLAW_SKILL_PLUGIN_CODE_VERSION;
 
 /** The settings a person gives an agent; everything else in its state is rebuilt from the host on each run. */
-const OPENCLAW_SETTINGS = ['mode', 'live_fraction', 'pins_route', 'suggest_classes', 'owner_sender_ids', 'operator_rule', 'conversation_operator_rule', 'require_owner_sender', 'owner_skill_ids'] as const;
+const OPENCLAW_SETTINGS = ['mode', 'live_fraction', 'pins_route', 'suggest_classes', 'owner_sender_ids', 'operator_rule', 'conversation_operator_rule', 'require_owner_sender', 'owner_skill_ids', 'send_guard', 'send_guard_allow'] as const;
 
 type OpenclawPinFields = 'pinned_block' | 'pinned_ids' | 'conversation_pinned_block' | 'conversation_pinned_ids' | 'brief_block' | 'brief_ids' | 'pins_built_at' | 'owner_skill_ids';
 
@@ -542,7 +543,8 @@ function mergeLatestSettings(built: Map<string, OpenclawBuiltAgent>, prior: Open
     const now = latest?.agents[id];
     if (now) for (const k of OPENCLAW_SETTINGS) if (k !== 'owner_skill_ids' && !explicit.has(k) && !same(now[k], then?.[k])) { if (now[k] === undefined) delete mine[k]; else mine[k] = now[k]; }
     const ownerSkills = [...new Set([...((now ?? then)?.owner_skill_ids ?? []), ...(tune.owner_skills_add ?? [])])].filter((n) => !(tune.owner_skills_remove ?? []).includes(n)).sort();
-    merged[id] = { ...mine, ...render(ownerSkills) } as unknown as OpenclawSkillAgentState;
+    const guarded = mine.send_guard !== undefined || mine.send_guard_allow !== undefined ? { send_guard_list: { ...SEND_GUARD_LIST_PIN } } : {};
+    merged[id] = { ...mine, ...render(ownerSkills), ...guarded } as unknown as OpenclawSkillAgentState;
   }
   return merged;
 }
@@ -666,7 +668,7 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
       host_hidden: [...new Set(hidden)],
       ...((tune.suggest_classes ?? before?.suggest_classes) ? { suggest_classes: tune.suggest_classes ?? before!.suggest_classes } : {}),
       owner_sender_ids: tune.owner_sender_ids ?? before?.owner_sender_ids ?? [],
-      ...rule('operator_rule'), ...rule('conversation_operator_rule'), ...(requireOwner ? { require_owner_sender: true } : {}),
+      ...rule('operator_rule'), ...rule('conversation_operator_rule'), ...(requireOwner ? { require_owner_sender: true } : {}), ...sendGuardEntry(tune, before),
     };
     const render = (ownerSkills: string[]) => {
       const pins = dryRun ? none : pinnedBlockFor(home, catalog, 'openclaw', root, { cls: 'owner', hidden });
@@ -688,6 +690,13 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
 
   const ownerNotes = (from: Record<string, OpenclawSkillAgentState>) => {
     for (const id of built.keys()) if (from[id] && openclawOwnerUnverified(id, guardRuns ? from[id]! : { ...from[id]!, require_owner_sender: false })) out.notes.push(ownerUnverifiedNote(id, !!from[id]!.require_owner_sender && !guardRuns));
+    const loader = opts.refreshOnly ? openclawLoaderVersion() : OPENCLAW_SKILL_PLUGIN_CODE_VERSION;
+    for (const id of built.keys()) {
+      const a = from[id];
+      if (!a || !sendGuardConfigured(a)) continue;
+      if (a.send_guard === 'owner-direct' && !(a.owner_sender_ids ?? []).length) out.notes.push(`agent ${id}: --send-guard owner-direct lets only a verified owner sender's turns through, and no --owner-sender is set, so every listed call asks until one is: ${ownerSenderFix(id)}`);
+      if (loader === null || loader < SEND_GUARD_PLUGIN_VERSION) out.notes.push(`agent ${id}: --send-guard ${a.send_guard} is saved, but the installed plugin code (${loader === null ? 'none readable' : `version ${loader}`}) predates the send guard (version ${SEND_GUARD_PLUGIN_VERSION}), so nothing asks yet: run ${sendGuardReinstall(id)} (keep the --workspace and --name flags you installed with), then restart the OpenClaw gateway (skill_resolver_send_guard_outdated)`);
+    }
   };
   const unapplied = explicit.size ? skipped.filter((s) => (prior?.agents[s.id]?.mode ?? 'off') !== 'off') : [];
   const unappliedIds = unapplied.map((s) => s.id).join(', ');
@@ -725,6 +734,7 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     const stateText = `${JSON.stringify({ v: 1, gbrain_version: VERSION, library_sha256: lib.sha256, gbrain_home: home, agents: merged } satisfies OpenclawSkillState, null, 2)}\n`;
     const changedNow = (() => { try { return readFileSync(openclawSkillStatePath(home), 'utf8') !== stateText; } catch { return true; } })();
     if (changedNow) { atomicWriteTextFile(openclawSkillStatePath(home), stateText, { freshMode: 0o600 }); chmodSync(openclawSkillStatePath(home), 0o600); }
+    recordSendGuardOptin(home, merged);
     return { written: merged, stateChanged: changedNow };
   });
   if (saved === null) return fail({ code: 'skill_resolver_setup_incomplete', message: `Another gbrain setup openclaw run held ${openclawSkillStatePath(home)}.lock for more than 10 seconds, so this run wrote no state.`, recovery: 'partial: the library and catalogs were written; run setup again once the other run finishes' });
@@ -860,6 +870,7 @@ function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dry
       out.steps.push({ step: 'install', action: 'remove', detail: `${OPENCLAW_SKILL_PLUGIN_ID} uninstalled and ${dir} removed` });
     }
   }
+  if (!opts.dryRun) removeSendGuardOptin(opts.home);
   if (state) {
     if (!opts.dryRun) { try { unlinkSync(openclawSkillStatePath(opts.home)); } catch { /* gone */ } }
     out.steps.push({ step: 'state', action: 'remove', detail: `${openclawSkillStatePath(opts.home)} (pins stay in config.json)` });

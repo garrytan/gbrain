@@ -7379,6 +7379,16 @@ More: [docs/guides/skill-resolver.md#skill_resolver_plugin_outdated](../../docs/
 
 More: [docs/guides/skill-resolver.md#skill_resolver_selftest_failed](../../docs/guides/skill-resolver.md#skill_resolver_selftest_failed)
 
+### skill_resolver_send_guard_outdated
+
+<a id="skill_resolver_send_guard_outdated"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| An OpenClaw agent has --send-guard ask or owner-direct set, but the skill-resolver plugin code installed in OpenClaw, or the code the gateway last ran, predates the send guard, so no send, spend, delete or publish tool call asks yet. | The request itself was wrong or no longer matches the brain; nothing was changed. | Run gbrain setup openclaw --skill-loading resolve --agent <id> with the --workspace and --name flags you installed with, which rewrites and reinstalls the plugin, then restart the OpenClaw gateway once. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-resolver.md#skill_resolver_send_guard_outdated](../../docs/guides/skill-resolver.md#skill_resolver_send_guard_outdated)
+
 ### skill_resolver_setup_incomplete
 
 <a id="skill_resolver_setup_incomplete"></a>
