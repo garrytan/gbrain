@@ -306,8 +306,9 @@ Nothing yet.
    failed in a way not proven to happen before sending, or to one whose answer arrived after the client had given up
    (HTTP 409, `mpw_particle_resend_refused`, nothing sent), so within one run a particle-1 request that may have been
    billed is never sent twice. The proxy remembers bodies only while it runs, so a particle-1 resume or rerun happens
-   only inside a granted paid window, and never on a question whose earlier attempt may have been billed. Gym runs
-   with `NEMO_GYM_MAX_ROLLOUT_ATTEMPTS=1`.
+   only inside a granted paid window and skips questions whose recorded earlier attempt may have been billed; after a
+   crash, an attempt that was in flight and never recorded may be asked again. Gym runs with
+   `NEMO_GYM_MAX_ROLLOUT_ATTEMPTS=1`.
 3. **Retry in NVIDIA's arms.** C1 and AO follow the same named rule as the agent arms: a question whose first attempt
    failed in transport or in the harness runs once more as a second Gym run on just those questions (attempt 2), except
    on particle-1. Each run of NVIDIA's harness holds exactly the questions it was given (a task-id list, joined to
