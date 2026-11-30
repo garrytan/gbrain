@@ -438,7 +438,7 @@ async function start(
           err('Fix: run it again when no long transaction holds a capture table, as the database role that owns the brain tables.');
           return 3;
         }
-        if (o.writeSampleRate > 0) err('engine shadow: the Rust store is not seeded, so writes are not captured or compared until it is (stop, seed, start again).');
+        if (o.writeSampleRate > 0) out('Writes are not captured or compared until the Rust store is seeded (stop, seed, start again).');
       } else try {
         const captured = await installCaptureHooks(primary, brain.dir);
         out(`Capturing changes to ${captured.length} brain tables for write comparisons (every writer runs the capture triggers; stop removes them).`);

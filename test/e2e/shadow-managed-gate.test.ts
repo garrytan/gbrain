@@ -100,7 +100,9 @@ d('engine shadow start on a Postgres brain', () => {
     expect(go.text).not.toContain('engine_swap_refused');
     expect(readShadowState(dir())?.storage).toEqual({ managed: true, checked_at: NOW.toISOString() });
     const [hooked] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_trigger WHERE tgrelid = 'pages'::regclass AND tgname LIKE 'gbrain_shadow_capture%'`);
-    expect(hooked!.n).toBe(4); // start hooked this brain (the write capture), not another database
+    // The Rust store is not seeded here, so start installs no write capture on this brain and says why (a seeded start hooks it).
+    expect(hooked!.n).toBe(0);
+    expect(go.out.join('\n')).toContain('Writes are not captured or compared until the Rust store is seeded');
     const status = JSON.parse((await run(['status', '--json'])).out.join('\n'));
     expect(status.storage).toEqual({ managed: true, checked_at: NOW.toISOString(), note: LINE });
     expect(await snapshotPersistence(engine)).toEqual(before.tables);
