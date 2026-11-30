@@ -30,19 +30,19 @@ import { opError, type OperationError } from '../core/ops/contract.ts';
 import { readSeedRecord } from '../shadow/seed.ts';
 import { takeStoreAdmission } from '../shadow/store-admission.ts';
 import {
-  allocatedBytes, gather, journalPath, oldStoreBytes, readJournal, reseedPlan, RESEED_COMMAND, retiredDir, retiredEntry, shown, storeMismatchRefusal, writeJournal,
-  type Facts, type Journal, type RefusalFound, type ReseedPlan, type ReseedSettings,
+  allocatedBytes, gather, journalPath, oldStoreBytes, readJournal, reseedPlan, RESEED_COMMAND, retiredDir, retiredEntry, sameSchema, shown, storeMismatchRefusal, writeJournal,
+  type Facts, type Journal, type RefusalFound, type ReseedPlan, type ReseedSettings, type SchemaIdentity,
 } from '../shadow/reseed-state.ts';
 import { readShadowState, writeSampleRate } from '../shadow/state.ts';
 
 export { allocatedBytes, reseedPlan };
-export type { ReseedPlan, ReseedSettings };
+export type { ReseedPlan, ReseedSettings, SchemaIdentity };
 
 export const RESEED_DOCS = 'docs/ENGINES.md#shadow-reseed';
 const COMMAND = RESEED_COMMAND;
 
 export type RefusalReason =
-  | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'seed_store_missing' | 'seed_record_unreadable' | 'store_held' | 'store_symlink' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'store_unreadable' | 'state_unwritable';
+  | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'seed_store_missing' | 'seed_record_unreadable' | 'store_held' | 'store_symlink' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'store_unreadable' | 'state_unwritable' | 'brain_changed';
 
 /** `seed_mismatch`: the store opened, but it holds another seed than the one asked about (or none). */
 export type StoreProbe = { kind: 'free' | 'held' | 'absent' | 'unreadable' | 'seed_mismatch' } | { kind: 'no_addon'; detail: string };
@@ -64,6 +64,11 @@ export interface ReseedSteps {
   holdStore(expectSeedId?: string): Promise<StoreHold>;
   /** null when the brain opens; else the short code of why it did not. */
   openBrain(): Promise<string | null>;
+  /**
+   * The PostgreSQL schema the brain resolves to, read at the first open of the run (null for a brain that is not on PostgreSQL, which
+   * is never opened for it). Every later open of the run is checked against it (`brain_changed`). `code` is why the brain did not open.
+   */
+  schema(): Promise<{ ok: true; schema: SchemaIdentity | null } | { ok: false; code: string }>;
   stop(io: ReseedIo): Promise<number>;
   clearPartialStore(io: ReseedIo): Promise<boolean>;
   seed(o: { json: boolean; budgetMs: number | null; batchRows: number }, io: ReseedIo): Promise<number>;
@@ -144,6 +149,21 @@ function planChangedError(hash: string, expect: string | null): OperationError {
     planFix('Prints the current plan and its hash; writes nothing.'));
 }
 
+/** The brain, or the PostgreSQL schema it resolves to, is not the one the plan (or the progress file of a stopped run) was made for. */
+function brainChangedError(): OperationError {
+  const message = 'the brain is not the one this reseed was planned for: the configured brain, or the PostgreSQL schema it resolves to (its current_schema() and search_path), is different now';
+  return refusal('brain_changed', `The reseed is refused: ${message}. Nothing was changed.`,
+    `Put the connection back as it was when the plan was made (the same database_url, and the same search_path for its database and role), then run the same command again. A reseed that has already begun only finishes for the brain it began with.`,
+    userFix(message, 'The brain this reseed would copy resolves to another PostgreSQL schema (or is another brain) than the one it was planned for, so it was not run. Can you restore the connection and search_path it was planned with? Nothing was changed.'));
+}
+
+/** The refusal for a brain that did not open, by the short code `openBrain` or `schema` returned. */
+function unopenableError(openCode: string): OperationError {
+  if (openCode === 'brain_changed') return brainChangedError();
+  return refusal('brain_unopenable', `The reseed is refused: the brain could not be opened (${openCode}), so a new seed could not be read. Nothing was changed.`,
+    `${openCode === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then ' : 'Fix the brain connection, then '}run the same command again.`, planFix('Prints the current plan; writes nothing.'), true);
+}
+
 const store = (key: string): string => shown(key, 'store');
 
 /** Refuses with the error's text on stderr and, with `--json`, the one envelope on stdout. Returns the registered exit code. */
@@ -163,9 +183,14 @@ const foundRefusal = (f: RefusalFound): OperationError =>
 interface Assessed { facts: Facts; plan: ReseedPlan; hash: string; required: number; free: number }
 
 /** The plan and its checks that need no lock and change nothing: the facts, the hash, and the disk floor. */
-function assess(brain: BrainRef, ctx: Pick<ReseedContext, 'statfs'>): ({ ok: true } & Assessed) | { ok: false; error: OperationError } {
+function assess(brain: BrainRef, ctx: Pick<ReseedContext, 'statfs'>, schema: SchemaIdentity | null): ({ ok: true } & Assessed) | { ok: false; error: OperationError } {
   const found = gather(brain);
   if (!found.ok) return { ok: false, error: foundRefusal(found) };
+  // A stopped run finishes only for the schema it began with (its journal); a plan not yet begun is made for the schema read now.
+  const began = found.facts.journal;
+  if (began) {
+    if (began.schema !== undefined && !sameSchema(began.schema, schema)) return { ok: false, error: brainChangedError() };
+  } else found.facts.schema = schema;
   const { plan, hash } = reseedPlan(brain, found.facts);
   // Once the new seed is finished nothing more is written but state.json: no floor then.
   const old = found.facts.phase === 'seeded' ? 0 : oldStoreBytes(brain.dir, found.facts);
@@ -194,6 +219,7 @@ function printPlan(brain: BrainRef, a: Assessed, opts: ReseedOpts, ctx: Pick<Res
     const note = RESUME_NOTE[facts.phase];
     if (note) ctx.out(`  ${note} (${retired})`);
     plan.steps.forEach((s, i) => ctx.out(`  ${i + 1}. ${s}`));
+    if (plan.schema) ctx.out(`  PostgreSQL schema ${plan.schema.schema} (search_path ${plan.schema.search_path}): the run refuses if the brain resolves to another schema`);
     ctx.out(`  free disk ${a.free} bytes; the floor is ${a.required} bytes (twice the old store on disk)`);
     ctx.out(`plan_hash: ${hash}`);
     ctx.out(`To run it: ${COMMAND} --yes --expect ${hash} [--budget-minutes <n|none>] [--batch-rows <n>]`);
@@ -260,10 +286,7 @@ async function precheck(r: Run, probeStore: boolean): Promise<number | null> {
   }
   // The brain is opened first: a refusal that needs no probe leaves the old store as it was.
   const openCode = await r.steps.openBrain();
-  if (openCode !== null) {
-    return refuse(refusal('brain_unopenable', `The reseed is refused: the brain could not be opened (${openCode}), so a new seed could not be read. Nothing was changed.`,
-      `${openCode === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then ' : 'Fix the brain connection, then '}run the same command again.`, planFix('Prints the current plan; writes nothing.'), true), r.opts.json, r.top);
-  }
+  if (openCode !== null) return refuse(unopenableError(openCode), r.opts.json, r.top);
   if (!probeStore) return null;
   // The shadow child holds the store while shadow mode is on: that holder is the one the reseed stops itself.
   return probeRefusal(r, await holdAndRelease(r), stopNeeded(r));
@@ -443,7 +466,7 @@ function beginJournal(r: Run): number | null {
   const name = retiredEntry(dir, r.ctx.now());
   const journal: Journal = {
     version: 1, phase: 'started', plan_hash: r.hash, brain: key, old_seed_id: r.facts.oldSeedId, new_seed_id: null, shadow_was_on: r.facts.shadowWasOn,
-    settings: r.facts.settings, retired: name, old_store_bytes: oldStoreBytes(dir, r.facts), started_at: r.ctx.now().toISOString(),
+    settings: r.facts.settings, schema: r.facts.schema, retired: name, old_store_bytes: oldStoreBytes(dir, r.facts), started_at: r.ctx.now().toISOString(),
   };
   try {
     mkdirSync(join(dir, 'retired'), { recursive: true, mode: 0o700 });
@@ -570,12 +593,15 @@ export async function runShadowReseedCommand<B extends BrainRef>(args: string[],
   // The first check, before the brain is even resolved: a brain on the Rust engine has no shadow identity to resolve.
   if (ctx.engine() === 'rust') return refuse(authoritativeError(), opts.json, top);
   const brain = await ctx.resolveBrain();
-  const first = assess(brain, ctx);
+  const steps = ctx.steps(brain);
+  // The first open of the run reads the schema (PostgreSQL only) and pins it: the plan, the progress file and every later open are bound to it.
+  const read = await steps.schema();
+  if (!read.ok) return refuse(unopenableError(read.code), opts.json, top);
+  const first = assess(brain, ctx, read.schema);
   if (!first.ok) return refuse(first.error, opts.json, top);
   if (opts.plan || !opts.yes) return printPlan(brain, first, opts, ctx);
   if (opts.expect !== first.hash) return refuse(planChangedError(first.hash, opts.expect), opts.json, top);
 
-  const steps = ctx.steps(brain);
   const run: Run = { ctx, steps, brain, opts, seed, io, top, notes, facts: first.facts, hash: first.hash, journal: first.facts.journal };
   // The check that needs no lock and no store open runs first (the brain opens), so a refusal here leaves the directory and the old
   // store exactly as they were; the full check, with the store probe, runs under the lock.
@@ -585,7 +611,7 @@ export async function runShadowReseedCommand<B extends BrainRef>(args: string[],
   if (!release) return refuse(lockHeldError(), opts.json, top);
   try {
     // What was confirmed is read again under the lock: another reseed or seed may have changed it since.
-    const again = assess(brain, ctx);
+    const again = assess(brain, ctx, read.schema);
     if (!again.ok) return refuse(again.error, opts.json, top);
     if (again.hash !== opts.expect) return refuse(planChangedError(again.hash, opts.expect), opts.json, top);
     run.facts = again.facts;

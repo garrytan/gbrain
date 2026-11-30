@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { hasDatabase } from './helpers.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
@@ -210,6 +210,72 @@ d('gbrain engine shadow reseed on Postgres', () => {
       });
     }, 120_000);
   }
+
+  /** A second engine on the same database whose new connections resolve `search_path` to `gbrain_other, public` (a database-level setting, not the URL). */
+  async function otherSchema(): Promise<{ other: BrainEngine; apply: () => Promise<void>; undo: () => Promise<void>; close: () => Promise<void> }> {
+    const [{ name }] = await engine.executeRaw<{ name: string }>('SELECT current_database() AS name');
+    await engine.executeRaw('CREATE SCHEMA IF NOT EXISTS gbrain_other');
+    const apply = async (): Promise<void> => { await engine.executeRaw(`ALTER DATABASE "${name}" SET search_path = gbrain_other, public`); };
+    await apply();
+    const url = new URL(process.env.DATABASE_URL!);
+    url.pathname = `/${name}`;
+    const second = new PostgresEngine();
+    await second.connect({ database_url: url.toString(), poolSize: 2 });
+    const [{ search_path }] = await second.executeRaw<{ search_path: string }>('SHOW search_path');
+    expect(search_path).toBe('gbrain_other, public');
+    const other = Object.create(second, { disconnect: { value: async () => undefined } }) as BrainEngine;
+    return { other, apply, undo: async () => { await engine.executeRaw(`ALTER DATABASE "${name}" RESET search_path`); }, close: () => second.disconnect() };
+  }
+
+  withAddon('a search_path that changed between --plan and --yes refuses, and a stopped reseed is not finished under another schema', async () => {
+    const c = reseedCase();
+    await inSeedHome(c, {}, async dir => {
+      await fillSeedFixture(engine);
+      await expectFinishedSeed(c, dir, await runSeedCommand(c, ['seed']));
+      const oldSeed = readSeedRecord(dir)!.seed_id;
+      const plan = await runSeedCommand(c, ['reseed', '--plan']);
+      expect(plan.code, plan.err).toBe(0);
+      expect(plan.out).toContain('PostgreSQL schema public');
+      const hash = hashOf(plan.out);
+      const { other, apply, undo, close: closeOther } = await otherSchema();
+      try {
+        // --yes under the other schema: the plan hash is not the one that was printed, and nothing moved.
+        const refused = await runSeedCommand(c, ['reseed', '--yes', '--expect', hash], { openPrimary: async () => other });
+        expect(refused.code).toBe(3);
+        expect(refused.err).toContain('plan_changed');
+        expect(retiredEntries(dir)).toEqual([]);
+        expect(readSeedRecord(dir)?.seed_id).toBe(oldSeed);
+        expect(existsSync(join(dir, 'reseed.json'))).toBe(false);
+
+        // A run that stopped after it moved the store is not finished under the other schema either.
+        await undo();
+        expect(await crashAfter(c, ['reseed', '--yes', '--expect', hash], 'store_moved')).toBeInstanceOf(Crash);
+        const entries = retiredEntries(dir);
+        expect(entries.length).toBe(1);
+        expect(JSON.parse(readFileSync(join(dir, 'reseed.json'), 'utf8')).schema.schema).toBe('public');
+        await apply();
+        for (const args of [['reseed', '--plan'], ['reseed', '--yes', '--expect', hash]]) {
+          const again = await runSeedCommand(c, args, { openPrimary: async () => other });
+          expect(again.code).toBe(1);
+          expect(again.err).toContain('shadow_reseed_refused');
+          expect(again.err).toContain('brain_changed');
+          expect(retiredEntries(dir)).toEqual(entries);
+          expect(existsSync(join(dir, 'reseed.json'))).toBe(true);
+          expect(readSeedRecord(dir)?.seed_id).toBe(oldSeed);
+        }
+
+        // Under the schema the plan was confirmed for, the same command finishes it.
+        await undo();
+        const done = await runSeedCommand(c, ['reseed', '--yes', '--expect', hash]);
+        expect(done.code, done.err).toBe(0);
+        expect(readSeedRecord(dir)?.seed_id).not.toBe(oldSeed);
+        expect(existsSync(join(dir, 'reseed.json'))).toBe(false);
+      } finally {
+        await undo();
+        await closeOther();
+      }
+    });
+  }, 120_000);
 
   withAddon('a store another process holds (a real open handle) refuses with store_held and moves nothing', async () => {
     const c = reseedCase();

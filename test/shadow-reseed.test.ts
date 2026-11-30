@@ -33,7 +33,8 @@ const fakeStore = async () => ({
   holdOwnerOnly: async () => false,
   close: async () => undefined,
 });
-const fakePrimary = (): BrainEngine => ({ disconnect: async () => undefined }) as unknown as BrainEngine;
+/** A PostgreSQL primary answers the schema query the reseed's first open runs; any other brain never gets it. */
+const fakePrimary = (): BrainEngine => ({ disconnect: async () => undefined, executeRaw: async () => [{ schema: 'public', search_path: '"$user", public' }] }) as unknown as BrainEngine;
 
 function seedRecord(id: string): SeedRecord {
   return {

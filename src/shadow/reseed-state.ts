@@ -13,8 +13,9 @@
  *   seeded    a journal, a seed.json of another seed and the store beside it: the new seed is finished; only the restart is left
  * A seed.json of another seed with no store beside it is none of these (the new store is gone): the run refuses and the
  * user moves seed.json aside, which makes it `moved`.
- * The journal records the old seed id, whether shadow mode was on and its settings, so the plan hash of every phase is
- * the one the operator confirmed, and the old store's size, so the disk floor never drops when the store is already moved.
+ * The journal records the old seed id, whether shadow mode was on and its settings, and (on PostgreSQL) the schema the brain
+ * resolved to, so the plan hash of every phase is the one the operator confirmed, and the old store's size, so the disk floor never
+ * drops when the store is already moved.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -29,9 +30,20 @@ export const RESEED_COMMAND = 'gbrain engine shadow reseed';
 /** The start settings state.json recorded; a reseed that turns shadow mode on again reuses them. */
 export interface ReseedSettings { sample_rate: number; write_sample_rate: number; queue_bound: number }
 
+/**
+ * The PostgreSQL schema a brain resolves to: the connection's `current_schema()` and its effective `search_path`, read at the first
+ * open of a run. The brain key leaves both out (two schemas of one database share a shadow directory), so the plan hash and the
+ * progress file carry them. A brain that is not on PostgreSQL has none (null).
+ */
+export interface SchemaIdentity { schema: string; search_path: string }
+
+export const sameSchema = (a: SchemaIdentity | null, b: SchemaIdentity | null): boolean =>
+  a === null || b === null ? a === b : a.schema === b.schema && a.search_path === b.search_path;
+
 export interface ReseedPlan {
   brain: string;
   primary_engine: string;
+  schema: SchemaIdentity | null;
   old_seed_id: string;
   shadow_was_on: boolean;
   settings: ReseedSettings | null;
@@ -50,6 +62,8 @@ export interface Journal {
   new_seed_id: string | null;
   shadow_was_on: boolean;
   settings: ReseedSettings | null;
+  /** The schema the brain resolved to when the run began (null: not PostgreSQL). Absent in a file written before it was recorded: no check. */
+  schema?: SchemaIdentity | null;
   /** The `retired/` entry the old store moves into; chosen once and kept by every rerun. */
   retired: string;
   /** Allocated bytes of the old store when the run began: the disk floor stays the same after the store has moved. */
@@ -64,6 +78,8 @@ export interface Facts {
   newSeedId: string | null;
   shadowWasOn: boolean;
   settings: ReseedSettings | null;
+  /** The schema the plan is made for: the journal's on a resume, else the one read at the first open (`assess` sets it). */
+  schema: SchemaIdentity | null;
   journal: Journal | null;
 }
 
@@ -76,12 +92,15 @@ export const shown = (key: string, ...rest: string[]): string => ['$GBRAIN_HOME/
 
 export const journalPath = (dir: string): string => join(dir, 'reseed.json');
 
+const validSchema = (v: unknown): boolean => v === undefined || v === null
+  || (typeof v === 'object' && typeof (v as SchemaIdentity).schema === 'string' && typeof (v as SchemaIdentity).search_path === 'string');
+
 export function readJournal(dir: string): Journal | null {
   if (!existsSync(journalPath(dir))) return null;
   try {
     const j = JSON.parse(readFileSync(journalPath(dir), 'utf8')) as Journal;
     return j?.version === 1 && typeof j.plan_hash === 'string' && typeof j.old_seed_id === 'string' && typeof j.retired === 'string'
-      && /^[0-9A-Za-z-]+$/.test(j.retired) && typeof j.shadow_was_on === 'boolean' && Number.isFinite(j.old_store_bytes) ? j : null;
+      && /^[0-9A-Za-z-]+$/.test(j.retired) && typeof j.shadow_was_on === 'boolean' && Number.isFinite(j.old_store_bytes) && validSchema(j.schema) ? j : null;
   } catch { return null; } // silent-read-ok: an unreadable progress file counts as none; the reseed then reads the directory as it finds it
 }
 
@@ -241,7 +260,7 @@ export function gather(brain: { key: string; dir: string }): Found {
     if (resume.missingStore) return { ok: false, ...storeMissingRefusal(brain.key, newSeedId!) };
     const link = phase === 'retiring' ? symlinkIn(brain.dir) : null;
     if (link) return { ok: false, ...linkRefusal(brain.key, link) };
-    return { ok: true, facts: { phase, oldSeedId: journal.old_seed_id, newSeedId, shadowWasOn: journal.shadow_was_on, settings: journal.settings, journal } };
+    return { ok: true, facts: { phase, oldSeedId: journal.old_seed_id, newSeedId, shadowWasOn: journal.shadow_was_on, settings: journal.settings, schema: journal.schema ?? null, journal } };
   }
   const seed = readSeedRecord(brain.dir);
   if (!seed) {
@@ -251,7 +270,7 @@ export function gather(brain: { key: string; dir: string }): Found {
   const link = symlinkIn(brain.dir);
   if (link) return { ok: false, ...linkRefusal(brain.key, link) };
   const settings = state ? { sample_rate: state.sample_rate, write_sample_rate: writeSampleRate(state), queue_bound: state.queue_bound } : null;
-  return { ok: true, facts: { phase: 'fresh', oldSeedId: seed.seed_id, newSeedId: null, shadowWasOn: state?.enabled === true, settings, journal: null } };
+  return { ok: true, facts: { phase: 'fresh', oldSeedId: seed.seed_id, newSeedId: null, shadowWasOn: state?.enabled === true, settings, schema: null, journal: null } };
 }
 
 export function reseedPlan(brain: { key: string; engine: string }, facts: Facts): { plan: ReseedPlan; hash: string } {
@@ -262,7 +281,9 @@ export function reseedPlan(brain: { key: string; engine: string }, facts: Facts)
     'seed the brain into a new Rust store (the same code as gbrain engine shadow seed: one read-only snapshot, restarted from the start if it stops)',
     ...(facts.shadowWasOn && s ? [`start shadow mode again with the recorded settings (the same code as gbrain engine shadow start --yes): sample rate ${s.sample_rate}, write sample rate ${s.write_sample_rate}, queue bound ${s.queue_bound}`] : []),
   ];
-  const plan: ReseedPlan = { brain: brain.key, primary_engine: brain.engine, old_seed_id: facts.oldSeedId, shadow_was_on: facts.shadowWasOn, settings: s, steps };
-  const hash = createHash('sha256').update(JSON.stringify({ brain: plan.brain, old_seed_id: plan.old_seed_id, settings: plan.settings, steps: plan.steps })).digest('hex').slice(0, 16);
+  const plan: ReseedPlan = { brain: brain.key, primary_engine: brain.engine, schema: facts.schema, old_seed_id: facts.oldSeedId, shadow_was_on: facts.shadowWasOn, settings: s, steps };
+  // The schema joins the hash only when there is one, so the hash of a brain that is not on PostgreSQL does not depend on it.
+  const bound = plan.schema ? { schema: { schema: plan.schema.schema, search_path: plan.schema.search_path } } : {};
+  const hash = createHash('sha256').update(JSON.stringify({ brain: plan.brain, old_seed_id: plan.old_seed_id, settings: plan.settings, steps: plan.steps, ...bound })).digest('hex').slice(0, 16);
   return { plan, hash };
 }

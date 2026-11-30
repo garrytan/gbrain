@@ -2403,7 +2403,10 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
 steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it deletes nothing.
 
 - `gbrain engine shadow reseed --plan [--json]` prints the steps and a `plan_hash` and writes nothing. The hash binds the brain,
-  the old seed id, the start settings `state.json` recorded (sample rate, write sample rate, queue bound) and the steps.
+  the old seed id, the start settings `state.json` recorded (sample rate, write sample rate, queue bound), the steps and, on a
+  PostgreSQL brain, the schema the brain resolves to (`current_schema()` and the effective `search_path`, which a URL option, a role
+  setting or a database setting can each change). On PostgreSQL `--plan` opens the brain once to read them, so an unreachable brain
+  is `brain_unopenable`; a PGlite brain has no schema and the hash is the one it always was.
 - `gbrain engine shadow reseed --yes --expect <plan_hash> [--json] [--budget-minutes <n|none>] [--batch-rows <n>]` runs the plan: it
   stops shadow mode when it is on (the code of `stop`, without `--delete`), moves the old `store/` and `seed.json` into
   `<gbrain home>/shadow/<brain>/retired/<date-time>/` (UTC, such as `2026-11-29T182030Z`), runs the same seed as `gbrain engine shadow seed`,
@@ -2411,9 +2414,9 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   stays off. The ledger, summaries, reports and drills stay where they are. Delete `retired/` yourself once the new copy has proven itself.
 - **Refusals come before the first change** (exit 3 for a hash that is wrong or missing, and for an authoritative brain; exit 1 for the rest),
   with the error code `shadow_reseed_refused` and a `reason`: `authoritative_store` (the configured engine is `rust`: its Rust store is the real
-  brain, so the command never deletes or replaces it, and asks you to confirm which brain is the authoritative primary), `plan_changed`,
+  brain, so the command never deletes or replaces it, and asks you to confirm which brain is the authoritative primary), `plan_changed` (also a `--yes` under another schema than the plan was made for),
   `no_seed`, `partial_store` (run `seed --restart` first), `seed_record_unreadable` (`seed.json` cannot be read, a link to nowhere included, whether or not a reseed journal is there, so it is not a partial store and `seed --restart` would refuse it: restore `seed.json` from a backup, or move `store/` and `seed.json` out of the shadow directory yourself, keeping the store, then run `gbrain engine shadow seed`), `seed_store_missing` (a progress file and a `seed.json` of a new seed, but the `store/` beside it is missing, is not a directory, is empty or does not hold that seed: move `store/` and `seed.json` aside yourself and run the same command again, which then seeds again from the start; nothing is changed and the progress file stays), `store_held` (another process, or another reseed, seed, drill or delete, holds the
-  Rust store or the shadow directory lock; the shadow child that shadow mode itself holds does not count), `store_symlink`, `disk_space`, `brain_unopenable`, `addon_unavailable`, `store_unreadable` (this build cannot open the old store, so it cannot hold its lock while it moves it: a store a newer gbrain wrote, which may still have it open, or a damaged one) and `state_unwritable`.
+  Rust store or the shadow directory lock; the shadow child that shadow mode itself holds does not count), `store_symlink`, `disk_space`, `brain_unopenable`, `brain_changed` (a PostgreSQL brain resolves to another schema or `search_path` than the progress file of a stopped run names: nothing is moved and the run is finished under the schema it started with), `addon_unavailable`, `store_unreadable` (this build cannot open the old store, so it cannot hold its lock while it moves it: a store a newer gbrain wrote, which may still have it open, or a damaged one) and `state_unwritable`.
 - **Disk floor.** The volume holding the shadow directory must have free space of at least twice the old store's size on disk, so
   the old store is kept and a new one built. On a rerun after the move, the partial new store the rerun clears counts as free space.
   When PR 10700's reseed path lands, this command calls it and uses its floor instead
@@ -2434,7 +2437,10 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   (`brain_changed`); another brain is never opened, read or unhooked into this brain's shadow. The brain key leaves out parts of a
   connection URL (two PostgreSQL schemas of one database, which differ only in the URL's `search_path`, share one key and one shadow
   directory), so the first open also pins the exact `engine`, `database_url` and `database_path` as strings, and a later open whose
-  config differs in any of them is `brain_changed` too. The pin is kept in memory only; the URL is never printed.
+  config differs in any of them is `brain_changed` too. On PostgreSQL every open also reads `current_schema()` and the effective
+  `search_path` (a database or role setting changes them without any change to the URL): the first read is pinned, a later open that
+  reads other values is `brain_changed`, and the plan hash and the progress file hold the same pair, so `--yes` under another schema
+  is `plan_changed` and a rerun of a stopped run under another schema is `brain_changed`. The URL pin is kept in memory only; the URL is never printed.
 - **The store path is closed between the renames.** The store's own lock lives inside `store/` and moves with it, so it cannot guard the
   vacant path between the two renames. A second lock does: `store-admission.lock` in the shadow directory. The reseed holds it from its
   last look at the store to the end of the `seed.json` move (it waits a few seconds for it; a shadow child holds it only for one open, and
@@ -2462,7 +2468,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   floor would measure the link, not the data. Replace the link with the real directory yourself, then run `--plan` again.
 - **`stop --delete` and `drills/`.** `stop --delete` refuses a `drills` entry that is a symbolic link or a file (`drills_not_directory`, exit 1) before it stops or deletes anything, so it never erases what a link points at; a `drills/` directory swapped for something else after the lock was taken is not cleared (`drills_changed`).
 - **The progress file and recovery.** Before the first change the command writes `reseed.json` in the shadow directory: the plan
-  hash, the old seed id, whether shadow mode was on and its settings, the one `retired/<date-time>` name this run uses, the old store's
+  hash, the old seed id, whether shadow mode was on and its settings, the PostgreSQL schema identity (`schema`, `search_path`) the plan was made under, the one `retired/<date-time>` name this run uses, the old store's
   size on disk (the disk floor never falls when the store has already moved) and a `phase` (`started`, `moved`, `seeded`). The file
   and each move are flushed to disk. The phase a
   rerun works from is read from the files, not trusted from the file: a progress file with the old `seed.json` still in place is a move

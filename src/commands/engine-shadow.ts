@@ -32,6 +32,7 @@ import {
   SeedBudgetError, writeSeedRecord, type SeedRecord, type SeedTarget,
 } from '../shadow/seed.ts';
 import { SeedReadsLimitedError } from '../shadow/seed-reads.ts';
+import type { SchemaIdentity } from '../shadow/reseed-state.ts';
 import { seedStatus, shadowStatusDocument } from '../shadow/status-document.ts';
 import { installWriterHooks, primaryTakesWriterHooks, removeWriterHooks } from '../shadow/writer-hooks.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown, writeProvisionalReport } from '../shadow/report.ts';
@@ -583,7 +584,7 @@ async function reseedCommand(args: string[], deps: EngineShadowDeps, out: (l: st
     resolveBrain: () => resolveBrain(deps),
     parseSeedFlags: a => { const o = parseSeed(a, env); return { json: o.json, budgetMs: o.budgetMs, batchRows: o.batchRows }; },
     usage: m => new UsageError(m),
-    steps: brain => reseedSteps(brain, bindPrimary(brain.key, deps), loadAddon, openStore, now),
+    steps: brain => { const bound = bindPrimary(brain, deps); return reseedSteps(brain, bound.deps, bound.schema, loadAddon, openStore, now); },
   });
 }
 
@@ -593,9 +594,14 @@ async function reseedCommand(args: string[], deps: EngineShadowDeps, out: (l: st
  * unhooked into this brain's shadow (`brain_changed`). The brain key leaves out parts of a connection URL (its query, so two
  * schemas of one database share a key), so the first open also pins the exact engine, URL and path, and a later open whose
  * config differs in any of them is refused. The pin stays in memory and is never printed: a URL can hold a password.
+ * On PostgreSQL the first open also reads the schema the connection resolves to (`current_schema()` and the effective
+ * `search_path`, which a role or database setting can change without touching the URL) and pins that too: a later open that
+ * resolves to another schema is `brain_changed`. `schema()` returns the pinned identity, which the plan and the progress file carry.
  */
-function bindPrimary(key: string, deps: EngineShadowDeps): EngineShadowDeps {
+function bindPrimary(brain: ResolvedBrain, deps: EngineShadowDeps): { deps: EngineShadowDeps; schema: () => SchemaIdentity | null } {
+  const key = brain.key;
   let pinned: string | null = null;
+  let schema: SchemaIdentity | null | undefined;
   const same = (config: ReturnType<NonNullable<EngineShadowDeps['config']>>): boolean => {
     if (!config || shadowBrainKey(config) !== key) return false;
     const exact = JSON.stringify([config.engine ?? null, config.database_url ?? null, config.database_path ?? null]);
@@ -604,19 +610,48 @@ function bindPrimary(key: string, deps: EngineShadowDeps): EngineShadowDeps {
   };
   const open = deps.openPrimary ?? (() => openConfiguredPrimary(key, same));
   return {
-    ...deps,
-    openPrimary: async () => {
-      if (!same((deps.config ?? (() => loadConfig()))())) throw brainChanged();
-      return await open();
+    schema: () => schema ?? null,
+    deps: {
+      ...deps,
+      openPrimary: async () => {
+        if (!same((deps.config ?? (() => loadConfig()))())) throw brainChanged();
+        const engine = await open();
+        if (brain.engine !== 'postgres') return engine;
+        try {
+          const read = await readSchemaIdentity(engine);
+          schema ??= read;
+          if (schema.schema !== read.schema || schema.search_path !== read.search_path) throw brainChanged('the PostgreSQL schema the brain resolves to changed after the reseed began; this run opens only the schema its plan was made for');
+        } catch (e) {
+          await engine.disconnect().catch(() => undefined);
+          throw e;
+        }
+        return engine;
+      },
     },
   };
 }
 
-const brainChanged = (): Error => Object.assign(new Error('the configured brain changed after the reseed began; this run opens only the brain its plan was made for'), { code: 'brain_changed' });
+/** The schema a Postgres connection resolves to (read-only; a role or database `search_path` setting shows up here, not in the URL). */
+async function readSchemaIdentity(engine: BrainEngine): Promise<SchemaIdentity> {
+  const [row] = await engine.executeRaw<{ schema: string | null; search_path: string | null }>(`SELECT current_schema()::text AS schema, current_setting('search_path') AS search_path`);
+  if (!row) throw Object.assign(new Error('the brain did not report its PostgreSQL schema'), { code: 'schema_unreadable' });
+  return { schema: row.schema ?? '', search_path: row.search_path ?? '' };
+}
+
+const brainChanged = (message = 'the configured brain changed after the reseed began; this run opens only the brain its plan was made for'): Error => Object.assign(new Error(message), { code: 'brain_changed' });
 
 function reseedSteps(
-  brain: ResolvedBrain, deps: EngineShadowDeps, loadAddon: NonNullable<EngineShadowDeps['loadAddon']>, openStore: NonNullable<EngineShadowDeps['openStore']>, now: () => Date,
+  brain: ResolvedBrain, deps: EngineShadowDeps, pinnedSchema: () => SchemaIdentity | null, loadAddon: NonNullable<EngineShadowDeps['loadAddon']>, openStore: NonNullable<EngineShadowDeps['openStore']>, now: () => Date,
 ): import('./engine-shadow-reseed.ts').ReseedSteps {
+  const openBrain = async (): Promise<string | null> => {
+    try {
+      await (await (deps.openPrimary ?? openConfiguredPrimary)()).disconnect().catch(() => undefined);
+      return null;
+    } catch (e) {
+      const code = (e as { code?: unknown } | null)?.code;
+      return typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed';
+    }
+  };
   return {
       lock: () => {
         const done = takeDrillLockForDelete(brain.dir);
@@ -637,14 +672,11 @@ function reseedSteps(
           return { probe: { kind: (e as { code?: unknown } | null)?.code === 'rust_store_locked' ? 'held' : 'unreadable' }, release: async () => undefined };
         }
       },
-      async openBrain() {
-        try {
-          await (await (deps.openPrimary ?? openConfiguredPrimary)()).disconnect().catch(() => undefined);
-          return null;
-        } catch (e) {
-          const code = (e as { code?: unknown } | null)?.code;
-          return typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed';
-        }
+      openBrain,
+      async schema() {
+        if (brain.engine !== 'postgres') return { ok: true as const, schema: null };
+        const code = await openBrain();
+        return code === null ? { ok: true as const, schema: pinnedSchema() } : { ok: false as const, code };
       },
       stop: io => stop(brain, false, deps, io.out, io.err, now),
       async clearPartialStore(io) {

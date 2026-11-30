@@ -97,6 +97,7 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
             return { probe: { kind: 'free' }, release: async () => { r.events.push('release'); } };
           },
           openBrain: async () => { r.events.push('open_brain'); return r.brainOpen; },
+          schema: async () => ({ ok: true, schema: null }),
           stop: async () => { const s = readShadowState(dir)!; writeShadowState(dir, { ...s, enabled: false }); r.events.push('stop'); return 0; },
           clearPartialStore: async () => { rmSync(join(dir, 'store'), { recursive: true, force: true }); r.events.push('clear'); return true; },
           seed: async (_o, io) => {
@@ -857,6 +858,20 @@ describe('reseed retries and failures after the first change (second-model revie
       expect(await r.run(['--yes', '--expect', hash])).toBe(1);
       expect(r.err.join('\n')).toContain('brain_unopenable');
       expect(r.events).toContain('open_brain');
+      expect(r.events).not.toContain('hold');
+      expect(existsSync(join(r.dir, 'retired'))).toBe(false);
+    });
+  });
+
+  test('a brain that stops resolving to the planned schema once the run began is refused as brain_changed, not as an unopenable brain', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.brainOpen = 'brain_changed';
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('shadow_reseed_refused');
+      expect(r.err.join('\n')).toContain('brain_changed');
+      expect(r.err.join('\n')).not.toContain('brain_unopenable');
       expect(r.events).not.toContain('hold');
       expect(existsSync(join(r.dir, 'retired'))).toBe(false);
     });
