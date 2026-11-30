@@ -57,7 +57,6 @@ const MICRO_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 const countedSince = (v: unknown): string | null => (typeof v === 'string' && MICRO_ISO.test(v) ? v : toIso(v));
 
 /** Coverage over `sourceIds` (the caller's permitted sources); `excludePrivate` for a caller that may not read private pages. */
-// READ COMMITTED only: under REPEATABLE READ the saved cutoff can be newer than the snapshot.
 export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'countPagesDueForMentions' | 'countPagesDueForMentionsAt' | 'readMentionIndexStatus' | 'countLivePagesInSource' | 'countMentionDueSince' | 'recountMentionIndexStatus'>, sourceIds: string[],
   opts: { excludePrivate?: boolean } = {}): Promise<MentionCoverage> {
   const policy = await readMentionPolicy(engine);

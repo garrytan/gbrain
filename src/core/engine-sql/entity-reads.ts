@@ -143,9 +143,11 @@ export interface MentionDueCountAt {
 
 /**
  * `2026-08-10T12:00:00.000123Z`: a time with its microseconds, the text `counted_at` is read and written as.
- * The count statement's own time (`statement_timestamp()`), so a page written after it cannot fall before it.
+ * Under READ COMMITTED it is the count statement's own time, so a page written after it cannot fall before it.
+ * Under REPEATABLE READ or SERIALIZABLE (a role or database default can set them) the count sees the
+ * transaction's snapshot, so it is the transaction's start: never newer than that snapshot.
  */
-const STATEMENT_TIME_US = `to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const STATEMENT_TIME_US = `to_char((CASE WHEN current_setting('transaction_isolation') = 'read committed' THEN statement_timestamp() ELSE now() END) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 function dueForMentionsFrom(q: MentionDueQuery) {
   const source = q.sourceId ?? null;
