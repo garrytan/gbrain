@@ -51,16 +51,17 @@ Two plan items wait for the run's machinery, and the plan names them instead of 
 ## Readiness criteria
 
 The plan reads the shadow status (`gbrain engine shadow status --json`). A missing or malformed field is `missing`,
-never a pass. With no shadow running, every criterion is `missing`.
+never a pass: a count below zero or not a whole number, a read minimum of 0, a negative lag and a recall outside 0 to 1 are malformed. With no shadow running, every criterion is `missing`.
 
 1. At least 14 days of shadowing in the epoch (a dated override can lower this: until the end of 2026-12-08 PST, 5 days count
    for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` and `gbrain engine shadow report` use the same minimum for their earliest READY date and time, in UTC, rounded up to the next minute (when rounding up would reach the override's expiry, they print the exact time to the millisecond instead, since the brain is not ready at the expiry, and name the time the override ends); when `start`
    recorded managed storage, they label a shortened date "applies only to brains without managed mode"), follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
    the newest of which finished under 24 hours ago (`reconcile.last_clean_full_pass_at`; only a finished clean full
    pass counts, never a carried seal or a half-done pass, and a status without the field is `missing`), no unseeded gap
-   rows, and a follower that is caught up. "Caught up" needs the follower's current lag, queue depth
+   rows, and a follower that is caught up. "Caught up" needs the follower's state, current lag, queue depth
    and coverage watermark in the status; a status that leaves any of them out is `missing`, never a pass, and a
-   follower with lag, a queue or an invalid watermark fails.
+   follower whose state is not `following` (a stopped follower, whose last file can still show lag 0, or one that
+   needs a reseed) or with lag, a queue or an invalid watermark fails.
 2. Every operation class used meets its minimum of successful read comparisons, at least 10,000 reads in total, with
    no `capability_missing` in the last 7 days.
 3. Zero unresolved `rust_error` and zero unexplained `diverged` results in the last 7 days.
@@ -164,7 +165,7 @@ never a pass. With no shadow running, every criterion is `missing`.
    every one of these reads (`folder_rules_unseeded`), as the shadow seed copies no folder rules, so MCP reads on such
    a brain stay uncompared. A global owner-only mark refuses them under the lineage form (`owner_only_closed`), and a
    caller with a private-readable grant refuses `getPage` and `listPages` (`private_grant`). A store seeded before
-   this build holds no record of the owner-only marks the seed dropped: reseed it. Status counts each refusal under `reads.uncomparable_by_reason` (`<capability>:<name>`, or the
+   this build has no record of the owner-only global marks and held flag the seed dropped, and these reads refuse until you reseed it. This build also moves the shadow adapter version, so it opens a new evidence epoch and counts start again from zero. Status counts each refusal under `reads.uncomparable_by_reason` (`<capability>:<name>`, or the
    capability alone), and criterion 2 prints the counts beside `capability_missing_7d`. A read with no remote policy
    (callerless, or a local `--as` record) records the schema version it was rendered under, so the shadow child and the
    serving process's own checks render the same owner-only form.
@@ -269,8 +270,11 @@ of your own brain. The preview swaps personal brains only. Not retried; ask whet
 <a id="follower_behind"></a>
 ### `follower_behind`
 
-The shadow follower has lag, a queue, or an invalid coverage watermark. Wait, up to 3 times 60 s apart, reading the
-shadow status; then report.
+The shadow follower has lag, a queue, or an invalid coverage watermark, or its state is not `following`. Wait, up to 3
+times 60 s apart, reading the shadow status; then report. A follower in state `stopped`, `needs_reseed` or `not_seeded`
+does not catch up by waiting: criterion 1 names the state. `stopped` means shadow mode is off or no live shadow child
+wrote the follower file in the last minute; `not_seeded` needs `gbrain engine shadow seed` (see [`no_shadow`](#no_shadow));
+for `needs_reseed`, `gbrain engine shadow status` prints the reseed steps.
 
 When criterion 1's other checks pass, its detail names why the watermark is invalid and the last seal decision, as
 `engine shadow status` does (`coverage watermark: invalid (<reason>)`, `seal: <outcome> (<reason>)`). A short serving session that wrote to

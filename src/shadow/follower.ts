@@ -15,7 +15,7 @@ import { hasFingerprintFunctions, type FingerprintPair } from './fingerprints.ts
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { Invalidation, InvalidationBatch, InvalidationSink } from './invalidations.ts';
 import type { ReadSource } from './read-pool.ts';
-import { relationRead } from './seed.ts';
+import { primaryOwnerOnlyHeld, relationRead } from './seed.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
 export const FOLLOW_QUEUE_BOUND = 1024;
@@ -187,9 +187,14 @@ export class ShadowFollower implements InvalidationSink {
     const found = new Map<string, ReadRow>();
     const wanted = new Map<string, string[]>();
     let read!: DigestPlan;
+    // The held flag is a catalog comment no row shows, and a source row cannot say whether the primary's sources trigger
+    // ran (a sync timestamp leaves it alone): a batch of sources or marks carries the primary's own flag, read in the same
+    // snapshot as its rows, and the child holds before it stores them.
+    let held = false;
     // Outside the snapshot: a single-connection engine cannot run a second query while its transaction is open.
     if (rp.relation === 'facts') this.hasFingerprints ??= await this.o.reads.read((tx) => hasFingerprintFunctions(tx));
-    await this.o.reads.read(async (tx) => {
+    await this.o.reads.read(async (tx, query) => {
+      if (rp.relation === 'sources' || rp.relation === 'owner_only_marks') held = await primaryOwnerOnlyHeld(query);
       read = await this.readPlan(rp, tx);
       if (sortKeyUnsupported(read.key)) return;
       const groups = new Map<string, { columns: string[]; tuples: string[][] }>();
@@ -221,6 +226,7 @@ export class ShadowFollower implements InvalidationSink {
         rows: withRows.map((e) => e.row!.values),
         digests: withRows.map((e) => ({ sort: e.sort, digest: rowDigest(e.row!.values).toString('hex') })),
         ...(withRows.some((e) => e.row!.fp) ? { fp: withRows.map((e) => e.row!.fp ?? null) } : {}),
+        ...(held ? { held: true } : {}),
         queued: this.queue.length,
       };
       chunk = []; bytes = 0;

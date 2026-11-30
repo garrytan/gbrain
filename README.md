@@ -70,6 +70,12 @@ gbrain setup claude-code              # or: gbrain setup codex
 gbrain init --pglite --no-embedding   # any other harness, or no agent
 ```
 
+**No Bun? One line instead.** On macOS (Apple silicon) or Linux (x86-64, glibc), this installs the release binary into `~/.local/bin`, checks before running anything that GitHub's build attestation says it came from this repository's release workflow, creates a keyless brain and connects Claude Code. Swap `claude-code` for `codex`, or drop `--setup …` for the brain alone. It needs no Bun, git or API key; read [scripts/install.sh](scripts/install.sh) before you run it.
+
+```bash
+f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh -o "$f" && bash "$f" --setup claude-code
+```
+
 `gbrain setup` shows what it will write first (`--dry-run` previews, `--remove` undoes), creates a keyless brain only if none exists, wires MCP, hooks and a brain-first block in the agent's instruction file (`--no-instructions` skips it), and smoke-tests them ([setup guide](docs/guides/setup.md)). For any other coding agent, paste:
 
 ```text
