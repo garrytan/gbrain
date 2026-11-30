@@ -9505,7 +9505,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no. An empty result carries empty.fix: what to run or tell the user.",
+    "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
     "params": {
       "days": {
         "type": "number",
@@ -9554,6 +9554,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "days": {
         "type": "number",
         "description": "The window propose_jobs listed with (1-90, default 7), so the kept estimate and pages match what the user saw."
+      },
+      "offer": {
+        "type": "string",
+        "description": "The job's offer id from propose_jobs. On accept, a job that changed since (new mail, a closed loop, a passed meeting) is refused with propose_list_changed and nothing is recorded."
       }
     },
     "scope": "write",
