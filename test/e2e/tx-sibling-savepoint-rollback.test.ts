@@ -95,11 +95,12 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
     expect(await engine.getConfig('order.k')).toBe('NSL'); // before the fix: 'NLS', the later-sent query overtook the held one
   }, 60_000);
   /**
-   * Two top-level transactions, A and B, each on its own connection. In one tick: A asks for a nested transaction, B sends
-   * a write, then B opens a nested transaction that reads the written key. `awaitWrite`: B's nested callback first awaits
-   * that write. Returns what B's nested read saw, or 'hung' when the three did not settle in 8 s.
+   * Two top-level transactions, A and B, each on its own connection. In one tick: A asks for a nested transaction
+   * (`withOtherOpen`), B asks for a nested transaction of its own (`withSiblingFirst`), B sends a write, then B opens a
+   * nested transaction that reads the written key. `awaitWrite`: B's reading callback first awaits that write. Returns what
+   * B's nested read saw, or 'hung' when they did not settle in 8 s.
    */
-  async function nestedReadBesideOtherConnectionsOpen(withOtherOpen: boolean, awaitWrite: boolean): Promise<unknown> {
+  async function nestedReadBesideOtherConnectionsOpen(withOtherOpen: boolean, awaitWrite: boolean, withSiblingFirst = false): Promise<unknown> {
     await engine.setConfig('cross.k', 'old');
     let ha!: BrainEngine, hb!: BrainEngine;
     let release!: () => void;
@@ -111,11 +112,12 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
     await both;
     let seen: unknown;
     const nestedA = withOtherOpen ? ha.transaction(async () => {}) : Promise.resolve();
+    const sibling = withSiblingFirst ? hb.transaction(async () => {}) : Promise.resolve();
     const write = hb.setConfig('cross.k', 'new');
     const nestedB = hb.transaction(async (n) => { if (awaitWrite) await write; seen = await n.getConfig('cross.k'); });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
-      Promise.all([nestedA, write, nestedB]).then(() => 'settled'),
+      Promise.all([nestedA, sibling, write, nestedB]).then(() => 'settled'),
       new Promise<string>(r => { timer = setTimeout(() => r('hung'), 8_000); }),
     ]);
     clearTimeout(timer);
@@ -132,6 +134,18 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
   }, 60_000);
   test("round 8 targeted (past the review depth): a nested callback that awaits its connection's earlier write does not hang while another connection's nested transaction is being opened", async () => {
     expect(await nestedReadBesideOtherConnectionsOpen(true, true)).toBe('new'); // before the fix: 'hung'
+  }, 60_000);
+  test('round 9 targeted (past the review depth): a write sent between two nested transactions of one transaction is visible in the second one', async () => {
+    expect(await nestedReadBesideOtherConnectionsOpen(false, false, true)).toBe('new'); // before the fix: 'old', with no error
+  }, 60_000);
+  test('round 9 targeted (past the review depth): the second of two nested transactions of one transaction can await the write sent between them', async () => {
+    expect(await nestedReadBesideOtherConnectionsOpen(false, true, true)).toBe('new'); // before the fix: 'hung'
+  }, 60_000);
+  test("round 9 targeted (past the review depth): with another connection's nested transaction also being opened, a write sent between two nested transactions of one transaction is visible in the second one", async () => {
+    expect(await nestedReadBesideOtherConnectionsOpen(true, false, true)).toBe('new'); // before the fix: 'old', with no error
+  }, 60_000);
+  test("round 9 targeted (past the review depth): with another connection's nested transaction also being opened, the second nested transaction can await the write sent before it", async () => {
+    expect(await nestedReadBesideOtherConnectionsOpen(true, true, true)).toBe('new'); // before the fix: 'hung'
   }, 60_000);
   test('round 5: a SQL file query started on a nested transaction that ends before the file is read is refused with NestedTransactionUnsafeError', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tx-file-'));
