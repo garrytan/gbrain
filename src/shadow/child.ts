@@ -11,6 +11,7 @@
  * The store is the one `gbrain engine shadow seed` filled from the brain, and the follower (follow-child.ts) keeps it level
  * with the brain's writes, so a read's answer comes from the brain's own data. A brain that was never seeded, or whose
  * seed is not followed, has an empty or stale store; reads against it mostly `diff`, and `status` says the brain needs a seed or a reseed.
+ * A child started while the first seed runs has no store to open; it admits itself and opens the store when the finished seed appears.
  */
 import { existsSync, rmSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -218,6 +219,8 @@ interface OpenedStore {
   engine: ShadowEngine | null; unavailable: Classification | null; openTimedOut: boolean;
   /** True when the store admission refused the open (busy, seed changed, store or seed absent): this child then names no evidence epoch. */
   refused: boolean;
+  /** True when the refusal was an absent store or seed with no reseed in progress: a seed that finishes later admits this child (`runShadowChild` asks again). */
+  retryable: boolean;
   /** True once a takeover was refused because the seed changed since the first open: no later open can succeed in this child. */
   seedChanged: () => boolean;
 }
@@ -228,8 +231,8 @@ async function openRustStore(
   deleted: () => boolean, recordRustError: (where: string, error: unknown) => void, startSeedId: string | null,
 ): Promise<OpenedStore> {
   const never = (): boolean => false;
-  if (!load.ok) return { engine: null, unavailable: { outcome: 'addon_unavailable', reason: `${load.code}:${load.reason}` }, openTimedOut: false, refused: false, seedChanged: never };
-  if (deleted()) return { engine: null, unavailable: { outcome: 'error', reason: 'shadow_dir_deleted' }, openTimedOut: false, refused: false, seedChanged: never };
+  if (!load.ok) return { engine: null, unavailable: { outcome: 'addon_unavailable', reason: `${load.code}:${load.reason}` }, openTimedOut: false, refused: false, retryable: false, seedChanged: never };
+  if (deleted()) return { engine: null, unavailable: { outcome: 'error', reason: 'shadow_dir_deleted' }, openTimedOut: false, refused: false, retryable: false, seedChanged: never };
   let engine: ShadowEngine | null = null;
   let openTimedOut = false;
   // Every open that can take ownership, this first one and a takeover later, runs under the store admission lock and the seed check.
@@ -258,20 +261,20 @@ async function openRustStore(
       rmSync(shadowDir, { recursive: true, force: true });
       throw Object.assign(new Error('shadow directory deleted while opening'), { code: 'shadow_dir_deleted' });
     }
-    return { engine, unavailable: null, openTimedOut, refused: false, seedChanged: guard.changed };
+    return { engine, unavailable: null, openTimedOut, refused: false, retryable: false, seedChanged: guard.changed };
   } catch (error) {
     recordRustError('open', error);
     // A lock that stayed held is not a verdict on the store, and a seed that changed while the store opened is one a new child
     // opens under: the child goes quiet (no heartbeat) so its watchdog restarts it, with the supervisor's backoff, rather than
     // serving with no engine for good. A store or seed.json that is missing means the same only while a reseed is in progress
     // (its progress file exists): the new seed may be back for the next child. With no reseed the brain was never seeded, so
-    // the child stays up with no engine, keeps heartbeating and answers `unavailable`.
+    // the child stays up with no engine, keeps heartbeating and answers `unavailable`, and asks again once a finished seed is there.
     const code = (error as { code?: unknown } | null)?.code;
     const absent = code === 'store_absent' || code === 'seed_absent';
     if (code === 'store_admission_busy' || code === 'seed_changed') openTimedOut = true;
     else if (absent && existsSync(journalPath(shadowDir))) openTimedOut = true;
     const refused = code === 'store_admission_busy' || code === 'seed_changed' || absent;
-    return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, refused, seedChanged: guard.changed };
+    return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, refused, retryable: absent && !openTimedOut, seedChanged: guard.changed };
   }
 }
 
@@ -293,18 +296,20 @@ function createWedgeWatch(pending: () => Promise<unknown>, track: (chain: Promis
  * the owner handshake does not carry, so it cannot name an epoch and its rows and counts carry none (fail closed).
  * Without a seed or a writable manifest there is no epoch either. The role is checked on every use, so a client that
  * takes over opens (or joins) the epoch for its own addon from then on. A child whose store admission was refused (`barred`) is
- * no owner of the seed it read, so it never publishes or replaces a manifest.
+ * no owner of the seed it read, so it never publishes or replaces a manifest; `reset` lets the child that is admitted later
+ * (a first seed that finished) open the epoch of the seed it now holds.
  */
 function childEpoch(
   shadowDir: string, deps: ShadowChildDeps, load: Awaited<ReturnType<RustEngineAddonLoaderFn>>,
-  deleted: () => boolean, barred: () => boolean, now: () => number, seed: SeedRecord | null,
-): () => EpochManifest | null {
+  deleted: () => boolean, barred: () => boolean, now: () => number, seedOf: () => SeedRecord | null,
+): (() => EpochManifest | null) & { reset(): void } {
   let epoch: EpochManifest | null = null;
   let epochTried = false;
-  return () => {
+  const get = (): EpochManifest | null => {
     if (barred()) return null;
     if (!epochTried) {
       epochTried = true;
+      const seed = seedOf();
       if (seed && !deleted()) { // a deleted shadow directory must not be recreated by the manifest
         try {
           epoch = ensureEpoch(shadowDir, buildEpochInputs(seed.seed_id, load, deps), now(), (deps.build ?? currentBuild)());
@@ -313,6 +318,7 @@ function childEpoch(
     }
     return epoch;
   };
+  return Object.assign(get, { reset(): void { epoch = null; epochTried = false; } });
 }
 
 /**
@@ -334,17 +340,35 @@ async function loadChildAddon(deps: ShadowChildDeps): Promise<Awaited<ReturnType
   }
 }
 
+function newSummary(childId: string, now: () => number): ShadowSummaryFile {
+  return {
+    version: 1, child_id: childId, started_at: new Date(now()).toISOString(), updated_at: new Date(now()).toISOString(),
+    first_event_at: null, last_event_at: null, by_op: {}, child_shed: 0, primary: newMirrorCounters(),
+  };
+}
+
+/**
+ * The seed a child with no engine can now be admitted under. A child started during the first seed found no seed.json (or no store) and
+ * no reseed to wait for; once the finished seed and its store are there it asks the admission again. Null when it should not ask.
+ */
+function admissibleSeed(shadowDir: string, opened: OpenedStore): SeedRecord | null {
+  if (opened.engine || !opened.retryable || !existsSync(join(shadowDir, 'store'))) return null;
+  return readSeedRecord(shadowDir);
+}
+
+type RoleEngine = { storeFor?: (member: string) => Promise<FollowStore>; ownerRole?: string | null };
+
 /**
  * The follower of this child's store. It is the owner only while the child's engine holds the owner role of the store: a child with
  * no engine (the addon did not load, the open was refused, timed out or failed) cannot tell whether another process owns the store,
  * so it never rewrites follower.json, takes a seal or truncates the invalidation lines the owner reads.
  */
-function followerFor(shadowDir: string, deps: ShadowChildDeps, now: () => number, engine: unknown, onRustError: (where: string, error: unknown) => void, epochId: () => string | null): FollowChild {
-  const rustEngine = engine as { storeFor?: (member: string) => Promise<FollowStore>; ownerRole?: string | null } | null;
+function followerFor(shadowDir: string, deps: ShadowChildDeps, now: () => number, engineOf: () => unknown, onRustError: (where: string, error: unknown) => void, epochId: () => string | null): FollowChild {
+  const rustEngine = (): RoleEngine | null => engineOf() as RoleEngine | null;
   return new FollowChild({
     dir: shadowDir, writeControl: deps.writeControl, now, onRustError, epochId,
-    store: async () => { try { return (await rustEngine?.storeFor?.('follow')) ?? null; } catch (error) { onRustError('open', error); return null; } },
-    owner: () => rustEngine !== null && rustEngine.ownerRole !== 'client' && rustEngine.ownerRole !== null,
+    store: async () => { try { return (await rustEngine()?.storeFor?.('follow')) ?? null; } catch (error) { onRustError('open', error); return null; } },
+    owner: () => { const engine = rustEngine(); return engine !== null && engine.ownerRole !== 'client' && engine.ownerRole !== null; },
   });
 }
 
@@ -353,38 +377,45 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? SHADOW_CHILD_CALL_TIMEOUT_MS;
   const childId = deps.childId ?? `${process.pid}-${now()}`;
-  const summary: ShadowSummaryFile = {
-    version: 1, child_id: childId, started_at: new Date(now()).toISOString(), updated_at: new Date(now()).toISOString(),
-    first_event_at: null, last_event_at: null, by_op: {}, child_shed: 0, primary: newMirrorCounters(),
-  };
+  const summary = newSummary(childId, now);
 
   let engine: ShadowEngine | null = null;
-  let unavailable: Classification | null = null;
-  let openTimedOut = false;
+  let unavailable: Classification | null = null; let openTimedOut = false;
   const load = await loadChildAddon(deps);
   // `stop --delete` can land while the addon loads: opening the store now would recreate the directory it removed.
   const hadState = existsSync(shadowStatePath(shadowDir));
   const deleted = (): boolean => !existsSync(shadowDir) || (hadState && !existsSync(shadowStatePath(shadowDir)));
   const isClient = (): boolean => (engine as { ownerRole?: string | null } | null)?.ownerRole === 'client';
   // Read once: the evidence epoch names this seed, and the store's first admission must find the same one.
-  const startSeed = readSeedRecord(shadowDir); let refused = false; // refused: the store admission refused this child, so it names no evidence epoch
-  const epochNow = childEpoch(shadowDir, deps, load, deleted, () => isClient() || refused, now, startSeed);
+  let startSeed = readSeedRecord(shadowDir);
+  let refused = false; // the store admission refused this child: it names no evidence epoch
+  const epochNow = childEpoch(shadowDir, deps, load, deleted, () => isClient() || refused, now, () => startSeed);
   const curEpoch = (): string | null => epochNow()?.epoch_id ?? null;
   const recordRustError = internalErrorRecorder(shadowDir, () => epochNow()?.epoch_id ?? null, now);
-  const opened = await openRustStore(shadowDir, deps, load, deleted, recordRustError, startSeed?.seed_id ?? null);
-  engine = opened.engine;
-  unavailable = opened.unavailable;
-  openTimedOut = opened.openTimedOut; refused = opened.refused;
-
+  let opened = await openRustStore(shadowDir, deps, load, deleted, recordRustError, startSeed?.seed_id ?? null);
+  const adopt = (o: OpenedStore): void => { opened = o; ({ engine, unavailable, openTimedOut, refused } = o); };
+  adopt(opened);
   epochNow(); // the role is known now: an owner (or a child whose store did not open for another reason) opens its epoch before the first row
 
   // The follower (apply lines and reconcile calls) works on the same Rust store; it exists once the engine is open.
-  const follow = followerFor(shadowDir, deps, now, engine, recordRustError, curEpoch);
+  const follower = (): FollowChild => followerFor(shadowDir, deps, now, () => engine, recordRustError, curEpoch);
+  let follow = follower();
   const stalled = new Set<Promise<unknown>>();
   const wedged = createWedgeWatch(() => follow.pending(), (chain) => trackStall(chain));
+  // At most one admission retry runs at a time and one starts per heartbeat; on success the child takes the seed for its evidence epoch and follows it.
+  let retrying = false;
+  const retryAdmission = (): void => {
+    const seed = retrying ? null : admissibleSeed(shadowDir, opened);
+    if (!seed) return;
+    retrying = true;
+    void openRustStore(shadowDir, deps, load, deleted, recordRustError, seed.seed_id).then((o) => {
+      startSeed = seed; epochNow.reset(); adopt(o); epochNow(); follow = follower();
+    }).catch(() => undefined).finally(() => { retrying = false; });
+  };
   const heartbeat = setInterval(() => {
     if (openTimedOut || stalled.size >= SHADOW_CHILD_STALL_LIMIT) return; // wedged in native work: go quiet so the watchdog restarts this child
     if (opened.seedChanged()) return; // a takeover found a new seed this child can never open: go quiet so a new child opens it
+    retryAdmission();
     follow.tick();
     if (wedged.open()) return; // the follow chain is stuck: no heartbeat until it recovers
     try { deps.writeControl('{"t":"hb"}\n'); } catch { /* parent gone */ }

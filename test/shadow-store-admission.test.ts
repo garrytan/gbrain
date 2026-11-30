@@ -21,7 +21,7 @@ import { runEngineShadow } from '../src/commands/engine-shadow.ts';
 import { takeDrillLockForDelete, takeDrillLockForSeed } from '../src/shadow/drill.ts';
 import * as fileLock from '../src/shadow/file-lock.ts';
 import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
-import { epochPath } from '../src/shadow/evidence-epoch.ts';
+import { epochPath, readEpochRaw } from '../src/shadow/evidence-epoch.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { journalPath } from '../src/shadow/reseed-state.ts';
 import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
@@ -427,6 +427,34 @@ describe('the shadow child opens the store only through admission', () => {
     expect(readFileSync(join(dir, 'follower-invalidations.jsonl'), 'utf8')).toBe(before.lines);
   });
 
+  // A child that `start` launched during the first seed found no seed.json. When the seed finishes it admits itself, opens the
+  // store, publishes its evidence epoch and starts following; the serving process stops recording unavailable comparisons.
+  test('a child started before the first seed finished opens the store once seed.json appears', async () => {
+    const dir = tmp();
+    writeShadowState(dir, { version: SHADOW_STATE_VERSION, enabled: true, started_at: 's1', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as ShadowState);
+    const counts = { opened: 0 };
+    let heartbeats = 0;
+    const input = new PassThrough(); // left open: this is a child that is still running
+    const done = runShadowChild(dir, {
+      input, writeControl: () => { heartbeats++; }, ...BASE, heartbeatMs: 20,
+      openEngine: (_addon, _path, admit) => ({ async connect() { const release = await admit(); counts.opened++; release(); }, async disconnect() {} }) as never,
+    });
+    await new Promise(resolve => setTimeout(resolve, 150)); // gstack-timing-ok: the contract is that nothing opens over several heartbeat periods while no seed exists
+    expect(counts.opened).toBe(0);
+    expect(heartbeats).toBeGreaterThan(2); // quiet path: still alive, still heartbeating
+    expect(existsSync(epochPath(dir))).toBe(false);
+    expect(existsSync(join(dir, 'follower.json'))).toBe(false);
+    mkdirSync(join(dir, 'store')); // the first seed publishes its store, then seed.json
+    writeSeedRecord(dir, seedRecord('first'));
+    await waitUntil(() => counts.opened === 1 && existsSync(join(dir, 'follower.json')) && existsSync(epochPath(dir)), 3_000);
+    expect(counts.opened).toBe(1);
+    expect(readEpochRaw(dir)?.inputs.seed_id).toBe('first'); // the epoch names the seed the child was admitted under
+    expect(existsSync(join(dir, 'follower.json'))).toBe(true); // the follower started on the new seed
+    await new Promise(resolve => setTimeout(resolve, 150)); // gstack-timing-ok: the contract is one open, not one per heartbeat
+    expect(counts.opened).toBe(1);
+    input.end();
+    await done;
+  });
 });
 
 real('the shadow child with the real addon', () => {

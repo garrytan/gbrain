@@ -6614,7 +6614,12 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   exits later runs the election again, and that takeover goes through the same admission (the engine's `admit` hook, same seed id as the
   first open). The open waits up to about 2 s for the lock; the first open that stays busy makes the child go quiet, so the parent's
   watchdog restarts it with its backoff. A takeover refused as busy, `store_absent` or `seed_changed` fails that call, creates nothing,
-  and the next call asks again. The restore drill does not take this lock (the shadow keeps following while a drill runs).
+  and the next call asks again. A child refused for any of these reasons names no evidence epoch, so it never publishes or replaces
+  the manifest of the seed's owner. A child with no engine (the addon did not load, or the open was refused, failed or timed out) is
+  never the owner of the store: it does not rewrite `follower.json`, take a seal or truncate the invalidation lines. A child started
+  while the first seed is still running (no `seed.json` or no `store/`, and no reseed in progress) keeps heartbeating and asks the
+  admission again on its heartbeat, at most once per beat; when the finished seed is there it opens the store, opens the evidence
+  epoch of that seed and starts its follower. The restore drill does not take this lock (the shadow keeps following while a drill runs).
   A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
   file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
   sides still stops the run (`retire_blocked`).
