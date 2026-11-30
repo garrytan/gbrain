@@ -173,7 +173,7 @@ write than the list rebuilds it first. Every read is computed for the caller who
 When the digest cannot be checked it says so instead of showing a count: `at_risk incomplete (<code>): run gbrain
 at-risk, or call at_risk.` The codes are `at_risk_digest_stale` (the list could not be rebuilt),
 `at_risk_digest_unverifiable` (more than 50 overdue or at-risk records left to check after the privacy and trust
-filters), `household_scale` (more than 2,000 records the caller can read) and
+filters), `household_scale` (more than 2,000 records the caller can read, or more than 20,000 live records in the brain) and
 `at_risk_read_failed`.
 
 ## Check it across harnesses
