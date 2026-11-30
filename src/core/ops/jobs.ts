@@ -907,6 +907,8 @@ const replay_job: Operation = {
     const prior = await queue.getJob(p.id as number);
     if (!prior) throw jobNotFound('Job not found');
     await assertRemoteJobControl(ctx, prior, p.data_overrides);
+    const { APPROVED_PURGE_JOB } = await import('../minions/handlers/purge.ts');
+    if ((prior.name === 'purge' || prior.name === APPROVED_PURGE_JOB) && ctx.remote === false) await (await import('../persistence/purge-deleted.ts')).guardPurgeReplay(ctx.engine, prior, p.data_overrides as Record<string, unknown> | undefined);
     const job = await queue.replayJob(p.id as number, p.data_overrides as Record<string, unknown> | undefined);
     if (!job) throw jobStateError(p.id, `Job not found or not in terminal state: ${p.id}`, 'Only completed, failed or dead jobs can be replayed.');
     return { id: job.id, name: job.name, status: job.status, source_id: p.id };

@@ -192,6 +192,22 @@ export async function guardPurgeJob(engine: BrainEngine, data: Record<string, un
   return approved.targets ? { name: APPROVED_PURGE_JOB, data: { ...rest, purge_targets: approved.targets } } : { name: 'purge', data: rest };
 }
 
+/**
+ * GST-4183: in enforced mode an agent session replays a purge job only as it was queued: new data, or a plain purge whose
+ * cutoff is inside the restore window (which no approval covers), is refused, and the agent submits it again through
+ * guardPurgeJob, which asks the owner.
+ */
+export async function guardPurgeReplay(engine: BrainEngine, job: { name: string; data: Record<string, unknown> }, overrides?: Record<string, unknown>): Promise<void> {
+  if (!(await import('../interaction.ts')).ownerWriteAgentMarker()) return;
+  if ((await (await import('../policy/enforcement.ts')).readEnforcement(engine)).mode !== 'enforced') return;
+  const changed = !!overrides && Object.keys(overrides).length > 0;
+  const unapproved = job.name === 'purge' && job.data.scope !== 'sources' && (await import('../policy/effects.ts')).purgeInsideRestoreWindow(job.data.olderThanHours);
+  if (!changed && !unapproved) return;
+  const { opError } = await import('../ops/contract.ts');
+  throw opError('permission_denied', `In enforced mode an agent session can't replay a ${job.name} job ${changed ? 'with new data' : 'whose cutoff is inside the 72-hour restore window'}, so it was not queued.`,
+    'Submit the purge again with gbrain jobs submit purge (or the submit_job op), which asks the owner to approve the pages it would purge.');
+}
+
 export function withApproved(only: PurgeFilter, approved?: PurgeFilter): PurgeFilter {
   return approved ? p => only(p) && approved(p) : only;
 }

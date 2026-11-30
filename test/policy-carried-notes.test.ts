@@ -105,6 +105,30 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
   });
 
+  test('(a3) enforced: an agent session cannot replay a finished purge job with new data, a cutoff of 0 hours or new targets', async () => {
+    await setRules([{ id: 'delete-ask', verb: 'delete', decision: 'ask' }]);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      await putAndDelete('notes/replay-target');
+      const queue = new MinionQueue(engine);
+      const finished = async (name: string, data: Record<string, unknown>) => {
+        const job = await queue.add(name, data);
+        await engine.executeRaw("UPDATE minion_jobs SET status = 'completed', attempts_started = 1, attempts_made = 1, started_at = now(), finished_at = now() WHERE id = $1", [job.id]);
+        return job.id;
+      };
+      const plain = await finished('purge', { scope: 'pages', olderThanHours: 720 });
+      const approved = await finished('purge-approved', { scope: 'pages', olderThanHours: 0, purge_targets: [] });
+      const inside = await finished('purge', { scope: 'pages', olderThanHours: 0 });
+      const before = await purgeJobs();
+      const replay = (id: number, data_overrides: Record<string, unknown>) => caught(() => asAgent(() => op('replay_job').handler(localCtx(engine), { id, data_overrides })));
+      expect(code(await replay(plain, { olderThanHours: 0 }))).toBe('permission_denied');
+      expect(code(await replay(approved, { purge_targets: ['default/notes/replay-target@2000-01-01T00:00:00.000Z'] }))).toBe('permission_denied');
+      expect(code(await replay(inside, {}))).toBe('permission_denied');
+      expect(await purgeJobs()).toBe(before);
+      expect(await rows('notes/replay-target')).toBe(1);
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
   test('(b) an approved purge set is re-checked at purge time: a page restored and deleted again after the claim is kept', async () => {
     await setRules([{ id: 'delete-ask', verb: 'delete', decision: 'ask' }]);
     await setEnforcement(engine, 'enforced', { probe: owner });
