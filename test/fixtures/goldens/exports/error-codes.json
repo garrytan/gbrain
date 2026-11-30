@@ -671,6 +671,7 @@
     "seed_disk_unknown",
     "seed_import_failed",
     "seed_interrupted",
+    "seed_marks_unreadable",
     "seed_partial",
     "seed_piece_timeout",
     "seed_progress_corrupt",

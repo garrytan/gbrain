@@ -19,7 +19,7 @@
  * In the evidence lane (GBRAIN_TEST_SEED_EVIDENCE=1 with GBRAIN_TEST_RUST_ADDON_REQUIRED=1) a missing prerequisite FAILS the case.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect } from 'bun:test';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -84,7 +84,36 @@ async function canSignalBackends(url: string): Promise<boolean> {
     await sql.end().catch(() => undefined);
   }
 }
-const LOCAL_BACKENDS = hasDatabase() ? await canSignalBackends(process.env.DATABASE_URL!) : false;
+/**
+ * The Docker container that runs the DATABASE_URL server, when it runs in one (CI sets it to the service container's id).
+ * Its backend pids are pids in the container, so the test signals them with `docker exec`, never with process.kill on this host.
+ */
+const PG_CONTAINER = process.env.GBRAIN_TEST_SEED_PG_CONTAINER || '';
+
+/** Sends `signal` to a backend: inside its container when PG_CONTAINER is set, else as a local process. */
+function signalBackend(pid: number, signal: 'SIGSTOP' | 'SIGCONT'): void {
+  if (!PG_CONTAINER) { process.kill(pid, signal); return; }
+  // The pgvector image has no kill binary, so the signal goes through the shell's kill builtin.
+  const r = spawnSync('docker', ['exec', PG_CONTAINER, 'sh', '-c', 'kill -s "$1" "$2"', 'sh', signal.slice(3), String(pid)], { encoding: 'utf8', timeout: 10_000 });
+  if (r.status !== 0) throw new Error(`docker exec ${PG_CONTAINER} kill -s ${signal.slice(3)} ${pid} failed: ${r.error?.message ?? `${r.stdout}${r.stderr}`.trim()}`);
+}
+
+/** True when PG_CONTAINER names the DATABASE_URL server's container: the backend that answers is a postgres process in it. */
+async function canSignalContainerBackends(url: string): Promise<boolean> {
+  const sql = postgres(url, { max: 1, onnotice: () => undefined, prepare: false, connect_timeout: 10 });
+  try {
+    const [row] = await sql.unsafe<{ pid: number | string }[]>('SELECT pg_backend_pid() AS pid');
+    const r = spawnSync('docker', ['exec', PG_CONTAINER, 'cat', `/proc/${Number(row!.pid)}/status`], { encoding: 'utf8', timeout: 10_000 });
+    return r.status === 0 && /^Name:\s+postgres\s*$/m.test(r.stdout);
+  } catch {
+    return false;
+  } finally {
+    await sql.end().catch(() => undefined);
+  }
+}
+const LOCAL_BACKENDS = !hasDatabase() ? false
+  : PG_CONTAINER ? await canSignalContainerBackends(process.env.DATABASE_URL!)
+  : await canSignalBackends(process.env.DATABASE_URL!);
 const tempDir = (): string => { const d = mkdtempSync(join(tmpdir(), 'gbrain-seed-pieces-pg-')); dirs.push(d); return d; };
 
 async function fillPages(db: BrainEngine, n = PAGES): Promise<void> {
@@ -194,7 +223,7 @@ for (const { arm, needs } of arms) {
       sampler = Sampler.start(process.env.DATABASE_URL!, database);
     }, 60_000);
     afterEach(async () => {
-      for (const pid of toRelease.splice(0)) { try { process.kill(pid, 'SIGCONT'); } catch { /* gone */ } }
+      for (const pid of toRelease.splice(0)) { try { signalBackend(pid, 'SIGCONT'); } catch { /* gone */ } }
       await sampler?.stop(); sampler = null;
       await bouncer?.disconnect(); bouncer = null;
       await close();
@@ -355,8 +384,9 @@ for (const { arm, needs } of arms) {
       expect(sampler!.idleTooLong).toEqual([]);
     }, 120_000);
 
-    // A stalled COMMIT is made with SIGSTOP on the backend, so it needs a server this OS user runs (the local setup).
-    evTestNeeds('a COMMIT that stalls on a stopped backend: the seed stops with seed_piece_timeout (cancel_unconfirmed) and never starts the next piece on it; freed, a rerun finishes', [[LOCAL_BACKENDS, 'a PostgreSQL server run by this OS user (the test sends SIGSTOP to one backend)']], async () => {
+    // A stalled COMMIT is made with SIGSTOP on the backend, so it needs a server this OS user runs (the local setup) or the
+    // server's container named by GBRAIN_TEST_SEED_PG_CONTAINER (CI), where the signal goes through docker exec.
+    evTestNeeds('a COMMIT that stalls on a stopped backend: the seed stops with seed_piece_timeout (cancel_unconfirmed) and never starts the next piece on it; freed, a rerun finishes', [[LOCAL_BACKENDS, 'a PostgreSQL server run by this OS user, or its container in GBRAIN_TEST_SEED_PG_CONTAINER (the test sends SIGSTOP to one backend)']], async () => {
       await fillPages(engine, 10);
       const dir = tempDir();
       let pid = 0;
@@ -367,11 +397,11 @@ for (const { arm, needs } of arms) {
           const [row] = await tx.executeRaw<{ pid: number | string }>('SELECT pg_backend_pid() AS pid');
           pid = Number(row!.pid);
           toRelease.push(pid);
-          process.kill(pid, 'SIGSTOP');
+          signalBackend(pid, 'SIGSTOP');
         },
       }, { pieceDeadlineMs: 1_500 });
       const elapsed = Date.now() - t0;
-      process.kill(pid, 'SIGCONT');
+      signalBackend(pid, 'SIGCONT');
       expect(run.error).toBeInstanceOf(SeedStop);
       const stop = run.error as SeedStop;
       expect(stop.code).toBe('seed_piece_timeout');
