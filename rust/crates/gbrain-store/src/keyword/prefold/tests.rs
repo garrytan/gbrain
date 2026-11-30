@@ -224,7 +224,7 @@ fn workload(store: &Store, i: u64) {
         ),
         54 => page(store, &slug(7), &words(7, 300)),
         _ if i < 30 => page(store, &slug(i), &words(i, 300)),
-        _ if i % 2 == 0 => {
+        _ if i.is_multiple_of(2) => {
             let n = i % 30;
             page(
                 store,
@@ -642,7 +642,7 @@ fn import(store: &Store, first: u64, n: u64) {
 
 /// One save that only adds words to a page (it stages), or writes a new page.
 fn save(store: &Store, k: u64) {
-    if k % 2 == 0 {
+    if k.is_multiple_of(2) {
         let n = k % 40;
         page(
             store,
@@ -1075,4 +1075,259 @@ fn a_process_killed_mid_walk_after_the_upgrade_answers_as_a_full_fold() {
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A long word (48 letters) of a 2,000-word vocabulary, for the widest read-cost shape.
+fn long_word(v: u64) -> String {
+    let mut x = (v % 2_000).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut out = String::from("l");
+    for _ in 0..47 {
+        x = x
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        out.push(char::from(b'a' + ((x >> 33) % 26) as u8));
+    }
+    out
+}
+
+/// One save of the typical shape: a 200-word page and three 80-word chunks.
+fn typical_save(store: &Store, i: u64) {
+    let slug = format!("cost/p{i}");
+    page(store, &slug, &words(40_000 + i, 200));
+    let chunks: Vec<crate::chunks::ChunkInput> = (0..3u32)
+        .map(|c| crate::chunks::ChunkInput {
+            chunk_index: c,
+            chunk_text: words(50_000 + i * 7 + u64::from(c), 80),
+            modality: Some("text".to_owned()),
+            ..crate::chunks::ChunkInput::default()
+        })
+        .collect();
+    store
+        .upsert_chunks(
+            &slug,
+            &chunks,
+            &crate::chunks::UpsertChunksOptions::default(),
+        )
+        .unwrap();
+}
+
+/// The lexeme the query parser makes of each long word of the vocabulary, so the widest records
+/// hold the terms the long-word queries look up.
+fn long_lexemes() -> Vec<Vec<u8>> {
+    (0..2_000u64)
+        .map(|v| {
+            let q = super::super::tsearch::websearch_to_tsquery(&long_word(v)).unwrap();
+            match q.items.as_slice() {
+                [super::super::tsearch::QItem::Val(l)] => l.clone().into_bytes(),
+                other => panic!("one lexeme per long word, got {} items", other.len()),
+            }
+        })
+        .collect()
+}
+
+/// The widest pending record a write can stage for one document: `STAGE_MAX_POSTINGS` postings of
+/// `kind`, each a long-word lexeme at 256 positions (the most a tsvector keeps per lexeme). On
+/// `hit`, the record holds every lexeme the long-word queries look up (`cost_queries` uses
+/// lexemes 0..80), so every pending document is a candidate; else it holds none of them.
+fn widest_pending_record(lexemes: &[Vec<u8>], kind: u8, doc: u64, hit: bool) -> Vec<u8> {
+    let value: Vec<u8> = (0..256u16)
+        .flat_map(|p| (p * 60 + 1).to_be_bytes())
+        .collect();
+    let mut postings: Vec<super::super::index::Posting> = (0
+        ..super::super::pending::STAGE_MAX_POSTINGS as u64)
+        .map(|k| {
+            let at = if hit && k < 80 {
+                k
+            } else {
+                80 + (doc * 7 + k) % 1_920
+            };
+            super::super::index::Posting {
+                kind,
+                term: lexemes[at as usize].clone(),
+                value: value.clone(),
+            }
+        })
+        .collect();
+    postings.sort_by(|a, b| a.term.cmp(&b.term));
+    postings.dedup_by(|a, b| a.term == b.term);
+    super::super::pending::encode(&postings)
+}
+
+/// The read-cost queries, by class: one term, eight terms (AND), sixteen terms (OR) and a
+/// two-word phrase, over the typical (`long` false) or the long-word vocabulary.
+fn cost_queries(long: bool) -> Vec<(&'static str, String, bool)> {
+    let w = |v: u64| {
+        if long {
+            long_word(v * 5)
+        } else {
+            word(v * 37 + 11)
+        }
+    };
+    let join = |n: u64, sep: &str| (0..n).map(w).collect::<Vec<_>>().join(sep);
+    vec![
+        ("one", w(3), false),
+        ("and8", join(8, " "), false),
+        ("or16", join(16, " or "), false),
+        ("phrase", format!("{} {}", w(1), w(2)), true),
+    ]
+}
+
+/// The pending records and their stored bytes, both kinds.
+fn pending_bytes(store: &Store) -> (usize, usize) {
+    let read = store.read().unwrap();
+    let (mut records, mut bytes) = (0, 0);
+    for kind in [keys::KW_CHUNK_PENDING, keys::KW_PAGE_PENDING] {
+        scan_prefix(&*read, &[keys::TRIGRAM, kind], false, &mut |_, v| {
+            records += 1;
+            bytes += v.len();
+            true
+        })
+        .unwrap();
+    }
+    (records, bytes)
+}
+
+fn status_kib(field: &str) -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix(field))
+        .and_then(|v| v.trim().trim_end_matches(" kB").trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Times every keyword member on every query, `reps` times; on `checked`, each answer is first
+/// checked against the forced scan. Prints one line per member and query class (p50 and p95 in
+/// ms), then the pending records and bytes and the peak memory the timed reads added.
+fn time_reads(store: &Store, label: &str, long: bool, checked: bool, reps: usize) {
+    let queries = cost_queries(long);
+    if checked {
+        for (_, q, phrase) in &queries {
+            let o = opts(json!({ "phrase": phrase }));
+            same(q, || store.search_keyword_pages(q, &o));
+            same(q, || store.search_keyword_chunks(q, &o));
+            same(q, || store.count_keyword_pages(q, &o));
+        }
+    }
+    let (records, bytes) = pending_bytes(store);
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+    let rss = status_kib("VmRSS:");
+    let mut all: Vec<f64> = Vec::new();
+    for member in ["pages", "chunks", "count"] {
+        for (class, q, phrase) in &queries {
+            let o = opts(json!({ "phrase": phrase }));
+            let mut ms: Vec<f64> = (0..reps)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    match member {
+                        "pages" => drop(store.search_keyword_pages(q, &o).unwrap()),
+                        "chunks" => drop(store.search_keyword_chunks(q, &o).unwrap()),
+                        _ => drop(store.count_keyword_pages(q, &o).unwrap()),
+                    }
+                    start.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            all.extend(&ms);
+            ms.sort_by(f64::total_cmp);
+            let at = |p: f64| ms[((p * ms.len() as f64) as usize).min(ms.len() - 1)];
+            eprintln!(
+                "READCOST {label} {member} {class}: p50 {:.2} ms p95 {:.2} ms",
+                at(0.5),
+                at(0.95)
+            );
+        }
+    }
+    all.sort_by(f64::total_cmp);
+    let at = |p: f64| all[((p * all.len() as f64) as usize).min(all.len() - 1)];
+    eprintln!(
+        "READCOST {label} ALL: p50 {:.2} ms p95 {:.2} ms; pending records {records}, pending \
+         bytes {bytes}; peak memory added by the reads {} KiB",
+        at(0.5),
+        at(0.95),
+        status_kib("VmHWM:").saturating_sub(rss)
+    );
+}
+
+/// Read cost of the pending layer (a measurement, ignored in a normal run; run it with
+/// `cargo test --release -p gbrain-store --lib -- --ignored --nocapture read_cost`), on a brain
+/// of 2,000 imported pages, one writer:
+/// - typical: saves of a page and three chunks, one at a time with a slow walk, so the pending
+///   records build up partly pre-folded as on a busy brain; timed at 64 pending records (the
+///   most the trunk keeps), at `SW_PENDING_LIMIT` (512) and after a full fold of the same
+///   records (0), each answer first checked against the forced scan;
+/// - widest: 64 and then 512 pending chunk records of the widest shape a write stages, written
+///   directly over imported pages (`widest_pending_record`) and queried with long words: `miss`
+///   (no record holds a query lexeme: the decode cost) and `hit` (every record holds every query
+///   lexeme: every pending chunk is a candidate), then the hit records folded. Timed only (the
+///   records do not match the pages' text, so no answer is checked). The three members read
+///   chunk postings only.
+#[test]
+#[ignore]
+fn read_cost_with_pending_records_up_to_the_limit() {
+    let dir = brain_dir("read-cost");
+    let options = OpenOptions {
+        keyword_index_builder: false,
+        ..OpenOptions::default()
+    };
+    let store = indexed(Store::open_dir(&dir, options).unwrap());
+    assert!(store.occ_stats().is_none());
+    for batch in 0..10 {
+        let tx = store.begin_transaction(false).unwrap();
+        for i in batch * 200..(batch + 1) * 200 {
+            page(&tx, &format!("base/p{i}"), &words(i, 200));
+        }
+        tx.commit_transaction().unwrap();
+    }
+    assert_eq!(pending(&store), 0);
+    let mut i = 0;
+    with_slices(1 << 20, || {
+        while pending(&store) < 64 {
+            typical_save(&store, i);
+            i += 1;
+        }
+    });
+    time_reads(&store, "typical 64", false, true, 30);
+    with_slices(1 << 20, || {
+        while pending(&store) < SW_PENDING_LIMIT {
+            typical_save(&store, i);
+            i += 1;
+        }
+    });
+    eprintln!(
+        "READCOST typical: {i} saves, {} pending, {} pre-folded keys",
+        pending(&store),
+        prefolded_keys(&store)
+    );
+    time_reads(&store, "typical 512", false, true, 30);
+    store.write(|w| super::super::pending::fold_all(w)).unwrap();
+    assert_eq!(pending(&store), 0);
+    time_reads(&store, "typical 0", false, true, 30);
+    time_reads(&store, "widest 0", true, false, 30);
+    let lexemes = long_lexemes();
+    for hit in [false, true] {
+        for n in [64u64, SW_PENDING_LIMIT as u64] {
+            store
+                .write(|w| {
+                    for doc in 1..=SW_PENDING_LIMIT as u64 {
+                        w.delete(&keys::chunk_pending(doc, 0))?;
+                    }
+                    for doc in 1..=n {
+                        let record =
+                            widest_pending_record(&lexemes, keys::KW_CHUNK_POSTING, doc, hit);
+                        w.put(&keys::chunk_pending(doc, 0), &record)?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let shape = if hit { "hit" } else { "miss" };
+            time_reads(&store, &format!("widest {shape} {n}"), true, false, 30);
+        }
+    }
+    // The same 512 widest documents folded: the candidate cost a store that keeps no pending
+    // record pays for them, so the line above minus this one is the pending layer's own cost.
+    store.write(|w| super::super::pending::fold_all(w)).unwrap();
+    assert_eq!(pending(&store), 0);
+    time_reads(&store, "widest hit 512 folded", true, false, 30);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
 }
