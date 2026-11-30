@@ -425,7 +425,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       };
       // A write that would wait for a replica past the budget is refused before it runs.
       const busy = await replica.busy(member, req, !ownerMemberOnlyReads(member) || kind === 'fn'); if (busy) { replyDirect(id, member, busy); return; }
-      if (closed || abort.signal.aborted) return;
+      if (closed || abort.signal.aborted || refusedReusedId(id, member)) return; // an id a held-transaction call runs under
       handed = true;
       side.admit({ ...frame, args, access }, bytes, calls, writeFrame, hooks); // resolved record, even undefined: never the frame's own
     } finally {
@@ -435,8 +435,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   };
 
   // Returning callbacks and transactions over the wire (session-calls.ts).
-  const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, onTxnFrame, closeCalls } = sessionCalls({
-    side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential,
+  const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, onTxnFrame, closeCalls } = sessionCalls({
+    side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id),
     afterCommit: position => replica.afterCommit(position),
   });
 

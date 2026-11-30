@@ -15,7 +15,7 @@ import { withRemoteCaller } from '../../remote-caller.ts';
 import { withMemberClaim, type MemberClaim } from '../../member-claim.ts';
 import { withRequestSignal } from '../../request-signal.ts';
 import { decodeError, decodeValue, encodeValue, type Wire } from '../owner-ipc/codec.ts';
-import { OWNER_IPC_ROUTES, ownerCallTimeout, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
+import { OWNER_IPC_ROUTES, ownerCallTimeout, ownerIpcProtocol, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
 import { heldRowHook } from '../owner-ipc/held-row.ts';
 import { setDeadlineTimer } from '../owner-ipc/timer.ts';
@@ -70,6 +70,8 @@ export interface SessionCallsContext {
    * (session.ts, replica-gate.ts).
    */
   afterCommit?(position: { sequence: number; index: number } | null): Promise<Error | null>;
+  /** True while an ordinary call of this connection holds `id` (admitted or still being prepared, session.ts). */
+  callOpen?(id: number): boolean;
 }
 
 export function sessionCalls(ctx: SessionCallsContext) {
@@ -147,6 +149,8 @@ export function sessionCalls(ctx: SessionCallsContext) {
     frameOpts: { access?: Wire; deadlineAt?: number; claim?: MemberClaim | null } = {}) => {
     const open = txns.get(ref);
     if (!open) { replyDirect(id, member, ownerIpcRefusal(member, 'its transaction is not open on this connection')); return; }
+    // An id still open on this connection keeps its call, its cancel and its abort, as on the ordinary route (owner-ipc/server.ts).
+    if (txnCalls.has(id) || ctx.callOpen?.(id)) { replyDirect(id, member, reusedId(id, member)); return; }
     // The dispatcher's rules hold here too (review G8): the caller's deadline, and a caller access record that is an
     // object with an identity list; a plain member must be one the owner forwards (owner-ipc/routes.ts).
     if (frameOpts.deadlineAt !== undefined && Date.now() >= frameOpts.deadlineAt) { replyDirect(id, member, ownerCallTimeout(member, 0, 'queued')); return; }
@@ -199,8 +203,10 @@ export function sessionCalls(ctx: SessionCallsContext) {
       const invoke = () => runAsOwnerClientCall(() => (method as (...a: unknown[]) => Promise<unknown>).apply(self, decoded as unknown[]));
       const call = () => withMemberClaim(frameOpts.claim ?? null, () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
       const run = inScope ? () => inScope(call) : call;
-      // A call cancelled, closed or past its deadline while its store was resolved ends without running.
+      // A call cancelled, closed or past its deadline while its store was resolved ends without running; the deadline is
+      // checked on the clock too, since its timer may not have had its turn yet.
       if (controller.signal.aborted) { replyDirect(id, member, controller.signal.reason); return; }
+      if (frameOpts.deadlineAt !== undefined && Date.now() >= frameOpts.deadlineAt) { replyDirect(id, member, ownerCallTimeout(member, 0, 'queued')); return; }
       try {
         const value = await withRequestSignal(controller.signal, () => (remote ? withRemoteCaller(true, run) : run()));
         writeFrame({ t: 'result', id, ok: true, value: encodeValue(value) }, member);
@@ -210,7 +216,15 @@ export function sessionCalls(ctx: SessionCallsContext) {
         writeFrame({ t: 'result', id, ok: false, error: encodeErr(error) }, member);
       }
     };
-    try { await runRegistered(); } finally { deadline?.clear(); txnCalls.delete(id); }
+    try { await runRegistered(); } finally { deadline?.clear(); if (txnCalls.get(id) === controller) txnCalls.delete(id); }
+  };
+
+  const reusedId = (id: number, member: string) => ownerIpcProtocol('duplicate_id', member, `id=${id} is still open on this connection`);
+  /** Refuses (`duplicate_id`) a call whose id a call in a transaction the client holds still runs under; true when it did. */
+  const refusedReusedId = (id: number, member: string): boolean => {
+    if (!txnCalls.has(id)) return false;
+    replyDirect(id, member, reusedId(id, member));
+    return true;
   };
 
   /** A cancel frame for a call running in a transaction the client holds: its request signal aborts. */
@@ -320,5 +334,5 @@ export function sessionCalls(ctx: SessionCallsContext) {
     reruns.clear();
   };
 
-  return { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, onTxnFrame, closeCalls };
+  return { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, onTxnFrame, closeCalls };
 }
