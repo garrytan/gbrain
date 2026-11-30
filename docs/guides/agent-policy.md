@@ -25,7 +25,7 @@ What the policy adds is one place where your rules live, that every agent reads 
 | Mode | What happens |
 |---|---|
 | `advisory` (default) | `policy_check` answers advice. Your harness (Claude Code, Codex, gskills' guard) keeps its own approvals, and gbrain refuses nothing. |
-| `enforced` | gbrain refuses its own outside actions that the policy denies, asks about or has no budget left for, until you approve that one action. Today these are a remote `delete_page` with `purge: true` (a purge counts as delete) and `policy_reserve` past a budget. |
+| `enforced` | gbrain refuses its own outside actions that the policy denies, asks about or has no budget left for, until you approve that one action. Today these are a page purge (`gbrain delete --purge`, which counts as delete) run from an agent session, and `policy_reserve` past a budget. |
 | `host` | Your host decides. gbrain answers advice only and never overrides it, and with no policy set it has no opinion on sends, publishes and deletes. |
 
 ```bash
@@ -35,7 +35,7 @@ gbrain policy status             # shows the mode in effect
 
 Only you change the mode, the same way you change the policy (see [Who can change it](#who-can-change-it)): you type a code at your own terminal, or the owner session calls `POST /admin/api/policy/enforce` with `{"mode":"enforced"}`. A mode set any other way reads as `advisory`, so nothing starts refusing until you turn it on. `policy_check` returns the mode in effect as `enforcement`, and `authority` names who decides: `harness` (advisory), `gbrain` (enforced) or `host`.
 
-Enforcement covers calls that reach gbrain through MCP or HTTP. Commands you run yourself with the `gbrain` CLI are yours and are not refused. An agent with a shell running as your own OS user can run those commands too, so enforcement guards actions agents take through gbrain's tools; it is not a sandbox around an agent that already has your account.
+Enforcement covers calls that reach gbrain through MCP or HTTP, and `gbrain` commands run from a process that carries an agent marker (such as `CLAUDECODE` or `CODEX_*`). Commands you run yourself in your own terminal are not refused. (A purge over MCP is refused whatever the mode: only the local CLI may purge.) An agent with a shell running as your own OS user could clear those markers, so enforcement guards actions agents take through gbrain; it is not a sandbox around an agent that already has your account.
 
 ### Approving one action
 

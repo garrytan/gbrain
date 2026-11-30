@@ -17,12 +17,15 @@ import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
 import { POLICY_EFFECTS } from './policy/effects.ts';
+import { ownerWriteAgentMarker } from './interaction.ts';
 
-/** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent-facing caller. */
+/** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
 function withPolicyGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
   if (!op.policyVerb) return handler;
   return async (ctx, params) => {
-    if (!ctx.dryRun && (isRemoteCaller() || ctx.remote !== false)) await (await import('./policy/dispatch-guard.ts')).guardPolicyEffect(ctx, op.name, params);
+    if (ctx.dryRun) return handler(ctx, params);
+    const remote = isRemoteCaller() || ctx.remote !== false;
+    if (remote || ownerWriteAgentMarker()) await (await import('./policy/dispatch-guard.ts')).guardPolicyEffect(ctx, op.name, params, remote);
     return handler(ctx, params);
   };
 }

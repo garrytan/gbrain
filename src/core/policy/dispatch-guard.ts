@@ -1,8 +1,9 @@
 /**
  * Enforcement at dispatch (three-features plan PR 3, item 8; R2-R, R2-S, R2-T). Every finalized operation that carries a
- * policy verb runs this before its handler when an agent-facing caller (MCP, HTTP, a subagent tool) calls it and the
- * owner set enforcement to enforced. Advisory and host modes, dry runs, the trusted local CLI and a call whose
- * parameters derive no effect pass untouched.
+ * policy verb runs this before its handler when an agent calls it, through MCP, HTTP or a subagent tool, or through the
+ * local CLI from a process carrying an agent marker (the same rule that keeps an agent from approving a policy change),
+ * and the owner set enforcement to enforced. Advisory and host modes, dry runs, the owner's own terminal and a call
+ * whose parameters derive no effect pass untouched.
  *
  * Under the action ledger's reservation lock, the one place budgets are held (policy_reserve is the only writer of a
  * hold; dispatch holds nothing, so a spend is never reserved twice): a day, week or month cap the amount would pass
@@ -40,19 +41,19 @@ function approvalRequired(op: string, r: ApprovalRecord, a: PolicyCheckAnswer): 
 }
 
 /** Who executes the call: the stamped actor and the credential, so an approval never carries to another agent or key. */
-export function executionPrincipal(ctx: Pick<OperationContext, 'auth' | 'transport'>): string {
-  return `${actorFor(true)}|${ctx.auth?.clientId ?? ctx.transport ?? 'remote'}`;
+export function executionPrincipal(ctx: Pick<OperationContext, 'auth' | 'transport'>, remote: boolean): string {
+  return `${actorFor(remote)}|${ctx.auth?.clientId ?? ctx.transport ?? (remote ? 'remote' : 'cli')}`;
 }
 
-export async function guardPolicyEffect(ctx: OperationContext, op: string, params: Record<string, unknown>, now = new Date()): Promise<void> {
-  const effect = POLICY_EFFECTS[op]?.effectOf(params);
+export async function guardPolicyEffect(ctx: OperationContext, op: string, params: Record<string, unknown>, remote: boolean, now = new Date()): Promise<void> {
+  const effect = POLICY_EFFECTS[op]?.effectOf(params, remote);
   if (!effect) return;
   const mode = await enforcementMode(ctx.engine);
   if (mode !== 'enforced') return;
-  const binding: ApprovalBinding = { brain: await readBrainRef(ctx.engine), op, principal: executionPrincipal(ctx), effect,
+  const binding: ApprovalBinding = { brain: await readBrainRef(ctx.engine), op, principal: executionPrincipal(ctx, remote), effect,
     params_digest: paramsDigest(params), request_id: typeof params.request_id === 'string' ? params.request_id : null };
   await withReservationLock(ctx.engine, async () => {
-    const answer = await checkPolicy(ctx.engine, effect, callerScopes(true), { usage: usageLookup(ctx.engine, ledgerReader(true, ctx), now), mode, now });
+    const answer = await checkPolicy(ctx.engine, effect, callerScopes(remote), { usage: usageLookup(ctx.engine, ledgerReader(remote, ctx), now), mode, now });
     if (answer.exhausted) throw budgetExhausted(op, answer.exhausted);
     if (answer.decision === 'deny') throw policyDenied(op, effect, answer);
     if (!answer.requires_approval) return;
