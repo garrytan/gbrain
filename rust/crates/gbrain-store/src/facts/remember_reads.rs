@@ -19,9 +19,9 @@ use super::generations::covers_fact;
 use super::purge::withdrawal_covers;
 use super::withdrawal_guard::preserve_withdrawal;
 use super::{
-    FactRecord, PrivacyPolicy, bigint, embedding, fact_fingerprint, foreign_key,
-    hidden_by_private_provenance, like, opt_time, page_hidden, read_fact, source_rows,
-    timestamptz_text, write_fact,
+    FactRecord, OwnerOnlyCache, PrivacyPolicy, bigint, embedding, fact_fingerprint, foreign_key,
+    hidden_by_private_provenance, hidden_by_private_provenance_with, like, opt_time, page_hidden,
+    read_fact, source_rows, timestamptz_text, write_fact,
 };
 use crate::Store;
 use crate::env::iso;
@@ -58,7 +58,8 @@ pub struct AcceptedMarkArgs {
     pub mark: String,
 }
 
-/// `readPairFactRow(id, lock)`: the row lock changes nothing here, as every write is serialised.
+/// `readPairFactRow(id, lock)`: the row lock is skipped while explicit transactions hold the writer
+/// (`serialized_transactions`); the fn asserts that when `lock` is true.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PairFactArgs {
@@ -233,8 +234,8 @@ impl Store {
         Ok(Some(json!({
             "row_num": n.row_num,
             "same_page": n.source_markdown_slug == o.source_markdown_slug,
-            "valid_from": iso(n.valid_from_us),
-            "old_from": iso(o.valid_from_us),
+            "valid_from": n.valid_from().map(iso),
+            "old_from": o.valid_from().map(iso),
             "old_until": o.valid_until_us.map(iso),
         })))
     }
@@ -351,7 +352,11 @@ impl Store {
     }
 
     /// `readPairFactRow`: one fact of a supersede pair by id (any source).
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `read_pair_fact_row_refuses_when_the_fact_changed`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn read_pair_fact_row(&self, args: &PairFactArgs) -> Result<Option<Value>> {
+        if args.lock == Some(true) {
+            self.assert_serialized_transactions("readPairFactRow")?;
+        }
         let Some(id) = fact_number("readPairFactRow", args.id)? else {
             return Ok(None);
         };
@@ -364,7 +369,7 @@ impl Store {
                 "visibility": f.visibility,
                 "fact": f.fact,
                 "expired_at": f.expired_at_us.map(iso),
-                "valid_from": iso(f.valid_from_us),
+                "valid_from": f.valid_from().map(iso),
                 "valid_until": f.valid_until_us.map(iso),
                 "superseded_by": f.superseded_by,
                 "row_num": f.row_num,
@@ -471,7 +476,11 @@ impl Store {
     /// source and visibility with the fact's current or v1 fingerprint that `withdrawalCoversFactSql` reaches), or `None`
     /// for a fact that is gone, in another source or, under `excludePrivate`, hidden by the remote floor: a row of
     /// `ownPage` stays.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `read_replacement_target_refuses_when_the_fact_changed`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn read_replacement_target(&self, args: &ReplacementTargetArgs) -> Result<Option<Value>> {
+        if args.lock == Some(true) {
+            self.assert_serialized_transactions("readReplacementTarget")?;
+        }
         const OP: &str = "readReplacementTarget";
         no_nul(OP, &[("sourceId", &args.source_id)])?;
         let Some(id) = fact_number(OP, args.target_id)? else {
@@ -656,10 +665,11 @@ impl Store {
                 })
                 .collect(),
         };
-        let seen = |f: &FactRecord, policy: &PrivacyPolicy| -> Result<bool> {
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut seen = |f: &FactRecord, policy: &PrivacyPolicy| -> Result<bool> {
             Ok(
                 (args.own_page.is_some() && f.source_markdown_slug == args.own_page)
-                    || !hidden_by_private_provenance(&*read, f, policy)?,
+                    || !hidden_by_private_provenance_with(&*read, f, policy, &mut owner_only)?,
             )
         };
         if let Some(policy) = &args.exclude_private {

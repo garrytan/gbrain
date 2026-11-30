@@ -73,7 +73,8 @@ VMs a unit shard takes the same time on 4, 8 and 16 vCPUs; the serial pool and
 and PgBouncer/RLS lanes moved down one size after three paired runs (GST-3002):
 the soak's peak memory stayed under 25% of 8 GB and its slowest arm (postgres)
 went from a 5.2 to a 10.0 minute median, still shorter than the run's longest
-job, Managed-sync convergence at about 17 minutes. Selected E2E workers run one file at a time and
+job, the PGLite crash robot at about 13 minutes (Managed-sync convergence took
+about 17 until it split into three cells). Selected E2E workers run one file at a time and
 fit on 2 vCPUs. Re-measure (`ubi-runner.sh run -s standard-N`) before resizing a
 runner: more CPU does not shorten a single-process job; critical path
 comes first, vCPU-minutes second.
@@ -398,10 +399,15 @@ files, one Bun process per file as the unit loop does (green baseline required),
 (`git diff M^1 M -- <product files> | git apply -R`; tests and docs stay),
 reruns, restores, checks the tree is identical and re-verifies green. Hunks
 that no longer apply at `<head>` are audited at the merge commit itself.
+Never pass `--prs` with open outside PR heads: it trial-merges those heads and
+runs their tests, and outside code is never run
+([RELEASING.md](RELEASING.md), fix waves).
 
 Results use the helper's vocabulary (`discriminates`, `does_not_discriminate`,
 `vacuous_failure`) plus `setup_failed`, `conflict` and `not_audited`, with a
-reason. Human verdicts (`accept`, `rework`, `reject`, `not_yet_proven`) live in
+reason. A nonzero run with no individual Bun `(fail) <name>` lines is
+`vacuous_failure`, even when Bun's summary counts an unhandled error as a
+failure. Human verdicts (`accept`, `rework`, `reject`, `not_yet_proven`) live in
 a separate `--verdicts` file and print in their own column. It also runs
 `wave-security-scan` (range and each PR) and `check:postgres-lanes` (head and
 each trial merge) from the trusted checkout; `--skip-security` and
@@ -632,8 +638,9 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`. A command ends
   `equal`, `refused` with the typed `engine_capability_missing`, or `diverged` (another answer or an untyped error),
   and only `diverged` fails. It needs the addon from `bun run rust:build` and skips without it;
-  `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test
-  and `test/rust-cli-source-target.test.ts`.
+  `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test,
+  `test/rust-cli-source-target.test.ts` and `test/rust-engine-private-reads.test.ts` (the page, link, timeline and
+  keyword-count reads under `excludePrivate` on a real Rust store, which the shadow compares).
 
 ### Native writer locks
 
@@ -758,8 +765,8 @@ evidence for a change before it merges. `test.yml`'s security matrix,
 
 ### Keeping CI partitions balanced
 
-Required CI runs 40 weighted unit workers, four serial workers with bounded
-per-file pools, and up to eight selected E2E workers. E2E selection and exclusions
+Required CI runs 46 weighted unit workers, four serial workers with bounded
+per-file pools, and up to 20 selected E2E workers (`MAX_E2E_WORKERS` in `scripts/e2e-matrix.ts`). E2E selection and exclusions
 run once before setup; the resulting file lists are frozen and executed against
 separate Postgres services. An explicit empty selection launches no tests;
 selection errors, failed workers, cancellations, and unexpected skips fail the
@@ -784,11 +791,24 @@ share passes 5% (unit) or 10% (serial, E2E), warns on pull requests and pushes
 and fails the scheduled run, printing the lane's miner command:
 
 ```bash
-bun run weights:mine --lane unit --run <run> --run <run> ...
-bun run weights:mine --lane serial --run <run> --run <run> ...
+bun run weights:mine --lane unit --latest 5 --coverage-only
+bun run weights:mine --lane serial --latest 5
 bun run weights:mine --lane e2e --run <successful-e2e-run>
 bun run weights:mine --lane e2e --e2e-profile full --run <successful-full-corpus-run>
 ```
+
+`--latest N` takes the newest N completed master runs of the lane's workflow
+whose lane jobs all succeeded, whatever the rest of the run concluded (a nightly
+that a weight-coverage failure turned red still measured its unit jobs). It
+pages past runs that skipped the lane (a push that reused a full run of its tree)
+or ran only part of it, up to 500 runs, so a refresh is a median without run IDs
+collected by hand. `--coverage-only`
+keeps every existing weight, drops untracked files and adds only the files the
+map lacks, appending the runs behind them to the `coverageOnly` list in the metadata,
+which then says `mergeExisting: true` and keeps a full-profile E2E run's hashes
+under `baseline`: it closes a coverage gap when a full unit refresh would push
+shards over `UNIT_SHARD_BUDGET_MS`. It never refreshes a stale weight; a full
+refresh is the same command without it.
 
 The miner accepts `--from-file` or stdin for timestamped GitHub-format logs and
 `--out` for inspection before replacing a checked-in map. Unit timing uses only
@@ -1139,7 +1159,7 @@ there even though they pass on Linux and macOS.
 
 ### CI vs local: intentionally divergent file sets
 
-- **CI matrix** (`.github/workflows/test.yml`) runs 42 `scripts/test-shard.sh` shards, two per runner, split by weight-aware LPT bin-packing (`scripts/sharding.ts`; unweighted files get the p75 weight) and includes `*.slow.test.ts` files without a dedicated job, plus keyless-allowlisted `evals/**/*.test.ts` (`test/scripts/evals-collection.test.ts`). Shards keep planned file order (`test-shard.sh --dry-run-list <i> 18`) and print their predicted weight (`sharding.ts --sum`). Every Bun job activates the PGLite schema snapshot (built in-runner, cached across jobs; the runner's hash check is authoritative). Serial files run across four `serial-tests` workers via `bun run test:serial`; `verify`, `typecheck` and the BrainBench memory-conformance gate (`scripts/ci-brainbench-gate.sh`, compared against `evals/brainbench/baselines/main.json`) have their own jobs, all aggregated by `test-status`. `e2e.yml` aggregates through `e2e-status`, with jsonb-parity gating Tier 2's token spend; scheduled runs also require the full-corpus lanes. Both aggregates reject failures, cancellations and unexpected skips. Only a master push and the remote gate reuse results: those of a passed full run of the exact tree (`scripts/ci-reuse.ts`). CI is the ground truth for "did everything pass."
+- **CI matrix** (`.github/workflows/test.yml`) runs 46 `scripts/test-shard.sh` shards, two per runner, split by weight-aware LPT bin-packing (`scripts/sharding.ts`; unweighted files get the p75 weight; files that peak at 2.5 GB resident alone, `MEMORY_HEAVY_UNIT_FILES`, go to different runners first) and includes `*.slow.test.ts` files without a dedicated job, plus keyless-allowlisted `evals/**/*.test.ts` (`test/scripts/evals-collection.test.ts`). Shards keep planned file order (`test-shard.sh --dry-run-list <i> 18`) and print their predicted weight (`sharding.ts --sum`). Every Bun job activates the PGLite schema snapshot (built in-runner, cached across jobs; the runner's hash check is authoritative). Serial files run across four `serial-tests` workers via `bun run test:serial`; `verify`, `typecheck` and the BrainBench memory-conformance gate (`scripts/ci-brainbench-gate.sh`, compared against `evals/brainbench/baselines/main.json`) have their own jobs, all aggregated by `test-status`. `e2e.yml` aggregates through `e2e-status`, with jsonb-parity gating Tier 2's token spend; scheduled runs also require the full-corpus lanes. Both aggregates reject failures, cancellations and unexpected skips. Only a master push and the remote gate reuse results: those of a passed full run of the exact tree (`scripts/ci-reuse.ts`). CI is the ground truth for "did everything pass."
 - **Local fast loop** (`scripts/run-unit-shard.sh` via the parallel wrapper) uses the same weighted partitioner as CI and EXCLUDES `*.slow.test.ts` AND `*.serial.test.ts`. Each shard runs its complete ordered selection with a fresh Bun process per file, without adding workers. Later groups still run after failures; missing summaries or file-completion evidence fail the shard. Local trades coverage for inner-loop speed; CI catches what local skips.
 
 `test/scripts/run-unit-shard.test.ts` pins what the local loop includes, and
@@ -1171,8 +1191,8 @@ normalizes `COVERAGE_DIR` to an absolute path before moving `HOME`, and
 coverage lane). Both names avoid the `GBRAIN_` prefix so the env scrub keeps
 them.
 
-**Two corpora.** `prCorpus` is the 48 coverage-collecting lanes in
-`test.yml` (42 unit shards, 4 serial partitions, `slow-entity-resolve-perf` and
+**Two corpora.** `prCorpus` is the 52 coverage-collecting lanes in
+`test.yml` (46 unit shards, 4 serial partitions, `slow-entity-resolve-perf` and
 `slow-brainbench-e2e`), identical on every PR; the gates run against it.
 `fullCorpus` is the nightly (or manual `full_corpus=true`) set in `e2e.yml`:
 `coverage-full-{unit,serial,slow,e2e}` plus `coverage-full-report`, every lane
@@ -1232,10 +1252,10 @@ spawned CLI processes undercounts, and `src/cli.ts` carries a permanent
 record; the summary lists those as a count and a sorted list, never a
 percentage.
 
-**Local smoke** (one shard of 42; this checks the plumbing, not the number):
+**Local smoke** (one shard of 46; this checks the plumbing, not the number):
 
 ```bash
-COVERAGE_DIR=$PWD/.coverage bash scripts/test-shard.sh 1 42 \
+COVERAGE_DIR=$PWD/.coverage bash scripts/test-shard.sh 1 46 \
   && bun scripts/merge-lcov.ts --out-lcov .coverage/merged.lcov --out-json .coverage/summary.json .coverage \
   && bun scripts/render-coverage-summary.ts --summary .coverage/summary.json --structural scripts/structural-suites.tsv
 ```

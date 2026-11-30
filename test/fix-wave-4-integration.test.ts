@@ -36,6 +36,7 @@ import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { readRequestIndexStates } from '../src/core/persistence/checkpoint-validation.ts';
+import { PERSISTENCE_REQUEST_ONLINE_INDEXES } from '../src/core/persistence/schema.ts';
 import { requestIndexesCheck } from '../src/commands/doctor/checks/persistence-requests.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
@@ -77,8 +78,8 @@ test('X1: an upgrade from v178 builds the request indexes; managed working-tree 
     await engine.executeRaw('DROP INDEX IF EXISTS persistence_requests_sync_run_committed');
     await engine.setConfig('version', '178');
     expect(await runMigrations(engine)).toEqual({ applied: MIGRATIONS.filter(m => m.version > 178).length, current: LATEST_VERSION });
-    // #6511/#6757/#7649: the online-built set is the checkpoint pair, the purge slug index, the request-id index, the claims' foreground-commit index, the failed-writes replay-id and slug-sequence indexes (#8707) and the byte-order slug index (v334).
-    expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(['valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid']);
+    // #6511/#6757/#7649: the online-built set is the checkpoint pair, the purge slug index, the request-id index, the claims' foreground-commit index, the failed-writes replay-id and slug-sequence indexes (#8707), the byte-order slug index (v350), #10605's created and committed-seen indexes and v345's pass and atom-run indexes.
+    expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(PERSISTENCE_REQUEST_ONLINE_INDEXES.map(() => 'valid'));
     expect((await requestIndexesCheck(engine)).status).toBe('ok');
 
     const id = `x1-${randomUUID().slice(0, 8)}`, root = join(home, id);
@@ -230,7 +231,7 @@ test('X11: the remediation run reaches every new repair kind, runs the free ones
     const byKind = Object.fromEntries(run.repairs.map((r: { kind: string }) => [r.kind, r]));
     expect(byKind['request-indexes']).toMatchObject({ status: 'completed' });
     expect(byKind['orphan-bindings']).toMatchObject({ status: 'completed' });
-    expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(['valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid']);
+    expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(PERSISTENCE_REQUEST_ONLINE_INDEXES.map(() => 'valid'));
     expect(await engine.executeRaw("SELECT 1 FROM persistence_source_bindings WHERE source_id='x11-orphan'")).toEqual([]);
     const replanned = (await planRepairSteps(engine, { noEmbed: true })).map(step => step.kind);
     expect(replanned).not.toContain('request-indexes');

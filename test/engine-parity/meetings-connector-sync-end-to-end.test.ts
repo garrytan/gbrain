@@ -1,5 +1,5 @@
 /**
- * Engine parity: a managed meetings connector sync end to end (row 70a, the meetings kind), on every engine arm
+ * Engine parity: a managed meetings connector sync end to end (row 74a, the meetings kind), on every engine arm
  * (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1, managed with
  * GBRAIN_TEST_RUST_MANAGED=1, multi-user with GBRAIN_TEST_RUST_MU_ARM=env|config).
  *
@@ -16,9 +16,9 @@
  *    connector checkpoint and the fact extractions the publications queued (meetings is a facts connector, so the
  *    syncs run with extraction on) are the same as on PGLite.
  *  - Regression: on a managed Rust brain the sync refused `engine_capability_missing` (raw_sql) before it asked the
- *    provider for anything (row 70a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
+ *    provider for anything (row 74a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
  *  - Why existing coverage misses it: meetings-sync.test.ts runs an unmanaged sync, and the managed meetings suites run
- *    on PGLite only; the per-kind refusal pin (retired with row 70a) pinned the refusal, not a sync.
+ *    on PGLite only; the per-kind refusal pin (retired with row 74a) pinned the refusal, not a sync.
  *  - Seam: the Fireflies transport (a scripted fetch over a mutable list of synthetic meetings). Real engines, real
  *    managed mode, the real write consumer.
  *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the arm check reads the owner behind it

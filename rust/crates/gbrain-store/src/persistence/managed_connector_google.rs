@@ -1,5 +1,5 @@
 //! The Google connector sync's statements (`runSyncStatement`, src/core/engine-sql/managed-connector-statements.ts; row
-//! 70a, the Google kind). The sync reads its pages back by frontmatter key (the person page of a contact id, the calendar
+//! 74a, the Google kind). The sync reads its pages back by frontmatter key (the person page of a contact id, the calendar
 //! page of an event id, the email pages of a full run's delete pass), reads a page's labels before it renders over it and
 //! the pages at a path before it deletes them, seeds its loop re-checks from the email pages and the open loops, and runs
 //! the staleness pass over extracted commitment loops (in-crate tests: managed_connector_store_tests.rs).
@@ -188,7 +188,7 @@ pub(super) fn read(
                     .collect(),
             )
         }
-        // Row 70a, the Apple Contacts kind (managed_connector_apple.rs).
+        // Row 74a, the Apple Contacts kind (managed_connector_apple.rs).
         _ => return super::managed_connector_apple::read(read, env, name, p),
     }))
 }

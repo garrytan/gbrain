@@ -19,7 +19,6 @@
  * callback resolves and after a lost commit. An abort seen at any of these rolls back and ends the call with an
  * `AbortError`, so a cancelled call never commits. An abort that lands while the commit itself runs keeps the commit.
  */
-import type { AsyncLocalStorage } from 'node:async_hooks';
 import type { TransactionOptions } from '../engine.ts';
 import type { CommitPosition } from '../engine-members/commit-log.ts';
 import { opError } from '../ops/contract.ts';
@@ -27,7 +26,7 @@ import { transactionAborted } from '../postgres-engine/transaction-abort.ts';
 import type { RustEngine, RustTransactionScope } from '../rust-engine.ts';
 import { callDeadline } from './owner-ipc/client.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
-import type { StoreBrain } from './store.ts';
+import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
 
 /** What an optimistic engine keeps about its open attempts (`disconnect` ends them). */
 export interface OptimisticTransactions {
@@ -164,6 +163,12 @@ function raceDeadline<T>(work: Promise<T>, deadlineAt: number | undefined, onTim
   });
 }
 
+/** The engine's re-entry context as this file uses it: the transactions the current async context runs inside, innermost first. */
+export interface TransactionScopes {
+  getStore(): readonly RustTransactionScope[] | undefined;
+  run<R>(scopes: RustTransactionScope[], fn: () => R): R;
+}
+
 /**
  * `engine.transaction(fn)` in multi-user mode. `run` is the callback wrapper RustEngine passes (it binds the clone);
  * `context` is the engine's re-entry context.
@@ -171,7 +176,7 @@ function raceDeadline<T>(work: Promise<T>, deadlineAt: number | undefined, onTim
 export async function runOptimisticTransaction<T>(
   engine: RustEngine,
   state: OptimisticTransactions,
-  context: AsyncLocalStorage<RustTransactionScope[]>,
+  context: TransactionScopes,
   opts: TransactionOptions | undefined,
   run: (scope: RustTransactionScope) => Promise<T>,
 ): Promise<T> {
@@ -196,7 +201,7 @@ export async function runOptimisticTransaction<T>(
 async function runAttempt<T>(
   engine: RustEngine,
   state: OptimisticTransactions,
-  context: AsyncLocalStorage<RustTransactionScope[]>,
+  context: TransactionScopes,
   opts: TransactionOptions | undefined,
   deadlineAt: number | undefined,
   rerun: { keys: string[]; age: { value?: number } },
@@ -206,8 +211,9 @@ async function runAttempt<T>(
   const rootBrain = (await engine.storeFor('transaction')).brain;
   const { Pool, Brain } = engine.addon as unknown as Executor;
   const pool = new Pool(1);
-  const brain = new Brain(pool);
-  const scope: RustTransactionScope = { root: engine, brain, live: true, ended: false, settings: new Map() };
+  // The attempt's handle reads as the root does: a shadow store's mark (store.ts markFoldersUnseeded) rides along.
+  const brain = carryFoldersUnseeded(rootBrain, new Brain(pool));
+  const scope: RustTransactionScope = { root: engine, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
   let finished!: () => void;
   state.open.set(scope, new Promise<void>((resolve) => { finished = resolve; }));
   try {
@@ -233,6 +239,18 @@ async function runAttempt<T>(
       // A callback still running after the deadline closed its attempt fails on its own; nothing waits for it.
       work.catch(() => undefined); // silent-read-ok: the caller gets this attempt's answer from the race below
       value = await raceDeadline(work, deadlineAt, () => { scope.live = false; scope.ended = true; });
+      // As the single-writer path (rust-engine.ts _openGatedTransaction): a savepoint that failed and could not be rolled
+      // back on its own, or a nested transaction still running, would commit with the rest, so the attempt rolls back.
+      if (scope.savepointRollbackFailed !== undefined) {
+        throw opError('internal_error', 'A nested transaction failed and its writes could not be rolled back on their own, so the whole transaction was rolled back; nothing was written.',
+          'Let every nested transaction(fn) finish before its parent ends, then retry.', { reason: 'savepoint_rollback_failed', detail: 'member=transaction' });
+      }
+      if (scope.pendingChildren > 0) {
+        scope.ended = true;
+        throw opError('internal_error', 'The transaction returned while a nested transaction inside it was still running, so the whole transaction was rolled back; nothing was written.',
+          'Wait for every nested transaction(fn) to finish (Promise.allSettled, not Promise.all) before the transaction returns, then retry.',
+          { reason: 'transaction_child_pending', detail: `member=transaction pending=${scope.pendingChildren}` });
+      }
     } catch (error) {
       scope.live = false;
       // A store failure is never a conflict to run again, even when the transaction was doomed before it.
@@ -296,5 +314,5 @@ export async function endOptimisticTransactions(state: OptimisticTransactions, w
 /** A store handle whose calls run under the caller's deadline (multi-user mode; `brain` itself when there is none). */
 export function brainWithCallDeadline(brain: StoreBrain): StoreBrain {
   const deadlineAt = callDeadline().deadlineAt;
-  return deadlineAt !== undefined && typeof brain.withDeadline === 'function' ? brain.withDeadline(deadlineAt) : brain;
+  return deadlineAt !== undefined && typeof brain.withDeadline === 'function' ? carryFoldersUnseeded(brain, brain.withDeadline(deadlineAt) as StoreBrain) : brain;
 }

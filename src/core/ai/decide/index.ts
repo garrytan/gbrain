@@ -13,7 +13,6 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
-import { loadConfigSnapshot } from '../../config-snapshot.ts';
 import { usageCostUsd } from '../../budget/reservation-cost.ts';
 import {
   applyOpenAICompatConfig, applyResolveAuth, authToHeaders, chat, decideTransport, getCurrentBudgetTracker, requireConfig,
@@ -22,7 +21,7 @@ import { invokeAI, isAIInvocationPolicyError, responseInvocationUsage } from '..
 import { recordOnTracker } from '../budget-record.ts';
 import { getRecipe } from '../recipes/index.ts';
 import { typesafeApiKey } from '../recipes/typesafe.ts';
-import { providerKind, readDecideConfig, type DecideConfig } from './config.ts';
+import { loadDecideSnapshot, providerKind, readDecideConfig, type DecideConfig } from './config.ts';
 import { checkEgress } from './egress.ts';
 import { estimateContextTokens, orderQuestions, parseRetryAfterMs, planBatches, RateLimitedError, runBatches } from './pack.ts';
 import {
@@ -57,7 +56,7 @@ export function __setDecideClockForTests(clock: (() => number) | undefined): () 
 }
 
 export async function loadDecideConfig(engine: BrainEngine | null, opts: { evalSlots?: string } = {}): Promise<DecideConfig> {
-  return readDecideConfig(engine ? await loadConfigSnapshot(engine) : null, { ...opts, typesafeKey: hasTypesafeKey() });
+  return readDecideConfig(engine ? await loadDecideSnapshot(engine) : null, { ...opts, typesafeKey: hasTypesafeKey() });
 }
 
 /** TypeSafe key presence in the gateway env snapshot (falls back to process env before configure). */

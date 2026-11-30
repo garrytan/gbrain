@@ -490,7 +490,7 @@ fn the_shared_worktree_hold_answers_an_existing_worktree_only() {
     assert!(held("a0000000-0000-4000-8000-0000000000ff").is_empty());
 }
 
-/// Row 70a: puts a live page on `default` with the frontmatter `fm`.
+/// Row 74a: puts a live page on `default` with the frontmatter `fm`.
 fn put_fm_page(s: &Store, slug: &str, fm: Value) {
     use crate::pages::{PageInput, PutPageOptions};
     let input = PageInput {

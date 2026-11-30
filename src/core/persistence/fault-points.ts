@@ -8,6 +8,7 @@
  * no-op there; the gate's workers install one that SIGKILLs or stalls the
  * process at a chosen point.
  */
+import type { ClaimPhaseClock } from './claim-phase.ts';
 import type { EffectKind } from './effect-model.ts';
 import type { PublicationHooks } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
@@ -68,6 +69,9 @@ export type FaultPoint = `publication:${PublicationBoundary}` | `effect:${Effect
   // #6712 PR 4b: before each round of a pass reads its level (`round`), and after it read it (`level`: its statements and its
   // confirm-round verdict), before it applies.
   | 'sync:round_start' | 'sync:level_read'
+  // GST-3534: after a pass's last round read the newest drained round's commit again (`level`, and `settled` when it may stamp
+  // that commit behind HEAD), and before the empty checkpoint batch of a stamp behind HEAD.
+  | 'sync:confirm_behind' | 'sync:stamp_behind'
   // GBRA-133 S-69: as a pass starts batching a level's entries (sync-pass-run.ts `batchEntries`); a hook that throws models a
   // rejection there, including a non-Error one.
   | 'sync:batch_entries'
@@ -115,13 +119,15 @@ export type FaultPoint = `publication:${PublicationBoundary}` | `effect:${Effect
 /**
  * `signal` (#6278, `consumer:preparing` only): the preparation's abort signal, so
  * a stalling hook can model both the reporter's cases: a preparer that honours
- * cancellation (settle on abort) and one that ignores it (hang on).
+ * cancellation (settle on abort) and one that ignores it (hang on). `clock` (same
+ * seam): the preparation's claim-phase clock, so a hook that models a parked step
+ * enters it the way a preparer does and every claim renewal keeps stamping it.
  */
 /** `writeId` is the write request row: rows of a caller-bound replay share one `requestId` (crash-robot per-request seams key on the row). */
-export interface FaultDetail { requestId?: string; writeId?: string; effectId?: string; sourceId?: string; operation?: string | null; signal?: AbortSignal; slug?: string; path?: string;
+export interface FaultDetail { requestId?: string; writeId?: string; effectId?: string; sourceId?: string; operation?: string | null; signal?: AbortSignal; clock?: ClaimPhaseClock; slug?: string; path?: string;
   /** The `*_interruption_charged` seams: what was charged and the error it was charged for, so a probe can name a charge it did not expect. */
   interruption?: { cause: string; sqlstate: string | null; error: string };
-  round?: number; read?: string; level?: { statements: number; confirm: { taken: boolean; reason: string | null; rows: number; narrow?: string; across?: true } | null; reused?: number;
+  round?: number; read?: string; settled?: boolean; level?: { statements: number; confirm: { taken: boolean; reason: string | null; rows: number; narrow?: string; across?: true } | null; reused?: number;
     /** `sync:level_read`: the level and the input it was read with (sync-pass.ts `readShadowLevel`), for probes that read it again. */
     shadow?: unknown; input?: unknown } }
 /** Postgres returns `persistence_effects.id` (bigserial) as a BigInt; `faultPoint` hands hooks its decimal string (#6584). */

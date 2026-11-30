@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 
 /**
- * The managed connector sync's statements (row 70): the reads and writes a GitHub connector sync sends while it starts and
+ * The managed connector sync's statements (row 74): the reads and writes a GitHub connector sync sends while it starts and
  * loads (connector-sync.ts `beginConnectorSync` / `load`, connector-state.ts, git-door.ts `sourceCanonicalGit`). They join
  * `SYNC_STATEMENTS` (managed-sync-store.ts), so callers send them with `syncRows` and the Rust member `runSyncStatement`
  * answers them by name (rust/crates/gbrain-store/src/persistence/managed_connector_store.rs).
@@ -90,7 +90,7 @@ export const CONNECTOR_SYNC_STATEMENTS = {
   // Whether the source is strict (canonical: git); the shared form holds the row inside a publication (git-door.ts).
   source_canonical_git: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1` },
   source_canonical_git_shared: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1 FOR SHARE` },
-  // Row 70a, the API connector kinds (slack, imessage, apple-contacts): the source row with its incarnation as text, read
+  // Row 74a, the API connector kinds (slack, imessage, apple-contacts): the source row with its incarnation as text, read
   // before the managed or unmanaged branch (slack-source.ts, imessage-source.ts, apple-contacts-source.ts).
   connector_source_text_row: { kind: 'read', sql: 'SELECT incarnation::text AS incarnation,local_path,config FROM sources WHERE id=$1' },
   // Whether a live page holds the slug in the source (slack-source.ts and imessage-source.ts rebuildDay, before deleting a held day found empty).
@@ -100,7 +100,7 @@ export const CONNECTOR_SYNC_STATEMENTS = {
         AND COALESCE(frontmatter->>'visibility','') <> 'private' AND frontmatter->>'date' IS NOT NULL ORDER BY 1` },
   // The members a source is bound to (identity/speaker-owner.ts connectorSpeakerOwnerStamp, every connector page stamp).
   source_bound_members: { kind: 'read', sql: 'SELECT member_id FROM access_member_sources WHERE source_id = $1 ORDER BY member_id' },
-  // Row 70a, the Google kind.
+  // Row 74a, the Google kind.
   // The source's live email pages with their frontmatter (google-source.ts reconcileGmailDeletes, a full run).
   google_email_pages: { kind: 'read', sql: `SELECT slug, source_path, frontmatter FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'emails/%'` },
   // The email pages active since a date whose thread has no open reply-owed loop (loop-catchup.ts seedGraceBackfill, once per source).
@@ -130,7 +130,7 @@ export const CONNECTOR_SYNC_STATEMENTS = {
   // The source's live calendar pages with their event id and start (people-calendar-sweep.ts reconcileCalendarWindow, a full run).
   google_calendar_pages: { kind: 'read', sql: `SELECT source_path, frontmatter->>'event_id' AS event_id, frontmatter->>'start' AS start_iso FROM pages
       WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%' AND frontmatter->>'event_id' IS NOT NULL` },
-  // Row 70a, the Apple Contacts kind (src/core/apple-contacts/). Its review, person-fact holder, pending-delete and enrich
+  // Row 74a, the Apple Contacts kind (src/core/apple-contacts/). Its review, person-fact holder, pending-delete and enrich
   // records are op checkpoints read and written by `checkpoint_keys`, `slice_put` and `checkpoint_delete`; the connector
   // kinds the two source filters exclude are bound as `$2` (CONNECTOR_SOURCE_KINDS), never spliced into the text.
   // The live contact page of a contact id: its path (apple-contacts-source.ts existingPath) and its slug and frontmatter

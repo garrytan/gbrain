@@ -32,7 +32,10 @@ export function searchLimitCap(): number {
   return Math.max(MAX_SEARCH_LIMIT, depth ?? 0);
 }
 
-/** Candidates each retrieval arm fetches before fusion (hybrid/request.ts). */
+/**
+ * Candidates each retrieval arm fetches before fusion (hybrid/request.ts). GST-4141: a deeper page reads whole blocks of
+ * `floor` rows, so every offset inside a block ranks the same rows (keyless hybrid search re-sorts each block on its own).
+ */
 export function perArmPoolLimit(limit: number, offset: number, floor: number): number {
-  return Math.min(Math.max(limit * 2, floor, offset + limit, depth ?? 0), searchLimitCap());
+  return Math.min(Math.max(limit * 2, floor, Math.ceil((offset + limit) / floor) * floor, depth ?? 0), searchLimitCap());
 }

@@ -34,9 +34,18 @@ gbrain ships as a native Claude Code plugin — MCP server + the curated
 brain-first skill set:
 
 ```
-/plugin marketplace add garrytan/gbrain
+/plugin marketplace add garrytan/gbrain@codex-plugin   # slim dist branch
 /plugin install gbrain@gbrain
 ```
+
+The `@codex-plugin` ref is the plugin tree each release publishes (the same
+branch the [Codex plugin](CODEX.md#install-as-a-codex-plugin-recommended)
+uses, force-advanced each release): the plugin manifests, launcher, skills and
+persona variants, without the development repo. It needs Claude Code 2.1.71 or
+newer, the first release that reads `owner/repo@ref`. The bare
+`garrytan/gbrain` form downloads the whole development repo and tracks master;
+use it only for from-source installs. Refresh with
+`/plugin marketplace update gbrain`.
 
 Two **persona variants** ship from the same marketplace — curated subsets
 for sessions that don't want all 67 skills in the native manifest:
@@ -54,7 +63,7 @@ per skill). Alternative without a marketplace round-trip:
 into your user-scope skills dir with a local-edit-respecting update lens
 (see docs/guides/skillpacks-as-scaffolding.md).
 
-(CLI form: `claude plugin marketplace add garrytan/gbrain` +
+(CLI form: `claude plugin marketplace add garrytan/gbrain@codex-plugin` +
 `claude plugin install gbrain@gbrain`.) Prerequisites and behavior match the
 [Codex plugin](CODEX.md#install-as-a-codex-plugin-recommended): the gbrain CLI
 installed (`bun install -g github:garrytan/gbrain#stable`), a brain

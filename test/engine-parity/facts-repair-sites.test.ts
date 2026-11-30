@@ -96,16 +96,23 @@ describe('engine parity: facts repair, doctor and trust statements that left exe
     await createSource(engine, backend, 'other');
     const page = await engine.putPage('notes/takes', note('Takes'));
     const take = (row_num: number, claim: string) => ({ page_id: page.id, row_num, claim, kind: 'fact' as const, holder: 'self' });
-    await engine.addTakesBatch([take(1, 'noted take'), take(2, 'other only take'), take(3, 'user take'), take(4, 'unconsolidated take')]);
-    const takes = await engine.listTakes({ page_id: page.id });
-    const takeId = (claim: string) => Number(takes.find(t => t.claim === claim)!.id);
-    const noted = takeId('noted take'), otherOnly = takeId('other only take'), userTake = takeId('user take');
     const a1 = await fact(engine, 'a1', { attributed_to: 'user' });
     const a2 = await fact(engine, 'a2', { attributed_to: 'other', context: `heard ${NOTE}` });
     const b1 = await fact(engine, 'b1', { attributed_to: 'other' });
     const c1 = await fact(engine, 'c1');
     const elsewhere = await fact(engine, 'elsewhere', { attributed_to: 'user' }, 'other');
-    for (const [id, take] of [[a1, noted], [a2, noted], [b1, otherOnly], [c1, userTake], [elsewhere, userTake]] as const) await engine.consolidateFact(id, take);
+    // A candidate is a take created no more than one second before its first consolidation (the store reads
+    // `t.created_at >= min(f.consolidated_at) - interval '1 second'`). Takes and consolidations go in one transaction, so
+    // both carry the transaction's time on every arm: as separate calls a slow arm (served Rust under load) took over a
+    // second between them and listed no candidate at all.
+    const { noted, otherOnly, userTake } = await engine.transaction(async tx => {
+      await tx.addTakesBatch([take(1, 'noted take'), take(2, 'other only take'), take(3, 'user take'), take(4, 'unconsolidated take')]);
+      const takes = await tx.listTakes({ page_id: page.id });
+      const takeId = (claim: string) => Number(takes.find(t => t.claim === claim)!.id);
+      const ids = { noted: takeId('noted take'), otherOnly: takeId('other only take'), userTake: takeId('user take') };
+      for (const [id, take] of [[a1, ids.noted], [a2, ids.noted], [b1, ids.otherOnly], [c1, ids.userTake], [elsewhere, ids.userTake]] as const) await tx.consolidateFact(id, take);
+      return ids;
+    });
     const takeName = (id: number | string) => ({ [noted]: 'noted', [otherOnly]: 'other-only', [userTake]: 'user' } as Record<number, string>)[Number(id)] ?? `unknown:${id}`;
     const factName = namer({ a1, a2, b1, c1, elsewhere });
     const view = (list: Awaited<ReturnType<BrainEngine['listAgentSessionTakeCandidates']>>) => list.map(r => ({
@@ -395,7 +402,7 @@ describe('engine parity: facts repair, doctor and trust statements that left exe
     const same = await engine.readSupersessionReplacement(replacement, old);
     const other = await engine.readSupersessionReplacement(elsewhere, old);
     const missing = await engine.readSupersessionReplacement(999_999, old);
-    const view = (r: typeof same) => r ? { same_page: r.same_page, fenced: r.row_num !== null, ordered: new Date(r.valid_from).getTime() >= new Date(r.old_from).getTime(), open: r.old_until === null } : null;
+    const view = (r: typeof same) => r ? { same_page: r.same_page, fenced: r.row_num !== null, ordered: new Date(r.valid_from!).getTime() >= new Date(r.old_from!).getTime(), open: r.old_until === null } : null;
     expect({ same: view(same), other: view(other), missing: view(missing) }).toEqual({
       same: { same_page: true, fenced: true, ordered: true, open: true }, other: { same_page: false, fenced: true, ordered: true, open: true }, missing: null });
     await engine.linkSupersededFact(old, replacement);

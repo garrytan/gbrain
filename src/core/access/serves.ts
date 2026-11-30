@@ -12,7 +12,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { appliedRules } from './policy.ts';
-import { SERVES_DERIVED_KEY, SERVES_KEY, SERVES_SINCE_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
+import { OWNER_MEMBER_KEY, SERVES_DERIVED_KEY, SERVES_KEY, SERVES_SINCE_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 
 export { SERVES_KEY };
 
@@ -30,6 +30,20 @@ export async function brainServes(engine: Pick<BrainEngine, 'getConfig' | 'listA
   const [explicit, derived, since] = await Promise.all([engine.getConfig(SERVES_KEY), engine.getConfig(SERVES_DERIVED_KEY), engine.getConfig(SERVES_SINCE_KEY)]);
   const policy = servesPolicyFrom({ [SERVES_KEY]: explicit ?? undefined, [SERVES_DERIVED_KEY]: derived ?? undefined });
   return { serves: policy.several ? 'several' : 'one', from: policy.from, enabled_members: members, since: since?.trim() || null };
+}
+
+/**
+ * whoami's `shared`: true when anyone besides the owner can hold a credential here, that is an enabled member other than
+ * the owner member, or a live token or OAuth client bound to one (GBRA-108 ruling d). Read-only; a brain that names no
+ * owner member counts every enabled member. Read through the typed member, token and OAuth client lists, so every
+ * engine, the Rust store included, answers it rather than refusing a raw read.
+ */
+export async function brainShared(engine: Pick<BrainEngine, 'getConfig' | 'listActiveAccessMembers' | 'listAccessTokens' | 'listOauthClients'>): Promise<boolean> {
+  const owner = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim() || '';
+  const other = (member: string | null | undefined) => member != null && member !== owner;
+  if ((await engine.listActiveAccessMembers()).some(other)) return true;
+  if ((await engine.listAccessTokens()).some(t => t.revoked_at == null && other(t.member_id))) return true;
+  return (await engine.listOauthClients()).some(c => c.deleted_at == null && other(c.member_id));
 }
 
 export interface PeopleFolder { source: string; prefix: string; pages: number }

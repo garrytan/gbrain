@@ -1,5 +1,5 @@
 /**
- * Engine parity: a managed Google connector sync end to end (row 70a, the google kind), on every engine arm
+ * Engine parity: a managed Google connector sync end to end (row 74a, the google kind), on every engine arm
  * (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1, managed with
  * GBRAIN_TEST_RUST_MANAGED=1, multi-user with GBRAIN_TEST_RUST_MU_ARM=env|config).
  *
@@ -19,9 +19,9 @@
  *    PGLite, and the summary matches EXPECTED_SYNCS / EXPECTED_HOLDS.
  *  - Regression: on a managed Rust brain the sync refused `engine_capability_missing` (raw_sql) in the contacts sweep
  *    (people-calendar-sweep.ts contactPageRelPathByContactId), and before that the kind stop refused it outright
- *    (row 70a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
+ *    (row 74a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
  *  - Why existing coverage misses it: the google-source, people-calendar-sweep and loop-catchup unit tests run unmanaged
- *    syncs on PGLite and Postgres only; the per-kind refusal pin (retired with row 70a) pinned the refusal, not a sync.
+ *    syncs on PGLite and Postgres only; the per-kind refusal pin (retired with row 74a) pinned the refusal, not a sync.
  *  - Seam: the Google HTTP fetch (a synthetic account answering Gmail, Calendar and People requests). Real engines,
  *    real managed mode, the real write consumer.
  *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the arm check reads the owner behind it

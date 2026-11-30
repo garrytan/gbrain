@@ -214,7 +214,27 @@
         "native-locks / win32-x64 / Bun 1.4.4",
         "native-locks / win32-arm64 / Bun 1.4.4"
       ],
-      "artifact": "full-suite-tree"
+      "artifact": "full-suite-tree",
+      "skippable": {
+        "jobs": [
+          "native-locks / darwin-arm64 / Bun 1.4.4",
+          "native-locks / darwin-x64 / Bun 1.4.4"
+        ],
+        "gate": "changes",
+        "scripts": [
+          ".github/workflows/native-locks.yml",
+          "scripts/ci-macos-scope.sh",
+          "scripts/ci-native-scope.sh",
+          "scripts/ci-manifest-diff.sh",
+          "scripts/ci-convergence-scope.sh",
+          "scripts/select-e2e.ts",
+          "scripts/ci-reuse.ts",
+          "scripts/lib/gh-issue.ts",
+          "scripts/ci-unit-suite-gate.ts",
+          ".gstack/ship-policy.json"
+        ],
+        "dispatch": true
+      }
     },
     "macos-validation.yml/macos-26": {
       "workflow": "macos-validation.yml",
@@ -549,6 +569,15 @@
       ],
       "pattern": "^\\$2::uuid,claim_expires_at=now\\(\\)\\+\\(\\$3::double precision\\*interval '1 millisecond'\\),$",
       "reason": "a SQL column assignment, `execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),` in CLAIM_STAMP_SQL (the persistence journal's claim statement): a parameter placeholder and a cast, never a credential value; for the RP2 landing (rust-engine/land-rp2)"
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/fixtures/goldens/doctor/hot-checks-pglite-json.json",
+        "test/fixtures/goldens/doctor/hot-checks-postgres-json.json"
+      ],
+      "pattern": "^fences/deterministic\",$",
+      "reason": "doctor golden: a page slug key, `\"key\": \"fences/deterministic\",`, never a credential"
     }
   ]
 }

@@ -3,17 +3,21 @@
  * through `wrap`: a write outside the pilot is sent as a bare `capability_missing` count by family; a pilot write outside a
  * transaction first copies the rows it touches from the primary in one snapshot (an awaited read, sampled writes only, bounded
  * and fail-open like the follower's own pre-read), runs untouched, and then, off the request path, reads the changed rows back
- * and sends the sample. Nothing here changes a write's outcome or fails it.
+ * and sends the sample. Nothing here changes a write's outcome or fails it. On Postgres a pilot write is not sampled at all
+ * (POSTGRES_SAMPLING_OFF): it runs as with sampling off and is counted uncomparable.
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
 import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/graduation-digest.ts';
-import { CAPTURE_BUDGET_BYTES, encodeArgs, encodeValue } from './codec.ts';
+import { CAPTURE_BUDGET_BYTES, decodeValue, encodeArgs, encodeValue } from './codec.ts';
 import { pageSearchVectorSql } from '../core/fts-language.ts';
 import { relationRead } from './seed.ts';
-import { MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, readBack, writeFamily, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
+import { SHADOW_ADAPTER_VERSION } from './evidence-epoch.ts';
+import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
+import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
+import { closeHold, closeHoldInOrder, holdIdle, newHold, plainArgs, registerRootHold, rootHold, rootHoldBusy, type StatementHold } from './statement-hold.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, LOCK_WRITE_REQUEST_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { PERSISTENCE_DECLARATION_SQL } from '../core/engine-sql/persistence-declaration.ts';
 import { publicationJournalStatements } from '../core/engine-sql/publication-journal.ts';
@@ -23,6 +27,13 @@ import { DELETE_STALE_PAGE_WRITE_GATE_RECEIPTS_SQL } from '../core/engine-sql/tr
 import { WRITE_OP_CHECKPOINT_RECORDS_SQL } from '../core/engine-sql/op-checkpoint.ts';
 import { SYNC_PASS_ROW_SQL } from '../core/engine-sql/sync-hold-store.ts';
 import { ADVANCE_SYNC_CHECKPOINT_SQL } from '../core/engine-sql/sources.ts';
+import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL } from '../core/engine-sql/persistence-effect-worker.ts';
+import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
+import { EFFECT_CLAIM_ROW_LOCK_SQL } from '../core/engine-sql/embedding-install.ts';
+import { REPLACE_WANTED_LINKS_DELETE_SQL, REPLACE_WANTED_LINKS_INSERT_SQL } from '../core/engine-sql/wanted-links.ts';
+import { TRUE_UP_RESERVATIONS_SQL } from '../core/engine-sql/persistence-housekeeping.ts';
+import { renderFragment } from '../core/engine-sql/fragment.ts';
+import { sealImportedPageStatement } from '../core/engine-sql/write-guards.ts';
 
 /** How long the preimage read may hold a sampled write. */
 export const PREIMAGE_TIMEOUT_MS = 2_000;
@@ -35,52 +46,77 @@ export interface WriteSamplerOptions {
   random?: () => number;
   /** The supervisor's `send`: false when the line was not accepted (the sample is then unobserved). */
   send: (line: string) => boolean;
-  /** The serving process's write count (follower.published): a move beyond the sampled write's own marks the sample `moved`. */
+  /** The serving process's count of writes that can change a compared row (follower.pageLinkWrites): a move beyond the sampled write's own marks the sample `moved`. Only an in-transaction putPage with a completed data fence and a pre-commit pin of its page is exempt from it (see `readBackAndSend`). */
   generation?: () => number | undefined;
   active: () => boolean;
   /** Records a sample that will never reach the child (`send_shed`, `readback_abandoned`) for the child to count uncomparable; false when it could not be recorded, and the count then rides on the next accepted line. */
   lost?: (reason: string) => boolean;
+  /** Makes `n` samples the sampler could not send owed in the serving process's durable record (supervisor.ts `owe`), so the worker books them and status cannot read measured past them; false when it could not (no running worker), and they then wait in the sampler as a refused send's do. */
+  owe?: (n: number) => boolean;
+  /** Makes `n` samples whose count `lost` could not write down owed in a kept record (supervisor.ts `oweRefused`: with or without a running worker), so none lives only in this sampler's memory; false when it could not, and they then stay in `unsaid`. */
+  refuse?: (n: number) => boolean;
   /** How long the preimage read may hold a write; default PREIMAGE_TIMEOUT_MS (a seam for tests). */
   preimageTimeoutMs?: number;
 }
 /** What the sampler keeps of one outermost transaction (wrapper.ts hands it to every engine proxy of it): the writes it makes, in order, and the putPage samples it took. */
 export interface TxScope {
-  /** Set while a sampled write reads its preimage on the transaction's connection: the wrapper holds other members until it is open again. */
-  gate: Promise<void> | null;
+  /** The transaction's statement hold (statement-hold.ts): closed while a sampled write reads its preimage on the transaction's connection, so every statement sent on the transaction meanwhile waits, in order, and is sent when it opens. */
+  hold: StatementHold;
   /** Member calls on the transaction that have started and not yet settled, queued ones included (the wrapper counts them). */
   inflight: number;
+  /** Member calls the wrapper let run (the follow lane did not hold them) that have not settled yet, in the order they ran. `callback`: the call took a function (a nested transaction, a bounded read): a sampled write made while one runs is not compared (`in_transaction_busy`), since its preimage savepoint could wait behind that call's own. A sampled write's preimage read is one too (`shadow-sample`): the transaction's end waits for it. */
+  running: Set<{ name: string; callback: boolean; done: Promise<void> }>;
   /** A member that may write is about to run, inside the nested transactions `path` names (none: the outermost). */
   note(name: string, args: unknown[], path?: number[]): void;
   /** A nested transaction (savepoint) opened: its id. */
   open(): number;
   /** The nested transaction `id` rolled back: the writes it noted are not in the final state, so they are forgotten. */
   drop(id: number): void;
+  /** The transaction's callback is done and the commit is next, still inside the transaction: each sampled page write pins its page as the transaction will commit it (the revision and the compared fields, after every later write of the transaction), read on `tx`, the transaction's own connection. Never throws. */
+  beforeCommit(tx: BrainEngine): Promise<void>;
   /** The transaction committed: the samples are judged against the writes it made, read back and sent. A rolled-back transaction never calls this. */
   commit(): void;
+  /** The transaction ends while calls it started are still running (the wrapper's drain gave up waiting): every sample whose write has not finished is uncomparable with `reason`. */
+  unsettled(reason: string): void;
 }
 export interface WriteSampler {
   wrap(name: string, fn: Function, ctx: { engine: any; inTransaction: boolean; mayWrite: (name: string, args: unknown[]) => boolean; scope?: TxScope; nested?: boolean }): Function;
-  /** The scope of an outermost transaction opened on `engine`. */
-  scope(engine: BrainEngine): TxScope;
+  /** True when this sampler samples any write (a rate above zero): only then does the wrapper run members on a held facade (statement-hold.ts). */
+  samples(): boolean;
+  /** The scope of an outermost transaction opened on `engine`. `followed` false: the transaction's writes are not published to the follower (the warm single-write lane), so they do not move the write counter. */
+  scope(engine: BrainEngine, opts?: { followed?: boolean }): TxScope;
   /** At disconnect: waits up to `ms` for the read-backs still running; any left are counted `readback_abandoned` and send nothing later. */
   settle(ms: number): Promise<void>;
+  /** A sampler with the same options and read-backs of its own, for a worker engine of the same brain (it settles when that worker disconnects); losses it could not record are shared with this one, so none is left behind when the worker goes. */
+  fork(): WriteSampler;
 }
 
 type Row = Record<string, string | null>;
 const strings = (rows: Row[], key: string): string[] => [...new Set(rows.map((r) => r[key]).filter((v): v is string => typeof v === 'string'))];
 
-/** The rows of the pages `targets` name, the links among them (all links touching them, for a delete) and the pages and sources those need. Throws `preimage_too_large`. */
-export async function readPreimage(engine: BrainEngine, op: string, targets: PageRef[], signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine): Promise<PreImage> {
+/**
+ * The rows of the pages `targets` name, the links among them (all links touching them, for a delete or a link removal) and the pages and sources those need. Throws `preimage_too_large`.
+ * `fence`: the data fence's re-read, whose `targets` are every page the copy holds: it reads only the links among them, never every link touching them, so an unchanged
+ * link from a copied neighbour to a page the copy never held (soft-deleted, or one of hundreds) cannot fail it. The comparison reads no link outside the copy either.
+ */
+export async function readPreimage(engine: BrainEngine, op: string, targets: PageRef[], signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine, softDeleted: ReadonlySet<string> = new Set(), fence = false, deadline?: number): Promise<PreImage> {
   // The caller's deadline cannot stop a transaction that is queued or running, so each step looks at `signal` first: an abandoned read ends at its next
   // statement (and releases the connection a primary write waits behind) instead of finishing its work.
-  const live = (): void => { if (signal.aborted) throw new Error('preimage_aborted'); };
+  // `deadline` (a time in ms): past it the read ends at its next statement, and on Postgres each statement is bounded by what is left of it, so a read a lock holds
+  // back ends by the deadline (a held write's statements wait for it: statement-hold.ts).
+  const live = (): void => {
+    if (signal.aborted) throw new Error('preimage_aborted');
+    if (deadline !== undefined && Date.now() >= deadline) throw new Error('preimage_timeout');
+  };
   live();
-  const read = async (tx: BrainEngine): Promise<PreImage> => {
+  const postgres = hasCapability(engine, 'postgres_admin');
+  const read = async (on: BrainEngine): Promise<PreImage> => {
     live();
+    const tx = postgres && deadline !== undefined ? boundedBy(on, deadline) : on;
     const query = digestQuery(tx);
     if (!within) await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); // the first statement fixes the snapshot, as in the seed
     live(); await query(DIGEST_SESSION_SETTINGS);
-    live(); if (hasCapability(engine, 'postgres_admin')) await query(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`); // the wait below only abandons a read: this stops it
+    live(); if (postgres && deadline === undefined) await query(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`); // the wait below only abandons a read: this stops it
     const rowsOf = async (relation: string, where: string, params: unknown[], limit: number): Promise<Row[]> => {
       live();
       const read = await relationRead(tx, relation, ['id']); live(); // the catalog read above is a statement too
@@ -90,13 +126,29 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     };
     const pages = await rowsOf('pages', '(t.source_id::text, t.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))', [targets.map((t) => t.source), targets.map((t) => t.slug)], MAX_PRE_PAGES);
     const ids = pages.map((p) => p.k0!);
-    const links = ids.length ? await rowsOf('links', `t.from_page_id::text = ANY($1::text[]) ${op === 'deletePage' ? 'OR' : 'AND'} t.to_page_id::text = ANY($1::text[])`, [ids], MAX_PRE_LINKS) : [];
+    // A deleted page also clears itself as the origin of links between other pages (links.origin_page_id ON DELETE SET NULL): those links are read too.
+    const touching = op === 'deletePage' ? 't.from_page_id::text = ANY($1::text[]) OR t.to_page_id::text = ANY($1::text[]) OR t.origin_page_id::text = ANY($1::text[])'
+      : `t.from_page_id::text = ANY($1::text[]) ${op === 'removeLinksByPagesAndSource' ? 'OR' : 'AND'} t.to_page_id::text = ANY($1::text[])`;
+    const links = ids.length ? await rowsOf('links', fence ? 't.from_page_id::text = ANY($1::text[]) AND t.to_page_id::text = ANY($1::text[])' : touching, [ids], MAX_PRE_LINKS) : [];
     const more = strings(links, 'from_page_id').concat(strings(links, 'to_page_id'), strings(links, 'origin_page_id')).filter((id) => !ids.includes(id));
     if (more.length) pages.push(...await rowsOf('pages', 't.id::text = ANY($1::text[])', [[...new Set(more)]], MAX_PRE_PAGES));
     if (pages.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
+    // The links between every copied page, not only those touching the targets: the read-back and the data fence read links among all of them, so a link
+    // between two neighbours left out of the copy would read as a difference or a move. A page such a link names as its origin is copied too, and so on.
+    for (let known = new Set(ids); pages.length > known.size;) {
+      known = new Set(pages.map((p) => p.k0!));
+      const seen = new Set(links.map((l) => l.k0));
+      const extra = (await rowsOf('links', 't.from_page_id::text = ANY($1::text[]) AND t.to_page_id::text = ANY($1::text[])', [[...known]], MAX_PRE_LINKS)).filter((l) => !seen.has(l.k0));
+      links.push(...extra);
+      if (links.length > MAX_PRE_LINKS) throw new Error('preimage_too_large');
+      const origins = [...new Set(strings(extra, 'origin_page_id'))].filter((id) => !known.has(id));
+      if (origins.length) pages.push(...await rowsOf('pages', 't.id::text = ANY($1::text[])', [origins], MAX_PRE_PAGES));
+      if (pages.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
+    }
     // Not comparable, and said before anything is copied further: a soft-deleted page hides its links from the typed read on both engines, and a withdrawn
     // or purged fact changes the body the primary serves (page-state/snapshot.ts) by an overlay the scratch store does not have.
-    if (pages.some((p) => p.deleted_at)) throw new Error('soft_deleted_page');
+    // `softDeleted` names the pages the write itself soft-deletes: the data fence reads them again afterwards, and they are hidden by then because the write hid them.
+    if (pages.some((p) => p.deleted_at && !softDeleted.has(`${p.source_id}\0${p.slug}`))) throw new Error('soft_deleted_page');
     live();
     const [overlay] = await tx.executeRaw<{ n: string }>(`/* shadow write preimage */ SELECT (SELECT count(*) FROM fact_withdrawals WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[])))
       + (SELECT count(*) FROM fact_purges WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[]))) AS n`, [[...strings(pages, 'source_id'), ...targets.map((t) => t.source)], [...strings(pages, 'slug'), ...targets.map((t) => t.slug)]]); // a target not there yet counts too
@@ -106,7 +158,28 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     const bare = (rows: Row[]): Row[] => rows.map(({ k0: _key, ...rest }) => rest);
     return { sources: bare(sources), pages: bare(pages), links: bare(links) };
   };
-  return within ? inSavepoint(within, read) : engine.transaction(read, { readOnly: true });
+  try {
+    return await (within ? inSavepoint(within, read) : engine.transaction(read, { readOnly: true }));
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === '57014') throw new Error('preimage_timeout'); // statement_timeout ended it
+    throw error;
+  }
+}
+
+/**
+ * `tx` with each `executeRaw` led by `SET LOCAL statement_timeout` to what is left until `deadline`, sent in the same pipeline (not awaited between them), so no
+ * statement of the read runs past the deadline.
+ */
+function boundedBy(tx: BrainEngine, deadline: number): BrainEngine {
+  const timed = Object.create(tx) as BrainEngine;
+  Object.defineProperty(timed, 'executeRaw', {
+    value: <T>(sql: string, params?: unknown[]): Promise<T[]> => {
+      const set = tx.executeRaw(`SET LOCAL statement_timeout = ${Math.max(1, Math.ceil(deadline - Date.now()))}`);
+      const rows = tx.executeRaw<T>(sql, params as never);
+      return Promise.all([set, rows]).then(([, out]) => out);
+    },
+  });
+  return timed;
 }
 
 /**
@@ -121,17 +194,24 @@ async function inSavepoint<T>(within: BrainEngine, read: (tx: BrainEngine) => Pr
   return out!.value;
 }
 
-/** True when the data fence finds the rows moved, or cannot be read (never a quiet pass): the copied pages and links are read again and compared, and putPage's returned revision must be the one read back. */
-async function fenced(engine: BrainEngine, op: string, args: unknown[], targets: PageRef[], pre: PreImage, result: unknown, back: { pages: unknown[] }): Promise<boolean> {
+/**
+ * The data fence's verdict: `moved` when it finds the rows moved, `failed` when it cannot be read (never a quiet pass), else `clear`. The copied pages and links are read again and compared, and putPage's
+ * revision must be the one read back: the revision the write returned, or (a sample whose transaction wrote the page again, so the tags trigger rewrote it) the one the page was about to commit with.
+ */
+async function fenced(engine: BrainEngine, op: string, args: unknown[], targets: PageRef[], pre: PreImage, result: unknown, back: { pages: unknown[] }, committedRevision?: string): Promise<'clear' | 'moved' | 'failed'> {
   try {
     if (op === 'putPage') {
-      const wrote = (result as { knowledge_revision?: unknown } | null)?.knowledge_revision;
-      if (typeof wrote !== 'string' || (back.pages[0] as { knowledge_revision?: unknown } | null)?.knowledge_revision !== wrote) return true;
+      const wrote = committedRevision ?? (result as { knowledge_revision?: unknown } | null)?.knowledge_revision;
+      if (typeof wrote !== 'string' || (back.pages[0] as { knowledge_revision?: unknown } | null)?.knowledge_revision !== wrote) return 'moved';
     }
-    const again = await readPreimage(engine, op, [...targets, ...pre.pages.map((p) => ({ source: p.source_id ?? 'default', slug: p.slug ?? '' }))]);
-    return movedOutsideFootprint(op, args, pre, again);
-  } catch { return true; }
+    // Only a soft delete hides its own pages by itself: for any other write a page found soft-deleted afterwards was hidden by another writer, and the re-read refuses it (the sample is then moved).
+    const own = SOFT_DELETE_WRITES.has(op) ? new Set(footprint(op, args, targets).pages.map((r) => `${r.source}\0${r.slug}`)) : new Set<string>();
+    const again = await readPreimage(engine, op, [...targets, ...pre.pages.map((p) => ({ source: p.source_id ?? 'default', slug: p.slug ?? '' }))], undefined, undefined, own, true);
+    return movedOutsideFootprint(op, args, pre, again, targets) ? 'moved' : 'clear';
+  } catch { return 'failed'; }
 }
+
+const SOFT_DELETE_WRITES: ReadonlySet<string> = new Set(['softDeletePage', 'softDeletePages']);
 
 /** The options the Rust putPage takes (store-members/pages.ts `takeOptions`; `inline` it ignores). The whole options object is sent with the write, and any other key (`contextualRetrieval`, which the store refuses) is one the replay does not carry: the sample is uncomparable. */
 export const PUT_PAGE_OPTIONS: ReadonlySet<string> = new Set(['sourceId', 'allowEmptyOverwrite', 'expectedRevision', 'force', 'inline', 'contextualRetrieval']);
@@ -139,8 +219,11 @@ const knownOptions = (name: string, args: unknown[]): boolean => name !== 'putPa
 const STAMP = 'updatePageContextualRetrievalState'; // changes a compared page column (contextual_retrieval_mode) after the page write: the replay runs the same call (WriteEvent.then)
 /** Writes after a sampled putPage in its transaction that leave the compared page row and links as the write made them (chunks are not compared). */
 const LATER_WRITES: ReadonlySet<string> = new Set(['upsertChunks', 'deleteChunks', 'deleteChunksExcept', 'moveChunkIndexes', 'setPageAliases', 'replaceDerivedAliases', 'pruneFrontmatterTags', 'addPageTagsById', 'writeTextProjectionSeal', STAMP]);
-/** Tables only the writer's own bookkeeping touches; nothing the comparison reads. A raw write is benign when every table it writes is one of these. `timeline_entries`, `takes` and `content_chunks` are not compared. */
-const BOOKKEEPING: ReadonlySet<string> = new Set(['persistence_counters', 'persistence_effects', 'persistence_requests', 'op_checkpoints', 'write_gate_receipts', 'sources', 'timeline_entries', 'takes', 'content_chunks', 'page_projection_jobs', 'config']);
+/**
+ * Tables only the writer's own bookkeeping touches; nothing the comparison reads. A raw write is benign when every table it writes is one of these. `timeline_entries`, `takes`
+ * and `content_chunks` are not compared, nor is `wanted_links` (the links effect's rows for mention targets that do not exist yet): the read-back's getPage and getLinks never read it.
+ */
+const BOOKKEEPING: ReadonlySet<string> = new Set(['persistence_counters', 'persistence_effects', 'persistence_requests', 'op_checkpoints', 'write_gate_receipts', 'sources', 'timeline_entries', 'takes', 'content_chunks', 'page_projection_jobs', 'config', 'wanted_links']);
 const squash = (sql: string): string => sql.replace(/\s+/g, ' ').trim();
 /** The raw page updates a sync or put_page makes after the page write, matched by their exact text (whitespace aside): the unbound-origin clear, the chunker and text seal, and the chunker-version stamp. Any other text, drifted or new, is an ordinary write. */
 const AFTER_PAGE_WRITE: ReadonlySet<string> = new Set([
@@ -151,8 +234,6 @@ const AFTER_PAGE_WRITE: ReadonlySet<string> = new Set([
     WHERE source_id=$1 AND slug=$2 RETURNING id`),
   squash('UPDATE pages SET chunker_version=$3 WHERE source_id=$1 AND slug=$2'),
 ]);
-/** A single `LOCK TABLE <names> IN <mode> MODE [NOWAIT]` statement: no `;` inside, so no second statement can ride behind it. (The write parser reads `SHARE UPDATE EXCLUSIVE` as an UPDATE, so a lock is never left to it.) */
-const PURE_LOCK = /^\s*LOCK\s+TABLE\s+(ONLY\s+)?[\w."]+(\s*,\s*(ONLY\s+)?[\w."]+)*\s+IN\s+[A-Za-z ]+\s+MODE(\s+NOWAIT)?\s*;?\s*$/i;
 function rawKind(args: unknown[]): 'bookkeeping' | 'seal' | undefined {
   const sql = args[0];
   if (typeof sql !== 'string') return undefined;
@@ -160,15 +241,18 @@ function rawKind(args: unknown[]): 'bookkeeping' | 'seal' | undefined {
   if (PURE_LOCK.test(sql)) return 'bookkeeping'; // one table lock and nothing else changes no row; a batch that holds more goes through the table check below, whole
   try { const writes = sqlWrites(sql); return writes.length > 0 && writes.every((w) => w.kind === 'relation' && BOOKKEEPING.has(w.relation)) ? 'bookkeeping' : undefined; } catch { return undefined; }
 }
-/** True when every statement is read-only or writes only bookkeeping tables (the raw rule above) and at least one writes; a statement the parser cannot read, or one that writes any other table, makes it false. */
-export function bookkeepingStatements(sqls: readonly string[]): boolean {
+/**
+ * True when every statement is read-only or writes only bookkeeping tables (the raw rule above) and, unless `readOnly` allows none, at least one writes; a statement the parser
+ * cannot read, or one that writes any other table, makes it false. A read-only statement here takes locks or sets transaction-local settings (the typed members below).
+ */
+export function bookkeepingStatements(sqls: readonly string[], readOnly = false): boolean {
   let wrote = false;
   for (const sql of sqls) {
     let writes; try { writes = sqlWrites(sql); } catch { return false; }
     if (writes.some((w) => w.kind !== 'relation' || !BOOKKEEPING.has(w.relation))) return false;
     if (writes.length) wrote = true;
   }
-  return wrote;
+  return wrote || readOnly;
 }
 /** True when every statement parses and is read-only or writes only bookkeeping tables (none need write): a member that sends only these changes nothing the comparison reads. An empty list, or a statement the parser cannot read, makes it false. */
 export function noComparedWrites(sqls: readonly string[]): boolean {
@@ -211,97 +295,354 @@ export const JOURNAL_MEMBER_STATEMENTS: ReadonlyMap<string, readonly string[]> =
   ['writeOpCheckpointRecords', [WRITE_OP_CHECKPOINT_RECORDS_SQL]],
   ['writeSyncPassRow', SYNC_PASS_ROW_SQL],
   ['advanceSyncCheckpoint', ADVANCE_SYNC_CHECKPOINT_SQL],
+  // The links effect's own transaction around its addLinksBatch (persistence/effect-links.ts): the effect row's completion (persistence_effects only) and the members that
+  // only lock rows or set transaction-local settings (their statements write nothing; noComparedWrites accepts a read-only statement). declarePersistence is judged above.
+  ['completeEffectRow', [COMPLETE_EFFECT_SQL]],
+  ['setEffectTransactionLimits', [EFFECT_TRANSACTION_LIMITS_SQL]],
+  ['lockEffectGuard', [EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL]],
+  ['lockEffectClaimRow', [EFFECT_CLAIM_ROW_LOCK_SQL]],
+  // The effect's wanted rows for mention targets that do not exist yet (wanted-links-store.ts replaceWantedLinks, after the addLinksBatch; also a derived-links
+  // replacement's): wanted_links only. Two raw statements the rule above judged bookkeeping by their table; as a typed member it was an ordinary later write,
+  // so every links effect whose brain records wanted pages (on by default) made its addLinksBatch `in_transaction_later_write`.
+  ['replaceWantedLinkRows', [REPLACE_WANTED_LINKS_DELETE_SQL, REPLACE_WANTED_LINKS_INSERT_SQL]],
+  // A receipt true-up's reservation shrink (persistence/receipt-true-up.ts trueUpRequests, after the counter lock): persistence_requests, persistence_counters
+  // and the config clamp row only. A raw statement the rule above judged bookkeeping by its tables; as a typed member it was an ordinary write, so the
+  // effect worker's true-up after a links effect marked that effect's addLinksBatch sample moved.
+  ['trueUpReservations', [TRUE_UP_RESERVATIONS_SQL]],
 ]);
 /** The closing text seal of an imported page (engine-sql/write-guards.ts sealImportedPage): the statement AFTER_PAGE_WRITE matched by text while it was raw, pinned by test/shadow-follow-producer.test.ts. */
 const SEAL_MEMBER = 'sealImportedPage';
 const BOOKKEEPING_MEMBERS: ReadonlySet<string> = new Set([...JOURNAL_MEMBER_STATEMENTS].filter(([, sqls]) => noComparedWrites(sqls)).map(([name]) => name));
-const pageKey = (name: string, args: unknown[]): string => { const r = pageRefs(name === STAMP ? 'putPage' : name, name === STAMP ? [args[0], undefined, { sourceId: args[1] }] : args)[0]; return r ? `${r.source}\0${r.slug}` : ''; };
+/**
+ * True for a typed journal member above whose statements pass the bookkeeping rule. The follower reports these members as unmapped writes, and its
+ * page/link write count (follower.ts `pageLinkWrites`, this sampler's `generation`) skips a batch only when it holds no page or link item and every invalid item is
+ * `unmapped_write:<member>` for one of these members: the effect worker's next claim or a receipt true-up committing during a sample's read-back is not another writer.
+ */
+export const bookkeepingMember = (name: string): boolean => BOOKKEEPING_MEMBERS.has(name);
+/** The statements of each typed member outside the write map whose text is known: the journal members above and the closing text seal. Only the family a sample is named under reads them. */
+const MEMBER_STATEMENTS: ReadonlyMap<string, readonly string[]> = new Map([
+  ...JOURNAL_MEMBER_STATEMENTS,
+  [SEAL_MEMBER, [renderFragment(sealImportedPageStatement('', { sourceId: '', revision: null, timelineText: '', chunkerVersion: 0 })).text]],
+]);
+/** What a sampled write sends, for naming its family (write-compare.ts `writeFamily`): a raw member's SQL text, or a typed member's known statements. */
+export function sampledStatements(name: string, args: unknown[]): readonly string[] | undefined {
+  if (memberKind(name) === 'raw') return typeof args[0] === 'string' ? [args[0]] : undefined;
+  return MEMBER_STATEMENTS.get(name);
+}
+/** The key of a write whose arguments the shadow cannot read as plain data (a getter, a Proxy): never read, and judged as the same page as any sample (fails closed). */
+const UNREADABLE_KEY = '\0unreadable';
+/** The page a write names, read as plain data only (plainArgs first: a getter in the caller's arguments is never run). */
+const pageKey = (name: string, args: unknown[]): string => {
+  try {
+    if (!plainArgs(args)) return UNREADABLE_KEY;
+    const r = pageRefs(name === STAMP ? 'putPage' : name, name === STAMP ? [args[0], undefined, { sourceId: args[1] }] : args)[0];
+    return r ? `${r.source}\0${r.slug}` : '';
+  } catch { return UNREADABLE_KEY; }
+};
 
-interface TxSample { at: number; key: string; op: string; bad?: string; read?: (then: unknown[][]) => void }
-interface Scope extends TxScope { root: BrainEngine; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number }
+/** The target page as the transaction commits it (beforeCommit): its revision, and its compared fields as `readBackText` writes them. */
+interface Pin { revision: string; text: string }
+interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][]) => void }
+interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number }
 
-const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay']);
+const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved', 'temporal_state']);
+/** The reason a sample is not compared, from what its preimage step threw. */
+const reasonOf = (error: unknown): string => { const why = (error as Error | null)?.message; return why && PREIMAGE_REASONS.has(why) ? why : 'preimage_unreadable'; };
+const isThenable = (value: unknown): value is Promise<unknown> => !!value && typeof (value as { then?: unknown }).then === 'function';
+
+/**
+ * The pages a sampled write touches, exactly, or a throw (`target_unresolved`): the pages its arguments name, or for a write that names them by id (ID_TARGET_WRITES) the live pages of that source
+ * the ids belong to, every one of them. A write whose pages cannot be named is never replayed: it would read back nothing from both sides and match.
+ */
+async function targetsOf(engine: BrainEngine, op: string, args: unknown[]): Promise<PageRef[]> {
+  if (!ID_TARGET_WRITES.has(op)) { const named = pageRefs(op, args); if (!named.length) throw new Error('target_unresolved'); return named; }
+  const { sourceId, ids } = (args[0] ?? {}) as { sourceId?: unknown; ids?: unknown };
+  const wanted = Array.isArray(ids) ? [...new Set(ids)] : [];
+  if (typeof sourceId !== 'string' || !sourceId || !wanted.length || !wanted.every((id) => Number.isInteger(id))) throw new Error('target_unresolved');
+  if (wanted.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
+  // Bounded like the preimage read: the caller's deadline only stops waiting, so on Postgres the database ends the lookup itself (a lock held by a migration would otherwise keep a pool connection).
+  const rows = await engine.transaction(async (tx) => {
+    if (hasCapability(engine, 'postgres_admin')) await digestQuery(tx)(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`);
+    return tx.executeRaw<{ source_id: string; slug: string }>('/* shadow write targets */ SELECT source_id::text AS source_id, slug::text AS slug FROM pages WHERE source_id = $1 AND id = ANY($2::int[]) AND deleted_at IS NULL', [sourceId, wanted]);
+  }, { readOnly: true });
+  if (rows.length !== wanted.length) throw new Error('target_unresolved');
+  return rows.map((r) => ({ source: r.source_id, slug: r.slug }));
+}
+
+/** The primary's read of the three comparison columns, in the text form the scratch store is read in (`links_extracted_at` as microseconds since the epoch). */
+export const readStateColumns = (engine: BrainEngine): StateColumnsRead => async (refs) => engine.executeRaw<Record<string, string | null>>(
+  `/* shadow write state */ SELECT source_id::text AS source_id, slug::text AS slug, (extract(epoch FROM links_extracted_at) * 1000000)::bigint::text AS links_extracted_at,
+    links_attendance_blocked_revision::text AS links_attendance_blocked_revision, embedding_signature::text AS embedding_signature
+    FROM pages WHERE (source_id::text, slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))`, [refs.map((r) => r.source), refs.map((r) => r.slug)]);
+
+/**
+ * The primary's read of the links among the read-back's pages, in the shape `getLinks` returns (its source-scoped arm: both ends live, the origin live or none), in one statement bounded to MAX_PRE_LINKS + 1
+ * rows: one sampled write never makes the serving process read a page's whole link list (a hub's thousands), only the links the comparison reads. More than MAX_PRE_LINKS throws, and the sample is `readback_failed`.
+ */
+export const readLinksAmong = (engine: BrainEngine): LinksAmongRead => async (refs) => {
+  const sources = refs.map((r) => r.source); const slugs = refs.map((r) => r.slug);
+  const rows = await engine.executeRaw<Record<string, unknown>>(
+    `/* shadow write links */ SELECT f.slug AS from_slug, f.source_id AS from_source_id, t.slug AS to_slug, t.source_id AS to_source_id, l.link_type, l.context, l.link_source,
+      o.slug AS origin_slug, o.source_id AS origin_source_id, l.origin_field
+      FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id LEFT JOIN pages o ON o.id = l.origin_page_id
+      WHERE (f.source_id::text, f.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[])) AND (t.source_id::text, t.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+        AND f.deleted_at IS NULL AND t.deleted_at IS NULL AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL))
+      ORDER BY l.id LIMIT ${MAX_PRE_LINKS + 1}`, [sources, slugs]);
+  if (rows.length > MAX_PRE_LINKS) throw new Error('readback_too_large');
+  return rows;
+};
+
+/**
+ * The read-back of a sampled write on the primary, after it returns: on Postgres in one read-only REPEATABLE READ transaction (its statements see one snapshot, so a
+ * page's body and its state columns, read by two statements, never come from two commits), with the links read bounded (readLinksAmong). The database ends each
+ * statement at PREIMAGE_TIMEOUT_MS (`statement_timeout` is per statement), so a lock a migration holds cannot keep one read waiting longer. The whole read-back is not
+ * bounded: up to MAX_PRE_PAGES page reads, the state columns read and the links read run in turn on the one connection, which the read-back keeps until it ends
+ * (named loss, outside-voice p14 finding 7; a deadline for the whole read-back is a follow-up).
+ */
+export const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRef[], set: PageRef[]): Promise<{ pages: unknown[]; links: unknown[] }> => {
+  const read = (on: BrainEngine) => readBack(on, targets, set, readStateColumns(on), { op, links: readLinksAmong(on) });
+  // Only Postgres has other connections a lock can hold this read behind (an embedded brain has one, and samples no writes in production).
+  if (!hasCapability(engine, 'postgres_admin')) return read(engine);
+  return engine.transaction(async (tx) => {
+    await digestQuery(tx)('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); // the first statement: the snapshot is taken at the first read after it
+    await digestQuery(tx)(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`);
+    return read(tx);
+  }, { readOnly: true });
+};
 
 const timeout = <T>(promise: Promise<T>, ms: number, onTimeout: () => void): Promise<T> => new Promise((resolve, reject) => {
   const timer = setTimeout(() => { onTimeout(); reject(new Error('preimage_timeout')); }, ms);
   promise.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
 });
 
-/** Why a putPage sample cannot be compared given the writes its transaction made, or null: an earlier write to anything the comparison reads (a version row is not read), a later one that is not a chunk write, or another putPage of the same page. */
+/**
+ * Why a sample cannot be compared given the writes its transaction made, or null. A putPage: an earlier write to anything the comparison reads (a version row is not read),
+ * a later one that is not a chunk write, or another putPage of the same page. A link write or a page delete: any other write of the transaction but a version row and the
+ * writer's own bookkeeping (locks, the effect journal), since its read-back reads the pages it names and every link among them.
+ */
 function judge(sc: Scope, s: TxSample): string | null {
+  const page = s.op === 'putPage';
   for (const [i, w] of sc.log.entries()) {
-    if (i === s.at || w.name === 'createVersion' || w.kind === 'bookkeeping' || (i > s.at && w.kind === 'seal') || (w.name === 'putPage' && w.key !== s.key) || (i > s.at && LATER_WRITES.has(w.name))) continue;
-    return w.name === 'putPage' ? 'in_transaction_same_page' : i < s.at ? 'in_transaction_prior_write' : 'in_transaction_later_write';
+    if (i === s.at || w.name === 'createVersion' || w.kind === 'bookkeeping') continue;
+    if (page && ((i > s.at && w.kind === 'seal') || (w.name === 'putPage' && w.key !== s.key && w.key !== UNREADABLE_KEY) || (i > s.at && LATER_WRITES.has(w.name)))) continue;
+    return page && w.name === 'putPage' ? 'in_transaction_same_page' : i < s.at ? 'in_transaction_prior_write' : 'in_transaction_later_write';
   }
   return null;
 }
 
-export function createWriteSampler(o: WriteSamplerOptions): WriteSampler {
+/** What the primary write returned, as the sample compares it, read when it returns: its caller holds the result next and may change it (a slug popped off the list). */
+type Kept = { said: { affected?: number; returned?: unknown }; revision?: unknown };
+const keep = (name: string, result: unknown): Kept | undefined => {
+  try { return { said: writeReturn(name, result), revision: name === 'putPage' ? (result as { knowledge_revision?: unknown } | null | undefined)?.knowledge_revision : undefined }; } catch { return undefined; } // the shadow never fails a write
+};
+
+/**
+ * Write sampling is off on Postgres (ruling EMBER-lane12:0658-PST). A sampled write held its own statements until its preimage was read, and a later write on the
+ * same database that the hold did not see (a raw or reserved connection of the same pool, a pool opened later, an engine the shadow does not wrap) could save first,
+ * so the primary kept the older value (outside-voice p18 findings 1 to 3; the race is on master since 95bcae66d68b9e1ee239c99498e385fdb3eb580c, #10350). A sampled
+ * pilot write on Postgres now runs when it is called, exactly as with sampling off, and is counted uncomparable (`postgres_sampling_off`): nothing is held, deferred
+ * or read before it, so Postgres write coverage is 0 until an order-safe capture lands. Tests turn Postgres sampling back on (samplePostgresWritesForTests) to keep
+ * the comparison itself tested; nothing in src/ does (test/shadow-write-order-switch.test.ts).
+ */
+export const POSTGRES_SAMPLING_OFF = 'postgres_sampling_off';
+let postgresWritesSampled = false;
+/** Tests only: samples Postgres writes again, with the hold that can reorder them (POSTGRES_SAMPLING_OFF). */
+export function samplePostgresWritesForTests(on: boolean): void { postgresWritesSampled = on; }
+/** Whether a sampled write on this engine runs unsampled (POSTGRES_SAMPLING_OFF); in a transaction, the engine that opened it decides. */
+const samplingOff = (engine: unknown): boolean => {
+  if (postgresWritesSampled) return false;
+  try { return hasCapability(engine as BrainEngine, 'postgres_admin'); } catch { return true; } // silent-read-ok: an engine whose capabilities cannot be read is never held
+};
+
+/** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
+export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []): WriteSampler {
   const random = o.random ?? Math.random;
   const rate = Math.min(1, Math.max(0, o.rate));
   /** Samples the pipe refused since the last one it took: the next line carries the count, so a shed sample is counted `uncomparable`, never lost as if it were not sampled. */
-  const unsaid: string[] = []; // reasons of losses the journal could not take: the next accepted line carries their count, and settle() retries them
+  // `unsaid`: reasons of losses the journal could not take: the next accepted line carries their count, and settle() retries them
   const send = (event: WriteEvent): void => {
     try {
-      let line = JSON.stringify({ ...event, ...(unsaid.length ? { dropped: unsaid.length } : {}) }) + '\n';
-      if (Buffer.byteLength(line) > MAX_SAMPLE_BYTES) line = JSON.stringify({ t: 'write', op: event.op, outcome: 'uncomparable', reason: 'sample_too_large', ...(unsaid.length ? { dropped: unsaid.length } : {}) }) + '\n';
-      if (o.send(line)) unsaid.length = 0; else if (!o.lost?.('send_shed')) unsaid.push('send_shed');
+      const carry = Math.min(unsaid.length, MAX_DROPPED); // a line carries at most what the weight rule counts; the rest waits for later lines, never cleared unsaid
+      let line = JSON.stringify({ ...event, ...(carry ? { dropped: carry } : {}) }) + '\n';
+      if (Buffer.byteLength(line) > MAX_SAMPLE_BYTES) line = JSON.stringify({ t: 'write', op: event.op, outcome: 'uncomparable', reason: 'sample_too_large', ...(carry ? { dropped: carry } : {}) }) + '\n';
+      if (o.send(line)) {
+        unsaid.splice(0, carry);
+        // What the line could not carry goes out now, in the same flush, as loss-only lines of at most MAX_DROPPED each (each is one more uncomparable sample plus its losses, owed and settled like any line): nothing is left waiting in memory for a later sampled write. A refusal stops it; the rest waits exactly as a refused send's does.
+        while (unsaid.length > 0) {
+          const more = Math.min(unsaid.length, MAX_DROPPED);
+          if (!o.send(JSON.stringify({ t: 'write', op: event.op, outcome: 'uncomparable', reason: 'send_shed', dropped: more }) + '\n')) break;
+          unsaid.splice(0, more);
+        }
+        if (unsaid.length > 0 && o.owe?.(unsaid.length)) unsaid.length = 0; // a refusal ended the drain: what is left is owed durably (the worker books it as lost), never left only in memory
+      } else if (!o.lost?.('send_shed') && !o.refuse?.(1)) unsaid.push('send_shed');
     } catch { /* the shadow never fails a write */ }
   };
   const uncomparable = (op: string, reason: string): void => send({ t: 'write', op, outcome: 'uncomparable', reason });
   /** Read-backs still running; `abandoned` is set when settle() has counted one, so it sends nothing later (a sample is counted once). */
   const reading = new Set<{ abandoned: boolean; done: Promise<void> }>();
   /** Off the request path, and nothing in it may escape: an encode that throws (a segmented page's body getters) is one more uncomparable sample. */
-  const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, result: unknown, before: number | undefined, then: unknown[][] = []): void => {
+  /** `own`: how much the sampled write itself moves the write counter (one follow batch; none in a transaction the follower does not see), so only a move beyond it is another write. */
+  const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, kept: Kept | undefined, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1): void => {
     const sample = { abandoned: false, done: Promise.resolve() };
     sample.done = (async () => {
       try {
-        const back = await readBack(engine, targets, pageSet(targets, pre));
+        if (!kept) throw new Error('result_unreadable');
+        const result = { knowledge_revision: kept.revision };
+        const back = await boundedReadBack(engine, name, targets, pageSet(targets, pre));
         const after = o.generation?.();
-        let moved = before !== undefined && after !== undefined && after - before > 1;
-        // A brain other processes can write (not PGLite, whose single-writer file lock rules them out) needs the data fence (write-compare.ts).
-        if (!moved && hasCapability(engine, 'postgres_admin')) moved = await fenced(engine, name, args, targets, pre, result, back);
-        if (!sample.abandoned) send({ t: 'write', op: name, args: encoded, pre, post: encodeValue(back), moved, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
+        // A brain other processes can write (not PGLite, whose single-writer file lock rules them out) needs the data fence (write-compare.ts). The counter (this process's writes to pages or links, whichever rows) keeps deciding
+        // too, because the fence exempts the write's own target rows, which a concurrent same-process write can change (a link's context, a page's contextual-retrieval mode). The one exemption: an in-transaction putPage
+        // whose fence completed and whose page was pinned just before the commit: the fence and the pin (the revision and every compared field of the page, read again here) cover its target rows, so the counter does not also decide.
+        // A fence that failed marks the sample moved. Without a completed fence the counter decides, as it always did.
+        const counterMoved = before !== undefined && after !== undefined && after - before > own;
+        const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision) : undefined;
+        const pinMoved = pin !== undefined && readBackText(encodeValue({ pages: [back.pages[0]], links: [] })) !== pin.text;
+        const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || (pin === undefined && counterMoved);
+        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
   };
-  /** A putPage inside a transaction: the preimage is read on the transaction's own connection before the write is sent, the write runs untouched, and the sample waits for the commit (TxScope.commit). A rolled-back transaction drops it. */
-  const inTransaction = (scope: Scope, tx: BrainEngine, name: string, args: unknown[], run: () => unknown): Promise<unknown> => {
-    const s: TxSample = { at: scope.log.length, key: pageKey(name, args), op: name };
+  /** Runs `body` off the request path as a tracked read-back: settle() waits for it, and once it is abandoned (`alive` false) it sends nothing. */
+  const track = (body: (alive: () => boolean) => Promise<void>): void => {
+    const sample = { abandoned: false, done: Promise.resolve() };
+    sample.done = body(() => !sample.abandoned).catch(() => undefined);
+    reading.add(sample); void sample.done.finally(() => reading.delete(sample));
+  };
+  /** The arguments as the sample keeps them: encoded once, when the call is made, and the shadow's own decoded copy of that encoding, which it reads from then on. */
+  const capture = (args: unknown[]): { encoded: unknown[]; text: string; seen: unknown[] } => {
+    const encoded = encodeArgs(args, { left: CAPTURE_BUDGET_BYTES });
+    return { encoded, text: JSON.stringify(encoded), seen: encoded.map(decodeValue) };
+  };
+  /**
+   * Watches the primary call's outcome from when it is made: what it returned (read as it returns, before its caller holds it) and, for a late reader (LATE_READERS:
+   * putPage reads part of its arguments after its first await, as it does with sampling off), whether those arguments changed before it returned (the sample would
+   * then not say what it wrote). They are read again only as plain data (plainArgs first: a getter is never run); anything else counts as changed.
+   * `held` says whether the write's hold is still closed: a write that settles while it is closed sent its statements past the hold (a path that reached the raw
+   * engine or driver), so its preimage may have been read after it wrote. Its sample is then not compared (`hold_bypassed`).
+   */
+  const watch = (name: string, value: unknown, args: unknown[], text: string, held: () => boolean): { outcome: Promise<{ failed: boolean; kept?: Kept; changed: boolean; bypassed: boolean }> } => {
+    const late = LATE_READERS.has(name);
+    const changedNow = (): boolean => { if (!late) return false; try { return !plainArgs(args) || JSON.stringify(encodeArgs(args, { left: CAPTURE_BUDGET_BYTES })) !== text; } catch { return true; } };
+    if (!isThenable(value)) return { outcome: Promise.resolve({ failed: false, kept: keep(name, value), changed: changedNow(), bypassed: held() }) };
+    return { outcome: value.then((result) => ({ failed: false, kept: keep(name, result), changed: changedNow(), bypassed: held() }), () => ({ failed: true, changed: false, bypassed: false })) };
+  };
+  /**
+   * A pilot write inside a transaction. It runs when it is called, with its arguments as its caller passed them, as with sampling off; only the statements it sends, and
+   * every statement sent on the transaction after them, wait in the transaction's hold (statement-hold.ts) while its preimage is read on the transaction's own connection, in
+   * a savepoint sent ahead of them. The hold opens when the read ends (on Postgres each of its statements is bounded by what is left of the preimage timeout), and the held
+   * statements go out in the order they were sent. A write made while another one's read holds the transaction reads its own preimage at its place in that order
+   * (statement-hold.ts `closeHoldInOrder`): after the statements sent before its call, before the ones sent after it; every hold is bounded by the timeout counted from
+   * the call that closed it. The sample waits for the commit (TxScope.commit); a rolled-back transaction drops it. Nothing is held, and the sample is not compared
+   * (`in_transaction_busy`), when a call that took a callback (a nested transaction) is running or a nested transaction is open.
+   */
+  const inTransaction = (scope: Scope, tx: BrainEngine, name: string, args: unknown[], run: () => unknown): unknown => {
+    const s: TxSample = { at: scope.log.length, key: '', op: name };
     scope.samples.push(s);
-    // Another member call that has started and not settled (a pipelined sibling, a write waiting on a page lock) may still send statements of its own, and they would run inside the
-    // preimage savepoint and be rolled back with it. Then nothing is read and nothing is held: the write goes through untouched.
-    if (scope.inflight > 1) { s.bad = 'in_transaction_busy'; return Promise.resolve(run()); }
-    const before = o.generation?.();
-    let open!: () => void;
-    scope.gate = new Promise<void>((resolve) => { open = () => { scope.gate = null; resolve(); }; });
-    return (async () => {
-      let encoded: unknown[] = []; let pre: PreImage | undefined; let targets: PageRef[] = [];
-      try {
-        s.bad = (knownOptions(name, args) ? judge(scope, s) : 'unknown_option') ?? undefined;
-        encoded = encodeArgs(args, { left: CAPTURE_BUDGET_BYTES });
-        targets = pageRefs(name, args);
+    const h = scope.hold;
+    let kept: { encoded: unknown[]; text: string; seen: unknown[] } | undefined; let targets: PageRef[] = [];
+    try {
+      kept = capture(args);
+      s.key = pageKey(name, kept.seen);
+      s.bad = (knownOptions(name, kept.seen) ? judge(scope, s) : 'unknown_option') ?? undefined;
+      if (!s.bad && ([...scope.running].some((c) => c.callback) || h.nested > 0)) s.bad = 'in_transaction_busy';
+      if (!s.bad) {
+        targets = pageRefs(name, kept.seen);
+        if (!targets.length) throw new Error('target_unresolved');
         if (targets.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
-        if (!s.bad) pre = await readPreimage(scope.root, name, targets, undefined, tx);
-      } catch (error) { const why = (error as Error)?.message; s.bad ??= why && PREIMAGE_REASONS.has(why) ? why : 'preimage_unreadable'; }
-      let sent: unknown;
-      try { sent = run(); } finally { open(); } // sent before other members are let go: they keep their order behind it
-      let result: unknown;
-      try { result = await sent; } catch (error) { s.bad ??= 'primary_write_failed'; throw error; }
-      if (pre) s.read = (then) => readBackAndSend(scope.root, name, args, encoded, targets, pre!, result, before, then);
-      return result;
+      }
+    } catch (error) { s.bad ??= reasonOf(error); }
+    if (s.bad || !kept) return run();
+    const { encoded, text, seen } = kept;
+    const before = o.generation?.();
+    const deadline = Date.now() + (o.preimageTimeoutMs ?? PREIMAGE_TIMEOUT_MS);
+    const closing = closeHoldInOrder(h); // closed now when idle; else at this call's place in the queue
+    let opened = false;
+    let value: unknown;
+    try { value = run(); } catch (error) { void closing.then((open) => open()); s.bad = 'primary_write_failed'; throw error; }
+    const { outcome } = watch(name, value, args, text, () => !opened);
+    let pre: PreImage | undefined;
+    const read = (async () => {
+      const open = await closing;
+      try {
+        pre = await readPreimage(scope.root, name, targets, undefined, tx, undefined, false, deadline);
+        if (temporalLinkWrite(name, seen, targets, pre, isTemporalLinkType)) { s.bad ??= 'temporal_state'; pre = undefined; }
+      } catch (error) { s.bad ??= reasonOf(error); pre = undefined; } finally { opened = true; open(); } // the savepoint is rolled back by now: the held statements go out after it
     })();
+    const call = { name: 'shadow-sample', callback: false, done: Promise.resolve() };
+    call.done = (async () => {
+      await read;
+      const out = await outcome;
+      if (out.failed) { s.bad ??= 'primary_write_failed'; return; }
+      if (out.bypassed) s.bad ??= 'hold_bypassed';
+      if (out.changed) s.bad ??= 'args_changed';
+      if (pre && !s.bad) { const copy = pre; s.read = (then) => readBackAndSend(scope.root, name, seen, encoded, targets, copy, out.kept, before, then, s.pin, scope.followed ? 1 : 0); }
+    })().catch(() => { s.bad ??= 'preimage_unreadable'; }).finally(() => { scope.running.delete(call); });
+    scope.running.add(call); // the transaction's end waits for it (wrapper.ts drained), so the hold is open before the COMMIT
+    return value;
+  };
+  /**
+   * A pilot write outside a transaction, on an engine whose writes are sampled (PGLite, or Postgres in tests: POSTGRES_SAMPLING_OFF). It runs when it is called, as with sampling off, inside its own hold (statement-hold.ts `rootHold`): the statements it sends wait
+   * until its preimage is read in a read-only snapshot of its own, or the preimage timeout passes (the sample is then not compared). Other callers are never held:
+   * a statement another caller sends through the same engine while the hold is closed opens it at once (statement-hold.ts `overtakeRoot`, ruling
+   * EMBER-lane12:0108-PST), so the held statements go first, in order, and the sample is not compared (`hold_overtaken`).
+   */
+  const atRoot = (engine: BrainEngine, name: string, args: unknown[], run: () => unknown): unknown => {
+    let kept: { encoded: unknown[]; text: string; seen: unknown[] };
+    try { kept = capture(args); } catch (error) { uncomparable(name, reasonOf(error)); return run(); }
+    const { encoded, text, seen } = kept;
+    if (!knownOptions(name, seen)) { uncomparable(name, 'unknown_option'); return run(); }
+    const hold = newHold();
+    const close = closeHold(hold);
+    let opened = false;
+    let overtaken = false;
+    const settled = registerRootHold(engine, hold, () => { overtaken = true; open(); });
+    const open = (): void => { opened = true; settled(); close(); };
+    const before = o.generation?.();
+    let value: unknown;
+    try { value = rootHold.run({ engine, hold }, run); } catch (error) { open(); uncomparable(name, 'primary_write_failed'); throw error; }
+    const { outcome } = watch(name, value, args, text, () => !opened);
+    const ms = o.preimageTimeoutMs ?? PREIMAGE_TIMEOUT_MS;
+    const deadline = Date.now() + ms;
+    track(async (alive) => {
+      const signal = { aborted: false };
+      let pre: PreImage; let targets: PageRef[] = [];
+      try {
+        pre = await timeout((async () => {
+          targets = await targetsOf(engine, name, seen);
+          if (targets.length > MAX_PRE_PAGES) throw new Error('preimage_too_large'); // refused before any preimage read: the read-back looks at every named page
+          return readPreimage(engine, name, targets, signal, undefined, undefined, false, deadline);
+        })(), ms, () => { signal.aborted = true; open(); });
+        if (temporalLinkWrite(name, seen, targets, pre, isTemporalLinkType)) throw new Error('temporal_state');
+      } catch (error) {
+        open();
+        const out = await outcome;
+        if (alive()) uncomparable(name, out.failed ? 'primary_write_failed' : overtaken ? 'hold_overtaken' : reasonOf(error));
+        return;
+      } finally { open(); }
+      const out = await outcome;
+      if (!alive()) return;
+      if (out.failed) { uncomparable(name, 'primary_write_failed'); return; }
+      if (overtaken) { uncomparable(name, 'hold_overtaken'); return; }
+      if (out.bypassed) { uncomparable(name, 'hold_bypassed'); return; }
+      if (out.changed) { uncomparable(name, 'args_changed'); return; }
+      readBackAndSend(engine, name, seen, encoded, targets, pre, out.kept, before);
+    });
+    return value;
   };
   return {
+    fork: () => createWriteSampler(o, unsaid),
+    samples: () => rate > 0,
     async settle(ms) {
-      const idle = Promise.all([...reading].map((r) => r.done));
+      // Waits until no read-back runs, within `ms`: a tracked root task that finishes starts its read-back then (readBackAndSend), so one snapshot of `reading` would miss it.
       let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([idle, new Promise((resolve) => { timer = setTimeout(resolve, ms); })]);
+      let late = false;
+      const budget = new Promise<void>((resolve) => { timer = setTimeout(() => { late = true; resolve(); }, ms); });
+      while (reading.size > 0 && !late) await Promise.race([Promise.all([...reading].map((r) => r.done)), budget]);
       clearTimeout(timer);
       for (const r of reading) { r.abandoned = true; if (!(o.lost?.('readback_abandoned'))) unsaid.push('readback_abandoned'); } // not sent later
       reading.clear();
-      for (const reason of unsaid.splice(0)) if (!o.lost?.(reason)) unsaid.push(reason); // the final handoff, whether or not another sample comes
+      for (const reason of unsaid.splice(0)) if (!o.lost?.(reason) && !o.refuse?.(1)) unsaid.push(reason); // the final handoff, whether or not another sample comes
     },
     wrap(name, fn, ctx) {
       const kind = memberKind(name);
@@ -311,39 +652,52 @@ export function createWriteSampler(o: WriteSamplerOptions): WriteSampler {
         let sampled = false;
         try { sampled = o.active() && random() < rate && ctx.mayWrite(name, args); } catch { /* not sampled */ }
         if (!sampled) return run();
-        if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name) }); return run(); }
-        const scope = ctx.inTransaction && name === 'putPage' && !ctx.nested ? ctx.scope as Scope | undefined : undefined;
-        if (ctx.inTransaction && !scope) { uncomparable(name, 'in_transaction'); return run(); }
-        if (scope) return inTransaction(scope, ctx.engine, name, args, run);
-        if (!knownOptions(name, args)) { uncomparable(name, 'unknown_option'); return run(); }
-        return (async () => {
-          let encoded: unknown[]; let pre: PreImage; let targets: PageRef[];
-          const before = o.generation?.();
-          const signal = { aborted: false };
-          try {
-            encoded = encodeArgs(args, { left: CAPTURE_BUDGET_BYTES });
-            targets = pageRefs(name, args);
-            if (targets.length > MAX_PRE_PAGES) throw new Error('preimage_too_large'); // refused before any read: the read-back looks at every named page
-            pre = await timeout(readPreimage(ctx.engine, name, targets, signal), o.preimageTimeoutMs ?? PREIMAGE_TIMEOUT_MS, () => { signal.aborted = true; });
-          } catch (error) {
-            const why = (error as Error)?.message;
-            uncomparable(name, why && PREIMAGE_REASONS.has(why) ? why : 'preimage_unreadable');
-            return run();
-          }
-          let result: unknown;
-          try { result = await run(); } catch (error) { uncomparable(name, 'primary_write_failed'); throw error; }
-          readBackAndSend(ctx.engine, name, args, encoded, targets, pre, result, before);
-          return result;
-        })();
+        if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name, sampledStatements(name, args)) }); return run(); }
+        // Off on Postgres: the write runs as with sampling off; nothing is held, deferred or read before it (POSTGRES_SAMPLING_OFF).
+        if (samplingOff(ctx.scope ? (ctx.scope as Scope).root : ctx.engine)) { uncomparable(name, POSTGRES_SAMPLING_OFF); return run(); }
+        // Write sampling is off inside transactions: the write runs as with sampling off, nothing it sends is held, and its arguments are not read.
+        if (ctx.inTransaction) { uncomparable(name, 'in_transaction'); return run(); }
+        // Read as plain data only: a getter, a Proxy, a class instance (a query builder) or a callable value is never read by the shadow, and that sample is not compared.
+        if (!plainArgs(args)) { uncomparable(name, 'unreadable_args'); return run(); }
+        // Another sampled write's root hold on this engine is closed or still sending: this write is not held, so it overtakes that hold as any other caller
+        // does and is saved after it, in call order (statement-hold.ts `rootHoldBusy`). Neither sample is compared.
+        if (rootHoldBusy(ctx.engine)) { uncomparable(name, 'hold_overtaken'); return run(); }
+        return atRoot(ctx.engine, name, args, run);
       };
     },
-    scope(root) {
+    scope(root, opts) {
+      const followed = opts?.followed !== false;
       const sc: Scope = {
-        root, log: [], samples: [], gate: null, inflight: 0, nested: 0,
+        root, log: [], samples: [], hold: newHold(), inflight: 0, running: new Set(), nested: 0, followed,
         note: (name, args, path = []) => { sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : '', path, ...(name === STAMP ? { args } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) }); },
+        beforeCommit: async (tx) => {
+          try {
+            if (!hasCapability(sc.root, 'postgres_admin')) return; // the fence (and so the pin) runs only where others can write
+            const pending = sc.samples.filter((s) => s.read && !s.bad && s.op === 'putPage');
+            if (!pending.length) return;
+            // A call still running (pipelined, not awaited) may send statements inside the savepoint below, which is rolled back: nothing is read, and the sample is not comparable.
+            if (sc.inflight > 0 || sc.hold.nested > 0 || !holdIdle(sc.hold)) { for (const s of pending) s.bad ??= 'in_transaction_busy'; return; }
+            const open = closeHold(sc.hold); // a statement sent while the savepoint below is open waits until it is rolled back
+            try {
+              for (const s of pending) {
+                const [source, slug] = s.key.split('\0');
+                try {
+                  s.pin = await inSavepoint(tx, async (inner) => {
+                    await digestQuery(inner)(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`); // bounds the read; the savepoint's rollback takes it away
+                    // The typed read the read-back makes, with the same three state columns, on the transaction's own connection (no links: the pin is the page alone).
+                    const [page] = (await readBack(inner, [{ source: source!, slug: slug! }], [], readStateColumns(inner))).pages as Array<{ knowledge_revision?: unknown } | null>;
+                    if (!page || typeof page.knowledge_revision !== 'string') throw new Error('pin_missing');
+                    return { revision: page.knowledge_revision, text: readBackText(encodeValue({ pages: [page], links: [] })) };
+                  });
+                } catch { s.bad ??= 'preimage_unreadable'; } // silent-read-ok: an unreadable pin leaves the sample uncomparable (s.bad), never a pass // capability-refusal-ok: a refusal here is a read the sampler could not make, and the sample is then not compared
+              }
+            } finally { open(); }
+          } catch { /* the shadow never fails a write */ } // silent-read-ok: nothing is read or sent here, and a sample without its pin keeps the counter and the write's returned revision // capability-refusal-ok: the sampler never fails or changes a primary write
+        },
+        unsettled: (reason) => { for (const s of sc.samples) if (!s.read) s.bad ??= reason; },
         open: () => ++sc.nested,
         drop: (id) => { for (let i = sc.log.length - 1; i >= 0; i--) if (sc.log[i]!.path.includes(id)) { sc.log.splice(i, 1); for (const s of sc.samples) if (s.at > i) s.at--; } },
-        commit: () => { for (const s of sc.samples) { const bad = s.bad ?? judge(sc, s); if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction'); else s.read(sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!)); } },
+        commit: () => { for (const s of sc.samples) { const bad = s.bad ?? judge(sc, s); if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction'); else s.read(s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!) : []); } },
       };
       return sc;
     },

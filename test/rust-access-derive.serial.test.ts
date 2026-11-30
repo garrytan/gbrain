@@ -236,6 +236,11 @@ function enforcedCases(): Case[] {
     out.push({ request: { mode: 'enforced_member_policy', view: 'member_view', identity: q.identity, satisfied: q.satisfied },
       run: () => enforcedMemberPolicy('m', 'member_view', () => memberViewPolicySql(q.identity, q.satisfied, false), q.identity, q.satisfied) });
   }
+  // The labelled-only member view (memberViewPolicySql with `labelled`): the policy ANDed with the labelled-only conjunct.
+  for (const q of MEMBER_READS.filter(q => !q.owner)) {
+    out.push({ request: { mode: 'enforced_member_policy', view: 'member_view', identity: q.identity, satisfied: q.satisfied, labelled: true },
+      run: () => enforcedMemberPolicy('m', 'member_view', () => memberViewPolicySql(q.identity, q.satisfied, true), q.identity, q.satisfied, true) });
+  }
   out.push({ request: { mode: 'enforced_member_policy', view: 'member_view', identity: ['NotValid'], satisfied: ['wiki:team'] },
     run: () => enforcedMemberPolicy('m', 'member_view', () => memberViewPolicySql(['NotValid'], ['wiki:team'], false), ['NotValid'], ['wiki:team']) });
   out.push({ request: { mode: 'enforced_member_policy', view: 'member_view', identity: ['member:carol-example'], satisfied: ['bad id'] },
@@ -243,6 +248,9 @@ function enforcedCases(): Case[] {
   // The output guard judges by the caller's own identity and rules, whatever they are in this record.
   out.push({ request: { mode: 'enforced_member_policy', view: 'hidden_slugs', get identity() { return [...currentCallerAccess().identity]; }, get satisfied() { return [...currentCallerAccess().satisfiedRuleIds]; } },
     run: () => { const a = currentCallerAccess(); return enforcedMemberPolicy('m', 'hidden_slugs', hiddenSlugsPolicySql, a.identity, a.satisfiedRuleIds); } });
+  // The same guard for a labelled-only caller record: the reference record carries the grant and the terms go to the store.
+  out.push({ request: { mode: 'enforced_member_policy', view: 'hidden_slugs', get identity() { return [...currentCallerAccess().identity]; }, get satisfied() { return [...currentCallerAccess().satisfiedRuleIds]; }, recordLabelled: true },
+    run: () => { const a = currentCallerAccess(); return enforcedMemberPolicy('m', 'hidden_slugs', hiddenSlugsPolicySql, a.identity, a.satisfiedRuleIds, false, true); } });
   return out;
 }
 

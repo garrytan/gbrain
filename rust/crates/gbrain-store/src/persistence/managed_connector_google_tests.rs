@@ -1,4 +1,4 @@
-//! The Google connector sync's statements (`managed_connector_google.rs`, row 70a): each case writes the pages and loops
+//! The Google connector sync's statements (`managed_connector_google.rs`, row 74a): each case writes the pages and loops
 //! as the store keeps them and checks what the Postgres text of the name answers
 //! (src/core/engine-sql/managed-connector-statements.ts).
 

@@ -210,7 +210,10 @@ share permits, queues, bounds and the confirming-read holds.
   intersection) and `server_id`. A v2 owner answers a v3 hello with its v2 hello, so the client names both versions.
 - Transports: TCP with TLS, or plain TCP on loopback, with `u32 BE` length frames and an optional binary tail for
   large byte and float arrays; the Unix owner socket keeps JSON lines and needs no token (the kernel proved the peer).
-- `call` and `fn` frames carry `req` (UUID v7), `retry`, `remote`, `min_position`, `txn`; results carry `position`
+- `call` and `fn` frames carry `req` (UUID v7), `retry`, `remote`, `min_position`, `txn`, and `claim` when the caller set one
+  (`src/core/member-claim.ts`: client id, source, allowed sources; no token; every remote operation sets its caller's,
+  `src/core/operation-load.ts`, with the sources it may read in process: its token grant, else its source plus its
+  federated or bound sources; the owner socket's remote frames carry it too); results carry `position`
   for writes and `cid` (a correlation id the server logs) for an unexpected error. Over the network, errors cross
   without stacks or causes.
 - `cbcall` / `cbresult`: a function argument that returns a value (for example a job admission policy) runs on the
@@ -308,9 +311,11 @@ The list is `REMOTE_WHOLE_OPERATIONS` in `src/core/rust-engine/served/remote-who
 | `takes_add`, `takes_update`, `takes_supersede`, `takes_resolve`, `takes_remove` | `takes-prepare` |
 | `cancel_write_request` | `write-request-cancel`, `admin-counts` |
 | `request_tools` (persist form only) | `request-tools-persist` |
+| `run_doctor` (an admin-scope read) | `served-remote-doctor` |
 
 `test/rust-served-remote-whole-ops.test.ts` requires each listed operation to be a write operation with a parity file that is
-a `served` row of `test/engine-parity/rust-served-set.tsv`, with one named exception, `request_tools` (below). A remote
+a `served` row of `test/engine-parity/rust-served-set.tsv`, with two named exceptions, `request_tools` and `run_doctor`
+(below). A remote
 `delete_page` is a soft delete: the operation refuses a remote purge (`permission_denied`) and a remote retention purge
 (`invalid_params`) before it deletes, on the server as in process. Its guest-note check reads the engine member
 `readGuestDeleteRow`; a Rust brain keeps no guest marks or promotions, so no page there is a guest note it refuses.
@@ -336,12 +341,32 @@ How one crosses:
 - Remote single-member writes stay refused, with one exception below. Remote reads cross only as the typed reads of
   `OWNER_IPC_REMOTE_READS`.
 
-**The one side write.** `OWNER_IPC_REMOTE_SIDE_WRITES` (owner-ipc/routes.ts) holds exactly `bumpPageRetrievals`, the usage
-stamp a remote read (`get_page`, `query`, `search`) makes in process too. It feeds ranking and sampling, so a forged stamp
-could move what other callers see: the server resolves each id to its page and stamps only when the caller may read every
-one (served/remote-side-writes.ts); one id outside the caller's read scope refuses the whole call and stamps nothing. The
-stamp stays best-effort: a failed stamp never fails the read. `test/rust-owner-ipc-remote.test.ts` pins the list to that one
-member; any addition waits for a ruling.
+**The two side writes.** `OWNER_IPC_REMOTE_SIDE_WRITES` (owner-ipc/routes.ts) holds exactly `bumpPageRetrievals` and
+`insertRetrievalEvents`. `test/rust-owner-ipc-remote.test.ts` pins the list to those two members; any addition waits for a
+ruling.
+
+- `bumpPageRetrievals` is the usage stamp a remote read (`get_page`, `query`, `search`) makes in process too. It feeds
+  ranking and sampling, so a forged stamp could move what other callers see: the server resolves each id to its page and
+  stamps only when the caller may read every one (served/remote-member-policy.ts); one id outside the caller's read scope
+  refuses the whole call and stamps nothing, on an ordinary frame and inside a transaction the caller holds. The stamp
+  stays best-effort: a failed stamp never fails the read.
+- `insertRetrievalEvents` is the retrieval event a remote search, query, recall or think stores when retrieval feedback is
+  on (src/core/feedback/record.ts). The server stores a batch only when the frame carries a claim, every event's
+  `client_id` equals the claim's client, every page and link end is one the caller may read, the batch is well formed and
+  bounded, every event's source is in the claim's allowed sources when that list is not empty (the list replaces the
+  claim's scalar source, as `sourceScopeOpts` does; with no list, no source is checked, only page readability), and no answer id repeats in it (served/retrieval-event-policy.ts). An answer id already stored for another
+  client or operation refuses `answer_id_taken`; an exact retry stores nothing more. Any refusal stores nothing for the
+  whole batch. The check and the insert run under an in-process lock keyed by answer id; inside a transaction frame the
+  lock does not span the commit, and two server processes do not share it. The claim is the connected process's
+  assertion, not a credential: it narrows what a write may name and does not prove the end user.
+- The feedback queue writes each answer under the access record, remote mark and claim of the caller that made it, and
+  batches only answers with the same context.
+- A lost event is never silent. A record that throws gives the answer the warning `FEEDBACK_RECORD_FAILED`; a queue
+  overflow or a failed drain writes one stderr line (code, operation, count) and gives the same client's next answer
+  `FEEDBACK_EVENTS_LOST:<n>`; `rate_answer` on a lost id answers `answer_unavailable` reason `event_lost`. The warnings
+  are in `_meta.retrieval.feedback.warnings` (search, query, recall) and `result.warnings` (think, synthesize). No answer
+  carries the warning when a synthesize fails with no extractive result, when a degraded recall records nothing, when the
+  client never answers again (stderr only), or when the process exits with queued events.
 
 **The one transaction setting.** `OWNER_IPC_REMOTE_TXN_SETTINGS` (owner-ipc/routes.ts) holds exactly `beginSnapshotRead`.
 A remote caller may send it only on a transaction it holds (a frame with `txn`), where it makes that transaction one
@@ -361,6 +386,119 @@ before anything runs. The persist rate limit is the server's, per client id. Aft
 the caller's tools/list_changed hook, as the in-process persist does. The persist lands on the caller's own OAuth client
 only: a grant whose principal is another client, or a legacy token, never sets a client's surface (the handler refuses
 `client_mismatch`, or answers `persisted: false` for a legacy token), in process and over the wire alike.
+
+**The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
+`OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
+brain server runs the doctor handler as the owner (`ctx.remote` true), under the caller's grant as a narrowing claim, and
+checks the admin scope again; a grant without admin is refused `permission_denied` (reason `scope_missing`, detail
+`ran=false`) and the handler does not run. The served report equals the in-process remote report, and host checks report
+the server's host. A brain server older than the client refuses a remote `run_doctor`; upgrade the server first.
+Replay: when the server has no record of a retried request id, `run_doctor` alone runs again
+(`replayableWholeRead`), and only while its definition is still `mutating: false` and `idempotent: true` and the call
+carries only `tier` or `only`; anything else fails closed with `outcome_unknown`. A replayed doctor has no write of its
+own; like every doctor run it refreshes the fence census cache (fence_integrity's scan record), as a second call does.
+That refresh (`writeFenceScanRecord`, `clearFenceCandidateParts`) is the same effect as any second doctor call, on every
+engine, so a replay means no second write of its own, not zero commits.
+A replayed run_doctor moves the fence census times (watermark, fresh_at, checked_at) forward, as any second doctor run
+does; the census content is the same.
+`test/rust-served-remote-doctor.serial.test.ts` proves the one frame, the equal report, the scope refusal and the replay.
+On the Rust arm a doctor run catches no raw-SQL refusal. The four check files once pinned in
+`test/rust-stop-pins/l3-served-doctor.tsv` (timeline-dedup-repair, report-remote, schema-pack-checks, calibration) now
+use typed members or a catalog skip from the main trunk, so the file keeps only its header.
+
+**A remote think runs on the client.** `think` is not on `REMOTE_WHOLE_OPERATIONS`. 20 engine reads that no other remote
+read reaches are reached from think only through its save and take paths (`persistSynthesis`, `persistTakeFromSynthesis`),
+and a remote think forces save and take off (src/core/ops/takes.ts). Write operations reach them too, and `run_doctor`
+reaches two (`listHostConsumerRows`, `readPageFileOrigin`); a remote write crosses whole or is refused, and `run_doctor`
+crosses whole. Their rows in `test/fixtures/served-member-lists/local-only.tsv` carry the reason "think save and take paths
+and write path only" (with `run_doctor` first for the two). `test/engine-parity/served-remote-think.test.ts` proves the think
+half on every arm: a keyless think, for the owner's pipe and for a non-owner member's read-only grant, with 0 refusals on
+both served routes; and a think asked to save and take that calls no write member, warns of no save or take, keeps the page
+and take counts, and says `remote_persisted_blocked: true` (turning off either gate alone fails it). With retrieval
+feedback on, a remote search, query, recall and think answer on both served routes as in process: they read the feedback
+weights of the pages they may read and store their retrieval event for the claimed client
+(`test/engine-parity/served-remote-feedback-record.test.ts`, and think's case 4 asserts the stored event).
+
+**Reads that stay on the default ruling, by owning slice.** S5 (jobs, write requests, skills, membership): `countWaitingJobs`, `filterUnarchivedSourceIds`,
+`listAudienceAccessMembers`, `lockLegacyAccessTokens`, `readCredentialBindingForUpdate`, `readLiveAccessTokenRows`,
+`readLiveOauthClients`. S6 (pages, entities, status, code, storage, other): `countRepoBoundSources`,
+`listConnectorSources`, `listOriginTwinCounts`, `listOrphanConnectorCheckpoints`, `readDoctorSources`,
+`readOriginIndexState`, `readServerEncoding`, `sumEmbedBackfillChars`.
+
+**Remote member reads and their guards.** A remote caller's typed read crosses only when it is on
+`OWNER_IPC_REMOTE_READS`. Every member a remote retrieval operation reaches is classified in one of four ways:
+
+- Served with a server guard. The closed guard tables are in served/remote-member-policy.ts, and the server applies them
+  on an ordinary frame and inside a transaction the caller holds. On the owner socket (protocol v2) a frame marked
+  remote runs as a remote caller too, so the same guards apply there.
+  - `PAGE_ID_GUARDS`: the reads keyed by page ids the client chose (`readPageFeedbackWeights`, `readBriefPageVersions`,
+    `readPageDateFieldsByIds`, `readSegmentedPageHead`, `readSegmentedVersionBodyBytes`, `readBodyManifestMeta`,
+    `readBodyManifestRows`, `readGuestMarks`, `readOldestVersionAttribution`) and the stamp. One id the caller may not
+    read refuses the whole call `permission_denied` (reason `read_out_of_scope`, or `stamp_out_of_scope` for the stamp),
+    and the detail names no page. A snapshot keeps its own privacy: `readBriefPageVersions` answers only the newest
+    snapshots before the first one the caller's own versions read (`getVersions` with `excludePrivate`) does not list, so
+    a private draft of a page made public later does not cross.
+  - `ARG_NARROWINGS`: `readReflexPages` and `readReflexLiveKeys` serve a remote `privacy: none` as `caller`.
+  - Output guards: `nextLivePageAfter` steps past pages the caller may not read (at most 1,000 steps and the read
+    deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts); `readAccessMembers` answers by member id only and
+    refuses the list and email forms (`member_directory_out_of_scope`).
+- Served at in-process parity with its arguments trusted. The client chooses scope arguments the server does not check
+  (for example `excludePrivate`, `sourceIds`, page or fact ids). Each such member is a row of
+  `test/fixtures/served-member-lists/a1-arg-guards.tsv` with its hazard in one line.
+- Denied: an entry of `OWNER_IPC_REMOTE_DENY` with a one-line reason (a member that reads across all callers with no
+  scope argument, for example `listSourceRecords`, `readSharedSourceRows`, `getJob`, `readOauthClient`). Two denies are
+  caught on the way of an answer:
+  - `readOwnerOnlySourcesPresent`: the caller counts the refusal as an owner-only source, so it fails closed. On a served
+    route a remote caller on a relaxed brain then takes the caller-scoped reads (no pinned-question list, caller-scoped
+    name variants).
+  - `findFuzzyEntityCandidates`: the refusal ends the remote entity resolution that reached the fuzzy step, so a
+    relational question skips its seed by title.
+  Their cases, whose answers stay the same, are pinned in `test/rust-stop-pins/l3-served-denies.tsv`; the harness checks
+  a remote-deny pin on served routes only, and a case lists in `servedSkips` the members its pinned refusal skips there.
+  A remote `open_loops` reads its Google source freshness through `listAllSources`, which is served. Its withheld senders
+  and held coverage still read `listSourceRecords`, `readSourceIncarnation` and the managed connector cursor, which stay
+  local-only: with a Google source in the caller's scope, a remote `open_loops` list (no loop id) on a served brain is
+  refused (a named limit).
+- Not reached: a `local-only.tsv` row whose reason starts `not reached:` and names the condition that keeps remote callers
+  off it.
+
+**The A1 lock.** S4 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
+`test/rust-served-a1-lock.test.ts` enforces it: while the file has rows, the served admission (served/auth.ts) must refuse
+every non-owner principal `token_not_owner` and admit the owner token only as the owner's floor, and the session's
+owner-only text and the store's owner gate must stay. A row leaves the file only with a server guard for its member.
+
+Slice g0 (coordinator ruling EMBER-L3-a1-guards) took 26 of the 27 group-A rows out with a server guard for each
+(served/remote-arg-scope.ts, `test/rust-served-arg-scope.serial.test.ts` on both served routes). For a remote caller the
+server sets each member's page privacy flag to true (the caller's own page policy), a fact read's visibility to what an
+in-process remote caller sends, an inbound-link read's origin rule to same-source (as a remote entity card sends in
+process), and a brief read's page policy `none` to `caller`. An inbound-link read of a target the caller may not read
+answers nothing. It narrows the sources to the claim's
+grant, leaves out a source, ref or target outside the grant, and drops a page id or relationship-note subject the caller
+may not read. A call that names no granted source, or no ref or id that is left, answers the member's empty answer (not
+an error) and reads nothing: that answer is the value the store gives for a scope that reads no page, so a member never
+runs with an empty source list, which some members read as every source. The one exception is the link-target list of a
+record read (`referrerSources`): both stores read an empty list as no source, so its readable pages still answer their
+status. The page check and the member's own read are two reads: a page whose readers change between them is answered as
+the check saw it. `listRelationshipNoteRows` keeps its row: the server keeps only granted and readable subjects and sets
+the page policy, but the store read does not filter a relationship's target by source, so a granted subject's
+relationship to a page in another source still names that page. The row leaves when the store read takes the caller's target sources. The A1 guard slices name two losses, both fail-closed: on a brain whose operator relaxed privacy for remote
+reads, these members answer less than `get_page` does (they keep the caller's own page policy); and a filtered prefix scan can return fewer rows than its limit (no group-A member is a
+prefix scan). `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`) and
+answers hidden for a source outside the grant; within the grant it still tells its caller whether a page it may not read
+exists, as it does in process.
+
+The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
+arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
+- `server-pinned`: a server guard sets the member's scope. `getPage` reads under the brain's own privacy flag and the
+  source grant of the call's claim (its allowlist, else its scalar source; a call with no claim reads nothing), whatever
+  the client sent (served/remote-arg-scope.ts).
+- `denied`: the member left the hand list for `OWNER_IPC_REMOTE_DENY`. `getAllConfig` (the whole config table, owner
+  token keys included) and nine reads across every caller that no remote operation reaches are denied. A remote
+  request's config snapshot on a client of the owner then reads config per key (`src/core/member-refusal.ts`), and its
+  decide readers take the decide keys in one keyed read (`loadDecideSnapshot` and `readDecideKeys`, `src/core/ai/decide/config.ts`).
+- `store-guarded`: a test reads the member with `excludePrivate: false` and the store still applies the caller's
+  policy. No member has this class yet: the store applies page privacy only when the flag asks for it.
+- `a1 row`: the member is a row of a1-arg-guards.tsv, which keeps the lock on.
 
 **Claims for a member credential (A1 follow-up).** The owner's floor may serve callers that are not the owner: an HTTP MCP
 server of the owner sends, with each remote whole operation, the grant (`auth`, with its `principal`) and the access record
@@ -467,10 +605,20 @@ store resolves both at open (`RustStore.multiuser`). Every site that runs after 
 brain on through its config row alone behaves as one on through the environment: the owner and the next owner it
 elects run multi-user, a brain server listens (`GBRAIN_RUST_SERVER_LISTEN`), and a client on the owner socket takes the
 owner's answer from its hello (`remote_check` is listed exactly when the owner's store is multi-user;
-`rustMultiuserOfOwner`, `RustEngine.brainMultiuser`). Its own environment switch still counts. The sites that run before
-any store exists read the environment only, each named with its reason in `test/rust-multiuser-switch-callers.test.ts`:
-a client host of a brain server (`rust_server.url`) still needs `GBRAIN_RUST_MULTIUSER=1`, because the config row lives
-in the server's store, and an engine swap reads the switch because the destination store is not open before the cutover.
+`rustMultiuserOfOwner`, `RustEngine.brainMultiuser`). Its own environment switch still counts.
+
+An engine swap gives the same answer before its destination store opens. The destination is the shadow store, which no
+process opens before the cutover. The shadow replays the source brain's `config` rows into it, so the swap reads the
+switch as the environment OR the source brain's own row, through the engine the brain runs on now
+(`rustMultiuserOfBrain`). The plan (`gbrain engine swap --to rust --plan`), the config-only destination and the managed
+storage check all take that one answer. A row the shadow has not replayed yet is fail-safe: the swap run checks the
+live server after its switch and restores the old engine when it does not answer as multi-user. With neither half on,
+the plan and its hash are as they were. The store open sends the environment half and adds its own row
+(`Store::open_dir_in`).
+
+The sites that still read the environment only are each named with their reason in
+`test/rust-multiuser-switch-callers.test.ts`. For example, a client host of a brain server (`rust_server.url`) still
+needs `GBRAIN_RUST_MULTIUSER=1`, because the config row lives in the server's store.
 
 ## M2: per-user access
 
@@ -868,6 +1016,15 @@ store side: `Store::authenticate_bearer`, `Scope::from_principal` and `Scope::re
    lineage function since) is the one in the record the store built, never the version the TypeScript engine scope
    recorded.
 
+**HTTP fronts.** `gbrain serve --http` applies the same owner gate on a multi-user brain whatever process holds the
+store (`withHttpPrincipalSession`, `src/core/rust-engine/served/http-session.ts`): the owning process opens a principal session
+per request; a served client and an owner client on the brain host (a second server that reaches the owning process)
+admit only a key bound to `access.owner_member` (read through `readOwnerMemberId`; a fault reading it refuses with that
+fault) and refuse every other key with `permission_denied` before the operation runs. An owner client gates only when
+the owner's hello says its store is multi-user (`RustEngine.ownerStoreMultiuser`), never on its own environment switch. A request that arrives while the owning process takes the brain over
+waits for the store, then takes the same gate. On an owner client the owner's identity, audience and room headers are
+applied as the owner's own narrowing; the owning process refuses them.
+
 What the session does not do yet: admit keys other than the owner's (ruling A1), and carry a session across a
 reconnect (a reconnect opens a new session). An owner's read-only call carries member lineage, which the store serves
 as the owner read rule (the opt-in `access.owner_reads_restricted` off, no audience members); with the opt-in on, or
@@ -967,7 +1124,7 @@ true, and what is cheap to do before more code depends on it.
 
 | # | Where | What it assumes | Cost to undo later | Cheap fix now |
 |---|---|---|---|---|
-| A1 | Lock skips in 57 places on trunk (32 TypeScript, 25 Rust; list in "Appendix: lock skips that rely on one writer"), plus `src/commands/agent-register.ts:546` on the unmerged branch `rust-engine/client-grant-write-rust` (`9725bb8c89`), which skips the per-name advisory lock on Rust, guarded by a two-register pin (`test/engine-parity/oauth-clients.test.ts:457` on that branch) | A Postgres or PGLite lock (`FOR UPDATE`, `FOR SHARE`, an advisory lock, `SKIP LOCKED`) is a no-op on Rust because an explicit transaction holds the store's whole writer (`transactions.rs:571` -> `occ_kv.rs:646-661`). This stays true with `GBRAIN_RUST_CONCURRENT_WRITES=1`, because explicit transactions stay exclusive there too. It stops being true the day explicit transactions become optimistic (M3) or a second pipeline exists. The skips are silent: nothing fails if the assumption goes. | L. Each site needs its own typed guarantee from the D20 table (compare-and-set, `single_flight`, a read-set entry). The count grows with every branch that serves a locking member. | One engine capability, `serialized_transactions`, that Rust reports today. Every skip checks it instead of `lacksRawSql` or nothing, so an engine mode without it refuses `engine_capability_missing` instead of racing. Same branch taken today, so parity holds (groundwork item G1). |
+| A1 | Lock skips in 58 places on trunk (33 TypeScript, 25 Rust; list in "Appendix: lock skips that rely on one writer"), plus `src/commands/agent-register.ts:546` on the unmerged branch `rust-engine/client-grant-write-rust` (`9725bb8c89`), which skips the per-name advisory lock on Rust, guarded by a two-register pin (`test/engine-parity/oauth-clients.test.ts:457` on that branch) | A Postgres or PGLite lock (`FOR UPDATE`, `FOR SHARE`, an advisory lock, `SKIP LOCKED`) is a no-op on Rust because an explicit transaction holds the store's whole writer (`transactions.rs:571` -> `occ_kv.rs:646-661`). This stays true with `GBRAIN_RUST_CONCURRENT_WRITES=1`, because explicit transactions stay exclusive there too. It stops being true the day explicit transactions become optimistic (M3) or a second pipeline exists. The skips are silent: nothing fails if the assumption goes. | L. Each site needs its own typed guarantee from the D20 table (compare-and-set, `single_flight`, a read-set entry). The count grows with every branch that serves a locking member. | One engine capability, `serialized_transactions`, that Rust reports today. Every skip checks it instead of `lacksRawSql` or nothing, so an engine mode without it refuses `engine_capability_missing` instead of racing. Same branch taken today, so parity holds (groundwork item G1). |
 | A2 | `transactions.rs:564-588` (`begin_transaction` takes `begin_write_exclusive`), `occ_kv.rs:31-36`, `:645-675`; no deadline anywhere in `transactions.rs` | An explicit transaction stops every other commit in the brain until it ends, and a stuck caller stops the brain. | M. Optimistic explicit transactions need savepoint layers that record read sets, and callers that can take a typed conflict. | A wrapper deadline that rolls a stuck transaction back (bounded wait, as D20 requires). Behind a flag until measured (G10). |
 | A3 | `transactions.rs:32-37` (page-key locks held in memory), `pages.rs:1626` (`lockPageKeys`: "one process owns the brain") | `lockPageKeys` holds keys only in this process and is safe only because the transaction holds the writer. | M. Becomes `single_flight(keys)` plus compare-and-set on the row revision. | None now; the `w` tag is already reserved for a lock queue that outlives a transaction. |
 | A4 | `occ_kv.rs:347`, `:928-960`, `:477-493` (id sequences cached in memory, folded back at commit) | One allocator per record file. Two processes opening one file would hand out the same ids. Today the redb file lock stops a second opener. | M. Every row carries these ids. A second allocator needs id ranges leased per process or ids drawn inside the commit. | None now. Record it as a dependency on A5, not as safe. In M1 to M3 all writers go through one server, so one allocator stays correct. In multi-user mode the record file now keeps a durable id reservation per sequence (`id_reservations` in `redb_kv.rs`), so ids handed out before a crash are never handed out again. That reservation is per file, not a lease per process. |
@@ -1234,6 +1391,7 @@ Found by searching trunk `3e79ea5896` for comments that name the single writer (
 - `src/core/engine-sql/writer-admin.ts:27`
 - `src/core/output/writer.ts:159`
 - `src/core/persistence/managed-mode.ts:70`
+- `src/core/persistence/skill-activation.ts:37` (the reviewed shared-skill activation: its `--expected-state` re-check and the activation write share one explicit transaction)
 - `src/core/rust-engine/store-members/access-grants.ts:23`
 - `src/core/rust-engine/store-members/access-members.ts:174`
 - `src/core/rust-engine/store-members/access-policy.ts:23`
@@ -1301,11 +1459,11 @@ optimistically without that proof: they are an open gap of the lane, not a guara
 | R11 | `jobs.rs:55` (TS `jobs.ts:84` `admitJob`) | job claim and admission | read-set | FOR UPDATE SKIP LOCKED claim of a waiting job, so two claims never take the same row. |
 | R12 | `jobs/access_tokens.rs:440` (appendix cited `:410`; `lock_active_access_tokens` is at 440) | `lock_active_access_tokens` (TS `jobs-access-tokens.ts:64`) | read-set | Token rows that `auth rescope` edits (SELECT FOR UPDATE). |
 | R13 | `jobs/credential_binding.rs:14` (member `read_credential_binding` `:64`) | credential binding read (TS `access-members.ts:176`) | read-set | Token or client row locked before a binding write. |
-| R14 | `mention_state.rs:13` | mention pass advisory locks (TS `mention-pass.ts:18`, `:32`) | needs-review | Advisory locks serialize the mention pass per source and per entry. |
-| R15 | `page_body/derivation_sweep.rs:21` (TS `page-purge-sweep.ts:13`) | derivation sweep batches | needs-review | Deletes of derivation rows during purge. |
+| R14 | `mention_state.rs:13` | mention pass advisory locks (TS `mention-pass.ts:18`, `:32`) | read-set (proven, L0: `lockMentionSources` reads the status rows and `lockMentionEntries` the gazetteer keys in multi-user mode; `test/multiuser-lock-skips.serial.test.ts` mention cases, two overlapping disables lose no generation; `rust/crates/gbrain-store/tests/multiuser_lock_skips.rs` `two_mention_passes_of_one_source_never_both_apply_their_diff`) | Advisory locks serialize the mention pass per source and per entry. |
+| R15 | `page_body/derivation_sweep.rs:21` (TS `page-purge-sweep.ts:13`) | derivation sweep batches | read-set (proven, L0: `rust/crates/gbrain-store/tests/multiuser_lock_skips.rs` `a_derivation_sweep_refuses_when_the_rows_it_walked_change`; no marked site, the sweep's walk is in its read set) | Deletes of derivation rows during purge. |
 | R16 | `pages.rs:1632` (doc `:1628-1631` says nothing is held; this is wrong) | `lock_page_keys` (TS `transactions.ts:256`, `writer.ts:172`) | single_flight | Exact (source, slug) page keys held until the transaction ends (TOCTOU for slug creation). |
 | R17 | `persistence.rs:45` (TS `persistence.ts:46`, `:50` `readLocalWriterRow` lock, `:167` `shareLockWriteCredential` no-op) | request, writer and credential reads with `lock` | read-set | FOR SHARE so a revocation waits; FOR UPDATE on a write request claimed by a purge. |
-| R18 | `persistence/noop_settle.rs:7` (TS `noop-settle.ts:19`, `lockNoopEmbeddingWindow`) | noop embedding settle window | needs-review | FOR UPDATE SKIP LOCKED window of unattempted effects; FOR SHARE on pages. |
+| R18 | `persistence/noop_settle.rs:7` (TS `noop-settle.ts:19`, `lockNoopEmbeddingWindow`) | noop embedding settle window | read-set (proven, L0: `rust/crates/gbrain-store/tests/multiuser_lock_skips.rs` `lock_noop_embedding_window_never_hands_one_effect_to_two_settlers`; `readNoopEmbeddingCandidates` in `test/multiuser-lock-skips.serial.test.ts`) | FOR UPDATE SKIP LOCKED window of unattempted effects; FOR SHARE on pages. |
 | R19 | `takes/held.rs:9` | held takes read (`FOR UPDATE` on take rows) | read-set | Take rows read for held-row decisions. |
 | R20 | `timeline/held.rs:9` | held timeline read | read-set | Timeline rows read for held decisions. |
 | R21 | `transactions.rs:32` (module doc; the store's writer gate itself) | explicit transaction and page-key hold | single_flight | Writer gate for the whole transaction; the page-key hold queue in memory (`hold_page_keys`, `:704`). |
@@ -1344,27 +1502,27 @@ optimistically without that proof: they are an open gap of the lane, not a guara
 | T29 | `src/core/rust-engine/store-members/worktree-claim.ts:8` | worktree claim (`assertAdminUnlocked`, admin state) | read-set | Brain and source row locks (change nothing on Rust). |
 | T30 | `src/core/rust-engine/store-members/write-guards.ts:55` (`readLiveStoredBody` `:62`) | same as R5 | read-set | Body read for a later write. |
 | T31 | `src/core/rust-engine/store-members/write-misc.ts:27` (`readSourceState` `:30`) | same as R25 | read-set | Source state read with FOR SHARE option. |
-| T32 | `src/core/rust-engine/store-members/writer-release.ts:9` | `lockWorktreesAndSources`, `lockCycleLocks`, `shareWorktree` (no-ops) | needs-review | Writer release: worktrees, sources and cycle locks held so no writer changes topology during release. |
-| E1 | `src/core/engine-sql/chronicle-ledger.ts:76` (Rust: `store-members/chronicle-ledger.ts:60-62`, store `chronicle_ledger.rs:328`) | `reserveChronicleJudgeSlot` | needs-review | Global daily cap on judge reservations (advisory lock on the SQL side). |
-| E2 | `src/core/minions/budget-meter.ts:49`; `src/core/minions/rate-leases.ts:81` (advisory per client) | budget check-and-reserve; rate lease | needs-review | Check-and-reserve of a client budget or rate. |
-| E3 | `src/core/engine-sql/spend-log.ts:83`, `:171` (advisory per client and budget key) | spend admission | needs-review | Same family as E2. |
-| E4 | `src/core/engine-sql/jobs.ts:401`, `:554`, `:589`, `:605` (SKIP LOCKED); `:191`, `:207`, `:217` (advisory) | job claim, reclaim, admission locks | needs-review | Minion claim and admission (coalesce key, quota, max waiting). `:554` reclaims a job whose `lock_until` has passed. |
-| E5 | `src/core/engine-sql/persistence-claims.ts:114`, `:263`; `persistence-effect-scans.ts:68`; `src/core/persistence/journal.ts:839` (`claimNextWrite`) | write and effect claims | needs-review | FIFO claim of the next write request or effect (SKIP LOCKED). |
-| E6 | `src/core/engine-sql/page-body.ts:213` (advisory per page id), `:530` (SKIP LOCKED) | page-body chunk rewrite | needs-review | Per-page chunk rewrite mutex; SKIP LOCKED for the chunk sweep. |
-| E7 | `src/core/engine-sql/telemetry.ts:184`, `:204` (SKIP LOCKED prune) | operation and MCP log prune | needs-review | Each prune takes different rows. |
-| E8 | `src/core/engine-sql/files-ops.ts:242` (FOR SHARE in INSERT ... SELECT) | files insert with page id | needs-review | Page slug read as the insert value. |
-| E9 | `src/core/persistence/git-door.ts:65` (`sourceCanonicalGit`, FOR SHARE with `lock`) | strict-source check inside publication | needs-review | Source canonical flag stays put during publication. |
-| E10 | `src/core/persistence/git-conversion.ts:1125-1127` (raw `SELECT ... FOR UPDATE`, then raw `UPDATE`) | parked-effect reclassify | needs-review | Parked effect and page declared class change together. |
-| E11 | `src/core/rust-engine/store-members/cli-sources.ts:107` (`lockSourceForUpdate`, no-op) | publication transaction source lock | needs-review | Publication holds the source against other writers. |
+| T32 | `src/core/rust-engine/store-members/writer-release.ts:9` | `lockWorktreesAndSources`, `lockCycleLocks`, `shareWorktree` (no-ops) | read-set for `shareBrain`, `lockWorktreesAndSources`, `shareWorktree`, `configuredSources` (proven, L0, `test/multiuser-lock-skips.serial.test.ts`); `lockCycleLocks` too (proven, L0: it reads every cycle-lock row in multi-user mode; a cycle lock taken under a host lease before the commit reruns it, `test/multiuser-lock-skips.serial.test.ts`, with L5's fenced writer) | Writer release: worktrees, sources and cycle locks held so no writer changes topology during release. |
+| E1 | `src/core/engine-sql/chronicle-ledger.ts:76` (Rust: `store-members/chronicle-ledger.ts:60-62`, store `chronicle_ledger.rs:328`) | `reserveChronicleJudgeSlot` | counter (holds, L0: four overlapping reservations at a cap of 2 reserve exactly 2, `test/multiuser-lock-skips.serial.test.ts`); one store write, not a skip site | Global daily cap on judge reservations (advisory lock on the SQL side). |
+| E2 | `src/core/minions/budget-meter.ts:49`; `src/core/minions/rate-leases.ts:81` (advisory per client) | budget check-and-reserve; rate lease | counter (holds, L0: overlapping client and group reservations never over-admit, `test/multiuser-lock-skips.serial.test.ts`); the advisory-lock meter and `acquireLease` use raw SQL and refuse on Rust | Check-and-reserve of a client budget or rate. |
+| E3 | `src/core/engine-sql/spend-log.ts:83`, `:171` (advisory per client and budget key) | spend admission | counter (holds, L0: same cases as E2, `test/multiuser-lock-skips.serial.test.ts`) | Same family as E2. |
+| E4 | `src/core/engine-sql/jobs.ts:401`, `:554`, `:589`, `:605` (SKIP LOCKED); `:191`, `:207`, `:217` (advisory) | job claim, reclaim, admission locks | read-set for admission (proven, L0: `admitJob` two overlapping delegated admissions at a cap of one never both insert, `test/multiuser-lock-skips.serial.test.ts`); claim and reclaim are one store write each and need the host's lease fence in multi-user mode (L5) | Minion claim and admission (coalesce key, quota, max waiting). `:554` reclaims a job whose `lock_until` has passed. |
+| E5 | `src/core/engine-sql/persistence-claims.ts:114`, `:263`; `persistence-effect-scans.ts:68`; `src/core/persistence/journal.ts:839` (`claimNextWrite`) | write and effect claims | read-set (proven, L0: `rust/crates/gbrain-store/tests/multiuser_lock_skips.rs` `select_claimable_write_never_hands_one_request_to_two_claimants`, `select_claimable_effect_never_hands_one_effect_to_two_claimants`); the claim stamps need the host's lease fence (L5) | FIFO claim of the next write request or effect (SKIP LOCKED). |
+| E6 | `src/core/engine-sql/page-body.ts:213` (advisory per page id), `:530` (SKIP LOCKED) | page-body chunk rewrite | read-set (proven, L0: the only marked site is `lockBodyStagingState`, `rust/crates/gbrain-store/tests/multiuser_lock_skips.rs` `lock_body_staging_state_refuses_when_the_staging_moved`) | Per-page chunk rewrite mutex; SKIP LOCKED for the chunk sweep. |
+| E7 | `src/core/engine-sql/telemetry.ts:184`, `:204` (SKIP LOCKED prune) | operation and MCP log prune | read-set (holds, L0: two overlapping prunes delete each old row once, `test/multiuser-lock-skips.serial.test.ts`); one store write, not a skip site | Each prune takes different rows. |
+| E8 | `src/core/engine-sql/files-ops.ts:242` (FOR SHARE in INSERT ... SELECT) | files insert with page id | read-set (holds, L0: a page rewrite between the file insert and the commit reruns it, `test/multiuser-lock-skips.serial.test.ts`) | Page slug read as the insert value. |
+| E9 | `src/core/persistence/git-door.ts:65` (`sourceCanonicalGit`, FOR SHARE with `lock`) | strict-source check inside publication | not on Rust (raw SQL refuses); no multi-user path | Source canonical flag stays put during publication. |
+| E10 | `src/core/persistence/git-conversion.ts:1125-1127` (raw `SELECT ... FOR UPDATE`, then raw `UPDATE`) | parked-effect reclassify | not on Rust (raw SQL refuses); no multi-user path | Parked effect and page declared class change together. |
+| E11 | `src/core/rust-engine/store-members/cli-sources.ts:107` (`lockSourceForUpdate`, no-op) | publication transaction source lock | read-set (proven, L0: `lockSourceForUpdate` reads the source row in multi-user mode, `test/multiuser-lock-skips.serial.test.ts`); the publication's own reads are what the commit validates | Publication holds the source against other writers. |
 | E12 | `src/core/rust-engine/store-members/segmented-writes.ts:88` (`lockSegmentedGenerationPage`) | segmented generation page row | read-set | Generation page row read under lock. |
 | E13 | `src/core/rust-engine/store-members/embedding-install.ts:30` (`lockEmbeddingSwitch`, no-op) | embedding install and switch | read-set | Switch cannot flip inside the install write. |
 | E14 | `src/core/rust-engine/store-members/effect-scans.ts:62` (`lockEffectRow`) | effect row for settle | read-set | Effect row locked before settle. |
 | E15 | `src/core/rust-engine/store-members/facts-conversation.ts:120` (`lockPageById`) | page lock for conversation relink | read-set | Page row locked for relink. |
-| E16 | `src/core/rust-engine/store-members/managed-sync-orphans.ts:330` (`retireManagedSyncPassSlugMode`, reads cycle locks at `:333-335`) | managed sync slug-mode retire | needs-review | Obligation removed only while no pass holds the drain lease. |
+| E16 | `src/core/rust-engine/store-members/managed-sync-orphans.ts:330` (`retireManagedSyncPassSlugMode`, reads cycle locks at `:333-335`) | managed sync slug-mode retire | read-set (proven, L0: the cycle-lock row read reruns on a lock taken under a host lease, `test/multiuser-lock-skips.serial.test.ts`, with L5's fenced writer) | Obligation removed only while no pass holds the drain lease. |
 | E17 | `src/core/rust-engine/store-members/write-misc.ts:35` (`readScopeSourceConfigs` with `lock`) | scope source check | read-set | Source configs in id order, FOR SHARE or FOR UPDATE. |
 | E18 | `src/core/rust-engine/store-members/persistence.ts:167` (`shareLockWriteCredential`, no-op) | credential share lock for revocation | read-set | Revocation waits for the credential read. |
 
-Counts: cas 3, needs-review 16, read-set 52, single_flight 4 (75 sites). Callbacks with an effect outside the store are a separate audit (a rerun repeats them); its fixes are listed in the lane L1 report.
+Counts: cas 3, needs-review 0 (L0: 16 proven or shown to hold, 2 not on Rust; every marked skip, 111 of 111, has a proof row), read-set 52, single_flight 4 (75 sites). L0's tables `rust/crates/gbrain-store/src/lock_skips.rs` (32 Rust sites) and `src/core/rust-engine/lock-skip-guarantees.ts` (79 TypeScript sites) are the source of truth: a skip passes in multi-user mode only with a row there. Callbacks with an effect outside the store are a separate audit (a rerun repeats them); its fixes are listed in the lane L1 report.
 
 ## Appendix: transaction callback audit under multi-user mode (lane L1)
 
@@ -1383,6 +1541,15 @@ owner page repair file (the lost run's file is put back first), publish redactio
 access restamp count (counted after the commit), unmanaged belief point report (reset per run). Tests that fail without
 the fix: `test/optimistic-callback-rerun.test.ts` (restamp, backup restore, connector cleanup) and
 `test/provenance-drift-7891.test.ts` (owner page repair). The other fixes have no rerun test yet.
+
+L0 (Nov 25): the 44 scan-flagged callbacks were read by hand again: 31 safe, 13 hazards (5 on paths Rust runs today:
+publish redaction audit line, access restamp count, owner page repair, the two links effects; 8 not on Rust yet: facts
+insert warnings, MCP grant handoff file, derivation sweep flags, company-brain approval receipt, effective-date backfill
+counts, sync-pass marker and dangling-link counts, reconcile backup unlink, connector retry admission). Each hazard has a
+rerun test that failed before its fix (`test/optimistic-callback-rerun-l0.test.ts`); all 13 are fixed, including the
+owner page repair case where the concurrent writer moved the page (the lost run's file is now put back). The MCP grant
+handoff file is removed per run rather than written after the commit, which would lose the only copy of the secret on a
+crash; a rerun that runs out of retries can still leave one file, as before.
 
 Not safe until audited when their members are served on Rust (the callback keeps state across a run today):
 `src/commands/sources-git-gap.ts` (cursor, census), `src/core/persistence/rows-behind.ts` (cursor, ids), `src/core/mentions/pass.ts`

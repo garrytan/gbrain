@@ -54,7 +54,8 @@ export const readProjectionBacklog: Member<'readProjectionBacklog'> = async (bra
 };
 
 export const countAtomExtractionBacklog: Member<'countAtomExtractionBacklog'> = async (brain, query) =>
-  storeCall({ member: 'countAtomExtractionBacklog' }, async () => Number(await brain.countAtomExtractionBacklog(query)));
+  // `renamedReoffer` is SQL text for the SQL engines' statement (GST-4061); the store counts from page records and never reads it.
+  storeCall({ member: 'countAtomExtractionBacklog' }, async () => Number(await brain.countAtomExtractionBacklog({ ...query, renamedReoffer: undefined })));
 
 /** The sources with a live page: the store lists them by id in byte order (cli_reads/mention_reads.rs). */
 export const listAtomBacklogSourceIds: Member<'listAtomBacklogSourceIds'> = async (brain) =>

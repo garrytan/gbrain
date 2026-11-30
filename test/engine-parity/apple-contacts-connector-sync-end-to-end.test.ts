@@ -1,5 +1,5 @@
 /**
- * Engine parity: a managed Apple Contacts connector sync end to end (row 70a, the apple-contacts kind), on every engine
+ * Engine parity: a managed Apple Contacts connector sync end to end (row 74a, the apple-contacts kind), on every engine
  * arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1, managed with
  * GBRAIN_TEST_RUST_MANAGED=1, multi-user with GBRAIN_TEST_RUST_MU_ARM=env|config).
  *
@@ -20,11 +20,11 @@
  *    receipt or refusal, the contact pages, the person-page facts, the identity link, the review, holder, pending and
  *    enrichment records, the connector state and the queued jobs are the same as on PGLite, and the summary matches
  *    EXPECTED_SYNCS / EXPECTED_FLOOR.
- *  - Regression: on a managed Rust brain the kind stop refused the sync `engine_capability_missing` (raw_sql) (row 70a
+ *  - Regression: on a managed Rust brain the kind stop refused the sync `engine_capability_missing` (raw_sql) (row 74a
  *    in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts); past it, the source row read and the
  *    op_checkpoints, identity and facts reads in the apple-contacts modules were raw SQL.
  *  - Why existing coverage misses it: apple-contacts-source.test.ts runs unmanaged syncs on PGLite and Postgres only;
- *    the per-kind refusal pin (retired with row 70a) pinned the refusal, not a sync.
+ *    the per-kind refusal pin (retired with row 74a) pinned the refusal, not a sync.
  *  - Seam: the GBrain Helper Contacts route (an in-memory helper answering `changes(cursor)`). Real engines, real
  *    managed mode, the real write consumer.
  *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the arm check reads the owner behind it

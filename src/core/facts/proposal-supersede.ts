@@ -137,9 +137,9 @@ export function staleReason(proposal: Pick<ProposalRow, 'source_id'>, oldF: Pair
   return null;
 }
 
-/** The old fact's validity end on accept (supersede-interval.ts's rule), or undefined when the pair carries no dates. */
-const acceptedUntil = (oldF: PairFact, newF: PairFact): Date | undefined =>
-  oldF.valid_from ? supersededValidUntil({ valid_from: oldF.valid_from, valid_until: oldF.valid_until }, newF.valid_from ? new Date(newF.valid_from) : null) : undefined;
+/** The old fact's validity end on accept (supersede-interval.ts's rule; an old fact with no event date has no lower bound). */
+const acceptedUntil = (oldF: PairFact, newF: PairFact, now?: Date): Date =>
+  supersededValidUntil({ valid_from: oldF.valid_from ?? null, valid_until: oldF.valid_until }, newF.valid_from ? new Date(newF.valid_from) : null, now);
 
 /** The old fact's fence row struck as superseded (with `#N` when the new fact lives on the same page), ending where the rule says. */
 export function planAcceptFence(body: string, oldF: PairFact, newF: PairFact, today: string): { body: string; before: ParsedFact; after: ParsedFact } | null {
@@ -147,7 +147,7 @@ export function planAcceptFence(body: string, oldF: PairFact, newF: PairFact, to
   const before = parseFactsFence(body).facts.find((f) => f.rowNum === oldF.row_num);
   if (!before) return null;
   const newRow = newF.source_markdown_slug === oldF.source_markdown_slug && newF.row_num !== null ? newF.row_num : null;
-  const until = acceptedUntil(oldF, newF);
+  const until = acceptedUntil(oldF, newF, new Date(today));
   const struck = strikeFenceRow(body, oldF.row_num, (f) => supersededFact(f, today, newRow, until && formatFenceDate(until)));
   if (struck === null) return null;
   const after = parseFactsFence(struck).facts.find((f) => f.rowNum === oldF.row_num);
@@ -296,6 +296,8 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
     try {
       // The strike edits a managed fence without authoring the page: it keeps its trust tier (#5575 ENG-1).
       await maintenanceTransaction(engine, (tx) => withTrustKeep(tx, ['pages'], async () => recordedPair(tx, fresh, 'accept', async () => {
+        // A run that lost an optimistic commit (multi-user Rust) published the file: put it back before this run reads it.
+        if (published) { restorePublishedFile(filePath!, fileBody!, plan!.body, slug!, fresh.source_id); published = false; }
         const revision = plan ? await mirrorBody(tx, slug!, fresh.source_id, plan.body, fileBody !== null, stored) : null;
         await expireOld(tx, fresh);
         await finishAccept(tx, fresh, before, plan ? fence(plan.after, revision) : null, store);
@@ -341,6 +343,8 @@ async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store:
     let published = false;
     try {
       await maintenanceTransaction(engine, (tx) => withTrustKeep(tx, ['pages'], async () => recordedPair(tx, fresh, 'undo', async () => {
+        // A run that lost an optimistic commit (multi-user Rust) published the file: put it back before this run reads it.
+        if (published) { restorePublishedFile(filePath!, fileBody!, plan!.body, before.fence!.slug, fresh.source_id); published = false; }
         if (plan) await mirrorBody(tx, before.fence!.slug, fresh.source_id, plan.body, fileBody !== null, stored);
         await applyUndoDb(tx, fresh, before, after, store);
         if (plan && fileBody !== null) { publishFile(filePath!, plan.body, fileBody, before.fence!.slug, fresh.source_id); published = true; }

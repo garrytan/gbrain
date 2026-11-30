@@ -1,4 +1,4 @@
-//! The Apple Contacts connector sync's statements (`managed_connector_apple.rs`, row 70a): each case writes the sources,
+//! The Apple Contacts connector sync's statements (`managed_connector_apple.rs`, row 74a): each case writes the sources,
 //! pages, facts and identity rows as the store keeps them and checks what the Postgres text of the name answers
 //! (src/core/engine-sql/managed-connector-statements.ts).
 

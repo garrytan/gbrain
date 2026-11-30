@@ -341,7 +341,7 @@ export async function runWithJobSpend<T>(
       const c = actualCents(call, usage, pricingOverrides);
       if (c !== null) await settle(engine, hold.reservationId, c, call.operation);
       else await engine.markSpendUsageUnknown(hold.reservationId, usage === null ? 'provider_usage_unknown' : 'pricing_unknown');
-    } };
+    }, reservationIds: [hold.reservationId], async defer() { /* the hold stays open at its maximum until settled by id */ } };
   };
   let result: T;
   try {

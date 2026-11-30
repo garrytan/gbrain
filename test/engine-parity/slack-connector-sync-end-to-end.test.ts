@@ -1,5 +1,5 @@
 /**
- * Engine parity: a managed Slack connector sync end to end (row 70a, the slack kind), on every engine arm
+ * Engine parity: a managed Slack connector sync end to end (row 74a, the slack kind), on every engine arm
  * (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1, managed with
  * GBRAIN_TEST_RUST_MANAGED=1, multi-user with GBRAIN_TEST_RUST_MU_ARM=env|config).
  *
@@ -16,9 +16,9 @@
  *    After each sync, the receipt, the source's pages, the connector state, the connector checkpoint and the fact
  *    extractions the publications queued are the same as on PGLite.
  *  - Regression: on a managed Rust brain the sync refused `engine_capability_missing` (raw_sql) before it asked Slack
- *    for anything (row 70a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
+ *    for anything (row 74a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
  *  - Why existing coverage misses it: slack-source.test.ts runs an unmanaged sync, and slack-source-managed.test.ts runs
- *    on PGLite only; the per-kind refusal pin (retired with row 70a) pinned the refusal, not a sync.
+ *    on PGLite only; the per-kind refusal pin (retired with row 74a) pinned the refusal, not a sync.
  *  - Seam: the Slack Web API transport (test/helpers/slack-fixture.ts over a mutable synthetic workspace). Real
  *    engines, real managed mode, the real write consumer.
  *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the arm check reads the owner behind it

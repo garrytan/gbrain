@@ -16,9 +16,23 @@ import type { Operation } from './ops/contract.ts';
 import { withOutputRedaction } from './search/output-redaction.ts';
 import { withEngineScope } from './engine-scope.ts';
 import { isRemoteCaller, withRemoteCaller } from './remote-caller.ts';
+import { currentMemberClaim, memberClaimOf, withMemberClaim } from './member-claim.ts';
 import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
+import { POLICY_EFFECTS } from './policy/effects.ts';
+import { ownerWriteAgentMarker } from './interaction.ts';
+
+/** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
+function withPolicyGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
+  if (!op.policyVerb || POLICY_EFFECTS[op.name]?.guardedByHandler) return handler;
+  return async (ctx, params) => {
+    if (ctx.dryRun) return handler(ctx, params);
+    const remote = isRemoteCaller() || ctx.remote !== false;
+    if (remote || ownerWriteAgentMarker()) await (await import('./policy/dispatch-guard.ts')).guardPolicyEffect(ctx, op.name, params, remote);
+    return handler(ctx, params);
+  };
+}
 
 // ---------------------------------------------------------------------------
 // WP4 (amendment 22) — area taxonomy.
@@ -41,7 +55,7 @@ const OP_AREAS: Record<string, string> = {
   get_page: 'pages', put_page: 'pages', delete_page: 'pages', list_pages: 'pages', find_pages: 'pages',
   restore_page: 'pages', purge_deleted_pages: 'pages', promote_guest_note: 'pages',
   get_versions: 'pages', revert_version: 'pages',
-  resolve_slugs: 'pages', whois: 'pages', get_chunks: 'pages',
+  resolve_slugs: 'pages', whois: 'pages', known_names: 'pages', get_chunks: 'pages',
   put_raw_data: 'pages', get_raw_data: 'pages',
   fetch: 'pages', // #4039 deep-research read adapter (search/fetch pair)
   // search
@@ -107,7 +121,7 @@ const OP_AREAS: Record<string, string> = {
   entity_identity_list: 'entities',
   // v0.47 open-loop engine (google source kind)
   open_loops: 'loops', loops_close: 'loops', loops_mute: 'loops', loops_unmute: 'loops',
-  household_due: 'household', household_add: 'household', household_mark: 'household', household_replace: 'household',
+  household_due: 'household', at_risk: 'household', household_add: 'household', household_mark: 'household', household_replace: 'household',
   correct: 'correct', // C2 standing rules (ops/correct.ts)
   learned: 'insights', learned_keep: 'insights', learned_undo: 'insights', // nightly learning ledger (ops/learned.ts)
   questions_pin: 'questions', questions_list: 'questions', questions_status: 'questions', questions_refresh: 'questions', questions_unpin: 'questions', // C4
@@ -129,7 +143,7 @@ const OP_AREAS: Record<string, string> = {
   // agent policy (advisory rules for outside actions)
   policy_check: 'agent-policy', agent_policy: 'agent-policy', policy_reserve: 'agent-policy',
   // action ledger (what agents did outside the brain, with evidence)
-  log_action: 'action-ledger', ledger: 'action-ledger',
+  log_action: 'action-ledger', ledger: 'action-ledger', get_action: 'action-ledger', ledger_entries: 'action-ledger',
   // first-session suggestion (onboarding PR 2)
   onboarding_status: 'onboarding', onboarding_off: 'onboarding', propose_jobs: 'onboarding', propose_decide: 'onboarding',
 };
@@ -156,16 +170,27 @@ export function finalizeOperation(op: Operation): void {
   if (op.area === undefined && OP_AREAS[op.name] !== undefined) {
     op.area = OP_AREAS[op.name];
   }
+  op.effect ??= op.mutating === true ? 'brain' : 'read';
+  const policy = POLICY_EFFECTS[op.name];
+  if (policy) {
+    op.policyVerb = policy.verb;
+    op.params.approval_id ??= { type: 'string', description: 'After policy_approval_required and the owner\'s approval: the approval id, on the same call.' };
+  }
   // The handler runs in its engine's scope, so an embedded engine's AI calls use that engine's gateway (engine-scope.ts).
   // Redaction runs after the guest stamp, so a key-like sender label in a guest mark is redacted like stored text.
   // It also runs under the remote-caller mark its context names (remote-caller.ts), so a handler a model's tool call
   // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
   // a nested call with `remote: false` under a remote caller stays remote.
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
-  const handler = withNormalizedSlugParams(op,
-    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }));
-  const scoped: Operation['handler'] = (ctx, params) => withEngineScope(ctx.engine,
-    () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
+  const handler = withNormalizedSlugParams(op, withPolicyGuard(op,
+    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction })));
+  // A remote caller's engine calls carry its member claim (member-claim.ts; an outer claim wins), so a brain server
+  // narrows a served read to the caller's own sources (rust-engine/served/remote-arg-scope.ts).
+  const scoped: Operation['handler'] = (ctx, params) => withEngineScope(ctx.engine, () => {
+    const remote = isRemoteCaller() || ctx.remote !== false;
+    const run = () => handler(ctx, params);
+    return withRemoteCaller(remote, remote ? () => withMemberClaim(currentMemberClaim() ?? memberClaimOf(ctx), run) : run);
+  });
   // Multi-user Rust: a trusted local client of the brain's owner sends these writes whole (owner-ipc/forwarded-names.ts).
   const local = MULTIUSER_FORWARDED_OPERATIONS.has(op.name) ? forwardedToOwner(op.name, scoped) : scoped;
   // Multi-user Rust, served client: a remote caller's write crosses whole (rust-engine/served/remote-whole-ops.ts).

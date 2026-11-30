@@ -84,6 +84,8 @@ export const PAGES_MEMBERS = {
   purgeDeletedPages: 'pages',
   listPages: 'pages',
   findPages: 'pages',
+  // gskills G8: one SQL statement over pages, page_aliases and the read policy; refused as raw SQL until the Rust store serves it.
+  listKnownNames: 'raw_sql',
   countPagesBy: 'pages',
   pageTypeTotals: 'pages',
   countLivePagesAtPathPrefix: 'pages',
@@ -216,6 +218,7 @@ export const PAGES_MEMBERS = {
   readLiveIdentityHolders: 'sources',
   readSourceLastCommit: 'sources',
   listSourceRecords: 'sources',
+  listActiveSourceConfigs: 'sources',
   readSourceIncarnation: 'sources',
   readSyncDispatchRow: 'sources',
   // #9968's retained read (connector-status.ts): no Rust store member yet, so it is refused like raw SQL and the caller
@@ -265,6 +268,10 @@ export const PAGES_MEMBERS = {
   claimGuestNotePublication: 'sources',
   insertGuestMark: 'pages',
   readGuestMarks: 'pages',
+  readGuestPromotionKept: 'pages',
+  linkGuestPromotion: 'pages',
+  readGuestDeleteCheck: 'pages',
+  readGuestRefPages: 'pages',
   listGuestSourceIds: 'sources',
   hasGuestSource: 'sources',
   getSourceStrictness: 'sources',
@@ -282,6 +289,10 @@ export const PAGES_MEMBERS = {
   attachSourcePath: 'sources',
   sharedSkillPackTablePresent: 'sources',
   listSharedSkillPackRoots: 'sources',
+  hasSharedSkillPack: 'sources',
+  isSharedSkillPackMember: 'sources',
+  readPageFileAliases: 'pages',
+  readPageTombstoneSourcePath: 'pages',
   // A resumable op's checkpoint (op-checkpoint.ts): the parent and path rows are persistence_journal's.
   readOpCheckpointKeys: 'persistence_journal',
   writeOpCheckpointKeys: 'persistence_journal',
@@ -289,6 +300,7 @@ export const PAGES_MEMBERS = {
   deleteOpCheckpoint: 'persistence_journal',
   deleteOpCheckpointPaths: 'persistence_journal',
   readOpCheckpointRecords: 'persistence_journal',
+  listPreviewHashCheckpoints: 'persistence_journal',
   writeOpCheckpointRecords: 'persistence_journal',
   readAtomGeneration: 'persistence_journal',
   recordAtomGenerationBump: 'persistence_journal',
@@ -417,16 +429,16 @@ export const PAGES_MEMBERS = {
   addPersistenceCounters: 'persistence_journal',
   // A bound publication's request-row reads and writes around its files (engine-sql/publication-journal.ts).
   publicationJournalStore: 'persistence_journal',
-  // The managed-mode stores (lane LM) are classed by the capability of the statements they replaced: while the
-  // managed_persistence hold is on they refuse exactly as that executeRaw did (store-members/managed-hold.ts).
-  gitDurabilityStore: 'raw_sql',
-  gitEffectStore: 'raw_sql',
-  topologyStore: 'raw_sql',
-  manualLinkStore: 'raw_sql',
-  refreshStore: 'raw_sql',
-  groupPublishStore: 'raw_sql',
-  runSyncStatement: 'raw_sql',
+  // The managed-mode stores (lane LM) are classed managed_persistence, the capability served on a single-host and a multi-user
+  // Rust brain: while an engine does not report it they refuse exactly as the executeRaw they replaced did (store-members/managed-hold.ts).
   persistenceUpkeepStore: 'persistence_journal',
+  gitDurabilityStore: 'managed_persistence',
+  gitEffectStore: 'managed_persistence',
+  topologyStore: 'managed_persistence',
+  refreshStore: 'managed_persistence',
+  groupPublishStore: 'managed_persistence',
+  manualLinkStore: 'managed_persistence',
+  runSyncStatement: 'managed_persistence',
   readWorktreeManifest: 'persistence_journal',
   // Writer status (engine-sql/writer-status.ts).
   readWriterDiagnosticRows: 'persistence_journal',
@@ -523,4 +535,16 @@ export const PAGES_MEMBERS = {
   readPageNameText: 'pages',
   listFrontmatterAliasNorms: 'pages',
   listRejectedDeclarationPages: 'pages',
+  // The pinned-question reads (engine-sql/question-reads.ts); the unserved ones name their stop (rust-engine/question-stops.ts).
+  listQuestionCandidatePages: 'pages',
+  listPublishedQuestionAnswers: 'pages',
+  listQuestionEvidenceFacts: 'facts',
+  listQuestionEvidenceTimeline: 'pages',
+  listQuestionEvidenceTakes: 'pages',
+  readQuestionEvidenceClock: 'pages',
+  readQuestionPageRow: 'pages',
+  listQuestionEvidenceJoin: 'pages',
+  hasNewQuestionPages: 'pages',
+  hasNewQuestionFacts: 'facts',
+  lockQuestionEvidenceRows: 'pages',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

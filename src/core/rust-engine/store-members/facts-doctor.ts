@@ -13,7 +13,7 @@
  * facts/doctor_pages.rs.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { REARMED_REASONS } from '../../facts/conversation-memo.ts';
+import { AUTHORED_REARM_SOURCES, REARMED_REASONS } from '../../facts/conversation-memo.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -40,11 +40,11 @@ export const countAtomFacts: Member<'countAtomFacts'> = (brain) =>
 export const countUnlinkedFactsByOrigin: Member<'countUnlinkedFactsByOrigin'> = (brain, opts) => {
   requireCount('countUnlinkedFactsByOrigin', 'a window', opts.windowPerSource);
   return storeCall({ member: 'countUnlinkedFactsByOrigin' }, () =>
-    brain.countUnlinkedFactsByOrigin({ ...opts, rearmedReasons: REARMED_REASONS }));
+    brain.countUnlinkedFactsByOrigin({ ...opts, rearmedReasons: REARMED_REASONS, authoredLinkSources: AUTHORED_REARM_SOURCES }));
 };
 
 export const countUnlinkedFactStats: Member<'countUnlinkedFactStats'> = (brain, opts) =>
-  storeCall({ member: 'countUnlinkedFactStats' }, () => brain.countUnlinkedFactStats({ ...opts, rearmedReasons: REARMED_REASONS }));
+  storeCall({ member: 'countUnlinkedFactStats' }, () => brain.countUnlinkedFactStats({ ...opts, rearmedReasons: REARMED_REASONS, authoredLinkSources: AUTHORED_REARM_SOURCES }));
 
 export const countFactRelinkOutcomes: Member<'countFactRelinkOutcomes'> = (brain, sourceIds) =>
   storeCall({ member: 'countFactRelinkOutcomes' }, () => brain.countFactRelinkOutcomes(sourceIds));
@@ -52,7 +52,7 @@ export const countFactRelinkOutcomes: Member<'countFactRelinkOutcomes'> = (brain
 export const listUnlinkedConversationSlugs: Member<'listUnlinkedConversationSlugs'> = (brain, opts) => {
   requireCount('listUnlinkedConversationSlugs', 'a window', opts.windowPerSource);
   return storeCall({ member: 'listUnlinkedConversationSlugs' }, () =>
-    brain.listUnlinkedConversationSlugs({ ...opts, rearmedReasons: REARMED_REASONS }));
+    brain.listUnlinkedConversationSlugs({ ...opts, rearmedReasons: REARMED_REASONS, authoredLinkSources: AUTHORED_REARM_SOURCES }));
 };
 
 export const countFactEmbeddingCoverage: Member<'countFactEmbeddingCoverage'> = (brain, opts) => {

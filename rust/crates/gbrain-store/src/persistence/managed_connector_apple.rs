@@ -1,5 +1,5 @@
 //! The Apple Contacts connector sync's statements (`runSyncStatement`, src/core/engine-sql/managed-connector-statements.ts;
-//! row 70a, the Apple Contacts kind). The sync reads its contact pages back by contact id, lists the sources a contact
+//! row 74a, the Apple Contacts kind). The sync reads its contact pages back by contact id, lists the sources a contact
 //! may match a person page in, fingerprints its person-page claims and reads the facts already on that page, and its
 //! enrich pass reads the contact cards, the person pages linked to them, those pages' facts and the Google contact pages
 //! (in-crate tests: managed_connector_apple_tests.rs). Its review, holder, pending-delete and enrich records are op

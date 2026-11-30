@@ -10,6 +10,7 @@
  * shapes, and `withConnectorSync` / `beginConnectorSync` take the unmanaged
  * path (and write the attempt checkpoint) on an empty read.
  */
+import { JOURNAL_LIMITS_SQL } from '../src/core/persistence/limits.ts';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -18,7 +19,6 @@ import type { SqlEngine } from '../src/core/persistence/model.ts';
 import { managedPersistenceEnabled, readManagedMode, readPersistenceBrain } from '../src/core/persistence/ownership.ts';
 import { inspectPersistenceBrain } from '../src/core/persistence/managed-mode.ts';
 import { readWriterDiagnostics } from '../src/core/persistence/diagnostics.ts';
-import { JOURNAL_LIMITS_SQL } from '../src/core/persistence/limits.ts';
 import { assertUnmanagedCanonicalWriter } from '../src/core/persistence/maintenance.ts';
 import { beginConnectorSync, withConnectorSync } from '../src/core/persistence/connector-sync.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
@@ -113,7 +113,7 @@ describe('connector entry paths on an impossible read', () => {
     const statements: string[] = [];
     const adminState = (brain: unknown) => async () => JSON.stringify({ brain, sources: null, worktrees: null, embedding_leases: null });
     const freshBrain = { id: 'rust-brain-id', enabled: false, mode_epoch: 1, skill_bundles_enabled: false, writer_protocol_floor: 1 };
-    const rust = { kind: 'rust', readWriterAdminState: adminState(freshBrain),
+    const rust = { kind: 'rust', capabilities: new Set(['serialized_transactions']), readWriterAdminState: adminState(freshBrain),
       readManagedModeRows: async () => [{ enabled: false }],
       executeRaw: async (text: string) => { statements.push(text); throw new Error('a Rust brain has no SQL'); } } as unknown as SqlEngine;
     const expected = { ...sql, brain_id: 'rust-brain-id' };

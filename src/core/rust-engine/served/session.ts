@@ -25,6 +25,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import type { BrainEngine } from '../../engine.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
+import { parseMemberClaim } from '../../member-claim.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { ENGINE_ROOT } from '../../engine-root.ts';
 import { noteSchemaVersion } from '../../migrate-pending.ts';
@@ -35,7 +36,7 @@ import {
 import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES, OWNER_IPC_REMOTE_TXN_SETTINGS, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 import { OWNER_RUN_OPERATION } from '../owner-ipc/whole-op.ts';
 import { frameAccessWire } from '../owner-ipc/frame-access.ts';
-import { remoteWholeOperationCall } from './remote-whole-ops.ts';
+import { remoteWholeOperationCall, replayableWholeCall } from './remote-whole-ops.ts';
 import { LOCAL_OWNER, RECHECK_MS, authenticateToken, effectiveRemote, recheckToken, type AuthenticatedPrincipal, type VerifyDeps } from './auth.ts';
 import {
   servedAdminPath, servedAuthRefused, servedPositionNotReached, servedPositionRefused, servedProtocol, servedReqConflict,
@@ -346,7 +347,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     if (frame.txn !== undefined) {
       const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined;
       void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn),
-        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined });
+        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim: parseMemberClaim(frame.claim) });
       return;
     }
     // Request ids (decision 6).
@@ -355,15 +356,13 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     if (req !== undefined && caps.has('request_ids')) {
       if (typeof req !== 'string' || !REQUEST_ID.test(req)) { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=req')); return; }
       const journaled = kind === 'fn' && member === OWNER_RUN_OPERATION && Array.isArray(args) && typeof args[0] === 'string' && JOURNALED_OPERATIONS.has(args[0]);
-      if (journaled && Array.isArray(args) && args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) && (args[1] as Record<string, Wire>).request_id === undefined) {
-        // The journal's request id is the wire's: a retry after a restart is answered by the journal's own receipt.
-        args = [args[0]!, { ...(args[1] as Record<string, Wire>), request_id: req }, ...(args as Wire[]).slice(2)];
-      }
-      // Replay is bound to everything that shapes the answer: the call, its arguments, the caller access record, the
-      // remote mark and the engine scope (review G4).
-      const ph = createHash('sha256').update(`${kind}\u0000${member}\u0000`).update(JSON.stringify(args))
-        .update(`\u0000${JSON.stringify(access ?? null)}\u0000${remote}\u0000${JSON.stringify(frame.scope ?? null)}`).digest('hex');
-      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, ownerMemberOnlyReads(member) || journaled);
+      if (journaled) args = withJournalRequestId(args, req);
+      const ph = replayHash(kind, member, args, access, remote, frame);
+      // A retry with no record runs again only when that cannot write twice: a member-only read, a journaled operation
+      // (its receipt answers), or a whole read with no write of its own (remote-whole-ops.ts replayableWholeRead).
+      const rerunnable = ownerMemberOnlyReads(member) || journaled
+        || (frame.retry === true && await replayableWholeCall(kind, member, args));
+      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, rerunnable);
       if (entry.kind === 'conflict') { replyDirect(id, member, servedReqConflict(member, req)); return; }
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
@@ -494,11 +493,28 @@ function ownerFloor(principal: AuthenticatedPrincipal): boolean {
     && (principal as { record?: unknown }).record === undefined;
 }
 
+/** The journal's request id is the wire's: a retry after a restart is answered by the journal's own receipt. */
+function withJournalRequestId(args: Wire, req: string): Wire {
+  if (!Array.isArray(args) || !args[1] || typeof args[1] !== 'object' || Array.isArray(args[1])
+    || (args[1] as Record<string, Wire>).request_id !== undefined) return args;
+  return [args[0]!, { ...(args[1] as Record<string, Wire>), request_id: req }, ...(args as Wire[]).slice(2)];
+}
+
 /**
- * The refusal for a remote caller's frame, or null when it may cross: a typed read of the remote list, the one side write,
- * or a whole operation of the closed list (served/remote-whole-ops.ts) from the owner's floor (until A1 lifts, any other
- * principal's remote whole operation is refused before anything runs). A setting of the caller's own transaction
- * (OWNER_IPC_REMOTE_TXN_SETTINGS) crosses only inside a transaction the caller holds (`inTxn`).
+ * Replay is bound to everything that shapes the answer: the call, its arguments, the caller access record, the remote
+ * mark, the engine scope (review G4) and the member claim.
+ */
+function replayHash(kind: string, member: string, args: Wire, access: Wire | undefined, remote: boolean, frame: Record<string, unknown>): string {
+  return createHash('sha256').update(`${kind}\u0000${member}\u0000`).update(JSON.stringify(args))
+    .update(`\u0000${JSON.stringify(access ?? null)}\u0000${remote}\u0000${JSON.stringify(frame.scope ?? null)}\u0000${JSON.stringify(frame.claim ?? null)}`).digest('hex');
+}
+
+/**
+ * The refusal for a remote caller's frame, or null when it may cross: a typed read of the remote list, a side write of
+ * OWNER_IPC_REMOTE_SIDE_WRITES, or a whole operation of the closed list (served/remote-whole-ops.ts) from the owner's
+ * floor (until A1 lifts, any other principal's remote whole operation is refused before anything runs). A setting of
+ * the caller's own transaction (OWNER_IPC_REMOTE_TXN_SETTINGS) crosses only inside a transaction the caller holds
+ * (`inTxn`).
  */
 function remoteCallRefusal(kind: 'call' | 'fn', member: string, args: unknown, principal: AuthenticatedPrincipal, inTxn: boolean): Error | null {
   if (remoteWholeOperationCall(kind, member, args)) {

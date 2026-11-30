@@ -1,5 +1,5 @@
 /**
- * Engine parity: a managed GitHub connector sync end to end (row 70, slice S6), on every engine arm (PGLite always;
+ * Engine parity: a managed GitHub connector sync end to end (row 74, slice S6), on every engine arm (PGLite always;
  * Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1, managed with GBRAIN_TEST_RUST_MANAGED=1,
  * multi-user with GBRAIN_TEST_RUST_MU_ARM=env|config).
  *
@@ -10,7 +10,7 @@
  *    writes, and the connector checkpoint are the same as on PGLite. The forced `write_conflict` rerun of the retry
  *    approval is connector-retry-rerun.test.ts.
  *  - Regression: on a managed Rust brain the sync refused `engine_capability_missing` (raw_sql) before it fetched
- *    anything (row 70 in docs/designs/RUST_ENGINE.md), because each connector step sent raw SQL.
+ *    anything (row 74 in docs/designs/RUST_ENGINE.md), because each connector step sent raw SQL.
  *  - Why existing coverage misses it: connector-statements-on-rust.test.ts runs each named statement alone, and
  *    connector-retry-rerun.test.ts covers the retry approval only; no case ran whole syncs and compared what they left.
  *  - Seam: a scripted GitHub API (test/helpers/connector-fixture.ts) with one issue whose body the case changes. Real

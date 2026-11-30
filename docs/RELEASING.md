@@ -1112,9 +1112,13 @@ Invariants:
 
 - **Asset names are a contract.** The build matrix's `artifact:` names must
   equal what `expectedAssetName()` in `src/core/binary-self-update.ts`
-  returns (`gbrain-darwin-arm64`, `gbrain-linux-x64` today). Adding a
-  platform means updating BOTH plus the version job's completeness check;
-  `test/release-workflow.test.ts` pins all of it.
+  returns (`gbrain-darwin-arm64`, `gbrain-linux-x64` today). Each binary
+  also ships as `<name>.tar.xz` (one entry, `gbrain`, byte-identical to the
+  raw file) with its own build attestation; `scripts/install.sh` and binary
+  self-update download the archive first and fall back to the raw file.
+  Adding a platform means updating BOTH plus the version job's completeness
+  check (which lists the archives too); `test/release-workflow.test.ts` pins
+  all of it.
 - **Idempotent + self-repairing.** The version job skips when a release for
   `v<VERSION>` already exists with all expected assets (a subset check: an
   extra asset, such as `gbrain-eval-gates.pin.json`, which
@@ -1153,9 +1157,10 @@ Fix waves built from outside PR lists ended on 2026-11-01. Each outside PR is
 now triaged when it arrives, under the rules contributors see in
 [CONTRIBUTING.md](../CONTRIBUTING.md#how-an-outside-pull-request-is-handled):
 documentation people read may be merged as it is after a text read of every
-link, command and install step; a small, plainly correct fix (under about 40
-lines, not counting tests) is rebuilt on current master with credit, at most one
-small PR a day; anything else is read as a report and rebuilt only when it has
+link, command and install step; a small, plainly correct fix in an open area
+(about 40 lines or fewer, not counting tests) gets the `small-fix` label and
+goes into the daily small-fix batch with credit, with a target of landing
+within 48 hours of the label; anything else is read as a report and rebuilt only when it has
 proof and matters. Outside code is never checked out, run or merged. A rebuild
 PR lists the outside PR on a `Supersedes #N` line so the
 [closeout](#fix-wave-closeout) closes it with a link. The steps below are the
@@ -1169,10 +1174,11 @@ older batch procedure; steps 4 to 7 still apply to any rebuild PR.
    read the diff, understand the fix, and write it yourself if needed.
 4. **Test the wave** — verify with `bun test && bun run test:e2e` (full E2E lifecycle).
    Every fix in the wave must have test coverage. Run
-   `bun run audit:contributors <base>..<collector-head> --prs <manifest>` to re-prove,
-   per merged change and per open PR (trial-merged), that its tests fail with its product
-   hunks reversed; the tool pins the PR heads into `prs.pinned.json` so a rerun tests the
-   same code, and its Markdown table keeps mechanical results apart from your verdicts
+   `bun run audit:contributors <base>..<collector-head>` over the collector branch's
+   own, already-read commits to re-prove, per merged change, that its tests fail with its
+   product hunks reversed. Never pass `--prs` with open outside PR heads: it trial-merges
+   those heads and runs their tests, and outside code is never run. Its Markdown table
+   keeps mechanical results apart from your verdicts
    (see [Contributor audit](TESTING.md#contributor-audit)). Paste the table into the wave
    PR body.
 5. **Security review** — run `bun run wave-security-scan <base>..<collector-head>` over the

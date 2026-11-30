@@ -31,7 +31,7 @@
  * readMentionGenerations, readMentionPageRevisions, readPageRevisionForShare,
  * readLiveStoredBody, readNoopEmbeddingCandidates, readOAuthClientWriteGrant, readPairFactRow, readReplacementTarget,
  * readSourceMembership, readSourceState, readWorktreeAdmission, readWriterAdminState, selectClaimableEffect, selectClaimableLaneHead (lane LM: the lane-head select, FOR UPDATE SKIP LOCKED),
- * selectClaimableWrite, listSecretHoldingPages (the batch 6c secret store), the credential, source and shared-skill row-lock reads the batch 10 lanes added
+ * selectClaimableWrite, listExpiredPages (master's FOR UPDATE read of the expired tombstones), listSecretHoldingPages (the batch 6c secret store), the credential, source and shared-skill row-lock reads the batch 10 lanes added
  * (the list below), and lockEffectRow.
  *
  * A constant that maps names to statements (`CREDENTIAL_SQL = { token_list: '...', client_token_ttl: '...' }`) is read per
@@ -58,6 +58,8 @@ const LOCK_ONLY_READS: readonly string[] = [
   'selectClaimableWrite', 'selectClaimableLaneHead',
   // Added with the batch 6c secret store (it row-locks the pages it reads, FOR SHARE, and changes no row):
   'listSecretHoldingPages',
+  // Added with master's purge fix: the expired-tombstone read is FOR UPDATE (EXPIRED_PAGES_SQL), so a page restored and deleted again waits:
+  'listExpiredPages',
   // Added when the batch 10 lanes merged (credential, source and shared-skill reads that lock the row they read):
   'lockActiveAccessTokens', 'lockAllSourceRows', 'lockLegacyAccessTokens', 'lockSharedSkillBrainId', 'readAccessTokenMemberGrant', 'readAccessTokenReceiptGrant', 'readCredentialBindingForUpdate', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readOAuthClientReceiptGrant', 'readOauthClientForUpdate', 'readOauthCodeForUpdate', 'readOauthRefreshTokenForUpdate', 'readScopeSourceConfigs', 'readSharedSkillDeliveryBatch', 'readSharedSkillMember', 'readSharedSkillPolicyRow', 'readSourceArchivedForShare',
   // Ours (the page purge port):
@@ -111,6 +113,13 @@ const SQL_WRITE = new RegExp(
   '\\b(INSERT\\s+INTO|UPDATE\\b[^;`]{0,160}?\\bSET|DELETE\\s+FROM|TRUNCATE\\s|nextval\\s*\\(|MERGE\\s+INTO|ON\\s+CONFLICT|'
   + 'CREATE\\s+(?:TABLE|INDEX)|ALTER\\s+(?:TABLE|INDEX)|DROP\\s+(?:TABLE|INDEX|FUNCTION)|REFRESH\\s+MATERIALIZED|VACUUM|REINDEX|'
   + 'CREATE\\s+OR\\s+REPLACE|COPY\\s+\\w+\\s+FROM)', 'i');
+/**
+ * The literal with every whole-line SQL comment (`--` first on its line) blanked to spaces, so offsets and lines stay put:
+ * a comment is not a statement (master's contextual-coverage count says "a reindex DB fallback" in one).
+ */
+function sqlCode(text: string): string {
+  return text.replace(/^([ \t]*)--[^\n]*/gm, (line, indent: string) => indent + ' '.repeat(line.length - indent.length));
+}
 const SQL_LOCK = /\bFOR\s+(?:NO\s+KEY\s+)?(?:UPDATE|SHARE)\b|pg_(?:try_)?advisory\w*lock\w*/i;
 
 interface Literal { file: string; line: number; text: string }
@@ -229,7 +238,7 @@ function scanSql(ix: SqlIndex, member: string): { writes: Hit[]; locks: Hit[]; r
   const scan = (lits: Literal[], chain: string[]) => {
     for (const l of lits) {
       for (const [re, into] of [[SQL_WRITE, writes], [SQL_LOCK, locks]] as const) {
-        const m = re.exec(l.text);
+        const m = re.exec(sqlCode(l.text));
         if (m) into.push({ member, sql: m[0].replace(/\s+/g, ' '), at: `${l.file}:${l.line + lineAt(l.text, m.index) - 1}`, chain });
       }
     }
@@ -442,6 +451,8 @@ function buildStoreDecls(): Map<string, Decl[]> {
       const isBrain = (e: ts.Expression) => (ts.isIdentifier(e) && (e.text === 'brain' || e.text === '_brain'))
         || (ts.isPropertyAccessExpression(e) && e.name.text === 'brain');
       const walk = (n: ts.Node): void => {
+        // `assertStoreSerializedTransactions(brain, site)` only reads a getter of the handle (no store call, no write).
+        if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'assertStoreSerializedTransactions') return;
         if (ts.isCallExpression(n)) {
           const e = n.expression;
           if (ts.isIdentifier(e)) d.calls.add(e.text);
@@ -629,6 +640,12 @@ describe('every member listed as an owner-socket read runs no write', () => {
     }).sort();
     expect(lockOnly).toEqual([...LOCK_ONLY_READS].sort());
   }, 120_000);
+
+  test('a whole-line SQL comment is not a statement, and a statement line still counts', () => {
+    expect(SQL_WRITE.test(sqlCode('SELECT 1\n  -- a reindex DB fallback can clear it\nFROM t'))).toBe(false);
+    expect(SQL_WRITE.test(sqlCode('SELECT 1; -- note\nREINDEX TABLE t'))).toBe(true);
+    expect(sqlCode('a\n  -- b\nc')).toBe('a\n      \nc');
+  });
 
   test('the allow-list names only listed reads and gives a reason for each', () => {
     for (const [member, reason] of Object.entries(UNRESOLVED_OK)) {

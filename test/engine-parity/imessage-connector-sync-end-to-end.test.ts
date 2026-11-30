@@ -1,5 +1,5 @@
 /**
- * Engine parity: a managed iMessage connector sync end to end (row 70a, the imessage kind), on every engine arm
+ * Engine parity: a managed iMessage connector sync end to end (row 74a, the imessage kind), on every engine arm
  * (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1, managed with
  * GBRAIN_TEST_RUST_MANAGED=1, multi-user with GBRAIN_TEST_RUST_MU_ARM=env|config).
  *
@@ -17,9 +17,9 @@
  *    connector state, the connector checkpoint and the fact extractions the publications queued are the same as on
  *    PGLite.
  *  - Regression: on a managed Rust brain the sync refused `engine_capability_missing` (raw_sql) before it asked the
- *    helper for anything (row 70a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
+ *    helper for anything (row 74a in docs/designs/RUST_ENGINE.md, persistence/connector-kind-stop.ts).
  *  - Why existing coverage misses it: imessage-source.test.ts and imessage-owned-folder.test.ts run unmanaged syncs on
- *    PGLite and Postgres only; the per-kind refusal pin (retired with row 70a) pinned the refusal, not a sync.
+ *    PGLite and Postgres only; the per-kind refusal pin (retired with row 74a) pinned the refusal, not a sync.
  *  - Seam: the GBrain Helper transport (test/helpers/imessage-helper-fixture.ts over a mutable synthetic Mac). Real
  *    engines, real managed mode, the real write consumer.
  *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the arm check reads the owner behind it

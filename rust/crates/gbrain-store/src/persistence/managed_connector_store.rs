@@ -1,5 +1,5 @@
 //! The managed connector sync's statements (`runSyncStatement`, `src/core/engine-sql/managed-connector-statements.ts`;
-//! row 70): the source row and lease reads a connector sync starts with, the page-purge probe, the managed-connector
+//! row 74): the source row and lease reads a connector sync starts with, the page-purge probe, the managed-connector
 //! checkpoint and retry-pointer rows of the run's keys, the pending ledger's request read, the connector state row and its
 //! lease-guarded upsert, and the strict-source probe of git-door.ts. Slice 2 adds the sweep's reads: the retry blocker, the
 //! retained publication, the outstanding receipts by row id, the withdrawal mirror probe and the releasable held receipts
@@ -392,7 +392,7 @@ pub(super) fn read(
                     .collect(),
             )
         }
-        // Row 70a, the API connector kinds: the source row with its incarnation as text (`incarnation::text`; the store
+        // Row 74a, the API connector kinds: the source row with its incarnation as text (`incarnation::text`; the store
         // keeps it as text already).
         "connector_source_text_row" => match read_source(read, &text(p, 0)?)? {
             Some(s) => rows(vec![json!({
@@ -428,7 +428,7 @@ pub(super) fn read(
             text(p, 0)?;
             rows(vec![])
         }
-        // Row 70a, the Google kind (managed_connector_google.rs).
+        // Row 74a, the Google kind (managed_connector_google.rs).
         _ => return super::managed_connector_google::read(read, env, name, p),
     }))
 }

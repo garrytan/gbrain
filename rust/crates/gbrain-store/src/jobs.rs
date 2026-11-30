@@ -52,7 +52,7 @@
 //! Postgres transaction reads one `now()`. A millisecond duration becomes `round(ms * 1000)` µs.
 //!
 //! Two claims never take the same `waiting` row, which is what `FOR UPDATE SKIP LOCKED` gives the
-//! SQL engines. With one writer, the write transaction is the lock. With concurrent writes on, a
+//! SQL engines. While explicit transactions hold the writer (`serialized_transactions`), the write transaction is the lock. With concurrent writes on, a
 //! claim reads the claim index up to the row it takes; when another claim, completion or
 //! submission commits a change to that part of the index first, the claim conflicts and runs
 //! again on the new state, so it takes the next job. `FOR KEY SHARE` on a lease (the fence) has
@@ -96,6 +96,7 @@ pub(crate) mod wake;
 
 pub(crate) use access_tokens::bind_token_member;
 pub use access_tokens::{TokenGrantColumns, TokenInsert};
+pub(crate) use access_tokens::{TokenRecord, remove_token, seed_token, token_hash_holder};
 pub use attachments::AttachmentInput;
 pub(crate) use attachments::purge_probe_attachment_rows;
 pub use checks::{
@@ -110,6 +111,7 @@ pub(crate) use inbox::purge_probe_inbox_rows;
 pub use insight::InsightSpec;
 use mutations::add_token;
 pub use mutations::{DelayOpts, TokenDelta};
+pub(crate) use oauth_clients::dangling_clients_in as dangling_oauth_clients_in;
 pub(crate) use oauth_clients::remove_source_rows as remove_oauth_source_rows;
 pub(crate) use oauth_clients::source_client_in as source_oauth_client_in;
 pub use oauth_clients::{ClientInsert, ClientPatch, ClientPatchGuard};
@@ -2048,19 +2050,22 @@ impl Store {
             .collect())
     }
 
-    /// `assertCycleLease`: the lease is held under this token and unexpired.
+    /// `assertCycleLease`: the lease is held under this token and unexpired. The fence's `FOR KEY SHARE` is skipped while
+    /// explicit transactions hold the writer (`serialized_transactions`), which this fn asserts.
     pub fn assert_cycle_lease(&self, lock_id: &str, acquisition_token: &str) -> Result<bool> {
         self.assert_cycle_lease_fenced(lock_id, acquisition_token, None)
     }
 
     /// `assert_cycle_lease` under the caller's host fence: the host's lease must be held, and when the lock is held
     /// under this token it must have been taken under this fence's epoch (`lease_lost` otherwise).
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `assert_cycle_lease_refuses_when_the_lock_is_retaken`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn assert_cycle_lease_fenced(
         &self,
         lock_id: &str,
         acquisition_token: &str,
         fence: Option<&LeaseToken>,
     ) -> Result<bool> {
+        self.assert_serialized_transactions("assertCycleLease")?;
         uuid_arg("assertCycleLease", acquisition_token)?;
         let now = self.lease_clock();
         let read = self.read()?;

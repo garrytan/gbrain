@@ -1,5 +1,7 @@
 # Multi-user prior art for the Rust engine
 
+> This record is not yet refreshed. It describes gbrain as of 2026-11-16 (master `8bbfd0b5e8`), not current master `d97ddd139c`.
+
 Research record, 2026-11-16 (America/Los_Angeles). Read-only research: no code changed.
 This page answers two questions from the maintainer for the Rust engine plan
 (`docs/designs/RUST_ENGINE.md`, PR #9593):

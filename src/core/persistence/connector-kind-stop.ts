@@ -1,5 +1,5 @@
 /**
- * The managed connector kinds a Rust brain syncs (docs/designs/RUST_ENGINE.md row 70a, closed). A managed sync of a
+ * The managed connector kinds a Rust brain syncs (docs/designs/RUST_ENGINE.md row 74a, closed). A managed sync of a
  * served kind runs on a Rust brain: its statements are named (engine-sql/managed-connector-statements.ts) or typed, and
  * the Rust store answers them. Every kind is served today, so the stop refuses nothing. It stays as the gate for a kind
  * added later: until that kind's statements are named, its sync could send raw SQL at sites reached only after it asks
@@ -12,8 +12,8 @@ import type { BrainEngine } from '../engine.ts';
 import { CONNECTOR_SOURCE_KINDS, type ConnectorKind } from './connector-kinds.ts';
 import { capabilityMissing, type KnownStop } from '../rust-engine/errors.ts';
 
-/** Who lifts the stop and when (row 70a in RUST_ENGINE.md, MANAGED_RUST_LOSSES in engine-swap/plan.ts). */
-export const MANAGED_CONNECTOR_KIND_STOP: KnownStop = { owner: 'lane LM (row 70a)', due: '2026-12-18' };
+/** Who lifts the stop and when (row 74a in RUST_ENGINE.md, MANAGED_RUST_LOSSES in engine-swap/plan.ts). */
+export const MANAGED_CONNECTOR_KIND_STOP: KnownStop = { owner: 'lane LM (row 74a)', due: '2026-12-18' };
 
 /** The kinds a managed sync serves on a Rust brain. */
 export const RUST_MANAGED_CONNECTOR_KINDS: ReadonlySet<ConnectorKind> = new Set<ConnectorKind>(['github', 'meetings', 'slack', 'imessage', 'google', 'apple-contacts']);

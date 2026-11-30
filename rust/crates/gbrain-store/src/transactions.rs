@@ -103,6 +103,12 @@ impl TransactionClock {
             inner,
         }
     }
+
+    /// A clock whose transaction started at `started_us` (read when the transaction registered as
+    /// an open write, `open_writes.rs`).
+    pub(crate) fn starting_at(inner: Arc<dyn Env>, started_us: i64) -> Self {
+        TransactionClock { started_us, inner }
+    }
 }
 
 impl Env for TransactionClock {
@@ -560,6 +566,9 @@ pub struct OpenTransaction {
     doomed: Mutex<Option<StoreError>>,
     #[allow(dead_code)] // lane L2 stamps it on the write journal
     origin: Option<WriteOrigin>,
+    /// Multi-user mode: the transaction's start, registered as an open write until it ends, so the
+    /// cycle's listing instant stays before it (`open_writes.rs`, `cycle_window.rs`).
+    pub(crate) registration: crate::open_writes::Registration,
     /// The primary fence of the store it began on (`primary.rs`): judged again at its commit, and carried by the
     /// id-sequence write of a refusal or a rollback.
     fencer: crate::primary::Fencer,
@@ -574,6 +583,7 @@ impl Drop for OpenTransaction {
         if self.optimistic {
             self.flights.release_all(self.owner);
         }
+        self.registration.release();
     }
 }
 
@@ -644,6 +654,23 @@ fn counter_value(key: &[u8], value: &[u8]) -> Option<u64> {
 
 fn in_range(key: &[u8], start: &[u8], end: &[u8]) -> bool {
     key >= start && key < end
+}
+
+/// The counters an end without a commit writes forward: each counter's highest value, and each
+/// sequence's highest allocation unless its ids went back (`given_back`).
+fn forward_counters(
+    mut counters: BTreeMap<Vec<u8>, u64>,
+    allocated: BTreeMap<Vec<u8>, u64>,
+    given_back: &BTreeSet<Vec<u8>>,
+) -> BTreeMap<Vec<u8>, u64> {
+    for (key, value) in allocated {
+        if given_back.contains(&key) {
+            continue;
+        }
+        let seen = counters.entry(key).or_insert(value);
+        *seen = (*seen).max(value);
+    }
+    counters
 }
 
 /// Raises every listed id sequence in a write of its own that holds only `raise_counter`
@@ -982,12 +1009,11 @@ impl State {
     /// The counters and sequences to write forward when the transaction ends without a commit,
     /// taken out of the state.
     fn take_counters(&mut self) -> BTreeMap<Vec<u8>, u64> {
-        let mut counters = std::mem::take(&mut self.counters);
-        for (key, value) in std::mem::take(&mut self.allocated) {
-            let seen = counters.entry(key).or_insert(value);
-            *seen = (*seen).max(value);
-        }
-        counters
+        forward_counters(
+            std::mem::take(&mut self.counters),
+            std::mem::take(&mut self.allocated),
+            &BTreeSet::new(),
+        )
     }
 
     /// Ends the transaction without keeping its writes. Serialized: with no sequence to write
@@ -1390,6 +1416,13 @@ impl Store {
             self.kv.begin_write_exclusive()?
         };
         let owner = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
+        // Multi-user mode: the start is read under the open-write registry's lock and kept for the
+        // transaction's clock (`bound_to`). With the mode off the clock starts as before.
+        let registration = if self.multiuser() {
+            crate::open_writes::Registration::open(&self.open_writes, &*self.env)
+        } else {
+            crate::open_writes::Registration::none()
+        };
         let tx = Arc::new(OpenTransaction {
             state: Mutex::new(State {
                 base: Some(base),
@@ -1415,6 +1448,7 @@ impl Store {
             flights: self.flights.clone(),
             doomed: Mutex::new(None),
             origin: options.origin,
+            registration,
             fencer: self.fencer(),
         });
         Ok(self.bound_to(tx))
@@ -1527,7 +1561,8 @@ impl Store {
     /// transaction, or one past its deadline when this runs, commits nothing; once the write is
     /// handed to the pipeline, the pipeline's answer is the result. Every end without a commit
     /// raises the transaction's id sequences (`raise_forward`) before its single-flight keys are
-    /// given back.
+    /// given back, except a sequence whose ids went back because the pipeline refused the commit
+    /// with `write_conflict` (`occ_kv.rs`, "Id sequences").
     pub fn commit_transaction(&self) -> Result<u64> {
         self.commit_transaction_at().map(|p| p.sequence)
     }
@@ -1556,6 +1591,8 @@ impl Store {
     /// The commit itself (`Transaction::commit`, and `commit_transaction_at` after its check).
     pub(crate) fn commit_owned_at(&self) -> Result<CommitPosition> {
         let tx = self.transaction()?;
+        // The open-write registration ends with the call, after the commit (or its refusal).
+        let _registered = tx.registration.release_at_exit();
         let _exclusive = lock(&tx.exclusive);
         let mut state = lock(&tx.state);
         state.base()?;
@@ -1643,12 +1680,18 @@ impl Store {
             }
         };
         after_commit_fence();
-        let base = state.base.take().ok_or_else(closed)?;
+        let mut base = state.base.take().ok_or_else(closed)?;
         state.root_locks.clear();
         state.undo.clear();
-        let counters = state.take_counters();
+        // Kept apart until the outcome is known: a conflict gives allocated ids back, and only those
+        // that did not go back are written forward with the direct counters (`forward_counters`).
+        let direct = std::mem::take(&mut state.counters);
+        let allocated = std::mem::take(&mut state.allocated);
         let meta = with_commit_fence(std::mem::take(&mut state.meta), fence);
         drop(state);
+        // Taken out so the base gives nothing back by itself: a refused commit gives them back
+        // here, before what did not go back is written forward.
+        let ranges = base.take_id_ranges();
         let outcome = if tx.opened_read_only {
             // The sequence it read at, not a later commit's.
             let seen = base.snapshot_sequence();
@@ -1656,18 +1699,27 @@ impl Store {
             seen.map_or_else(|| tx.kv.version(), Ok)
                 .map(CommitPosition::end_of)
         } else {
-            let mut base = base;
             if !meta.is_empty() {
                 base.set_commit_meta(meta);
             }
             base.commit_position()
         };
         // A definite refusal (a conflict, a record the pipeline could not apply) wrote nothing: its
-        // ids are written forward. A store failure may or may not be on disk and stops the
-        // pipeline, so nothing more is written then.
+        // ids are written forward, except those a conflict gave back. A store failure may or may
+        // not be on disk and stops the pipeline, so nothing more is written then.
         let cleanup = match &outcome {
             Err(error) if error.code != crate::error::STORE_IO => {
-                raise_forward(&tx.kv, counters, &tx.fencer)
+                // Only the pipeline's conflict refusal gives ids back (`occ_kv.rs`, "Id sequences").
+                let given_back = if error.code == WRITE_CONFLICT && !ranges.is_empty() {
+                    tx.kv.give_back_ids(&ranges)
+                } else {
+                    BTreeSet::new()
+                };
+                raise_forward(
+                    &tx.kv,
+                    forward_counters(direct, allocated, &given_back),
+                    &tx.fencer,
+                )
             }
             _ => Ok(()),
         };
@@ -1708,6 +1760,7 @@ impl Store {
     /// The rollback itself (`Transaction::rollback`, and `rollback_transaction` after its check).
     pub(crate) fn rollback_owned(&self) -> Result<()> {
         let tx = self.transaction()?;
+        let _registered = tx.registration.release_at_exit();
         let _exclusive = lock(&tx.exclusive);
         let ended = {
             let mut state = lock(&tx.state);
@@ -1730,7 +1783,9 @@ impl Store {
     /// <id>`). The keys are held by the innermost savepoint (or the transaction) until it ends.
     /// An optimistic transaction also takes them in the single-flight table first (see the module
     /// docs). Returns every key the transaction holds, sorted.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (single flight, `page_keys_are_held_single_flight_so_a_slug_is_created_once`): the keys are held in the brain's single-flight table until the transaction ends.
     pub fn hold_page_keys(&self, keys: &[PageKeyHint], hinted: bool) -> Result<Vec<HeldKey>> {
+        self.assert_serialized_transactions("holdPageKeys")?;
         let tx = self.transaction()?;
         let _exclusive = lock(&tx.exclusive);
         let mut ordered: Vec<&PageKeyHint> = keys.iter().collect();
@@ -1883,6 +1938,9 @@ impl KvRead for StateRead<'_> {
 
 #[cfg(test)]
 mod optimistic_tests;
+
+#[cfg(test)]
+mod id_give_back_tests;
 
 #[cfg(test)]
 mod fairness_tests;
