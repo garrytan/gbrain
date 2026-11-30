@@ -185,8 +185,10 @@ describe('engine parity: put_page to an unbound source, database-only', () => {
  * slug; the put links `[[notes/old]]` while that new page is renamed to `notes/second` between the two reads. The
  * alias rows are read again after the live-page read: they moved, so the pair is read once more and the link goes to
  * `notes/second`, the page that held the slug. Before the re-read the stale alias row and the fresh live set
- * combined into a link to `notes/first`, a page the note never named. The rename's alias row is seeded per arm as in
- * the case below (Rust records it; the SQL arms take a fixture row).
+ * combined into a link to `notes/first`, a page the note never named. Two renames on two reads are read again until
+ * the pair agrees (up to ALIAS_READS reads), so the link goes to the page's final slug; aliases that never settle
+ * refuse the write (test/link-preparation-alias-race.test.ts). The rename's alias row is seeded per arm as in the
+ * case below (Rust records it; the SQL arms take a fixture row).
  */
 describe('engine parity: put_page link targets through slug aliases under a rename', () => {
   parityTest('a rename between the alias read and the live-page read links the renamed page, never the alias\'s former target', {
@@ -228,14 +230,14 @@ describe('engine parity: put_page link targets through slug aliases under a rena
       };
       // One rename: the alias rows moved, the pair is read once more and agrees, the link goes to the renamed page.
       const once = await putDuring('notes/origin', [['notes/old', 'notes/second']]);
-      // A rename on each read: the rows moved twice, so no alias is followed and the link is stored as written
-      // (notes/old is no live page, so no edge): stale, never notes/first or another wrong page.
+      // A rename on each of two reads: the rows moved twice, the third read agrees, and the link goes to the page's
+      // final slug notes/fourth, never notes/first or another wrong page.
       statuses.push(await put('notes/old', 'Another new page under the old slug.'));
       const twice = await putDuring('notes/origin-two', [['notes/old', 'notes/third'], ['notes/third', 'notes/fourth']]);
       expect({ statuses, once, twice }).toEqual({
         statuses: Array(5).fill('created_or_updated'),
         once: { left: 0, linked: ['notes/second'] },
-        twice: { left: 0, linked: [] },
+        twice: { left: 0, linked: ['notes/fourth'] },
       });
       return { once, twice };
     } finally {

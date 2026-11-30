@@ -24,6 +24,16 @@ const raced = (error: unknown): null => {
   throw error;
 };
 
+/** The slug aliases a page links through kept moving on every read during preparation: nothing was written; retry the write. */
+export class SlugAliasesRaced extends Error {
+  constructor(sourceId: string) {
+    super(`The slug aliases of source ${sourceId} changed on every read during link preparation, so nothing was written; retry the write.`);
+    this.name = 'SlugAliasesRaced';
+  }
+}
+
+const ALIAS_READS = 4;
+
 /**
  * The targets that name an old slug of a renamed page, mapped to the page's current slug: a `slug_aliases` row of the
  * source whose alias is not itself a live page of the source and whose canonical slug is. Two typed reads, so every
@@ -31,7 +41,9 @@ const raced = (error: unknown): null => {
  * source (listLinkEndpointPages, whose rows for other sources are dropped). A brain without the alias table has none.
  * The two reads are not one snapshot: a rename between them pairs an old alias row with the new live set and would
  * link the wrong page. So the alias rows are read again after the live-page read; when they moved the pair is read
- * once more, and when they moved again no alias is followed (the targets link as written: stale, never wrong).
+ * again, up to ALIAS_READS times. When they still move, preparation refuses with SlugAliasesRaced and writes nothing;
+ * a retry of the write reads the aliases again. Dropping the aliases instead would link every aliased target as written
+ * (a slug no page holds), and the replacement would delete a stable alias's existing link.
  */
 async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: string[]): Promise<Map<string, string>> {
   if (!targets.length) return new Map();
@@ -47,7 +59,7 @@ async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: s
     if (isMissingSchemaObject(error, 'table', 'slug_aliases')) return new Map();
     throw error;
   }
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < ALIAS_READS; attempt++) {
     if (!hits.length) return new Map();
     const slugs = [...new Set(hits.flatMap(row => [row.alias_slug, row.canonical_slug]))];
     const live = new Set((await engine.listLinkEndpointPages(sourceId, slugs, [])).filter(page => page.source_id === sourceId).map(page => page.slug));
@@ -57,7 +69,7 @@ async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: s
     }
     hits = again;
   }
-  return new Map();
+  throw new SlugAliasesRaced(sourceId);
 }
 
 interface SourceSlugIndex { count: number; hash: bigint; maxId: number; index: Map<string, string[]> }
