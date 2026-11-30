@@ -26,7 +26,7 @@ import { runEngineShadow } from '../src/commands/engine-shadow.ts';
 import { validateCommandFlags } from '../src/cli/flag-validation.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown } from '../src/shadow/report.ts';
 import {
-  parseSeedBudgetMs, readSeedRecord, runSeed, SeedBudgetError, seedRecordPath, seedSwapCheck, writeSeedRecord, type SeedRecord, type SeedTarget,
+  parseSeedBudgetMs, readSeedRecord, RESEED_STEPS, runSeed, SeedBudgetError, seedRecordPath, seedSwapCheck, writeSeedRecord, type SeedRecord, type SeedTarget,
 } from '../src/shadow/seed.ts';
 import {
   expectBudgetStopNamesTheWayOut, expectDefaultBudgetStop, expectFinishedSeed, expectResumeFinishes, expectRestartKeepsAStoreWithASeedRecord, expectRestartRefusesAHeldStore, expectRestartRefusesALinkedStore, inSeedHome, runRestartWatchingTheLockedStore, runSeedCommand,
@@ -346,6 +346,54 @@ describe('gbrain engine shadow seed', () => {
       expect(existsSync(join(dir, 'retired', retired[0]!, 'seed.json'))).toBe(true);
       expect(readSeedRecord(dir)?.seed_id).not.toBe(rec.seed_id);
       await expectSeedReadParity(primary, addon!, join(dir, 'store'));
+    });
+  });
+
+  test('the reseed steps status prints are the commands that work, in this order, and none of them deletes the old store', () => {
+    const steps = [...RESEED_STEPS.matchAll(/gbrain engine shadow ([^(,]+?)(?= \(|,| to turn|$)/g)].map(m => m[1]!);
+    expect(steps).toEqual(['stop', 'seed --reseed --yes', 'start --plan', 'start --yes --expect <plan_hash>']);
+    expect(RESEED_STEPS).toContain('keeps the old store under retired/');
+    expect(RESEED_STEPS).not.toContain('--delete');
+  });
+
+  withAddon('a seed written before follow existed: after stop, seed --reseed --yes retires its store and seeds again with digests', async () => {
+    await fill();
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      const old = readSeedRecord(dir)!;
+      const { digests: _digests, ...legacy } = old;
+      writeSeedRecord(dir, legacy as SeedRecord);
+      expect(readSeedRecord(dir)?.digests).toBeUndefined();
+      // The first printed step, then the reseed step, as status prints them (shadow mode was never turned on here).
+      expect(await runEngineShadow(['stop'], { ...deps, ...capture().deps })).toBe(0);
+      const preview = capture();
+      expect(await runEngineShadow(['seed', '--reseed'], { ...deps, ...preview.deps })).toBe(3);
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0);
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(retired).toHaveLength(1);
+      expect(existsSync(join(dir, 'retired', retired[0]!, 'store'))).toBe(true);
+      expect(readSeedRecord(join(dir, 'retired', retired[0]!))?.seed_id).toBe(old.seed_id);
+      const fresh = readSeedRecord(dir)!;
+      expect(fresh.seed_id).not.toBe(old.seed_id);
+      expect(fresh.digests).toBe(true);
+      expect(fresh.relations.pages?.imported).toBe(2);
+      await expectSeedReadParity(primary, addon!, join(dir, 'store'));
+    });
+  });
+
+  withAddon('seed --reseed --yes refuses while shadow mode is on, and moves nothing', async () => {
+    await fill();
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      const before = readSeedRecord(dir)!;
+      writeShadowState(dir, { version: SHADOW_STATE_VERSION, enabled: true, started_at: 'x', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' });
+      const on = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...on.deps })).toBe(1);
+      expect(on.err.join('\n')).toContain('stop shadow mode first');
+      expect(readSeedRecord(dir)?.seed_id).toBe(before.seed_id);
+      expect(existsSync(join(dir, 'retired'))).toBe(false);
+      expect(existsSync(join(dir, 'store'))).toBe(true);
     });
   });
 

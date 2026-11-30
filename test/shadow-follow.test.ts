@@ -4,7 +4,7 @@
  * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -36,7 +36,7 @@ let primary: PGLiteEngine;
 let addon: RustAddon;
 const dirs: string[] = [];
 
-const STOP_COMMAND = 'gbrain engine shadow stop --delete';
+const STOP_COMMAND = 'gbrain engine shadow stop, then gbrain engine shadow seed --reseed --yes';
 const ON = { version: 1, enabled: true, started_at: 'x', sample_rate: 0, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as unknown as ShadowState;
 /** The record a seed wrote before follow existed: no `digests` field, and a store with no digest entries. */
 /**
@@ -44,7 +44,7 @@ const ON = { version: 1, enabled: true, started_at: 'x', sample_rate: 0, queue_b
  * it starts, and the gap-table warning (the fixture holds gap rows) are expected.
  */
 const unexpectedSeedLine = (l: string): boolean =>
-  !l.includes('seeding ') && !l.startsWith('engine shadow: Estimated store size:') && !l.startsWith('engine shadow: warning: gap tables');
+  !l.includes('seeding ') && !l.startsWith('engine shadow: Estimated store size:') && !l.startsWith('engine shadow: warning: gap tables') && !l.startsWith('engine shadow: --reseed moved the finished store');
 const legacyRecord = (seed: SeedRecord): SeedRecord => { const { digests: _digests, ...rest } = seed; return rest as SeedRecord; };
 const sampleRecord = (): SeedRecord => ({
   version: 1, seed_id: 'seed-legacy', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', primary_engine: 'pglite',
@@ -75,7 +75,7 @@ describe('a seed written before shadow follow existed', () => {
       const follower = JSON.parse(json.out.join('\n')).follower;
       expect(follower.state).toBe('needs_reseed');
       expect(follower.action).toContain(STOP_COMMAND);
-      expect(follower.action).toContain('gbrain engine shadow seed');
+      expect(follower.action).toContain('keeps the old store under retired/');
       expect(follower.action).toContain('gbrain engine shadow start --plan');
       expect(follower.action).toContain('gbrain engine shadow start --yes --expect <plan_hash>');
       const md = capture();
@@ -175,7 +175,7 @@ describe('a seed written before shadow follow existed', () => {
     try { expect((await rust.getPage('people/dora-example'))?.title).toBe('Dora Example'); } finally { await rust.disconnect(); }
   }, 120_000);
 
-  test('a brain seeded before follow is reseeded end to end: status says so, stop --delete and seed work, and then follow runs', async () => {
+  test('a brain seeded before follow is reseeded end to end: status says so, stop and seed --reseed --yes work, and then follow runs', async () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-shadow-reseed-'));
     dirs.push(home);
     await fillSeedFixture(primary);
@@ -252,7 +252,7 @@ describe('a seed written before shadow follow existed', () => {
     // The steps are the ones status prints, in the order it prints them: `gbrain engine shadow <args>`, up to a comma, a bracket or "to turn".
     const printed: string = before.follower.action;
     const steps = [...printed.matchAll(/gbrain engine shadow ([^(,]+?)(?= \(|,| to turn|$)/g)].map((m) => m[1]!);
-    expect(steps).toEqual(['stop --delete', 'seed', 'start --plan', 'start --yes --expect <plan_hash>']);
+    expect(steps).toEqual(['stop', 'seed --reseed --yes', 'start --plan', 'start --yes --expect <plan_hash>']);
 
     let planHash: string | null = null;
     for (const step of steps) {
@@ -267,6 +267,7 @@ describe('a seed written before shadow follow existed', () => {
     const on = await status();
     expect(on.enabled).toBe(true);
     expect(readSeedRecord(dir)?.digests).toBe(true);
+    expect(readdirSync(join(dir, 'retired'))).toHaveLength(1); // the old store was kept, not deleted
     const put = await gbrain(['put', 'concepts/reseed-probe'], '---\ntype: concept\ntitle: Reseed Probe\n---\nWritten after the reseed.\n');
     expect(put.code).toBe(0);
     const deadline = Date.now() + 30_000;
