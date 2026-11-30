@@ -590,6 +590,11 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     `resolveExcludePrivatePages(engine, true)` for the caller, resolved once per call. A call is never looser than the
     brain's policy or the client's own flag. On a brain whose operator relaxed privacy for remote reads (and that holds
     no member-access restriction), a private page reads as in process, not less.
+  - The claim on a brain with federated sources. A caller with no source grant claims its source plus the federated
+    set its unqualified reads span; a caller with an empty grant claims its own source only, even when the transport
+    threads the federated set. Each claim admits exactly the sources the caller's operations read in process
+    (`federatedSearchScope`), and the served `get_page` and `list_pages` answers equal the in-process ones
+    (`test/rust-served-federated-claims.serial.test.ts`, both routes). No code change was needed.
   - Residual: the guest ref pages' re-derive marks and the second page read run after the member's read, as a check,
     not in one store snapshot with it.
 
