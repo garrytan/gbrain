@@ -12,7 +12,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { appliedRules } from './policy.ts';
-import { SERVES_DERIVED_KEY, SERVES_KEY, SERVES_SINCE_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
+import { OWNER_MEMBER_KEY, SERVES_DERIVED_KEY, SERVES_KEY, SERVES_SINCE_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 
 export { SERVES_KEY };
 
@@ -31,6 +31,20 @@ export async function brainServes(engine: Pick<BrainEngine, 'getConfig' | 'execu
   const [explicit, derived, since] = await Promise.all([engine.getConfig(SERVES_KEY), engine.getConfig(SERVES_DERIVED_KEY), engine.getConfig(SERVES_SINCE_KEY)]);
   const policy = servesPolicyFrom({ [SERVES_KEY]: explicit ?? undefined, [SERVES_DERIVED_KEY]: derived ?? undefined });
   return { serves: policy.several ? 'several' : 'one', from: policy.from, enabled_members: members, since: since?.trim() || null };
+}
+
+/**
+ * whoami's `shared`: true when anyone besides the owner can hold a credential here, that is an enabled member other than
+ * the owner member, or a live token or OAuth client bound to one (GBRA-108 ruling d). Read-only; a brain that names no
+ * owner member counts every enabled member.
+ */
+export async function brainShared(engine: Pick<BrainEngine, 'getConfig' | 'executeRaw'>): Promise<boolean> {
+  const owner = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim() || '';
+  const rows = await engine.executeRaw<{ n: number }>(
+    `SELECT 1 AS n FROM access_members WHERE disabled_at IS NULL AND tombstoned_at IS NULL AND id <> $1
+      UNION ALL SELECT 1 FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NOT NULL AND member_id <> $1
+      UNION ALL SELECT 1 FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL AND member_id IS NOT NULL AND member_id <> $1 LIMIT 1`, [owner]);
+  return rows.length > 0;
 }
 
 export interface PeopleFolder { source: string; prefix: string; pages: number }

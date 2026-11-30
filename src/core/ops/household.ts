@@ -7,10 +7,12 @@
  *   household_mark (write) — an event (paid, bought, booked, ...): its timeline line and the new state publish against
  *                            one conditional revision, so a replay or a lost race never leaves one without the other.
  *   household_replace (CLI only) — recompute every record's audience and readers from the placement table.
+ *   at_risk        (read)  — what needs you this week, at home and on your teams: household_due's scan, assessment and
+ *                            ranking over home and team records, each item naming its audience and team.
  *
  * GBrain never acts: no op here buys, pays, books, calls or sends. Every write goes through put_page's admission.
  */
-import { opError, type Operation, type OperationContext } from './contract.ts';
+import { opError, OperationError, type Operation, type OperationContext } from './contract.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { parseSourceIdParam } from './context.ts';
@@ -31,7 +33,10 @@ import {
   RECURS, readHouseholdRecord, strictDate, strictMonthDay, type HouseholdIssue, type HouseholdKind, type HouseholdRecord,
 } from '../household/record.ts';
 import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment, type HouseholdState } from '../household/assess.ts';
-import { aboutOf, classifySubjects, householdWriteAdmission, nonOwnerRoleRefusal, placedReaders, placeHouseholdFrontmatter, placeRecord, readersWiderThanTable, refuseAccountNumbers, roleClass, type SubjectClass } from '../household/placement.ts';
+import { aboutOf, classifySubjects, householdWriteAdmission, nonOwnerRoleRefusal, placedReaders, placeHouseholdFrontmatter, placeRecord, refuseAccountNumbers, roleClass, stalePlacements, type SubjectClass } from '../household/placement.ts';
+import { assertCallerInTeam, assertTeamPlacement } from '../household/team.ts';
+import { refreshAtRiskCandidates } from '../household/at-risk.ts';
+import { TEAM_ID_RE } from '../household/record.ts';
 
 /** Records one household_due call reads at most; past it the answer is partial with no counts. */
 export const HOUSEHOLD_SCAN_CAP = 2_000;
@@ -39,11 +44,12 @@ const INCLUDE = ['at_risk', 'due', 'all'] as const;
 const INCLUDED: Record<(typeof INCLUDE)[number], readonly HouseholdState[]> = {
   at_risk: ['overdue', 'at_risk'], due: ['overdue', 'at_risk', 'upcoming'], all: ['overdue', 'at_risk', 'upcoming', 'ok', 'unknown'],
 };
-export const HOUSEHOLD_EVENTS = ['done', 'bought', 'paid', 'booked', 'submitted', 'returned', 'used', 'gift_ideas', 'gift_bought', 'given', 'skip', 'pause', 'resume', 'archive'] as const;
+export const HOUSEHOLD_EVENTS = ['done', 'bought', 'paid', 'booked', 'submitted', 'returned', 'used', 'gift_ideas', 'gift_bought', 'given', 'renewed', 'cancelled', 'skip', 'pause', 'resume', 'archive'] as const;
 type HouseholdEvent = (typeof HOUSEHOLD_EVENTS)[number];
 const KIND_EVENTS: Record<HouseholdKind, readonly HouseholdEvent[]> = {
   supply: ['bought', 'done', 'skip'], appointment: ['booked', 'done', 'skip'], bill: ['paid', 'done', 'skip'],
   deadline: ['submitted', 'done', 'skip'], return: ['returned', 'done'], credit: ['used', 'done'], birthday: ['gift_ideas', 'gift_bought', 'given'],
+  renewal: ['renewed', 'cancelled', 'done', 'skip'],
 };
 
 function dueFix(why: string, args: Record<string, unknown> = {}): Action {
@@ -129,52 +135,140 @@ const household_due: Operation = {
   scope: 'read',
   annotations: { readOnlyHint: true },
   handler: async (ctx, p) => {
-    const include = (p.include ?? 'due') as (typeof INCLUDE)[number];
-    if (!INCLUDE.includes(include)) throw invalidParam(ctx, 'household_due', 'include', 'household_due: include must be at_risk, due or all.', { choices: INCLUDE });
-    const windowDays = Math.min(Math.max(Math.floor(Number(p.window_days ?? 7)) || 7, 1), 366);
-    const limit = Math.min(Math.max(Math.floor(Number(p.limit ?? 20)) || 20, 1), 100);
-    const kinds = listParam(p.kinds);
-    const badKind = kinds?.find(k => !(HOUSEHOLD_KINDS as readonly string[]).includes(k));
-    if (badKind) throw invalidParam(ctx, 'household_due', 'kinds', `household_due: unknown kind ${JSON.stringify(badKind)}.`, { choices: HOUSEHOLD_KINDS });
-    const { day, timezone } = await brainDay(ctx, p.as_of, 'household_due');
-    const requested = parseSourceIdParam(p.source_id, 'household_due', { allowAll: true });
-    const scope = await requestSourceScope(ctx, requested, undefined);
-    assertRemoteScope(ctx, requested, scope);
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-    const about = typeof p.about === 'string' ? p.about.trim().toLowerCase() : undefined;
-    const handledBy = typeof p.handled_by === 'string' ? p.handled_by.trim().toLowerCase() : undefined;
-    const rows = scope.sourceIds?.length === 0 ? [] : await scanRecords(ctx, { excludePrivate, kinds, about, handledBy, scope });
-    if (rows.length > HOUSEHOLD_SCAN_CAP) {
-      return { state: 'partial', code: 'household_scale', items: [], counts: null, invalid: [], truncated: true, as_of: day, timezone,
+    const scan = await scanAndAssess(ctx, 'household_due', p, r => r.team === null);
+    if (scan.partial) {
+      return { state: 'partial', code: 'household_scale', items: [], counts: null, invalid: [], truncated: true, as_of: scan.day, timezone: scan.timezone,
         narrow_with: ['kinds', 'about', 'handled_by', 'source_id'],
         fix: dueFix('Narrows the read to one kind; about, handled_by and source_id narrow it further.', { kinds: ['bill'] }),
-        text: renderDigest([], {}, day, true) };
+        text: renderDigest([], {}, scan.day, true) };
     }
-    const invalid: HouseholdIssue[] = [];
-    const assessed: HouseholdAssessment[] = [];
-    const records: HouseholdRecord[] = [];
-    for (const row of rows) {
-      const read = readHouseholdRecord({ slug: row.slug, source_id: row.source_id, title: row.title, frontmatter: row.frontmatter, tags: row.tags });
-      if (!read.record) { invalid.push(...read.issues); continue; }
-      if (read.record.status === 'archived') continue;
-      if (kinds && !kinds.includes(read.record.kind)) continue;
-      if (about && !read.record.about.includes(about)) continue;
-      if (handledBy && read.record.handled_by?.toLowerCase() !== handledBy) continue;
-      records.push(read.record);
-    }
-    const stale = ctx.remote === false ? [] : await stalePlacements(ctx, records, rows);
-    for (const r of records) {
-      if (stale.includes(`${r.source_id}:${r.slug}`)) continue;
-      assessed.push(assessHouseholdRecord(r, day, { windowDays }));
-    }
-    if (stale.length) ctx.emitNotice?.({ code: 'household_placement_stale', kind: 'degraded',
-      why: `${stale.length} household record(s) were left out: their stored readers are wider than the placement table now allows (a subject was reclassified, or they were written before the brain served several people). Ask the brain's owner to run the fix.`,
-      fix: { argv: ['gbrain', 'household', 'replace'], consent: [], actor: 'host_admin', requires_exclusive: false, why: 'Recomputes every household record\'s readers from the placement table.' } });
-    const counts: Record<HouseholdState | 'invalid', number> = { overdue: 0, at_risk: 0, upcoming: 0, ok: 0, unknown: 0, invalid: invalid.length };
-    for (const a of assessed) counts[a.state]++;
-    const ranked = rankAssessments(assessed.filter(a => INCLUDED[include].includes(a.state)));
+    const { counts, ranked, limit, invalid, day, timezone } = scan;
     const items = ranked.slice(0, limit);
     return { state: 'complete', items, counts, invalid, truncated: ranked.length > limit, as_of: day, timezone, text: renderDigest(items, counts, day, false) };
+  },
+};
+
+type ScanResult = { partial: true; day: string; timezone: string }
+  | { partial: false; day: string; timezone: string; limit: number; invalid: HouseholdIssue[]; records: Map<string, HouseholdRecord>;
+    counts: Record<HouseholdState | 'invalid', number>; ranked: HouseholdAssessment[] };
+
+/**
+ * household_due's and at_risk's one scan: the live household records in the caller's scope (the list_pages path),
+ * validated, filtered, assessed on the brain's day and ranked. `keep` narrows the records (home only, a team, ...);
+ * records it leaves out never count.
+ */
+async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<string, unknown>, keep: (r: HouseholdRecord) => boolean): Promise<ScanResult> {
+  const include = (p.include ?? 'due') as (typeof INCLUDE)[number];
+  if (!INCLUDE.includes(include)) throw invalidParam(ctx, tool, 'include', `${tool}: include must be at_risk, due or all.`, { choices: INCLUDE });
+  const windowDays = Math.min(Math.max(Math.floor(Number(p.window_days ?? 7)) || 7, 1), 366);
+  const limit = Math.min(Math.max(Math.floor(Number(p.limit ?? 20)) || 20, 1), 100);
+  const kinds = listParam(p.kinds);
+  const badKind = kinds?.find(k => !(HOUSEHOLD_KINDS as readonly string[]).includes(k));
+  if (badKind) throw invalidParam(ctx, tool, 'kinds', `${tool}: unknown kind ${JSON.stringify(badKind)}.`, { choices: HOUSEHOLD_KINDS });
+  const { day, timezone } = await brainDay(ctx, p.as_of, tool);
+  const requested = parseSourceIdParam(p.source_id, tool, { allowAll: true });
+  const scope = await requestSourceScope(ctx, requested, undefined);
+  assertRemoteScope(ctx, requested, scope);
+  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  const about = typeof p.about === 'string' ? p.about.trim().toLowerCase() : undefined;
+  const handledBy = typeof p.handled_by === 'string' ? p.handled_by.trim().toLowerCase() : undefined;
+  const rows = scope.sourceIds?.length === 0 ? [] : await scanRecords(ctx, { excludePrivate, kinds, about, handledBy, scope });
+  if (rows.length > HOUSEHOLD_SCAN_CAP) return { partial: true, day, timezone };
+  const invalid: HouseholdIssue[] = [];
+  const records: HouseholdRecord[] = [];
+  for (const row of rows) {
+    const read = readHouseholdRecord({ slug: row.slug, source_id: row.source_id, title: row.title, frontmatter: row.frontmatter, tags: row.tags });
+    if (!read.record) { invalid.push(...read.issues); continue; }
+    if (read.record.status === 'archived') continue;
+    if (kinds && !kinds.includes(read.record.kind)) continue;
+    if (about && !read.record.about.includes(about)) continue;
+    if (handledBy && read.record.handled_by?.toLowerCase() !== handledBy) continue;
+    if (!keep(read.record)) continue;
+    records.push(read.record);
+  }
+  const stale = ctx.remote === false ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
+  const assessed: HouseholdAssessment[] = [];
+  for (const r of records) {
+    if (stale.includes(`${r.source_id}:${r.slug}`)) continue;
+    assessed.push(assessHouseholdRecord(r, day, { windowDays }));
+  }
+  if (stale.length) ctx.emitNotice?.({ code: 'household_placement_stale', kind: 'degraded',
+    why: `${stale.length} household record(s) were left out: their stored readers are wider than the placement table now allows (a subject was reclassified, or they were written before the brain served several people). Ask the brain's owner to run the fix.`,
+    fix: { argv: ['gbrain', 'household', 'replace'], consent: [], actor: 'host_admin', requires_exclusive: false, why: 'Recomputes every household record\'s readers from the placement table.' } });
+  const counts: Record<HouseholdState | 'invalid', number> = { overdue: 0, at_risk: 0, upcoming: 0, ok: 0, unknown: 0, invalid: invalid.length };
+  for (const a of assessed) counts[a.state]++;
+  return { partial: false, day, timezone, limit, invalid, counts, records: new Map(records.map(r => [`${r.source_id}:${r.slug}`, r])),
+    ranked: rankAssessments(assessed.filter(a => INCLUDED[include].includes(a.state))) };
+}
+
+const AUDIENCES = ['home', 'team', 'all'] as const;
+
+function atRiskFix(why: string, args: Record<string, unknown>): Action {
+  return readFix(why, { argv: ['gbrain', 'at-risk', '--json'], mcp: { tool: 'at_risk', arguments: args } });
+}
+
+function renderAtRisk(items: Array<HouseholdAssessment & { team: string | null }>, counts: Record<string, number>, asOf: string, empty: boolean): string {
+  if (empty) return [`No home or team records yet, so nothing needs you as of ${asOf}. Add one, for example:`,
+    '  gbrain household add renewal --title "Design tool seats" --cancel-by 2026-12-10 --recurs yearly --amount 240 USD',
+    'Docs: docs/guides/household.md (a practice brain: scripts/synthetic-household.ts).'].join('\n');
+  if (!(counts.overdue || counts.at_risk || counts.upcoming)) return `Nothing at home or on your teams is overdue, at risk or coming up as of ${asOf}.`;
+  const lines = [`What needs you as of ${asOf}: ${counts.overdue} overdue, ${counts.at_risk} at risk, ${counts.upcoming} coming up.`];
+  for (const i of items) {
+    lines.push(`- [${i.state}] ${JSON.stringify(i.reason)} (${i.slug}${i.team ? `, team ${i.team}` : ''})`);
+    if (i.proposed_action) lines.push(`  proposed: ${i.proposed_action.verb} — ${JSON.stringify(i.proposed_action.summary)} — needs the user's yes`);
+  }
+  return lines.join('\n');
+}
+
+const at_risk: Operation = {
+  name: 'at_risk',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: 'retrieval',
+  description: "What needs the user this week at home and on their teams (bills, renewals, deadlines, invoices), overdue or at risk first, each with a reason and a proposed action. Never pay, renew, cancel or send without the user's yes.",
+  params: {
+    window_days: { type: 'number', description: 'Days ahead (default 7).' },
+    audience: { type: 'string', enum: [...AUDIENCES], description: 'home, team or all (default all).' },
+    team: { type: 'string', description: 'Only this team (an access group id).', fullSurfaceOnly: true },
+    kinds: { type: 'array', items: { type: 'string', enum: [...HOUSEHOLD_KINDS] }, description: 'Only these kinds.', fullSurfaceOnly: true },
+    include: { type: 'string', enum: [...INCLUDE], description: 'at_risk, due or all (default due).', fullSurfaceOnly: true },
+    as_of: { type: 'string', description: 'YYYY-MM-DD (default today).' },
+    limit: { type: 'number', description: 'Max items (default 20, max 100).', fullSurfaceOnly: true },
+    source_id: { type: 'string', description: 'One source.', fullSurfaceOnly: true },
+  },
+  scope: 'read',
+  annotations: { readOnlyHint: true },
+  cliHints: { name: 'at-risk' },
+  handler: async (ctx, p) => {
+    const audience = (p.audience ?? 'all') as (typeof AUDIENCES)[number];
+    if (!AUDIENCES.includes(audience)) throw invalidParam(ctx, 'at_risk', 'audience', 'at_risk: audience must be home, team or all.', { choices: AUDIENCES });
+    const team = p.team === undefined || p.team === null ? null : String(p.team).trim().toLowerCase();
+    if (team !== null && !TEAM_ID_RE.test(team)) throw invalidParam(ctx, 'at_risk', 'team', 'at_risk: team must be an access group id.', { example: 'team-a' });
+    if (team !== null && audience === 'home') throw invalidParam(ctx, 'at_risk', 'team', 'at_risk: team names a team, so audience cannot be home.', { choices: ['team', 'all'] });
+    const keep = (r: HouseholdRecord) => (team !== null ? r.team === team : audience === 'all' || (audience === 'team') === (r.team !== null));
+    let scan: ScanResult;
+    try {
+      scan = await scanAndAssess(ctx, 'at_risk', p, keep);
+    } catch (e) {
+      if (e instanceof OperationError) throw e;
+      const { day, timezone } = await brainDay(ctx, p.as_of, 'at_risk');
+      return { state: 'partial', code: 'at_risk_read_failed', items: [], counts: null, invalid: [], truncated: true, as_of: day, timezone,
+        fix: atRiskFix('Reads again; kinds, team and source_id narrow the read.', {}),
+        text: `at_risk could not read every record as of ${day}, so this is not an all-clear: call at_risk again, or narrow it with kinds or team.` };
+    }
+    if (scan.partial) {
+      return { state: 'partial', code: 'household_scale', items: [], counts: null, invalid: [], truncated: true, as_of: scan.day, timezone: scan.timezone,
+        narrow_with: ['kinds', 'team', 'audience', 'source_id'],
+        fix: atRiskFix('Narrows the read to one kind; team, audience and source_id narrow it further.', { kinds: ['bill'] }),
+        text: `More records are in scope than at_risk ranks in one call, so this is not an all-clear: narrow it with kinds, team, audience or source_id.` };
+    }
+    const { counts, ranked, limit, invalid, day, timezone, records } = scan;
+    const items = ranked.slice(0, limit).map(a => {
+      const t = records.get(`${a.source_id}:${a.slug}`)?.team ?? null;
+      return { ...a, audience: t ? 'team' as const : 'home' as const, team: t };
+    });
+    const empty = records.size === 0 && !invalid.length && audience === 'all' && team === null && p.kinds === undefined;
+    return { state: 'complete', items, counts, invalid, truncated: ranked.length > limit, as_of: day, timezone, text: renderAtRisk(items, counts, day, empty) };
   },
 };
 
@@ -202,29 +296,6 @@ async function scanRecords(ctx: OperationContext, opts: { excludePrivate: boolea
     }
     if (batch.length < SCAN_BATCH) return kept;
   }
-}
-
-/**
- * Records whose stored audience or readers are wider than the placement table now says (a subject became a child, or
- * lost its classification, after the record's last write; or the record was written with no reader list while the brain
- * served one person, and it now serves several). A remote read leaves them out until `gbrain household replace`
- * rewrites them, so a reclassification never leaks through a stale readers list.
- */
-async function stalePlacements(ctx: OperationContext, records: HouseholdRecord[], rows: HouseholdPage[]): Promise<string[]> {
-  const stored = new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter]));
-  const out: string[] = [];
-  const bySource = new Map<string, HouseholdRecord[]>();
-  const wider = await readersWiderThanTable(ctx.engine);
-  for (const r of records) bySource.set(r.source_id, [...(bySource.get(r.source_id) ?? []), r]);
-  for (const [sourceId, list] of bySource) {
-    const classes = await classifySubjects(ctx.engine, sourceId, [...new Set(list.flatMap(r => r.about))]);
-    for (const r of list) {
-      const fm = stored.get(`${r.source_id}:${r.slug}`) ?? {};
-      const decision = placeRecord({ kind: r.kind, school: r.tags.includes('school'), subjects: r.about.map(s => classes.get(s) ?? 'unclassified'), requested: fm.audience });
-      if ((decision.audience === 'adults' && fm.household_audience !== 'adults') || await wider(fm, decision.audience)) out.push(`${r.source_id}:${r.slug}`);
-    }
-  }
-  return out;
 }
 
 function serializeRecord(fm: Record<string, unknown>, title: string, body: string, timeline: string, tags: string[]): string {
@@ -284,7 +355,7 @@ export async function replaceHouseholdRecords(ctx: OperationContext, sourceId: s
       const fm = { ...(snap.page.frontmatter ?? {}) };
       const before = JSON.stringify([fm.household_audience ?? null, fm.readable_by ?? null]);
       if (opts.pin && fm.household_audience !== 'adults') fm.audience = 'adults';
-      await placeHouseholdFrontmatter(ctx.engine, sourceId, fm, snap.tags);
+      await placeHouseholdFrontmatter(ctx.engine, sourceId, fm, snap.tags, { slug: row.slug, type: snap.page.type, frontmatter: snap.page.frontmatter, deleted_at: snap.page.deleted_at });
       if (JSON.stringify([fm.household_audience ?? null, fm.readable_by ?? null]) === before) continue;
       assertInlineBody(snap.page, 'household_replace');
       await submitPageMutation(ctx, { operation: 'put_page', params: { slug: row.slug, source_id: sourceId, expected_revision: snap.revision,
@@ -304,7 +375,7 @@ const household_add: Operation = {
   idempotent: false,
   writeInference: 'none',
   outputRedaction: 'no_stored_text',
-  description: 'Add one household record (supply, birthday, bill, deadline, appointment, return or credit). The placement table picks its folder and who may read it; a record about a child is adults only. Refuses full account or card numbers.',
+  description: 'Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.',
   params: {
     kind: { type: 'string', required: true, enum: [...HOUSEHOLD_KINDS], description: 'Record kind.' },
     title: { type: 'string', required: true, description: 'Short title, e.g. "Water bill".' },
@@ -313,7 +384,9 @@ const household_add: Operation = {
     about_role: { type: 'string', enum: ROLE_ENUM, description: "Marks every about subject's household_role (child keeps the record adults only)." },
     child: { type: 'boolean', description: 'Same as about_role child.' },
     handled_by: { type: 'string', description: 'Who usually handles it.' },
-    due: { type: 'string', description: 'Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment).' },
+    due: { type: 'string', description: 'Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment; a renewal\'s cancel-by date).' },
+    cancel_by: { type: 'string', description: 'Renewal: the last day to cancel (YYYY-MM-DD); same as due.' },
+    renews_on: { type: 'string', description: 'Renewal: the day it renews (YYYY-MM-DD).' },
     recurs: { type: 'string', enum: [...RECURS], description: 'How the due date repeats.' },
     cadence: { type: 'string', description: 'Supply or appointment cadence, e.g. 30d, 6m.' },
     last_done: { type: 'string', description: 'When it was last bought or done (YYYY-MM-DD).' },
@@ -324,7 +397,8 @@ const household_add: Operation = {
     gift: { type: 'string', enum: [...GIFT_STATES], description: 'Birthday gift state.' },
     proposed_verb: { type: 'string', description: 'The action to propose when due (send, spend, book, ...).' },
     proposed_note: { type: 'string', description: 'One line describing that action.' },
-    audience: { type: 'string', enum: ['adults'], description: 'Keep this record to adults even when its kind is shared.' },
+    audience: { type: 'string', enum: ['adults', 'team'], description: 'adults: keep it to adults even when its kind is shared; team: a team record (needs team).' },
+    team: { type: 'string', description: 'Team record: the team\'s access group id (implies audience team).' },
     school: { type: 'boolean', description: 'A school deadline (goes under household/school/).' },
     note: { type: 'string', description: 'Body text.' },
     source_id: { type: 'string', description: 'Write source.' },
@@ -344,6 +418,26 @@ const household_add: Operation = {
     const fm: Record<string, unknown> = { kind, household_schema: HOUSEHOLD_SCHEMA, status: 'active' };
     if (about.length) fm.about = about;
     for (const key of ['handled_by', 'recurs', 'gift', 'audience'] as const) if (typeof p[key] === 'string') fm[key] = p[key];
+    if (p.cancel_by !== undefined) {
+      if (kind !== 'renewal') throw invalidParam(ctx, 'household_add', 'cancel_by', 'household_add: cancel_by applies to a renewal only; use due.', { example: '2026-12-10' });
+      if (p.due !== undefined && p.due !== p.cancel_by) throw invalidParam(ctx, 'household_add', 'cancel_by', 'household_add: cancel_by and due name the same date; pass one.', { example: '2026-12-10' });
+      p = { ...p, due: p.cancel_by };
+    }
+    if (p.renews_on !== undefined) {
+      const d = strictDate(p.renews_on);
+      if (!d) throw invalidParam(ctx, 'household_add', 'renews_on', 'household_add: renews_on must be a calendar date YYYY-MM-DD.', { example: '2026-12-15' });
+      fm.renews_on = d;
+    }
+    if (p.team !== undefined && p.team !== null) {
+      if (fm.audience !== undefined && fm.audience !== 'team') throw invalidParam(ctx, 'household_add', 'audience', 'household_add: team names a team record, so audience must be team or left out.', { choices: ['team'] });
+      fm.audience = 'team';
+    }
+    let team: string | null = null;
+    if (fm.audience === 'team') {
+      team = await assertTeamPlacement(ctx.engine, p.team);
+      if (ctx.remote !== false && !callerIsOwner()) assertCallerInTeam(team);
+      fm.team = team;
+    }
     for (const key of ['due', 'last_done'] as const) {
       if (p[key] === undefined) continue;
       const d = strictDate(p[key]);
@@ -372,7 +466,7 @@ const household_add: Operation = {
     const stored = [...(await classifySubjects(ctx.engine, sourceId, about)).values()];
     const subjectClasses: SubjectClass[] = role ? about.map(() => (role === 'child' ? 'child' : 'not_child')) : stored;
     if (role === 'child' && stored.includes('not_child')) fm.audience = 'adults';
-    const decision = placeRecord({ kind, school: p.school === true, subjects: subjectClasses, requested: fm.audience });
+    const decision = placeRecord({ kind, school: p.school === true, subjects: subjectClasses, requested: fm.audience, team });
     const tail = slugifySegment(String(p.slug ?? title)).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'record';
     const slug = `${decision.folder}${tail}`;
     const existing = await ctx.engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
@@ -392,7 +486,7 @@ const household_add: Operation = {
       ...(existing?.page.deleted_at ? { expected_revision: existing.revision } : {}), ...(role ? { reason: admitChangeReason(`household_add about_role ${role}`) } : {}) };
     if (prior) assertReplayIntent(prior, intentDigest({ operation: 'put_page', sourceId, slug: prior.slug, callerIntent: recordParams }));
     const remote = ctx.remote !== false;
-    const placed = remote ? await placedReaders(ctx.engine, decision.audience) : null;
+    const placed = remote ? await placedReaders(ctx.engine, decision.audience, decision.team) : null;
     if (placed) assertRemoteReadersValid({ readable_by: placed }, callerIdentities(), currentCallerAccess().audience);
     if (role) for (const subject of about) {
       const snap = await ctx.engine.readPageSnapshot(subject, { sourceId, includeDeleted: true });
@@ -418,7 +512,8 @@ const household_add: Operation = {
     const result = await submitPageMutation(ctx, { operation: 'put_page', params: { ...recordParams, ...(typeof p.request_id === 'string' ? { request_id: p.request_id } : {}) } });
     const { classified, pinned } = subjects;
     const replaced = [...new Set([...pinned, ...(classified.length ? (await replaceHouseholdRecords(ctx, sourceId, classified)).replaced : [])])].filter(s => s !== slug).sort();
-    return { ...result, slug, kind, audience: decision.audience, placement_basis: decision.basis, subjects_classified: classified, records_replaced: replaced };
+    await refreshAtRiskCandidates(ctx.engine);
+    return { ...result, slug, kind, audience: decision.audience, ...(decision.team ? { team: decision.team } : {}), placement_basis: decision.basis, subjects_classified: classified, records_replaced: replaced };
   },
 };
 
@@ -446,6 +541,7 @@ function applyEvent(ctx: OperationContext, record: HouseholdRecord, fm: Record<s
     if (oneOff) fm.status = 'done';
     return;
   }
+  if (event === 'cancelled') { fm.done_through = now.next_due ?? record.due; fm.status = 'done'; return; }
   if (record.recurs === 'none') { if (event === 'skip') refuse('skip applies only to a recurring record.'); fm.done_through = record.due; fm.status = 'done'; return; }
   fm.done_through = now.next_due ?? record.due;
   if (event !== 'skip' && record.kind === 'bill') fm.last_paid = day;
@@ -501,6 +597,7 @@ const household_mark: Operation = {
     const timeline = [snap.page.timeline?.trim(), timelineLine(day, event, note)].filter(Boolean).join('\n');
     const result = await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, expected_revision: snap.revision,
       content: serializeRecord(fm, snap.page.title, snap.page.compiled_truth, timeline, snap.tags), ...(typeof screened.params.request_id === 'string' ? { request_id: screened.params.request_id } : {}) }, serverComposed: true });
+    await refreshAtRiskCandidates(ctx.engine);
     return { ...result, slug, event, on: day, status: fm.status ?? 'active', ...(screened.redacted ? { secrets_redacted: screened.redacted } : {}) };
   },
 };
@@ -527,11 +624,16 @@ const household_replace: Operation = {
     const role = p.role as string | undefined;
     if (role !== undefined && !(HOUSEHOLD_ROLES as readonly string[]).includes(role)) throw invalidParam(ctx, 'household_replace', 'role', 'household_replace: unknown role.', { choices: ROLE_ENUM });
     if (role !== undefined && !about.length) throw invalidParam(ctx, 'household_replace', 'about', 'household_replace: role needs about to name the subject page.', { example: ['people/alice-example'] });
-    if (!about.length) return { source_id: sourceId, ...await replaceHouseholdRecords(ctx, sourceId) };
+    if (!about.length) {
+      const all = await replaceHouseholdRecords(ctx, sourceId);
+      await refreshAtRiskCandidates(ctx.engine);
+      return { source_id: sourceId, ...all };
+    }
     const { classified, pinned } = role ? await classifySubjectPages(ctx, sourceId, about, role) : { classified: [], pinned: (await replaceHouseholdRecords(ctx, sourceId, about, { pin: true })).replaced };
     const result = await replaceHouseholdRecords(ctx, sourceId, about);
+    await refreshAtRiskCandidates(ctx.engine);
     return { source_id: sourceId, subjects_classified: classified, checked: result.checked, replaced: [...new Set([...pinned, ...result.replaced])].sort() };
   },
 };
 
-export const householdOperations: Operation[] = [household_due, household_add, household_mark, household_replace];
+export const householdOperations: Operation[] = [household_due, household_add, household_mark, household_replace, at_risk];

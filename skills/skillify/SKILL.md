@@ -127,14 +127,10 @@ three intents, not one), do NOT build one skill covering them all. Stop,
 propose splitting into separate skillify targets, and ask the user which one
 to skillify first.
 
-DRY/MECE pre-check: before scaffolding, grep `skills/RESOLVER.md` and the
-skill manifest for overlapping trigger phrases and near-duplicate
-descriptions. If a proposed trigger collides with an existing skill, prefer
-merging — add a trigger, mode, or phase to the existing skill, bump its minor
-version, and run this checklist on the merged result — over creating a
-near-duplicate. If you create a separate skill despite overlap, record the
-one-sentence distinction in the new SKILL.md. `gbrain check-resolvable`
-(Phase 5) is the backstop that catches what the pre-check misses.
+DRY/MECE pre-check: draft it (`gbrain skills draft <slug>`) and run
+`gbrain skills check <slug> --json`, which names the nearest skills and the
+phrases the draft would take. On overlap, merge into the existing skill (Mode
+B); if you keep both, record the one-sentence distinction in the new SKILL.md.
 
 ### Mode B: Improve Existing Skill (SKILL.md exists)
 
@@ -154,7 +150,8 @@ new input, or when a quality pass is requested.
      SKILL.md, update code, add tests for the new behavior.
    - **Quality pass:** no specific bug, just running the checklist again.
      Audit, cross-modal eval, fill gaps.
-3. Apply changes surgically — edit existing files, don't rewrite them.
+3. Apply changes surgically — edit existing files, don't rewrite them (in a
+   harness folder: `gbrain skills evolve`, `diff`, `activate`, `undo`).
 4. Re-run ALL existing tests to ensure no regressions.
 5. Update the version in frontmatter (patch for bug fixes, minor for new
    capability).
@@ -180,6 +177,8 @@ Missing items: [check each of the 15]
 ```
 
 ## Phase 2: Write SKILL.md + Code (items 1-2)
+
+Save to the folder `gbrain skills save-dir --harness <yours> --skill <slug> --saver skillify` prints; scaffold with `gbrain skillify scaffold <slug> --skills-dir <folder>`. A `harness_user` folder skips Phases 4-5's test stub and resolver row.
 
 ### SKILL.md frontmatter template (copy-paste):
 
@@ -480,12 +479,11 @@ NOW that eval has proven quality, write tests that lock it in:
 ## Phase 5: Resolver + Check-Resolvable (items 7-9)
 
 1. Add to skills/RESOLVER.md with trigger phrases users ACTUALLY type
-2. Resolver eval: feed triggers, assert correct routing
-3. Check-resolvable:
-   - Skill reachable from skills/RESOLVER.md (not orphaned)
-   - No MECE overlap with other skills
-   - No DRY violations (shared logic in lib/, not copy-pasted)
-   - No ambiguous trigger routing
+2. Resolver eval: `gbrain skills check <slug> --json` routes every trigger
+   and example here (no secret, no overlap); a draft goes live with
+   `gbrain skills activate <slug>`
+3. Check-resolvable: reachable from skills/RESOLVER.md, no MECE overlap, no
+   DRY violations (shared logic in lib/), no ambiguous trigger routing
 
 After creating or updating a skill, re-run `gbrain check-resolvable --json`
 and resolve every flag: two skills confusable by the same trigger get
@@ -524,6 +522,7 @@ gbrain skillify check skills/<slug>/scripts/<slug>.mjs --json | \
   jq '.[] | .items[] | select(.name | contains("Cross-modal"))'
 ls -t ~/.gbrain/.gbrain/eval-receipts/<slug>-*.json | head -2   # receipt landed; prior baseline visible
 gbrain check-resolvable --json | jq .ok          # resolver clean
+gbrain skills saved <folder>/<slug> --saver skillify
 ```
 
 ## Worked Example: Skillifying a "summarize-pr" Feature
@@ -635,6 +634,7 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 
 - `gbrain skillify check` reports failing checklist items: fix only those items and re-run; any edit must keep existing tests green (no-regression law).
 - `gbrain eval cross-modal` fails or lacks a provider key: report the eval as not run; do not mark the skill proven.
+- `skill_save_unrecorded`: files are written; run its fix.
 - `gbrain check-resolvable` reports the new skill unreachable or overlapping: fix its RESOLVER row and re-run. Scaffolding appends the row under a placeholder `## Uncategorized` heading; move it into a fitting category.
 
 ## Anti-Patterns

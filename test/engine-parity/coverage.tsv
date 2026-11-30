@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 332/579
+# covered: 334/580
 # mention_pass: 0/1
 # belief_purge: 0/2
 # connect_gate: 0/2
@@ -18,7 +18,7 @@
 # trust: 0/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 0/35
+# persistence_journal: 1/35
 # facts_recall: 0/1
 # facts_trust: 0/6
 # purge_plan: 0/3
@@ -31,7 +31,7 @@
 # access_members: 0/1
 # cli_reads_import: 1/7
 # lifecycle: 9/9
-# pages: 34/42
+# pages: 35/43
 # search: 7/7
 # search_reads: 9/9
 # chunks: 22/32
@@ -126,7 +126,7 @@ declarePersistence	persistence_journal	no	0	no	-	-	-
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
 readJournalLimitRows	persistence_journal	no	0	no	-	-	-
 readSourcePurgeEpoch	persistence_journal	no	0	no	-	-	-
-readWriteRequest	persistence_journal	no	0	no	-	-	-
+readWriteRequest	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 readWriteRequestsByRequestIds	persistence_journal	no	0	no	-	-	-
 readWriteRequestById	persistence_journal	no	0	no	-	-	-
 readOAuthClientWriteGrant	persistence_journal	no	0	no	-	-	-
@@ -239,22 +239,23 @@ transaction	lifecycle	yes	19	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	58	yes	yes	yes	serves
+getPage	pages	yes	59	yes	yes	yes	serves
 readPageSnapshot	pages	yes	31	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	215	yes	yes	yes	serves
+putPage	pages	yes	217	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	53	yes	yes	yes	serves
+softDeletePage	pages	yes	54	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	8	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
-listPages	pages	yes	13	yes	yes	yes	serves
+listPages	pages	yes	14	yes	yes	yes	serves
 findPages	pages	yes	1	no	yes	yes	serves
+listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	1	no	yes	yes	serves
 resolveSlugs	pages	yes	2	no	yes	yes	serves
 getAllSlugs	pages	yes	4	no	yes	yes	serves
@@ -314,7 +315,7 @@ readEmbeddingStateCounts	chunks	yes	2	no	yes	yes	serves
 listEmbeddingStateRows	chunks	yes	2	no	yes	yes	serves
 deleteChunks	chunks	yes	3	no	yes	yes	serves
 deleteChunksExcept	chunks	yes	1	no	yes	yes	refuses:chunks
-setChunkerVersion	chunks	yes	1	no	yes	yes	refuses:chunks
+setChunkerVersion	chunks	yes	1	no	yes	yes	serves
 writeTextProjectionSeal	chunks	yes	1	no	yes	yes	refuses:chunks
 moveChunkIndexes	chunks	yes	1	no	yes	yes	refuses:chunks
 getChunkReuseRows	chunks	yes	1	no	yes	yes	refuses:chunks
@@ -465,7 +466,7 @@ rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
 resolveAliases	sync_aliases	yes	12	no	yes	yes	serves
-setPageAliases	sync_aliases	yes	11	no	yes	yes	serves
+setPageAliases	sync_aliases	yes	12	no	yes	yes	serves
 replaceDerivedAliases	sync_aliases	yes	6	no	yes	yes	refuses:pages
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves

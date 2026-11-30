@@ -44,13 +44,15 @@ one write at a time.
 
 ## TypeScript members
 
-The store's binding has all the methods above, but the TypeScript engine serves only one of them. The only member
-`src/core/rust-engine/store-members/import-members.ts` exports is `getPageSealState` (line 7), which calls the binding
-method of the same name through `storeCall` (capability `pages`, `src/core/rust-engine/members.ts:57`). Six more are
+The store's binding has all the methods above, and the TypeScript engine serves two of them.
+`src/core/rust-engine/store-members/import-members.ts` exports `getPageSealState`, which calls the binding method of the
+same name through `storeCall` (capability `pages`, `src/core/rust-engine/members.ts:57`), and `setChunkerVersion`, which
+sends `String(version)` and `opts.sourceId` to the binding method of the same name (capability `chunks`). Five more are
 `BrainEngine` members that no `store-members` module exports, so each still refuses a Rust brain with
 `engine_capability_missing`: `refreshPageOrigin`, `replaceDerivedAliases` (`store-members/aliases.ts` does not export it),
-`setChunkerVersion`, `writeTextProjectionSeal`, `moveChunkIndexes` and `getChunkReuseRows` (capabilities `pages` and
+`writeTextProjectionSeal`, `moveChunkIndexes` and `getChunkReuseRows` (capabilities `pages` and
 `chunks`, `members.ts:56-61, 158-161`). `readSourceChunkerVersion` and `setSourceChunkerVersion` are native-only: they
 are not `BrainEngine` members and appear in no TypeScript file (`rg readSourceChunkerVersion src` finds nothing), so no
 TypeScript caller can reach them. The native methods exist and the store tests run them; no TypeScript member calls them
-yet. `getPageSealState` is exercised in `test/persistence-bounded-reads.test.ts`.
+yet. `getPageSealState` is exercised in `test/persistence-bounded-reads.test.ts`; `setChunkerVersion` is compared with
+PGLite in `test/rust-engine-differential.test.ts`.

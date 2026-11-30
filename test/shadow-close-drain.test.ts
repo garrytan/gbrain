@@ -52,6 +52,8 @@ afterAll(async () => {
   for (const engine of engines) await engine.disconnect();
   rmSync(root, { recursive: true, force: true });
 });
+// Two more engines for the close tests added after the pool above was sized (drain_capped refusal, shadow-off plain stop).
+beforeAll(() => { for (let i = 0; i < 2; i++) engines.push(new PGLiteEngine()); });
 
 /** A fake follow store that remembers the rows of the last interval it was handed for each relation. */
 function recordingStore(digest: () => Promise<void> = async () => undefined) {
@@ -176,7 +178,7 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     await sleep(300);
     hold.open();
     await closing;
-    expect((await full).error).toBeUndefined();
+    expect((await full).error).toBe('restore_invalid'); // master's rule (#10730): a full pass whose restore leaves the watermark invalid (these relations were dirtied during it) says so
     expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(true);
     expect(s.held('wanted_links', 'people/raw-wanted-write')).toBe(true);
     expect(readPasses(s.dir).filter((p) => p.kind === 'dirty')).toHaveLength(1); // coalesced: one pass for both relations
@@ -397,6 +399,55 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     const quiet = await open();
     await quiet.primary.disconnect();
     expect(readPasses(quiet.dir).filter((p) => p.error === 'exit_cap')).toHaveLength(0);
+  }, 60_000);
+
+  // The close runs one drain. A drain that ends on its bound with shadow on tells the child the seal is refused, by name: the
+  // close does not ask for a confirmation and sends no mark. (With two drains, as git's own merge of master and this branch
+  // leaves it, the first one stops the reconciler, the second finds it stopped and reports no cap, and the close goes on to
+  // ask the stuck child.)
+  test('a capped drain with shadow on refuses the seal as drain_capped, sends no mark and asks for no confirmation', async () => {
+    const never = gate();
+    const confirmAsked: number[] = [];
+    const marks: number[] = [];
+    const s = await open(() => never.wait, undefined, { mark: async () => { marks.push(Date.now()); return { token: 'mark-1' }; }, confirm: () => { confirmAsked.push(Date.now()); return never.wait.then(() => ({ doubt: null })); } });
+    cleanups.push(() => never.open());
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    const supervisor = s.rig.attached.supervisor;
+    const send = supervisor.send.bind(supervisor);
+    const sent: string[] = [];
+    supervisor.send = (line: string) => { sent.push(line); return send(line); };
+    const askedBefore = confirmAsked.length; // the child's own start may have asked once already
+    const marksBefore = marks.length;
+    await s.primary.disconnect();
+    const seals = sent.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.t === 'seal');
+    expect(seals).toEqual([{ t: 'seal', db_at: null, refused: 'drain_capped' }]);
+    expect(confirmAsked).toHaveLength(askedBefore);
+    expect(marks).toHaveLength(marksBefore);
+    expect(readPasses(s.dir).filter((p) => p.error === 'exit_cap')).toHaveLength(1);
+  }, 60_000);
+
+  // Shadow mode turned off while the process was open: the close is a plain stop. No repair pass, no wait for the stuck store,
+  // no exit_cap record, and no refusal named for a drain (none ran).
+  test('with shadow off at close there is no drain: a plain stop, no dirty pass, no exit_cap record, no wait', async () => {
+    const never = gate();
+    const s = await open(() => never.wait);
+    cleanups.push(() => never.open());
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    writeShadowState(s.dir, { ...STATE, enabled: false });
+    const supervisor = s.rig.attached.supervisor;
+    const send = supervisor.send.bind(supervisor);
+    const sent: string[] = [];
+    supervisor.send = (line: string) => { sent.push(line); return send(line); };
+    const started = Date.now();
+    await s.primary.disconnect();
+    expect(Date.now() - started).toBeLessThan(DRAIN_AT_CLOSE_MS - 500); // the held store was never waited on
+    expect(readPasses(s.dir).filter((p) => p.kind === 'dirty')).toHaveLength(0);
+    expect(readPasses(s.dir).filter((p) => p.error === 'exit_cap')).toHaveLength(0);
+    expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(false); // nothing was repaired at close
+    const seals = sent.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.t === 'seal');
+    expect(seals.filter((l) => l.refused === 'drain_capped')).toHaveLength(0);
   }, 60_000);
 });
 

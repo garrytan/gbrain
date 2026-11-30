@@ -40,7 +40,7 @@ const V4_SCOPE_READ_OPS: ReadonlySet<string> = new Set(['entity', 'find_experts'
 const V1_PARAMS: Record<string, readonly string[]> = { memory_recall: ['query', 'max_chars', 'acting_user'], memory_write: ['facts', 'idempotency_key', 'acting_user'] };
 /** The arguments v2 publishes per tool, frozen: #8694's query_keep appears from v3 on. */
 /** Params an op gained after v5 was published; v1 to v5 render without them (lane 3 P1: context_pack's profile). */
-export const PARAMS_AFTER_V5: Record<string, readonly string[]> = { context_pack: ['profile', 'include_rules'] };
+export const PARAMS_AFTER_V5: Record<string, readonly string[]> = { context_pack: ['profile', 'include_rules', 'at_risk'] };
 const V2_PARAMS: Record<string, readonly string[]> = { memory_recall: [...V1_PARAMS.memory_recall!, 'source_id', 'source_ids'], memory_write: [...V1_PARAMS.memory_write!, 'source_id'] };
 /** The deferred operations v1 published, frozen: GST-1158 F9 deferred more from v2 on. */
 const V1_DEFERRED_OPS: readonly string[] = ['capture', 'extract_facts', 'list_write_conflicts', 'takes_add', 'takes_resolve', 'takes_supersede', 'takes_update'];

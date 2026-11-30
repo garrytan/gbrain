@@ -4,7 +4,9 @@
  *   gbrain ledger [--since 30d] [--verb <verb>] [--counterparty <name>] [--json]
  *   gbrain ledger add <verb> --summary <text> [--status done] [--spent <n> | --saved <n> --period one_time|monthly|yearly]
  *                     [--currency USD] [--estimated] [--evidence <slug>]... [--counterparty <name>] [--at <iso>] [--json]
- *   gbrain ledger confirm <action_id> [--json]
+ *   gbrain ledger get <action_id> [--json]
+ *   gbrain ledger entries [--since 30d] [--verb <verb>] [--status <status>] [--counterparty <name>] [--harness <name>] [--limit 50] [--cursor <c>] [--json]
+ *   gbrain ledger confirm <action_id> [--minutes <n>] [--json]
  *   gbrain ledger digest --week [--save] [--json]
  */
 import { randomUUID } from 'node:crypto';
@@ -19,21 +21,26 @@ import { dumpFrontmatterYaml } from '../core/data-frontmatter.ts';
 import { submitPageMutation } from '../core/persistence/page-mutations.ts';
 import { terminalAuthorityProblem } from '../core/policy/authority.ts';
 import { ACTION_SOURCE, ACTION_STATUSES, DIGEST_PREFIX, SAVED_PERIODS } from '../core/ledger/action.ts';
-import { confirmAction, ledgerReader, ledgerReport, logAction, parseSince, scanActions, type LogActionInput } from '../core/ledger/store.ts';
-import { renderDigest, type LedgerTotals } from '../core/ledger/totals.ts';
+import { confirmAction, decodeEntriesCursor, getLedgerAction, ledgerReader, ledgerReport, listLedgerEntries, logAction, parseSince, scanActions, type LedgerEntry, type LogActionInput } from '../core/ledger/store.ts';
+import { formatMinutes, renderDigest, valueLine, type LedgerTotals } from '../core/ledger/totals.ts';
 
 export function usage(): string {
   return [
     'Usage: gbrain ledger [subcommand]',
     '',
     'The action ledger: what your agents did outside this brain (sent, spent, cancelled, signed up), with',
-    'evidence. Totals are computed by gbrain and split into with evidence, confirmed by you, and estimated.',
+    'evidence. Totals are computed by gbrain and split into with evidence, confirmed by you, and estimated;',
+    'minutes saved count as confirmed only after you confirm the number with confirm --minutes.',
     '',
     '  [--since 30d] [--verb <verb>] [--counterparty <name>] [--json]   totals for a window (default 30 days)',
     '  add <verb> --summary <text> [--spent <n> | --saved <n> --period one_time|monthly|yearly] [--currency USD]',
     '      [--estimated] [--evidence <slug>]... [--counterparty <name>] [--status done] [--at <iso>]',
     '                                       record an action yourself, e.g. gbrain ledger add cancel --summary "Cancelled the acme-example trial" --saved 12 --currency USD --period monthly --estimated',
-    '  confirm <action_id>                  mark a done action\'s amounts as confirmed by you (your own terminal only)',
+    '  get <action_id>                      one action: verb, status, amounts, minutes saved, claim basis, approval',
+    '  entries [--since 30d] [--verb <verb>] [--status <status>] [--counterparty <name>] [--harness <name>] [--limit 50] [--cursor <c>]',
+    '                                       the actions in a window, newest first',
+    '  confirm <action_id> [--minutes <n>]  mark a done action\'s amounts as confirmed by you; --minutes <n>, the number it records,',
+    '                                       confirms its minutes saved too (your own terminal only)',
     '  digest --week [--save]               the last 7 days as text; --save keeps it as a private page under actions/weekly/',
     '',
     `Verbs: ${AGENT_VERBS.join(', ')}.`,
@@ -67,11 +74,28 @@ const money = (b: Record<string, number>) => Object.entries(b).map(([c, n]) => `
 function totalsText(t: LedgerTotals): string {
   return [
     `${t.actions} actions done.`,
+    valueLine(t),
     `Spent: with evidence ${money(t.spent.evidenced)}; confirmed by you ${money(t.spent.user_confirmed)}; estimated ${money(t.spent.estimated)}.`,
     ...(['one_time', 'monthly', 'yearly'] as const).map(p => `Saved ${p.replace('_', ' ')}: with evidence ${money(t.saved[p].evidenced)}; confirmed ${money(t.saved[p].user_confirmed)}; estimated ${money(t.saved[p].estimated)}.`),
     ...Object.entries(t.by_verb).map(([v, x]) => `  ${v}: ${x.actions} (spent ${money(x.spent)})`),
     `Live budget holds: ${t.holds.live} (${money(t.holds.held)}); expired without a result: ${t.holds.expired_unconfirmed}.`,
   ].join('\n');
+}
+
+const shellQuote = (a: string) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`);
+
+/** The first argument that is neither a flag nor the value of one of `valueFlags`. */
+function positional(args: string[], valueFlags: readonly string[]): string | undefined {
+  return args.find((a, i) => !a.startsWith('-') && !valueFlags.includes(args[i - 1] ?? ''));
+}
+
+function entryText(e: LedgerEntry): string {
+  const amounts = [
+    e.money?.spent !== undefined ? `spent ${e.money.spent.toFixed(2)} ${e.money.currency}` : '',
+    e.money?.saved !== undefined ? `saved ${e.money.saved.toFixed(2)} ${e.money.currency} ${e.money.saved_period?.replace('_', ' ') ?? ''}`.trimEnd() : '',
+    e.minutes_saved !== undefined ? `${formatMinutes(e.minutes_saved)} saved (${e.minutes_confirmed ? 'confirmed by you' : 'estimated'})` : '',
+  ].filter(Boolean).join(', ');
+  return `${e.at.slice(0, 16).replace('T', ' ')}  ${e.verb} ${e.status}  ${e.summary}${e.counterparty ? ` [${e.counterparty}]` : ''}${amounts ? `  ${amounts}` : ''}  (${e.claim_basis})\n  ${e.action_id}`;
 }
 
 function isoWeek(d: Date): string {
@@ -114,18 +138,47 @@ export async function runLedger(engine: BrainEngine, args: string[]): Promise<vo
         out(result, `Logged ${result.action_id} (${result.status}, ${result.claim_basis}).`);
         return;
       }
+      case 'get': {
+        const id = positional(rest, []);
+        if (!id) throw opError('invalid_params', 'get needs an action_id.', 'Run gbrain ledger entries to find it, then gbrain ledger get <action_id>.');
+        const entry = await getLedgerAction(localCtx(engine), { action_id: id });
+        out(entry, [entryText(entry), `  approved by ${entry.approval.by}${entry.approval.rule ? ` (rule ${entry.approval.rule})` : ''}; actor ${entry.actor}${entry.evidence.length ? `; evidence ${entry.evidence.join(', ')}` : ''}`].join('\n'));
+        return;
+      }
+      case 'entries': {
+        const since = parseSince(flag(rest, '--since'), now);
+        if (!since) throw opError('invalid_params', '--since must be a number of days like 30d, or an ISO date.', 'Pass --since 30d.');
+        const verb = flag(rest, '--verb');
+        if (verb !== undefined && !isAgentVerb(verb)) throw opError('invalid_params', `Unknown verb ${verb}.`, `Pass one of: ${AGENT_VERBS.join(', ')}.`);
+        const status = flag(rest, '--status');
+        if (status !== undefined && !(ACTION_STATUSES as readonly string[]).includes(status)) throw opError('invalid_params', `--status must be one of ${ACTION_STATUSES.join(', ')}.`, 'Pass --status done.');
+        const limit = numberFlag(rest, '--limit') ?? 50;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw opError('invalid_params', '--limit must be a whole number from 1 to 200.', 'Pass --limit 50.');
+        const cursor = flag(rest, '--cursor');
+        if (cursor !== undefined && !decodeEntriesCursor(cursor)) throw opError('invalid_params', '--cursor must be the next_cursor a previous page printed.', 'Run gbrain ledger entries again without --cursor.');
+        const report = await listLedgerEntries(engine, ledgerReader(false), { since, until: new Date(now.getTime() + 1), verb, status: status as LedgerEntry['status'] | undefined,
+          counterparty: flag(rest, '--counterparty'), harness: flag(rest, '--harness'), limit, cursor });
+        out(report, report.state === 'partial' ? `Too many actions in this window to list in one read (${report.scanned} scanned). Next: ${report.fix.argv?.join(' ')}`
+          : [report.entries.length ? report.entries.map(entryText).join('\n') : 'No actions in this window.', ...(report.next_cursor ? [`More: gbrain ledger entries ${[...rest.filter((a, i) => a !== '--cursor' && rest[i - 1] !== '--cursor' && a !== '--json'), '--cursor', report.next_cursor].map(shellQuote).join(' ')}`] : [])].join('\n'));
+        return;
+      }
       case 'confirm': {
-        const id = rest.find(a => !a.startsWith('-'));
+        const id = positional(rest, ['--minutes']);
+        const minutes = numberFlag(rest, '--minutes');
+        if (rest.includes('--minutes') && (minutes === undefined || flag(rest, '--minutes')?.startsWith('-'))) throw opError('invalid_params', '--minutes needs the number of minutes the action records, so nothing was confirmed.', `Run gbrain ledger get ${id ?? '<action_id>'} to see it, then gbrain ledger confirm ${id ?? '<action_id>'} --minutes <n>.`);
         if (!id) throw opError('invalid_params', 'confirm needs an action_id.', 'Run gbrain ledger --json to find it, then gbrain ledger confirm <action_id>.');
         const problem = terminalAuthorityProblem();
         if (problem) {
           throw opError('ledger_confirm_required', `The action was not confirmed: ${problem.reason === 'agent_marker' ? `this process carries the agent marker ${problem.marker}` : 'no terminal is attached'}.`,
             `Ask the user to run gbrain ledger confirm ${id} in their own terminal.`, { reason: problem.reason,
-              fix: { argv: ['gbrain', 'ledger', 'confirm', id], consent: [], actor: 'user', requires_exclusive: false, why: 'Only the user confirms an amount.',
-                user_message: `To confirm the amounts of ${id}, run this in your own terminal, outside the agent session: gbrain ledger confirm ${id}` } });
+              fix: { argv: ['gbrain', 'ledger', 'confirm', id, ...(minutes !== undefined ? ['--minutes', String(minutes)] : [])], consent: [], actor: 'user', requires_exclusive: false, why: 'Only the user confirms an amount.',
+                user_message: `To confirm the amounts of ${id}, run this in your own terminal, outside the agent session: gbrain ledger confirm ${id}${minutes !== undefined ? ` --minutes ${minutes}` : ''}` } });
         }
-        const result = await confirmAction(localCtx(engine), id);
-        out(result, result.unchanged ? `${id} was already confirmed.` : `${id} is confirmed by you.`);
+        const result = await confirmAction(localCtx(engine), id, { minutes });
+        const minutesLine = result.minutes_saved === undefined ? []
+          : result.minutes_confirmed ? [`Minutes saved: ${result.minutes_saved}, confirmed by you.`]
+          : [`Minutes saved: ${result.minutes_saved}, still an estimate. If that number is right, run: gbrain ledger confirm ${id} --minutes ${result.minutes_saved}`];
+        out(result, [result.unchanged ? `${id} was already confirmed.` : `${id} is confirmed by you.`, ...minutesLine].join('\n'));
         return;
       }
       case 'digest': {
