@@ -162,7 +162,7 @@ describe('candidates', () => {
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, 'skill-surfaced.json'), JSON.stringify({ skill_surfaced: 1, since: day(sinceDays), harnesses: { [harness]: { since: day(sinceDays), last: day(lastDays) } }, skills: Object.fromEntries(Object.entries(skills).map(([k, v]) => [k, { last: day(v), days: 1 }])) }));
   };
-  const laneOn = (home: string, resolver: Record<string, unknown> = {}, harnesses = ['claude-code']) => { mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'config.json'), JSON.stringify({ skills: { resolver: { enabled: true, harnesses, ...resolver } } })); };
+  const laneOn = (home: string, resolver: Record<string, unknown> = {}, dirs: string[] = [], harnesses = ['claude-code']) => { mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'config.json'), JSON.stringify({ skills: { resolver: { enabled: true, harnesses, ...(dirs.length ? { per_harness: { 'claude-code': { dirs } } } : {}), ...resolver } } })); };
   const old = (dir: string, daysAgo: number) => { const t = new Date(Date.now() - daysAgo * DAY); utimesSync(join(dir, 'SKILL.md'), t, t); };
   const retireKind = (r: ReturnType<typeof listCandidates>) => r.kinds.find(k => k.kind === 'retire')!;
 
@@ -172,7 +172,7 @@ describe('candidates', () => {
     expect(retireKind(listCandidates(userSkills, env))).toMatchObject({ status: 'unavailable', reason: 'harness_unknown' });
     surfacedSince(home, 60, {}, 0, 'codex');
     expect(retireKind(listCandidates(userSkills, env, new Date(), 'claude-code'))).toMatchObject({ status: 'unavailable', reason: 'skill_loading_off', fix: { argv: ['gbrain', 'setup', 'claude-code', '--skill-loading', 'resolve'] } });
-    laneOn(home);
+    laneOn(home, {}, [userSkills]);
     const r = listCandidates(userSkills, env, new Date(), 'claude-code');
     expect(r.status).toBe('unavailable');
     expect(retireKind(r)).toMatchObject({ status: 'unavailable', reason: 'no_surfaced_record' });
@@ -182,7 +182,7 @@ describe('candidates', () => {
   test('with under 30 days of record, or a record the lane stopped writing, it is partial and offers nothing', () => {
     const { env, userSkills, home } = sandbox();
     old(skill(userSkills, 'pack-list'), 90);
-    laneOn(home);
+    laneOn(home, {}, [userSkills]);
     surfacedSince(home, 10);
     expect(retireKind(listCandidates(userSkills, env, new Date(), 'claude-code'))).toMatchObject({ status: 'partial', reason: 'window_not_covered' });
     surfacedSince(home, 60, {}, 20);
@@ -215,6 +215,27 @@ describe('candidates', () => {
     expect(cli(env, ['skills', 'candidates', '--dismiss', 'not-an-id', '--skills-dir', userSkills, '--json'], root).code).toBe(2);
   });
 
+  test('a folder skill loading does not watch reads unavailable and offers nothing', () => {
+    const { root, env, home } = sandbox();
+    const elsewhere = join(root, 'project', '.claude', 'skills');
+    old(skill(elsewhere, 'pack-list'), 90);
+    laneOn(home);
+    surfacedSince(home, 60);
+    const r = listCandidates(elsewhere, env, new Date(), 'claude-code');
+    expect(retireKind(r)).toMatchObject({ status: 'unavailable', reason: 'folder_not_watched' });
+    expect(r.candidates).toEqual([]);
+  });
+
+  test('the printed retire command is quoted so a skills path with spaces or shell characters pastes safely', () => {
+    const { root, env, home } = sandbox();
+    const spaced = join(root, 'my skills $(x)');
+    old(skill(spaced, 'pack-list'), 90);
+    laneOn(home, {}, [spaced]);
+    surfacedSince(home, 60);
+    const out = cli(env, ['skills', 'candidates', '--skills-dir', spaced, '--harness', 'claude-code'], root).out;
+    expect(out).toContain("--skills-dir '" + spaced + "' --harness claude-code");
+  });
+
   test('a skill surfaced under its frontmatter name is not idle, and pinned or hand-only skills are never offered', () => {
     const { env, userSkills, home } = sandbox();
     const write = (folder: string, extra: string[]) => { mkdirSync(join(userSkills, folder), { recursive: true }); writeFileSync(join(userSkills, folder, 'SKILL.md'), ['---', ...extra, 'description: "Something useful"', '---', '', 'Body.', ''].join('\n')); old(join(userSkills, folder), 90); };
@@ -224,7 +245,7 @@ describe('candidates', () => {
     write('briefing', ['name: briefing']);
     write('idle-one', ['name: idle-one']);
     surfacedSince(home, 60, { packing_list: 1 });
-    laneOn(home, { pinned: ['deploy-widget'], pins: { 'claude-code-user': [{ name: 'briefing' }] } });
+    laneOn(home, { pinned: ['deploy-widget'], pins: { 'claude-code-user': [{ name: 'briefing' }] } }, [userSkills]);
     const r = listCandidates(userSkills, env, new Date(), 'claude-code');
     expect(r.candidates.map(c => c.skill)).toEqual(['idle-one']);
     expect(r.unobservable).toBe(3);

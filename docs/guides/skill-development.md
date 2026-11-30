@@ -286,8 +286,10 @@ A pinned skill, or one only a person invokes (`disable-model-invocation: true`,
 (`unobservable` counts them). The loading lane records only skill
 names and the day, in `GBRAIN_HOME/.gbrain/skill-surfaced.json`, never what you
 typed, and the days it watched each harness. Without a harness, with skill
-loading off for it (`skill_loading_off`, with the setup command to run) or with
-no record from it, the retire kind reads `unavailable`. With under 30 days of
+loading off for it (`skill_loading_off`, with the setup command to run), for a
+folder skill loading does not watch (`folder_not_watched`: the harness's own
+skills folder plus `skills.resolver.per_harness.<harness>.dirs`), or with no
+record from it, the retire kind reads `unavailable`. With under 30 days of
 record (`window_not_covered`), or none written in the last 7 days
 (`record_stale`), it reads `partial`. Either way an empty list is not "nothing
 to retire". The

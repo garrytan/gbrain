@@ -11,8 +11,10 @@
  * offered again. Offers only; nothing here writes a skill.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { claudeUserSkillsDir, codexConfigPath } from '../bootstrap/host-specs.ts';
+import { configuredSkillDirs } from './resolver/config.ts';
 import { parseSkillDoc } from './resolver/frontmatter.ts';
 import { parsePins } from './resolver/pinned-block.ts';
 import { resolverHome } from './resolver/paths.ts';
@@ -78,16 +80,23 @@ function liveSkills(skillsDir: string): { name: string; names: string[]; observa
 }
 
 /** skills.resolver from config.json: whether the lane is on for this harness, and the names it pins. */
-function laneConfig(home: string, harness: string | null): { on: boolean; pinned: Set<string> } {
+function laneConfig(home: string, harness: string | null, env: NodeJS.ProcessEnv): { on: boolean; pinned: Set<string>; watched: string[] } {
   let r: { enabled?: unknown; harnesses?: unknown } | undefined;
   try { r = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'))?.skills?.resolver; } catch { /* silent-read-ok: no readable config means the lane is off, which reads as unavailable */ }
-  return { on: !!harness && r?.enabled === true && Array.isArray(r.harnesses) && r.harnesses.includes(harness), pinned: pinnedNames(home) };
+  let extra: string[] = [];
+  try { extra = harness && r && typeof r === 'object' ? configuredSkillDirs(r as Record<string, unknown>, harness) : []; } catch { /* silent-read-ok: an invalid dirs value watches no extra folder, which reads as folder_not_watched */ }
+  return { on: !!harness && r?.enabled === true && Array.isArray(r.harnesses) && r.harnesses.includes(harness), pinned: pinnedNames(home), watched: harness ? [...ownSkillDirs(harness, env), ...extra].map(real) : [] };
 }
+
+/** The user-level skill folders the harness loads natively, as harnessSkillDirs in setup/skill-resolver-setup.ts names them. */
+const ownSkillDirs = (harness: string, env: NodeJS.ProcessEnv) => harness === 'claude-code' ? [claudeUserSkillsDir()] : [join(env.HOME?.trim() || '', '.agents', 'skills'), join(dirname(codexConfigPath()), 'skills')];
+
+const real = (d: string) => { try { return realpathSync(d); } catch { return resolve(d); /* silent-read-ok: a folder that does not exist compares by its path */ } };
 
 /** harness: the harness that loads skillsDir (claude-code or codex); without one, or with its lane off, retire reads unavailable. */
 export function listCandidates(skillsDir: string, env: NodeJS.ProcessEnv, now = new Date(), harness: string | null = null): CandidatesResult {
   const home = resolverHome(env);
-  const lane = laneConfig(home, harness);
+  const lane = laneConfig(home, harness, env);
   const rec = readSurfaced(home);
   const watched = harness ? rec?.harnesses[harness] : undefined;
   const STALE_DAYS = 7;
@@ -100,6 +109,7 @@ export function listCandidates(skillsDir: string, env: NodeJS.ProcessEnv, now = 
   const setup = { argv: ['gbrain', 'setup', harness === 'codex' ? 'codex' : 'claude-code', '--skill-loading', 'resolve'] };
   if (!harness) retire = { kind: 'retire', status: 'unavailable', reason: 'harness_unknown', why: 'gbrain needs to know which harness loads ' + skillsDir + ' to tell whether its skills come up; pass --harness claude-code or --harness codex.' };
   else if (!lane.on) retire = { kind: 'retire', status: 'unavailable', reason: 'skill_loading_off', why: 'gbrain notices which skills come up only while per-message skill loading is on for ' + harness + '.', fix: setup };
+  else if (!lane.watched.includes(real(skillsDir))) retire = { kind: 'retire', status: 'unavailable', reason: 'folder_not_watched', why: 'skill loading for ' + harness + ' watches ' + lane.watched.join(', ') + ', not ' + skillsDir + ', so it cannot tell whether the skills there come up; add the folder to skills.resolver.per_harness.' + harness + '.dirs to watch it.' };
   else if (!rec || !watched) retire = { kind: 'retire', status: 'unavailable', reason: 'no_surfaced_record', why: 'skill loading for ' + harness + ' has not recorded a surfaced skill yet.' };
   else if (Date.parse(watched.since) > cutoff) retire = { kind: 'retire', status: 'partial', reason: 'window_not_covered', why: 'gbrain has seen ' + Math.max(0, Math.floor((now.getTime() - Date.parse(watched.since)) / 86_400_000)) + ' of the ' + RETIRE_IDLE_DAYS + ' days it needs for ' + harness + ' (since ' + watched.since + '); ask again later.' };
   else if (Date.parse(watched.last) < now.getTime() - STALE_DAYS * 86_400_000) retire = { kind: 'retire', status: 'partial', reason: 'record_stale', why: 'skill loading for ' + harness + ' last recorded a skill on ' + watched.last + ', so gbrain cannot tell which skills came up since.' };

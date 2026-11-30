@@ -198,7 +198,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const r = listCandidates(sd.dir, process.env, new Date(), sd.harness === 'claude-code' || sd.harness === 'codex' ? sd.harness : null);
       const retire = r.kinds.find(k => k.kind === 'retire')!;
       out(r, json, [
-        ...r.candidates.map(k => 'retire ' + k.skill + ': not surfaced ' + (k.last_surfaced ? 'since ' + k.last_surfaced : 'in the last ' + k.window) + ' (' + k.command.join(' ') + '; to never offer it again: gbrain skills candidates --dismiss ' + k.id + ')'),
+        ...r.candidates.map(k => 'retire ' + k.skill + ': not surfaced ' + (k.last_surfaced ? 'since ' + k.last_surfaced : 'in the last ' + k.window) + ' (' + k.command.map(a => /^[\w@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'").join(' ') + '; to never offer it again: gbrain skills candidates --dismiss ' + k.id + ')'),
         ...(retire.status === 'checked' ? (r.candidates.length ? [] : ['No skill in ' + sd.dir + ' to retire: each came up in the last ' + RETIRE_IDLE_DAYS + ' days or changed since.']) : ['retire: ' + retire.status + ' (' + retire.reason + '). ' + retire.why + (retire.fix ? ' Run: ' + retire.fix.argv.join(' ') : '')]),
         ...(retire.status === 'checked' && r.unobservable ? [r.unobservable + ' pinned or hand-only skill' + (r.unobservable === 1 ? ' is' : 's are') + ' never offered: skill loading cannot see whether ' + (r.unobservable === 1 ? 'it is' : 'they are') + ' used.'] : []),
         ...(r.dismissed ? [r.dismissed + ' dismissed candidate' + (r.dismissed === 1 ? '' : 's') + ' not shown.'] : []),
