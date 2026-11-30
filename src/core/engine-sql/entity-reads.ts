@@ -46,11 +46,7 @@ export interface MentionDueQuery {
 /** A coverage count for one caller: `excludePrivate` leaves out the pages an untrusted caller may not read. */
 export interface CoverageCountOpts { excludePrivate?: boolean }
 
-/**
- * One source's mention-index status row (mentions/coverage.ts). `counted_at` is ISO text with its microseconds
- * (`2026-08-10T12:00:00.000123Z`), so coverage's "written since the count" bound is never cut to the millisecond;
- * `last_pass_at` is what the driver returns.
- */
+/** One source's mention-index status row (mentions/coverage.ts); counted_at is ISO text to the microsecond, last_pass_at as the driver returns it. */
 export interface MentionIndexStatusRow {
   source_id: string;
   state: string;
