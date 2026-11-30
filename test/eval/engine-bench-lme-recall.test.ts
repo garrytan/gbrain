@@ -8,6 +8,7 @@ import {
   stubTransport, type QuestionRow,
 } from '../../eval/runner/engine-bench/lme-recall.ts';
 import { resolveGbrainUnderTest, type GbrainUnderTest } from '../../eval/runner/gbrain-under-test.ts';
+import { requireEngineModes } from '../../eval/runner/eval-engine.ts';
 import { BudgetRun, closeLedgers } from '../../eval/runner/budget-ledger.ts';
 import { EmbeddingCache } from '../../eval/runner/longmemeval-cache.ts';
 
@@ -412,6 +413,33 @@ describe('sharding and NDJSON resume', () => {
     writeFileSync(path, JSON.stringify({ ...first.rows[0], run_config_hash: 'other' }) + '\n');
     await expect(runLmeRecall({ gut: pinned, engines: ['pglite'], datasetPath: dataset, arms: ['keyword'], limit: 1, ndjsonPath: path, log: quiet })).rejects.toThrow(/different run configuration/);
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
+  }, 180_000);
+
+  test('the Rust engine\'s multi-user mode is on the receipt, on each Rust row and in its run configuration, and aggregate carries it', async () => {
+    const single = nd('rust-single-writer.ndjson'), multi = nd('rust-multi-user.ndjson');
+    const saved = process.env.GBRAIN_RUST_CONCURRENT_WRITES;
+    const run = (ndjsonPath: string) => runLmeRecall({ gut: fakeRustGbrain(), engines: ['pglite', 'rust'], datasetPath: dataset, arms: ['keyword'], limit: 1, ndjsonPath, log: quiet });
+    try {
+      delete process.env.GBRAIN_RUST_CONCURRENT_WRITES;
+      const off = await run(single);
+      process.env.GBRAIN_RUST_CONCURRENT_WRITES = '1';
+      const on = await run(multi);
+      expect(off.engine_modes).toEqual([{ engine: 'pglite' }, { engine: 'rust', multi_user: false }]);
+      expect(on.engine_modes).toEqual([{ engine: 'pglite' }, { engine: 'rust', multi_user: true }]);
+      expect(on.rows.map(r => [r.engine, r.multi_user])).toEqual([['pglite', undefined], ['rust', true]]);
+      expect(on.run_config_hashes.rust).not.toBe(off.run_config_hashes.rust);
+      expect(on.run_config_hashes.pglite).toBe(off.run_config_hashes.pglite);
+      expect(aggregateLmeRows([multi]).engine_modes).toEqual(on.engine_modes);
+      expect(aggregateLmeRows([single]).engine_modes).toEqual(off.engine_modes);
+      expect(() => requireEngineModes(aggregateLmeRows([single, multi]))).toThrow(/whether Rust ran in multi-user mode/);
+      const unrecorded = nd('rust-mode-unrecorded.ndjson');
+      writeFileSync(unrecorded, off.rows.map(({ multi_user: _, ...r }) => JSON.stringify(r)).join('\n') + '\n');
+      expect(() => requireEngineModes(aggregateLmeRows([unrecorded]))).toThrow(/whether Rust ran in multi-user mode/);
+      delete process.env.GBRAIN_RUST_CONCURRENT_WRITES;
+      await expect(run(unrecorded)).rejects.toThrow(/different run configuration/);
+    } finally {
+      if (saved === undefined) delete process.env.GBRAIN_RUST_CONCURRENT_WRITES; else process.env.GBRAIN_RUST_CONCURRENT_WRITES = saved;
+    }
   }, 180_000);
 
   test('a Rust error is never retried away: resume keeps it and aggregate keeps it over a later clean row', async () => {

@@ -1,1 +1,0 @@
-- `bun scripts/release-due.ts` reads dates correctly when git is set to show commit signatures, says that a renamed fragment counts from its rename, refuses a date it can't read, and takes `--base=<ref>` as well as `--base <ref>`, with any other argument a usage error. `test/timings.json` adds the release-due, records/ placement and other test files added since its last refresh.

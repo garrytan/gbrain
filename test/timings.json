@@ -179,6 +179,7 @@
     "test/eval/e3-gate-runners.test.ts": 6314,
     "test/eval/engine-bench-correctness.test.ts": 163,
     "test/eval/engine-bench-counted.test.ts": 129,
+    "test/eval/engine-bench-engine-modes.test.ts": 10,
     "test/eval/engine-bench-eval-gates.test.ts": 526,
     "test/eval/engine-bench-gate-suites.test.ts": 1900,
     "test/eval/engine-bench-launch-log.test.ts": 119,
