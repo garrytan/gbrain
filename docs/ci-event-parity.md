@@ -113,7 +113,7 @@ macOS. On the 2026-11-29 full run its three macOS jobs waited 63 to 69 minutes
 for a runner and then ran for 1.5 to 4.5, while every Linux job had finished by
 minute 18, so the macOS queue alone set the run's wall time. Test's `changes`
 job reads the dispatched branch's one open pull request, checks that its head
-is the dispatched commit and passes its changed files to
+is the dispatched commit and its base is master, and passes its changed files to
 `scripts/ci-macos-scope.sh`, which answers `run` when
 `scripts/ci-native-scope.sh` selects the primary native profile, when a file
 is an install, platform, process, signal, socket, durability, TLS, proxy,
@@ -122,17 +122,22 @@ cells' tests name (imports, mocked modules, spawned helpers), a shared test
 helper under `test/helpers/` or `bunfig.toml`, or when the list is empty. A
 renamed file is judged by its old path as well as its new one. Anything
 `changes` cannot read (no open pull request or more than one, a head that is
-not the dispatched commit, a head that moved while the list was read, 3,000 or
+not the dispatched commit, a pull request onto another base such as a stacked
+PR or `rust-engine/main`, a head that moved while the list was read, 3,000 or
 more changed files, a failed API call) runs them.
 
 To force the macOS cells on a full run, add the `macos-validation` label to
 the pull request before full-ci (full-ci then passes the dispatch input
 `macos: true`), or dispatch with `gh workflow run test.yml --ref <branch> -f
-macos=true`. Because a scoped run can leave them out, the darwin
-`native-locks` cells are not part of the `native-locks.yml/native` profile in
-`.gstack/pregate.json`, so /ship's pregate never waits on a macOS job that
-was skipped. When a change needs a macOS result before landing, use the label
-or the dispatch input instead. A
+macos=true`. The darwin `native-locks` cells are part of the
+`native-locks.yml/native` profile in `.gstack/pregate.json`, listed under
+`skippable` with `dispatch: true` (gstack 1.105.3.0 or newer): when `changes`
+leaves them out of a dispatch it prints `GSTACK_SKIP native-locks / <target> /
+Bun <version>` for each, and `gstack-pregate clear` counts that skip only when
+`changes` passed and the workflows and every file `changes` reads match master.
+A darwin cell that ran and failed, or a skip without the line, still refuses.
+When a change needs a macOS result before landing, use the label or the
+dispatch input. A
 master push that runs in full, the merge queue and the nightly Test schedule
 always run every macOS cell, so a macOS break the scope did not foresee shows
 up on the landing push or the next nightly run.

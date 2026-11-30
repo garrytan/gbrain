@@ -228,7 +228,8 @@ jobs:
       # darwin-x64, security-regressions' macos-26) wait on GitHub's five shared macOS runners. A pull request's
       # cheap tier never runs them. A full-ci dispatch runs them when the macos input or native_only is set, or when
       # its open pull request's diff can change macOS behavior (scripts/ci-macos-scope.sh); a dispatch with no single
-      # open pull request, a moved head or an unreadable file list runs them. A master push runs them unless it
+      # open pull request, a pull request onto another base, a moved head or an unreadable file list runs them. A dispatch
+      # that skips them prints GSTACK_SKIP for each darwin cell (the native-locks.yml/native profile in .gstack/pregate.json). A master push runs them unless it
       # reuses a full run whose macOS cells all passed; the merge queue and the nightly Test schedule always run them.
       - id: macos
         env:
@@ -246,14 +247,16 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             macos=skip
           elif [ "$EVENT" = workflow_dispatch ] && [ -z "$FORCE" ]; then
+            fields='"\(.head.sha) \(.changed_files) \(.base.ref)"'
             if number=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF_NAME&state=open&per_page=2" --jq 'if length == 1 then .[0].number else "" end') \
               && [[ "$number" =~ ^[0-9]+$ ]] \
-              && pr=$(gh api "repos/$REPO/pulls/$number" --jq '"\(.head.sha) \(.changed_files)"'); then
-              read -r head changed <<< "$pr"
-              if [ "$head" = "$GITHUB_SHA" ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
+              && pr=$(gh api "repos/$REPO/pulls/$number" --jq "$fields"); then
+              read -r head changed base <<< "$pr"
+              # A pull request onto another base (a stacked PR, rust-engine/main) is judged against that base, not master: run.
+              if [ "$head" = "$GITHUB_SHA" ] && [ "$base" = master ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
                 && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
                 && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] \
-                && [ "$(gh api "repos/$REPO/pulls/$number" --jq '"\(.head.sha) \(.changed_files)"')" = "$pr" ]; then
+                && [ "$(gh api "repos/$REPO/pulls/$number" --jq "$fields")" = "$pr" ]; then
                 # The head is read again after the list, so a push in between runs the cells. A renamed file is judged by its old path too.
                 macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || macos=run
                 echo "pull request #$number at $head: $changed changed files"
@@ -271,6 +274,11 @@ jobs:
             fi
           fi
           echo "macOS cells: $macos"
+          # The native-locks.yml/native pregate profile counts a dispatch's left-out darwin cell only with its line from this
+          # job (.gstack/pregate.json skippable.dispatch); the names are the cells' exact job names.
+          if [ "$EVENT" = workflow_dispatch ] && [ "$macos" = skip ]; then
+            for target in darwin-arm64 darwin-x64; do echo "GSTACK_SKIP native-locks / $target / Bun 1.4.4"; done
+          fi
           echo "macos=$macos" >> "$GITHUB_OUTPUT"
       # Named exception (docs/TESTING.md#event-parity): a pull request runs the
       # managed-sync convergence gate only when scripts/ci-convergence-scope.sh
