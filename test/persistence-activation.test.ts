@@ -9,7 +9,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { createWriteSampler, samplePgliteWritesForTests } from '../src/shadow/write-capture.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { acceptWriterTransfer, acquireWorktree, claimWorktree, managedPersistenceEnabled, prepareWriterTransfer } from '../src/core/persistence/ownership.ts';
@@ -151,10 +151,11 @@ test('actual CLI activation delegates through the verified owner while disk PGLi
  * Protects: activation on a sampled brain registers the datastore as a managed root exactly as with sampling off (the test above). Fails at f0d7ee6ee8:
  * the datastore path is undefined and the datastore is not a managed root.
  */
-describe('activation on a brain whose writes are sampled (write sample rate 1, wrapped before it connects, as the engine factory does)', () => {
+describe('activation on a brain whose writes are sampled (write sample rate 1 with the test-only PGLite sampling switch on, wrapped before it connects, as the engine factory does)', () => {
   const sampledHome = mkdtempSync(join(tmpdir(), 'gbrain-activation-sampled-'));
   let sampled: PGLiteEngine; let wrapped: BrainEngine; let store: string;
   beforeAll(async () => {
+    samplePgliteWritesForTests(true); // PGLite write sampling ships off (PGLITE_SAMPLING_OFF): the wrapper then builds no hold facade, so the facade path is tested with the test-only switch on
     store = join(sampledHome, 'db');
     sampled = new PGLiteEngine();
     const sampler = createWriteSampler({ rate: 1, send: () => true, active: () => true });
@@ -164,6 +165,7 @@ describe('activation on a brain whose writes are sampled (write sample rate 1, w
     });
   }, 120_000);
   afterAll(async () => {
+    samplePgliteWritesForTests(false);
     await disposePersistenceConsumer(wrapped); await wrapped.disconnect();
     rmSync(sampledHome, { recursive: true, force: true });
   });

@@ -1,28 +1,26 @@
 /**
- * The order of a sampled PGLite write against a later write of the same page, swept over the gap between the two calls
- * (src/shadow/statement-hold.ts `ADMIT_DISPATCH_MICROTASKS` cites this file).
+ * The order of a sampled PGLite write against a later write of the same page, swept over the gap between the two calls.
  *
  * Authoring gate (docs/TESTING.md):
- * 1. Protects: with write sampling at rate 1 a PGLite brain ends every two-caller schedule as it ends with sampling off. A wrapped `putPage` is
- *    started, `gap` later another caller updates the same page's title through the wrapped `executeRaw`, and both calls are awaited: whichever
- *    title survives with sampling off survives with sampling on. The sampler holds the write's transaction until it has read the page, so a
- *    hold that releases its deferred transaction admission too early lets the later statement reach the driver ahead of the transaction's BEGIN
- *    and the earlier title overwrites the later one on the primary, a lost update that no comparison can undo.
- * 2. Regression it catches: a hold that opens by sending a statement that sampling off would have sent after the transaction (ADMIT_DISPATCH_MICROTASKS
- *    too low or too high, or admission not tracked at all): at 2 to 20 microtasks the later title is lost on every run at rate 1.
- * 3. Existing coverage: test/shadow-root-hold-order.test.ts drives the hold with hand-built holds, and test/e2e/shadow-write-order.test.ts the Postgres
- *    arm; neither runs a real sampled PGLite putPage against a later write at a varied gap.
- * 4. No production seam: the real PGLiteEngine, wrapShadowEngine and createWriteSampler; the schedule is timing alone.
+ * 1. Protects: as shipped (PGLite write sampling off, PGLITE_SAMPLING_OFF in src/shadow/write-capture.ts), a PGLite brain at write rate 1 ends every
+ *    two-caller schedule as it ends with sampling off. A wrapped `putPage` is started, `gap` later another caller updates the same page's title through
+ *    the wrapped `executeRaw`, and both calls are awaited: whichever title survives at rate 0 survives at rate 1.
+ * 2. Regression it catches: the sampler's hold switched back on for PGLite (the wrapper building a hold facade, or the sampler holding a pilot write
+ *    until its preimage is read). The hold's deferred transaction start lets the later statement reach the driver first at some gaps, and the earlier
+ *    title overwrites the later one on the primary: a lost update that no comparison can undo.
+ * 3. Existing coverage: test/shadow-write-order-switch.test.ts checks that a stub PGLite write is booked pglite_sampling_off and reads nothing first;
+ *    it runs no real PGLite schedule. test/e2e/shadow-write-order.test.ts is the Postgres arm.
+ * 4. No production seam for the shipped test: the real PGLiteEngine, wrapShadowEngine and createWriteSampler; the schedule is timing alone. The
+ *    skipped OV3 pin uses the test-only switch samplePgliteWritesForTests.
  *
  * One schedule is not fully deterministic even with sampling off (PGLite's own transaction admission settles a microtask or two apart now and
- * then: a few runs in a hundred end with the earlier title at gaps 2 to 20 with no sampler in the process). So each gap is run REPEATS times per mode,
- * interleaved, and the test compares the title each mode ends with most often: the broken hold ends with the earlier title on every run at those gaps.
+ * then). So each gap is run REPEATS times per mode, interleaved, and the test compares the title each mode ends with most often.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { createWriteSampler, samplePgliteWritesForTests } from '../src/shadow/write-capture.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
 const page = (title: string) => ({ type: 'person', title, compiled_truth: `${title}.`, timeline: '' }) as never;
@@ -60,23 +58,39 @@ async function race(rate: number, slug: string, gap: Gap): Promise<string | null
 
 const mostOften = (counts: Record<string, number>): string => Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]![0];
 
-describe('a sampled putPage and a later raw update of the same page end as with sampling off, at every gap between them', () => {
-  test(`gaps of 0 to 20 microtasks and a setImmediate, ${REPEATS} runs each`, async () => {
-    const ending: Array<{ gap: string; off: Record<string, number>; on: Record<string, number> }> = [];
-    let n = 0;
-    for (const gap of GAPS) {
-      const off: Record<string, number> = {}; const on: Record<string, number> = {};
-      for (let i = 0; i < REPEATS; i++) {
-        const a = String(await race(0, `people/off-${n}`, gap)); off[a] = (off[a] ?? 0) + 1;
-        const b = String(await race(1, `people/on-${n}`, gap)); on[b] = (on[b] ?? 0) + 1;
-        n++;
-      }
-      ending.push({ gap: gap.name, off, on });
+/** Every gap, REPEATS runs per mode interleaved: the gaps whose most frequent ending differs between rate 0 and rate 1, and the endings seen at rate 0. */
+async function sweep(tag: string) {
+  const ending: Array<{ gap: string; off: Record<string, number>; on: Record<string, number> }> = [];
+  let n = 0;
+  for (const gap of GAPS) {
+    const off: Record<string, number> = {}; const on: Record<string, number> = {};
+    for (let i = 0; i < REPEATS; i++) {
+      const a = String(await race(0, `people/${tag}-off-${n}`, gap)); off[a] = (off[a] ?? 0) + 1;
+      const b = String(await race(1, `people/${tag}-on-${n}`, gap)); on[b] = (on[b] ?? 0) + 1;
+      n++;
     }
-    // The title each mode ends with most often, per gap: equal everywhere (sampling on never loses the later title where sampling off keeps it).
-    const lost = ending.filter((e) => mostOften(e.on) !== mostOften(e.off));
+    ending.push({ gap: gap.name, off, on });
+  }
+  return { lost: ending.filter((e) => mostOften(e.on) !== mostOften(e.off)), offEndings: new Set(ending.map((e) => mostOften(e.off))) };
+}
+
+describe('a sampled putPage and a later raw update of the same page end as with sampling off, at every gap between them', () => {
+  test(`as shipped (PGLite write sampling off): gaps of 0 to 20 microtasks and a setImmediate, ${REPEATS} runs each`, async () => {
+    samplePgliteWritesForTests(false);
+    const { lost, offEndings } = await sweep('shipped');
+    // The title each mode ends with most often, per gap: equal everywhere (rate 1 never loses the later title where rate 0 keeps it).
     expect(lost).toEqual([]);
     // Both titles occur across the sweep, so the sweep reaches schedules on both sides of the transaction's start.
-    expect(new Set(ending.map((e) => mostOften(e.off)))).toEqual(new Set(['Earlier', 'Later']));
+    expect(offEndings).toEqual(new Set(['Earlier', 'Later']));
+  }, 180_000);
+
+  // Known limit, pinned (ruling EMBER-W1-sampler-r2:2252-PST): with the sampler's hold on, the order depends on PGLite's state (idle, cold, checkpointing
+  // or warm) and some gaps lose the later title. Skipped because the losing gaps move with machine load, so it neither passes nor fails reliably.
+  test.skip('OV3: with PGLite write sampling on, a later write of the same page can be overwritten at some gaps (fixed by order-safe capture (pgcapture))', async () => {
+    samplePgliteWritesForTests(true);
+    try {
+      const { lost } = await sweep('ov3');
+      expect(lost).toEqual([]);
+    } finally { samplePgliteWritesForTests(false); }
   }, 180_000);
 });

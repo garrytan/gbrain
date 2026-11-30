@@ -6,7 +6,7 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { evaluateReadiness, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_NAMED, type ShadowStatus } from '../../src/core/engine-swap/readiness.ts';
+import { evaluateReadiness, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_NAMED, WRITE_PGLITE_LIMIT, type ShadowStatus } from '../../src/core/engine-swap/readiness.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { importFile } from '../../src/core/import-file.ts';
 import { assertPreparedFactWithdrawals } from '../../src/core/facts/withdrawal.ts';
@@ -31,7 +31,7 @@ import { sqlWrites } from '../../src/shadow/sql-writes.ts';
 import { sealImportedPage } from '../../src/core/engine-sql/write-guards.ts';
 import { renderFragment } from '../../src/core/engine-sql/fragment.ts';
 import { pageSearchVectorSql } from '../../src/core/fts-language.ts';
-import { bookkeepingStatements, createWriteSampler, JOURNAL_MEMBER_STATEMENTS, PUT_PAGE_OPTIONS, readPreimage } from '../../src/shadow/write-capture.ts';
+import { bookkeepingStatements, createWriteSampler, JOURNAL_MEMBER_STATEMENTS, PGLITE_SAMPLING_OFF, PUT_PAGE_OPTIONS, readPreimage, samplePgliteWritesForTests } from '../../src/shadow/write-capture.ts';
 import { completeEffectRow, lockEffectGuard } from '../../src/core/engine-sql/persistence-effect-worker.ts';
 import { setEffectTransactionLimits } from '../../src/core/engine-sql/remote-links.ts';
 import { declarePersistence } from '../../src/core/engine-sql/persistence-declaration.ts';
@@ -628,7 +628,16 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(renderFollowStatus(status).join('\n')).toContain(`comparable 1, unexplained 0`);
     }, 180_000);
 
-    (ctx.addon && ctx.kind === 'pglite' ? test : test.skip)('a PGLite shadow brain at write rate 1, attached as production attaches it, compares its pilot writes, and calls made behind a sampled save end as with the shadow off', async () => {
+    /** Five pilot writes, one per member the comparison replays. */
+    const PILOT: Array<(e: BrainEngine) => Promise<unknown>> = [
+      (e) => e.putPage('people/dora-example', page('Dora Example')),
+      (e) => e.addLink('people/dora-example', 'companies/acme-example', 'member', 'member_of'),
+      (e) => e.putPage('people/dora-example', page('Dora Example Edited')),
+      (e) => e.removeLink('people/dora-example', 'companies/acme-example', 'member_of'),
+      (e) => e.deletePage('people/dora-example'),
+    ];
+    /** A seeded PGLite shadow home with a real child, attached as production attaches it (the engine factory's own call), around `run`. */
+    async function attachedAsProduction(run: (engine: BrainEngine, counted: () => number) => Promise<void>) {
       const home = ctx.tempDir();
       await ctx.reset();
       await fillSeedFixture(primary());
@@ -636,14 +645,38 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       writeSeedRecord(home, record);
       const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
       const counted = (): number => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable + w.unexplained_difference; };
-      const writes: Array<(e: BrainEngine) => Promise<unknown>> = [
-        (e) => e.putPage('people/dora-example', page('Dora Example')),
-        (e) => e.addLink('people/dora-example', 'companies/acme-example', 'member', 'member_of'),
-        (e) => e.putPage('people/dora-example', page('Dora Example Edited')),
-        (e) => e.removeLink('people/dora-example', 'companies/acme-example', 'member_of'),
-        (e) => e.deletePage('people/dora-example'),
-      ];
-      // The same calls, none awaited, on the unwrapped primary and on the shadowed one: shadow-off parity is the order a sampled write must keep.
+      let pid = 0;
+      await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
+        const attached = attachShadowParts(primary(), home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true });
+        try {
+          await attached.engine.addTag('people/alice-example', 'pilot'); // another family: it starts the child, and its write is published before the first pilot write
+          await until(() => (readFollowerFile(home)?.applied_rows ?? 0) > 0 && attached.supervisor.childPid !== null, 90_000);
+          await run(attached.engine, counted);
+          pid = attached.supervisor.childPid ?? 0;
+        } finally { attached.supervisor.stop(); attached.reconciler?.stop(); }
+      });
+      if (pid) await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 60_000);
+      const status = buildFollowStatus(home, state as never, NOW);
+      return { status, row: row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] }) };
+    }
+
+    // With the test-only switch on, the comparison itself stays tested. The order of calls made behind a sampled save is not pinned here: with the hold on it
+    // can differ from shadow off (finding OV3, pinned in test/shadow-write-order-sweep.test.ts), which is why PGLite sampling ships off.
+    (ctx.addon && ctx.kind === 'pglite' ? test : test.skip)('a PGLite shadow brain at write rate 1, attached as production attaches it with the test-only sampling switch on, compares its pilot writes', async () => {
+      const { status, row } = await attachedAsProduction(async (engine, counted) => {
+        for (const [i, write] of PILOT.entries()) {
+          await write(engine);
+          await until(() => counted() > i, 90_000); // each sample is replayed before the next write: a write landing during a read-back would rightly move it
+        }
+      });
+      expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: PILOT.length, unexplained_difference: 0, uncomparable: 0 });
+      expect(row.detail).toContain(`${PILOT.length} of 1000 comparable`);
+    }, 300_000);
+
+    // As shipped (ruling EMBER-W1-sampler-r2:2252-PST): a sampled PGLite pilot write runs when it is called, unheld and unread, and is counted uncomparable
+    // (pglite_sampling_off), which never counts toward the comparable count or the bar. Calls made behind it end exactly as with the shadow off.
+    (ctx.addon && ctx.kind === 'pglite' ? test : test.skip)('as shipped, a PGLite shadow brain at write rate 1 compares no write: every pilot write is counted pglite_sampling_off, nothing is read before it, calls behind a save end as with the shadow off, and the swap row names the loss', async () => {
+      // The same calls, none awaited, on the unwrapped primary and on the shadowed one: shadow-off parity is the order a write must keep.
       const race = async (e: BrainEngine, slug: string) => {
         const saved = e.putPage(slug, page('Order One'));
         const raised = e.executeRaw(`UPDATE pages SET title = 'Order Two' WHERE slug = '${slug}'`);
@@ -654,30 +687,25 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await Promise.all([saved, raised, raisedAgain, second, secondAgain]);
         return { read: (await read)?.title ?? null, inTx: (await inTx)?.title ?? null, saved: (await primary().getPage(slug))?.title ?? null, second: (await primary().getPage(`${slug}-2`))?.title ?? null };
       };
-      let pid = 0; let off: unknown; let on: unknown;
-      await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
-        const attached = attachShadowParts(primary(), home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true });
-        try {
-          await attached.engine.addTag('people/alice-example', 'pilot'); // another family: it starts the child, and its write is published before the first pilot write
-          await until(() => (readFollowerFile(home)?.applied_rows ?? 0) > 0 && attached.supervisor.childPid !== null, 90_000);
-          for (const [i, write] of writes.entries()) {
-            await write(attached.engine);
-            await until(() => counted() > i, 90_000); // each sample is replayed before the next write: a write landing during a read-back would rightly move it
-          }
+      const RACED_PILOT_WRITES = 3; // the three putPage calls; the raw updates are another family (capability_missing)
+      let off: unknown; let on: unknown;
+      samplePgliteWritesForTests(false);
+      const watch = watchPreimage(primary());
+      try {
+        const { status, row } = await attachedAsProduction(async (engine, counted) => {
+          for (const write of PILOT) await write(engine);
           off = await race(primary(), 'people/order-off');
-          on = await race(attached.engine, 'people/order-on');
-          await until(() => counted() > writes.length, 90_000);
-          pid = attached.supervisor.childPid ?? 0;
-        } finally { attached.supervisor.stop(); attached.reconciler?.stop(); }
-      });
-      if (pid) await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 60_000);
-      expect(on).toEqual(off);
-      const status = buildFollowStatus(home, state as never, NOW);
-      // The raced saves may be overtaken by the calls behind them: those are uncomparable (hold_overtaken), never comparable.
-      expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: writes.length, unexplained_difference: 0 });
-      expect(Object.keys(status.write_comparisons.uncomparable_by_reason ?? {}).filter((r) => r !== 'hold_overtaken')).toEqual([]);
-      const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] });
-      expect(row.detail).toContain(`${writes.length} of 1000 comparable`);
+          on = await race(engine, 'people/order-on');
+          await until(() => counted() >= PILOT.length + RACED_PILOT_WRITES, 90_000);
+        });
+        expect(on).toEqual(off);
+        expect(watch.count()).toBe(0); // no preimage read, so nothing is held or read before a write
+        expect(status.write_comparisons).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: PILOT.length + RACED_PILOT_WRITES });
+        expect(status.write_comparisons.uncomparable_by_reason).toEqual({ [PGLITE_SAMPLING_OFF]: PILOT.length + RACED_PILOT_WRITES });
+        expect(row.state).not.toBe('pass');
+        expect(row.detail).toContain(WRITE_PGLITE_LIMIT);
+        expect(row.lines?.[0]).toBe(`pilot write samples not compared, by reason: ${PGLITE_SAMPLING_OFF} ${PILOT.length + RACED_PILOT_WRITES}`);
+      } finally { watch.restore(); samplePgliteWritesForTests(true); } // the PGLite arm runs with the test switch on (test/shadow-write-compare.test.ts)
     }, 300_000);
 
 
@@ -1263,7 +1291,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       watch.restore();
     }, 60_000);
 
-    test('a recorder wired on either engine samples the write: it reads before the write, the write is unchanged, and status and the swap report no longer exclude PGLite brains', async () => {
+    test('a recorder wired on either engine samples the write (on PGLite with the test-only switch on): it reads before the write, the write is unchanged, and status and the swap report name the PGLite loss', async () => {
       await ctx.reset();
       await fillSeedFixture(primary());
       const watch = watchPreimage(primary());
@@ -1278,9 +1306,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(watch.count()).toBeGreaterThanOrEqual(1);
       const status = buildFollowStatus(home, state as never, NOW);
       const rendered = renderFollowStatus(status).join('\n');
-      expect(rendered).toContain(`${WRITE_COVERAGE_LIMIT}; ${WRITE_CLIENT_LIMIT}`);
-      expect(rendered).not.toContain('PGLite brains record no write comparisons');
-      expect(row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] }).detail).not.toContain('PGLite brains record no write comparisons');
+      expect(rendered).toContain(`${WRITE_COVERAGE_LIMIT}; ${WRITE_PGLITE_LIMIT}; ${WRITE_CLIENT_LIMIT}`); // the named loss rides on every status, on either engine
+      expect(row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] }).detail).toContain(WRITE_PGLITE_LIMIT);
     }, 60_000);
 
     test('the engine factory\'s entry point (attachShadow) says the child records comparisons, so a seeded shadow samples writes and reads before them', async () => {

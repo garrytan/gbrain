@@ -3,8 +3,8 @@
  * through `wrap`: a write outside the pilot is sent as a bare `capability_missing` count by family; a pilot write outside a
  * transaction first copies the rows it touches from the primary in one snapshot (an awaited read, sampled writes only, bounded
  * and fail-open like the follower's own pre-read), runs untouched, and then, off the request path, reads the changed rows back
- * and sends the sample. Nothing here changes a write's outcome or fails it. On Postgres a pilot write is not sampled at all
- * (POSTGRES_SAMPLING_OFF): it runs as with sampling off and is counted uncomparable.
+ * and sends the sample. Nothing here changes a write's outcome or fails it. On Postgres and on PGLite a pilot write is not sampled at all
+ * (POSTGRES_SAMPLING_OFF, PGLITE_SAMPLING_OFF): it runs as with sampling off and is counted uncomparable.
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
@@ -74,8 +74,8 @@ export interface TxScope {
 }
 export interface WriteSampler {
   wrap(name: string, fn: Function, ctx: { engine: any; inTransaction: boolean; mayWrite: (name: string, args: unknown[]) => boolean; scope?: TxScope; nested?: boolean }): Function;
-  /** True when this sampler samples any write (a rate above zero): only then does the wrapper run members on a held facade (statement-hold.ts). */
-  samples(): boolean;
+  /** True when this sampler samples writes on `engine` (a rate above zero, and not PGLITE_SAMPLING_OFF): only then does the wrapper run members on a held facade (statement-hold.ts). */
+  samples(engine?: unknown): boolean;
   /** The scope of an outermost transaction opened on `engine`. `followed` false: the transaction's writes are not published to the follower (the warm single-write lane), so they do not move the write counter. */
   scope(engine: BrainEngine, opts?: { followed?: boolean }): TxScope;
   /** At disconnect: waits up to `ms` for the read-backs still running; any left are counted `readback_abandoned` and send nothing later. */
@@ -433,6 +433,25 @@ const samplingOff = (engine: unknown): boolean => {
   try { return hasCapability(engine as BrainEngine, 'postgres_admin'); } catch { return true; } // silent-read-ok: an engine whose capabilities cannot be read is never held
 };
 
+/**
+ * Write sampling is off on PGLite too (ruling EMBER-W1-sampler-r2:2252-PST). Holding a sampled PGLite write until its preimage is read can reorder writes (a
+ * later write of the same page lands first when the hold's timing shifts: idle, cold or checkpointing), lose one (the preimage's read-only snapshot transaction
+ * on PGLite's single connection inside another caller's open BEGIN rolls that caller's work back), or wedge the engine (a held write and a link batch waiting on
+ * the same checkpoint turn). A sampled pilot write on PGLite runs when it is called, exactly as with sampling off, and is counted uncomparable
+ * (`pglite_sampling_off`): nothing is held, deferred or read before it, and the wrapper builds no hold facade. PGLite write compares are 0; PGLite brains cannot
+ * pass the write check (criterion 5) until order-safe capture lands. Tests turn PGLite sampling back on (samplePgliteWritesForTests) to keep the comparison
+ * itself tested; nothing in src/ does (test/shadow-write-order-switch.test.ts).
+ */
+export const PGLITE_SAMPLING_OFF = 'pglite_sampling_off';
+let pgliteWritesSampled = false;
+/** Tests only: samples PGLite writes again, with the hold that can reorder or lose them (PGLITE_SAMPLING_OFF). */
+export function samplePgliteWritesForTests(on: boolean): void { pgliteWritesSampled = on; }
+/** Whether a sampled write on this engine, a PGLite one, runs unsampled (PGLITE_SAMPLING_OFF); in a transaction, the engine that opened it decides. Postgres is samplingOff's. */
+const pgliteOff = (engine: unknown): boolean => {
+  if (pgliteWritesSampled) return false;
+  try { return !hasCapability(engine as BrainEngine, 'postgres_admin'); } catch { return true; } // silent-read-ok: an engine whose capabilities cannot be read is never held
+};
+
 /** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
 /**
  * `reserved` is shared by a sampler and its forks: it ticks when a statement that may write is sent on a reserved connection (withReservedConnection's callback) and again when it
@@ -566,7 +585,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     return value;
   };
   /**
-   * A pilot write outside a transaction, on an engine whose writes are sampled (PGLite, or Postgres in tests: POSTGRES_SAMPLING_OFF). It runs when it is called, as with sampling off, inside its own hold (statement-hold.ts `rootHold`): the statements it sends wait
+   * A pilot write outside a transaction, on an engine whose writes are sampled (in tests only: PGLITE_SAMPLING_OFF, POSTGRES_SAMPLING_OFF). It runs when it is called, as with sampling off, inside its own hold (statement-hold.ts `rootHold`): the statements it sends wait
    * until its preimage is read in a read-only snapshot of its own, or the preimage timeout passes (the sample is then not compared). Other callers are never held:
    * a statement another caller sends through the same engine while the hold is closed opens it at once (statement-hold.ts `overtakeRoot`, ruling
    * EMBER-lane12:0108-PST), so the held statements go first, in order, and the sample is not compared (`hold_overtaken`).
@@ -627,9 +646,9 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   };
   /** `withReservedConnection`: every member of the callback's connection that may write (raw SQL with a write statement, or any other call) ticks `reserved`. */
   const wrapReserved = (fn: Function, ctx: { engine: unknown; mayWrite: (name: string, args: unknown[]) => boolean; scope?: TxScope }): Function => function sampledReserved(this: unknown, callback: unknown, ...rest: unknown[]) {
-    // Only where writes are sampled: on Postgres (POSTGRES_SAMPLING_OFF), at rate 0 and while the shadow is off, the callback gets the caller's own connection, untouched.
+    // Only where writes are sampled: on Postgres and PGLite (POSTGRES_SAMPLING_OFF, PGLITE_SAMPLING_OFF), at rate 0 and while the shadow is off, the callback gets the caller's own connection, untouched.
     let watched = false;
-    try { watched = typeof callback === 'function' && rate > 0 && o.active() && !samplingOff(ctx.scope ? (ctx.scope as Scope).root : ctx.engine); } catch { /* not watched */ }
+    try { const root = ctx.scope ? (ctx.scope as Scope).root : ctx.engine; watched = typeof callback === 'function' && rate > 0 && o.active() && !samplingOff(root) && !pgliteOff(root); } catch { /* not watched */ }
     if (!watched) return fn.call(this, callback, ...rest);
     const conns = new WeakMap<object, object>();
     const counted = (conn: unknown): unknown => {
@@ -659,7 +678,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   };
   return {
     fork: () => createWriteSampler(o, unsaid, reserved),
-    samples: () => rate > 0,
+    samples: (engine) => rate > 0 && !pgliteOff(engine),
     async settle(ms) {
       // Waits until no read-back runs, within `ms`: a tracked root task that finishes starts its read-back then (readBackAndSend), so one snapshot of `reading` would miss it.
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -683,6 +702,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name, sampledStatements(name, args)) }); return run(); }
         // Off on Postgres: the write runs as with sampling off; nothing is held, deferred or read before it (POSTGRES_SAMPLING_OFF).
         if (samplingOff(ctx.scope ? (ctx.scope as Scope).root : ctx.engine)) { uncomparable(name, POSTGRES_SAMPLING_OFF); return run(); }
+        // Off on PGLite too, the same way (PGLITE_SAMPLING_OFF).
+        if (pgliteOff(ctx.scope ? (ctx.scope as Scope).root : ctx.engine)) { uncomparable(name, PGLITE_SAMPLING_OFF); return run(); }
         // Write sampling is off inside transactions: the write runs as with sampling off, nothing it sends is held, and its arguments are not read.
         if (ctx.inTransaction) { uncomparable(name, 'in_transaction'); return run(); }
         // Read as plain data only: a getter, a Proxy, a class instance (a query builder) or a callable value is never read by the shadow, and that sample is not compared.

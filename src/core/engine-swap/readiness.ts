@@ -168,6 +168,8 @@ const NO_ROW_PREFIX = 'no_row:';
 export const WRITE_NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';
 /** The second named loss: the writes `writeFamily` names by the first table they write and nothing compares. The last line under criterion 5. */
 export const WRITE_TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
+/** And on which brains: a sampled PGLite write runs unsampled and is counted uncomparable (write-capture.ts PGLITE_SAMPLING_OFF), so none is compared. A named loss, not a fix. */
+export const WRITE_PGLITE_LIMIT = 'PGLite write compares are 0; PGLite brains cannot pass the write check (criterion 5) until order-safe capture lands';
 /** And by whom: only the shadow child that owns the Rust store records; a client child adds no evidence and can never make criterion 5 pass. */
 export const WRITE_CLIENT_LIMIT = 'client shadow children record no write comparisons';
 
@@ -372,8 +374,8 @@ function writeComparisons(r: Reader): Check {
   // The coverage limit rides on every outcome. Only page and link writes are compared; every other write family is capability_missing.
   const byFamily = r.peek<Record<string, number>>('write_comparisons.capability_missing_by_family') ?? {};
   const named = Object.entries(byFamily).filter(([, n]) => num(n) && n > 0).map(([f, n]) => `${f} ${n}`);
-  const limit = `${WRITE_COVERAGE_LIMIT}; ${WRITE_CLIENT_LIMIT}; every other write family is capability_missing${named.length ? ` (sampled so far: ${named.join(', ')})` : ''}; ${WRITE_SETTLE_LIMIT}; ${WRITE_COVERAGE_NAMED}`;
-  // Pilot write samples that were not compared, by reason (a sampled PGLite write another caller overtook is hold_overtaken): information, never a gate.
+  const limit = `${WRITE_COVERAGE_LIMIT}; ${WRITE_PGLITE_LIMIT}; ${WRITE_CLIENT_LIMIT}; every other write family is capability_missing${named.length ? ` (sampled so far: ${named.join(', ')})` : ''}; ${WRITE_SETTLE_LIMIT}; ${WRITE_COVERAGE_NAMED}`;
+  // Pilot write samples that were not compared, by reason (a sampled PGLite write is pglite_sampling_off): information, never a gate.
   const byReason = r.peek<Record<string, unknown>>('write_comparisons.uncomparable_by_reason');
   const why = typeof byReason === 'object' && byReason !== null ? Object.entries(byReason).filter(([, n]) => count(n) && n > 0).map(([k, n]) => `${k} ${n}`) : [];
   const lines = uncoveredWriteLines(typeof byFamily === 'object' && byFamily !== null ? byFamily : {});

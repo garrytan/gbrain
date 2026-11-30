@@ -319,11 +319,11 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   // Bound functions cached per member, re-bound when the primary replaces a member (the factory wraps disconnect).
   const cache = new Map<PropertyKey, { original: Function; wrapped: Function }>();
   /**
-   * The engine every member runs on. With write sampling on, outside a transaction, a facade of `engine` whose driver handle is held (statement-hold.ts) by the
+   * The engine every member runs on. With write sampling on (a positive rate; on PGLite only in tests, write-capture.ts PGLITE_SAMPLING_OFF), outside a transaction, a facade of `engine` whose driver handle is held (statement-hold.ts) by the
    * hold of the sampled write whose call this is. The sampler's own reads (preimage, read-back) use `engine` itself, which nothing holds. Inside a transaction,
    * and with sampling off, `engine` itself: write sampling is off inside transactions, so nothing there is held.
    */
-  const self: E = opts.writes?.samples() && !inTransaction ? holdFacade(engine, rootHoldOf(engine), true) : engine;
+  const self: E = opts.writes?.samples(engine) && !inTransaction ? holdFacade(engine, rootHoldOf(engine), true) : engine;
 
   const use = (op: string, field: UsageField): void => { try { sink.use?.(op, field); } catch { /* fail open */ } };
 

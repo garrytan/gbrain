@@ -14,7 +14,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { createWriteSampler, samplePgliteWritesForTests } from '../src/shadow/write-capture.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { encodeWakeshiftKey } from '../src/core/wakeshift/client.ts';
 import { drainWakes } from '../src/core/wakeshift/drain.ts';
@@ -229,13 +229,14 @@ describe('the spool', () => {
  * Protects: spooled cron runs are ingested and drained on a brain whose writes are sampled, as they are with sampling off (the tests above).
  * Fails at f0d7ee6ee8: both runs stay in the spool and none is recorded.
  */
-describe('a brain whose writes are sampled (write sample rate 1, wrapped before it connects, as the engine factory does)', () => {
+describe('a brain whose writes are sampled (write sample rate 1 with the test-only PGLite sampling switch on, wrapped before it connects, as the engine factory does)', () => {
   let sampled: PGLiteEngine; let wrapped: BrainEngine; let sampledStore: string;
   const sampledSpoolDir = () => inHome(() => cronSpoolDir(sampledStore));
   const sampledPending = async () => { const dir = await sampledSpoolDir(); return existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.json') || f.includes('.claimed-')) : []; };
   const sampledRuns = () => wrapped.executeRaw<{ name: string; status: string }>('SELECT name, status FROM wake_cron_runs ORDER BY id');
 
   beforeAll(async () => {
+    samplePgliteWritesForTests(true); // PGLite write sampling ships off (PGLITE_SAMPLING_OFF): the wrapper then builds no hold facade, so the facade path is tested with the test-only switch on
     sampledStore = join(home, '.gbrain', 'sampled.pglite');
     sampled = new PGLiteEngine();
     const sampler = createWriteSampler({ rate: 1, send: () => true, active: () => true });
@@ -247,6 +248,7 @@ describe('a brain whose writes are sampled (write sample rate 1, wrapped before 
     });
   }, 120_000);
   afterAll(async () => {
+    samplePgliteWritesForTests(false);
     await disposePersistenceConsumer(wrapped);
     await wrapped.disconnect();
   });

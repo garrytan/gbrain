@@ -220,9 +220,9 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   const follow = follower ? { sink: follower, active: () => closing || supervisor.active() } : deps.follow;
   const onCommittedWrite = () => observer.note();
   // Write comparisons need the seeded store's epoch to count under (a brain that was never seeded samples no writes) and a recorder for their outcomes (the child's locked tally).
-  // Postgres bounds the preimage read with a server-side statement timeout, and a sampled Postgres write runs unsampled (write-capture.ts POSTGRES_SAMPLING_OFF). PGLite has one
-  // connection and cannot stop a running statement: its preimage read checks a deadline between statements (one slow statement still runs to its end). The statement hold
-  // (statement-hold.ts) holds only the sampled write's own statements; another caller's statement opens it at once (`hold_overtaken`), so writes end as with sampling off.
+  // Both engines get the sampler, and on both a sampled pilot write runs unsampled and is counted uncomparable (write-capture.ts POSTGRES_SAMPLING_OFF, PGLITE_SAMPLING_OFF):
+  // nothing is held or read before it, so writes end as with sampling off. Other writes are still counted by family. PGLite write compares are 0; PGLite brains cannot
+  // pass the write check (criterion 5) until order-safe capture lands.
   // A sample the pipe refuses, or a read-back left running at disconnect, is recorded for the owner child to count `uncomparable`: one line appended without a lock to this process's own file (this process never
   // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is nothing to count under: the count then rides on the next line the child accepts, as it always did.
   const sampling = reads && deps.recordsWriteComparisons;

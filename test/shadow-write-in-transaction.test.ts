@@ -10,12 +10,17 @@
  * 3. Existing coverage: test/helpers/shadow-write-compare-scenarios.ts pins the booking on real engines; nothing pinned these four with a fake driver.
  * 4. Seam: a fake postgres-kind engine (records what reaches its driver), with the real wrapShadowEngine and createWriteSampler at rate 1.
  */
-import { describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { createWriteSampler, samplePgliteWritesForTests } from '../src/shadow/write-capture.ts';
 import type { WriteEvent } from '../src/shadow/write-compare.ts';
+
+// The fake engine reports no postgres_admin, so the sampler treats it as PGLite, whose write sampling ships off (write-capture.ts PGLITE_SAMPLING_OFF):
+// the test-only switch turns it back on, so a write reaches the in-transaction rule these tests pin.
+beforeAll(() => samplePgliteWritesForTests(true));
+afterAll(() => samplePgliteWritesForTests(false));
 
 interface Fake {
   engine: BrainEngine;

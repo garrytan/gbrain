@@ -30,7 +30,7 @@ import { writeGeneration } from '../../src/shadow/attach.ts';
 import { ShadowFollower } from '../../src/shadow/follower.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
-import { samplePostgresWritesForTests, createWriteSampler } from '../../src/shadow/write-capture.ts';
+import { samplePgliteWritesForTests, samplePostgresWritesForTests, createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import { MAX_PRE_LINKS, STATE_COLUMNS, WRITE_SAMPLE_FORMAT, type WriteEvent } from '../../src/shadow/write-compare.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
@@ -45,8 +45,9 @@ import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 // These cases test the Postgres write comparison itself, which ships off (POSTGRES_SAMPLING_OFF); the switch is put back after this file.
-beforeAll(() => samplePostgresWritesForTests(true));
-afterAll(() => samplePostgresWritesForTests(false));
+// An engine stripped of postgres_admin counts as PGLite, whose sampling is off outside tests: the no-capability scenarios turn it back on here.
+beforeAll(() => { samplePostgresWritesForTests(true); samplePgliteWritesForTests(true); });
+afterAll(() => { samplePostgresWritesForTests(false); samplePgliteWritesForTests(false); });
 
 // The child opens its epoch with the real build inputs, read with the addon override inside `withEnv`; the status read after it runs outside
 // that env. This file is not about the running-build comparison (test/shadow-epoch-running-build.test.ts pins it), so the manifest counts as current.

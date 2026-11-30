@@ -7,7 +7,7 @@
  * reason. (3) Nothing else evaluates readiness. (4) No seam: a pure function over a status document.
  */
 import { describe, expect, test } from 'bun:test';
-import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
+import { evaluateReadiness, WRITE_PGLITE_LIMIT, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { policyHash, policyInForce, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 
 const NOW = new Date('2026-12-01T00:00:00Z');
@@ -167,6 +167,15 @@ describe('swap readiness', () => {
       expect(quiet.verdict).toBe('READY');
       expect([row(quiet, 5).detail, ...(row(quiet, 5).lines ?? [])].join('\n')).not.toContain('hold_overtaken');
     }
+  });
+
+  test('a PGLite brain (every pilot write sample booked pglite_sampling_off) cannot pass criterion 5, and the report names the loss and the count', () => {
+    const v = evaluateReadiness(edit(d => { Object.assign(d.write_comparisons!, { comparable: 0, uncomparable: 8, uncomparable_by_reason: { pglite_sampling_off: 8 } }); }), NOW);
+    expect(v.verdict).not.toBe('READY');
+    expect(row(v, 5).state).not.toBe('pass');
+    expect(row(v, 5).detail).toContain(WRITE_PGLITE_LIMIT);
+    expect(WRITE_PGLITE_LIMIT).toBe('PGLite write compares are 0; PGLite brains cannot pass the write check (criterion 5) until order-safe capture lands');
+    expect(row(v, 5).lines?.[0]).toBe('pilot write samples not compared, by reason: pglite_sampling_off 8');
   });
 
   test('a fingerprint probe that was not run is missing evidence', () => {

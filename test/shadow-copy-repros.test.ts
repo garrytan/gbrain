@@ -14,14 +14,15 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { createWriteSampler, samplePgliteWritesForTests } from '../src/shadow/write-capture.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 
 const ALICE = 'people/alice-example';
 let primary: PGLiteEngine;
-beforeAll(async () => { primary = new PGLiteEngine(); await primary.connect({}); await primary.initSchema(); });
-afterAll(async () => { await primary.disconnect(); });
+// PGLite write sampling ships off (write-capture.ts PGLITE_SAMPLING_OFF): these repros hold writes, so they turn the test-only switch on.
+beforeAll(async () => { samplePgliteWritesForTests(true); primary = new PGLiteEngine(); await primary.connect({}); await primary.initSchema(); });
+afterAll(async () => { await primary.disconnect(); samplePgliteWritesForTests(false); });
 beforeEach(async () => { await resetPgliteState(primary); await fillSeedFixture(primary); });
 
 /** Shadow on with write sampling at rate 1: a sampled write holds the transaction's other calls while it reads its preimage. */

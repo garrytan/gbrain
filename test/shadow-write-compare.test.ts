@@ -29,7 +29,7 @@ import { encodeArgs, encodeValue } from '../src/shadow/codec.ts';
 import { configDir } from '../src/core/config.ts';
 import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { createWriteSampler, PREIMAGE_TIMEOUT_MS, readPreimage } from '../src/shadow/write-capture.ts';
+import { createWriteSampler, PREIMAGE_TIMEOUT_MS, readPreimage, samplePgliteWritesForTests } from '../src/shadow/write-capture.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
 import { writeGeneration } from '../src/shadow/attach.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
@@ -58,11 +58,14 @@ const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'gbrain-write-c
 
 let primary: PGLiteEngine;
 let addon: RustAddon | undefined;
+// PGLite write sampling ships off (write-capture.ts PGLITE_SAMPLING_OFF); this file turns it back on to keep the comparison itself tested. The shipped
+// behaviour is pinned with it off: test/helpers/shadow-write-compare-scenarios.ts ("as shipped"), test/shadow-write-order-switch.test.ts and test/shadow-pglite-sampling-off.test.ts.
 beforeAll(async () => {
+  samplePgliteWritesForTests(true);
   primary = new PGLiteEngine(); await primary.connect({}); await primary.initSchema();
   if (HAVE_ADDON) addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
 });
-afterAll(async () => { await primary.disconnect(); });
+afterAll(async () => { await primary.disconnect(); samplePgliteWritesForTests(false); });
 beforeEach(async () => { await resetPgliteState(primary); });
 
 describe('write comparisons on PGLite', () => {
