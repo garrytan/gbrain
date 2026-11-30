@@ -267,8 +267,11 @@ never a pass. With no shadow running, every criterion is `missing`.
    there), with or without a write sampler. Call counts saved by an earlier gbrain could miss those writes and read low,
    so W reads only count lines this version marks, and the call history starts at the first marked line. While the
    window still holds a line from the earlier counter written after that point (an older gbrain process still serving
-   the brain), or holds only earlier lines, criterion 5 is `missing` (no evidence); restart every gbrain process on the
-   brain onto this version, and the check opens once those lines are older than the window.
+   the brain), or holds only earlier lines, criterion 5 is `missing` (no evidence). An older process that writes only in
+   the warm transaction leaves no line at all, so the writer evidence covers it too: when a writer whose row has no
+   `write_protocol`, or one below 3, was seen writing inside the window and not before the first marked line (on
+   Postgres, the trigger's session record counts as seen), criterion 5 is `missing` the same way. Restart every gbrain
+   process on the brain onto this version; the check opens once those lines and that time are older than the window.
    **A criterion 5 pass covers the pilot page and link writes only.** For a sampled
    `putPage`, `deletePage`, `addLink`, `addLinksBatch` or `removeLink`, shadow mode copies the rows the write touches from
    your brain, applies the same write to a throwaway Rust store built from that copy (never the live shadow store, never
@@ -374,7 +377,7 @@ never a pass. With no shadow running, every criterion is `missing`.
 11. Eligibility: exactly one observed writer host in the last 7 days with no unknown write path (zero observed hosts
     is no evidence, `writer_coverage_unknown`, never "one host"), a personal brain (not a mounted team brain), and a
     shadow host on a preview target. An observed writer since the current evidence epoch began (less the 10 minute refresh slack; the 7-day window does not cut it off, however long the epoch runs; an epoch manifest that is there and cannot be read counts as an unknown write path too, while no manifest at all means no epoch yet)
-    whose row has no `write_protocol`, or one below this build's (2), was written by an older build that keeps no
+    whose row has no `write_protocol`, or one below 2, was written by an older build that keeps no
     per-session record of write samples, so its lost samples cannot be shown to be recorded: it counts as an unknown
     write path (`legacy_write_writers`). The column is added by an additive migration (nullable, no default, no
     backfill); a brain where it has not run yet cannot read the evidence, so the swap refuses until it has.
