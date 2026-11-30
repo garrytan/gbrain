@@ -506,6 +506,45 @@ describe('review round 1: the lock, the probe, persistence, the addon and the di
     again!(false);
   });
 
+  test('stop --delete that cannot list the drills directory reports the delete incomplete, not done, and the drill copy is kept in sight', async () => {
+    const { dir } = shadow();
+    const copy = join(dir, 'drills', 'scratch-copy');
+    mkdirSync(copy, { recursive: true });
+    writeFileSync(join(copy, 'brain.store'), 'restored copy');
+    chmodSync(join(dir, 'drills'), 0o300); // the lock can still be made and removed, but the listing fails with EACCES
+    const lines: string[] = [];
+    let code: number;
+    try {
+      code = await __stopForTests({ key: 'pglite-abc', dir, engine: 'pglite' }, true, l => lines.push(l));
+    } finally { chmodSync(join(dir, 'drills'), 0o700); }
+    expect(code).toBe(1);
+    const text = lines.join('\n');
+    expect(text).toMatch(/engine shadow: delete_incomplete: .*EACCES/);
+    expect(text).not.toMatch(/is deleted/);
+    expect(readFileSync(join(copy, 'brain.store'), 'utf8')).toBe('restored copy');
+    // The drill lock was released: the next stop --delete can run and finishes the delete.
+    expect(await __stopForTests({ key: 'pglite-abc', dir, engine: 'pglite' }, true, () => {})).toBe(0);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test('stop --delete whose shadow directory cannot be removed reports the delete incomplete', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'gbrain-drill-parent-'));
+    dirs.push(parent);
+    const dir = join(parent, 'shadow');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'state.json'), '{}');
+    chmodSync(parent, 0o500); // the shadow's own entry cannot be removed: rmdir fails with EACCES, not ENOTEMPTY
+    const lines: string[] = [];
+    let code: number;
+    try {
+      code = await __stopForTests({ key: 'pglite-abc', dir, engine: 'pglite' }, true, l => lines.push(l));
+    } finally { chmodSync(parent, 0o700); }
+    expect(code).toBe(1);
+    expect(lines.join('\n')).toMatch(/engine shadow: delete_incomplete: .*EACCES/);
+    expect(lines.join('\n')).not.toMatch(/is deleted/);
+    expect(existsSync(dir)).toBe(true);
+  });
+
   /** A directory outside the shadow with two files in it: what a delete through a link must never touch. */
   function outsideTarget(): string {
     const target = mkdtempSync(join(tmpdir(), 'gbrain-drill-outside-'));

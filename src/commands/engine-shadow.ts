@@ -1058,8 +1058,17 @@ async function stopWithDrillLock(brain: { key: string; dir: string; engine: stri
     return 1;
   }
   if (!done) { err(`engine shadow: drill_running: ${DRILL_FIX.drill_running} Nothing was stopped or deleted.`); return 1; }
-  let deleted = false;
-  try { const code = await stop(brain, del, deps, out, err, now); deleted = true; return code; } finally { done(deleted); }
+  let code: number;
+  try { code = await stop(brain, del, deps, out, err, now); } catch (e) { done(false); throw e; }
+  // The drills directory and the shadow directory go last, under the lock: only when they are gone is the delete reported done.
+  try { done(true); } catch (e) {
+    const why = (e as { code?: unknown } | null)?.code;
+    err(`engine shadow: delete_incomplete: shadow mode is off and the shadow's files are deleted, but ${brain.dir} could not be fully removed (${typeof why === 'string' ? why : 'error'}: ${(e as Error).message}); a drill copy may remain in it.`);
+    err('Fix: make the directory readable and writable by this user, then run gbrain engine shadow stop --delete again.');
+    return 1;
+  }
+  out(`Shadow mode is off for brain ${brain.key}; ${brain.dir} is deleted.`);
+  return code;
 }
 
 async function stop(brain: { key: string; dir: string; engine: string }, del: boolean, deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date): Promise<number> {
@@ -1086,8 +1095,7 @@ async function stop(brain: { key: string; dir: string; engine: string }, del: bo
   if (del) {
     // One destructive-delete path with `capture delete`: the replay lock first, then the folder.
     const { deleteReplayState } = await import('../shadow/capture-lock.ts');
-    deleteReplayState(brain.dir, { whole: true, keep: ['drills'] }); // the drill lock lives in drills/: `stopWithDrillLock` removes it last
-    out(`Shadow mode is off for brain ${brain.key}; ${brain.dir} is deleted.`);
+    deleteReplayState(brain.dir, { whole: true, keep: ['drills'] }); // the drill lock lives in drills/: `stopWithDrillLock` removes it last and reports the delete
   } else {
     out(state?.enabled ? `Shadow mode is off for brain ${brain.key}. Running processes stop mirroring within 30 seconds.` : `Shadow mode was already off for brain ${brain.key}.`);
   }

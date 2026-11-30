@@ -182,18 +182,30 @@ export function takeDrillLockForDelete(dir: string, now: number = Date.now()): (
       }
     } finally { held(); } // a cleanup that throws still frees the lock; its error goes to the caller
     if (!deleted) return;
-    try { rmdirSync(drillsDir(dir)); } catch { /* a new taker's lock appeared: the directory stays */ } // silent-read-ok: a directory that is not empty is not ours to remove
-    try { rmdirSync(dir); } catch { /* a new run's files appeared: they stay */ }
+    removeIfEmpty(drillsDir(dir)); // a new taker's lock appeared: the directory stays
+    removeIfEmpty(dir); // a new run's files appeared: they stay
   };
 }
 
 /** Removes every entry of the drills directory but the two lock files, while the caller holds the drill lock. */
 function clearDrillsExceptLocks(dir: string): void {
   let names: string[];
-  try { names = readdirSync(drillsDir(dir)); } catch { return; } // silent-read-ok: no drills directory means nothing to clear
+  try { names = readdirSync(drillsDir(dir)); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return; // no drills directory means nothing to clear
+    throw e; // a listing that fails is not an empty directory: a drill copy may still be there
+  }
   for (const name of names) {
     if (name === 'drill.lock' || name === 'drill.lock.takeover') continue;
     rmSync(join(drillsDir(dir), name), { recursive: true, force: true });
+  }
+}
+
+/** Removes an empty directory. Gone already or not empty (another run's files appeared) leaves it; any other failure throws. */
+function removeIfEmpty(path: string): void {
+  try { rmdirSync(path); } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTEMPTY' || code === 'EEXIST') return;
+    throw e;
   }
 }
 
