@@ -139,6 +139,19 @@ export async function relationReadsLimited(query: MarksQuery, relation: string):
 }
 
 /**
+ * The highest `id` of a relation, read in the same statement as the reads-complete test of that table, or null when the
+ * test fails there: a table this login reads only in part has a highest id that may be lower than the primary's, or NULL,
+ * and a counter check against it could pass over a counter that sits below an existing id. `max` is null for a table
+ * the login reads in full and that holds no row. The caller reads it under a lock on the table (`ReadOptions.lock`).
+ */
+export async function readRelationMax(query: MarksQuery, relation: string): Promise<{ max: string | null } | null> {
+  const table = quoteIdent(relation);
+  const complete = readsCompleteExpr({ role: '', schema: '', tables: [{ name: table, selectable: true }] })!;
+  const [row] = await query(`/* relation_max_id */ SELECT max(t."id")::text AS m, coalesce((${complete}), false)::text AS complete FROM ${table} AS t`);
+  return row?.complete === 'true' ? { max: typeof row.m === 'string' ? row.m : null } : null;
+}
+
+/**
  * One keyset batch of a relation, read in the same statement as its reads-complete test, or null when that test fails there.
  * Postgres checks role membership against the live catalog: a membership revoked after a check in a statement of its own
  * filters the read beside it, and the rows it hides would read as deleted.

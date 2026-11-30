@@ -45,7 +45,7 @@ import { primaryTables } from './seed-gaps.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from '../core/persistence/worktree-refresh-schema.ts';
 import type { ReadSource } from './read-pool.ts';
 import { marksUnreadableInSnapshot, primaryOwnerOnlyHeld, readMarksGuarded, readSeedRecord, relationRead } from './seed.ts';
-import { readRelationGuarded, relationReadsLimited, relationTables } from './seed-reads.ts';
+import { readRelationGuarded, readRelationMax, relationReadsLimited, relationTables } from './seed-reads.ts';
 import { readEpochRaw } from './evidence-epoch.ts';
 
 export const RECONCILE_INTERVAL_ROWS = 500;
@@ -614,13 +614,16 @@ export class Reconciler {
         if (displaced === null) { await unreadable(); continue; }
         await copyHold();
         if (keepsMaximum) {
-          // The SELECT can be withdrawn after the walk: the relation is then limited, and nothing of it counts as settled.
-          const row = await this.read((_, query) => query(`SELECT max("id")::text AS m FROM ${quoteIdent(rp.relation)}`)).then((rows) => rows[0], (error: unknown) => {
+          // The SELECT can be withdrawn after the walk, and a policy can limit what the login reads of it: the relation is then
+          // limited, and nothing of it counts as settled. The read takes the table's lock and carries its own completeness
+          // test, as every interval of the walk does, so a policy changed after the walk never yields a smaller or empty maximum
+          // that the allocator check would take for the primary's.
+          const row = await this.read((_, query) => readRelationMax(query, rp.relation), { lock: [quoteIdent(rp.relation)] }).catch((error: unknown) => {
             if (permissionDenied(error)) return null;
             throw error;
           });
           if (row === null) { await unreadable(); continue; }
-          if (typeof row?.m === 'string' && /^\d+$/.test(row.m)) maxima[rp.relation] = row.m;
+          if (row.max !== null && /^\d+$/.test(row.max)) maxima[rp.relation] = row.max;
         }
         if (displaced > 0) { verified = false; displacedRows = true; this.markDirty(rp.relation); } else settled.push(rp.relation);
         // A failed fact check leaves the relation not done, its resume point at or before the unrewritten interval
