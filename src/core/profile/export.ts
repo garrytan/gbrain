@@ -1,17 +1,47 @@
 /**
  * Lane 3 P3: profile exporters. Pure renderers that turn the caller's own profile block (context_pack {profile: true})
  * into text another assistant keeps: the "[date] - memory" list Claude's import reads (`memory-text`), a marked block
- * inside Muse's Memory.md (`muse-memory`) and a readable Markdown page (`markdown`). Only world-visible facts are
- * exported unless the caller asks for private ones. A Muse block replaces only the previous block between its markers;
- * a destination whose markers are malformed or repeated is refused and left as it was.
+ * inside Muse's Memory.md (`muse-memory`), a readable Markdown page (`markdown`) and the custom-instructions boxes of
+ * ChatGPT and Grok (`custom-instructions`), each box filled by facet priority and confidence up to that product's
+ * character limit. Only world-visible facts are exported unless the caller asks for private ones, all of them or by
+ * fact id. A Muse block replaces only the previous block between its markers; a destination whose markers are
+ * malformed or repeated is refused and left as it was.
  */
 import { createHash } from 'node:crypto';
 import { opError } from '../ops/contract.ts';
 import { facetKind } from './facets.ts';
 import type { ProfileBlock, ProfileFact } from './read.ts';
 
-export const EXPORT_FORMATS = ['memory-text', 'muse-memory', 'markdown'] as const;
+export const EXPORT_FORMATS = ['memory-text', 'muse-memory', 'markdown', 'custom-instructions'] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
+/** The products `--from` and `--for` name. */
+export const PROFILE_PRESETS = ['chatgpt', 'grok', 'claude', 'muse'] as const;
+export type ProfilePreset = (typeof PROFILE_PRESETS)[number];
+/** The format `--for <preset>` writes. */
+export const EXPORT_PRESET_FORMAT: Record<ProfilePreset, ExportFormat> = { chatgpt: 'custom-instructions', grok: 'custom-instructions', claude: 'memory-text', muse: 'muse-memory' };
+
+/**
+ * ChatGPT's Custom instructions box: 1,500 characters on Free and Go, 5,000 on paid plans (OpenAI Help Center, "ChatGPT
+ * Custom Instructions", checked 2026-11-29). The lower limit is the default so the box fits every plan.
+ */
+export const CHATGPT_INSTRUCTIONS_LIMIT = 1500;
+/** ChatGPT's More about you box. Assumption: no OpenAI page states a limit; guides give 1,500 (checked 2026-11-29). */
+export const CHATGPT_ABOUT_LIMIT = 1500;
+/** Grok's Custom Instructions box. Assumption: xAI publishes no limit; guides give 4,000 or 12,000, so the lower (checked 2026-11-29). */
+export const GROK_INSTRUCTIONS_LIMIT = 4000;
+
+/** One box a product's settings page has: what it holds and where it is. */
+export interface InstructionBox { name: 'about' | 'instructions'; label: string; where: string; limit: number; holds: 'about' | 'instruction' | 'both' }
+export const INSTRUCTION_BOXES: Record<'chatgpt' | 'grok', InstructionBox[]> = {
+  chatgpt: [
+    { name: 'about', label: 'More about you', where: 'ChatGPT: Settings → Personalization → More about you', limit: CHATGPT_ABOUT_LIMIT, holds: 'about' },
+    { name: 'instructions', label: 'Custom instructions', where: 'ChatGPT: Settings → Personalization → Custom instructions', limit: CHATGPT_INSTRUCTIONS_LIMIT, holds: 'instruction' },
+  ],
+  grok: [{ name: 'instructions', label: 'Custom Instructions', where: 'Grok: Settings → Customize Grok → Custom Instructions', limit: GROK_INSTRUCTIONS_LIMIT, holds: 'both' }],
+};
+/** The section headings a one-box export uses; the custom-instructions importer reads them back as the two boxes. */
+export const ABOUT_HEADING = 'About me:';
+export const RESPOND_HEADING = 'How to respond:';
 
 /** The one standing instruction a Muse block carries, so memory-first recall still reaches the brain. */
 export const MUSE_STANDING_LINE = 'Check GBrain after your own memory search and before answering.';
@@ -22,17 +52,28 @@ const MARKER_RE = /^\s*<!--\s*gbrain:profile\s+(begin|end)\b/;
 /** Facet headings an importer reads back as the same facet (src/core/profile/import.ts facetHint). */
 const HEADINGS: Record<string, string> = {
   allergy: 'Allergies', constraint: 'Constraints', diet: 'Diet', size: 'Sizes', brand: 'Brands', style: 'Style',
-  schedule: 'Schedule', household: 'Household', other: 'Other',
+  schedule: 'Schedule', household: 'Household', instruction: 'How to respond', other: 'Other',
 };
-const ORDER = ['allergy', 'constraint', 'diet', 'size', 'brand', 'style', 'schedule', 'household', 'other'];
+/** Facet priority: the order sections are written and boxes are filled. */
+const ORDER = ['allergy', 'constraint', 'diet', 'size', 'brand', 'style', 'schedule', 'household', 'other', 'instruction'];
+const kindOf = (f: ProfileFact) => f.facet ? facetKind(f.facet) : 'preference';
 
-export interface ExportSelection { facts: ProfileFact[]; private_left_out: number }
+export interface ExportSelection { facts: ProfileFact[]; private_left_out: number; left_out: ProfileFact[] }
+export interface SelectOptions { include?: ReadonlySet<string>; facets?: readonly string[] }
 
-/** The profile's facts in export order (constraints, facets, preferences), world-visible only unless includePrivate. */
-export function selectFacts(block: ProfileBlock, includePrivate: boolean): ExportSelection {
-  const all = [...block.constraints, ...block.facets, ...block.preferences];
-  const facts = includePrivate ? all : all.filter(f => f.visibility === 'world');
-  return { facts, private_left_out: all.length - facts.length };
+/** Whether a --facets value names a facet: a facet kind (size, diet, instruction), a sized item (size.shoe) or preference. */
+export const isFacetFilter = (v: string): boolean => v === 'preference' || [...ORDER, 'size'].includes(v) || /^size\.[a-z0-9][a-z0-9_-]{0,31}$/.test(v);
+
+/**
+ * The profile's facts in export order (constraints, facets, preferences), narrowed to `facets` when given, world-visible
+ * only unless includePrivate or the fact's id is in `include`. left_out lists the private facts left out.
+ */
+export function selectFacts(block: ProfileBlock, includePrivate: boolean, opts: SelectOptions = {}): ExportSelection {
+  const wanted = (f: ProfileFact) => !opts.facets || opts.facets.some(v => v === kindOf(f) || v === f.facet);
+  const all = [...block.constraints, ...block.facets, ...block.preferences].filter(wanted);
+  const facts = all.filter(f => includePrivate || f.visibility === 'world' || opts.include?.has(f.fact_id));
+  const left_out = all.filter(f => !facts.includes(f));
+  return { facts, private_left_out: left_out.length, left_out };
 }
 
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -50,9 +91,54 @@ const bullet = (f: ProfileFact) => {
   return `- ${item ? `${item}: ` : ''}${claimText(f)}`;
 };
 
-/** `[YYYY-MM-DD] - fact`, one per line: the list Claude's memory import reads. */
+/** `[YYYY-MM-DD] - fact`, one per line: the list Claude's memory import reads. An instruction says so, since the list has no headings. */
 export function renderMemoryText(facts: ProfileFact[]): string {
-  return facts.map(f => `${f.valid_from ? `[${day(f)}] ` : ''}- ${claimText(f)}`).join('\n') + (facts.length ? '\n' : '');
+  return facts.map(f => `${f.valid_from ? `[${day(f)}] ` : ''}- ${f.facet === 'instruction' ? 'How to respond: ' : ''}${claimText(f)}`).join('\n') + (facts.length ? '\n' : '');
+}
+
+export interface RenderedBox { name: InstructionBox['name']; label: string; where: string; limit: number; chars: number; text: string; fact_ids: string[]; omitted: string[] }
+export interface InstructionsExport { target: 'chatgpt' | 'grok'; boxes: RenderedBox[]; omitted: string[] }
+
+/** Characters as a settings box counts them: code points, so an emoji is one. */
+export const boxChars = (s: string): number => [...s].length;
+
+/**
+ * The custom-instructions boxes of `target`: about facts (by facet priority, then confidence, under a heading per facet so
+ * they import back with the same facet) in the about box and
+ * instruction facts (by confidence) in the instructions box; a product with one box (Grok) gets both under two headings,
+ * instructions filled first. A fact that would push its box past its limit (`maxChars` overrides every box's) is left
+ * out and the next one is tried; omitted lists every fact left out.
+ */
+export function renderCustomInstructions(facts: ProfileFact[], target: 'chatgpt' | 'grok', maxChars?: number): InstructionsExport {
+  const ranked = facts.map((f, i) => ({ f, i }))
+    .sort((a, b) => (ORDER.indexOf(kindOf(a.f)) + 1 || ORDER.length + 1) - (ORDER.indexOf(kindOf(b.f)) + 1 || ORDER.length + 1) || b.f.confidence - a.f.confidence || a.i - b.i)
+    .map(x => x.f);
+  const instructions = ranked.filter(f => f.facet === 'instruction');
+  const about = ranked.filter(f => f.facet !== 'instruction');
+  const line = (f: ProfileFact) => {
+    const item = f.facet?.startsWith('size.') ? f.facet.slice(5) : null;
+    return `- ${item ? `${item} size: ` : ''}${claimText(f)}`;
+  };
+  const boxes = INSTRUCTION_BOXES[target].map((box): RenderedBox => {
+    const limit = maxChars ?? box.limit;
+    const omitted: string[] = [];
+    const sections = box.holds === 'both'
+      ? [{ heading: ABOUT_HEADING, order: 1, facts: about, rows: [] as ProfileFact[] }, { heading: RESPOND_HEADING, order: 0, facts: instructions, rows: [] as ProfileFact[] }]
+      : [{ heading: null, order: 0, facts: box.holds === 'about' ? about : instructions, rows: [] as ProfileFact[] }];
+    const rows = (s: typeof sections[number]) => s.facts === instructions ? s.rows.map(line)
+      : s.rows.flatMap((f, i) => i && kindOf(s.rows[i - 1]!) === kindOf(f) ? [line(f)] : [`## ${HEADINGS[kindOf(f)] ?? 'Other'}`, line(f)]);
+    const render = () => sections.filter(s => s.rows.length)
+      .map(s => [...(s.heading ? [s.heading] : []), ...rows(s)].join('\n')).join('\n\n');
+    for (const s of [...sections].sort((a, b) => a.order - b.order)) {
+      for (const f of s.facts) {
+        s.rows.push(f);
+        if (boxChars(render()) > limit) { s.rows.pop(); omitted.push(f.fact_id); }
+      }
+    }
+    const text = render();
+    return { name: box.name, label: box.label, where: box.where, limit, chars: boxChars(text), text, fact_ids: sections.flatMap(s => s.rows.map(f => f.fact_id)), omitted };
+  });
+  return { target, boxes, omitted: boxes.flatMap(b => b.omitted) };
 }
 
 /** The marked Muse block; rev is a digest of its body, so an unchanged profile exports the same block. */

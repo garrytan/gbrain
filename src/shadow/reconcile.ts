@@ -44,7 +44,7 @@ import { primaryTables } from './seed-gaps.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from '../core/persistence/worktree-refresh-schema.ts';
 import type { ReadSource } from './read-pool.ts';
 import { ownerOnlyMarksUnreadable, primaryOwnerOnlyHeld, readSeedRecord, relationRead } from './seed.ts';
-import { readEpoch } from './evidence-epoch.ts';
+import { readEpochRaw } from './evidence-epoch.ts';
 
 export const RECONCILE_INTERVAL_ROWS = 500;
 const ENTRY_PAGE = 5000;
@@ -312,6 +312,33 @@ export class Reconciler {
     await this.run('full', undefined, { resume });
   }
 
+  /**
+   * The exit step of a closing process, run before `stop()`. A short command exits before the debounce above fires,
+   * so the relations the follower marked dirty would wait for the next full pass, and that pass would then find them
+   * repaired-not-clean: this runs their dirty pass now, after any pass already running, and gives up at `capMs`. At the
+   * cap it stops the reconciler (the pass ends at its next read) and appends an `exit_cap` record naming the relations
+   * it left. It never restores coverage by itself: a dirty pass settles only its relations and moves no verified point,
+   * so the close still refuses a seal over this process's writes (`writes_since_verified`, attach.ts) and the next
+   * session owes a full pass. With nothing dirty it does nothing and adds no time.
+   */
+  async drainDirty(capMs: number): Promise<{ relations: string[]; capped: boolean }> {
+    if (this.debounce) clearTimeout(this.debounce);
+    this.debounce = null;
+    const relations = [...this.dirty];
+    this.dirty.clear();
+    if (this.stopped || relations.length === 0) return { relations, capped: false };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cap = new Promise<'cap'>((resolve) => { timer = setTimeout(() => resolve('cap'), capMs); });
+    const outcome = await Promise.race([this.run('dirty', relations), cap]);
+    clearTimeout(timer);
+    if (outcome !== 'cap') return { relations, capped: false };
+    this.stop();
+    const at = new Date().toISOString();
+    const rec: PassRecord = { id: `pass-${at.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind: 'dirty', started_at: at, finished_at: at, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'exit_cap', unreconciled: relations };
+    try { appendPass(this.o.dir, rec); } catch { /* a full disk loses the record; the close still refuses the seal */ } // silent-read-ok: the record only names the relations; the refused seal is what makes the next session repair them
+    return { relations, capped: true };
+  }
+
   stop(): void {
     this.stopped = true; // a pass in flight ends at its next read, so it cannot reopen what the caller is closing
     if (this.nightly) clearInterval(this.nightly);
@@ -425,7 +452,7 @@ export class Reconciler {
       if (resumable) {
         const continuity = typeof barrier.continuity === 'string' && barrier.continuity ? barrier.continuity : null;
         const seedId = readSeedRecord(this.o.dir)?.seed_id ?? null;
-        const epochId = readEpoch(this.o.dir)?.epoch_id ?? null;
+        const epochId = readEpochRaw(this.o.dir)?.epoch_id ?? null;
         const prior = resume && continuity ? readProgress(this.o.dir) : null;
         // A resume point whose pass is already in the log is left over from a finished pass whose removal failed: that
         // pass is never continued (it would be counted again with no new scan), and an unreadable log refuses it too.
@@ -594,7 +621,7 @@ export class Reconciler {
     if (saveCounts()) return;
     writeProgress(this.o.dir, {
       version: 1, id: rec.id, started_at: rec.started_at, pass_start: Date.parse(rec.started_at), valid_at_start: false, continuity: '',
-      seed_id: null, epoch_id: readEpoch(this.o.dir)?.epoch_id ?? null, verified: false, settled: [], maxima: {},
+      seed_id: null, epoch_id: readEpochRaw(this.o.dir)?.epoch_id ?? null, verified: false, settled: [], maxima: {},
       repaired_rows: rec.repaired_rows, repaired_by_relation: { ...rec.repaired_by_relation }, follower_misses: rec.follower_misses, done: [], cursor: null, db_at: null,
     });
   }
