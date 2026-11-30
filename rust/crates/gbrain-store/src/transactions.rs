@@ -1983,8 +1983,12 @@ impl Store {
             .filter(|k| !already.contains(*k))
             .cloned()
             .collect();
+        // The wait ends at the earlier of the transaction's deadline and the call's (multi-user mode).
+        let deadline = crate::call_context::deadline().map_or(tx.deadline, |call| {
+            Some(tx.deadline.map_or(call, |own| own.min(call)))
+        });
         tx.flights
-            .acquire(tx.owner, tx.age, &new, !already.is_empty(), tx.deadline)
+            .acquire(tx.owner, tx.age, &new, !already.is_empty(), deadline)
     }
 
     /// `single_flight(keys)` (interface I-1): holds exact page keys until `txn` commits or rolls
