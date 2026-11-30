@@ -77,22 +77,50 @@ fn save(store: &Store, slug: &str, i: u64) {
         .unwrap();
 }
 
+/// A directory of this run's own under `base`, made new (with `base` when it does not exist yet):
+/// a run never opens or deletes another's brain.
+fn own_dir(base: &std::path::Path) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = base.join(format!("fold-stall-{}-{nanos}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}
+
+/// The `q` percentile of `sorted` (ascending).
+fn nearest_rank(sorted: &[f64], q: f64) -> f64 {
+    sorted[((q * sorted.len() as f64) as usize).min(sorted.len() - 1)]
+}
+
+#[test]
+fn the_99th_percentile_of_200_saves_is_the_198th_by_nearest_rank() {
+    let mut ms = vec![100.0; 198];
+    ms.extend([120.0, 120.0]);
+    assert_eq!(nearest_rank(&ms, 0.99), 100.0);
+    assert_eq!(nearest_rank(&ms, 0.5), 100.0);
+    assert_eq!(nearest_rank(&[1.0, 2.0, 3.0], 0.5), 2.0);
+    assert_eq!(nearest_rank(&[7.0], 0.99), 7.0);
+}
+
+#[test]
+fn a_run_directory_is_made_under_a_parent_that_does_not_exist_yet() {
+    let tmp = TempDir::new("fold-stall-parent");
+    let base = tmp.path().join("not").join("yet");
+    let dir = own_dir(&base);
+    assert!(
+        dir.is_dir() && dir.parent() == Some(base.as_path()),
+        "{dir:?}"
+    );
+}
+
 #[test]
 #[ignore]
 fn single_writer_saves_never_stall_on_the_keyword_fold() {
     let tmp = TempDir::new("fold-stall");
-    // Under FOLD_STALL_DIR (a tmpfs, say) a directory of this run's own, made new: a run never
-    // opens or deletes another's brain.
-    let own = std::env::var_os("FOLD_STALL_DIR").map(|base| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::path::PathBuf::from(base)
-            .join(format!("fold-stall-{}-{nanos}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        dir
-    });
+    // Under FOLD_STALL_DIR (a tmpfs, say), a directory of this run's own.
+    let own = std::env::var_os("FOLD_STALL_DIR").map(|base| own_dir(std::path::Path::new(&base)));
     let dir = match &own {
         Some(own) => own.join("brain"),
         None => tmp.path().join("brain"),
@@ -123,9 +151,12 @@ fn single_writer_saves_never_stall_on_the_keyword_fold() {
     }
     let mut sorted = ms.clone();
     sorted.sort_by(f64::total_cmp);
-    let at = |q: f64| sorted[((q * sorted.len() as f64) as usize).min(sorted.len() - 1)];
     let mean = ms.iter().sum::<f64>() / ms.len() as f64;
-    let (p50, p99, max) = (at(0.5), at(0.99), sorted[sorted.len() - 1]);
+    let (p50, p99, max) = (
+        nearest_rank(&sorted, 0.5),
+        nearest_rank(&sorted, 0.99),
+        sorted[sorted.len() - 1],
+    );
     eprintln!("saves: p50 {p50:.1} ms, p99 {p99:.1} ms, max {max:.1} ms, mean {mean:.1} ms");
     drop(store);
     if let Some(own) = &own {
