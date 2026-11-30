@@ -661,6 +661,47 @@ fn find_pages_under_untrusted_hides_private_and_quarantined_pages() {
 }
 
 #[test]
+fn count_pages_by_under_untrusted_leaves_out_private_and_quarantined_pages() {
+    let dir = TempDir::new("ops-count-untrusted");
+    let store = open(&dir);
+    put(
+        &store,
+        "people/alice-example",
+        json!({ "type": "person", "title": "Alice", "compiled_truth": "a" }),
+    );
+    put(
+        &store,
+        "people/private-example",
+        json!({ "type": "person", "title": "Private", "compiled_truth": "p",
+            "frontmatter": { "visibility": "private" } }),
+    );
+    put(
+        &store,
+        "people/quarantined-example",
+        json!({ "type": "person", "title": "Quarantined", "compiled_truth": "q",
+            "frontmatter": { "quarantine": { "reason": "test" } } }),
+    );
+    let count = |untrusted: Value| {
+        let counts = store
+            .count_pages_by(&de(json!({ "untrusted": untrusted })))
+            .unwrap();
+        counts["total"]["pages"].clone()
+    };
+    assert_eq!(count(Value::Null), 3);
+    assert_eq!(
+        count(json!({ "live": true })),
+        2,
+        "a live read scope leaves out a quarantined page"
+    );
+    assert_eq!(
+        count(json!({ "live": true,
+            "excludePrivate": { "honorAliases": true, "entityPrivacy": true } })),
+        1,
+        "excludePrivate leaves out a private page"
+    );
+}
+
+#[test]
 fn count_pages_by_counts_visible_pages_with_and_without_groups() {
     let dir = TempDir::new("ops-count");
     let store = open(&dir);

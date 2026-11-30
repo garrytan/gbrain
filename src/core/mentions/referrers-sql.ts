@@ -100,8 +100,15 @@ export function referrerTargetCountsSql(scope: ReferrerSqlScope): string {
 /** A timestamp as UTC ISO text with microseconds (a cursor compares at full precision). */
 export const dateText = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
-/** The live pages with this slug (`$1`) in these sources (`$2`, text[]): the entity page's candidate sources. */
-export const REFERRER_TARGET_SOURCES_SQL = 'SELECT source_id FROM pages WHERE slug = $1 AND source_id = ANY($2::text[]) AND deleted_at IS NULL';
+/**
+ * The live pages with this slug (`$1`) in these sources (`$2`, text[]): the entity page's candidate sources. With
+ * `excludePrivate` a page the caller cannot read (`privatePagesFilterForCaller`) is left out, so it resolves like a missing one.
+ */
+export function referrerTargetSourcesSql(excludePrivate: boolean): string {
+  return excludePrivate
+    ? `SELECT p.source_id FROM pages p WHERE p.slug = $1 AND p.source_id = ANY($2::text[]) AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`
+    : 'SELECT source_id FROM pages WHERE slug = $1 AND source_id = ANY($2::text[]) AND deleted_at IS NULL';
+}
 
 /** The referrer page's type filter: `$6` a canonical or stored type, or null for every type. */
 const REFERRER_TYPE_FILTER = `($6::text IS NULL OR canonical_type = $6 OR type = $6)`;

@@ -25,9 +25,12 @@ resolves which brain was selected (`--brain`, `GBRAIN_BRAIN_ID` and a `.gbrain-m
 brain is refused with `engine_swap_refused` (reason `team_brain`); only your own brain can be previewed. It then needs
 a store that already exists: a PGLite store with no `PG_VERSION` file is refused with `no_brain` before any connection,
 because connecting would otherwise initialize a new, empty brain. With a store in place, it opens the brain without
-migrating it and reads whether the brain uses managed storage. The Rust engine holds managed storage on one host; a
-managed brain is refused with `engine_swap_refused` (reason `managed_storage`) only when the build's Rust engine does
-not serve managed mode. Managed mode on a multi-user Rust store waits for the multi-user branch. A managed brain gets
+migrating it and reads whether the brain uses managed storage. A managed brain is refused with `engine_swap_refused`
+(reason `managed_storage`) unless the build's Rust engine serves managed mode and the managed-swap switch is on (config
+`engine.swap.managed`, or `GBRAIN_SWAP_MANAGED=1`, which wins when set; off by default). The switch stays off because the
+swap does not yet carry the managed-mode tables to the Rust store, so a managed brain would come up unmanaged on Rust.
+Turn it on only to test a build that carries managed mode across the swap. The Rust engine holds managed storage on one
+host; managed mode on a multi-user Rust store waits for the multi-user branch. With the switch on, a managed brain gets
 its plan with a `managed_known_losses` list (one "known loss" line per entry in the text plan). It names one loss
 today ([RUST_ENGINE.md](../designs/RUST_ENGINE.md) conflict row 74a): `gbrain sync` of a Google, meetings, Slack,
 iMessage or Apple Contacts connector source refuses on a Rust brain before it asks the provider for anything, so
@@ -58,6 +61,14 @@ The plan also prints:
   plus two digest passes over the brain's rows, with the inputs it used. It is printed, never bound into the plan hash.
 - **Blockers.** What the Rust engine cannot serve for this brain yet. A run refuses while any is listed:
   folder rules (`folder_rules_unserved`) and remote callers (`remote_access_unserved`).
+- **The seed block** (`seed` in the JSON plan): `completion` (the seed's id and finish time), `gaps` (the rows on the
+  primary the Rust store has no home for, counted by the plan itself: `source` `fresh`, `total`, `by_gap` and
+  `observed_at`) and `named_losses` (one plain line each in the text plan). The plan reads the seed plan from the
+  installed addon without opening the store (`Pool#seedPlan`), so it answers while the shadow runs; that read is
+  advice, and the run compares it with the store's own seed plan behind the fence and refuses when they differ. When
+  the count fails, `source` is `seed`, `fresh_error` says why, and the numbers are the seed's, which can be stale.
+- The plan hash does not bind the seed block, `seed.named_losses` included: criterion 1's state carries the gap
+  verdict, and a named loss is reported, not gated.
 
 `READY` is evidence, not permission. A `NOT READY` plan can be read but not run. There is no readiness override; the only
 dated policy change is criterion 1's shorter shadow minimum below, which the plan prints with its ruling and end.
@@ -69,6 +80,7 @@ dated policy change is criterion 1's shorter shadow minimum below, which the pla
 gbrain engine swap --to rust --yes --expect <hash>   # run the plan with that hash
 gbrain engine swap --status [--json]                 # the recorded run, without opening the brain
 gbrain engine swap --to rust --resume [--json]       # continue a stopped run from its last state
+gbrain engine swap --to rust --resume --expect <hash>  # continue it, approving the current managed plan for the run
 ```
 
 The command never prompts. Without `--yes` it answers `confirmation_required` (exit 3) with the plan hash to approve.
@@ -86,12 +98,20 @@ under `.gbrain/engine-swap/`) before the next starts:
 3. **Verify.** A final reconcile copies anything the shadow missed, the Rust id counters are raised to at least the old
    brain's highest ids (sequence values included), a second reconcile must find nothing left to repair, the fingerprint
    probe must pass, and every copied relation must have the same row count and digest on both engines.
-4. **Switch and probe.** The config file is switched to the Rust store, then a fresh `gbrain` process opens the brain
-   the normal way and must report the Rust engine at that store. Only then does the run report success. If the probe
-   fails, the config is put back at once.
+   Before the reconcile, the run counts again, behind the fence, the rows the Rust store has no home for (every table
+   and column the seed does not copy or name as a loss); any such row refuses `verification_incomplete`, naming each gap
+   and its count, and the old engine keeps authority.
+4. **Switch and probe.** The Rust store gets a write fence ([the write fence](#write-fence)), the config file is
+   switched to the Rust store, then a fresh `gbrain` process opens the brain the normal way and must report the Rust
+   engine at that store. Only then is the store fence lifted and the run reports success. If the probe fails, the
+   config is put back at once and both engines stay fenced, so nothing written during the wait is lost.
 
 A run that stops (a kill, a full disk, a failed digest, a failed probe) keeps its last state and a diagnostic id;
 `--status` shows them and `--resume` continues. Until the switch, the old engine keeps authority.
+
+Shared-skill tokens are a named loss: catalog view tokens and cursors issued before the swap stop working once, as
+after a restore. The Rust store makes its own token secret and derives its serving epoch from the brain id; holders read the catalog
+again to get new ones. The plan names this loss when the brain has a `shared_skill_state` row.
 
 <a id="checkpoint"></a>
 ### The checkpoint
@@ -118,7 +138,44 @@ When the config file holds the Postgres `database_url`, the switch moves it into
 
 `--resume` re-checks what the previous steps left (the checkpoint hash, the fence) and continues from the recorded
 state. A checkpoint file the run wrote but never recorded is replaced, never trusted. A second run of the same brain
-is refused while one is recorded and not finished.
+is refused while one is recorded and not finished. A run whose write fence is not up yet (`planned`, `checkpointed`)
+passes the same refusals as a new run before it continues: the plan is read again, so a blocker, a NOT READY verdict, a
+route override or a missing addon that appeared since the refusal stops the resume and the record does not move. A run
+that already succeeded has nothing to resume: `--resume` refuses it with `invalid_params` and points to `--plan`.
+
+A run killed after the config named the Rust store resumes the same way: `--resume` finds the run by its store,
+reopens the old engine from the run record (and the saved private route of a Postgres brain), and finishes. It reads
+the store fence first: no fence (a run recorded before the fence existed) means fence, then probe; a fence still in
+place means probe again; a fence the probe already lifted means the probe passed, so the run only finishes and never
+rolls back. The probe on resume is the same fresh-process probe; a config change before `--resume` does not change it.
+
+A run switched by a build without the store fence may already have writes on the Rust store. Its resume records
+that (`unfenced_switch` in the run record) before it fences the store. If the probe then fails, the switch is not
+undone: the config keeps naming the Rust store, every write stays refused, and the run stops `verification_incomplete`
+(`unfenced_switch_probe_failed`). Fix what the probe names, then run `--resume` again.
+
+<a id="write-fence"></a>
+### The write fence on the Rust store
+
+From just before the switch until the route probe passes, the Rust store refuses every write with
+`engine_swap_write_fenced`, in every process that opens it: a cron sync, a served writer or a second `gbrain`.
+Reads still work, and the probe only reads. The fence is a marker inside the store, bound to the run, so it survives
+a kill and a restart.
+
+The run sets, reads and lifts the fence through the process that has the store open, when one does (a
+`gbrain serve`, the swap's own shadow process), so a long-running server never blocks the fence. When no process has
+the store open, the run opens it for that one call. It never creates a missing store.
+
+- After the probe passes, the run marks the fence `accepted` (writes are admitted again) before it marks the old
+  engine cut over. `accepted` is the proof the probe passed.
+- When the probe fails, the config goes back to the old engine and the store fence stays. The old engine is fenced
+  too, so no write lands anywhere until `--resume` finishes the run.
+- A store that another run still fences refuses the switch; nothing changes.
+
+A refused write wrote nothing (a compound operation may have made earlier writes). The error names the operation and
+the run. Read the run on the brain's host with `gbrain engine swap --status --json`, then finish it there with
+`gbrain engine swap --to rust --resume`; retry the write after the run reports `succeeded`. A remote client cannot
+finish the run: tell the brain's operator.
 
 <a id="fingerprint-rule"></a>
 ### The fingerprint rule
@@ -221,8 +278,8 @@ an expiry date, or "not required", as an approved ruling sets it. The plan print
 the plan hash, so a change needs a new plan. An expired value falls back to 14 days. A policy can also carry a dated
 override: it names the ruling (words, time, place), the brains it covers (every opt-in brain, or one brain by
 `brain_ref`, a digest of the brain's persistence identity) and an expiry date. The plan prints it and whether it applies
-here; after the expiry the policy's own duration stands. Today one override is listed (`c1-opt-in-short-shadow`: 5 days
-for every opt-in brain until the end of Tue 2026-12-08 PST). Privacy, fingerprints, topology,
+here; after the expiry the policy's own duration stands. Today one override is listed (`c1-dec1-swap`: 2 days
+for every opt-in brain until the end of Sun 2026-12-13 PST, ruling B1). Privacy, fingerprints, topology,
 platform, capabilities, recovery drills, caught-up following and the final digests are never part of a policy.
 
 <a id="readiness"></a>
@@ -231,13 +288,15 @@ platform, capabilities, recovery drills, caught-up following and the final diges
 The plan reads the shadow status (`gbrain engine shadow status --json`). A missing or malformed field is `missing`,
 never a pass. With no shadow running, every criterion is `missing`.
 
-1. At least 14 days of shadowing in the epoch (5 days for every opt-in brain until the end of Tue 2026-12-08 PST: the
+1. At least 14 days of shadowing in the epoch (2 days for every opt-in brain until the end of Sun 2026-12-13 PST: the
    opt-in swap opens Thu 2026-12-03, and the plan names the override and its end; a new Rust build starts a new epoch), follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
    the newest of which finished under 24 hours ago (`reconcile.last_clean_full_pass_at`; only a finished clean full
    pass counts, never a carried seal or a half-done pass, and a status without the field is `missing`), no unseeded gap
    rows, and a follower that is caught up. "Caught up" needs the follower's current lag, queue depth
    and coverage watermark in the status; a status that leaves any of them out is `missing`, never a pass, and a
    follower with lag, a queue or an invalid watermark fails.
+   The gap count criterion 1 reads is the plan's own fresh count on the primary, not the seed's number. A count that
+   fails makes criterion 1 `missing` (`seed_gaps.fresh`), never a pass on the seed's number.
 2. Every operation class used meets its minimum of successful read comparisons, at least 10,000 reads in total, with
    no `capability_missing` in the last 7 days.
 3. Zero unresolved `rust_error` and zero unexplained `diverged` results in the last 7 days.
@@ -245,14 +304,14 @@ never a pass. With no shadow running, every criterion is `missing`.
    least equal to PGLite and Postgres under the default ranker); vector recall@10 at least 0.98 and at least the
    primary's.
 5. Zero unexplained differences on at least the brain's own write bar of compared writes:
-   `min(1000, max(100, window x W))`. The window is criterion 1's shadow minimum in force (5 days while the opt-in
-   override applies, until the end of Tue 2026-12-08 PST; 14 days after). W is the brain's qualifying writes a day
+   `min(1000, max(100, window x W, K))`. The window is criterion 1's shadow minimum in force (2 days while the opt-in
+   override applies, until the end of Sun 2026-12-13 PST; 14 days after). W is the brain's qualifying writes a day
    (`putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`), from the shadow's own call counts with
    sampled-out calls included, over the window (a shorter call history is scaled to a per-day rate). The plan names
    the bar, the window, how W was computed and the compared count. Below the floor of 100 the check stays closed. A
    shadow that cannot compare writes (`capability_missing`) has no evidence. A brain that can opt in (one without
    managed storage) shadows with every write compared by default (rate 1.0; `--write-sample-rate` overrides it), so on
-   Postgres the bar is reachable in 5 days when its writes can be compared; each save is about 2x slower while that
+   Postgres the bar is reachable in 2 days when its writes can be compared; each save is about 2x slower while that
    shadow runs. When start cannot read the storage mode, it also compares every write and says so in the plan; if that
    brain does use managed storage, each save is about 2x slower until `gbrain engine shadow start` runs again and reads
    the mode. A PGLite brain samples no writes (below), so it cannot pass criterion 5 yet. A brain with fewer than 20 qualifying writes a day cannot reach the floor
@@ -263,6 +322,24 @@ never a pass. With no shadow running, every criterion is `missing`.
    `write_bar_unreachable` when none was compared. When the brain's call history counts fewer qualifying writes than
    were compared (no write-usage file yet, or one that began late), `write_bar_not_reached` says the call history is
    missing writes and gives no day estimate. The bar is never lowered and an uncompared write never counts.
+   W counts the writes of the warm single-write transaction too (on Postgres, a writer claim sends most page writes
+   there), with or without a write sampler. Call counts saved by an earlier gbrain could miss those writes and read low,
+   so W reads only count lines this version marks, and the call history starts at the first marked line. K is every
+   qualifying write the window's lines count, the earlier counter's lines from before the first marked line included,
+   scaled to the window over the days since the first line of any kind (as the earlier counter scaled its history):
+   those lines may read low, so they never feed W, but the writes they do count are known, and the bar is never below
+   them (up to the cap). While the
+   window still holds a line from the earlier counter written after that point (an older gbrain process still serving
+   the brain), or holds only earlier lines, criterion 5 is `missing` (no evidence). An older process that writes only in
+   the warm transaction leaves no line at all, so the writer evidence covers it too: when a writer whose row has no
+   `write_protocol`, or one below 3, was seen writing inside the window (or less than 10 minutes before it) and not more than 10 minutes before the first
+   marked line (a writer's row refreshes at most every 10 minutes, so its last writes can follow its last time seen; on
+   Postgres, the trigger's session record counts as seen), criterion 5 is `missing` the same way. A writing session that
+   no row of this version claimed and no older row names, or a writer trigger coverage gap, names no build, so its writes
+   may be uncounted: it keeps criterion 5 `missing` while it is inside the window (a session with the 10-minute slack, a
+   gap at the time it was recorded), before the first marked line too. Restart every gbrain
+   process on the brain onto this version; the check opens once those lines and that time are older than the window.
+   A known unexplained difference still fails criterion 5 while the bar cannot be trusted.
    **A criterion 5 pass covers the pilot page and link writes only.** For a sampled
    `putPage`, `deletePage`, `addLink`, `addLinksBatch` or `removeLink`, shadow mode copies the rows the write touches from
    your brain, applies the same write to a throwaway Rust store built from that copy (never the live shadow store, never
@@ -368,7 +445,7 @@ never a pass. With no shadow running, every criterion is `missing`.
 11. Eligibility: exactly one observed writer host in the last 7 days with no unknown write path (zero observed hosts
     is no evidence, `writer_coverage_unknown`, never "one host"), a personal brain (not a mounted team brain), and a
     shadow host on a preview target. An observed writer since the current evidence epoch began (less the 10 minute refresh slack; the 7-day window does not cut it off, however long the epoch runs; an epoch manifest that is there and cannot be read counts as an unknown write path too, while no manifest at all means no epoch yet)
-    whose row has no `write_protocol`, or one below this build's (2), was written by an older build that keeps no
+    whose row has no `write_protocol`, or one below 2, was written by an older build that keeps no
     per-session record of write samples, so its lost samples cannot be shown to be recorded: it counts as an unknown
     write path (`legacy_write_writers`). The column is added by an additive migration (nullable, no default, no
     backfill); a brain where it has not run yet cannot read the evidence, so the swap refuses until it has.
@@ -381,11 +458,54 @@ Every refusal leaves the current engine in charge and writes nothing. The `reaso
 <a id="managed_storage"></a>
 ### `managed_storage`
 
-The brain uses managed storage (`persistence_brain.enabled` is true) and the build's Rust engine does not serve managed
-mode (a single-host Rust engine does; managed mode on a multi-user Rust store waits for the multi-user branch). The
-cutover could not carry it and would fail after writes are fenced. This is checked before the refresh journal and before
-any readiness criterion. Needs the user's decision: keep the brain on its current engine, or turn managed storage off for it first. There is no override. A persistence state that is missing or malformed refuses with
+The brain uses managed storage (`persistence_brain.enabled` is true, or a writer claims a source through
+`persistence_source_bindings` while it is false), and either the build's Rust engine does not serve
+managed mode or the managed-swap switch (config `engine.swap.managed`, or `GBRAIN_SWAP_MANAGED=1`) is off. The switch is
+off by default: the swap does not yet copy the managed-mode tables (`persistence_brain` and the rest) to the Rust store,
+so the brain would come up on Rust with its writer coordinator off. This is checked before the refresh journal and before
+any readiness criterion. A claimed source counts because the swap does not copy the claim either, and classic sync
+refuses a claimed source only while the claim is there: the refusal names the claimed sources. Needs the user's decision:
+keep the brain on its current engine, with managed storage on, until a build carries managed mode across the swap. Do not
+turn managed storage off to swap: the swap does not carry the deletion review holds managed storage keeps, so retention
+could then delete a page that waits for review. Turn the switch on only to test a build that carries managed mode
+across the swap. A persistence state that is missing or malformed refuses with
 `storage_error` instead; it never reads as unmanaged.
+
+`GBRAIN_SWAP_MANAGED` wins whenever it is set, and an empty value reads as off. `gbrain config get engine.swap.managed`
+shows only the stored value, so the refusal's `detail` names which of the two decided. A `.env` file in the working
+directory cannot set `GBRAIN_SWAP_MANAGED`: when it assigns the switch, the command forces it to `0` (with a warning),
+so neither the file nor a stored `true` turns it on. Export it in the shell, from a directory whose `.env` does not set it.
+
+The run checks again at the write fence, because a brain can turn managed between the plan and the run. A run whose
+approved plan read the brain as unmanaged is refused if the brain is managed by then, even with the switch on: the plan
+the user approved named no managed-mode losses. Before the drain the run asks the build's Rust engine whether its seed
+plan copies every managed-mode table (every `persistence_*` table except `persistence_graduation`, the fence's own row);
+this build's does not, so a managed brain is refused there even with the switch on. Inside the fence it re-reads managed
+mode under the fence's table locks with a shared row lock, so a Postgres primary whose transactions default to
+`REPEATABLE READ` refuses a change that committed while the fence waited instead of reading the older value. A brain that
+turned managed there is refused and the fence is rolled back. Either way the run stops before anything is copied or
+switched, keeps its recovery checkpoint and leaves the brain on its current engine, which still takes writes; the next
+attempt of the same run drains again. A run resumed with the fence already up (`fenced` or `verified`) checks again
+before the final verification and before the switch; a managed brain is refused there and the fence stays up. The fence
+also refuses the write that would turn managed storage off, so that run can finish only on a build whose swap copies the
+managed-mode tables; until then the brain keeps its current engine and its recovery checkpoint. The fence step reads
+the fence first: a run whose fence already committed (a stop after the fence and before the record moved on) is checked
+as a run with the fence up, never as one stopped before it. The custody row and the fence commit together, so a refusal
+inside the fence leaves no run owning the primary.
+
+A run approved before the brain used managed storage (its record says `managed` false, or has no `managed` field
+because an older build wrote it) is not approved for a managed brain. Its `--resume` asks the user to read the managed
+plan and its known losses (`gbrain engine swap --to rust --plan`) and approve that plan for the run with
+`gbrain engine swap --to rust --resume --expect <hash>`. The record then says `managed`, and every managed check of the
+run still applies (the switch, and a seed plan that copies the managed-mode tables). This is the way out for a run that
+stopped with the fence up on an older build.
+
+A `--resume` of a run whose brain is now managed is refused the same way. The refusal names the run and its recorded
+state, and says whether the write fence is up now (it reads the fence, not the record, because the fence commits before
+the record moves on). A fence that is up on only some tables is named as such: those tables still refuse writes, so the
+refusal treats it as up. With the fence down the brain keeps its current engine and takes writes: leave it, or resume
+on a build whose swap copies the managed-mode tables. Turning managed storage off is not a way out, for the deletion
+review holds above. With the fence up, the build that copies the managed-mode tables is the only way to finish the run. `gbrain engine swap --status --json` shows the recorded run.
 
 <a id="refresh_unsettled"></a>
 ### `refresh_unsettled`
@@ -546,3 +666,7 @@ The run could not prove the engines equal or could not finish a state: the check
 fence could not be put in place, a reconcile failed, the id counters did not pass, or the route probe did not see the
 Rust engine. The old engine keeps authority (a failed probe undoes the switch at once), the diagnostics are in the run
 record, and `--resume` retries the step, up to three times before you report it.
+
+The run also refuses `verification_incomplete` when its count behind the fence finds rows the Rust store has no home
+for; the message names each gap and its count. A brain that took such rows after the seed (a belief ledger, a
+shared-skill catalog) waits until a seed copies that table.

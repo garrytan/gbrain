@@ -146,6 +146,8 @@ every other op are machine-local.
 | `page_segment_texts`, `page_body_manifest`, `page_segment_derivations`, `page_segment_derivation_purges`, `page_segment_derivation_purge_pages`, `page_body_staging*` | a segmented page reads as its shell, without its text or its sealed keyword vector (`segmented_body`) |
 | `page_write_guards` | a lock anchor, with no read that differs. A page write inserts the row (`INSERT ... ON CONFLICT DO NOTHING`) and then selects it `FOR UPDATE` (`src/core/page-state/guards.ts`); the row holds nothing a read returns. The store holds the same lock on the page key inside the transaction (`transactions.rs`, `lockPageKeys` and `hold_page_keys`). Its kind in `seed.json` is `lock_anchor` |
 | `persistence_*`, `write_gate_holds`, `write_gate_receipts`, `op_checkpoints` (except the rows below), `op_checkpoint_paths`, `gbrain_cycle_locks`, `sync_notifier_*`, `sync_wanted_markers`, `session_context_state`, `extract_atoms_*_state`, `page_mention_state`, `mention_index_status`, `reason_purge_tombstones`, `planner_stats_*`, `trust_policy_state`, `file_migration_ledger`, `engine_writer_observations`, `engine_writer_sessions`, `engine_writer_coverage_gaps` | the write path, locks, checkpoints and run state of the primary machine; an interrupted bulk operation starts again; the swap's writer evidence starts empty |
+| `git_canonical_brain` | nothing: a counter of the sources whose config says `canonical: git`, kept by triggers on `sources`. Only the Postgres writer-guard trigger reads it (`src/core/persistence/writer-guard-schema.ts`); the store reads strictness from each copied source's config (`getSourceStrictness`) and has no reader of the table |
+| `shared_skill_state` | catalog view tokens and cursors issued before the swap stop working once; the store makes its own secret and derives its serving epoch from the brain id, as after a restore. The other `shared_skill_*` tables stay gaps, so a brain that uses shared skills still blocks a swap |
 
 ### Gaps: not served by the Rust store on master
 
@@ -170,6 +172,10 @@ relation when that family reaches master, in the same PR as the store bridge tha
 | `budget_ledger`, `budget_reservations` | key tag only on `rust-engine/main` | the resolver's daily budget restarts at zero |
 | `retrieval_weights` | key tag only on `rust-engine/main` | ranking: every page weight reads 0.5, so the feedback boost is off |
 | `belief_*`, `core_edit_notices`, `derived_generation_activations`, `derived_generation_attempts`, `derived_generation_valve`, `drift_decisions`, `entity_identity_reviews`, `git_canonical_brain`, `ingest_applied_captures`, `link_edge_proposals`, `loop_suppressions`, `memory_proposals`, `page_derivation_spend`, `page_extraction_state`, `page_label_guards`, `pinned_questions`, `question_evidence`, `secret_store`, `secret_store_occurrence`, `shared_skill_*`, `source_ingestion_receipts`, `take_domain_assignments`, `take_horizons`, `take_proposals` | none on master or `rust-engine/main` | each is user data, security or spend state the primary reads |
+
+`git_canonical_brain` and `shared_skill_state` in the row above have since moved to the not-copied list ("Left behind on
+purpose"): every fresh brain holds one row of each, so a fresh brain now has no gap. `shared_skill_*` above means the
+other shared-skill tables.
 
 ### Gap columns (`seed::GAP_COLUMNS`)
 
@@ -217,6 +223,9 @@ Its Rust family must reach master first. "Branch" is the newest branch with a re
 | `guest_sources` | 0 / 1 / 0 | `guest_sources.rs` | `rust-engine/guest-sources-rust` (copied by the seed since then) | no |
 | `pinned_questions` | 0 / 1 / 0 | `jobs/pinned_questions.rs` | `rust-engine/collate-equal` 3a2532707c | no |
 | `context_volunteer_events` | 0 / 1 / 0 | `volunteer_events.rs` | `rust-engine/collate-equal` 3a2532707c | no |
+
+The `git_canonical_brain` and `shared_skill_state` rows above are now on the not-copied list, so they no longer block a
+swap: A shows no gap. The other shared-skill rows still do.
 
 `page_generation_clock` (1 row on every brain) was a gap in this measurement and is now left behind on purpose (a
 cache). Since the measurement, `link_relationships` (0 / 68 / 0 rows), `link_transitions` (0 / 7 / 0), `access_tokens`

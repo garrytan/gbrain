@@ -14,13 +14,17 @@ import { failbackLosses, type FailbackLosses } from './failback-read.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { EngineCapabilities } from '../engine-capabilities.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
+import { isRustBrain } from '../shared-skills/rust-publication.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
-import { evaluateReadiness, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
+import { evaluateReadiness, type GapEvidence, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
+import { seedBlock, type GapEvidenceReader, type SwapSeedBlock } from './seed-gap-recheck.ts';
 import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
+import type { SeedPlan } from '../rust-engine/store.ts';
+import type { Rpc } from './verify.ts';
 import { capabilityReport, estimateWritePause, type CapabilityReport, type WritePauseEstimate } from './capability.ts';
 import { swapBlockers, type SwapBlocker } from './gates.ts';
 import { policyInForce, READINESS_POLICY, type PolicyInForce, type ReadinessPolicy } from './policy.ts';
-import { managedStorageError, refreshUnsettledError, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
+import { managedStorageError, refreshUnsettledError, type ManagedRefusalStage, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
 
 /** Environment variables that can select the current engine or its database (names only; values are never read out). */
 export const ENGINE_SELECTING_ENV = ['GBRAIN_DATABASE_URL', 'DATABASE_URL', 'GBRAIN_HOME', 'GBRAIN_BRAIN_ID'] as const;
@@ -64,6 +68,9 @@ export interface SwapPlan {
   collation: CollationReport;
   /** Present only for a managed brain: what managed mode does not yet do on a Rust brain (MANAGED_RUST_LOSSES). */
   managed_known_losses?: string[];
+  /** Seed completion, the plan's own gap count (fresh, or the seed's numbers when that count failed) and the named
+   * losses the seed brings (seed-gap-recheck.ts). Not bound by the plan hash: criterion 1's state carries the gap verdict. */
+  seed: SwapSeedBlock;
   plan_hash: string;
 }
 
@@ -92,6 +99,10 @@ export interface SwapPlanInputs {
   remoteMcpConfigured?: boolean;
   /** The capabilities the Rust engine serves (default: this build's member table); tests pass another. */
   rustServes?: EngineCapabilities;
+  /** The fresh gap count on the primary (seed-gap-recheck.ts freshGapEvidence). Absent or failing, criterion 1 is missing. */
+  readGapEvidence?: GapEvidenceReader;
+  /** The value of `GBRAIN_SWAP_MANAGED` (the caller reads the environment, by name only); unset falls back to config. */
+  managedSwapEnv?: string;
   /** Seams for tests only: the wait below is a constant, never a setting. */
   clock?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -145,13 +156,108 @@ export function rustHoldsManagedStorage(): boolean {
   return servedCapabilities().has('managed_persistence');
 }
 
-/** Throws `engine_swap_refused` / `managed_storage` when the brain uses managed storage and this build's Rust engine cannot
- * hold it (rustHoldsManagedStorage). A persistence state that is missing or malformed refuses `storage_error`
- * (readManagedMode), never reads as unmanaged. */
-export async function assertNotManaged(engine: BrainEngine): Promise<boolean> {
-  const managed = await readManagedMode(engine, { refusal: { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' } });
-  if (managed && !rustHoldsManagedStorage()) throw managedStorageError();
-  return managed;
+/** The managed-swap switch: config key and environment variable. Off by default. */
+export const MANAGED_SWAP_CONFIG_KEY = 'engine.swap.managed';
+export const MANAGED_SWAP_ENV = 'GBRAIN_SWAP_MANAGED';
+const SWITCH_ON = new Set(['1', 'true', 'on', 'yes']);
+
+/** Where the effective switch value came from: the environment variable (set, even empty), the stored config key, or neither. */
+export type ManagedSwapSwitchSource = 'env' | 'config' | 'default';
+
+/**
+ * The managed-swap switch in effect: `GBRAIN_SWAP_MANAGED` whenever it is set (an empty value counts, and reads as off), else
+ * config `engine.swap.managed`. On only for 1, true, on or yes. `gbrain config get engine.swap.managed` shows the stored value
+ * only; the refusal names the source that decided. The variable is protected from a checkout's `.env` (env-trust.ts).
+ */
+export async function managedSwapSwitch(engine: BrainEngine, envValue: string | undefined): Promise<{ on: boolean; source: ManagedSwapSwitchSource }> {
+  const stored = envValue === undefined ? await engine.getConfig(MANAGED_SWAP_CONFIG_KEY) : null;
+  const raw = envValue ?? stored;
+  const source: ManagedSwapSwitchSource = envValue !== undefined ? 'env' : stored !== null && stored !== undefined ? 'config' : 'default';
+  return { on: raw !== null && raw !== undefined && SWITCH_ON.has(raw.trim().toLowerCase()), source };
+}
+
+/** Whether the managed-swap switch is on (managedSwapSwitch). */
+export async function managedSwapSwitchOn(engine: BrainEngine, envValue: string | undefined): Promise<boolean> {
+  return (await managedSwapSwitch(engine, envValue)).on;
+}
+
+/** The sources a writer binding claims at their current incarnation (the claim classic sync refuses, engine-sql/sources.ts
+ * SOURCE_CLAIMED_SQL), in id order. A Rust brain has no bindings table and claims none. */
+const CLAIMED_SOURCES_SQL = `SELECT s.id FROM sources s
+  WHERE EXISTS(SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=s.id AND b.source_incarnation=s.incarnation)
+  ORDER BY s.id COLLATE "C"`;
+export async function readClaimedSources(engine: BrainEngine): Promise<string[]> {
+  if (isRustBrain(engine)) return [];
+  // No fallback on error: this read also runs inside the fence transaction, where a caught Postgres error would abort it.
+  const rows = await engine.executeRaw<{ id: string }>(CLAIMED_SOURCES_SQL);
+  return rows.map(r => String(r.id));
+}
+
+/**
+ * Throws `engine_swap_refused` / `managed_storage` when the brain uses managed storage and either this build's Rust engine
+ * cannot hold it (rustHoldsManagedStorage) or the managed-swap switch is off (managedSwapSwitch). A persistence state that is
+ * missing or malformed refuses `storage_error` (readManagedMode), never reads as unmanaged. The swap reads a brain as managed
+ * when the mode row is on, or when it is off and a writer claims a source (readClaimedSources): the swap copies neither, and
+ * a claim lost on the cutover would let classic sync run on a claimed source. Inside the fence transaction (`lock`, which
+ * runs `READ COMMITTED`: fence.ts fencePrimary) both reads come after the fence's table locks, so a claim committed before
+ * them is seen and refuses with the fence rolled back, and the fence refuses any claim after that.
+ */
+export interface ManagedUse { enabled: boolean; claimed: readonly string[] }
+export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string, stage: ManagedRefusalStage = 'plan', lock?: 'share'): Promise<ManagedUse | null> {
+  const enabled = await readManagedMode(engine, { lock, refusal: { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' } });
+  const claimed = await readClaimedSources(engine);
+  if (!enabled && claimed.length === 0) return null;
+  const why = { stage, enabled, claimed };
+  if (!rustHoldsManagedStorage()) throw managedStorageError('unserved', why);
+  const sw = await managedSwapSwitch(engine, managedSwapEnv);
+  if (!sw.on) throw managedStorageError('switch_off', { ...why, source: sw.source });
+  return { enabled, claimed };
+}
+
+/** The managed-mode tables a swap must carry to the Rust store before a managed brain may cut over: every persistence table
+ * except `persistence_graduation` (the fence's own custody row, which stays on the primary). The mode row alone is not enough:
+ * the writer routes a source through its source binding, worktree and host binding, and a pending request keeps its receipt.
+ * The Rust seed plan names every relation the cutover copies and then digests (verify.ts). Pinned to the schema by
+ * test/engine-swap-managed-storage.test.ts. */
+export const MANAGED_MODE_RELATIONS: readonly string[] = [
+  'persistence_brain', 'persistence_consumers', 'persistence_counters', 'persistence_effects', 'persistence_host_bindings',
+  'persistence_local_writers', 'persistence_requests', 'persistence_source_bindings', 'persistence_topology_changes',
+  'persistence_worktree_refreshes', 'persistence_worktrees', 'persistence_writer_protocols',
+];
+
+/** Whether the Rust store's seed plan copies every managed-mode table (MANAGED_MODE_RELATIONS). */
+export async function rustCarriesManagedMode(rpc: Rpc): Promise<boolean> {
+  const plan = await rpc<SeedPlan>('seedPlan', {}, 30_000);
+  const carried = new Set(plan.relations.map(r => r.relation));
+  return MANAGED_MODE_RELATIONS.every(name => carried.has(name));
+}
+
+/** When the run checks managed mode: before the drain, inside the transaction that puts the write fence up, and with the
+ * fence already up (`fenced`: before the final verification and before the switch, so a run recorded at `fenced` or
+ * `verified` by a build without this check is checked on resume). */
+export type ManagedGatePhase = 'before_drain' | 'in_fence' | 'fenced';
+export type ManagedRunGate = (engine: BrainEngine, phase: ManagedGatePhase) => Promise<void>;
+
+/**
+ * The run's managed-mode check (fence.ts fencePrimary). The plan check runs before the approval, so a brain can turn managed
+ * between the plan and the fence; this check runs again before the drain and inside the fence transaction, after the fence
+ * triggers lock every table, so the mode it reads is the mode the copy carries. Inside the fence it reads the mode row `FOR
+ * SHARE`: on a connection whose default isolation is REPEATABLE READ the transaction's snapshot predates the trigger locks,
+ * and a locking read of a row changed since then fails the transaction instead of reading the old mode. A managed brain
+ * passes only when this build serves managed mode, the switch is on, the approved plan read the brain as managed
+ * (`approvedManaged`, the run record's `managed`), and the Rust seed plan copies the managed-mode tables (asked once per run
+ * invocation, before the drain or with the fence up; a brain that turned managed inside the fence was never asked, and refuses).
+ */
+export function managedRunGate(managedSwapEnv: string | undefined, carries: () => Promise<boolean>, approvedManaged = false): ManagedRunGate {
+  let carried: boolean | null = null;
+  return async (engine, phase) => {
+    const stage = phase === 'fenced' ? 'fenced' : 'run';
+    const use = await assertNotManaged(engine, managedSwapEnv, stage, phase === 'in_fence' ? 'share' : undefined);
+    if (!use) return;
+    if (!approvedManaged) throw managedStorageError('not_approved', { stage, ...use });
+    if (carried === null && phase !== 'in_fence') carried = await carries();
+    if (carried !== true) throw managedStorageError('not_carried', { stage, ...use });
+  };
 }
 
 /**
@@ -168,24 +274,31 @@ export const MANAGED_RUST_LOSSES: readonly string[] = [
 ];
 
 /** The plan hash binds what a run would act on, never volatile readings (time, free space). */
-function planHash(p: Omit<SwapPlan, 'plan_hash'>): string {
+function planHash(p: Omit<SwapPlan, 'plan_hash' | 'seed'>): string {
   const bound = {
     to: p.to, from: p.from, verdict: p.verdict, reason: p.reason,
     criteria: p.criteria.map(c => [c.n, c.state]), routes: p.routes,
     policy: p.policy.hash, blockers: p.blockers.map(b => b.reason), lost: p.capability_report.lost.map(l => l.capability),
+    // A managed plan binds its mode and losses, so an unmanaged preview's hash never approves a managed run (an unmanaged
+    // plan's hash is unchanged).
+    ...(p.managed_known_losses ? { managed: true, managed_losses: p.managed_known_losses } : {}),
   };
   return createHash('sha256').update(JSON.stringify(bound)).digest('hex').slice(0, 16);
 }
 
-/** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage` when this build's Rust engine cannot hold a managed brain, `refresh_unsettled`) before reading any criterion. */
+/** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage` when this build's Rust engine cannot hold a managed brain or the managed-swap switch is off, `refresh_unsettled`) before reading any criterion. */
 export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs = {}): Promise<SwapPlan> {
-  const managed = await assertNotManaged(engine);
+  const managed = await assertNotManaged(engine, deps.managedSwapEnv);
   await assertRefreshesSettled(engine);
   const now = deps.now ?? new Date();
   const inForce = policyInForce(deps.policy ?? READINESS_POLICY, await engine.readPersistenceBrainId(), now);
   const status = await readSettledStatus(engine, deps);
-  const readiness = evaluateReadiness(status, now, inForce.policy);
-  const base: Omit<SwapPlan, 'plan_hash'> = {
+  const seed = await seedBlock(engine, status?.seed, deps.readGapEvidence);
+  const evidence: GapEvidence = seed.gaps.source === 'fresh'
+    ? { source: 'fresh', total: seed.gaps.total ?? 0, summary: Object.entries(seed.gaps.by_gap).map(([g, n]) => `${g} ${n}`).join(', '), observed_at: seed.gaps.observed_at ?? '' }
+    : { source: 'unknown', error: seed.gaps.fresh_error ?? 'unknown' };
+  const readiness = evaluateReadiness(status, now, inForce.policy, evidence);
+  const base: Omit<SwapPlan, 'plan_hash' | 'seed'> = {
     schema_version: 1,
     to: 'rust',
     from: String(engine.kind),
@@ -205,7 +318,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
     collation: collationReport(String(engine.kind), status?.fingerprints?.probe ?? null),
     ...(managed ? { managed_known_losses: [...MANAGED_RUST_LOSSES] } : {}),
   };
-  return { ...base, plan_hash: planHash(base) };
+  return { ...base, seed, plan_hash: planHash(base) };
 }
 
 async function wayBack(engine: BrainEngine): Promise<WayBack> {
