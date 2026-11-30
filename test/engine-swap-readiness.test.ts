@@ -258,3 +258,30 @@ describe('criterion 7 with relation-level fact writes', () => {
     expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.relation_level_fact_writes = 0; }), NOW), 7).state).toBe('pass');
   });
 });
+
+/** Only compared writes fill criterion 5's write bar: a sample the shadow could not compare is evidence of nothing. */
+describe('criterion 5 counts compared writes only', () => {
+  const bar5 = (patch: (d: ShadowStatus) => void) => row(evaluateReadiness(edit(patch), NOW), 5);
+
+  test('5000 uncomparable samples and 0 compared fail criterion 5, at the 1,000 cap and at the 100 floor', () => {
+    for (const [perDay, bar] of [[100, 1000], [1, 100]] as const) {
+      const v = evaluateReadiness(edit(d => { Object.assign(d.write_comparisons!, { comparable: 0, uncomparable: 5000, uncomparable_by_reason: { in_transaction: 5000 }, qualifying_writes: everyDay(perDay) }); }), NOW);
+      expect(v.verdict).toBe('NOT READY');
+      expect(row(v, 5).state).toBe('fail');
+      expect(row(v, 5).detail).toContain(`0 of ${bar} compared writes`);
+      expect(v.criteria.filter(c => c.n !== 5 && c.gating).every(c => c.state === 'pass')).toBe(true);
+      // One compared write short of the bar still fails; exactly the bar passes, with the same 5000 uncomparable beside it.
+      expect(bar5(d => { Object.assign(d.write_comparisons!, { comparable: bar - 1, uncomparable: 5000, qualifying_writes: everyDay(perDay) }); }).state).toBe('fail');
+      expect(bar5(d => { Object.assign(d.write_comparisons!, { comparable: bar, uncomparable: 5000, qualifying_writes: everyDay(perDay) }); }).state).toBe('pass');
+    }
+  });
+
+  test('capability_missing samples never fill the bar, alone or added to compared writes one short of it', () => {
+    const missingBy = { 'links:replaceDerivedLinks': 3000, 'pages:softDeletePage': 2000 };
+    const none = bar5(d => { Object.assign(d.write_comparisons!, { comparable: 0, uncomparable: 0, capability_missing: 5000, capability_missing_by_family: missingBy }); });
+    expect(none.state).toBe('fail');
+    expect(none.detail).toContain('0 of 1000 compared writes');
+    expect(bar5(d => { Object.assign(d.write_comparisons!, { comparable: 999, capability_missing: 5000, capability_missing_by_family: missingBy }); }).state).toBe('fail');
+    expect(bar5(d => { Object.assign(d.write_comparisons!, { comparable: 1000, capability_missing: 5000, capability_missing_by_family: missingBy }); }).state).toBe('pass');
+  });
+});
