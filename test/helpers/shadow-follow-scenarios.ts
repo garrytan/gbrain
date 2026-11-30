@@ -468,6 +468,35 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
+    test('a fact check the child accepts but never finishes takes coverage away when the call times out', async () => {
+      const r = await rig();
+      let release!: () => void;
+      const hung = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        await ctx.primary().insertFact({ fact: 'Alice audits vendors quarterly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const original = r.store.factFingerprints.bind(r.store);
+        const stalled = spyOn(r.store, 'factFingerprints').mockImplementation(async (...args: Parameters<typeof original>) => { await hung; return original(...args); });
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        try {
+          // The supervisor's request(): the pending handler is dropped and the caller gets 'timeout', the child keeps going. 1 ms stands for 1 s here.
+          const supervised = <T>(method: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> => Promise.race([
+            r.rpc<T>(method, args),
+            new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs / 1000)),
+          ]);
+          const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: supervised, follower: r.follower }).run('full');
+          expect(lost.error).toContain('timeout');
+          expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        } finally { await base.close(); release(); stalled.mockRestore(); }
+        await r.settle();
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { release(); await r.close(); }
+    }, 90_000);
+
     test('a primary that gains the fingerprint functions while the reconciler runs has the next facts it repairs checked', async () => {
       const dirtied: string[] = [];
       const r = await rig({ dirty: (relation) => dirtied.push(relation) });
