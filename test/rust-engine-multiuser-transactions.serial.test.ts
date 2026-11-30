@@ -18,6 +18,7 @@ import { capabilitiesForEngineKind } from '../src/core/engine-capabilities.ts';
 import { rustMultiuserFromEnv, RUST_MULTIUSER_CONFIG_KEY } from '../src/core/rust-engine/multiuser-switch.ts';
 import { OPTIMISTIC_TRANSACTION_RETRIES, rustTransactionDeadlineMs, withTransactionDeadline } from '../src/core/rust-engine/optimistic-transaction.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { withStatementDeadline } from '../src/core/statement-deadline.ts';
 import { rustLeases } from '../src/core/rust-engine/store-members/leases.ts';
 
 const TARGET = detectAddonTarget();
@@ -281,6 +282,26 @@ describe('Rust engine in multi-user mode', () => {
     }, withTransactionDeadline(undefined, Date.now() + 100)));
     expect(err.code).toBe('timeout');
     expect(await engine.getPage('notes/served-late')).toBeNull();
+  });
+
+  // Inside a multi-user transaction a statement's store calls run under the statement's own deadline too, so a counter
+  // admission that waits for a key a retried write holds ends with the statement, not only with the transaction. The
+  // wait itself needs a holder this file cannot make; the store's tests cover it (occ_kv_counter_tests.rs).
+  withAddon('a statement inside a transaction runs its store calls under the statement deadline', async () => {
+    const engine = await open(true);
+    const proto = (addon!.Brain as { prototype: { withDeadline(at: number): unknown } }).prototype;
+    const original = proto.withDeadline;
+    const seen: number[] = [];
+    proto.withDeadline = function (this: unknown, at: number) { seen.push(at); return original.call(this, at); };
+    const deadlineAt = Date.now() + 20_000;
+    try {
+      await engine.transaction(async (tx) => {
+        await withStatementDeadline({ startedAt: Date.now(), deadlineAt, expired: false },
+          () => tx.putPage('notes/statement', note('Statement')));
+      });
+    } finally { proto.withDeadline = original; }
+    expect(seen).toContain(deadlineAt);
+    expect((await engine.getPage('notes/statement'))?.title).toBe('Statement');
   });
 
   // Second-model review 2.3: a callback that resumes after its deadline cannot write through the outer engine.

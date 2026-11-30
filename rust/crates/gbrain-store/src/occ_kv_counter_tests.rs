@@ -602,17 +602,30 @@ fn the_wait_guard_deadline_ends_an_admission_wait() {
     seed.add_i64(COUNT, 3).unwrap();
     seed.commit().unwrap();
     let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
-    let mut w = kv.begin_write().unwrap();
-    let start = std::time::Instant::now();
-    w.set_key_wait_guard(
-        std::sync::Arc::new(|| false),
-        Some(start + std::time::Duration::from_millis(100)),
-    );
-    let err = w.counter_below(COUNT, 64).unwrap_err();
-    assert_eq!(err.code, WRITE_CONFLICT);
-    assert_eq!(conflict_key(&err).as_deref(), Some(COUNT));
-    assert!(start.elapsed() < std::time::Duration::from_secs(1));
-    drop(holder);
+    // The admission runs on its own thread and is watched with a bound, so a deadline that is
+    // ignored fails the test instead of hanging it; the holder is dropped before the join.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|sc| {
+        let kv = &kv;
+        let admission = sc.spawn(move || {
+            let mut w = kv.begin_write().unwrap();
+            let start = std::time::Instant::now();
+            w.set_key_wait_guard(
+                std::sync::Arc::new(|| false),
+                Some(start + std::time::Duration::from_millis(100)),
+            );
+            let got = w.counter_below(COUNT, 64);
+            let _ = tx.send(());
+            got
+        });
+        let ended = rx.recv_timeout(std::time::Duration::from_secs(2));
+        drop(holder);
+        let got = admission.join().unwrap();
+        assert!(ended.is_ok(), "the wait went on past the guard's deadline");
+        let err = got.unwrap_err();
+        assert_eq!(err.code, WRITE_CONFLICT);
+        assert_eq!(conflict_key(&err).as_deref(), Some(COUNT));
+    });
 }
 
 fn seed_counter(kv: &OccKv, start: Option<i64>) {
@@ -820,14 +833,23 @@ fn a_refusal_over_another_encoding_that_waited_for_a_holder_is_a_conflict() {
 fn a_retry_that_reaches_a_free_key_after_its_deadline_does_not_take_it() {
     let kv = crate::test_support::occ_kv();
     let table = kv.shared.locks.table.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
     let got = std::thread::scope(|sc| {
-        let retry = sc.spawn(|| {
+        let kv = &kv;
+        let retry = sc.spawn(move || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            // Published just before the retry reaches the table, so the table stays locked
+            // until well past the deadline the retry runs under, however late it started.
+            tx.send(deadline).unwrap();
             kv.begin_write_locked_until(&locked(COUNT), Some(deadline))
                 .err()
                 .map(|e| e.code)
         });
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        let deadline = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        std::thread::sleep(
+            (deadline + std::time::Duration::from_millis(100))
+                .saturating_duration_since(std::time::Instant::now()),
+        );
         drop(table);
         retry.join().unwrap()
     });
