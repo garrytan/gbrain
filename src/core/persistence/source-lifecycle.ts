@@ -32,6 +32,7 @@ import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { rebindContentReceipts } from '../shared-skills/receipt-root.ts';
 import { sqlContentReceiptStore } from '../engine-sql/writer-admin.ts';
 import { assertLinkedWorktreeIntact } from './worktree-link.ts';
+import { scrubCapturedPages } from './capture-scrub.ts';
 
 export interface SourceLifecycleInput {
   operation:'add'|'claim'|'archive'|'restore'|'remove'|'purge'|'rebind'|'reclone';
@@ -254,6 +255,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
           deleting=true;
           const rows=await tx.executeRaw('DELETE FROM pages WHERE id IN (SELECT id FROM pages WHERE source_id=$1 LIMIT $2) RETURNING id',[input.sourceId,limit]);
           deleting=false;
+          await scrubCapturedPages(tx,input.sourceId,[],rows.map(row=>Number(row.id))); // the batch's capture images hold the pages' bodies (shadow write capture)
           return rows;
         },principalAttribution({kind:'local_cli',id:principal}));
         return gone.length;

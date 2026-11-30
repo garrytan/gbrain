@@ -20,7 +20,8 @@ export async function scrubCapturedPages(engine: Pick<BrainEngine, 'executeRaw'>
   if (!slugs.length && !pageIds.length) return 0;
   // A role that cannot delete images or add a gap skips the sweep: a statement it is refused would abort the purge's own transaction.
   // Each privilege on its own: has_table_privilege with a list is true when ANY of them is held. CASE keeps the checks off a missing table.
-  const [present] = await engine.executeRaw<{ ok: boolean }>(`SELECT CASE WHEN to_regclass('${CAPTURE_IMAGES}') IS NOT NULL AND to_regclass('${CAPTURE_GAPS}') IS NOT NULL
+  // Only the purging brain's own schema (current_schema()): under search_path "tenant, public" a tenant with no capture never reaches public's.
+  const [present] = await engine.executeRaw<{ ok: boolean }>(`SELECT CASE WHEN to_regclass(format('%I.%I', current_schema(), '${CAPTURE_IMAGES}')) IS NOT NULL AND to_regclass(format('%I.%I', current_schema(), '${CAPTURE_GAPS}')) IS NOT NULL
     THEN has_table_privilege('${CAPTURE_IMAGES}', 'SELECT') AND has_table_privilege('${CAPTURE_IMAGES}', 'DELETE') AND has_table_privilege('${CAPTURE_GAPS}', 'INSERT') ELSE false END AS ok`);
   if (!present?.ok) return 0;
   // The pages' ids: those passed, and those their own images name (a caller that deleted the rows by slug).
@@ -33,4 +34,16 @@ export async function scrubCapturedPages(engine: Pick<BrainEngine, 'executeRaw'>
     SELECT (SELECT count(*)::int FROM d) AS n, (SELECT count(*) FROM g) AS g`,
   [slugs.map((slug) => `${sourceId}\u001f${slug}`), pageIds.map(String), [...slugs]]);
   return Number(row?.n ?? 0);
+}
+
+/**
+ * A source removal's sweep (its pages deleted by cascade or in batches): every image that names a page of the source, as scrubCapturedPages. Nothing
+ * when there is no capture, and nothing a role cannot see (the insert-only policy). Returns the images removed.
+ */
+export async function scrubCapturedSource(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<number> {
+  const [present] = await engine.executeRaw<{ ok: boolean }>(`SELECT to_regclass(format('%I.%I', current_schema(), '${CAPTURE_IMAGES}')) IS NOT NULL AS ok`);
+  if (!present?.ok) return 0;
+  const [row] = await engine.executeRaw<{ slugs: string[] | null }>(`SELECT array_agg(DISTINCT substr(a, length($1) + 2)) AS slugs FROM ${CAPTURE_IMAGES} i, unnest(i.alt) a
+    WHERE i.rel = 'pages' AND starts_with(a, $1 || chr(31))`, [sourceId]);
+  return row?.slugs?.length ? scrubCapturedPages(engine, sourceId, row.slugs) : 0;
 }
