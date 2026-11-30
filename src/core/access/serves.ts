@@ -37,13 +37,17 @@ export async function brainServes(engine: Pick<BrainEngine, 'getConfig' | 'listA
  * the owner member, or a live token or OAuth client bound to one (GBRA-108 ruling d). Read-only; a brain that names no
  * owner member counts every enabled member.
  */
-export async function brainShared(engine: Pick<BrainEngine, 'getConfig' | 'executeRaw'>): Promise<boolean> {
+export async function brainShared(engine: Pick<BrainEngine, 'getConfig' | 'listActiveAccessMembers' | 'listActiveAccessTokenRows' | 'listActiveOauthClientRows'>): Promise<boolean> {
   const owner = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim() || '';
-  const rows = await engine.executeRaw<{ n: number }>(
-    `SELECT 1 AS n FROM access_members WHERE disabled_at IS NULL AND tombstoned_at IS NULL AND id <> $1
-      UNION ALL SELECT 1 FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NOT NULL AND member_id <> $1
-      UNION ALL SELECT 1 FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL AND member_id IS NOT NULL AND member_id <> $1 LIMIT 1`, [owner]);
-  return rows.length > 0;
+  // Typed engine reads, not raw SQL: the Rust engine serves all three and refuses raw SQL, so whoami answers the same
+  // on both engines.
+  if ((await engine.listActiveAccessMembers()).some(id => id !== owner)) return true;
+  const boundToOther = (row: Record<string, unknown>): boolean => {
+    const member = row.member_id;
+    return typeof member === 'string' && member !== owner;
+  };
+  if ((await engine.listActiveAccessTokenRows()).some(boundToOther)) return true;
+  return (await engine.listActiveOauthClientRows()).some(boundToOther);
 }
 
 export interface PeopleFolder { source: string; prefix: string; pages: number }
