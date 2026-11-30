@@ -24,7 +24,10 @@
 #      under that lock and its volume, which holds every built ontology, is kept.
 #   2. Clones auto-ontology-eval, Auto-Ontology and NeMo Gym at the pins below under --work and checks out each pin;
 #      refuses when auto-ontology-eval's pyproject.toml does not pin the same Auto-Ontology and Gym commits.
-#   3. Installs Python 3.13 with uv and runs uv sync --locked in auto-ontology-eval.
+#   3. Installs Python 3.13 with uv and runs uv sync --locked in auto-ontology-eval. Builds the pinned Gym checkout
+#      into a local wheel that Gym's server venvs install through UV_FIND_LINKS (Gym pins each server venv to the
+#      parent's nemo-gym version, 0.7.0rc0 from Git, which no package index has), and seeds Auto-Ontology's
+#      migrations cache from the pinned checkout instead of NVIDIA's on-demand Git fetch.
 #   4. Starts Postgres 17 with pgvector in Docker for Auto-Ontology's catalog (image PG_IMAGE, password in a 0600
 #      env file for docker run; the random per-run catalog and read-only passwords do reach the argv of ao-env.ts
 #      write and docker exec psql on this loopback-only VM), seeds the dataset with NVIDIA's seed script (--no-write-env where it has one), and gives
@@ -218,6 +221,14 @@ grep -q "Gym.git@$GYM_PIN" "$work/aoe/pyproject.toml" || refuse AO_ARM_PIN "auto
 # 3. Python.
 uv python install 3.13 >/dev/null
 (cd "$work/aoe" && env -i HOME="$HOME" PATH="$PATH" uv sync --locked --quiet)
+gym_wheels="$work/gym-wheels/$GYM_PIN"
+compgen -G "$gym_wheels/nemo_gym-*.whl" >/dev/null \
+  || (cd "$work/gym" && env -i HOME="$HOME" PATH="$PATH" uv build --wheel --quiet --out-dir "$gym_wheels")
+migrations="$work/aoe/cache/auto-ontology-migrations/$AO_PIN"
+if [[ ! -f "$migrations/alembic.ini" ]]; then
+  rm -rf "$migrations" && mkdir -p "$migrations"
+  cp -R "$work/auto-ontology/alembic" "$work/auto-ontology/alembic.ini" "$migrations/"
+fi
 
 # 4. Catalog database and the dataset's read-only data.
 umask 077
@@ -348,7 +359,7 @@ run_gym() {  # <NVIDIA task rows> <raw output jsonl>: one Gym run in its own out
   rm -f "$data_dir/tasks_metrics.json" "$data_dir/tasks_prepare.jsonl" "$data_dir/tasks_metrics_conflict.json"
   cp "$1" "$data_dir/tasks.jsonl"
   mkdir -p "$(dirname "$2")"
-  (cd "$work/aoe" && env -i HOME="$HOME" PATH="$PATH" GYM_CONCURRENCY="$concurrency" NEMO_GYM_MAX_ROLLOUT_ATTEMPTS=1 RAY_USAGE_STATS_ENABLED=0 \
+  (cd "$work/aoe" && env -i HOME="$HOME" PATH="$PATH" UV_FIND_LINKS="$gym_wheels" GYM_CONCURRENCY="$concurrency" NEMO_GYM_MAX_ROLLOUT_ATTEMPTS=1 RAY_USAGE_STATS_ENABLED=0 \
     scripts/run_gym_arm.sh "$server" "$2" ${gym_args[@]+"${gym_args[@]}"})
 }
 convert() {  # <raw> <our tasks> <attempt> <out>

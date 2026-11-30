@@ -487,7 +487,7 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
     const headers = new Headers(req.headers);
     for (const h of ['host', 'content-length', 'connection', 'accept-encoding', 'x-mpw-tag', 'authorization', 'x-api-key', 'x-goog-api-key']) headers.delete(h);
     const credential = keyFor(provider) ?? STUB_CREDENTIAL;
-    if (provider === 'anthropic') headers.set('x-api-key', credential);
+    if (provider === 'anthropic') { headers.set('x-api-key', credential); if (!headers.has('anthropic-version')) headers.set('anthropic-version', '2023-06-01'); }
     else if (provider === 'gemini') headers.set('x-goog-api-key', credential);
     else headers.set('authorization', `Bearer ${credential}`);
     const target = `${upstreams[provider] ?? METERED_PROVIDERS[provider].upstream}${rest}${search}`;

@@ -107,6 +107,7 @@ describe('alias routing, one stub upstream per provider', () => {
     expect(sent.temperature).toBeUndefined();
     for (const field of ['thinking', 'output_config', 'chat_template_kwargs', 'nvext', 'reasoning_effort']) expect(sent[field]).toBeUndefined();
     expect(c.stub.requests[0].headers.get('x-api-key')).not.toContain(c.token);
+    expect(c.stub.requests[0].headers.get('anthropic-version')).toBe('2023-06-01');
     const json = await res.json() as any;
     expect(json.object).toBe('chat.completion');
     expect(json.choices[0].message.role).toBe('assistant');
