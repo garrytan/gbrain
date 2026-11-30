@@ -58,9 +58,10 @@ export function proposeNotices(r: ProposeResult): string[] {
 
 export function renderBrief(b: FirstUnitBrief): string[] {
   return [
-    'First unit (a preview: accepting sent, wrote and changed nothing):',
+    'First unit (a preview: only your acceptance was saved; no work has started):',
     `  ${b.action}`,
     ...(b.items.length ? b.items.map(i => `  - ${i.slug} (source ${i.source_id})`) : ['  (no page is open for this job right now)']),
+    ...(b.skill ? [`  Do it with: skill ${b.skill.id} (${b.skill.catalog})${b.skill.job ? `, which says it can ${JSON.stringify(b.skill.job)}` : ''}`] : []),
     `  Command: ${b.command}`,
   ];
 }
