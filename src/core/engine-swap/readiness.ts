@@ -313,6 +313,10 @@ function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check 
     }
     const min = effectiveShadowMin(policy, now);
     const bar = writeBar(history, min.required ? min.days : DEFAULT_SHADOW_MIN_DAYS, now);
+    // Lines an earlier counter wrote may undercount W (it missed the warm transaction's writes), and a low W lowers the bar: no evidence until they leave the window.
+    if (bar.unmarked_in_window > 0) {
+      return { state: 'missing', detail: `no evidence: ${bar.unmarked_in_window} write-count line(s) in the ${bar.window_days}-day window came from an earlier gbrain write counter that could undercount, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once those lines are older than the window` };
+    }
     const how = describeWriteBar(bar);
     const fails: string[] = [];
     if (comparable < bar.bar) {
