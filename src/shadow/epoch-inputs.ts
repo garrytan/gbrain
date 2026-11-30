@@ -17,6 +17,7 @@ import { servedCapabilities } from '../core/rust-engine/store-capabilities.ts';
 import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
 import { adapterIdentity, capabilitySetHash, type EpochInputs } from './evidence-epoch.ts';
 import { SHADOW_COMPARATOR_VERSION } from './exactness.ts';
+import { managedCompareRules, readManagedModeFile } from './managed-members.ts';
 import { readSeedRecord } from './seed.ts';
 
 /** The parts of the inputs a caller may replace (tests, and the child's own seams). */
@@ -100,7 +101,9 @@ export function resetRunningInputsCache(): void { loaded = null; }
 
 /**
  * The inputs of the running build for the shadow directory `dir`, or null when any of them cannot be computed here: no seed, no addon
- * that loads, an addon file that cannot be read. A null is never "current": the reader treats the manifest as no evidence.
+ * that loads, an addon file that cannot be read, a managed-mode file that cannot be read. A null is never "current": the reader treats the
+ * manifest as no evidence. A managed brain (the directory's managed-mode.json, as the child reads it) adds the managed compare rules, as the
+ * child's epoch does (child.ts), so a managed brain's own epoch stays current.
  */
 export function computeRunningInputs(dir: string, deps: RunningInputsDeps = {}): EpochInputs | null {
   const seed = readSeedRecord(dir);
@@ -109,8 +112,11 @@ export function computeRunningInputs(dir: string, deps: RunningInputsDeps = {}):
   let sha: ((addon: RustAddon) => string | null) | undefined;
   if (deps.loadAddon) { load = deps.loadAddon(); sha = deps.addonSha256; } else { const once = loadedOnce(deps.loaderOverrides); load = once.load; sha = deps.addonSha256 ?? (() => once.sha); }
   if (!load.ok) return null;
+  const managed = readManagedModeFile(dir);
+  if (managed === null) return null; // an unknown mode: the child opens no epoch, and no manifest is this build's
   const inputs = buildEpochInputs(seed.seed_id, load, { ...deps, addonSha256: sha });
-  return inputs.rust_addon_sha256 === 'unreadable' ? null : inputs;
+  if (inputs.rust_addon_sha256 === 'unreadable') return null;
+  return managed ? { ...inputs, managed_compare_rules: managedCompareRules() } : inputs;
 }
 
 let override: ((dir: string) => EpochInputs | null) | null = null;

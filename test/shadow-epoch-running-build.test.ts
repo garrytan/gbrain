@@ -20,6 +20,7 @@ import { buildEpochInputs, computeRunningInputs, setRunningInputsForTests } from
 import { adapterIdentity, capabilitySetHash, ensureEpoch, epochWatch, readEpoch, readEpochRaw, readEpochState, SHADOW_ADAPTER_VERSION, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
 import { SHADOW_COMPARATOR_VERSION } from '../src/shadow/exactness.ts';
 import { appendPass, NOT_RUN_PROBE, writeFollowerFile } from '../src/shadow/follow-status.ts';
+import { managedCompareRules, managedModePath, writeManagedModeFile } from '../src/shadow/managed-members.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { writeTallyPath } from '../src/shadow/write-compare.ts';
@@ -194,5 +195,25 @@ describe('how the readers treat a manifest of another build, and how the running
     const bare = mkdtempSync(join(tmpdir(), 'gbrain-epoch-running-'));
     dirs.push(bare);
     expect(computeRunningInputs(bare, { ...deps, loadAddon: () => loaded })).toBeNull();
+  });
+
+  test('a managed brain: the running inputs carry the managed rules, so the epoch its child opened stays current', () => {
+    const managedInputs: EpochInputs = { ...RUNNING, managed_compare_rules: managedCompareRules() };
+    const { dir, epoch } = shadowWith(managedInputs, MIN_WRITE_COMPARISONS);
+    writeManagedModeFile(dir, true);
+    expect(computeRunningInputs(dir, { ...deps, loadAddon: () => loaded })).toEqual(managedInputs);
+    setRunningInputsForTests((d) => computeRunningInputs(d, { ...deps, loadAddon: () => loaded }));
+    expect(readEpoch(dir)?.epoch_id).toBe(epoch);
+    // the brain left managed mode: the managed epoch is no longer the running build's, until the child opens the next one
+    writeManagedModeFile(dir, false);
+    expect(computeRunningInputs(dir, { ...deps, loadAddon: () => loaded })).toEqual(RUNNING);
+    expect(readEpochState(dir).kind).toBe('absent');
+  });
+
+  test('a brain that is not managed keeps its inputs; an unreadable managed-mode file makes them null (no evidence)', () => {
+    const { dir } = shadowWith(RUNNING, 0);
+    expect(computeRunningInputs(dir, { ...deps, loadAddon: () => loaded })).toEqual(RUNNING); // no managed-mode file: not managed
+    writeFileSync(managedModePath(dir), '{torn');
+    expect(computeRunningInputs(dir, { ...deps, loadAddon: () => loaded })).toBeNull();
   });
 });
