@@ -775,3 +775,68 @@ fn inbound_linkers_count_each_linking_page_once() {
             .is_empty()
     );
 }
+
+/// A clock the test sets by hand: every reading returns the time last set.
+struct SetClock(std::sync::atomic::AtomicI64, std::sync::atomic::AtomicU64);
+
+impl gbrain_store::env::Env for SetClock {
+    fn now_micros(&self) -> i64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn new_uuid(&self) -> String {
+        let n = self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        format!("00000000-0000-4000-8000-{n:012}")
+    }
+}
+
+/// The status row's `counted_at` keeps its microseconds, so coverage's "written since the
+/// count" read counts a page written 0.4 ms before the count once (in the saved count), not
+/// twice. Cutting the bound to whole milliseconds counts it again.
+#[test]
+fn a_page_written_in_the_counts_millisecond_is_due_only_from_the_ms_cut_bound() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+    const T0: i64 = 1_800_000_000_000_000; // on a millisecond boundary
+    let dir = TempDir::new("cli-mention-same-ms");
+    let clock = Arc::new(SetClock(AtomicI64::new(T0), AtomicU64::new(1)));
+    let kv = gbrain_store::redb_kv::RedbKv::open_path(&dir.path().join("records.redb")).unwrap();
+    let store = Store::open_kv(
+        Arc::new(kv),
+        clock.clone(),
+        gbrain_store::OpenOptions::default(),
+    )
+    .unwrap();
+    clock.0.store(T0 + 500, Ordering::SeqCst);
+    put(
+        &store,
+        "default",
+        "notes/late",
+        json!({"type": "note", "title": "Late", "compiled_truth": "body", "frontmatter": {}}),
+    );
+    clock.0.store(T0 + 900, Ordering::SeqCst);
+    let patch: gbrain_store::mention_state::MentionStatusPatch =
+        serde_json::from_value(json!({"state": "pending", "pending": 1})).unwrap();
+    store.write_mention_index_status("default", &patch).unwrap();
+    let rows = store
+        .read_mention_index_status(&MentionIndexStatusQuery {
+            source_ids: vec!["default".into()],
+        })
+        .unwrap();
+    let counted_at = rows[0].counted_at.clone().unwrap();
+    assert_eq!(counted_at, gbrain_store::env::iso(T0 + 900));
+    assert!(counted_at.ends_with(".000900Z"), "{counted_at}");
+    let since = |since: &str| {
+        store
+            .count_mention_due_since(&MentionDueSinceQuery {
+                source_id: "default".into(),
+                since: since.into(),
+                mention_version: 0,
+            })
+            .unwrap()
+    };
+    assert_eq!(since(&counted_at), 0);
+    assert_eq!(since(&gbrain_store::env::iso(T0 + 500)), 1);
+    let ms_cut = format!("{}Z", &counted_at[..23]);
+    assert_eq!(ms_cut, "2027-01-15T08:00:00.000Z");
+    assert_eq!(since(&ms_cut), 1);
+}
