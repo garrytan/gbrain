@@ -43,6 +43,8 @@ them. A purge verification probe of `mention_gazetteer_entries` searches the sav
   is left out of coverage until the next mention pass counts it. The page is not lost: that pass picks it up by its
   mention state. On a healthy or idle brain autopilot reaches the pass in about 70 minutes at most (about 65 on a
   normal one, 1 to 5 minutes on a busy one), and while the active schema pack is unavailable, once that is fixed.
+  In a transaction-bound store the count's reading is the statement time (`Env::clock_micros`), not the
+  transaction's start.
   Coverage adds the due pages written at or after `counted_at` to the saved `pending`, so a page written between the
   count and the write, or in a transaction that began within the margin before the count, is still added. A due page
   written inside the margin that the count already holds is counted twice, an over-count the next scan of the page
