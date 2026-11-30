@@ -382,7 +382,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     rows.push(row);
     try { deps.onRow?.(row); } catch { /* a test seam */ }
     if (rerun !== 'pending') handled++;
-    if (rerun === 'pending') flush(true); // the unresolved row is on disk before anything else can happen to this child
+    // The unresolved row is on disk before anything else can happen to this child, and so is a private read set aside while a relation is dirty: its privacy question stays open, and a crash must not lose the only row that says so.
+    if (rerun === 'pending' || (row.private_read === true && c.reason === 'relation_dirty')) flush(true);
     if (c.outcome === 'privacy_diverged' && !paused) {
       paused = true;
       try { appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(curEpoch() ? { epoch_id: curEpoch()! } : {}) }); } catch { /* disk */ }

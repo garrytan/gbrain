@@ -394,6 +394,22 @@ describe('stale and inconclusive mismatches', () => {
     expect(evidence.privacy_diverged).toBeUndefined();
     expect(evidence.evidence?.privacy_checks_unsettled_7d).toBe(1);
   });
+
+  test('a privacy-filtered read set aside as relation_dirty is on disk at once, not after the flush window: a crash cannot lose the only row that holds criterion 6 open', async () => {
+    const dir = seeded();
+    const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';
+    const input = new PassThrough();
+    let recorded!: () => void;
+    const seen = new Promise<void>((r) => { recorded = r; });
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs: 600_000, onRow: () => { recorded(); }, openEngine: () => engineOf({ searchVector: async () => [{ title: 't', rank: 2 }, { slug: 'x' }] }) as never });
+    input.write(dirty);
+    for (const l of privateRead('searchVector', [[1], { excludePrivate: true }], [{ slug: 'x' }, { title: 't', rank: 1 }])(Date.parse('2026-11-23T00:00:20Z'))) input.write(l);
+    await seen;
+    await tick();
+    expect(ledgerRows(dir).map((r) => [r.outcome, r.reason, r.private_read])).toEqual([['stale', 'relation_dirty', true]]); // before the child ends or any flush timer fires
+    input.end();
+    await done;
+  });
 });
 
 describe('collation_order', () => {
