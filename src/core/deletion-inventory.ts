@@ -320,6 +320,7 @@ const RUST_ROWS: readonly RustRow[] = [
   ['R', 0x07, 'keyword_chunk_pending', 'content_chunks', 'index'],
   ['R', 0x08, 'keyword_page_pending', 'pages', 'index'],
   ['R', 0x09, 'keyword_pending_count', '', undefined, ['no_memory_text', 'how many pending keyword records exist: one counter, no text']],
+  ['R', 0x0A, 'keyword_prefold_cursor', 'pages content_chunks', 'index'],
   ['S', null, 'core', 'sources'],
   ['T', null, 'core', 'content_chunks', 'index'],
   ['U', null, 'core', 'links', 'index'],
