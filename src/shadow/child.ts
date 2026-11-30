@@ -273,7 +273,7 @@ function createWedgeWatch(pending: () => Promise<unknown>, track: (chain: Promis
 function childEpoch(
   shadowDir: string, deps: ShadowChildDeps, load: Awaited<ReturnType<RustEngineAddonLoaderFn>>,
   deleted: () => boolean, isClient: () => boolean, now: () => number,
-): { now: () => EpochManifest | null; changes: (managed: boolean) => boolean; mode: (managed: boolean) => void; close: () => void } {
+): { now: () => EpochManifest | null; cur: () => string | null; flip: (managed: unknown, settle: () => Promise<boolean>) => Promise<void> } {
   let epoch: EpochManifest | null = null;
   let epochTried = false;
   let closed = false; // a flip whose earlier outcomes could not be saved: this child opens no epoch again, so nothing it holds is counted in the next one
@@ -300,7 +300,13 @@ function childEpoch(
   const mode = (next: boolean): void => { if (next !== managed) { managed = next; epochTried = false; } };
   // The flip could not save what was judged before it: those outcomes stay unsaved (the next owner worker books them `receipt_orphaned`), and this child names no epoch until it is restarted.
   const close = (): void => { closed = true; epoch = null; };
-  return { now: now_, changes: (next) => !closed && next !== managed, mode, close };
+  // A `mode` line: the brain's managed mode changed. `settle` saves every sample taken before the line under the epoch it was judged in (the pipe waits; a refused send is
+  // counted shed), then the next opens. A failed save opens no epoch at all (close), so nothing judged before the flip lands in the next; a pending recall keeps its own (scoreWithReruns).
+  const flip = async (next: unknown, settle: () => Promise<boolean>): Promise<void> => {
+    if (typeof next !== 'boolean' || closed || next === managed) return;
+    if (await settle()) mode(next); else close();
+  };
+  return { now: now_, cur: () => now_()?.epoch_id ?? null, flip };
 }
 
 /**
@@ -336,9 +342,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const hadState = existsSync(shadowStatePath(shadowDir));
   const deleted = (): boolean => !existsSync(shadowDir) || (hadState && !existsSync(shadowStatePath(shadowDir)));
   const isClient = (): boolean => (engine as { ownerRole?: string | null } | null)?.ownerRole === 'client';
-  const epochs = childEpoch(shadowDir, deps, load, deleted, isClient, now);
-  const epochNow = epochs.now;
-  const curEpoch = (): string | null => epochNow()?.epoch_id ?? null;
+  const { now: epochNow, cur: curEpoch, flip: flipMode } = childEpoch(shadowDir, deps, load, deleted, isClient, now);
   const recordRustError = internalErrorRecorder(shadowDir, () => epochNow()?.epoch_id ?? null, now);
   const opened = await openRustStore(shadowDir, deps, load, deleted, recordRustError);
   engine = opened.engine;
@@ -579,9 +583,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     try { event = JSON.parse(line); } catch { const w = sampleWeight(`${line}\n`); if (w > 0) { const q = sampleQualifyingWeight(`${line}\n`); received += w; receivedQualifying += q; writes.unreadable(w, q); } continue; } // a write line that cannot be read still stands for the samples its text states: settled once, as `uncomparable`
     if (event.t === 'apply' || event.t === 'watermark' || event.t === 'depth' || event.t === 'rpc' || event.t === 'seal') { follow.handle(event as FollowEvent); continue; }
     if (event.t === 'answer') { ask.answer(event as never); continue; }
-    // The brain's managed mode changed: every sample taken before the line is saved under the epoch it was judged in, then the next opens (the pipe waits; a refused send is
-    // counted shed). A failed save opens no epoch at all (epochs.close), so nothing judged before the flip lands in the next; a pending recall keeps its own (scoreWithReruns).
-    if (event.t === 'mode') { const m = (event as { managed?: unknown }).managed; if (typeof m === 'boolean' && epochs.changes(m)) { await drain(); await reruns.idle(); if (await writes.idle()) epochs.mode(m); else epochs.close(); } continue; }
+    if (event.t === 'mode') { await flipMode((event as { managed?: unknown }).managed, async () => { await drain(); await reruns.idle(); return writes.idle(); }); continue; } // a managed-mode flip (childEpoch)
     if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
     if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }
     if (event.t !== 'read' || paused) continue;
