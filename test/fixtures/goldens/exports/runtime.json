@@ -1816,6 +1816,7 @@
         "listCatalogs",
         "normalizeTurnInput",
         "openCatalog",
+        "readDeclaredJobs",
         "removeSkillIndex",
         "resetSkillSession",
         "resolveSkills",

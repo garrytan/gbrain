@@ -297,12 +297,13 @@ describe('gbrain propose (repo-less PGLite)', () => {
     test('a listing cut by the display cap is found again whole, so answered top jobs never empty the cache', async () => {
       await freshInstall();
       await engine.executeRaw(`UPDATE sources SET last_sync_at = now() WHERE id = 'mail'`, []);
-      const listed = await proposeJobs(engine, { days: 7, now: NOW, resolver: { home }, maxJobs: 2 });
+      const ranking: Array<{ signal: (typeof PROPOSE_SIGNALS)[number]; sentence: string }> = [];
+      const listed = await proposeJobs(engine, { days: 7, now: NOW, resolver: { home }, maxJobs: 2, ranking });
       expect(listed.more.length).toBeGreaterThan(0);
       for (const j of listed.jobs) await setProposalDecision(engine, { signal: j.signal, decision: 'declined', by: 'cli', now: NOW });
-      const top = await refreshProposalCache(engine, { now: NOW, result: listed });
+      const top = await refreshProposalCache(engine, { now: NOW, ranking });
       expect(top).toMatchObject({ signal: listed.more[0]!.signal });
-      expect(await refreshProposalCache(engine, { now: NOW, result: { jobs: [], more: [] } })).toBeNull();
+      expect(await refreshProposalCache(engine, { now: NOW, ranking: [] })).toBeNull();
     });
 
     test('session start runs no detector: the section reads only the cached job', async () => {
