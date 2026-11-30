@@ -97,7 +97,8 @@ export function sitesWithoutCases(found: Readonly<Record<string, readonly string
 }
 
 /** How a Rust-served member whose SQL takes a lock is covered. */
-export type Disposition = { sites: readonly string[] } | { atomic: string } | { refuses: string } | { notALock: string };
+/** `unproven`: a stated gap with no assertion and no proving case; it covers the member here and names the follow-up. */
+export type Disposition = { sites: readonly string[] } | { atomic: string } | { refuses: string } | { notALock: string } | { unproven: string };
 
 /**
  * The Rust-served locking members with no executed assertion and no stated reason: a member is covered by a marked site
