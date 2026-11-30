@@ -729,12 +729,38 @@ describe('evolve, diff, undo and versions', () => {
     mkdirSync(outside);
     symlinkSync(outside, join(userSkills, 'study-plan', 'skillopt'));
     expect(cli(env, ['skills', 'evolve', 'study-plan', ...dir], root).code).not.toBe(0);
-    const draft = join(root, 'drafts2');
-    mkdirSync(join(draft, 'study-plan', 'SkillOpt'), { recursive: true });
-    writeFileSync(join(draft, 'study-plan', 'SkillOpt', 'x.md'), 'planted');
-    cli(env, ['skills', 'activate', skill(draft, 'study-plan', 'Plan study sessions for an exam', ['study plan'], 'Two.', ['help me revise for the exam', 'make a revision timetable', 'what should I study tonight']), ...dir], root);
     expect(readFileSync(join(userSkills, 'study-plan', 'SKILL.md'), 'utf8')).toContain('One.');
-    expect(existsSync(join(outside, 'x.md'))).toBe(false);
+  });
+
+  test('a symlink nested inside the live skillopt/ is refused too', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'study-plan', 'Plan study sessions for an exam', ['study plan'], 'One.', ['help me revise for the exam', 'make a revision timetable', 'what should I study tonight']), ...dir], root);
+    const ev = j(cli(env, ['skills', 'evolve', 'study-plan', ...dir], root));
+    const md = join(ev.draft, 'SKILL.md');
+    writeFileSync(md, readFileSync(md, 'utf8').replace('One.', 'Two.'));
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    mkdirSync(join(userSkills, 'study-plan', 'skillopt'));
+    symlinkSync(outside, join(userSkills, 'study-plan', 'skillopt', 'sub'));
+    const r = cli(env, ['skills', 'activate', 'study-plan', ...dir], root);
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err).toContain('symlink');
+    expect(readFileSync(join(userSkills, 'study-plan', 'SKILL.md'), 'utf8')).toContain('One.');
+  });
+
+  test('draft files under any spelling of skillopt/ are never written into the live skill', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'study-plan', 'Plan study sessions for an exam', ['study plan'], 'One.', ['help me revise for the exam', 'make a revision timetable', 'what should I study tonight']), ...dir], root);
+    const ev = j(cli(env, ['skills', 'evolve', 'study-plan', ...dir], root));
+    const md = join(ev.draft, 'SKILL.md');
+    writeFileSync(md, readFileSync(md, 'utf8').replace('One.', 'Two.'));
+    mkdirSync(join(ev.draft, 'SkillOpt', 'sub'), { recursive: true });
+    writeFileSync(join(ev.draft, 'SkillOpt', 'sub', 'x.md'), 'planted');
+    expect(cli(env, ['skills', 'activate', 'study-plan', ...dir], root).code).toBe(0);
+    expect(readFileSync(join(userSkills, 'study-plan', 'SKILL.md'), 'utf8')).toContain('Two.');
+    expect(existsSync(join(userSkills, 'study-plan', 'SkillOpt'))).toBe(false);
   });
 
   test('a live skill with a large skillopt/ history can still be evolved, activated and undone', () => {
