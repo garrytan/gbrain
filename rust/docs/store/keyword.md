@@ -160,7 +160,7 @@ inside an explicit transaction only while no other transaction waits for a page 
 transaction's deadline, see `transactions.md`), so the fold is not starved. A retried writer that holds keys of its own,
 and an exclusive write, do not wait. A writer that waited and whose snapshot then still shows the count at 64 ends
 with `write_conflict` and runs again on the new state. A writer admitted on its snapshot keeps the admission: its commit
-checks only that the count is still under its bound, and a fold lowers the count. Writers of different documents still
+checks only that the count, with its own updates applied, is still under 64, and a fold lowers the count. Writers of different documents still
 wait for and retry behind a fold, and the retry count grows with the number of writers. A document with more than 512 postings
 (`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 64 pending records of 512 postings) is not staged
 either: its write goes to the postings at once. A document's effective postings are its pending set when it has one, else its

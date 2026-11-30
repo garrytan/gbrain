@@ -159,14 +159,17 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
   with reason `transaction_contention`). A rerun first queues for the keys earlier runs lost on (`retryKeys`), as a
   retried single write does.
 - Layers keep `add_i64`, `add_u64_be`, `add_i64_or_remove` and `raise_counter` as typed operations and `counter_below` admissions as checks of their own;
-  they reach the base only when the layer merges into it, so counters never conflict and a dropped layer leaves nothing.
+  they reach the base only when the layer merges into it, so blind counter updates never conflict and a dropped layer
+  leaves nothing. An admission is decided on the exact value the base's writes and the layers' leave, and keeps that
+  operation and cap as its check: the commit fails `write_conflict` unless the latest value, with the operation
+  applied, is still under the cap.
 - An admission (`counter_below`) at a key a retried write holds waits for that write to end (`occ_kv.rs`). The
   transaction may hold page keys, so its wait ends `write_conflict` as soon as another transaction waits for one of them
   (`SingleFlight::someone_waits_on`, asked every 2 ms): the retried holder may be that waiter, and the two never wait for
-  each other. The wait also ends `write_conflict` at the transaction's deadline, even when the key is freed after it, and
-  an admission that waits or gives up never passes a waiter already in line for the key. After a wait, an admission whose
-  snapshot still refuses ends `write_conflict`; one that passes commits if the count is still under its bound. A base
-  that holds retry keys of its own does not wait.
+  each other. The wait also ends `write_conflict` at the earlier of the call's and the transaction's deadlines, even when
+  the key is freed after it, and an admission that waits or gives up never passes a waiter already in line for the key.
+  After a wait, an admission whose snapshot still refuses ends `write_conflict`; one that passes keeps its check as
+  above. A base that holds retry keys of its own does not wait.
 - The first `write_conflict` a transaction sees dooms it: `transactionConflicted()` is true and its commit refuses.
 - A transaction that ends without committing writes nothing back and raises the id sequences it advanced in a write of
   its own, so no id is handed out twice, also after a reopen.
