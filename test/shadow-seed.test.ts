@@ -462,7 +462,7 @@ describe('gbrain engine shadow seed', () => {
       for (const args of [['seed'], ['seed', '--reseed']]) {
         const again = capture();
         expect(await runEngineShadow(args, { ...deps, ...again.deps, openPrimary: async () => keep })).toBe(1);
-        expect(again.err.join('\n')).toContain('gbrain engine shadow stop --delete');
+        expect(again.err.join('\n')).toContain('gbrain engine shadow reseed --plan');
       }
     });
   });
@@ -559,7 +559,7 @@ describe('gbrain engine shadow seed budget and restart', () => {
       const again = await runSeedCommand(c, ['seed', '--restart'], { now: steppingClock() });
       expect(again.code).toBe(1);
       expect(again.err).toContain('this seed finished');
-      expect(again.err).toContain('gbrain engine shadow stop --delete');
+      expect(again.err).toContain('gbrain engine shadow reseed --plan');
       await expectSeedReadParity(primary, addon!, join(dir, 'store'));
     });
   });

@@ -1,0 +1,284 @@
+/**
+ * `gbrain engine shadow reseed` (src/commands/engine-shadow-reseed.ts): the one command that replaces the four manual
+ * reseed steps (stop --delete, seed, start --plan, start --yes --expect).
+ *
+ * Protects: the command refuses before it changes anything when the brain's Rust store is authoritative, when free disk is
+ * under twice the old store, when the plan hash is wrong or missing, when there is no finished seed, when the store is a
+ * partial one or another process holds it; `--plan` writes nothing and its hash binds the brain, the old seed id, the
+ * recorded start settings and the steps; a stopped reseed is run again with the same command and the same hash.
+ * Regression it catches: a reseed that deletes an authoritative Rust brain's store, that moves the old store without room
+ * for the new one, or that runs on a plan the operator never read.
+ * The full run on real Postgres with the real addon: test/e2e/shadow-reseed.test.ts. These tests use fake stores and a
+ * fake primary, so they need neither a database nor the addon.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
+import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const homes: string[] = [];
+afterEach(() => { for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true }); });
+
+const MIB = 1024 * 1024;
+const ADDON_OK = async () => ({ ok: true as const, addon: {} as never });
+const fakeStore = async () => ({
+  seedPlan: async () => ({ relations: [], not_copied: [], gaps: [] }) as never,
+  importRelation: async () => ({ imported: 0, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) as never,
+  holdOwnerOnly: async () => false,
+  close: async () => undefined,
+});
+const fakePrimary = (): BrainEngine => ({ disconnect: async () => undefined }) as unknown as BrainEngine;
+
+function seedRecord(id: string): SeedRecord {
+  return {
+    version: SEED_RECORD_VERSION, seed_id: id, started_at: '2026-11-01T00:00:00.000Z', finished_at: '2026-11-01T00:05:00.000Z', primary_engine: 'pglite',
+    relations: {}, losses: { values: {}, not_copied: [], gaps: {} }, unseeded_gap_rows: {}, unseeded_gap_rows_total: 0, non_terminal_jobs: 0, segmented_pages: 0, digests: true,
+  };
+}
+
+function shadowState(over: Partial<ShadowState> = {}): ShadowState {
+  return {
+    version: SHADOW_STATE_VERSION, enabled: false, started_at: '2026-11-01T00:06:00.000Z', stopped_at: '2026-11-02T00:00:00.000Z', sample_rate: 0.3, write_sample_rate: 0.02, queue_bound: 64,
+    plan_hash: 'old', brain: 'b', primary_engine: 'pglite', ...over,
+  };
+}
+
+/** Every file under `dir` with its bytes, for a before/after comparison. */
+function snapshot(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (d: string): void => {
+    for (const name of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, name.name);
+      if (name.isDirectory()) { out[`${relative(dir, p)}/`] = ''; walk(p); } else out[relative(dir, p)] = readFileSync(p).toString('base64');
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+interface Case {
+  home: string;
+  dir: string;
+  config: { engine: 'pglite' | 'rust'; database_path: string };
+  out: string[];
+  err: string[];
+  deps: EngineShadowDeps;
+  run(args: string[], extra?: Partial<EngineShadowDeps>): Promise<number>;
+}
+
+/** A shadow directory with a finished seed (id `old-seed`), an old store of one MiB, and shadow mode off unless `on`. */
+async function inCase(fn: (c: Case) => Promise<void>, o: { on?: boolean; seed?: boolean; store?: boolean; engine?: 'pglite' | 'rust' } = {}): Promise<void> {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-reseed-'));
+  homes.push(home);
+  await withEnv({ GBRAIN_HOME: home, GBRAIN_SHADOW_SEED_BUDGET_MINUTES: undefined }, async () => {
+    const config = { engine: o.engine ?? 'pglite' as const, database_path: join(home, 'brain.pglite') };
+    const dir = shadowDirFor(shadowBrainKey({ engine: 'pglite', database_path: config.database_path })!);
+    mkdirSync(dir, { recursive: true });
+    if (o.store !== false) { mkdirSync(join(dir, 'store')); writeFileSync(join(dir, 'store', 'records.redb'), Buffer.alloc(MIB, 7)); }
+    if (o.seed !== false) writeSeedRecord(dir, seedRecord('old-seed'));
+    writeShadowState(dir, shadowState({ enabled: o.on ?? false }));
+    mkdirSync(join(dir, 'ledger')); writeFileSync(join(dir, 'ledger', '2026-11-01.jsonl'), '{"k":1}\n');
+    const out: string[] = [];
+    const err: string[] = [];
+    const deps: EngineShadowDeps = {
+      config: () => config, loadAddon: ADDON_OK, openPrimary: async () => fakePrimary(), openStore: fakeStore,
+      out: l => out.push(l), err: l => err.push(l), now: () => new Date('2026-11-29T10:20:30.000Z'),
+      statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
+    };
+    const c: Case = { home, dir, config, out, err, deps, run: (args, extra = {}) => runEngineShadow(args, { ...deps, ...extra }) };
+    await fn(c);
+  });
+}
+
+const planHashOf = (c: Case): string => /plan_hash: ([0-9a-f]{16})/.exec(c.out.join('\n'))![1]!;
+
+describe('gbrain engine shadow reseed: refusals change nothing', () => {
+  test('a brain whose Rust store is authoritative (configured engine is rust) is refused, names the rule and the next step', async () => {
+    await inCase(async c => {
+      const before = snapshot(c.dir);
+      for (const args of [['reseed', '--plan'], ['reseed', '--yes', '--expect', 'abcdef0123456789']]) {
+        c.out.length = 0; c.err.length = 0;
+        const code = await c.run(args);
+        const text = c.err.join('\n');
+        expect(code, text).toBe(3);
+        expect(text).toContain('shadow_reseed_refused');
+        expect(text).toContain('authoritative_store');
+        expect(text).toContain('never deletes or replaces an authoritative Rust brain');
+        expect(text).toMatch(/confirm an authoritative primary first/i);
+        expect(c.out.join('\n')).not.toContain('plan_hash');
+        expect(snapshot(c.dir)).toEqual(before);
+      }
+    }, { engine: 'rust' });
+  });
+
+  test('--json prints the one error envelope with the stable code and reason, and no raw absolute path', async () => {
+    await inCase(async c => {
+      const code = await c.run(['reseed', '--plan', '--json']);
+      expect(code).toBe(3);
+      const env = JSON.parse(c.out.join('\n')) as { code: string; reason: string; message: string; fix?: { next: string } };
+      expect(env.code).toBe('shadow_reseed_refused');
+      expect(env.reason).toBe('authoritative_store');
+      expect(env.fix?.next).toBe('ask_user');
+      expect(`${c.out.join('\n')}${c.err.join('\n')}`).not.toContain(c.home);
+    }, { engine: 'rust' });
+  });
+
+  test('free disk under twice the old store refuses before anything moves, naming the free and required bytes', async () => {
+    await inCase(async c => {
+      const allocated = statSync(join(c.dir, 'store', 'records.redb')).blocks * 512;
+      const required = 2 * allocated;
+      const freeBytes = required - 4096;
+      const before = snapshot(c.dir);
+      const short = { statfs: () => ({ bavail: freeBytes / 4096, bsize: 4096 }) };
+      const plan = await c.run(['reseed', '--plan'], short);
+      const planText = c.err.join('\n');
+      expect(plan, planText).toBe(1);
+      expect(planText).toContain('disk_space');
+      expect(planText).toContain(`${freeBytes} bytes`);
+      expect(planText).toContain(`${required} bytes`);
+      c.err.length = 0;
+      expect(await c.run(['reseed', '--yes', '--expect', '0000000000000000'], short)).toBe(1);
+      expect(c.err.join('\n')).toContain('disk_space');
+      expect(existsSync(join(c.dir, 'retired'))).toBe(false);
+      expect(snapshot(c.dir)).toEqual(before);
+      expect(`${planText}${c.err.join('\n')}`).not.toContain(c.home);
+      // Exactly twice is enough.
+      c.out.length = 0; c.err.length = 0;
+      expect(await c.run(['reseed', '--plan'], { statfs: () => ({ bavail: required / 4096, bsize: 4096 }) }), c.err.join('\n')).toBe(0);
+    });
+  });
+
+  test('a wrong or missing --expect refuses with exit 3 and changes nothing, shadow mode on included', async () => {
+    await inCase(async c => {
+      const before = snapshot(c.dir);
+      for (const args of [['reseed', '--yes', '--expect', 'ffffffffffffffff'], ['reseed', '--yes']]) {
+        c.err.length = 0;
+        expect(await c.run(args)).toBe(3);
+        expect(c.err.join('\n')).toContain('plan_changed');
+        expect(c.err.join('\n')).toContain('gbrain engine shadow reseed --plan');
+        expect(snapshot(c.dir)).toEqual(before);
+      }
+    }, { on: true });
+  });
+
+  test('no finished seed (seed.json missing) refuses with no_seed', async () => {
+    await inCase(async c => {
+      const before = snapshot(c.dir);
+      expect(await c.run(['reseed', '--plan'])).toBe(1);
+      expect(c.err.join('\n')).toContain('no_seed');
+      expect(c.err.join('\n')).toContain('gbrain engine shadow seed');
+      expect(snapshot(c.dir)).toEqual(before);
+    }, { seed: false, store: false });
+  });
+
+  test('a partial store (a store with no seed.json) refuses and points at seed --restart', async () => {
+    await inCase(async c => {
+      const before = snapshot(c.dir);
+      expect(await c.run(['reseed', '--plan'])).toBe(1);
+      const text = c.err.join('\n');
+      expect(text).toContain('partial_store');
+      expect(text).toContain('gbrain engine shadow seed --restart');
+      expect(snapshot(c.dir)).toEqual(before);
+    }, { seed: false });
+  });
+
+  test('a store another process holds refuses with store_held when shadow mode is off, before anything moves', async () => {
+    await inCase(async c => {
+      const before = snapshot(c.dir);
+      const locked = { openStore: async () => { throw Object.assign(new Error('held'), { code: 'rust_store_locked' }); } };
+      const plan = await c.run(['reseed', '--plan'], locked);
+      expect(plan, c.err.join('\n')).toBe(0); // the plan opens no store: it writes nothing
+      const hash = planHashOf(c);
+      c.err.length = 0;
+      expect(await c.run(['reseed', '--yes', '--expect', hash], locked)).toBe(1);
+      expect(c.err.join('\n')).toContain('store_held');
+      expect(existsSync(join(c.dir, 'retired'))).toBe(false);
+      expect(snapshot(c.dir)).toEqual(before);
+    });
+  });
+
+  test('a brain that cannot be opened refuses with brain_unopenable before the old store moves', async () => {
+    await inCase(async c => {
+      const before = snapshot(c.dir);
+      const plan = await c.run(['reseed', '--plan']);
+      expect(plan).toBe(0);
+      const hash = planHashOf(c);
+      c.err.length = 0;
+      const busy = { openPrimary: async () => { throw Object.assign(new Error('busy'), { code: 'pglite_busy' }); } };
+      expect(await c.run(['reseed', '--yes', '--expect', hash], busy)).toBe(1);
+      expect(c.err.join('\n')).toContain('brain_unopenable');
+      expect(snapshot(c.dir)).toEqual(before);
+    });
+  });
+});
+
+describe('gbrain engine shadow reseed --plan', () => {
+  test('prints the steps and a plan_hash, writes nothing, and the hash is the same every time', async () => {
+    await inCase(async c => {
+      const before = snapshot(c.dir);
+      expect(await c.run(['reseed', '--plan']), c.err.join('\n')).toBe(0);
+      const text = c.out.join('\n');
+      expect(text).toContain('old-seed');
+      expect(text).toMatch(/retired\/<date-time>/);
+      expect(text).toContain('gbrain engine shadow seed');
+      expect(text).toContain('sample rate 0.3');
+      expect(text).toContain('queue bound 64');
+      expect(text).toMatch(/gbrain engine shadow reseed --yes --expect [0-9a-f]{16}/);
+      const first = planHashOf(c);
+      c.out.length = 0;
+      await c.run(['reseed', '--plan']);
+      expect(planHashOf(c)).toBe(first);
+      expect(snapshot(c.dir)).toEqual(before);
+      expect(text).not.toContain(c.home);
+      expect(text).toContain('$GBRAIN_HOME/');
+    }, { on: true });
+  });
+
+  test('--json prints one document with the plan, its steps and the hash; the hash binds the old seed and the recorded settings', async () => {
+    await inCase(async c => {
+      expect(await c.run(['reseed', '--plan', '--json'])).toBe(0);
+      const doc = JSON.parse(c.out.join('\n')) as { plan_hash: string; plan: { old_seed_id: string; shadow_was_on: boolean; settings: { sample_rate: number; queue_bound: number } | null; steps: string[] } };
+      expect(doc.plan.old_seed_id).toBe('old-seed');
+      expect(doc.plan.shadow_was_on).toBe(true);
+      expect(doc.plan.settings?.sample_rate).toBe(0.3);
+      expect(doc.plan.steps.length).toBe(4);
+      const same = doc.plan_hash;
+      // A different recorded setting is a different plan.
+      writeShadowState(c.dir, shadowState({ enabled: true, sample_rate: 0.5 }));
+      c.out.length = 0;
+      await c.run(['reseed', '--plan', '--json']);
+      expect((JSON.parse(c.out.join('\n')) as { plan_hash: string }).plan_hash).not.toBe(same);
+      // A different old seed is a different plan.
+      writeShadowState(c.dir, shadowState({ enabled: true }));
+      writeSeedRecord(c.dir, seedRecord('another-seed'));
+      c.out.length = 0;
+      await c.run(['reseed', '--plan', '--json']);
+      expect((JSON.parse(c.out.join('\n')) as { plan_hash: string }).plan_hash).not.toBe(same);
+    }, { on: true });
+  });
+
+  test('with shadow mode off the plan has two steps (no stop, no start) and says the shadow stays off', async () => {
+    await inCase(async c => {
+      expect(await c.run(['reseed', '--plan', '--json'])).toBe(0);
+      const doc = JSON.parse(c.out.join('\n')) as { plan: { shadow_was_on: boolean; steps: string[] } };
+      expect(doc.plan.shadow_was_on).toBe(false);
+      expect(doc.plan.steps.length).toBe(2);
+    });
+  });
+});
+
+describe('the reseed message and steps point at the one command', () => {
+  test('seed --reseed names gbrain engine shadow reseed --plan, not the four manual steps', async () => {
+    await inCase(async c => {
+      expect(await c.run(['seed', '--reseed'])).toBe(1);
+      const text = c.err.join('\n');
+      expect(text).toContain('gbrain engine shadow reseed --plan');
+      expect(text).not.toContain('stop --delete');
+    });
+  });
+});

@@ -1,0 +1,168 @@
+/**
+ * `gbrain engine shadow reseed` (src/commands/engine-shadow-reseed.ts) on a real Postgres primary with the real addon.
+ *
+ * Protects: one reseed run stops shadow mode, moves the old store and seed.json under `retired/<date-time>/` (nothing is
+ * deleted), seeds a new store with the same code as `seed`, and turns shadow mode on again with the settings state.json
+ * recorded; shadow mode that was off stays off; a seed that stops on its budget is finished by running the same
+ * `reseed --yes --expect <plan_hash>` again, and the plan hash is still the one the operator confirmed.
+ * Regression it catches: a reseed that loses the old store, forgets that shadow mode was on, resets the recorded sample
+ * rates, or needs a second plan after a stopped seed.
+ * Needs DATABASE_URL and the addon (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error). The refusals
+ * (authoritative store, disk floor, wrong hash) run without either: test/shadow-reseed.test.ts.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { hasDatabase } from './helpers.ts';
+import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
+import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
+import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
+import { readSeedRecord } from '../../src/shadow/seed.ts';
+import { readShadowState } from '../../src/shadow/state.ts';
+import { expectFinishedSeed, inSeedHome, runSeedCommand, steppingClock, type SeedBudgetCase } from '../helpers/shadow-seed-budget.ts';
+import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
+
+const TARGET = detectAddonTarget();
+const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
+  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+const d = hasDatabase() ? describe : describe.skip;
+const withAddon = test.skipIf(!HAVE_ADDON);
+
+let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
+let engine: PostgresEngine;
+let close: () => Promise<void>;
+let addon: RustAddon;
+const dirs: string[] = [];
+
+const tempDir = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-reseed-pg-'));
+  dirs.push(dir);
+  return dir;
+};
+const hashOf = (text: string): string => /plan_hash: ([0-9a-f]{16})/.exec(text)![1]!;
+const retiredEntries = (dir: string): string[] => (existsSync(join(dir, 'retired')) ? readdirSync(join(dir, 'retired')) : []);
+
+d('gbrain engine shadow reseed on Postgres', () => {
+  beforeAll(async () => {
+    template = await persistencePostgresTemplate(process.env.DATABASE_URL!);
+    if (HAVE_ADDON) addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+  }, 120_000);
+  afterAll(async () => { await template.dispose(); });
+  beforeEach(async () => { ({ engine, close } = await template.clone()); }, 60_000);
+  afterEach(async () => {
+    await close();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const reseedCase = (): SeedBudgetCase =>
+    ({ primary: engine, addon, home: tempDir(), config: { engine: 'postgres', database_url: 'postgresql://example.invalid/brain' } });
+
+  /** A seeded store and shadow mode on with settings that differ from every default. */
+  async function seededAndOn(c: SeedBudgetCase, dir: string): Promise<string> {
+    await fillSeedFixture(engine);
+    await expectFinishedSeed(c, dir, await runSeedCommand(c, ['seed']));
+    const plan = await runSeedCommand(c, ['start', '--plan', '--sample-rate', '0.3', '--write-sample-rate', '0.02', '--queue-bound', '64']);
+    expect(plan.code, plan.err).toBe(0);
+    const go = await runSeedCommand(c, ['start', '--yes', '--expect', hashOf(plan.out), '--sample-rate', '0.3', '--write-sample-rate', '0.02', '--queue-bound', '64']);
+    expect(go.code, go.err).toBe(0);
+    expect(readShadowState(dir)?.enabled).toBe(true);
+    return readSeedRecord(dir)!.seed_id;
+  }
+
+  withAddon('--plan, then --yes --expect: the old store and seed.json move under retired/, a new seed finishes, and shadow mode is on again with the old settings', async () => {
+    const c = reseedCase();
+    await inSeedHome(c, {}, async dir => {
+      const oldSeed = await seededAndOn(c, dir);
+      // The ledger, the reports and the drills stay where they are.
+      const kept = ['ledger/2026-11-01.jsonl', 'reports/provisional.json', 'drills/backup.json'];
+      for (const f of kept) { mkdirSync(join(dir, f, '..'), { recursive: true }); writeFileSync(join(dir, f), `{"file":"${f}"}\n`); }
+      const plan = await runSeedCommand(c, ['reseed', '--plan']);
+      expect(plan.code, plan.err).toBe(0);
+      expect(plan.out).toContain(oldSeed);
+      // --plan writes nothing: shadow mode is still on, the old seed is still in place, nothing is retired.
+      expect(readShadowState(dir)?.enabled).toBe(true);
+      expect(readSeedRecord(dir)?.seed_id).toBe(oldSeed);
+      expect(retiredEntries(dir)).toEqual([]);
+
+      const run = await runSeedCommand(c, ['reseed', '--yes', '--expect', hashOf(plan.out)], { now: () => new Date('2026-11-29T18:20:30.000Z') });
+      expect(run.code, run.err).toBe(0);
+      expect(run.out).toContain('Reseeded');
+
+      // The old store and seed.json are under retired/<date-time>/, not deleted.
+      const retired = retiredEntries(dir);
+      expect(retired.length).toBe(1);
+      const aside = join(dir, 'retired', retired[0]!);
+      expect(existsSync(join(aside, 'store'))).toBe(true);
+      expect(JSON.parse(readFileSync(join(aside, 'seed.json'), 'utf8')).seed_id).toBe(oldSeed);
+      // A new seed, a new store that answers the fixture reads, the ledger left where it was.
+      const fresh = readSeedRecord(dir)!;
+      expect(fresh.seed_id).not.toBe(oldSeed);
+      expect(fresh.relations.pages?.imported).toBe(2);
+      await expectFinishedSeed(c, dir, { code: 0, out: 'Seeded the Rust store from brain', err: '' });
+      for (const f of kept) expect(readFileSync(join(dir, f), 'utf8')).toBe(`{"file":"${f}"}\n`);
+      // Shadow mode is on again with the recorded settings.
+      const state = readShadowState(dir)!;
+      expect(state.enabled).toBe(true);
+      expect(state.sample_rate).toBe(0.3);
+      expect(state.write_sample_rate).toBe(0.02);
+      expect(state.queue_bound).toBe(64);
+      expect(existsSync(join(dir, 'reseed.json'))).toBe(false);
+      // The command ran once: the plan hash of a finished reseed is spent (the old seed is gone).
+      const again = await runSeedCommand(c, ['reseed', '--yes', '--expect', hashOf(plan.out)]);
+      expect(again.code).toBe(3);
+      expect(readSeedRecord(dir)?.seed_id).toBe(fresh.seed_id);
+    });
+  }, 120_000);
+
+  withAddon('shadow mode that was off stays off after a reseed', async () => {
+    const c = reseedCase();
+    await inSeedHome(c, {}, async dir => {
+      await fillSeedFixture(engine);
+      await expectFinishedSeed(c, dir, await runSeedCommand(c, ['seed']));
+      const oldSeed = readSeedRecord(dir)!.seed_id;
+      const plan = await runSeedCommand(c, ['reseed', '--plan']);
+      const run = await runSeedCommand(c, ['reseed', '--yes', '--expect', hashOf(plan.out), '--batch-rows', '1']);
+      expect(run.code, run.err).toBe(0);
+      expect(run.err).toContain('  seeding pages: 2 rows'); // --batch-rows reached the seed
+      expect(retiredEntries(dir).length).toBe(1);
+      expect(readSeedRecord(dir)?.seed_id).not.toBe(oldSeed);
+      expect(readShadowState(dir)?.enabled ?? false).toBe(false);
+    });
+  }, 120_000);
+
+  withAddon('a seed that stops on its budget is finished by the same reseed --yes --expect command, with the same hash', async () => {
+    const c = reseedCase();
+    await inSeedHome(c, {}, async dir => {
+      const oldSeed = await seededAndOn(c, dir);
+      const plan = await runSeedCommand(c, ['reseed', '--plan']);
+      const hash = hashOf(plan.out);
+      const stopped = await runSeedCommand(c, ['reseed', '--yes', '--expect', hash], { now: steppingClock() });
+      expect(stopped.code).toBe(1);
+      expect(stopped.err).toContain('ran past its 30-minute budget');
+      expect(stopped.err).toContain(`gbrain engine shadow reseed --yes --expect ${hash}`);
+      // The old store is already under retired/; shadow mode is off; the new store is partial.
+      expect(retiredEntries(dir).length).toBe(1);
+      expect(readSeedRecord(dir)).toBeNull();
+      expect(readShadowState(dir)?.enabled).toBe(false);
+      // The plan still shows the same hash while the reseed is unfinished.
+      const replan = await runSeedCommand(c, ['reseed', '--plan']);
+      expect(replan.code, replan.err).toBe(0);
+      expect(hashOf(replan.out)).toBe(hash);
+      // The same command, with room for the budget, restarts the new seed from the start and finishes.
+      const rerun = await runSeedCommand(c, ['reseed', '--yes', '--expect', hash, '--budget-minutes', 'none']);
+      expect(rerun.code, rerun.err).toBe(0);
+      expect(retiredEntries(dir).length).toBe(1);
+      expect(readSeedRecord(dir)?.seed_id).not.toBe(oldSeed);
+      const state = readShadowState(dir)!;
+      expect(state.enabled).toBe(true);
+      expect(state.sample_rate).toBe(0.3);
+      expect(state.queue_bound).toBe(64);
+      expect(existsSync(join(dir, 'reseed.json'))).toBe(false);
+    });
+  }, 120_000);
+});
