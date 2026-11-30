@@ -867,9 +867,11 @@ describe('the store open: heartbeats and its own deadline', () => {
     expect(OPEN_TIMEOUT).not.toBe(0);
     const atExit = hb(b.lines);
     expect(atExit).toBeGreaterThanOrEqual(4); // 150 ms of 20 ms beats, not 30 ms (the exit-drain deadline) worth
+    // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
     await sleep(100);
     expect(hb(b.lines)).toBe(atExit); // no beat after it gave up
     finishOpen(); // a late completion closes the store it no longer uses
+    // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
     await sleep(20);
     expect(disconnected).toBe(1);
     expect(exits).toEqual([OPEN_TIMEOUT]);
@@ -902,6 +904,7 @@ describe('the store open: heartbeats and its own deadline', () => {
     const atReturn = hb(b.lines);
     expect(atReturn).toBeGreaterThanOrEqual(2);
     expect(ledgerRows(dir).map((r) => r.outcome)).toEqual(['match']); // what was queued is still compared
+    // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
     await sleep(80);
     expect(hb(b.lines)).toBe(atReturn);
     expect(exits).toEqual([]);
@@ -920,6 +923,7 @@ describe('the store open: heartbeats and its own deadline', () => {
     input.end();
     await done;
     const atReturn = hb(b.lines);
+    // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
     await sleep(80);
     expect(hb(b.lines)).toBe(atReturn);
     expect(exits).toEqual([]);

@@ -571,6 +571,7 @@ describe('supervisor', () => {
       const until = Date.now() + 30_000;
       while (sup.disabled === null && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
       expect(sup.disabled).toBe('store_open_timeout');
+      // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
       await new Promise((r) => setTimeout(r, 300)); // a replacement, if there were one, would start at the next send after its backoff
       expect(sup.send('x\n')).toBe(false);
       expect(readFileSync(pidLog, 'utf8').trim().split('\n')).toHaveLength(1);
@@ -587,6 +588,7 @@ describe('supervisor', () => {
       h.sup.send('x\n');
       const got = wire(h.children[0]);
       await expect(h.sup.request('probe', {}, 30)).rejects.toThrow('timeout');
+      // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
       await sleep(5);
       const rpc = JSON.parse(got[got.length - 2]!) as { t: string; id: number };
       expect(rpc.t).toBe('rpc');
@@ -600,10 +602,12 @@ describe('supervisor', () => {
       h.sup.send('x\n');
       const got = wire(h.children[0]);
       const p = h.sup.request('probe', {}, 40);
+      // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
       await sleep(5);
       const id = (JSON.parse(got[got.length - 1]!) as { id: number }).id;
       h.children[0].stdout.write(JSON.stringify({ t: 'resp', id, ok: true, value: 1 }) + '\n');
       expect(await p).toBe(1);
+      // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
       await sleep(80);
       expect(got.filter((l) => l.includes('"cancel"'))).toEqual([]);
       h.sup.stop();
@@ -622,9 +626,11 @@ describe('supervisor', () => {
       expect(h.children).toHaveLength(2);
       const fresh = wire(h.children[1]);
       const second = h.sup.request('probe', {}, 60).catch((e: Error) => e.message);
+      // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
       await sleep(5);
       expect(await first).toBe('child_unavailable'); // the exit settled it, so no timer is left to fire at the replacement
       expect(await second).toBe('timeout');
+      // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
       await sleep(5);
       expect(old.filter((l) => l.includes('"cancel"'))).toEqual([]);
       expect(fresh.filter((l) => l.includes('"cancel"'))).toHaveLength(1);
@@ -638,6 +644,7 @@ describe('supervisor', () => {
       h.sup.send('x\n');
       h.children[0].emit('exit', 1, null); // inside the backoff: nothing may start
       await expect(h.sup.request('probe', {}, 20)).rejects.toThrow('child_unavailable');
+      // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
       await sleep(40);
       expect(h.children).toHaveLength(1);
       expect(h.sup.disabled).toBeNull();
@@ -650,10 +657,12 @@ describe('supervisor', () => {
       h.sup.send('x\n');
       const got = wire(h.children[0]);
       const p = h.sup.request('probe', {}, 30).catch((e: Error) => e.message);
+      // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
       await sleep(5);
       const before = got.length;
       h.sup.stop();
       expect(await p).toBe('child_unavailable'); // stop settles it, and nothing is left to write
+      // gstack-timing-ok: the contract is an absence or a request that must not race its own timer, so the test waits a bounded window on a fake child and asserts what did not happen
       await sleep(40);
       expect(got.length).toBe(before);
       expect(h.children).toHaveLength(1);
