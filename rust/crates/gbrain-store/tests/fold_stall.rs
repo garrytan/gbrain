@@ -84,14 +84,17 @@ fn own_dir(base: &std::path::Path) -> std::path::PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    std::fs::create_dir_all(base).unwrap();
     let dir = base.join(format!("fold-stall-{}-{nanos}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     dir
 }
 
-/// The `q` percentile of `sorted` (ascending).
+/// The `q` percentile of `sorted` (ascending) by nearest rank: the sample at rank `ceil(q * N)`,
+/// index `ceil(q * N) - 1`, kept inside `[0, N - 1]`.
 fn nearest_rank(sorted: &[f64], q: f64) -> f64 {
-    sorted[((q * sorted.len() as f64) as usize).min(sorted.len() - 1)]
+    let rank = (q * sorted.len() as f64).ceil() as usize;
+    sorted[rank.saturating_sub(1).min(sorted.len() - 1)]
 }
 
 #[test]

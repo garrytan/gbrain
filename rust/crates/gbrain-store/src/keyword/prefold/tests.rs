@@ -497,6 +497,13 @@ fn a_rebuild_of_a_partly_pre_folded_index_answers_the_same() {
     assert_fresh(&store);
 }
 
+/// The `p` percentile of `sorted` (ascending) by nearest rank: index `ceil(p * N) - 1`, kept
+/// inside `[0, N - 1]`.
+fn nearest_rank(sorted: &[f64], p: f64) -> f64 {
+    let rank = (p * sorted.len() as f64).ceil() as usize;
+    sorted[rank.saturating_sub(1).min(sorted.len() - 1)]
+}
+
 /// Whether `bytes` hold `needle`.
 fn holds(bytes: &[u8], needle: &[u8]) -> bool {
     bytes.windows(needle.len()).any(|w| w == needle)
@@ -1775,7 +1782,7 @@ fn time_reads(store: &Store, label: &str, long: bool, checked: bool, reps: usize
                 .collect();
             all.extend(&ms);
             ms.sort_by(f64::total_cmp);
-            let at = |p: f64| ms[((p * ms.len() as f64) as usize).min(ms.len() - 1)];
+            let at = |p: f64| nearest_rank(&ms, p);
             eprintln!(
                 "READCOST {label} {member} {class}: p50 {:.2} ms p95 {:.2} ms",
                 at(0.5),
@@ -1784,7 +1791,7 @@ fn time_reads(store: &Store, label: &str, long: bool, checked: bool, reps: usize
         }
     }
     all.sort_by(f64::total_cmp);
-    let at = |p: f64| all[((p * all.len() as f64) as usize).min(all.len() - 1)];
+    let at = |p: f64| nearest_rank(&all, p);
     eprintln!(
         "READCOST {label} ALL: p50 {:.2} ms p95 {:.2} ms; pending records {records}, pending \
          bytes {bytes}; peak memory added by the reads {} KiB",
