@@ -20,7 +20,7 @@
  * Records carry codes, counts and ids, never a key, a value, a path of the brain's content or an error message.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { BACKUP_ARCHIVE_MAX_BYTES } from '../core/backup/archive.ts';
 import { flushDirectory } from '../core/fs-durable.ts';
@@ -162,16 +162,25 @@ export function takeDrillLockForDelete(dir: string, now: number = Date.now()): (
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return asSeed();
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   }
+  // A link or a file named `drills` is refused before any lock: the cleanup below deletes what it finds in that directory.
+  const identity = drillsIdentity(dir);
+  if (identity === null) return asSeed(); // the shadow went while we looked
   let release: (() => void) | null;
   try { release = takeLock(dir, now); } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return asSeed(); // the shadow went while we looked
     throw e;
   }
   if (!release) return null;
+  const held = release;
+  // The lock went into the directory this path named a moment ago: anything else means the path was swapped under us.
+  if (!sameDirectory(dir, identity)) { held(); throw drillsChanged(); }
   return deleted => {
     try {
-      if (deleted) clearDrillsExceptLocks(dir);
-    } finally { release!(); } // a cleanup that throws still frees the lock; its error goes to the caller
+      if (deleted) {
+        if (!sameDirectory(dir, identity)) throw drillsChanged(); // the lock is in the original directory: nothing is cleared elsewhere
+        clearDrillsExceptLocks(dir);
+      }
+    } finally { held(); } // a cleanup that throws still frees the lock; its error goes to the caller
     if (!deleted) return;
     try { rmdirSync(drillsDir(dir)); } catch { /* a new taker's lock appeared: the directory stays */ } // silent-read-ok: a directory that is not empty is not ours to remove
     try { rmdirSync(dir); } catch { /* a new run's files appeared: they stay */ }
@@ -186,6 +195,35 @@ function clearDrillsExceptLocks(dir: string): void {
     if (name === 'drill.lock' || name === 'drill.lock.takeover') continue;
     rmSync(join(drillsDir(dir), name), { recursive: true, force: true });
   }
+}
+
+/** Where a drills entry is checked: the device and inode of the real directory the lock lives in. */
+interface DirIdentity { dev: number; ino: number }
+
+/** The identity of `drills/` by its own directory entry (a link is not followed); null when it is gone. Throws `drills_not_directory` for a link or a file. */
+function drillsIdentity(dir: string): DirIdentity | null {
+  let st;
+  try { st = lstatSync(drillsDir(dir)); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+  if (st.isSymbolicLink()) throw drillsNotDirectory('a symbolic link', 'Move the data it points at to a real directory yourself, or remove the link');
+  if (!st.isDirectory()) throw drillsNotDirectory('not a directory', 'Remove or move the file');
+  return { dev: st.dev, ino: st.ino };
+}
+
+const drillsNotDirectory = (what: string, fix: string): Error =>
+  Object.assign(new Error(`drills in the shadow directory is ${what}, so no lock was taken (a delete clears that directory, and would erase what it leads to). ${fix}, then run the command again.`), { code: 'drills_not_directory' });
+
+const drillsChanged = (): Error =>
+  Object.assign(new Error('drills in the shadow directory changed while the delete ran, so it was not cleared (a delete clears only the directory it locked).'), { code: 'drills_changed' });
+
+/** True while `drills/` is still the directory with this identity. */
+function sameDirectory(dir: string, identity: DirIdentity): boolean {
+  try {
+    const st = lstatSync(drillsDir(dir));
+    return st.isDirectory() && st.dev === identity.dev && st.ino === identity.ino;
+  } catch { return false; } // silent-read-ok: a drills entry that cannot be read is not the directory that was locked
 }
 
 /**

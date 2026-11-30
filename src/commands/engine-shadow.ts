@@ -968,7 +968,12 @@ function renderSeed(r: SeedRecord, path: string, out: (l: string) => void): void
 /** `stop`; with `--delete` it first takes the drill lock (made if no drill has run yet), so a delete never runs under a restore drill and no first drill starts under it: it refuses (exit 1) and changes nothing. The lock is held until the shadow is gone. */
 async function stopWithDrillLock(brain: { key: string; dir: string; engine: string }, del: boolean, deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date): Promise<number> {
   if (!del) return stop(brain, del, deps, out, err, now);
-  const done = takeDrillLockForDelete(brain.dir);
+  let done: ReturnType<typeof takeDrillLockForDelete>;
+  try { done = takeDrillLockForDelete(brain.dir); } catch (e) {
+    if ((e as { code?: unknown } | null)?.code !== 'drills_not_directory') throw e;
+    err(`engine shadow: drills_not_directory: ${(e as Error).message} Nothing was stopped or deleted.`);
+    return 1;
+  }
   if (!done) { err(`engine shadow: drill_running: ${DRILL_FIX.drill_running} Nothing was stopped or deleted.`); return 1; }
   let deleted = false;
   try { const code = await stop(brain, del, deps, out, err, now); deleted = true; return code; } finally { done(deleted); }

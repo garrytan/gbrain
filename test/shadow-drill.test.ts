@@ -11,7 +11,7 @@
  * verifier (no addon): the file system, the lock, the pending record and the status are real.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
@@ -504,6 +504,51 @@ describe('review round 1: the lock, the probe, persistence, the addon and the di
     const again = takeDrillLockForDelete(dir);
     expect(again).not.toBeNull();
     again!(false);
+  });
+
+  /** A directory outside the shadow with two files in it: what a delete through a link must never touch. */
+  function outsideTarget(): string {
+    const target = mkdtempSync(join(tmpdir(), 'gbrain-drill-outside-'));
+    dirs.push(target);
+    writeFileSync(join(target, 'precious.txt'), 'keep');
+    mkdirSync(join(target, 'nested'));
+    writeFileSync(join(target, 'nested', 'also.txt'), 'keep too');
+    return target;
+  }
+
+  test('a drills entry that is a symbolic link is refused before any lock is taken, and what it points at survives stop --delete', async () => {
+    const { dir } = shadow();
+    const target = outsideTarget();
+    symlinkSync(target, join(dir, 'drills'));
+    expect(() => takeDrillLockForDelete(dir)).toThrow(/drills.*symbolic link/);
+    expect(readdirSync(target).sort()).toEqual(['nested', 'precious.txt']);
+    const lines: string[] = [];
+    expect(await __stopForTests({ key: 'pglite-abc', dir, engine: 'pglite' }, true, l => lines.push(l))).toBe(1);
+    expect(lines.join('\n')).toMatch(/drills.*symbolic link.*Nothing was stopped or deleted/);
+    expect(readdirSync(target).sort()).toEqual(['nested', 'precious.txt']);
+    expect(readFileSync(join(target, 'nested', 'also.txt'), 'utf8')).toBe('keep too');
+    expect(existsSync(join(dir, 'state.json'))).toBe(true);
+  });
+
+  test('a drills entry that is a plain file is refused the same way, and a link that points nowhere too', () => {
+    const { dir } = shadow();
+    writeFileSync(join(dir, 'drills'), 'not a directory');
+    expect(() => takeDrillLockForDelete(dir)).toThrow(/drills.*not a directory/);
+    rmSync(join(dir, 'drills'));
+    symlinkSync(join(dir, 'nowhere'), join(dir, 'drills'));
+    expect(() => takeDrillLockForDelete(dir)).toThrow(/drills.*symbolic link/);
+    expect(existsSync(join(dir, 'nowhere'))).toBe(false);
+  });
+
+  test('a drills directory swapped for a link after the lock was taken is not cleared', () => {
+    const { dir } = shadow();
+    const target = outsideTarget();
+    const done = takeDrillLockForDelete(dir)!;
+    renameSync(join(dir, 'drills'), join(dir, 'drills.moved'));
+    symlinkSync(target, join(dir, 'drills'));
+    expect(() => done(true)).toThrow(/drills.*changed/);
+    expect(readdirSync(target).sort()).toEqual(['nested', 'precious.txt']);
+    expect(readFileSync(join(target, 'nested', 'also.txt'), 'utf8')).toBe('keep too');
   });
 
   test('stop --delete keeps the drill lock until the shadow is gone, and removes the drills directory with it', async () => {
