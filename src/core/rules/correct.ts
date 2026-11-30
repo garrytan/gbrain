@@ -247,9 +247,10 @@ export function parseCorrectInput(ctx: OperationContext, p: Record<string, unkno
     if (/^[1-9][0-9]{0,15}$/.test(wrongId) && rightFact) {
       const entity = typeof p.entity === 'string' && p.entity.trim() ? { entity: p.entity.trim() } : {};
       const provenance = typeof p.provenance === 'string' && p.provenance.trim() ? p.provenance.trim() : 'the user\'s correction';
+      const source = typeof p.source_id === 'string' && p.source_id.trim() ? { source_id: p.source_id.trim() } : {};
       throw opError('invalid_params', 'correct needs rule: the standing rule in the user\'s words. Nothing was written.',
         'The user corrected a fact without stating a standing rule, so do not invent one: replace the fact with remember {fact, replaces}, as fix.mcp shows.',
-        { fix: { mcp: { tool: 'remember', arguments: { fact: rightFact, replaces: wrongId, ...entity, provenance } }, consent: [], actor: 'agent', requires_exclusive: false,
+        { fix: { mcp: { tool: 'remember', arguments: { fact: rightFact, replaces: wrongId, ...entity, provenance, ...source } }, consent: [], actor: 'agent', requires_exclusive: false,
           why: 'remember with replaces supersedes the wrong fact with the right one; correct is only for a rule the user stated.' } });
     }
     throw opError('invalid_params', 'correct needs rule: the standing rule in the user\'s words. Nothing was written.',

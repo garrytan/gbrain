@@ -51,6 +51,11 @@ describe('correct without a rule (GST-4356)', () => {
     expect(live.map(f => f.fact)).toEqual(['Alice Example is VP Engineering.']);
   });
 
+  test('the remember fix keeps the source_id the caller named, so replaces finds the fact there', async () => {
+    const r = await stdio('correct', { fact_id: '7', corrected_fact: 'Alice Example is VP Engineering.', source_id: 'source-a' });
+    expect(r.json.fix?.mcp?.arguments?.source_id).toBe('source-a');
+  });
+
   test('a call with no rule and no fact fix points at remember, never at an invented rule', async () => {
     const r = await stdio('correct', { entity: 'people/alice-example' });
     expect({ isError: r.isError, code: r.json.code }).toEqual({ isError: true, code: 'invalid_params' });
