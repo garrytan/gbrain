@@ -6180,8 +6180,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   dropped. The child keeps a content-free record of calls in `<shadow dir>/calls/<UTC day>.jsonl` (directory 0700,
   files 0600): one line per rpc call and exclusive read, and per apply whose wait plus run is 1 s or more, with the
   method, relation, operation kind, key count, call id, child pid, wait and run times and outcome (`ok`, `cancelled`,
-  `error:<code>`), never keys, rows, arguments or error text. Nothing deletes those day files, so they grow without
-  bound until you remove them.
+  `error:<code>`), never keys, rows, arguments or error text. A day file stops growing at 64 MiB (one `capped` line closes it), and
+  starting a new day file removes all but the newest 14, so the log stays under 1 GiB.
 - **What a privacy divergence is.** Before any equality check, every row of the Rust result is tested against the call's own
   arguments, and one hit records `privacy_diverged` and pauses mirroring (a plain `diff` can never hide it). A hit is a row with
   a source outside the call's scope, read the way the primary applies it: `sourceIds` first, else `sourceId`, else the
