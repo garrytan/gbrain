@@ -219,8 +219,8 @@ const ACME = 'companies/acme-example';
   test('#4b a same-process write right after a sampled batch never makes that sample compare wrong: the capture judges each write from its own transaction', async () => {
     // The old interleaving of #4 (ruling EMBER-lane12-10690wc4:0128-PST), a batch that writes no row and then a call that fails, now on the Postgres
     // write capture. The capture reads a sample's before and after pictures in one snapshot by the write's own transaction (pg-capture.ts), so the second
-    // call cannot land inside them: the batch is zero_effect and the failed call primary_write_failed. A move by another transaction is pinned in
-    // test/e2e/shadow-pg-capture*.test.ts. The verdict that matters is unchanged: nothing compared, nothing compared wrong.
+    // call cannot land inside them: the batch is zero_effect and the failed call primary_write_failed. The verdict that matters is unchanged: nothing compared, nothing compared wrong.
+    // `moved` is owned by test/e2e/shadow-pg-capture.test.ts: 'outside a transaction: ... the earlier sample is moved' and 'history: a transaction open from before the call that commits after it moves the sample ...'.
     const { inbox, wrapped } = await prod();
     expect(await wrapped.addLinksBatch([{ from_slug: 'people/ghost-a-example', to_slug: 'people/ghost-b-example', link_type: 'knows', context: 'never met' }] as never)).toBe(0);
     await expect(wrapped.addLink(ALICE, 'people/ghost-example', 'ghost', 'knows')).rejects.toThrow();
