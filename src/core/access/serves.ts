@@ -10,6 +10,7 @@
  * doctor checks and setup's refusal read it here. Everything lives in the
  * database, so a repo-less brain gets it unchanged.
  */
+import { withoutRequestConfigSnapshot } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
 import { appliedRules } from './policy.ts';
 import { OWNER_MEMBER_KEY, SERVES_DERIVED_KEY, SERVES_KEY, SERVES_SINCE_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
@@ -43,8 +44,10 @@ export const BRAIN_SHARED_ATTEMPTS = 3;
  */
 export async function brainShared(engine: Pick<BrainEngine, 'getConfig' | 'hasNonOwnerAccessHolder'>): Promise<boolean> {
   // The owner and the holders are two reads. The owner is read again after the holder read, and an answer counts only
-  // when the owner did not change around it; after three changes the answer is unknown (whoami reports null).
-  const ownerNow = async () => (await engine.getConfig(OWNER_MEMBER_KEY))?.trim() || '';
+  // when the owner did not change around it; after three changes the answer is unknown (whoami reports null). Both
+  // owner reads skip the request config snapshot: CLI and MCP reads run inside one, and a snapshot read would only
+  // return the owner the request started with.
+  const ownerNow = () => withoutRequestConfigSnapshot(async () => (await engine.getConfig(OWNER_MEMBER_KEY))?.trim() || '');
   let owner = await ownerNow();
   for (let attempt = 0; attempt < BRAIN_SHARED_ATTEMPTS; attempt++) {
     const shared = await engine.hasNonOwnerAccessHolder(owner);
