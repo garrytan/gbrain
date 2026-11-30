@@ -11,9 +11,10 @@ mod common;
 use common::TempDir;
 use gbrain_store::Store;
 use gbrain_store::cli_reads::entities::{
-    MentionDueQuery, MentionDueSinceQuery, MentionIndexRecount, MentionIndexStatusQuery,
+    MentionDueCount, MentionDueQuery, MentionDueSinceQuery, MentionIndexRecount,
+    MentionIndexStatusQuery,
 };
-use gbrain_store::mention_state::MentionStatusPatch;
+use gbrain_store::mention_state::{MENTION_COUNT_MARGIN_US, MentionStatusPatch};
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use serde_json::json;
 use std::sync::Arc;
@@ -35,9 +36,11 @@ impl gbrain_store::env::Env for SetClock {
 const T0: i64 = 1_800_000_000_000_000; // 2027-01-15T08:00:00Z
 const COUNT_AT: i64 = T0 + 900;
 const SECOND: i64 = 1_000_000;
-/// A write transaction well inside the margin, and one beyond any margin the cases name.
-const LONG_TX_WITHIN: i64 = 300 * SECOND;
-const LONG_TX_BEYOND: i64 = 1_200 * SECOND;
+/// A write transaction well inside the margin, and one well beyond it.
+const LONG_TX_WITHIN: i64 = MENTION_COUNT_MARGIN_US / 2;
+const LONG_TX_BEYOND: i64 = MENTION_COUNT_MARGIN_US * 2;
+/// What the status row saves as `counted_at` for a count taken at `COUNT_AT` (the same text the TS cases pin).
+const SAVED_COUNTED_AT: &str = "2027-01-15T07:50:00.000900Z";
 
 struct Brain {
     _dir: TempDir,
@@ -77,21 +80,23 @@ impl Brain {
         self.store.put_page("notes/late", &input, &opts).unwrap();
     }
 
-    /// The pass's full count of due pages in the source.
-    fn count_due(&self) -> i64 {
+    /// The pass's full count of due pages in the source, with the clock reading taken with it.
+    fn count_due(&self) -> MentionDueCount {
         self.store
-            .count_pages_due_for_mentions(&MentionDueQuery {
+            .count_pages_due_for_mentions_at(&MentionDueQuery {
                 source_id: Some("default".into()),
                 mention_version: 0,
                 aliases: None,
                 exclude_private: None,
             })
-            .unwrap() as i64
+            .unwrap()
     }
 
-    fn write_status(&self, pending: i64) {
-        let patch: MentionStatusPatch =
-            serde_json::from_value(json!({"state": "pending", "pending": pending})).unwrap();
+    fn write_status(&self, counted: &MentionDueCount) {
+        let patch: MentionStatusPatch = serde_json::from_value(
+            json!({"state": "pending", "pending": counted.n, "countedAt": counted.counted_at}),
+        )
+        .unwrap();
         self.store
             .write_mention_index_status("default", &patch)
             .unwrap();
@@ -132,7 +137,7 @@ fn pass_gap(gap: i64) {
         b.at(COUNT_AT + gap / 2);
         b.write_late_note();
         b.at(COUNT_AT + gap);
-        b.write_status(counted);
+        b.write_status(&counted);
         assert_eq!(b.coverage_pending(), 1, "{gap} us gap: pending_pages");
     }
 }
@@ -157,9 +162,10 @@ fn recount_gap(gap: i64) {
         b.store
             .recount_mention_index_status(&MentionIndexRecount {
                 source_id: "default".into(),
-                pending: counted,
+                pending: counted.n as i64,
                 fingerprint: "hash;v1.1".into(),
                 expected_fingerprint: Some("hash;v0.0".into()),
+                counted_at: Some(counted.counted_at),
             })
             .unwrap();
         assert_eq!(b.coverage_pending(), 1, "{gap} us gap: pending_pages");
@@ -194,7 +200,7 @@ fn long_write(b: &Brain, began_before: i64) {
     b.at(COUNT_AT - began_before);
     b.write_late_note();
     b.at(COUNT_AT + 900);
-    b.write_status(counted);
+    b.write_status(&counted);
 }
 
 #[test]
@@ -212,6 +218,108 @@ fn a_write_that_began_beyond_the_margin_is_missed_until_a_later_count_finds_it()
     // The next pass counts every due page, whatever its updated_at.
     b.at(COUNT_AT + 300 * SECOND);
     let counted = b.count_due();
-    b.write_status(counted);
+    b.write_status(&counted);
     assert_eq!(b.coverage_pending(), 1, "the later count finds it");
+}
+
+#[test]
+fn the_count_carries_the_clock_reading_taken_with_it() {
+    let b = brain("mention-gap-reading");
+    b.at(COUNT_AT);
+    assert_eq!(b.count_due().counted_at, "2027-01-15T08:00:00.000900Z");
+}
+
+/// A late note whose `updated_at` is `offset` from the saved `counted_at`, for a pass counted at `COUNT_AT`.
+fn late_note_at_margin(name: &str, offset: i64) -> Brain {
+    let b = brain(name);
+    b.at(COUNT_AT);
+    let counted = b.count_due();
+    b.at(COUNT_AT - MENTION_COUNT_MARGIN_US + offset);
+    b.write_late_note();
+    b.at(COUNT_AT + 1_000);
+    b.write_status(&counted);
+    b
+}
+
+#[test]
+fn a_page_written_exactly_one_margin_before_the_count_is_counted() {
+    let b = late_note_at_margin("mention-gap-boundary-in", 0);
+    assert_eq!(b.status().1, SAVED_COUNTED_AT);
+    assert_eq!(b.coverage_pending(), 1, "pending_pages");
+}
+
+#[test]
+fn a_page_written_one_microsecond_earlier_is_not_added_by_coverage() {
+    let b = late_note_at_margin("mention-gap-boundary-out", -1);
+    assert_eq!(b.coverage_pending(), 0, "pending_pages");
+}
+
+/// A due page inside the margin is in the saved count and counted again by the reader, with the same
+/// numbers and the same saved `counted_at` as on PGLite and Postgres.
+#[test]
+fn the_edge_double_count_of_the_pass() {
+    let b = brain("mention-gap-double-pass");
+    b.at(COUNT_AT - MENTION_COUNT_MARGIN_US / 2);
+    b.write_late_note();
+    b.at(COUNT_AT);
+    let counted = b.count_due();
+    b.at(COUNT_AT + 1_000);
+    b.write_status(&counted);
+    assert_eq!(b.status(), (1, SAVED_COUNTED_AT.to_string()));
+    assert_eq!(b.coverage_pending(), 2, "pending_pages");
+}
+
+#[test]
+fn the_edge_double_count_of_the_recount() {
+    let b = brain("mention-gap-double-recount");
+    b.at(T0);
+    let patch: MentionStatusPatch = serde_json::from_value(
+        json!({"state": "complete", "pending": 0, "fingerprint": "hash;v0.0", "setFingerprint": true}),
+    )
+    .unwrap();
+    b.store
+        .write_mention_index_status("default", &patch)
+        .unwrap();
+    b.at(COUNT_AT - MENTION_COUNT_MARGIN_US / 2);
+    b.write_late_note();
+    b.at(COUNT_AT);
+    let counted = b.count_due();
+    b.at(COUNT_AT + 1_000);
+    b.store
+        .recount_mention_index_status(&MentionIndexRecount {
+            source_id: "default".into(),
+            pending: counted.n as i64,
+            fingerprint: "hash;v1.1".into(),
+            expected_fingerprint: Some("hash;v0.0".into()),
+            counted_at: Some(counted.counted_at),
+        })
+        .unwrap();
+    assert_eq!(b.status(), (1, SAVED_COUNTED_AT.to_string()));
+    assert_eq!(b.coverage_pending(), 2, "pending_pages");
+}
+
+#[test]
+fn a_status_write_with_no_count_time_saves_its_own_time_less_the_margin() {
+    let b = brain("mention-gap-no-reading");
+    b.at(COUNT_AT);
+    let patch: MentionStatusPatch =
+        serde_json::from_value(json!({"state": "pending", "pending": 3})).unwrap();
+    b.store
+        .write_mention_index_status("default", &patch)
+        .unwrap();
+    assert_eq!(b.status(), (3, SAVED_COUNTED_AT.to_string()));
+}
+
+#[test]
+fn a_status_write_with_a_count_time_that_is_not_a_time_is_refused() {
+    let b = brain("mention-gap-bad-reading");
+    let patch: MentionStatusPatch = serde_json::from_value(
+        json!({"state": "pending", "pending": 3, "countedAt": "yesterday-ish"}),
+    )
+    .unwrap();
+    assert!(
+        b.store
+            .write_mention_index_status("default", &patch)
+            .is_err()
+    );
 }
