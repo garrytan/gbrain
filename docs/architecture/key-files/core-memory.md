@@ -66,11 +66,16 @@ notice). User guide: [core memory](../../guides/core-memory.md).
   calls), `src/commands/profile.ts` + `src/cli/commands/profile.ts`
   (`gbrain profile [--json]`, local or thin client), `src/core/profile/import.ts`
   + `src/core/profile/import-run.ts` + `src/commands/profile-import.ts`
-  (`gbrain profile import`: parse, preview hash, batched `remember` apply and
-  the resume receipt), `src/core/profile/export.ts` + `src/commands/profile-export.ts`
-  (`gbrain profile export`: world-visible facts by default, memory-text, the
-  marked Muse block that `--into` replaces in place, markdown). Tests:
-  `test/profile-core.test.ts`, `test/profile-import.test.ts`, `test/profile-export.test.ts`.
+  (`gbrain profile import`: parse, including ChatGPT memories and the
+  custom-instructions boxes, `--from` presets, preview hash, the private copy of
+  piped stdin the apply and resume read, batched `remember` apply and the resume
+  receipt), `src/core/profile/export.ts` + `src/commands/profile-export.ts`
+  (`gbrain profile export`: world-visible facts by default, `--include` by fact id,
+  `--facets`, `--preview`, memory-text, the marked Muse block that `--into`
+  replaces in place, markdown, and ChatGPT's and Grok's custom-instructions boxes
+  filled to each product's limit; `--for` presets). Tests:
+  `test/profile-core.test.ts`, `test/profile-import.test.ts`, `test/profile-export.test.ts`,
+  `test/profile-chatgpt-grok.test.ts`.
 - `src/commands/core.ts` (`gbrain core`), `src/commands/doctor/checks/core-memory.ts`
   (`core_memory`), schema `src/core/core-memory-schema.ts` + migration v213.
 - Tests: `test/core-memory.test.ts`, `test/core-guard.test.ts`,
