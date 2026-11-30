@@ -50,7 +50,7 @@ Files in [2026-11-30-r131-memory-trust-panel-check/](2026-11-30-r131-memory-trus
 - `panel-check.json`: the check over 312 answers, with every answer's three votes, panel label, judge verdict and answering model, and the agreement per answering model.
 - `panel-check-first-314.json`: the first report, which wrongly included the two judge errors.
 - `pilot.json`: the pilot, which read no judge verdicts.
-- `votes.jsonl`: each voter's raw reply and token usage, keyed by a hash of its prompt.
+- `records/votes.jsonl`: each voter's raw reply and token usage, keyed by a hash of its prompt (the runner writes it as `votes.jsonl` in its output folder).
 
 Runner commit `a8ed4fd17`; panel module [eval/runner/stats/panel.ts](../../eval/runner/stats/panel.ts); kappa [eval/runner/stats/agreement.ts](../../eval/runner/stats/agreement.ts). Tracking issue GST-4259.
 
