@@ -161,11 +161,12 @@ export class PgliteCheckpointGuard {
  * engine-sql autocommit writes such as markPagesExtractedBatch never probed WAL and
  * wedged once the automatic trigger was crossed (GBRA-69).
  */
-export function guardedHandle(db: PGlite, guard: PgliteCheckpointGuard): Pick<PGlite, 'query' | 'transaction'> {
+export function guardedHandle(db: PGlite, guard: PgliteCheckpointGuard, enter: () => void = () => {}): Pick<PGlite, 'query' | 'transaction'> {
   return {
     query: ((sql: string, params?: unknown[]) => writesWal(sql)
       ? guard.runStatement(q => db.query(q), () => db.query(sql, params))
       : db.query(sql, params)) as PGlite['query'],
-    transaction: (fn => guard.runOutermost(q => db.query(q), () => db.transaction(fn))) as PGlite['transaction'],
+    // `enter` refuses before the guard queue, which waits behind a held reservation (PGLiteEngine.withReservedConnection).
+    transaction: (async fn => { enter(); return guard.runOutermost(q => db.query(q), () => db.transaction(fn)); }) as PGlite['transaction'],
   };
 }

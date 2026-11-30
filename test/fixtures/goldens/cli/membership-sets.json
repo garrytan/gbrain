@@ -244,6 +244,7 @@
         "skillopt",
         "skillpack",
         "skillpack-check",
+        "skills-loop",
         "smoke-test",
         "sources",
         "status",
@@ -370,6 +371,7 @@
         "skillopt",
         "skillpack",
         "skillpack-check",
+        "skills-loop",
         "sources",
         "storage",
         "sweep",
@@ -451,6 +453,7 @@
         "post-upgrade",
         "self-upgrade",
         "skill-resolver",
+        "skills-loop",
         "telemetry",
         "trust",
         "upgrade"
