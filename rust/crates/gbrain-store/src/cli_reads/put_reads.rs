@@ -6,7 +6,9 @@
 //!   such a row and the answer is false.
 //! - `pageAwaitsRederive(pageId)`: whether a page with this id exists and a purge marked it in
 //!   `needs_rederive`. Only a raw-SQL purge writes that queue and this store has no such rows
-//!   (`takes.rs`, `facts.rs`), so the answer is false for every page, missing or not.
+//!   (`takes.rs`, `facts.rs`), so the answer is false for every page, missing or not. A seeded
+//!   store can miss such rows only while the seed counts `needs_rederive` as gap rows, which
+//!   refuse a swap (seed/tests.rs `needs_rederive_and_guest_sources_stay_gap_tables`).
 //!
 //! Both still read the store, so a closed store refuses as every other read does.
 //!

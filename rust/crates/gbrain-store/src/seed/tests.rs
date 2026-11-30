@@ -961,6 +961,30 @@ fn the_plan_lists_every_relation_once_in_import_order() {
     }
 }
 
+/// `pageAwaitsRederive` and `readAdmissionSource` answer "no row" on this store (cli_reads/put_reads.rs,
+/// store-members/write-misc.ts). That answer is safe for a seeded store only while the seed counts
+/// `needs_rederive` and `guest_sources` rows as gap rows, which refuse a swap. Copying, carrying or
+/// leaving behind either table without a store member that reads it would serve a purged page's
+/// retained body or admit a guest source as an ordinary one.
+#[test]
+fn needs_rederive_and_guest_sources_stay_gap_tables() {
+    let plan = plan();
+    for table in ["needs_rederive", "guest_sources"] {
+        assert!(
+            !plan.relations.iter().any(|r| r.relation == table),
+            "{table} is copied"
+        );
+        assert!(
+            !plan.carried.iter().any(|(t, _)| *t == table),
+            "{table} is carried"
+        );
+        assert!(
+            !plan.not_copied.iter().any(|n| n.table == table),
+            "{table} is left behind"
+        );
+    }
+}
+
 /// The tables the seed leaves behind on purpose. A change to this list changes what a swap to a
 /// seeded store may lose: edit the pin only together with rust/docs/store/seed.md.
 #[test]
