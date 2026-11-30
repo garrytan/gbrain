@@ -10,8 +10,9 @@
  * `--resume` cannot finish from a real process death (no finally block, no flush). (3) test/engine-swap-run.serial.test.ts
  * throws inside one process; only this file kills the process. (4) Seams: the shadow child's RPC runs inside the killed
  * process (test/helpers/follow-rig.ts) and the route probe is injected; the primary, the store, the record and the
- * kill are real. Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1
- * makes it an error).
+ * kill are real. Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 or
+ * GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error; the Rust engine workflow's addon job runs it that way through its
+ * rust-engine-swap receipt lane, so the stress gate does not stress it where no addon exists).
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -26,8 +27,8 @@ import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1')) {
+  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 or GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
 }
 const CHILD = join(import.meta.dir, 'fixtures', 'engine-swap-kill', 'child.ts');
 const ORDER: SwapState[] = ['planned', 'checkpointed', 'fenced', 'verified', 'switched', 'succeeded'];
