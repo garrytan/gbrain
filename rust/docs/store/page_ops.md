@@ -38,7 +38,7 @@ The native `minTrust` (the page's stamped tier at or above the floor) and `suppr
 | `brain.listAllPageRefs()` | `[{ source_id, slug, updated_at }]` of live pages, by source then slug | `listAllPageRefs` |
 | `brain.listPrefixSampledPages({ prefixes, excludeSlugs?, staleBias?, staleThresholdDays?, sourceId?, sourceIds? })` | one domain-bank row per prefix: the live inline page under it (segmented pages are left out) with the most inbound links, then the lowest slug. With `staleBias`, a page never retrieved ranks first, then one last retrieved before `staleThresholdDays` (default 90) ago, then the rest; links and slug break ties | `listPrefixSampledPages` |
 | `brain.listCorpusSample({ n, excludeSlugs?, seed?, sourceId?, sourceIds? })` | up to `n` domain-bank rows of live inline pages (segmented pages are left out), in a shuffle fixed by `seed` | `listCorpusSample` |
-| `brain.bumpPageRetrievals(ids)` | the number of records written. Records now as the last retrieval of each listed page that exists, once per id; it skips an id that is not a page, and a page whose record is less than 5 minutes old | no TypeScript member: `bumpPageRetrievals` is named in no file under `src/`; the CLI bump `bumpLastRetrievedAt` (`src/core/last-retrieved.ts:206`) runs `BUMP_LAST_RETRIEVED_SQL` through `executeRaw` (`last-retrieved.ts:224`), which a Rust brain refuses |
+| `brain.bumpPageRetrievals(ids)` | the number of records written. Records now as the last retrieval of each listed page that exists, once per id; it skips an id that is not a page, and a page whose record is less than 5 minutes old | `bumpPageRetrievals` (`src/core/rust-engine/store-members/page-ops.ts`; an empty id list writes nothing); the CLI bump `bumpLastRetrievedAt` (`src/core/last-retrieved.ts`) calls it |
 | `brain.readAdmittedPageRefs(refs, scope)` | `[{ source_id, slug }]` for each ref whose live, unquarantined page of an unarchived source the read scope admits (the live filter always applies), in ref order | `readAdmittedPageRefs` |
 | `brain.readPageSynopses(refs, scope)` | `[{ page_id, slug, source_id, title, type, synopsis }]` for each ref whose page the read scope admits and the search visibility clause shows (live, served text projection, unarchived source, unquarantined, no `pinned_question`); `synopsis` is the first 65536 code points of the body, in ref order | `readPageSynopses` |
 | `brain.readSeedTitleSlugs(sourceId, types, title)` | at most two slugs of live pages of the source whose type is listed, whose lowered title equals the lowered `title`, and which are not retired (`retiredPageSql`), in page-key order (the SQL sets none) | `readSeedTitleSlugs` |
@@ -88,8 +88,8 @@ outer catch of the retrieval reflex in `src/core/context/reflex.ts`.
 | `p 0x01 page_id` (u64 big-endian) | microseconds since the epoch (JSON integer) | `page_retrievals.last_retrieved_at` |
 
 `gbrain search`, `query`, `get` and `fetch` bump the retrieval time after they answer with `bumpLastRetrievedAt`
-(`src/core/last-retrieved.ts:206`), which sends SQL through `executeRaw`; a Rust brain refuses that, so on this tree no
-TypeScript caller writes the record that `brain.bumpPageRetrievals` keeps. A hard delete drops the page's record in the same transaction, as the
+(`src/core/last-retrieved.ts`), which calls the engine member `bumpPageRetrievals`, so on a Rust brain the record is
+written by `brain.bumpPageRetrievals`. A hard delete drops the page's record in the same transaction, as the
 `pages_forget_retrievals` trigger does on Postgres.
 
 ## Differences from Postgres
