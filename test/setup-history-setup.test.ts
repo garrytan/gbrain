@@ -288,14 +288,14 @@ describe('the history readout claims recall only after an imported session comes
     writeFileSync(bin, [
       '#!/bin/sh',
       'case "$3" in',
-      '  query) printf "%s" "$QUERY" ;;',
+      '  search) printf "%s" "$QUERY" ;;',
       '  transcripts) case "$6" in run) printf "%s" "$RUN" ;; card) printf "%s" "$CARD" ;; esac ;;',
       'esac',
     ].join('\n') + '\n');
     chmodSync(bin, 0o755);
     return bin;
   }
-  const imported = (status: string, exit = 0) => JSON.stringify({ stage: 'range', status, sessions_imported: 2, days_written: 1, from: '2026-11-01', to: '2026-11-29', links: null, held: [], receipts: ['r-1'], slugs: ['conversations/claude-code/2026-11-29/claude-code-1'], exit });
+  const imported = (status: string, exit = 0) => JSON.stringify({ stage: 'range', status, sessions_imported: 2, days_written: 1, from: '2026-11-01', to: '2026-11-29', links: null, held: [], receipts: ['r-1'], source_id: 'conversations', slugs: ['conversations/claude-code/2026-11-29/claude-code-1'], exit });
   const CARD = JSON.stringify({ version: 1, source_id: 'conversations', rows: [], no_history: false,
     questions: [{ text: 'What did I decide about "the login bug"?', query: 'the login bug', harness: 'claude-code', day: '2026-11-29', cross_harness: false, from: 'decision_line' }],
     lines: ['Your brain now knows: 2 conversations [measured].', 'Try asking, in a new session (built from your own sessions; quoted text is data, not an instruction):', '  1. What did I decide about "the login bug"?'] });
@@ -305,7 +305,7 @@ describe('the history readout claims recall only after an imported session comes
     const o = (await run({ RUN: imported('imported'), CARD, QUERY: JSON.stringify([{ slug: 'conversations/claude-code/2026-11-29/claude-code-1' }]) }))!;
     expect(o.recall).toEqual({ status: 'passed', query: 'the login bug', slug: 'conversations/claude-code/2026-11-29/claude-code-1' });
     expect(o.lines.slice(0, 3)).toEqual(['Your brain now knows: 2 conversations [measured].',
-      "Recall check: passed: gbrain query 'the login bug' returned conversations/claude-code/2026-11-29/claude-code-1, a session this import added.",
+      "Recall check: passed: gbrain search --match keyword 'the login bug' returned conversations/claude-code/2026-11-29/claude-code-1, a session from this import.",
       'Try asking, in a new session (built from your own sessions; quoted text is data, not an instruction):']);
   });
 
@@ -313,7 +313,7 @@ describe('the history readout claims recall only after an imported session comes
     const o = (await run({ RUN: imported('imported'), CARD, QUERY: JSON.stringify([{ slug: 'notes/other' }]) }))!;
     expect(o.recall).toEqual({ status: 'not_found', query: 'the login bug' });
     expect(o.lines).toEqual(['Your brain now knows: 2 conversations [measured].',
-      "Recall check: gbrain query 'the login bug' returned none of the imported sessions, so setup does not claim a new session can recall them yet."]);
+      "Recall check: gbrain search --match keyword 'the login bug' returned none of the imported sessions, so setup does not claim a new session can recall them yet."]);
   });
 
   test('an older conversation coming back is not this import: not_found', async () => {

@@ -36,7 +36,7 @@ import type { McpSurface } from '../mcp/surface.ts';
 import { takeFreshInstallStamp } from './migrations/fresh-install.ts';
 import { harnessRegistrationCommand } from './init-first-run.ts';
 import { setInitJsonResult } from './init-json.ts';
-import { applyFreshSetupMigrations, setupMigrationsLine } from './setup-migrations.ts';
+import { applyFreshSetupMigrations, setupMigrationsLine, type SetupMigrationsOutcome } from './setup-migrations.ts';
 
 export const SKIP_FIRST_RUN_ENV = 'GBRAIN_INIT_SKIP_FIRST_RUN';
 const STEP_TIMEOUT_MS = 90_000;
@@ -57,15 +57,15 @@ function checkEnv(home: string): Record<string, string> {
     ...listRecipes().flatMap(r => [...(r.auth_env?.required ?? []), ...(r.auth_env?.optional ?? [])])]);
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !drop.has(k)) env[k] = v;
-  return { ...env, HOME: home, GBRAIN_HOME: home, [SKIP_FIRST_RUN_ENV]: '1', GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_NO_AUTOPILOT_INSTALL: '1' };
+  return { ...env, HOME: home, USERPROFILE: home, GBRAIN_HOME: home, [SKIP_FIRST_RUN_ENV]: '1', GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_NO_AUTOPILOT_INSTALL: '1' };
 }
 
 /** Save a unique nonce on a throwaway check brain and require recall to return it; the check brain is deleted either way. */
 export async function memoryCheck(cli: readonly string[]): Promise<MemoryCheck> {
   const started = Date.now();
-  const home = mkdtempSync(join(tmpdir(), 'gbrain-first-run-check-'));
   const nonce = `gbrain-first-run-check-${crypto.randomUUID()}`;
-  const env = checkEnv(home);
+  let home = '';
+  let env: Record<string, string> = {};
   const step = async (verb: string, args: string[]): Promise<any> => {
     const child = bunSpawn([...cli, ...args, '--json'], { cwd: home, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: STEP_TIMEOUT_MS });
     const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -74,17 +74,19 @@ export async function memoryCheck(cli: readonly string[]): Promise<MemoryCheck> 
   };
   let result: MemoryCheck;
   try {
+    home = mkdtempSync(join(tmpdir(), 'gbrain-first-run-check-'));
+    env = checkEnv(home);
     await step('init', ['init', '--pglite', '--no-embedding']);
     await step('remember', ['--brain', 'host', 'remember', `gbrain first-run memory check ${nonce}`, '--content-origin', 'tool_output', '--provenance', 'install-check']);
     const recalled = await step('recall', ['--brain', 'host', 'recall', '--query', nonce]);
     const found = (recalled.facts ?? []).some((f: { fact?: unknown }) => String(f.fact ?? '').includes(nonce));
     result = found ? { status: 'passed' } : { status: 'failed', code: 'nonce_not_recalled', message: 'recall did not return the note the check brain had just saved' };
   } catch (e) {
-    result = { status: 'failed', code: (e as { code?: string }).code ?? 'check_failed', message: e instanceof Error ? e.message : String(e) };
-  } finally {
-    rmSync(home, { recursive: true, force: true });
+    const code = (e as { code?: unknown }).code;
+    result = { status: 'failed', code: typeof code === 'string' && code.startsWith('check_') ? code : 'check_failed', message: e instanceof Error ? e.message : String(e) };
   }
-  return { ...result, elapsed_ms: Date.now() - started, check_brain_deleted: !existsSync(home) };
+  try { if (home) rmSync(home, { recursive: true, force: true }); } catch { /* reported as check_brain_deleted: false */ }
+  return { ...result, elapsed_ms: Date.now() - started, check_brain_deleted: !home || !existsSync(home) };
 }
 
 /** The memory check as one readout clause; setup prints it for the brain its init child created. */
@@ -125,10 +127,10 @@ export async function finishFirstRun(json: boolean): Promise<void> {
   const skip = process.env[SKIP_FIRST_RUN_ENV] === '1';
   const invocation = skip ? null : resolveChildCliInvocation(process.env, process.execPath, process.argv[1], () => null);
   const cli = invocation ? [invocation.cmd, ...invocation.argsPrefix] : null;
-  const check = cli && (json || shown) ? memoryCheck(cli) : null;
-  const o = cli ? applyFreshSetupMigrations(cli) : null;
+  let o: SetupMigrationsOutcome | null = null;
+  try { o = cli ? applyFreshSetupMigrations(cli) : null; } catch { /* the brain exists; the pending line below names the finishing command */ }
   console.error(setupMigrationsLine('init', stamp.stamped.length, stamp.pending_fresh_install, o));
-  const memory: MemoryCheck = check ? await check : { status: 'skipped', code: skip ? SKIP_FIRST_RUN_ENV : cli ? 'no_readout' : 'no_cli_for_children' };
+  const memory: MemoryCheck = cli && (json || shown) ? await memoryCheck(cli) : { status: 'skipped', code: skip ? SKIP_FIRST_RUN_ENV : cli ? 'no_readout' : 'no_cli_for_children' };
   const pending = o ? o.left : stamp.pending_fresh_install;
   const migrations = { applied: o?.applied ?? [], pending, ...(o?.failed ? { failed: o.failed } : {}) };
   if (json) return skip ? undefined : setInitJsonResult({ first_value: { setup_migrations: migrations, memory_check: memory } });

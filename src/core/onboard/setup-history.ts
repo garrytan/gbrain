@@ -86,7 +86,7 @@ export interface StageResult {
   decision_id?: string; write_mode?: ArchiveRunResult['write_mode']; sessions_admitted: number; sessions_imported: number; days_written: number;
   days_unchanged: number; days_accepted: number; held: Array<{ harness: string; day: string; code: string }>;
   errors: Array<{ code: string; harness: string; day?: string }>; deferred_sessions: number; receipts: string[]; links: LinksEffect | null;
-  /** Conversation pages this stage wrote or found unchanged, so a recall check can tell this import's sessions from older ones. */
+  /** Conversation pages (every part) this stage wrote or found unchanged, so a recall check can tell this import's sessions from older ones. */
   slugs: string[];
   budget: { budget_ms: number; used_ms: number; stopped_at_deadline: boolean }; lock_retries: number; resume?: Action;
 }
@@ -431,7 +431,8 @@ async function importStage(engine: BrainEngine, opts: RunHistoryOpts, s: {
     if (d.status === 'held') base.held.push({ harness: d.harness, day: d.day, code: d.code ?? 'held' });
   }
   base.write_mode = run.write_mode;
-  base.slugs = [...new Set(run.days.filter(d => d.harness !== 'index' && d.slug && (d.status === 'written' || d.status === 'unchanged' || d.status === 'kept')).map(d => d.slug!))];
+  base.slugs = [...new Set(run.days.filter(d => d.harness !== 'index' && d.slug && (d.status === 'written' || d.status === 'unchanged' || d.status === 'kept'))
+    .flatMap(d => [d.slug!, ...Array.from({ length: Math.max(0, (d.parts ?? 1) - 1) }, (_, i) => d.slug + '-p' + (i + 2))]))];
   base.days_written = run.written;
   base.days_unchanged = run.unchanged;
   base.days_accepted = run.accepted;

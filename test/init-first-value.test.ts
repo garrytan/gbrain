@@ -110,6 +110,14 @@ describe('gbrain init on a new brain: setup migrations and the first-run memory 
     expect(JSON.parse(r.stdout).first_value.setup_migrations.pending).toEqual(['0.11.0']);
   }, 300_000);
 
+  test('an exported DATABASE_URL does not redirect the migrations: they run on the PGLite brain init created', async () => {
+    const b = box();
+    const r = await runCli(['init', '--pglite', '--no-embedding', '--json'], { home: b.home, cwd: b.home, env: { ...envFor(b), DATABASE_URL: 'postgresql://gbrain:gbrain@127.0.0.1:1/not_this_brain' }, timeoutMs: 180_000 });
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout).first_value.setup_migrations).toMatchObject({ pending: [] });
+    expect(r.stderr).toMatch(SETUP_LINE);
+  }, 300_000);
+
   test('GBRAIN_INIT_SKIP_FIRST_RUN=1 keeps the output from before: pending with the finishing command, no check, no first_value', async () => {
     const b = box();
     const r = await runCli(['init', '--pglite', '--no-embedding', '--json'], { home: b.home, cwd: b.home, env: { ...envFor(b), GBRAIN_INIT_SKIP_FIRST_RUN: '1' }, timeoutMs: 180_000 });
@@ -147,5 +155,13 @@ describe('memoryCheck', () => {
       expect(failed.message).toContain('boom: remember');
     });
     expect(readdirSync(b.tmp)).toEqual([]);
+  });
+
+  test('a temp directory it cannot write fails the check instead of throwing', async () => {
+    const b = box();
+    const bin = fakeCli(b.root);
+    await withEnv({ TMPDIR: join(b.root, 'missing', 'tmp') }, async () => {
+      expect(await memoryCheck([bin])).toMatchObject({ status: 'failed', code: 'check_failed', check_brain_deleted: true });
+    });
   });
 });

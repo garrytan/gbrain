@@ -15,6 +15,8 @@
  * existing OpenClaw cron manifests: files neither command owns, so when any
  * exists, v0.11.0 is left to the explicit command and the line says so.
  */
+import { dirname } from 'node:path';
+import { configPath } from '../core/config.ts';
 import { migrationLedgerSummary } from '../core/migration-ledger.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
 import { VERSION } from '../version.ts';
@@ -28,9 +30,11 @@ export const INIT_MIGRATIONS_LINE = /^\[init\] Migrations: .*$/m;
 
 export interface SetupMigrationsOutcome { pending: string[]; applied: string[]; failed: string | null; left: string[]; hostFiles: string[] }
 
+/** The child runs on the brain the saved config names: an exported database URL, source pin or project directory would point it elsewhere. */
 function runApply(cli: readonly string[], version?: string): { applied: string[]; failed: string | null } {
-  const child = bunSpawnSync(setupMigrationsArgv(cli, version), { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: CHILD_TIMEOUT_MS,
-    env: { ...process.env, GBRAIN_NO_AUTOPILOT_INSTALL: '1' } });
+  const env: Record<string, string | undefined> = { ...process.env, GBRAIN_NO_AUTOPILOT_INSTALL: '1' };
+  for (const k of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE']) delete env[k];
+  const child = bunSpawnSync(setupMigrationsArgv(cli, version), { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: CHILD_TIMEOUT_MS, cwd: dirname(configPath()), env });
   let doc: { results?: Array<{ version: string; status: string }>; code?: string; error?: { code?: string } } = {};
   try { doc = JSON.parse(child.stdout?.toString() ?? ''); } catch { /* reported below */ }
   const applied = (doc.results ?? []).filter(r => r.status === 'complete').map(r => r.version);
@@ -76,7 +80,7 @@ export function setupMigrationsLine(who: 'init' | 'setup', stamped: number | nul
 export function finishFreshSetupMigrations(launcher: string, initStderr: string): string {
   const initLine = initStderr.match(INIT_MIGRATIONS_LINE)?.[0];
   const o = initLine ? applyFreshSetupMigrations([launcher]) : null;
-  if (!o) return initStderr;
+  if (!o || (!o.applied.length && !o.failed)) return initStderr;
   const stamped = initLine!.match(/(\d+) recorded as not needed on a new brain/)?.[1];
   return initStderr.replace(INIT_MIGRATIONS_LINE, setupMigrationsLine('setup', stamped === undefined ? null : Number(stamped), o.pending, o));
 }
