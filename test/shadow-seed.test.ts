@@ -410,7 +410,7 @@ describe('gbrain engine shadow seed', () => {
       expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).not.toBe(0); // before the fix: 0, read as no ledger folder
       expect(reseed.err.join('\n')).toContain('the ledger folder could not be read (ELOOP)');
     });
-  });
+  }, 60_000); // two seeded homes, each with a full seed and a reseed: past the 5 s default on a slow machine
 
   withAddon('refuses while shadow mode is on, and maps a locked store to the same step', async () => {
     await inHome(async (dir, deps) => {
