@@ -353,6 +353,43 @@ describe('the printed cleanup command', () => {
   });
 });
 
+describe('--restart', () => {
+  /** The primary as a login row-level security limits on `owner_only_marks` sees it: the denied check answers true. */
+  const marksDenied = (): BrainEngine => Object.create(view(primary), {
+    executeRaw: { value: async (sql: string, params?: unknown[]) => {
+      if (/to_regprocedure\('public\.gbrain_owner_only_marks_denied/.test(sql)) return [{ present: 'true' }];
+      if (/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return [{ denied: 'true' }];
+      return primary.executeRaw(sql, params as never);
+    } },
+  }) as BrainEngine;
+
+  async function stoppedPartial(run: (args: string[], extra?: Partial<EngineShadowDeps>) => Promise<Run>): Promise<void> {
+    let fire: (() => void) | null = null;
+    const r = await run(['seed'], { seed: { onSignal: h => { fire = h; return () => { fire = null; }; }, exit: () => undefined, pieceOptions: { faults: { afterImport: () => { fire?.(); } } } } });
+    expect(r.code).toBe(130);
+  }
+
+  withAddon('a login that cannot read every owner-only mark is refused before the partial store is deleted', async () => {
+    let denied = false;
+    await inHome(async (dir, run) => {
+      await stoppedPartial(run);
+      expect(existsSync(join(dir, 'store'))).toBe(true);
+      expect(existsSync(join(dir, 'seed-progress.json'))).toBe(true);
+      denied = true;
+      const r = await run(['seed', '--restart']);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain('seed_marks_unreadable');
+      // Nothing was deleted: the store and its progress are still there for a login that reads every mark.
+      expect(existsSync(join(dir, 'store'))).toBe(true);
+      expect(existsSync(join(dir, 'seed-progress.json'))).toBe(true);
+      expect(r.err).not.toContain('--restart deleted the partial');
+      denied = false;
+      const again = await run(['seed', '--restart']);
+      expect(again.code).toBe(0);
+    }, () => (denied ? marksDenied() : view(primary)));
+  });
+});
+
 describe('--json refusals', () => {
   const asJson = (r: Run) => {
     const doc = JSON.parse(r.out) as { ok: boolean; error: { code: string; reason: string; message: string; suggestion: string }; seed: { effects: { confirmed: string[] } } };

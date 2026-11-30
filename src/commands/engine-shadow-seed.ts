@@ -28,7 +28,7 @@ import {
   SeedStop, type PieceSeedRecord, type PieceTarget,
 } from '../shadow/seed-pieces.ts';
 import { readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedIncompletePath, seedPartialView, seedProgressPath, writeSeedIncomplete } from '../shadow/seed-progress.ts';
-import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordPath } from '../shadow/seed.ts';
+import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, ownerOnlyMarksUnreadable, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordPath } from '../shadow/seed.ts';
 import { finishedSeedState } from '../shadow/status-document.ts';
 import { readShadowState } from '../shadow/state.ts';
 
@@ -334,6 +334,13 @@ class SeedRun {
     if (check.skipped) this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
     if (this.a.reseed && !(await this.retireFinished(load.addon, existsSync(seedRecordPath(this.brain.dir)) ? null : this.interruptedRetirement()))) return this.refuse('reseed_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --reseed --yes again.');
     if (this.a.restart) {
+      // Before the partial store goes: a login that cannot read every owner-only mark would only fail the seed again at its
+      // preflight, after the progress that took hours was deleted.
+      if (await ownerOnlyMarksUnreadable(q => primary.executeRaw(q, []))) {
+        throw new SeedStop('seed_marks_unreadable', 'row-level security limits what this login reads of owner_only_marks, so a seed would copy only some of them; --restart deleted nothing',
+          'Use a brain database login that reads every owner-only mark (one row-level security does not limit), then run gbrain engine shadow seed --restart again.',
+          { phase: 'restart', relation: 'owner_only_marks' }, 'owner_only_marks_unreadable');
+      }
       if (!(await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, l => this.err(l)))) return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
       removeSeedProgress(this.brain.dir);
       removeSeedIncomplete(this.brain.dir);
