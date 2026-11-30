@@ -56,18 +56,18 @@ becomes visible to the brain in one commit, or not at all.
     `readTransactionSettings(names)` are `set_config(name, value, true)` and
     `current_setting(name, true)`:
     - Inside a transaction, a setting reads back what was last applied in it. The six write trust
-      settings and the three attribution settings (`gbrain.write_request`,
-      `gbrain.write_principal_kind`, `gbrain.write_principal_id`) go to the write context on the
-      transaction's handle ([`write_trust.md`](write_trust.md)). `gbrain.write_sources`,
-      `gbrain.git_protocol`, `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on
+      settings, the three attribution settings (`gbrain.write_request`,
+      `gbrain.write_principal_kind`, `gbrain.write_principal_id`), `gbrain.guest_note` and the three
+      managed writer scope settings (`gbrain.write_sources`, `gbrain.git_protocol`,
+      `gbrain.topology_change`) go to the write context on the transaction's handle
+      ([`write_trust.md`](write_trust.md)); the managed writer guard reads the scope settings
+      there. `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on
       the transaction in TypeScript (`RustTransactionScope.settings`).
-      `gbrain.git_protocol` and `gbrain.persistence_protocol` stay on the transaction in
-      TypeScript (`RustTransactionScope.settings`).
     - Any other custom name Postgres accepts, `gbrain` and one or more simple identifiers
       (`^gbrain(\.[a-z_][a-z0-9_]*)+$`), stays on the transaction too, unless schema SQL reads it.
       The names the schema's triggers and functions read and no store writer reads yet
-      (`gbrain.materializing_revision`, `writer_quiesced`, `topology_change`, `refresh_barrier`,
-      `trust_generation_bumped`, `guest_note`, `graduation_run`) refuse, so a caller never sets
+      (`gbrain.materializing_revision`, `refresh_barrier`,
+      `trust_generation_bumped`, `graduation_run`) refuse, so a caller never sets
       one that changes Postgres and nothing here.
     - `plan_cache_mode` stays on the transaction too, for the belief batch probe
       (`readLedgerSource` with `batch`). It reads `auto` when unset, inside a transaction or not,

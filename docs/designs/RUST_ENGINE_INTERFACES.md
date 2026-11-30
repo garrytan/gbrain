@@ -2009,17 +2009,20 @@ and write provenance on content rows, and the trust records.
   [the put write path map](../research/rust-put-write-path.md#trust-hook).
 - **Write trust context (built, store side):** `gbrain_store::write_trust` holds the six trust settings
   (`gbrain.write_trust_tier`, `gbrain.write_origin`, `gbrain.write_trust_promotion`, `gbrain.write_trust_backfill`,
-  `gbrain.write_trust_keep`, `gbrain.write_open_facts`) on the open store, as text, with `set_config` /
-  `current_setting(name, true)` semantics. Brain methods: `applyWriteTrust(names, values)`,
+  `gbrain.write_trust_keep`, `gbrain.write_open_facts`), the three attribution settings, `gbrain.guest_note` and the
+  three managed writer scope settings (`gbrain.write_sources`, `gbrain.git_protocol`, `gbrain.topology_change`) on the
+  open store, as text, with `set_config` / `current_setting(name, true)` semantics. Every `Store::write` run reads the
+  scope settings and the drain lease fences the transaction passed, and refuses a write outside them as the
+  `managed_writer_guard` trigger does (`write_scope.rs`). Brain methods: `applyWriteTrust(names, values)`,
   `readWriteTrust(names)` (`(string | null)[]`) and `clearWriteTrust()`. The fence reads (`listFenceFactRows`,
   `listFenceRetireCandidates`) take the writer's tier and the opened ids from it (`Store::fence_context`);
   `trust::stamp` will take `Store::write_trust()` once the writers stamp. See
   [`rust/docs/store/write_trust.md`](../../rust/docs/store/write_trust.md).
 - **Hook (built):** the Rust engine's `applyTransactionSettings` and `readTransactionSettings`
-  (`store-members/transactions.ts`) route the six names to `applyWriteTrust` / `readWriteTrust` on the
-  transaction's store. The attribution and source-scope names (`gbrain.write_sources`, `gbrain.write_request`,
-  `gbrain.write_principal_kind`, `gbrain.write_principal_id`, `gbrain.git_protocol`) stay on the transaction in
-  TypeScript. The transaction calls `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback
+  (`store-members/transactions.ts`) route the thirteen names above to `applyWriteTrust` / `readWriteTrust` on the
+  transaction's store. `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on the transaction in
+  TypeScript. `markTopologyChange` (`store-members/topology-store.ts`) sets `gbrain.topology_change` to `on` there.
+  The transaction calls `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback
   restores both halves. Any other name refuses with `engine_capability_missing` (`setting=<name>` in the detail).
   Contract: [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. The trust half of
   `setWriteContext` will call the same store methods.
