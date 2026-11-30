@@ -241,7 +241,7 @@ save log (saver `gbrain-activate` or `gbrain-undo`, with the replaced SKILL.md's
 from, and a hand edit it is told to keep, in
 `GBRAIN_HOME/.gbrain/skill-versions/<name>/` (owner-only, outside every
 harness folder): the newest 20 versions per skill, and none older than 90 days
-except the newest. `gbrain skills undo <name>` puts back the version that was
+except the newest two. `gbrain skills undo <name>` puts back the version that was
 live before the current one, byte for byte and with its file permissions, so a
 second undo goes one further back; `--to <version>` picks one from
 `gbrain skills versions`. When the live skill was edited by hand after
