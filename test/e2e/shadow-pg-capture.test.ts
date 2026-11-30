@@ -111,7 +111,7 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
         const [r] = await e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query NOT LIKE '%shadow%'`);
         waiting = Number(r!.n);
       }
-      const [pre] = await e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND query LIKE '%shadow write preimage%' AND state = 'active'`);
+      const [pre] = await e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND query LIKE '%shadow write preimage%' AND state = 'active' AND pid <> pg_backend_pid()`);
       release.resolve();
       await held; await write;
       await sampler.settle(10_000);
@@ -148,7 +148,9 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
       events.length = 0;
       await wrapped.transaction(async (tx) => { await tx.putPage(SLUG, page('in-tx-2')); await tx.addLink(SLUG, 'notes/capture-other', 'ctx', 'mentions'); });
       await sampler.settle(10_000);
-      expect(events.map(reason).sort()).toEqual(['compared', 'compared']);
+      // A page write and a link write in one transaction: the capture sees the transaction, not each statement, so neither write's before
+      // picture can leave out the other's change; judge() names them uncomparable (plan v2 deviation, named in READY).
+      expect(events.map(reason).sort()).toEqual(['in_transaction_later_write', 'in_transaction_prior_write']);
       events.length = 0;
       await wrapped.withReservedConnection(async (conn: any) => conn.transaction(async (tx: PostgresEngine) => { await tx.putPage(SLUG, page('lane')); }));
       await sampler.settle(10_000);

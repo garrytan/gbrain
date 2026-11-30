@@ -4,7 +4,8 @@
  * A pilot covers ONLY the members in PILOT_WRITES: putPage, deletePage, addLink, addLinksBatch and removeLink, and refreshPageBody, setEmotionalWeightBatch,
  * removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and setPageEmbeddingSignature. The soft deletes (softDeletePage,
  * softDeletePages) and stripStaleFrontmatterKeys are not compared: they are `capability_missing` like any other non-pilot write. For a sampled one the serving process copies the
- * rows the write touches from the primary (the preimage) and sends them with the write; the shadow child seeds a SCRATCH Rust store
+ * rows the write touches from the primary (the preimage; on Postgres, read from the write capture as they were just before the write's
+ * transaction, once it has committed: pg-capture.ts) and sends them with the write; the shadow child seeds a SCRATCH Rust store
  * with them, applies the same write there (never to the live shadow store, never to the primary) and compares typed read-backs
  * of the changed rows. Every sampled write of another family is `capability_missing`, by family. Fail closed: a write
  * whose preimage could not be read or loaded, that failed on one side, whose pages cannot be named (`target_unresolved`) or that had nothing to
@@ -47,8 +48,9 @@ export interface PreImage { sources: Array<Record<string, string | null>>; pages
 /**
  * The format of a full write sample (`WriteEvent.v`). A sample from a serving process that wrote another format (an older build's read-back lacks fields the child
  * now reads back, so an identical write would read as a difference) is `uncomparable` / `sample_format`, never compared. Bump it with any change to what a sample carries or how its read-back is made.
+ * 2: Postgres samples are made from the write capture (pg-capture.ts), inside transactions too.
  */
-export const WRITE_SAMPLE_FORMAT = 1;
+export const WRITE_SAMPLE_FORMAT = 2;
 export interface WriteEvent { t: 'write'; op: string; /** The sample format (WRITE_SAMPLE_FORMAT) of a full sample. */ v?: number; /** The adapter version (`SHADOW_ADAPTER_VERSION`) of the build that made a full sample. The child compares only samples of its own build's version: a serving process that outlived an upgrade sends its old build's, and a line with none is an older producer's; both are `uncomparable` / `producer_version`. */ producer_adapter_version?: number; /** How many rows the primary write changed (writeReturn): the replay must return the same, and 0 is never comparable. */ affected?: number; /** What a soft delete returned to its caller (writeReturn): the replay must return the same. */ returned?: unknown; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
 
 const ref = (slug: unknown, source: unknown): PageRef | null =>

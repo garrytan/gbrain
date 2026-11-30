@@ -323,7 +323,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
    * hold of the sampled write whose call this is. The sampler's own reads (preimage, read-back) use `engine` itself, which nothing holds. Inside a transaction,
    * and with sampling off, `engine` itself: write sampling is off inside transactions, so nothing there is held.
    */
-  const self: E = opts.writes?.samples() && !inTransaction ? holdFacade(engine, rootHoldOf(engine), true) : engine;
+  const self: E = opts.writes?.holds(engine as unknown as BrainEngine) && !inTransaction ? holdFacade(engine, rootHoldOf(engine), true) : engine;
 
   const use = (op: string, field: UsageField): void => { try { sink.use?.(op, field); } catch { /* fail open */ } };
 
@@ -384,12 +384,16 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     // A nested transaction (a savepoint) keeps its own mark and hands it to the enclosing one only when it succeeds, so a write
     // that a caught inner rollback undid does not make the outer transaction look like it wrote.
     const outer = txWrites;
-    // Write sampling is off inside transactions: no sampler scope is opened, so nothing a transaction sends is held, noted or read by the sampler, and the sampler
-    // adds no statement (savepoint, preimage read, pin) to it. A pilot write made in one is counted uncomparable (`in_transaction`) and runs as with sampling off.
-    const scope = undefined as TxScope | undefined;
+    // On Postgres the outermost transaction gets a capture scope (write-capture.ts captureScope): it notes the writes and keeps the samples, and adds nothing to the
+    // transaction (no statement, no wait, no hold). On PGLite write sampling is off inside transactions: a pilot write made in one is counted uncomparable (`in_transaction`).
+    const scope = outer ? outer.scope : opts.writes?.captureScope?.(engine as unknown as BrainEngine, { followed: !!follow });
     const writes: TxWrites = { wrote: false, scope, nested: !!outer, path: outer && scope ? [...outer.path, scope.open()] : [] };
-    const call = (scope: Frame | null) => fn.apply(self, [
-      (tx: BrainEngine) => beforeCommit(drained(() => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, sink, opts, true, scope, writes) : tx), writes.scope, !outer), tx, outer ? undefined : writes.scope),
+    const quiet = !scope || scope.capture === true; // a capture scope's transaction is never drained or given a last look: the callback's own outcome ends it
+    const call = (frame: Frame | null) => fn.apply(self, [
+      (tx: BrainEngine) => {
+        const body = (): unknown => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, sink, opts, true, frame, writes) : tx);
+        return quiet ? body() : beforeCommit(drained(body, writes.scope, !outer), tx, outer ? undefined : writes.scope);
+      },
       ...rest,
     ]);
     const out = follow ? followScope(followCtx(self, frame, inTransaction), false, call) : call(null);
@@ -445,8 +449,9 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   const committed = (out: unknown, scope: TxScope | undefined): unknown => {
     if (!scope) return out;
     const done = (): void => { try { scope.commit(); } catch { /* the shadow never fails a call */ } };
+    const undone = (error: unknown): never => { try { scope.rollback?.(); } catch { /* the shadow never fails a call */ } throw error; };
     if (!isThenable(out)) { done(); return out; }
-    return out.then((value: unknown) => { done(); return value; });
+    return out.then((value: unknown) => { done(); return value; }, undone);
   };
 
   /** Tells the sampler's scope each write member the transaction makes (before it runs); an ignored member (locks, logs, caches) changes nothing the comparison reads. */
@@ -503,9 +508,10 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const quietSink: ShadowSink = { ...sink, active: () => false };
     return new Proxy(conn, { get: (target, prop) => (prop !== 'transaction' ? Reflect.get(target, prop, target) : function laneTransaction(callback: unknown, ...rest: unknown[]) {
       if (typeof callback !== 'function') return target.transaction(callback, ...rest);
-      // No sampler scope (write sampling is off inside transactions): its pilot writes are counted uncomparable (`in_transaction`), and nothing in it is held.
-      const writes: TxWrites = { wrote: false, nested: false, path: [] };
-      return target.transaction((tx: BrainEngine) => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, quietSink, quiet, true, null, writes) : tx), ...rest);
+      // A capture scope on Postgres, as for `transaction` (nothing is added to the transaction); none on PGLite, where its pilot writes are counted uncomparable (`in_transaction`).
+      const scope = opts.writes!.captureScope?.(engine as unknown as BrainEngine, { followed: false });
+      const writes: TxWrites = { wrote: false, scope, nested: false, path: [] };
+      return committed(target.transaction((tx: BrainEngine) => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, quietSink, quiet, true, null, writes) : tx), ...rest), scope);
     }) });
   };
 
@@ -527,9 +533,9 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     else wrapped = value.bind(target);
     const scope = txWrites?.scope;
     if (scope && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = noted(prop, wrapped, scope, txWrites!.path);
-    if (opts.writes && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = opts.writes.wrap(prop, wrapped, { engine, inTransaction, mayWrite, scope, nested: txWrites?.nested });
+    if (opts.writes && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = opts.writes.wrap(prop, wrapped, { engine, inTransaction, mayWrite, scope, nested: txWrites?.nested, path: txWrites?.path });
     if (opts.onCommittedWrite && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = wrapObserved(prop, wrapped);
-    if (scope) wrapped = counted(prop, wrapped, scope);
+    if (scope && !scope.capture) wrapped = counted(prop, wrapped, scope);
     if (prop === 'withReservedConnection' && opts.writes && !inTransaction) { const reserved = wrapped; wrapped = function laneReserved(this: unknown, callback: unknown, ...rest: unknown[]) { return reserved.call(this, typeof callback === 'function' ? (conn: unknown) => (callback as (conn: unknown) => unknown)(laneConnection(conn)) : callback, ...rest); }; }
     return wrapped;
   };

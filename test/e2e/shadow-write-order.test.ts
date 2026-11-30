@@ -2,8 +2,8 @@
  * Postgres writes save in call order with shadow mode on and every write sampled (lane-owner ruling EMBER-pgcapture-plan:2143-PST): a sampled Postgres write
  * runs when it is called, with no hold and no preimage read before it; its pictures come from the write capture (capture-hooks.ts) after it commits.
  * 1. Protects: on five paths, a write through the shadow-wrapped engine followed at once, unawaited, by a later write from another caller keeps the later value
- *    on a one-connection pool, with the write sample rate at 0 and at 1; at pool sizes 1, 4 and 10, a page write at rate 1 is one sample marked moved (the
- *    later write touched the page after the call) and a signature write is one `capture_unowned` count; none is `postgres_sampling_off`.
+ *    on a one-connection pool, with the write sample rate at 0 and at 1; at pool sizes 1, 4 and 10, a page write at rate 1 is one sent sample (moved when the
+ *    capture reader's snapshot sees the later write, compared when it does not; both are right) and a signature write is one `capture_unowned` count; none is `postgres_sampling_off`.
  * 2. Regression it catches: the sampler held a sampled write's statements until its preimage was read, and a later write on a path the hold did not see saved
  *    first (outside-voice p18 findings 1 and 2; on master since 95bcae66d68b9e1ee239c99498e385fdb3eb580c, #10350). Red on master fc6e317c7d: on one
  *    connection at rate 1, 'put then read().unsafe', 'put then unwrapped putPage' and 'put then read().begin' kept the first value, and every rate-1 write
@@ -56,7 +56,7 @@ const POOLS = [1, 4, 10] as const;
     await e.putPage(SLUG, page('initial'));
     await e.setPageEmbeddingSignature(SLUG, { signature: 'initial' });
     const events: string[] = [];
-    const sampler = createWriteSampler({ rate, active: () => true, send: (line) => { const ev = JSON.parse(line); events.push(ev.reason ?? (ev.moved ? 'moved' : 'compared')); return true; } });
+    const sampler = createWriteSampler({ rate, active: () => true, send: (line) => { const ev = JSON.parse(line); events.push(ev.reason ?? 'sample'); return true; } });
     await sampler.prepare(e);
     const wrapped = wrapShadowEngine(e, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as PostgresEngine;
     const { sig, later } = PATHS[path]!;
@@ -69,13 +69,13 @@ const POOLS = [1, 4, 10] as const;
     return { saved: sig ? row!.embedding_signature : row!.title, events };
   }
 
-  test('one connection keeps the later write on every path, sampled or not; a sampled page write is moved and a signature write is capture_unowned at every pool size', async () => {
+  test('one connection keeps the later write on every path, sampled or not; a sampled page write is one sent sample and a signature write is capture_unowned at every pool size', async () => {
     const got: Record<string, { saved?: string; events: string[] }> = {};
     for (const [i, size] of POOLS.entries()) for (const path of Object.keys(PATHS)) for (const rate of [0, 1] as const) {
       const { saved, events } = await run(clones[i]!.engine, path, rate);
       got[`pool ${size} rate ${rate} ${path}`] = size === 1 ? { saved, events } : { events };
     }
-    const want = Object.fromEntries(Object.keys(got).map((k) => [k, { ...(k.startsWith('pool 1 ') ? { saved: 'second' } : {}), events: k.includes(' rate 1 ') ? [k.includes('setSig') ? 'capture_unowned' : 'moved'] : [] }]));
+    const want = Object.fromEntries(Object.keys(got).map((k) => [k, { ...(k.startsWith('pool 1 ') ? { saved: 'second' } : {}), events: k.includes(' rate 1 ') ? [k.includes('setSig') ? 'capture_unowned' : 'sample'] : [] }]));
     expect(got).toEqual(want);
   }, 240_000);
 });

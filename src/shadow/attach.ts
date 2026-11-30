@@ -29,6 +29,8 @@ import { createWriteSampler } from './write-capture.ts';
 import { recordLost } from './write-compare.ts';
 import { WRITE_PROTOCOL, WriterObserver, type WriterIdentity } from './writer-observations.ts';
 import { ensureWriterHooks, primaryTakesWriterHooks } from './writer-hooks.ts';
+import { ensureCaptureHooks } from './capture-hooks.ts';
+import { closeCaptureReader } from './pg-capture.ts';
 import { claimOwner } from '../core/persistence/claim-phase.ts';
 import { hostIdFor } from '../core/persistence/identity.ts';
 import { VERSION } from '../version.ts';
@@ -163,7 +165,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     primary: engine, dir, identity: () => writerIdentity(engine),
     // A process opened while shadow mode was on outlives `stop`: it notes and repairs hooks only while state.json still says on.
     enabled: () => readShadowState(dir)?.enabled === true,
-    ...(primaryTakesWriterHooks(state.primary_engine) ? { beforeFirstNote: () => ensureWriterHooks(engine, dir) } : {}),
+    ...(primaryTakesWriterHooks(state.primary_engine) ? { beforeFirstNote: async () => { await ensureWriterHooks(engine, dir); await ensureCaptureHooks(engine, dir).catch(() => false); /* a capture that cannot be repaired leaves its samples capture_off, never a failed write */ } } : {}),
   });
   let closing = false;
   engine.registerBeforeDisconnect(async () => {
@@ -176,6 +178,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       // Let the follower finish reading what was just committed; a slow read is shed rather than waited on.
       if (follower) settled = await Promise.race([follower.settle().then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), 2_000).unref?.(); })]);
       await writes?.settle(2_000); // a read-back still running then is recorded as lost (`readback_abandoned`), not dropped
+      await closeCaptureReader(engine); // the capture reader's own connection (pg-capture.ts)
       // The exit step, only while shadow mode is still on: repair the relations still marked dirty, bounded (reconcile.ts drainDirty).
       if (reconciler && readShadowState(dir)?.enabled === true) await reconciler.drainDirty(EXIT_RECONCILE_CAP_MS);
     } finally {
@@ -225,6 +228,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is nothing to count under: the count then rides on the next line the child accepts, as it always did.
   const sampling = reads && deps.recordsWriteComparisons && hasCapability(engine, 'postgres_admin');
   const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpochRaw(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
+  void writes?.prepare(engine).catch(() => undefined); // the capture reader's first tick: a write before it is capture_unbounded
   return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
 }
 

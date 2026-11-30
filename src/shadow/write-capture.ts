@@ -1,10 +1,11 @@
 /**
  * Write comparisons, the serving process's part (write-compare.ts has the design). For a sampled write the wrapper's member goes
- * through `wrap`: a write outside the pilot is sent as a bare `capability_missing` count by family; a pilot write outside a
+ * through `wrap`: a write outside the pilot is sent as a bare `capability_missing` count by family. On PGLite a pilot write outside a
  * transaction first copies the rows it touches from the primary in one snapshot (an awaited read, sampled writes only, bounded
  * and fail-open like the follower's own pre-read), runs untouched, and then, off the request path, reads the changed rows back
- * and sends the sample. Nothing here changes a write's outcome or fails it. On Postgres a pilot write is not sampled at all
- * (POSTGRES_SAMPLING_OFF): it runs as with sampling off and is counted uncomparable.
+ * and sends the sample. On Postgres a pilot write runs when it is called, inside or outside a transaction, with nothing held, deferred
+ * or read before it: the write capture (capture-hooks.ts) records the rows its transaction changed, and pg-capture.ts reads the before
+ * and after pictures from it once the transaction has committed. Nothing here changes a write's outcome, its order or fails it.
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
@@ -12,6 +13,8 @@ import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/gradua
 import { CAPTURE_BUDGET_BYTES, decodeValue, encodeArgs, encodeValue } from './codec.ts';
 import { pageSearchVectorSql } from '../core/fts-language.ts';
 import { relationRead } from './seed.ts';
+import { capturedFrom } from './capture-hooks.ts';
+import { captureReader, type CaptureMark, type CaptureReader, type CaptureReads, type CapturedWrite } from './pg-capture.ts';
 import { SHADOW_ADAPTER_VERSION } from './evidence-epoch.ts';
 import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
 import { isTemporalLinkType } from '../core/link-validity.ts';
@@ -67,13 +70,23 @@ export interface TxScope {
   beforeCommit(tx: BrainEngine): Promise<void>;
   /** The transaction committed: the samples are judged against the writes it made, read back and sent. A rolled-back transaction never calls this. */
   commit(): void;
+  /** The outermost transaction rolled back (its callback or its COMMIT failed): its samples are `rolled_back`. Only a capture scope has it. */
+  rollback?(): void;
+  /** A Postgres capture scope (captureScope): the wrapper adds nothing to its transaction (no call count, no drain, no beforeCommit), and the sampler reads it from the write capture after the commit. */
+  capture?: boolean;
   /** The transaction ends while calls it started are still running (the wrapper's drain gave up waiting): every sample whose write has not finished is uncomparable with `reason`. */
   unsettled(reason: string): void;
 }
 export interface WriteSampler {
-  wrap(name: string, fn: Function, ctx: { engine: any; inTransaction: boolean; mayWrite: (name: string, args: unknown[]) => boolean; scope?: TxScope; nested?: boolean }): Function;
-  /** True when this sampler samples any write (a rate above zero): only then does the wrapper run members on a held facade (statement-hold.ts). */
+  wrap(name: string, fn: Function, ctx: { engine: any; inTransaction: boolean; mayWrite: (name: string, args: unknown[]) => boolean; scope?: TxScope; nested?: boolean; /** The nested transactions the call runs in (TxWrites.path). */ path?: number[] }): Function;
+  /** True when this sampler samples any write (a rate above zero). */
   samples(): boolean;
+  /** True when the wrapper must run `engine`'s members on a held facade (statement-hold.ts): a sampling sampler on PGLite. Postgres writes are never held. */
+  holds(engine: BrainEngine): boolean;
+  /** Starts the write-capture reader of a Postgres primary (pg-capture.ts), shared with every fork; nothing on PGLite. Never rejects. */
+  prepare(engine: BrainEngine): Promise<void>;
+  /** The scope of an outermost Postgres transaction on `engine` (a capture scope), or undefined: on PGLite, or with nothing sampled. */
+  captureScope?(engine: BrainEngine, opts?: { followed?: boolean }): TxScope | undefined;
   /** The scope of an outermost transaction opened on `engine`. `followed` false: the transaction's writes are not published to the follower (the warm single-write lane), so they do not move the write counter. */
   scope(engine: BrainEngine, opts?: { followed?: boolean }): TxScope;
   /** At disconnect: waits up to `ms` for the read-backs still running; any left are counted `readback_abandoned` and send nothing later. */
@@ -89,8 +102,10 @@ const strings = (rows: Row[], key: string): string[] => [...new Set(rows.map((r)
  * The rows of the pages `targets` name, the links among them (all links touching them, for a delete or a link removal) and the pages and sources those need. Throws `preimage_too_large`.
  * `fence`: the data fence's re-read, whose `targets` are every page the copy holds: it reads only the links among them, never every link touching them, so an unchanged
  * link from a copied neighbour to a page the copy never held (soft-deleted, or one of hundreds) cannot fail it. The comparison reads no link outside the copy either.
+ * `asOf`: a transaction id the write capture recorded (pg-capture.ts): the page, link, source and projection-job rows are read as they were just before that
+ * transaction changed them (capture-hooks.ts `capturedFrom`), in a snapshot that sees it committed.
  */
-export async function readPreimage(engine: BrainEngine, op: string, targets: PageRef[], signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine, softDeleted: ReadonlySet<string> = new Set(), fence = false, deadline?: number): Promise<PreImage> {
+export async function readPreimage(engine: BrainEngine, op: string, targets: PageRef[], signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine, softDeleted: ReadonlySet<string> = new Set(), fence = false, deadline?: number, asOf?: string): Promise<PreImage> {
   // The caller's deadline cannot stop a transaction that is queued or running, so each step looks at `signal` first: an abandoned read ends at its next
   // statement (and releases the connection a primary write waits behind) instead of finishing its work.
   // `deadline` (a time in ms): past it the read ends at its next statement, and on Postgres each statement is bounded by what is left of it, so a read a lock holds
@@ -101,6 +116,7 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
   };
   live();
   const postgres = hasCapability(engine, 'postgres_admin');
+  const before = asOf === undefined ? undefined : capturedFrom(asOf); // the rows as they were just before transaction `asOf` (the write capture)
   const read = async (on: BrainEngine): Promise<PreImage> => {
     live();
     const tx = postgres && deadline !== undefined ? boundedBy(on, deadline) : on;
@@ -110,7 +126,7 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     live(); if (postgres && deadline === undefined) await query(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`); // the wait below only abandons a read: this stops it
     const rowsOf = async (relation: string, where: string, params: unknown[], limit: number): Promise<Row[]> => {
       live();
-      const read = await relationRead(tx, relation, ['id']); live(); // the catalog read above is a statement too
+      const read = await relationRead(tx, relation, ['id'], [], before); live(); // the catalog read above is a statement too
       const rows = await tx.executeRaw<Record<string, string | null>>(`/* shadow write preimage */ ${read.select} WHERE ${where} LIMIT ${limit + 1}`, params);
       if (rows.length > limit) throw new Error('preimage_too_large');
       return rows.map((r) => ({ ...Object.fromEntries(read.columns.map((c, i) => [c.name, r[`c${i}`] ?? null])), k0: r.k0 ?? null }));
@@ -377,7 +393,7 @@ const timeout = <T>(promise: Promise<T>, ms: number, onTimeout: () => void): Pro
  * a later one that is not a chunk write, or another putPage of the same page. A link write or a page delete: any other write of the transaction but a version row and the
  * writer's own bookkeeping (locks, the effect journal), since its read-back reads the pages it names and every link among them.
  */
-function judge(sc: Scope, s: TxSample): string | null {
+function judge(sc: Pick<Scope, 'log'>, s: Pick<TxSample, 'at' | 'key' | 'op'>): string | null {
   const page = s.op === 'putPage';
   for (const [i, w] of sc.log.entries()) {
     if (i === s.at || w.name === 'createVersion' || w.kind === 'bookkeeping') continue;
@@ -393,26 +409,117 @@ const keep = (name: string, result: unknown): Kept | undefined => {
   try { return { said: writeReturn(name, result), revision: name === 'putPage' ? (result as { knowledge_revision?: unknown } | null | undefined)?.knowledge_revision : undefined }; } catch { return undefined; } // the shadow never fails a write
 };
 
-/**
- * Write sampling is off on Postgres (ruling EMBER-lane12:0658-PST). A sampled write held its own statements until its preimage was read, and a later write on the
- * same database that the hold did not see (a raw or reserved connection of the same pool, a pool opened later, an engine the shadow does not wrap) could save first,
- * so the primary kept the older value (outside-voice p18 findings 1 to 3; the race is on master since 95bcae66d68b9e1ee239c99498e385fdb3eb580c, #10350). A sampled
- * pilot write on Postgres now runs when it is called, exactly as with sampling off, and is counted uncomparable (`postgres_sampling_off`): nothing is held, deferred
- * or read before it, so Postgres write coverage is 0 until an order-safe capture lands. Tests turn Postgres sampling back on (samplePostgresWritesForTests) to keep
- * the comparison itself tested; nothing in src/ does (test/shadow-write-order-switch.test.ts).
- */
-export const POSTGRES_SAMPLING_OFF = 'postgres_sampling_off';
-let postgresWritesSampled = false;
-/** Tests only: samples Postgres writes again, with the hold that can reorder them (POSTGRES_SAMPLING_OFF). */
-export function samplePostgresWritesForTests(on: boolean): void { postgresWritesSampled = on; }
-/** Whether a sampled write on this engine runs unsampled (POSTGRES_SAMPLING_OFF); in a transaction, the engine that opened it decides. */
-const samplingOff = (engine: unknown): boolean => {
-  if (postgresWritesSampled) return false;
+/** What a sampler and its forks share: the write-capture reader of their Postgres primary (pg-capture.ts), made by `prepare`. */
+export interface SamplerShared { reader?: CaptureReader }
+/** Whether `engine` is a Postgres brain (its writes go through the write capture); one whose capabilities cannot be read is never held either. */
+const onPostgres = (engine: unknown): boolean => {
   try { return hasCapability(engine as BrainEngine, 'postgres_admin'); } catch { return true; } // silent-read-ok: an engine whose capabilities cannot be read is never held
 };
+const CAPTURE_READS: CaptureReads = { readPreimage, readStateColumns, readLinksAmong, reasonOf };
+/** A sampled write of a capture scope, as the scope keeps it until the transaction ends. */
+interface CaptureSample { at: number; key: string; op: string; path: number[]; bad?: string; seen?: unknown[]; encoded?: unknown[]; bytes: number; outcome?: Promise<{ failed: boolean; kept?: Kept; changed: boolean }> }
+interface CaptureScope extends TxScope { capture: true; root: BrainEngine; log: Scope['log']; samples: CaptureSample[] }
+type Capture = (args: unknown[]) => { encoded: unknown[]; text: string; seen: unknown[] };
+type Watch = (name: string, value: unknown, args: unknown[], text: string, held: () => boolean) => { outcome: Promise<{ failed: boolean; kept?: Kept; changed: boolean; bypassed: boolean }> };
+/** What the capture paths use of their sampler. */
+interface CaptureEnv { shared: SamplerShared; send: (event: WriteEvent) => void; track: (body: (alive: () => boolean) => Promise<void>) => void; capture: Capture; watch: Watch; note: (sc: Pick<Scope, 'log'>) => TxScope['note'] }
 
+/**
+ * The Postgres paths of a sampler (the write capture). A sampled write runs when it is called, with its arguments as its caller passed them, exactly as with sampling
+ * off: the sampler only takes the capture reader's latest mark and copies the arguments before it, and watches what the call returns. Off the request path, once the
+ * call (or its transaction) has committed, the reader compares it from what the capture recorded (pg-capture.ts). Inside a transaction the sampler adds no statement,
+ * no wait and no hold: the scope notes the writes, judges the samples at the commit as before, and hands the reader one job for the transaction.
+ */
+function captureSampling(env: CaptureEnv) {
+  const { shared, send, track, capture, watch } = env;
+  const uncomparable = (op: string, reason: string): void => send({ t: 'write', op, outcome: 'uncomparable', reason });
+  /** Why the outcome of a call already rules its sample out, or null. A write that is neither a putPage nor counts rows cannot name its transaction outside one (`capture_unowned`). */
+  const ruledOut = (name: string, out: { failed: boolean; kept?: Kept; changed: boolean }, root: boolean): string | null =>
+    out.failed ? 'primary_write_failed' : out.changed ? 'args_changed' : !out.kept ? 'readback_failed'
+      : name !== 'putPage' && out.kept.said.affected === 0 ? 'zero_effect'
+        : root && name !== 'putPage' && typeof out.kept.said.affected !== 'number' ? 'capture_unowned' : null;
+  const run = (job: { mark: CaptureMark | undefined; startedAt: number; doneAt: number; inTransaction: boolean; items: CapturedWrite[]; bytes: number }, alive: () => boolean): Promise<void> => {
+    const reader = shared.reader;
+    if (!reader || !job.mark) { for (const item of job.items) if (alive()) uncomparable(item.op, item.bad ?? 'capture_unbounded'); return Promise.resolve(); }
+    return reader.run({ ...job, mark: job.mark }, CAPTURE_READS, (event) => { if (alive()) send(event); });
+  };
+  const atRoot = (name: string, args: unknown[], call: () => unknown): unknown => {
+    const mark = shared.reader?.mark(); // taken before anything of the write is sent: every transaction it does not see committed is "after the call" (conservative)
+    const startedAt = performance.now();
+    let kept: ReturnType<Capture>;
+    try { kept = capture(args); } catch (error) { uncomparable(name, reasonOf(error)); return call(); }
+    if (!knownOptions(name, kept.seen)) { uncomparable(name, 'unknown_option'); return call(); }
+    let value: unknown;
+    try { value = call(); } catch (error) { uncomparable(name, 'primary_write_failed'); throw error; }
+    const { outcome } = watch(name, value, args, kept.text, () => false);
+    track(async (alive) => {
+      const out = await outcome;
+      const doneAt = performance.now();
+      if (!alive()) return;
+      const why = ruledOut(name, out, true);
+      if (why) { uncomparable(name, why); return; }
+      await run({ mark, startedAt, doneAt, inTransaction: false, items: [{ op: name, seen: kept.seen, encoded: kept.encoded, kept: out.kept! }], bytes: kept.text.length }, alive);
+    });
+    return value;
+  };
+  const inTransaction = (sc: CaptureScope, name: string, args: unknown[], path: number[], call: () => unknown): unknown => {
+    const s: CaptureSample = { at: sc.log.length, key: '', op: name, path, bytes: 0 }; // the wrapper notes the write (scope.note) just inside this call, at this index
+    sc.samples.push(s);
+    let text = '';
+    try {
+      if (!plainArgs(args)) s.bad = 'unreadable_args';
+      else {
+        const kept = capture(args);
+        Object.assign(s, { key: pageKey(name, kept.seen), seen: kept.seen, encoded: kept.encoded, bytes: kept.text.length });
+        text = kept.text;
+        if (!knownOptions(name, kept.seen)) s.bad = 'unknown_option';
+      }
+    } catch (error) { s.bad ??= reasonOf(error); }
+    let value: unknown;
+    try { value = call(); } catch (error) { s.bad ??= 'primary_write_failed'; throw error; }
+    if (s.seen) s.outcome = watch(name, value, args, text, () => false).outcome;
+    return value;
+  };
+  const scope = (root: BrainEngine): CaptureScope => {
+    const mark = shared.reader?.mark(); // the transaction's mark: taken when it opens, before any of its statements
+    const startedAt = performance.now();
+    const rolledBack = (list: CaptureSample[]): void => { for (const s of list) uncomparable(s.op, 'rolled_back'); };
+    const sc: CaptureScope = {
+      capture: true, root, log: [], samples: [], hold: newHold(), inflight: 0, running: new Set(),
+      note: (name, args, path) => env.note(sc)(name, args, path),
+      open: (() => { let n = 0; return () => ++n; })(),
+      drop: (id) => {
+        rolledBack(sc.samples.filter((s) => s.path.includes(id)));
+        sc.samples = sc.samples.filter((s) => !s.path.includes(id));
+        for (let i = sc.log.length - 1; i >= 0; i--) if (sc.log[i]!.path.includes(id)) { sc.log.splice(i, 1); for (const s of sc.samples) if (s.at > i) s.at--; }
+      },
+      rollback: () => { rolledBack(sc.samples); sc.samples = []; },
+      beforeCommit: async () => undefined,
+      unsettled: () => undefined,
+      commit: () => {
+        const taken = sc.samples.map((s) => ({ s, bad: s.bad ?? judge(sc, s) ?? undefined, then: s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!) : [] }));
+        sc.samples = [];
+        if (!taken.length) return;
+        const doneAt = performance.now();
+        track(async (alive) => {
+          const items: CapturedWrite[] = [];
+          for (const { s, bad, then } of taken) {
+            const out = s.outcome ? await s.outcome : undefined;
+            items.push({ op: s.op, seen: s.seen ?? [], encoded: s.encoded ?? [], kept: out?.kept ?? { said: {} }, then, bad: bad ?? (out ? ruledOut(s.op, out, false) ?? undefined : 'readback_failed') });
+          }
+          await run({ mark, startedAt, doneAt, inTransaction: true, items, bytes: taken.reduce((n, t) => n + t.s.bytes, 0) }, alive);
+        });
+      },
+    };
+    return sc;
+  };
+  return { atRoot, inTransaction, scope };
+}
+
+/** A scope's `note`: each write member the transaction makes, in order, with what judge() reads of it. */
+const noteInto = (sc: Pick<Scope, 'log'>): TxScope['note'] => (name, args, path = []) => { sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : '', path, ...(name === STAMP ? { args } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) }); };
 /** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
-export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []): WriteSampler {
+export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = [], shared: SamplerShared = {}): WriteSampler {
   const random = o.random ?? Math.random;
   const rate = Math.min(1, Math.max(0, o.rate));
   /** Samples the pipe refused since the last one it took: the next line carries the count, so a shed sample is counted `uncomparable`, never lost as if it were not sampled. */
@@ -539,7 +646,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     return value;
   };
   /**
-   * A pilot write outside a transaction, on an engine whose writes are sampled (PGLite, or Postgres in tests: POSTGRES_SAMPLING_OFF). It runs when it is called, as with sampling off, inside its own hold (statement-hold.ts `rootHold`): the statements it sends wait
+   * A pilot write outside a transaction on PGLite (Postgres writes go through the write capture: captureSampling). It runs when it is called, as with sampling off, inside its own hold (statement-hold.ts `rootHold`): the statements it sends wait
    * until its preimage is read in a read-only snapshot of its own, or the preimage timeout passes (the sample is then not compared). Other callers are never held:
    * a statement another caller sends through the same engine while the hold is closed opens it at once (statement-hold.ts `overtakeRoot`, ruling
    * EMBER-lane12:0108-PST), so the held statements go first, in order, and the sample is not compared (`hold_overtaken`).
@@ -587,9 +694,15 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     });
     return value;
   };
+  const pg = captureSampling({ shared, send, track, capture, watch, note: noteInto });
   return {
-    fork: () => createWriteSampler(o, unsaid),
+    fork: () => createWriteSampler(o, unsaid, shared),
     samples: () => rate > 0,
+    holds: (engine) => rate > 0 && !onPostgres(engine),
+    async prepare(engine) {
+      try { if (rate > 0 && onPostgres(engine)) { shared.reader ??= captureReader(engine); await shared.reader.start(); } } catch { /* no reader: samples are capture_unbounded */ }
+    },
+    captureScope: (engine) => (rate > 0 && onPostgres(engine) ? pg.scope(engine) : undefined),
     async settle(ms) {
       // Waits until no read-back runs, within `ms`: a tracked root task that finishes starts its read-back then (readBackAndSend), so one snapshot of `reading` would miss it.
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -610,8 +723,13 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         try { sampled = o.active() && random() < rate && ctx.mayWrite(name, args); } catch { /* not sampled */ }
         if (!sampled) return run();
         if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name, sampledStatements(name, args)) }); return run(); }
-        // Off on Postgres: the write runs as with sampling off; nothing is held, deferred or read before it (POSTGRES_SAMPLING_OFF).
-        if (samplingOff(ctx.scope ? (ctx.scope as Scope).root : ctx.engine)) { uncomparable(name, POSTGRES_SAMPLING_OFF); return run(); }
+        // Postgres: the write runs when it is called, as with sampling off; nothing is held, deferred or read before it. The write capture compares it after its commit.
+        if (onPostgres(ctx.scope ? (ctx.scope as Scope).root : ctx.engine)) {
+          const sc = ctx.scope as CaptureScope | undefined;
+          if (ctx.inTransaction) return sc?.capture ? pg.inTransaction(sc, name, args, ctx.path ?? [], run) : (uncomparable(name, 'in_transaction'), run());
+          if (!plainArgs(args)) { uncomparable(name, 'unreadable_args'); return run(); }
+          return pg.atRoot(name, args, run);
+        }
         // Write sampling is off inside transactions: the write runs as with sampling off, nothing it sends is held, and its arguments are not read.
         if (ctx.inTransaction) { uncomparable(name, 'in_transaction'); return run(); }
         // Read as plain data only: a getter, a Proxy, a class instance (a query builder) or a callable value is never read by the shadow, and that sample is not compared.
@@ -626,7 +744,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       const followed = opts?.followed !== false;
       const sc: Scope = {
         root, log: [], samples: [], hold: newHold(), inflight: 0, running: new Set(), nested: 0, followed,
-        note: (name, args, path = []) => { sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : '', path, ...(name === STAMP ? { args } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) }); },
+        note: (name, args, path) => noteInto(sc)(name, args, path),
         beforeCommit: async (tx) => {
           try {
             if (!hasCapability(sc.root, 'postgres_admin')) return; // the fence (and so the pin) runs only where others can write

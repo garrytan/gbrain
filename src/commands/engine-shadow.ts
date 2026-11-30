@@ -32,6 +32,7 @@ import {
 } from '../shadow/seed.ts';
 import { seedStatus, shadowStatusDocument } from '../shadow/status-document.ts';
 import { installWriterHooks, primaryTakesWriterHooks, removeWriterHooks } from '../shadow/writer-hooks.ts';
+import { installCaptureHooks, removeCaptureHooks } from '../shadow/capture-hooks.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown, writeProvisionalReport } from '../shadow/report.ts';
 import {
   brainIdentity, DEFAULT_SHADOW_QUEUE_BOUND, DEFAULT_SHADOW_SAMPLE_RATE, DEFAULT_SHADOW_WRITE_SAMPLE_RATE, readShadowState, writeSampleRate, shadowBrainKey, shadowDirFor, shadowStatePath,
@@ -418,6 +419,15 @@ async function start(
       primary = await (deps.openPrimary ?? openConfiguredPrimary)();
       const tables = await installWriterHooks(primary, brain.dir, hooksWereOff ? { gap: 'hooks_off_interval' } : {});
       out(`Hooked ${tables.length} brain tables to record which connections write (swap eligibility).`);
+      // The write capture (capture-hooks.ts): what lets a Postgres brain compare writes without holding one. A server or role that cannot take
+      // it leaves write samples uncomparable (`capture_unavailable`) and shadow mode on; nothing is left half-installed.
+      try {
+        const captured = await installCaptureHooks(primary, brain.dir);
+        out(`Capturing changes to ${captured.length} brain tables for write comparisons (every writer runs the capture triggers; stop removes them).`);
+      } catch (e) {
+        const code = (e as { code?: unknown })?.code;
+        err(`engine shadow: capture_unavailable (${typeof code === 'string' ? code : 'unknown'}): write comparisons stay uncomparable on this brain; reads and swap eligibility are unchanged.`);
+      }
     } catch (e) {
       const code = (e as { code?: unknown })?.code;
       err(`engine shadow: writer_hooks_failed (${typeof code === 'string' ? code : 'unknown'}): could not hook the brain tables, so shadow mode stays off.`);
@@ -855,6 +865,15 @@ async function stop(brain: { key: string; dir: string; engine: string }, del: bo
       primary = await (deps.openPrimary ?? openConfiguredPrimary)();
       const removed = await removeWriterHooks(primary, brain.dir);
       if (removed > 0) out(`Removed the writer hooks from ${removed} brain tables.`);
+      try {
+        const captureRemoved = await removeCaptureHooks(primary, brain.dir);
+        if (captureRemoved > 0) out(`Removed the write capture (${captureRemoved} triggers and its side tables).`);
+      } catch (e) {
+        hooksLeft = true;
+        const code = (e as { code?: unknown })?.code;
+        err(`engine shadow: capture_left (${typeof code === 'string' ? code : 'unknown'}): shadow mode is off, but the write capture could not be removed yet; every writer keeps copying changes into its side table until it is.`);
+        err('Fix: run gbrain engine shadow stop again when the brain database is reachable.');
+      }
     } catch (e) {
       hooksLeft = true;
       const code = (e as { code?: unknown })?.code;
