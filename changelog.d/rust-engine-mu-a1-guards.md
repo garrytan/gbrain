@@ -6,7 +6,7 @@
 - A remote core-page read with no member claim, or with an empty source list, now reads nothing instead of failing or returning the whole grant, as it does in process.
 - A member claim that lists more than 4096 sources is refused with `claim_invalid` and never answers silently empty.
 - A remote context pack for a caller bound to one source, with no source allowlist, now matches the in-process answer, including the default-source core block and no private core page.
-- Promoting a guest note on a served Rust brain now works when the note's page was soft-deleted, and a guest note's reference pages read for a remote caller show only pages that caller may read.
+- Promoting a guest note on a served Rust brain now works when the note's page was soft-deleted, and a guest note's reference pages read for a remote caller show only pages that caller may read, never a page a purge hid.
 - When the brain refuses a guest marks read, the read now fails with that refusal instead of showing guest words with no guest mark.
 - A remote fact read no longer names a private page's title through a fuzzy entity match.
 - A remote open-loops read on a served Rust brain no longer returns a loop's verbatim quote, message id or mail thread id, which only a local caller sees.

@@ -524,7 +524,9 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
 - Guest notes. `readGuestMarks` admits a soft-deleted page the caller may read (the guest-promote path reads the marks
   of a page it is about to restore). `readGuestRefPages` is served for a remote caller with the caller's page policy
   forced and the claim's grant applied to its ids and refs (`ARG_SCOPES`), so another member's private page and a page
-  labelled for another reader do not cross (`test/rust-served-guest-refs.serial.test.ts`, both routes). A guest marks
+  labelled for another reader do not cross (`test/rust-served-guest-refs.serial.test.ts`, both routes). A page awaiting
+  re-derivation (a purge hid it, or marked it) does not cross either, and its guest marks are refused, as get_page
+  answers it as missing even with include_deleted. A guest marks
   read the brain refuses to the caller (`permission_denied`) now fails `loadGuestMarks` instead of answering no marks,
   so guest words never read unmarked (`test/guest-marks-refused-read.test.ts`).
 - `readGuestMarks` stays unscoped in process: the engine member reads the marks of the ids it is given. Its callers
