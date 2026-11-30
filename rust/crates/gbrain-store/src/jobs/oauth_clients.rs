@@ -404,19 +404,20 @@ pub(crate) fn live_client_ids(read: &dyn KvRead) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The shadow seed (`seed.rs`): stores a client's spend columns copied from another engine (`budget_usd_per_day` in
-/// dollars, as the column holds it). `false` when the client id is already stored.
+/// The shadow seed (`seed.rs`): stores a client's spend columns and member binding copied from another engine
+/// (`budget_usd_per_day` in dollars, as the column holds it). `false` when the client id is already stored.
 pub(crate) fn seed_client(
     tx: &mut dyn KvWrite,
     client: (&str, &str, Option<&str>),
     bound_tools: Option<Vec<String>>,
     budget_usd_per_day: Option<f64>,
-    deleted_at: Option<i64>,
+    (deleted_at, member_id): (Option<i64>, Option<String>),
 ) -> Result<bool> {
     let (client_id, client_name, scope) = client;
     if client_id.contains('\0')
         || client_name.contains('\0')
         || scope.is_some_and(|s| s.contains('\0'))
+        || member_id.as_ref().is_some_and(|m| m.contains('\0'))
     {
         return Err(StoreError::new(
             INVALID_ARGUMENT,
@@ -437,6 +438,7 @@ pub(crate) fn seed_client(
     record.bound_tools = bound_tools;
     record.budget = budget_usd_per_day.map(budget_hundredths).transpose()?;
     record.deleted_at = deleted_at;
+    record.member_id = member_id;
     put_json(tx, &client_key(client_id), &record)?;
     Ok(true)
 }

@@ -537,3 +537,45 @@ fn oauth_clients_keep_the_spend_columns_and_report_the_rest() {
     let again = import(&s, "oauth_clients", rows());
     assert_eq!((again.imported, again.skipped), (0, 4));
 }
+
+#[test]
+fn an_oauth_client_keeps_its_member_binding_so_the_brain_reads_shared() {
+    let s = crate::test_support::store();
+    let r = import(
+        &s,
+        "oauth_clients",
+        vec![
+            row(&[
+                ("client_id", "c-own"),
+                ("client_name", "Own"),
+                ("member_id", "owner-a"),
+            ]),
+            row(&[("client_id", "c-free"), ("client_name", "Free")]),
+        ],
+    );
+    assert_eq!((r.imported, r.unmapped_columns.len()), (2, 0));
+    // Bound only to the owner: nobody else holds access.
+    assert!(!s.has_non_owner_access_holder("owner-a").unwrap());
+    assert_eq!(s.list_unbound_client_ids().unwrap(), ["c-free"]);
+    import(
+        &s,
+        "oauth_clients",
+        vec![row(&[
+            ("client_id", "c-bob"),
+            ("client_name", "Bob"),
+            ("member_id", "bob-example"),
+        ])],
+    );
+    assert!(s.has_non_owner_access_holder("owner-a").unwrap());
+    assert_eq!(s.list_unbound_client_ids().unwrap(), ["c-free"]);
+    let nul = s.import_relation(
+        SEED,
+        "oauth_clients",
+        vec![row(&[
+            ("client_id", "c-nul"),
+            ("client_name", "Nul"),
+            ("member_id", "a\0b"),
+        ])],
+    );
+    assert_eq!(nul.unwrap_err().code, INVALID_ARGUMENT);
+}
