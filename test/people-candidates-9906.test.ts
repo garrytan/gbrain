@@ -29,7 +29,14 @@ import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
-import { existsSync } from 'node:fs';
+import { importFromContent } from '../src/core/import-file.ts';
+import { withCoordinatedWrite, withTrustBackfill } from '../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -78,6 +85,26 @@ const quiet = async <T>(fn: () => Promise<T>) => {
   const spy = spyOn(process.stderr, 'write').mockImplementation(() => true);
   try { return await fn(); } finally { spy.mockRestore(); }
 };
+
+/** An owner page as owner-source sync leaves it: imported from markdown with aliases and a tag, a structured timeline entry, and the operator_curated tier. */
+const OWNER_PAGE = 'people/alice-example-design';
+async function seedOwnerPage() {
+  const file = '---\ntype: person\ntitle: Alice Example (design)\nvisibility: private\naliases:\n  - A. E.\ntags: [vip]\n---\n# Alice\nLeads design at Acme Example.\n';
+  expect((await importFromContent(engine, OWNER_PAGE, file, { noEmbed: true, sourceId: SRC })).status).toBe('imported');
+  await engine.addTimelineEntry(OWNER_PAGE, { date: '2025-11-02', summary: 'First met at the offsite', source: 'owner' }, { sourceId: SRC });
+  await engine.transaction(tx => withCoordinatedWrite(tx, [SRC], () => withTrustBackfill(tx, () =>
+    tx.executeRaw("UPDATE pages SET trust_tier = 'operator_curated' WHERE source_id = $1 AND slug = $2", [SRC, OWNER_PAGE])), TEST_WRITE_ATTRIBUTION));
+}
+/** What a label-only alias write must keep: tier, frontmatter, body, structured timeline, tag sources; and the lowering proposals filed. */
+async function ownerPageState() {
+  const [page] = await engine.executeRaw<{ id: number; tier: string; frontmatter: Record<string, unknown>; compiled_truth: string; timeline: string }>(
+    `SELECT id, trust_tier::text AS tier, frontmatter, compiled_truth, COALESCE(timeline, '') AS timeline FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [SRC, OWNER_PAGE]);
+  const tags = await engine.executeRaw(`SELECT tag, tag_source FROM tags WHERE page_id = $1 ORDER BY tag`, [page!.id]);
+  const timeline = await engine.executeRaw(`SELECT date::text AS date, summary FROM timeline_entries WHERE page_id = $1 ORDER BY id`, [page!.id]);
+  const lowerings = await engine.executeRaw(`SELECT action FROM trust_proposals WHERE target_table = 'pages' AND target_id = $1`, [page!.id]);
+  const { id: _id, ...rest } = page!;
+  return { ...rest, tags, timeline, lowerings };
+}
 
 // Real extraction writes "User's sister" and keys some rows user-s-sister or user-s-father: one relationship, not three groups.
 test('a relationship groups across the extractor phrasings and its relationship-shaped name keys', () => {
@@ -209,6 +236,23 @@ for (const backend of testBackends()) {
       expect([undone.page, undone.restored.length]).toEqual(['aliases_removed', 9]);
       expect((await fm()).aliases).toBeUndefined();
       expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE slug = 'people/alice-example-design' AND deleted_at IS NULL`)).toHaveLength(1);
+    });
+
+    test('merge into an operator_curated owner page and undo keep its tier, body, structured timeline and tag sources, and file no lowering', async () => {
+      await buildChatBrain();
+      await seedOwnerPage();
+      const before = await ownerPageState();
+      expect(before.tier).toBe('operator_curated');
+      const opts = { sourceId: SRC, candidate: candidateId(SRC, 'alice-example'), into: OWNER_PAGE, aliases: ['Alice Example'] };
+      const preview = await promote(ctx(), { ...opts, dryRun: true });
+      expect(preview.plan!.blocked).toBeNull();
+      const done = await quiet(() => promote(ctx(), { ...opts, expect: preview.digest }));
+      expect([done.page, done.moved.length]).toEqual(['aliases_added', 9]);
+      const merged = await ownerPageState();
+      expect(merged).toEqual({ ...before, frontmatter: { ...before.frontmatter, aliases: ['A. E.', 'Alice Example'] } });
+      const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+      expect([undone.page, undone.restored.length]).toEqual(['aliases_removed', 9]);
+      expect(await ownerPageState()).toEqual(before);
     });
 
     test('hold: a shared name moves only by --facts, never to a page that answers for it; reject hides with a name-free database decision', async () => {
@@ -477,4 +521,108 @@ describe('managed brain with a repository', () => {
       await buildChatBrain();
     } });
   }, 180_000);
+
+  test('merge into an operator_curated owner page and undo publish through the maintenance door: tier, body, timeline and tags kept, nothing in git', async () => {
+    await managedBrain(async ({ engine: db, ctx: managed, root }) => {
+      engine = db;
+      // A managed publication renders tags as the add-only union of its canonical file (import-file.ts, prepared imports), so
+      // this arm compares tag names; the repo-less and Postgres arms above pin tag_source itself.
+      const state = async () => { const s = await ownerPageState(); return { ...s, tags: s.tags.map(t => (t as { tag: string }).tag) }; };
+      const before = await state();
+      expect(before.tier).toBe('operator_curated');
+      const opts = { sourceId: SRC, candidate: candidateId(SRC, 'alice-example'), into: OWNER_PAGE, aliases: ['Alice Example'] };
+      const preview = await promote(managed, { ...opts, dryRun: true });
+      expect(preview.plan!.blocked).toBeNull();
+      const done = await quiet(() => promote(managed, { ...opts, expect: preview.digest }));
+      expect([done.page, done.moved.length]).toEqual(['aliases_added', 9]);
+      expect(await state()).toEqual({ ...before, frontmatter: { ...before.frontmatter, aliases: ['A. E.', 'Alice Example'] } });
+      const undone = await quiet(() => undoPromote(managed, done.receipt_id!));
+      expect([undone.page, undone.restored.length]).toEqual(['aliases_removed', 9]);
+      expect(await state()).toEqual(before);
+      const kinds = await db.executeRaw<{ kind: string; state: string }>(`SELECT intent->>'kind' AS kind, state FROM persistence_requests WHERE intent->>'kind' = 'managed_maintenance_page' ORDER BY created_at`);
+      expect(kinds).toEqual([{ kind: 'managed_maintenance_page', state: 'committed' }, { kind: 'managed_maintenance_page', state: 'committed' }]);
+      await settleManagedGitEffects(db);
+      expect(existsSync(join(root, 'people', 'alice-example-design.md'))).toBe(false);
+      const log = spawnSync('git', ['-C', root, 'log', '--all', '-p', '--format=%s'], { encoding: 'utf8' });
+      expect(log.status).toBe(0);
+      expect(log.stdout).not.toMatch(/alice/i);
+    }, { setup: async ({ engine: db, root }) => {
+      for (const args of [['init', '-q', '-b', 'main'], ['config', 'user.email', 'test@example.com'], ['config', 'user.name', 'test'], ['commit', '-q', '--allow-empty', '-m', 'init']]) {
+        spawnSync('git', ['-C', root, ...args]);
+      }
+      engine = db;
+      await buildChatBrain();
+      await seedOwnerPage();
+    } });
+  }, 180_000);
+});
+
+describe('brain without managed persistence whose owner page has a file in a checkout', () => {
+  const FILE = '---\ntype: person\ntitle: Alice Example (design)\naliases:\n  - A. E.\ntags: [vip]\n---\n# Alice\nLeads design at Acme Example.\n';
+  /** World facts and a page that is not private, so the alias write takes the file branch: the page's file sits in the source's checkout. */
+  async function checkoutBrain(fn: (path: string) => Promise<void>) {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-people-checkout-'));
+    try {
+      await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+        const { engine: db, close } = await isolatedSharedSkillsEngine();
+        engine = db;
+        try {
+          await buildChatBrain('world');
+          const checkout = join(home, 'checkout'), path = join(checkout, OWNER_PAGE + '.md');
+          mkdirSync(join(checkout, 'people'), { recursive: true });
+          writeFileSync(path, FILE);
+          await engine.executeRaw('UPDATE sources SET local_path = $1 WHERE id = $2', [checkout, SRC]);
+          expect((await importFromContent(engine, OWNER_PAGE, FILE, { noEmbed: true, sourceId: SRC })).status).toBe('imported');
+          await engine.transaction(tx => withCoordinatedWrite(tx, [SRC], () => withTrustBackfill(tx, () =>
+            tx.executeRaw("UPDATE pages SET trust_tier = 'operator_curated', source_path = $3 WHERE source_id = $1 AND slug = $2", [SRC, OWNER_PAGE, OWNER_PAGE + '.md'])), TEST_WRITE_ATTRIBUTION));
+          await fn(path);
+        } finally { _resetWriteThroughCacheForTest(); await disposePersistenceConsumer(engine); await close(); }
+      });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  }
+  const opts = () => ({ sourceId: SRC, candidate: candidateId(SRC, 'alice-example'), into: OWNER_PAGE, aliases: ['Alice Example'] });
+
+  test('merge and undo rewrite the page file with the aliases and keep the tier, body and tag sources', () => checkoutBrain(async (path) => {
+    const before = await ownerPageState();
+    expect(before.tier).toBe('operator_curated');
+    const preview = await promote(ctx(), { ...opts(), dryRun: true });
+    expect(preview.plan!.blocked).toBeNull();
+    const done = await quiet(() => promote(ctx(), { ...opts(), expect: preview.digest }));
+    expect([done.page, done.moved.length]).toEqual(['aliases_added', 9]);
+    expect(await ownerPageState()).toEqual({ ...before, frontmatter: { ...before.frontmatter, aliases: ['A. E.', 'Alice Example'] } });
+    expect(readFileSync(path, 'utf8')).toMatch(/- Alice Example/);
+    const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+    expect([undone.page, undone.restored.length]).toEqual(['aliases_removed', 9]);
+    expect(await ownerPageState()).toEqual(before);
+    const file = readFileSync(path, 'utf8');
+    expect(file).not.toMatch(/Alice Example\n/);
+    expect(file).toMatch(/- A\. E\./);
+  }), 180_000);
+
+  test('undo of a page made private since the promote removes the alias in the database only and leaves the file alone', () => checkoutBrain(async (path) => {
+    const preview = await promote(ctx(), { ...opts(), dryRun: true });
+    const done = await quiet(() => promote(ctx(), { ...opts(), expect: preview.digest }));
+    const merged = readFileSync(path, 'utf8');
+    expect(merged).toMatch(/- Alice Example/);
+    await engine.transaction(tx => withCoordinatedWrite(tx, [SRC], () => withTrustBackfill(tx, async () => {
+      await tx.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = $2`, [SRC, OWNER_PAGE]);
+      await tx.executeRaw("UPDATE pages SET trust_tier = 'operator_curated' WHERE source_id = $1 AND slug = $2", [SRC, OWNER_PAGE]);
+    }), TEST_WRITE_ATTRIBUTION));
+    expect((await ownerPageState()).tier).toBe('operator_curated');
+    const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+    expect(undone.page).toBe('aliases_removed');
+    expect(readFileSync(path, 'utf8')).toBe(merged);
+    const state = await ownerPageState();
+    expect([state.tier, state.frontmatter.aliases, state.frontmatter.visibility, state.lowerings]).toEqual(['operator_curated', ['A. E.'], 'private', []]);
+  }), 180_000);
+
+  test('a page file edited by hand after the preview refuses preview_changed, and neither the file nor the page changes', () => checkoutBrain(async (path) => {
+    const before = await ownerPageState();
+    const preview = await promote(ctx(), { ...opts(), dryRun: true });
+    const edited = FILE.replace('Leads design', 'Leads design, edited by hand,');
+    writeFileSync(path, edited);
+    await expect(quiet(() => promote(ctx(), { ...opts(), expect: preview.digest }))).rejects.toMatchObject({ code: 'preview_changed' });
+    expect(readFileSync(path, 'utf8')).toBe(edited);
+    expect(await ownerPageState()).toEqual(before);
+  }), 180_000);
 });

@@ -65,6 +65,7 @@
     "build:pglite-snapshot": "bun run scripts/build-pglite-snapshot.ts",
     "bench:efficiency": "bash scripts/bench/efficiency/run-all.sh",
     "bench:parity": "bash scripts/bench/contract-parity.sh",
+    "bench:ttfv": "bun scripts/bench/install-to-first-value.ts",
     "test": "bash scripts/run-unit-parallel.sh",
     "test:admin": "playwright test --config admin/playwright.config.ts",
     "eval:autocut": "bun test test/search/autocut-eval.test.ts",
