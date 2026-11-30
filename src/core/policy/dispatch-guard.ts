@@ -1,0 +1,65 @@
+/**
+ * Enforcement at dispatch (three-features plan PR 3, item 8; R2-R, R2-S, R2-T). Every finalized operation that carries a
+ * policy verb runs this before its handler when an agent-facing caller (MCP, HTTP, a subagent tool) calls it and the
+ * owner set enforcement to enforced. Advisory and host modes, dry runs, the trusted local CLI and a call whose
+ * parameters derive no effect pass untouched.
+ *
+ * Under the action ledger's reservation lock, the one place budgets are held (policy_reserve is the only writer of a
+ * hold; dispatch holds nothing, so a spend is never reserved twice): a day, week or month cap the amount would pass
+ * refuses policy_budget_exhausted before anything else, whatever a fallback rule allows; a deny refuses policy_denied;
+ * an answer that requires approval refuses policy_approval_required with a pending request the owner approves, unless
+ * the call carries an approval_id the owner approved for exactly this call, which is claimed here, once.
+ */
+import type { OperationContext } from '../ops/contract.ts';
+import { opError, type OperationError } from '../ops/contract.ts';
+import type { Action } from '../agent-output.ts';
+import { readBrainRef } from '../brain-ref.ts';
+import { actorFor, ledgerReader, usageLookup, withReservationLock } from '../ledger/store.ts';
+import { budgetExhausted, callerScopes, checkPolicy, type PolicyCheckAnswer } from './check.ts';
+import { enforcementMode } from './enforcement.ts';
+import { POLICY_EFFECTS } from './effects.ts';
+import type { PolicyQuery } from './evaluate.ts';
+import { APPROVAL_VALID_MS, claimApproval, createApprovalRequest, describeEffect, paramsDigest, type ApprovalBinding, type ApprovalRecord } from './approvals.ts';
+
+const SHOW: Action = { argv: ['gbrain', 'policy', 'show'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the policy agents are served, read-only.' };
+
+function policyDenied(op: string, effect: PolicyQuery, a: PolicyCheckAnswer): OperationError {
+  return opError('policy_denied', `The user's agent policy denies ${describeEffect(effect)} (rule ${a.rule_id ?? 'none'}, ${a.scope} policy revision ${a.policy_revision ?? 'none'}), so ${op} did not run.`,
+    'Do not retry. Tell the user the policy refused it; only the owner can change the rule, with gbrain policy in their own terminal.',
+    { detail: `rule_id=${a.rule_id ?? ''}; policy_revision=${a.policy_revision ?? ''}`, retryable: false,
+      fix: { ...SHOW, user_message: `Your agent policy refused ${describeEffect(effect)} (rule ${a.rule_id}). To allow it, run gbrain policy allow ${effect.verb} in your own terminal; gbrain policy show lists the rules.` } });
+}
+
+function approvalRequired(op: string, r: ApprovalRecord, a: PolicyCheckAnswer): OperationError {
+  return opError('policy_approval_required', `The user's agent policy needs the owner's approval for ${describeEffect(r.effect)} (${a.decision === 'none' ? 'no policy is set' : `rule ${a.rule_id ?? 'none'}`}), so ${op} did not run. Approval request: ${r.id}.`,
+    `Ask the user to approve it, then retry the same call with approval_id ${r.id} within ${APPROVAL_VALID_MS / 60_000} minutes of their approval. Do not retry before they approve, and never replay it on your own.`,
+    { detail: `approval_id=${r.id}; rule_id=${a.rule_id ?? ''}; policy_revision=${a.policy_revision ?? ''}`, retryable: false,
+      fix: { argv: ['gbrain', 'policy', 'approve', r.id], consent: [], actor: 'user', requires_exclusive: false,
+        why: `Only the owner approves an action: in their own terminal, or in the owner session (POST /admin/api/policy/approve). The approval covers this exact call once, for ${APPROVAL_VALID_MS / 60_000} minutes; then retry with approval_id ${r.id}.`,
+        user_message: `Your agent asked to run ${op} (${describeEffect(r.effect)}). To allow it once, run this in your own terminal: gbrain policy approve ${r.id}` } });
+}
+
+/** Who executes the call: the stamped actor and the credential, so an approval never carries to another agent or key. */
+export function executionPrincipal(ctx: Pick<OperationContext, 'auth' | 'transport'>): string {
+  return `${actorFor(true)}|${ctx.auth?.clientId ?? ctx.transport ?? 'remote'}`;
+}
+
+export async function guardPolicyEffect(ctx: OperationContext, op: string, params: Record<string, unknown>, now = new Date()): Promise<void> {
+  const effect = POLICY_EFFECTS[op]?.effectOf(params);
+  if (!effect) return;
+  const mode = await enforcementMode(ctx.engine);
+  if (mode !== 'enforced') return;
+  const binding: ApprovalBinding = { brain: await readBrainRef(ctx.engine), op, principal: executionPrincipal(ctx), effect,
+    params_digest: paramsDigest(params), request_id: typeof params.request_id === 'string' ? params.request_id : null };
+  await withReservationLock(ctx.engine, async () => {
+    const answer = await checkPolicy(ctx.engine, effect, callerScopes(true), { usage: usageLookup(ctx.engine, ledgerReader(true, ctx), now), mode, now });
+    if (answer.exhausted) throw budgetExhausted(op, answer.exhausted);
+    if (answer.decision === 'deny') throw policyDenied(op, effect, answer);
+    if (!answer.requires_approval) return;
+    if (typeof params.approval_id === 'string' && params.approval_id) {
+      await claimApproval(ctx.engine, params.approval_id, binding, now);
+      return;
+    }
+    throw approvalRequired(op, await createApprovalRequest(ctx.engine, binding, now), answer);
+  });
+}

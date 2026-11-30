@@ -5,6 +5,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
+import { opError, type OperationError } from '../ops/contract.ts';
 import type { AgentVerb, RecipientClass } from '../agent-verbs.ts';
 import { callerAccessRecord, currentCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode } from '../access/scope-read.ts';
@@ -127,6 +128,14 @@ function exhaustedBy(p: ServedPolicy, rule: PolicyRule, q: PolicyCheckInput, use
   if (usedMicros + toMicros(q.amount.amount) <= toMicros(limit.amount)) return null;
   return { scope: p.scope, rule_id: rule.id, policy_revision: p.served_revision, window: rule.window as BudgetWindow, limit: formatLimit(limit),
     left: Math.max(0, toMicros(limit.amount) - usedMicros) / MICROS, window_resets_at: windowEnd(rule.window as BudgetWindow, now).toISOString() };
+}
+
+/** policy_budget_exhausted: in enforced mode, policy_reserve and dispatch refuse with this before any hold. */
+export function budgetExhausted(what: string, e: ExhaustedBudget): OperationError {
+  return opError('policy_budget_exhausted', `The ${e.window} budget of rule ${e.rule_id} (${e.limit}) has ${e.left} left, less than this amount, so ${what} did not run and nothing was held.`,
+    `Do not retry before ${e.window_resets_at}, when the ${e.window} budget resets; tell the user the budget is spent.`,
+    { detail: `rule_id=${e.rule_id}; policy_revision=${e.policy_revision ?? ''}; window_resets_at=${e.window_resets_at}`, retryable: true,
+      fix: { argv: ['gbrain', 'policy', 'check', 'spend', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the budgets and what is left, read-only.' } });
 }
 
 export async function checkPolicy(engine: BrainEngine, q: PolicyCheckInput, scopes: PolicyScope[], opts: { usage?: UsageLookup; mode?: EnforcementMode; now?: Date } = {}): Promise<PolicyCheckAnswer> {

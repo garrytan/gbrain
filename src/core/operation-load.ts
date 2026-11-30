@@ -16,6 +16,16 @@ import { isRemoteCaller, withRemoteCaller } from './remote-caller.ts';
 import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
+import { POLICY_EFFECTS } from './policy/effects.ts';
+
+/** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent-facing caller. */
+function withPolicyGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
+  if (!op.policyVerb) return handler;
+  return async (ctx, params) => {
+    if (!ctx.dryRun && (isRemoteCaller() || ctx.remote !== false)) await (await import('./policy/dispatch-guard.ts')).guardPolicyEffect(ctx, op.name, params);
+    return handler(ctx, params);
+  };
+}
 
 // ---------------------------------------------------------------------------
 // WP4 (amendment 22) — area taxonomy.
@@ -153,14 +163,20 @@ export function finalizeOperation(op: Operation): void {
   if (op.area === undefined && OP_AREAS[op.name] !== undefined) {
     op.area = OP_AREAS[op.name];
   }
+  op.effect ??= op.mutating === true ? 'brain' : 'read';
+  const policy = POLICY_EFFECTS[op.name];
+  if (policy) {
+    op.policyVerb = policy.verb;
+    op.params.approval_id ??= { type: 'string', description: 'After policy_approval_required and the owner\'s approval: the approval id, on the same call.' };
+  }
   // The handler runs in its engine's scope, so an embedded engine's AI calls use that engine's gateway (engine-scope.ts).
   // Redaction runs after the guest stamp, so a key-like sender label in a guest mark is redacted like stored text.
   // It also runs under the remote-caller mark its context names (remote-caller.ts), so a handler a model's tool call
   // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
   // a nested call with `remote: false` under a remote caller stays remote.
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
-  const handler = withNormalizedSlugParams(op,
-    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }));
+  const handler = withNormalizedSlugParams(op, withPolicyGuard(op,
+    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction })));
   op.handler = (ctx, params) => withEngineScope(ctx.engine,
     () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
 }
