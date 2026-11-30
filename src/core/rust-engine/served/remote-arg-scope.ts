@@ -337,10 +337,11 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, slugs, privateOff(opts), ...rest) : empty([]),
   // The probe asks whether the caller's readable sources hold nothing while others do: they are its grant, whatever it sent.
   readSourcesNotReadable: (_e, grant, [, opts, ...rest]) => (grant.size > 0 ? run([...grant], privateOff(opts), ...rest) : empty(false)),
-  // A loop's evidence (a verbatim quote, a message id) is trusted-local only: the remote open_loops op shows none (ops/loops.ts loopView).
+  // A loop's evidence (a verbatim quote, a message id) and its mail thread id are trusted-local only: the remote open_loops
+  // op shows none (ops/loops.ts loopView). The dedup key goes blank too, as a mail loop's key carries the thread id.
   listOpenLoops: async (engine, grant, args) => {
     const verdict = await filterSources(engine, grant, args);
-    return 'args' in verdict ? { ...verdict, mapRow: row => ({ ...row, evidence: [] }) } : verdict;
+    return 'args' in verdict ? { ...verdict, mapRow: row => ({ ...row, evidence: [], thread_id: null, dedup_key: '' }) } : verdict;
   },
   // In process a remote caller that may not read private pages reads no pin unless its credential is bound to the brain
   // owner (questions/service.ts requireOwnerCapable, GST-2059); the pins of its granted sources only. This server cannot
