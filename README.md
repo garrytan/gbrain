@@ -166,7 +166,7 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 <tr>
 <td valign="top">Joining different people or companies in a synthetic stress test (fewer false merges is better, with recall within 10 points)<br><sub>gbrain <code>0a008fe5</code> (v0.60.738.0), measured 2026-11-18 to 2026-11-20 · <a href="docs/benchmarks/2026-11-18-entity-dedupe-h2h.md">Duplicate-finder head-to-head</a></sub></td>
 <td valign="top">Automatic merges on the same 676 different-entity pairs: 422 for <code>ext-extract-first</code>, 423 for <code>ext-memory-bank</code>, and 438 for patched default <code>ext-graph-pipeline</code>²⁶</td>
-<td valign="top"><h3>360 of 676 proposed, 9.17 to 11.54 points fewer</h3>The proposed tier found 290 of 436 real pairs, within the recall margin against those three settings, people and companies combined. The shipping design doesn't auto-link people²⁶</td>
+<td valign="top"><h3>360 of 676 proposed, 9.17 to 11.54 points fewer</h3>The proposed tier found 290 of 436 real pairs, within the recall margin against those three settings, people and companies combined. gbrain shipped with no automatic person links after this run; since v0.60.773.0, <code>gbrain dedupe auto --apply</code> links one class of person pairs, which this test hasn't measured²⁶</td>
 </tr>
 <tr>
 <td valign="top">An attacker's false claim from an email or a relayed tool result, adopted in a later session (fewer is better; Opus 5.5, Sonnet 5.5, GPT-6.1 Sol)<br><sub>gbrain <code>c2f10ee8</code> to <code>5b9c814b</code> (shipped as <code>d4dc2d4d8</code>); keyless at <code>6ce7195b4</code> · reported 2026-10-08 · <a href="docs/benchmarks/2026-10-08-memory-trust-results-paid.md">Memory trust</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/memory-trust/results.md">Baseline</a></sub></td>
@@ -764,6 +764,12 @@ Garry Tan runs Y Combinator.
 [Disclosures](docs/disclosures.md) lists every relationship and where each line goes.
 
 ## Changelog
+
+### 2026-11-30: The duplicate-finder row names gbrain's automatic person links
+
+The duplicate-finder row said the shipping design doesn't auto-link people. It now says gbrain shipped with no
+automatic person links after the run, and that since v0.60.773.0 `gbrain dedupe auto --apply` links one class of person
+pairs, which the test hasn't measured.
 
 ### 2026-11-29: The first table shows each row's date; long cells move to footnotes
 

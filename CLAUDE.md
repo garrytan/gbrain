@@ -99,6 +99,10 @@ pull request first. Keep receipts, run configs, lease files, the write-up and re
 they stay in review; gstack also keeps code, config-named files such as `manifest.json` and any file a program names by
 its full path in review wherever they sit. Data elsewhere, such as a new dataset under `eval/data/`, still needs its
 own pattern, landed before the pull request that adds it, because /ship reads the policy from the base branch.
+`records/` is public and skips review, so it holds only synthetic or public data: never a real person's private
+details and never content from a private brain. A results folder dated 2026-11-30 or later keeps its `.ndjson` and
+`.jsonl` files (compressed or not) under `records/`; `test/eval/results-records-placement.test.ts` fails one that sits
+anywhere else.
 
 ### Versions and the changelog
 
@@ -106,7 +110,7 @@ A pull request never edits `VERSION`, the `version` in `package.json` or a relea
 
 Each pull request merges at its own green head. A GitHub ruleset on main requires one check, CI's `merge-gate` job, which runs after every job the merge waits on and fails unless each one succeeded, so a failed, cancelled or skipped job blocks the merge; it doesn't require the branch to be up to date with main. After /ship writes its receipt, run `gstack-ship-queue ready --pr <n> --no-screen` at that head; the merge is then `gstack-ship-queue land --pr <n> --pin <sha> --allow-repo-commands`, which merges that exact commit or nothing. When main has moved past the pull request's merge base, land builds the pin merged onto main's tip in a throwaway worktree and runs the policy's `land.merged_checks` there: `bun run validate` and `bun eval/runner/prereg.ts`, which took 3.4 minutes together in one timed run, and land stops either one at 15 minutes. Run land as a background command or with a timeout of at least 40 minutes, because a land that is killed partway leaves the land lock held, and every other land refuses with `QUEUE_LAND_LOCKED` until the same land command runs again. Land compares the merged tree's `bun.lock` and `package.json` dependencies with those of the checkout it runs from, so run it from a checkout at main's `bun.lock` with `bun install` done. It merges only when both checks pass, so a branch that is behind main doesn't have to merge main and rerun CI before it lands, unless it changes dependencies. It refuses with `QUEUE_LAND_MERGED_CHECKS` when a check fails, `QUEUE_LAND_NOT_CLEAN` on a conflict, or `QUEUE_NOT_READY` when the dependencies differ; then merge main into the branch, fix what the refusal names, and ship and report the new head. The checks are repo commands, so land runs them only with `--allow-repo-commands` and never under `--dry-run`. They don't run the unit suite or the typecheck, so CI, which runs on every push to main, stays the full check of what landed. A results pull request whose counted runs ran from commits on its own branch still merges by hand as a merge commit, so those commits stay in main's history, and it carries a fragment like any other.
 
-Releases are batched: cut one when `changelog.d` on main holds three or more fragments, or once a fragment has waited a day since its pull request merged, whichever comes first, and fold every waiting fragment into it. The agent whose merge brings the count to three cuts it; otherwise the next agent to land a pull request after the day has passed cuts it, or the maintainer does in the daily pass. A release pull request needs no /ship receipt and no `ready` record, because land checks that its head is exactly the release stamp of its merge base.
+Releases are batched: cut one when `changelog.d` on main holds three or more fragments, or once a fragment has waited a day since its pull request merged, whichever comes first, and fold every waiting fragment into it. The agent whose merge brings the count to three cuts it; otherwise the next agent to land a pull request after the day has passed cuts it, or the maintainer does in the daily pass. After a land, `git fetch origin main && bun scripts/release-due.ts` prints `RELEASE_DUE: yes` or `no` with the fragment count and the oldest fragment's wait. A release pull request needs no /ship receipt and no `ready` record, because land checks that its head is exactly the release stamp of its merge base.
 
 1. **Stamp and push the release branch.** From a checkout of this repository, preview with `gstack-release-stamp open --base main --dry-run`, which pushes nothing, then run it with `gh` switched off, so it stops after the push:
 
@@ -244,6 +248,12 @@ Maintain the dated source list in [comparison-systems.md](docs/comparison-system
 When a claim changes, keep the old result identifiable and explain the new evidence. Keep changelog dates, attribution, audit identifiers and unfinished work intact while making their descriptions easier to read.
 
 ## Changelog
+
+### 2026-11-30: Checks for release batching and records/ placement
+
+"Versions and the changelog" names `scripts/release-due.ts`, which says whether a release is due. "Test lanes and CI"
+says `records/` holds no real person's private details or private brain content, and that a test fails a new results
+folder's row files outside `records/`.
 
 ### 2026-11-29: Batched releases and a review exclusion for results folders
 
