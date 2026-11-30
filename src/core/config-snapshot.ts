@@ -222,7 +222,7 @@ export function requestSnapshotRead<T>(engine: object, key: string, load: () => 
  * withReservedConfigWrite, which src/core/policy/authority.ts enters carrying the owner's proof, and
  * copyMigrationConfig enters to copy the rows a brain already holds, unchanged, to its new engine.
  */
-export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'policy.enforcement', 'policy.approval.', 'brain_first.', 'rules.confirmed.'] as const;
+export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'policy.enforcement', 'policy.approval.', 'policy.tool_map', 'brain_first.', 'rules.confirmed.'] as const;
 const reservedWriteScope = new AsyncLocalStorage<true | readonly string[]>();
 
 /** Run fn with reserved writes allowed: every reserved key, or with `only`, just the keys under those prefixes. */
