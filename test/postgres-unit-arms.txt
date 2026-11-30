@@ -608,6 +608,7 @@ test/engine-parity/served-remote-g1-facts-recall.test.ts
 test/engine-parity/served-remote-g1-household-members.test.ts
 test/engine-parity/served-remote-g1-link-notes.test.ts
 test/engine-parity/served-remote-g1-search-probes.test.ts
+test/engine-parity/served-remote-pages-policy.test.ts
 test/engine-parity/served-remote-resolve.test.ts
 test/engine-parity/served-remote-search-reads.test.ts
 test/engine-parity/served-remote-segmented.test.ts
