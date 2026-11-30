@@ -357,20 +357,41 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
 /// Every client, by client id.
 pub(super) fn all_clients(read: &dyn KvRead) -> Result<Vec<ClientRecord>> {
     let mut rows = Vec::new();
+    each_client(read, &mut |r| {
+        rows.push(r);
+        true
+    })?;
+    Ok(rows)
+}
+
+/// Whether some client matches `pred`; the scan stops at the first match.
+pub(super) fn any_client(read: &dyn KvRead, pred: impl Fn(&ClientRecord) -> bool) -> Result<bool> {
+    let mut hit = false;
+    each_client(read, &mut |r| {
+        hit = pred(&r);
+        !hit
+    })?;
+    Ok(hit)
+}
+
+/// Visit every client in key order until `f` returns `false`.
+fn each_client(read: &dyn KvRead, f: &mut dyn FnMut(ClientRecord) -> bool) -> Result<()> {
     let mut bad = None;
-    scan_prefix(read, &prefix(CLIENT), false, &mut |_, v| {
-        match serde_json::from_slice::<ClientRecord>(v) {
-            Ok(r) => rows.push(r),
+    scan_prefix(
+        read,
+        &prefix(CLIENT),
+        false,
+        &mut |_, v| match serde_json::from_slice::<ClientRecord>(v) {
+            Ok(r) => f(r),
             Err(e) => {
                 bad = Some(StoreError::invalid(format!(
                     "unreadable client record: {e}"
                 )));
-                return false;
+                false
             }
-        }
-        true
-    })?;
-    bad.map_or(Ok(rows), Err)
+        },
+    )?;
+    bad.map_or(Ok(()), Err)
 }
 
 /// The ids of the clients that are not deleted: archived authority a restore refuses.
@@ -383,19 +404,20 @@ pub(crate) fn live_client_ids(read: &dyn KvRead) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The shadow seed (`seed.rs`): stores a client's spend columns copied from another engine (`budget_usd_per_day` in
-/// dollars, as the column holds it). `false` when the client id is already stored.
+/// The shadow seed (`seed.rs`): stores a client's spend columns and member binding copied from another engine
+/// (`budget_usd_per_day` in dollars, as the column holds it). `false` when the client id is already stored.
 pub(crate) fn seed_client(
     tx: &mut dyn KvWrite,
     client: (&str, &str, Option<&str>),
     bound_tools: Option<Vec<String>>,
     budget_usd_per_day: Option<f64>,
-    deleted_at: Option<i64>,
+    (deleted_at, member_id): (Option<i64>, Option<String>),
 ) -> Result<bool> {
     let (client_id, client_name, scope) = client;
     if client_id.contains('\0')
         || client_name.contains('\0')
         || scope.is_some_and(|s| s.contains('\0'))
+        || member_id.as_ref().is_some_and(|m| m.contains('\0'))
     {
         return Err(StoreError::new(
             INVALID_ARGUMENT,
@@ -416,6 +438,7 @@ pub(crate) fn seed_client(
     record.bound_tools = bound_tools;
     record.budget = budget_usd_per_day.map(budget_hundredths).transpose()?;
     record.deleted_at = deleted_at;
+    record.member_id = member_id;
     put_json(tx, &client_key(client_id), &record)?;
     Ok(true)
 }

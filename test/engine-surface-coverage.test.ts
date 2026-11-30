@@ -180,6 +180,7 @@ const INTERFACE_METHODS: readonly string[] = [
   'storedTimelineRowsByPageIds',
   // Small write-side reads (src/core/engine-sql/write-misc.ts; pinned by test/write-misc-sql-pin.test.ts)
   'attachSourcePath', 'expireMemoryProposals', 'getWorktreeBinding', 'hasExtractedEvents', 'hasLabelledOnlyMember',
+  'hasNonOwnerAccessHolder',
   'listAccessTokens', 'listActiveAccessMembers', 'listAwaitingMemoryProposals', 'listMemoryProposalRows',
   'listOwnerProposalRows', 'listSharedSkillPackRoots', 'listSynopsisSourceIds',   'purgeMemoryProposals', 'readAdmissionSource', 'readHealthMemoClock', 'readMemoryProposal', 'readOpCheckpointKeys',
   'readPendingProposalSummary', 'readSourceState', 'sharedSkillPackTablePresent',

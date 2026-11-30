@@ -106,7 +106,7 @@ const refuseLinked = (dest: string) => {
   if (link) throw new SkillCheckError('skill_activate_conflict', dest + ' is a symlink (often a skill another tool installed); gbrain does not read or replace it.', 'Save the draft under another name (change name: in its SKILL.md).');
 };
 const liveReal = (dest: string) => existsSync(dest) ? realpathSync(dest) : dest;
-const liveHashOf = (dest: string) => existsSync(dest) ? versionHash(skillInventory(realpathSync(dest)).files) : null;
+const liveHashOf = (dest: string) => existsSync(dest) ? versionHash(skillInventory(realpathSync(dest), { live: true }).files) : null;
 const versionsAt = (name: string, dest: string) => readVersions(name, process.env).filter(e => e.dir === liveReal(dest));
 
 /** Keep the version gbrain just wrote and log the save; neither failure undoes the write, so each comes back as a note. */
@@ -179,8 +179,8 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       if (!NAME_RE.test(name)) throw badName(name);
       const dest = join(sd.dir, name);
       refuseLinked(dest);
-      const before = existsSync(dest) ? skillInventory(realpathSync(dest)).contents : new Map<string, Buffer>();
-      const after = skillInventory(draft).contents;
+      const before = existsSync(dest) ? skillInventory(realpathSync(dest), { live: true }).contents : new Map<string, Buffer>();
+      const after = skillInventory(draft, { live: true }).contents;
       const files = [...new Set([...before.keys(), ...after.keys()])].filter(p => !isOptimizerPath(p)).sort().flatMap(p => {
         const a = before.get(p)?.toString('utf8') ?? '', b = after.get(p)?.toString('utf8') ?? '';
         if (before.has(p) && after.has(p) && a === b) return [];
@@ -202,8 +202,8 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       refuseLinked(dest);
       if (!existsSync(join(dest, 'SKILL.md'))) throw new SkillCheckError('skill_version_not_found', 'No live skill named ' + name + ' in ' + sd.dir + '.', 'Pass the folder that holds it with --skills-dir, or start a new skill with gbrain skills draft ' + name + '.');
       const draft = join(draftsRoot(process.env), name);
-      const liveHash = versionHash(skillInventory(dest).files);
-      const activated = existsSync(draft) && versionHash(skillInventory(draft).files) === liveHash;
+      const liveHash = versionHash(skillInventory(dest, { live: true }).files);
+      const activated = existsSync(draft) && versionHash(skillInventory(draft, { live: true }).files) === liveHash;
       if (existsSync(draft) && !activated) throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + ' and differs from the live skill.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft);
       mkdirSync(dirname(draft), { recursive: true, mode: 0o700 });
       if (!activated) try { mkdirSync(draft, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + '.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft); throw e; }
@@ -231,7 +231,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
     if (target.inventory_sha256 === live) throw new SkillCheckError('skill_version_not_found', 'Version ' + short(live) + ' of ' + name + ' is already live.', 'Pick another version from gbrain skills versions ' + name + '.');
     const files = versionFiles(name, target, process.env);
     if (handEdit) snapshotSkill(name, realpathSync(dest), 'hand-edit', process.env);
-    const prev = existsSync(dest) ? skillInventory(realpathSync(dest)).files.find(f => f.path === 'SKILL.md')?.sha256 ?? null : null;
+    const prev = existsSync(dest) ? skillInventory(realpathSync(dest), { live: true }).files.find(f => f.path === 'SKILL.md')?.sha256 ?? null : null;
     const placed = placeSkill(name, sd.dir, files, target.inventory_sha256, { expectLive: live, lock: n => lockSkill(n, process.env) });
     const w = afterWrite(name, placed.dest, sd, 'gbrain-undo', { prev_skill_md_sha256: prev, ...(live ? { restored_from: live } : {}) });
     out({ schema_version: 1, name, live_dir: placed.dest, restored: target.inventory_sha256, restored_from: live, recorded: w.recorded, cursor: w.cursor, notes: w.notes }, json, 'Restored ' + name + ' to version ' + short(target.inventory_sha256) + ' at ' + placed.dest + (live ? ' (was ' + short(live) + ')' : '') + w.notes.map(n => '\nnote: ' + n).join(''));

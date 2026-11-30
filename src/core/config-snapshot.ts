@@ -134,6 +134,12 @@ export function openRequestConfigSnapshot(engine: BulkConfigReader, seed?: Recor
   };
 }
 
+/** Run `fn` reading config live and leave the request's snapshot as it was: a read that must see the current value. */
+export async function withLiveConfigReads<T>(fn: () => Promise<T>): Promise<T> {
+  const store = requestSnapshot.getStore();
+  return store ? requestSnapshot.run({ held: store.held, live: true }, fn) : fn();
+}
+
 /** Run `fn` reading config live (a write operation inside a request); the request's snapshot is retaken after it. */
 export async function withoutRequestConfigSnapshot<T>(fn: () => Promise<T>): Promise<T> {
   const store = requestSnapshot.getStore();
