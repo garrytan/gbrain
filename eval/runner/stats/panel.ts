@@ -168,6 +168,7 @@ export interface PanelCheck {
  * voter whose failed votes pass that share.
  */
 export function panelJudgeCheck(input: { judge: string; exclude?: 'family' | 'model'; voters: readonly PanelMember[]; labels: readonly PanelLabel[]; verdicts: ReadonlyMap<string, string>; classes: readonly string[]; minPerClass: number }): PanelCheck {
+  if (!Number.isInteger(input.minPerClass) || input.minPerClass < 1) throw new Error(`panelJudgeCheck needs the plan's minPerClass as a whole number of at least 1, got ${input.minPerClass}`);
   const failed = Object.fromEntries(input.voters.map(m => [m.model, input.labels.filter(l => l.votes.find(v => v.model === m.model)?.label == null).length]));
   const decided = input.labels.filter(l => l.label !== CANT_TELL);
   const counted = decided.filter(l => input.verdicts.has(l.id));

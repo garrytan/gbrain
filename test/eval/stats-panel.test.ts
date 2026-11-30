@@ -172,6 +172,14 @@ describe('labelling and the judge check', () => {
     expect(panelJudgeCheck({ judge: 'gemini:gemini-4-neon', voters: neon.voters, labels: neon.labels, verdicts, classes: task.labels, minPerClass: 10 }).passes).toBe(false);
   });
 
+  test('the plan must state a per-class minimum of at least 1', async () => {
+    const out = await labelWithPanel({ judge: 'gpt-6-astra', task, items: items(120), voter: async (_m, p) => reply(truth(`i${/Q(\d+)\?/.exec(p)![1]}`)), seed: 3 });
+    const verdicts = new Map(items(120).map(i => [i.id, truth(i.id)]));
+    for (const minPerClass of [0, -1, 0.5, Number.NaN]) {
+      expect(() => panelJudgeCheck({ judge: 'gpt-6-astra', voters: out.voters, labels: out.labels, verdicts, classes: task.labels, minPerClass })).toThrow(/minPerClass/);
+    }
+  });
+
   test('a voter failing more than 1% of its votes refuses the check', async () => {
     let calls = 0;
     const c = await run(120, truth, async (m, p) => {
