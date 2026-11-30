@@ -142,9 +142,12 @@ function narrowSources(opts: Raw, grant: Grant): Raw | null {
   return grant.size > 0 ? { ...rest, sourceIds: [...grant] } : null;
 }
 
-/** A source list (a list field the member reads as "these sources") narrowed to the grant; a missing list is the grant. */
+/**
+ * A source list (a list field the member reads as "these sources") narrowed to the grant, each source once; a missing
+ * list is the grant.
+ */
 function narrowList(given: unknown, grant: Grant): string[] {
-  return Array.isArray(given) ? strings(given).filter(id => grant.has(id)) : [...grant];
+  return Array.isArray(given) ? [...new Set(strings(given).filter(id => grant.has(id)))] : [...grant];
 }
 
 /**
@@ -187,18 +190,19 @@ const PAIR_BATCH = 1024;
 const BATCH_BYTES = 1 << 20;
 
 /**
- * The slugs among `slugs` with a page row in one of `sources`, read a batch of pairs at a time (at most PAIR_BATCH pairs
- * and BATCH_BYTES slug bytes); a found slug is not read again, and a cancelled call stops before its next batch.
+ * The slugs among `slugs` with a page in one of `sources` that the caller may read, read a batch of pairs at a time (at
+ * most PAIR_BATCH pairs and BATCH_BYTES slug bytes); a found slug is not read again, and a cancelled call stops before
+ * its next batch.
  */
-async function slugsWithPages(engine: BrainEngine, sources: readonly string[], slugs: readonly string[]): Promise<Set<string>> {
+async function readableSlugs(engine: BrainEngine, sources: readonly string[], slugs: readonly string[]): Promise<Set<string>> {
   const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
   const found = new Set<string>();
   let batch: Ref[] = [];
   let bytes = 0;
   const flush = async () => {
     throwIfRequestAborted();
-    const { known } = await remotePageAccess(engine, batch);
-    for (const r of batch) if (known.has(refKey(r))) found.add(r.slug);
+    const { readable } = await remotePageAccess(engine, batch);
+    for (const r of batch) if (readable.has(refKey(r))) found.add(r.slug);
     batch = [];
     bytes = 0;
   };
@@ -216,12 +220,31 @@ async function slugsWithPages(engine: BrainEngine, sources: readonly string[], s
   return found;
 }
 
-/** The keys (`refKey`) of the refs among `refs` in a granted source that name a page the caller may read. */
+/**
+ * The keys (`refKey`) of the refs among `refs` in a granted source that name a page the caller may read, read a batch
+ * at a time (at most PAIR_BATCH refs and BATCH_BYTES slug bytes); a cancelled call stops before its next batch.
+ */
 async function readableRefKeys(engine: BrainEngine, grant: Grant, refs: readonly Ref[]): Promise<Set<string>> {
-  const granted = refs.filter(r => grant.has(r.source_id));
-  if (granted.length === 0) return new Set();
+  const readable = new Set<string>();
+  const granted = refs.filter(r => grant.has(r.source_id)).map(r => ({ source_id: r.source_id, slug: r.slug }));
+  if (granted.length === 0) return readable;
   const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
-  return (await remotePageAccess(engine, granted.map(r => ({ source_id: r.source_id, slug: r.slug })))).readable;
+  let batch: Ref[] = [];
+  let bytes = 0;
+  const flush = async () => {
+    throwIfRequestAborted();
+    for (const key of (await remotePageAccess(engine, batch)).readable) readable.add(key);
+    batch = [];
+    bytes = 0;
+  };
+  for (const ref of granted) {
+    const size = Buffer.byteLength(ref.slug, 'utf8');
+    if (batch.length > 0 && (bytes + size > BATCH_BYTES || batch.length >= PAIR_BATCH)) await flush();
+    batch.push(ref);
+    bytes += size;
+  }
+  await flush();
+  return readable;
 }
 
 /** The page ids among `given` that name a page the caller may read in a granted source, in their order. */
@@ -566,8 +589,13 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   listNameVariantCardCandidates: (_e, grant, [sourceId, q, opts, ...rest], { floor }) =>
     typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, q, privateOff(opts, floor), ...rest) : empty([]),
   // A backlinks target's source (ops/backlinks-paged.ts targetSource): only granted sources whose page the caller may read.
+  // A slug longer than any page slug is refused before any read; each granted source is checked once, so the check
+  // reads at most MAX_CLAIM_SOURCES (member-claim.ts) refs of at most MAX_SLUG_BYTES each, in bounded batches (readableRefKeys).
   listReferrerTargetSources: async (engine, grant, [slug, sources, ...rest]) => {
     if (typeof slug !== 'string') return empty([]);
+    if (Buffer.byteLength(slug, 'utf8') > MAX_SLUG_BYTES) {
+      throw refusedForm('listReferrerTargetSources', 'The backlinks target check', 'slug_too_long', `the slug is longer than ${MAX_SLUG_BYTES} bytes`);
+    }
     const refs = narrowList(sources, grant).map(source_id => ({ source_id, slug }));
     const readable = await readableRefKeys(engine, grant, refs);
     const kept = refs.filter(r => readable.has(refKey(r))).map(r => r.source_id);
@@ -577,8 +605,9 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // writer, and ops/admin.ts remoteReasons then quotes every replaced_because (stricter than in process, never wider).
   listVersionReasonWriters: () => empty([]),
   // get_page's fuzzy candidates drop the slugs named here (ops/pages.ts dropPrivateSlugs). The scope is narrowed to the
-  // grant, and a slug with no page row there is named too, so a slug of another source and a missing slug answer alike
-  // (fail closed: the caller drops both); a scope with no granted source names every slug.
+  // grant, and a slug with no page there that the caller may read is named too, so a slug of another source, a missing
+  // slug and a private page in the trash answer alike (fail closed: the caller drops them all); a scope with no granted
+  // source names every slug.
   // In process the list is get_page's few fuzzy candidates; a longer list or a longer slug is refused before any read,
   // and the (source, slug) pairs are checked a bounded batch at a time, so a wide grant never makes the owner build
   // every pair at once.
@@ -597,9 +626,9 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
       throw refusedForm('readPrivateOnlySlugs', 'The private-slug probe', 'probe_too_large', `its source and slug pairs pass ${MAX_PROBE_BYTES} bytes`);
     }
     return { args: [list, s, ...rest], mapAnswer: async (hidden: unknown) => {
-      const known = await slugsWithPages(engine, sources, list);
+      const readable = await readableSlugs(engine, sources, list);
       const named = new Set(strings(hidden));
-      for (const slug of list) if (!known.has(slug)) named.add(slug);
+      for (const slug of list) if (!readable.has(slug)) named.add(slug);
       return list.filter(slug => named.has(slug)).filter((slug, i, all) => all.indexOf(slug) === i);
     } };
   },

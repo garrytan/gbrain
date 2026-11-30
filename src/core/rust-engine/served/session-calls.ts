@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
 import { withMemberClaim, type MemberClaim } from '../../member-claim.ts';
+import { withRequestSignal } from '../../request-signal.ts';
 import { decodeError, decodeValue, encodeValue, type Wire } from '../owner-ipc/codec.ts';
 import { OWNER_IPC_ROUTES, ownerCallTimeout, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
@@ -80,6 +81,8 @@ export function sessionCalls(ctx: SessionCallsContext) {
   // client that runs a transaction again past it starts fresh, so no client can stay the oldest writer by never stopping.
   const reruns = new Map<string, { state: TransactionRerun; losses: number }>();
   const callbacks = new Map<number, { resolve(v: unknown): void; reject(e: unknown): void; timer: ReturnType<typeof setTimeout>; call: ServedCall }>();
+  /** The abort controller of each call running in a transaction the client holds: a cancel frame, the call's deadline and the connection's close abort it. */
+  const txnCalls = new Map<number, AbortController>();
   let nextCallback = 1;
   const caps = { has: (c: string) => ctx.caps().has(c) };
 
@@ -186,15 +189,28 @@ export function sessionCalls(ctx: SessionCallsContext) {
     const invoke = () => runAsOwnerClientCall(() => (method as (...a: unknown[]) => Promise<unknown>).apply(self, decoded as unknown[]));
     const call = () => withMemberClaim(frameOpts.claim ?? null, () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
     const run = inScope ? () => inScope(call) : call;
+    // The call runs under its own request signal, as an ordinary call does (owner-ipc/server.ts), so work that checks it
+    // (throwIfRequestAborted) stops on a cancel frame, at the call's deadline, and when the connection closes.
+    const controller = new AbortController();
+    txnCalls.set(id, controller);
+    const ms = frameOpts.deadlineAt === undefined ? undefined : Math.max(0, frameOpts.deadlineAt - Date.now());
+    const deadline = ms === undefined ? undefined : setTimeout(() => controller.abort(ownerCallTimeout(member, ms, 'sent')), ms);
+    deadline?.unref?.();
     try {
-      const value = await (remote ? withRemoteCaller(true, run) : run());
+      const value = await withRequestSignal(controller.signal, () => (remote ? withRemoteCaller(true, run) : run()));
       writeFrame({ t: 'result', id, ok: true, value: encodeValue(value) }, member);
     } catch (error) {
       // A call the store refused `write_conflict` makes the client run the transaction again: keep the key for that rerun.
       if (open.rerun && noteLostConflict(open.rerun.state, error)) open.rerun.lostInCall = true;
       writeFrame({ t: 'result', id, ok: false, error: encodeErr(error) }, member);
+    } finally {
+      clearTimeout(deadline);
+      txnCalls.delete(id);
     }
   };
+
+  /** A cancel frame for a call running in a transaction the client holds: its request signal aborts. */
+  const cancelInTransaction = (id: number) => txnCalls.get(id)?.abort(new DOMException('The caller cancelled the call.', 'AbortError'));
 
   const onTxnFrame = (frame: Record<string, unknown>) => {
     const id = Number(frame.id);
@@ -296,8 +312,9 @@ export function sessionCalls(ctx: SessionCallsContext) {
     for (const [cb, pending] of callbacks) { clearTimeout(pending.timer); callbacks.delete(cb); pending.reject(servedCallbackTimeout(pending.call.member, 0)); }
     // A transaction the client held rolls back with its connection.
     for (const open of txns.values()) open.end?.rollback(servedTransactionDeadline(0));
+    for (const controller of txnCalls.values()) controller.abort(servedTransactionDeadline(0));
     reruns.clear();
   };
 
-  return { rebuildFunction, onCallbackResult, runInTransaction, onTxnFrame, closeCalls };
+  return { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, onTxnFrame, closeCalls };
 }

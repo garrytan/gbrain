@@ -435,7 +435,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   };
 
   // Returning callbacks and transactions over the wire (session-calls.ts).
-  const { rebuildFunction, onCallbackResult, runInTransaction, onTxnFrame, closeCalls } = sessionCalls({
+  const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, onTxnFrame, closeCalls } = sessionCalls({
     side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential,
     afterCommit: position => replica.afterCommit(position),
   });
@@ -463,6 +463,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         const id = Number(frame.id);
         preparing.get(id)?.abort();
         side.cancel(calls, id);
+        cancelInTransaction(id);
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
