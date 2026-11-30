@@ -3,8 +3,9 @@
  * reads that are not one snapshot: the source's alias rows, then which of their slugs are live pages. It reads the alias
  * rows again to catch a rename between them.
  *
- * Protects: when one target's alias keeps moving during every re-read, preparation refuses as raced (the caller retries)
- * and leaves the page's links alone. A second target whose alias never moved keeps its link to the canonical page.
+ * Protects: when one target's alias keeps moving during every re-read, preparation refuses as raced (the caller must
+ * retry the write) and leaves the page's links alone. A second target whose alias never moved keeps its link to the
+ * canonical page.
  * Fails when: the moving alias makes preparation drop every alias, so the stable alias's target links as written (a
  * slug no page holds) and the replacement deletes the existing edge to its canonical page while reporting errors: 0.
  * Seams: listSlugAliases on the preparing engine answers the moving alias's canonical slug in turn; PGLite.
