@@ -187,8 +187,8 @@ describe('the transcript jobs end to end (repo-less PGLite)', () => {
     }
   });
 
-  test('the save-it-once command takes the context as data on stdin, never inside a shell argument', () => {
-    expect(CORE_COMMAND.repasted_context).toBe('gbrain capture --stdin < <file holding the context>');
-    expect(CORE_COMMAND.repasted_context).not.toMatch(/"/);
+  test('the repasted_context command only reads: it never writes the paste or puts it in a shell argument', () => {
+    expect(CORE_COMMAND.repasted_context).toBe('gbrain get <a page from the brief>');
+    expect(CORE_COMMAND.repasted_context).not.toMatch(/"|--|capture|remember/);
   });
 });
