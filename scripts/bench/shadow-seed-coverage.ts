@@ -37,7 +37,7 @@ import { Reconciler } from '../../src/shadow/reconcile.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState, shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
 import { coverageFromStatus, type Coverage } from './shadow-seed-coverage-gate.ts';
-import { claimRunOwner, createOwnedDir, ownedDirAt, refusalOf, removeOwnedDir, resolveWorkDir, workersOfHome, writeTrace, type OwnedDir } from './shadow-seed-run-dir.ts';
+import { claimRunOwner, createOwnedDir, ownedDirAt, refusalOf, removeOwnedDir, resolveWorkDir, scanWorkersOfHome, writeTrace, type OwnedDir } from './shadow-seed-run-dir.ts';
 import { fixtureDbName, urlForDatabase } from './shadow-seed-synthetic-fixture.ts';
 
 const BENCH_VERSION = 1;
@@ -254,7 +254,7 @@ function startWriter(first: BrainEngine, targets: Targets, ratePerS: number, see
 // ---------------------------------------------------------------------------------------------------------------------
 // The run: a copy of the fixture database, a home with a config, and the cleanup list.
 
-interface Run { a: Args; cleanups: Array<() => Promise<void>>; retained: Retained[]; stage: Stage }
+interface Run { a: Args; cleanups: Array<() => Promise<void>>; retained: Retained[]; stage: Stage; uncheckedOtherUser?: number }
 
 async function createRunDatabase(r: Run): Promise<{ url: string; name: string }> {
   const fixture = fixtureDbName(r.a.profile, r.a.seed);
@@ -378,8 +378,12 @@ function resumeHome(r: Run, home: string, url: string): { home: string; config: 
   home = real;
   // The owner lock is the bench parent's: it dies with the parent while a seed child it started goes on. A home that a
   // live process still works on is that run's, whoever holds the lock, so it is refused before any cleanup is registered.
-  const worker = workersOfHome(home)[0];
+  const scan = scanWorkersOfHome(home);
+  const worker = scan.workers[0];
   if (worker !== undefined) throw Object.assign(new Error(`a process (pid ${worker}) that is, or may be, of the run that owns ${home} is still running; nothing was changed or removed`), { code: 'run_busy', ownerPid: worker });
+  // Processes of other users whose environment cannot be read are skipped; the count is reported, not hidden.
+  r.uncheckedOtherUser = scan.skippedOtherUid;
+  if (scan.skippedOtherUid > 0) log(`${scan.skippedOtherUid} processes of other users were not checked (their environment cannot be read, so they cannot be workers of this home)`);
   r.cleanups.push(cleanupOwnedDir(r, owned!, 'home, store and shadow files, kept by --keep'));
   const config: EngineConfig = { engine: 'postgres', database_url: url };
   process.env.GBRAIN_HOME = home;
@@ -590,7 +594,7 @@ async function runCoverage(r: Run): Promise<Record<string, unknown>> {
     pass_errors_by_code: passes.reduce<Record<string, number>>((acc, p) => { if (p.error) { const c = `${p.kind}:${safePass(null, p).error?.split(' ')[0] ?? 'unknown'}`; acc[c] = (acc[c] ?? 0) + 1; } return acc; }, {}),
     repair_retries: Math.max(0, passes.filter(p => p.kind === 'full').length - 1) + passes.filter(p => p.error).length, pass_records: passes.slice(0, 60).map(passSummary),
     reconcile_relation_marks: marks.slice(0, 200),
-    resume_from: resumeFrom, vacuum: vacuumReport, vacuum_at_seed_end: vacuumAtSeedEnd,
+    resume_from: resumeFrom, ...(r.uncheckedOtherUser === undefined ? {} : { resume_unchecked_other_user_processes: r.uncheckedOtherUser }), vacuum: vacuumReport, vacuum_at_seed_end: vacuumAtSeedEnd,
     retained: r.retained,
   };
 }
@@ -681,6 +685,7 @@ async function main(): Promise<number> {
     try { await Promise.race([fn(), sleep(90_000).then(() => { throw new Error('cleanup_timeout'); })]); } catch (e) { r.retained.push({ kind: 'cleanup_step', name: 'unfinished', note: safeCause(e) }); }
   }
   result.retained = r.retained;
+  if (r.uncheckedOtherUser !== undefined && result.resume_unchecked_other_user_processes === undefined) result.resume_unchecked_other_user_processes = r.uncheckedOtherUser;
   const text = `${JSON.stringify(result)}\n`;
   if (a.out) writeFileSync(a.out, text);
   process.stdout.write(text);

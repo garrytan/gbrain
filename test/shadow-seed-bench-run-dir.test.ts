@@ -14,7 +14,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claimRunDir, createOwnedDir, removeOwnedDir, resolveWorkDir, workersOfHome, writeTrace } from '../scripts/bench/shadow-seed-run-dir.ts';
+import { claimRunDir, createOwnedDir, removeOwnedDir, resolveWorkDir, scanWorkersOfHome, workersOfHome, writeTrace } from '../scripts/bench/shadow-seed-run-dir.ts';
 import { takeLifecycleLock } from '../src/shadow/lifecycle-lock.ts';
 
 // The resume's live-worker check reads /proc, which only Linux has.
@@ -167,7 +167,7 @@ describe('workersOfHome scans a /proc it can trust', () => {
   const HOME = '@home';
 
   /** A fake /proc: one dir per pid, each with a stat file (so the process exists) and an environ naming `GBRAIN_HOME`. */
-  function fakeProc(procs: Array<{ pid: number; home?: string; environ?: 'unreadable'; stat?: boolean | string }>): { proc: string; home: string } {
+  function fakeProc(procs: Array<{ pid: number; home?: string; environ?: 'unreadable'; stat?: boolean | string; uid?: number | 'unreadable' }>): { proc: string; home: string } {
     const root = workDir();
     const home = join(root, 'cov-fake-abc123');
     mkdirSync(home, { recursive: true });
@@ -177,6 +177,8 @@ describe('workersOfHome scans a /proc it can trust', () => {
       const d = join(proc, String(p.pid));
       mkdirSync(d);
       if (p.stat !== false) writeFileSync(join(d, 'stat'), typeof p.stat === 'string' ? p.stat : `${p.pid} (x) S 1\n`);
+      // The process's own uid, as /proc/<pid>/status has it (real, effective, saved, fs). 'unreadable' leaves no status file.
+      if (p.uid !== undefined && p.uid !== 'unreadable') writeFileSync(join(d, 'status'), `Name:\tx\nUid:\t${p.uid}\t${p.uid}\t${p.uid}\t${p.uid}\nGid:\t0\t0\t0\t0\n`);
       // A directory in place of the file makes the read fail with EISDIR for any user, root included.
       if (p.environ === 'unreadable') mkdirSync(join(d, 'environ'));
       else if (p.home !== undefined) writeFileSync(join(d, 'environ'), `PATH=/bin\0GBRAIN_HOME=${p.home === HOME ? home : p.home}\0`);
@@ -203,6 +205,52 @@ describe('workersOfHome scans a /proc it can trust', () => {
       { pid: 300, environ: 'unreadable', stat: '300 (bun) S 1 300 300 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1\n' },
     ]);
     expect(workersOfHome(home, proc, opts)).toEqual([300]);
+  });
+
+  describe('an unreadable environment of a live process, by the uid of the process', () => {
+    const mine = process.getuid!();
+    const other = mine + 4242;
+    const unreadable = (pid: number, uid?: number | 'unreadable') => ({ pid, environ: 'unreadable' as const, uid });
+
+    test('a process of the scanner\'s own uid is busy', () => {
+      const { proc, home } = fakeProc([unreadable(300, mine)]);
+      expect(scanWorkersOfHome(home, proc, opts)).toEqual({ workers: [300], skippedOtherUid: 0 });
+    });
+
+    test('a process of the home owner\'s uid is busy even when the scanner is another user', () => {
+      // The home is owned by this test's user; a process of that uid is the same case seen from another scanner, so the scanner's uid is not the only one that counts.
+      const { proc, home } = fakeProc([unreadable(300, mine)]);
+      expect(scanWorkersOfHome(home, proc, { ...opts, uid: other }).workers).toEqual([300]);
+    });
+
+    test('a process of another uid is skipped and counted, and does not block', () => {
+      const { proc, home } = fakeProc([unreadable(300, other), unreadable(301, other)]);
+      expect(scanWorkersOfHome(home, proc, opts)).toEqual({ workers: [], skippedOtherUid: 2 });
+      expect(workersOfHome(home, proc, opts)).toEqual([]);
+    });
+
+    test('the effective uid counts too: a process whose real uid is another but whose effective uid is the scanner\'s is busy', () => {
+      const { proc, home } = fakeProc([{ pid: 300, environ: 'unreadable', uid: other }]);
+      writeFileSync(join(proc, '300', 'status'), `Name:\tx\nUid:\t${other}\t${mine}\t${other}\t${mine}\n`);
+      expect(scanWorkersOfHome(home, proc, opts)).toEqual({ workers: [300], skippedOtherUid: 0 });
+    });
+
+    test('a uid that cannot be read at all is busy, never skipped', () => {
+      const { proc, home } = fakeProc([unreadable(300, 'unreadable'), unreadable(301, 'unreadable')]);
+      // No status file and a stat of the directory that fails: a directory that is not the process's own cannot tell either.
+      const out = scanWorkersOfHome(home, proc, { ...opts, statUid: () => { throw new Error('EACCES'); } });
+      expect({ workers: out.workers.sort(), skippedOtherUid: out.skippedOtherUid }).toEqual({ workers: [300, 301], skippedOtherUid: 0 });
+    });
+
+    test('with no status file, the owner of the process directory is the uid', () => {
+      const { proc, home } = fakeProc([unreadable(300, 'unreadable'), unreadable(301, 'unreadable')]);
+      expect(scanWorkersOfHome(home, proc, { ...opts, statUid: p => (p.endsWith('/300') ? mine : other) })).toEqual({ workers: [300], skippedOtherUid: 1 });
+    });
+
+    test('a confirmed worker is still listed before an unreadable one, and other-user processes beside it are only counted', () => {
+      const { proc, home } = fakeProc([unreadable(100, mine), { pid: 200, home: HOME }, unreadable(150, other)]);
+      expect(scanWorkersOfHome(home, proc, opts)).toEqual({ workers: [200, 100], skippedOtherUid: 1 });
+    });
   });
 
   test('a readable environment that names another home is not a worker', () => {

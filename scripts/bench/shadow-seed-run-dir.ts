@@ -2,7 +2,7 @@
  * The run directory of one bench variant (scripts/bench/shadow-seed-synthetic.ts): `<work-dir>/<run-id>-<variant>`,
  * holding the Rust store and the shadow directory.
  */
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { takeLifecycleLock } from '../../src/shadow/lifecycle-lock.ts';
 
@@ -47,6 +47,9 @@ function hasNoEnvironment(stat: string): boolean {
   return fields[0] === 'Z' || fields[0] === 'X' || (Number.isInteger(flags) && (flags & 0x200000) !== 0);
 }
 
+/** `platform`, `selfPid`, `uid` (the scanner's) and `statUid` (the owner uid of a /proc path) are for tests. */
+export interface ScanOptions { platform?: string; selfPid?: number; uid?: number; statUid?: (path: string) => number }
+
 /**
  * Pids of other live processes that are, or may be, workers of the run that made `home`: processes whose environment names
  * `home` as GBRAIN_HOME (the seed, start and follow children of the run that made it: `runCli` sets it for each, spelled as
@@ -57,31 +60,49 @@ function hasNoEnvironment(stat: string): boolean {
  * so a process whose spelled home ends in it, through a link that was retargeted since, is that run's worker and not an unrelated one. (A fresh run
  * exports the real path of its home, so only a worker started by an older build, through a link, can still be told apart this way.)
  * A process whose environment cannot be read while it still exists (its stat file reads, or cannot be told to be gone, and it is not a kernel thread or a zombie) is
- * listed too: it may be a worker, so the destructive steps that follow a clean scan must not run. A process that has exited (its directory or its stat file is gone) is skipped.
+ * listed too: it may be a worker, so the destructive steps that follow a clean scan must not run. That holds for a process of the scanner's own uid or of the
+ * home directory's owner uid, whether its real or its effective uid (`Uid:` of `/proc/<pid>/status`, else the owner of `/proc/<pid>`), and for one whose uid cannot be read. A process of any other uid whose
+ * environment cannot be read (the kernel does not let a user read another user's) cannot be a worker of a run this user or the home's owner made, so it is skipped and
+ * counted in `skippedOtherUid`, for the resume output to say that those processes were not checked. A process that has exited (its directory or its stat file is gone) is skipped.
  * The scan must be complete to count as clean. Anything that makes it incomplete is a `resume_needs_proc` refusal, never an empty list: a host that is not Linux,
  * a /proc that cannot be listed, and a /proc that does not list the scanner's own pid (an unmounted or empty /proc). The workers cannot be listed then,
  * so a resume is never adopted blind. `opts` is for tests: the platform and the scanner's own pid.
  */
-export function workersOfHome(home: string, proc = '/proc', opts: { platform?: string; selfPid?: number } = {}): number[] {
+export function scanWorkersOfHome(home: string, proc = '/proc', opts: ScanOptions = {}): { workers: number[]; skippedOtherUid: number } {
   const platform = opts.platform ?? process.platform;
   const self = opts.selfPid ?? process.pid;
   const needsProc = (why: string, cause?: unknown): never => { throw Object.assign(new Error(`the live processes of this host cannot be listed (${why}), so a resume cannot tell whether the run that owns the home is still running; nothing was changed or removed`), { code: 'resume_needs_proc', cause }); };
   if (platform !== 'linux') needsProc('this host is not Linux');
   const want = realpathSync(home);
   const wantName = basename(want);
+  const myUid = opts.uid ?? process.getuid?.() ?? -1;
+  const homeUid = statSync(want).uid;
+  const statUid = opts.statUid ?? ((path: string): number => statSync(path).uid);
+  let skippedOtherUid = 0;
   let names: string[] = [];
   try { names = readdirSync(proc); } catch (e) { needsProc('no readable /proc', e); }
   // A /proc that is not mounted, or is empty, lists no processes; the scanner itself is always one.
   if (!names.includes(String(self))) needsProc('/proc does not list this process');
   const out: number[] = [];
   const unknown: number[] = [];
+  // True when the process may be a worker of this home: its uid is the scanner's or the home owner's, or cannot be read.
+  const mayBeOurs = (pid: string): boolean => {
+    let uids: number[] | null = null;
+    try {
+      const line = readFileSync(`${proc}/${pid}/status`, 'latin1').split('\n').find(l => l.startsWith('Uid:'));
+      const f = line?.slice(4).trim().split(/\s+/).slice(0, 2).map(Number);
+      if (f && f.length === 2 && f.every(n => Number.isInteger(n) && n >= 0)) uids = f;
+    } catch { /* fall back to the owner of the process directory */ }
+    if (!uids) { try { uids = [statUid(`${proc}/${pid}`)]; } catch { return true; } }
+    return uids.some(u => u === myUid || u === homeUid);
+  };
   const gone = (e: unknown): boolean => ['ENOENT', 'ESRCH'].includes((e as NodeJS.ErrnoException)?.code ?? '');
   for (const name of names) {
     if (!/^\d+$/.test(name) || Number(name) === self) continue;
     let environ: string;
     try { environ = readFileSync(`${proc}/${name}/environ`, 'latin1'); } catch {
       // Not readable: the process is only skipped when it is shown to be gone, or to have no environment at all. Not allowed to read it (another user's process) is not gone.
-      try { if (!hasNoEnvironment(readFileSync(`${proc}/${name}/stat`, 'latin1'))) unknown.push(Number(name)); } catch (e) { if (!gone(e)) unknown.push(Number(name)); }
+      try { if (!hasNoEnvironment(readFileSync(`${proc}/${name}/stat`, 'latin1'))) { if (mayBeOurs(name)) unknown.push(Number(name)); else skippedOtherUid++; } } catch (e) { if (!gone(e)) unknown.push(Number(name)); }
       continue;
     }
     const value = environ.split('\0').find(e => e.startsWith('GBRAIN_HOME='))?.slice('GBRAIN_HOME='.length);
@@ -93,8 +114,11 @@ export function workersOfHome(home: string, proc = '/proc', opts: { platform?: s
     // A home that cannot be resolved (its link was removed or is being replaced) may still be this one: busy, unless the process has exited since.
     try { const real = realpathSync(at); if (real === want || basename(real) === wantName || basename(at) === wantName) out.push(Number(name)); } catch { if (existsSync(`${proc}/${name}`)) out.push(Number(name)); }
   }
-  return [...out, ...unknown];
+  return { workers: [...out, ...unknown], skippedOtherUid };
 }
+
+/** The pids of `scanWorkersOfHome`, for a caller that does not report the processes it could not check. */
+export function workersOfHome(home: string, proc = '/proc', opts: ScanOptions = {}): number[] { return scanWorkersOfHome(home, proc, opts).workers; }
 
 export interface Refusal { code: 'run_dir_exists' | 'run_busy' | 'resume_home_not_in_work_dir' | 'resume_home_not_bound' | 'resume_needs_proc'; run_id: string; owner_pid: number | null; effects: 'none'; fix: string }
 
