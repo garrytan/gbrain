@@ -126,8 +126,8 @@ write handle chain in `lib.rs` `write_chain`): `K` chunk records mark the chunk;
 the record stored before the statement's first write of the key; `M page_search_timeline/<id>`, `b 0x05 page_id` and
 `E page_id ...` mark the page. Other keys mark nothing. The flush at the end of each OCC attempt or bound statement
 resolves the touched set and stages each touched document's postings through the inner handle
-(`keyword/index.rs` `stage_chunk`, `stage_page`; pending records below). The wrapper forwards `allocate`, `raise_counter`, `add_i64` and
-`counter_below`, and so must every wrapper inside it.
+(`keyword/index.rs` `stage_chunk`, `stage_page`; pending records below). The wrapper forwards `allocate`, `raise_counter`, `add_i64`, `add_u64_be`,
+`add_i64_or_remove` and `counter_below`, and so must every wrapper inside it.
 
 The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
 
@@ -151,7 +151,10 @@ rewrote one leaf per key before the write's disk sync. A write instead stages ea
 document's pending record, unless the document's effective postings already equal the new set, and adds one to the
 pending count for a new record. Only a write that adds terms or changes positions stages. A write that removes a term
 the stored postings hold (an edit, a purge, a delete) writes the document's postings at once and drops its pending
-record, so no removed text stays in a live keyword record. A document with more than 512 postings
+record, so no removed text stays in a live keyword record. A new record's add is an admission (`counter_below` under 64); only the write that reaches 64 reads
+the count and folds. When that fold lost and runs again holding the count, an admission waits for it to commit and does
+not take the count itself (`occ_kv.rs`, `counter_below`; inside an explicit transaction only while no other transaction
+waits for a page key it holds, see `transactions.md`), so the fold is not starved and other writers do not line up. A document with more than 512 postings
 (`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 64 pending records of 512 postings) is not staged
 either: its write goes to the postings at once. A document's effective postings are its pending set when it has one, else its
 postings. The write that brings the count to 64 also folds every pending record into the postings and forward

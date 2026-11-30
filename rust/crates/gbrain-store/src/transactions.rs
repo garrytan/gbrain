@@ -394,6 +394,15 @@ impl SingleFlight {
         self.released.notify_all();
     }
 
+    /// True when another transaction waits for a key `owner` holds: `owner` must not wait for
+    /// anything itself then (the guard of its admission waits, `occ_kv.rs`).
+    fn someone_waits_on(&self, owner: u64) -> bool {
+        let table = lock(&self.table);
+        table.queued.iter().any(|(key, line)| {
+            !line.is_empty() && table.held.get(key).is_some_and(|(o, _)| *o == owner)
+        })
+    }
+
     /// Gives back every key `owner` holds.
     fn release_all(&self, owner: u64) {
         let mut table = lock(&self.table);
@@ -429,6 +438,10 @@ enum LayerOp {
     Add(i64),
     /// Raise an 8-byte big-endian u64 (absent = 0) to at least this value.
     Max(u64),
+    /// Add to an 8-byte big-endian u64 (absent = 0).
+    AddBe(u64),
+    /// Add to an 8-byte little-endian i64 (absent = 0); the record goes when the sum is zero or less.
+    AddOrRemove(i64),
 }
 
 fn decode_le_i64(bytes: Option<&[u8]>) -> Result<i64> {
@@ -459,6 +472,16 @@ fn resolve(op: &LayerOp, below: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
                 .to_vec(),
         ),
         LayerOp::Max(m) => Some(decode_be_u64(below)?.max(*m).to_be_bytes().to_vec()),
+        LayerOp::AddBe(d) => Some(
+            decode_be_u64(below)?
+                .wrapping_add(*d)
+                .to_be_bytes()
+                .to_vec(),
+        ),
+        LayerOp::AddOrRemove(d) => {
+            let value = decode_le_i64(below)?.wrapping_add(*d);
+            (value > 0).then(|| value.to_le_bytes().to_vec())
+        }
     })
 }
 
@@ -469,9 +492,25 @@ fn compose(lower: &LayerOp, upper: LayerOp) -> Result<LayerOp> {
         (LayerOp::Set(v), op) => LayerOp::Set(resolve(&op, v.as_deref())?),
         (LayerOp::Add(a), LayerOp::Add(b)) => LayerOp::Add(a.wrapping_add(b)),
         (LayerOp::Max(a), LayerOp::Max(b)) => LayerOp::Max((*a).max(b)),
+        (LayerOp::AddBe(a), LayerOp::AddBe(b)) => LayerOp::AddBe(a.wrapping_add(b)),
+        // Equal to the add after the removal whenever the counter was not below zero.
+        (LayerOp::Add(a) | LayerOp::AddOrRemove(a), LayerOp::AddOrRemove(b))
+        | (LayerOp::AddOrRemove(a), LayerOp::Add(b)) => LayerOp::AddOrRemove(a.wrapping_add(b)),
         (LayerOp::Add(_), LayerOp::Max(_)) | (LayerOp::Max(_), LayerOp::Add(_)) => {
             return Err(StoreError::invalid(
                 "a counter key is also an id sequence inside the transaction",
+            ));
+        }
+        (LayerOp::AddBe(_) | LayerOp::AddOrRemove(_), LayerOp::Max(_))
+        | (LayerOp::Max(_), LayerOp::AddBe(_) | LayerOp::AddOrRemove(_)) => {
+            return Err(StoreError::invalid(
+                "a counter key is also an id sequence inside the transaction",
+            ));
+        }
+        (LayerOp::AddBe(_), LayerOp::Add(_) | LayerOp::AddOrRemove(_))
+        | (LayerOp::Add(_) | LayerOp::AddOrRemove(_), LayerOp::AddBe(_)) => {
+            return Err(StoreError::invalid(
+                "a counter key has two encodings inside the transaction",
             ));
         }
     })
@@ -875,6 +914,16 @@ impl State {
         match op {
             LayerOp::Set(value) => self.write_base(key, value.as_deref()),
             LayerOp::Add(delta) => self.base.as_mut().ok_or_else(closed)?.add_i64(key, delta),
+            LayerOp::AddBe(delta) => self
+                .base
+                .as_mut()
+                .ok_or_else(closed)?
+                .add_u64_be(key, delta),
+            LayerOp::AddOrRemove(delta) => self
+                .base
+                .as_mut()
+                .ok_or_else(closed)?
+                .add_i64_or_remove(key, delta),
             LayerOp::Max(value) => self
                 .base
                 .as_mut()
@@ -928,6 +977,8 @@ impl State {
             match layer.writes.get(key) {
                 None => {}
                 Some(LayerOp::Add(d)) => pending = pending.wrapping_add(*d),
+                // Below a positive cap, a removed record (zero) passes exactly when the sum does.
+                Some(LayerOp::AddOrRemove(d)) if cap > 0 => pending = pending.wrapping_add(*d),
                 Some(_) => {
                     plain = true;
                     break;
@@ -1199,6 +1250,27 @@ impl KvWrite for StatementWriter<'_> {
         }
         lock(&self.0.state).write_top_op(key, LayerOp::Add(delta))
     }
+    fn add_u64_be(&mut self, key: &[u8], delta: u64) -> Result<()> {
+        if !self.0.optimistic {
+            // The trait's own default: a serialized transaction holds the writer.
+            let value = decode_be_u64(self.get(key)?.as_deref())
+                .map_err(|_| StoreError::new(STORE_CORRUPT, "bad counter record"))?;
+            return self.put(key, &value.wrapping_add(delta).to_be_bytes());
+        }
+        lock(&self.0.state).write_top_op(key, LayerOp::AddBe(delta))
+    }
+    fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<()> {
+        if !self.0.optimistic {
+            // The trait's own default: a serialized transaction holds the writer.
+            let value = decode_le_i64(self.get(key)?.as_deref())?.wrapping_add(delta);
+            return if value > 0 {
+                self.put(key, &value.to_le_bytes())
+            } else {
+                self.delete(key)
+            };
+        }
+        lock(&self.0.state).write_top_op(key, LayerOp::AddOrRemove(delta))
+    }
     fn counter_below(&mut self, key: &[u8], cap: i64) -> Result<Option<i64>> {
         if !self.0.optimistic {
             let value = crate::kv::read_i64(&*self, key)?;
@@ -1397,7 +1469,7 @@ impl Store {
         if deadline_passed(options.deadline) {
             return Err(transaction_deadline());
         }
-        let base = if optimistic && !options.retry_keys.is_empty() {
+        let mut base = if optimistic && !options.retry_keys.is_empty() {
             let keys: BTreeSet<Vec<u8>> = options.retry_keys.iter().cloned().collect();
             self.kv.begin_write_locked_until(&keys, options.deadline)?
         } else if optimistic {
@@ -1406,6 +1478,13 @@ impl Store {
             self.kv.begin_write_exclusive()?
         };
         let owner = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
+        if optimistic {
+            // The transaction may hold page keys: an admission that waits for a key a retried
+            // write holds stops with `write_conflict` once another transaction waits for one of
+            // them, so the two never wait for each other (`occ_kv.rs`, `counter_below`).
+            let flights = self.flights.clone();
+            base.set_key_wait_guard(Arc::new(move || flights.someone_waits_on(owner)));
+        }
         let tx = Arc::new(OpenTransaction {
             state: Mutex::new(State {
                 base: Some(base),

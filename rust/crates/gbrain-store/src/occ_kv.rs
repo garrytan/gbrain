@@ -16,13 +16,22 @@
 //! commit order, so a later writer of the same page is the last writer and nothing it read went
 //! stale. Writers that touch different keys never wait for each other.
 //!
-//! Three kinds of write do not read the key they change, so they never conflict:
+//! Four kinds of write do not read the key they change, so they never conflict:
 //! - `allocate`: an id sequence (Postgres `nextval`). Ids are handed out from memory and two
 //!   writes never hold the same id. An id taken by a transaction that does not commit is lost, as
 //!   in Postgres, with one exception: see "Id sequences" below, also for a reopen.
-//! - `add_i64`: an atomic add on a counter.
+//! - `add_i64`: an atomic add on a counter; `add_u64_be` is the same for a big-endian counter (the
+//!   vector generation), and `add_i64_or_remove` also removes the record when the sum is zero or
+//!   less (the keyword pending count). Both are applied at commit and logged as the put or delete
+//!   they made.
 //! - `counter_below`: an admission check (`value < cap`). It conflicts only when a later commit
-//!   makes the check come out differently.
+//!   makes the check come out differently. When a retried transaction holds the key (below), an
+//!   admission waits for it to end instead of stopping, and does not take the key: the holder read
+//!   the counter, so an add committed under it would make it lose again, and an admission that
+//!   took the key would make every writer of every page wait for the counter one at a time. A
+//!   wait that reaches the call's deadline ends `write_conflict`. An optimistic explicit
+//!   transaction may hold page keys of its own: its wait ends `write_conflict` as soon as another
+//!   transaction waits for one of them (`KvWrite::set_key_wait_guard`), so no wait cycle forms.
 //!
 //! Row-lock queueing for hot keys: a retried transaction first takes an in-memory lock on each
 //! key it lost a conflict on (in key order, so two retries cannot deadlock). A first attempt that
@@ -72,8 +81,8 @@
 use crate::commit_log::{
     AcceptHook, CommitClock, CommitMeta, CommitPosition, LogOpRef, LogSettings, LogState,
 };
-use crate::error::{Result, STORE_CLOSED, STORE_CORRUPT, StoreError, WRITE_CONFLICT};
-use crate::kv::{CounterCheck, IdRange, Kv, KvRead, KvWrite};
+use crate::error::{Result, STORE_CLOSED, STORE_CORRUPT, StoreError, TIMEOUT, WRITE_CONFLICT};
+use crate::kv::{CounterCheck, IdRange, KeyWaitGuard, Kv, KvRead, KvWrite};
 use crate::redb_kv::{RedbKv, reject_reserved};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -155,6 +164,13 @@ enum Op {
     Add(i64),
     /// Raise an 8-byte big-endian u64 (absent = 0) to at least this value (id sequences).
     Max(u64),
+    /// Add to an 8-byte big-endian u64 (absent = 0), applied against the latest committed value
+    /// at commit. The pipeline turns it into the `Put` of the value it wrote before the commit
+    /// record is made, so the log keeps its operations.
+    AddBe(u64),
+    /// Add to an 8-byte little-endian i64 counter (absent = 0) and remove the record when the sum
+    /// is zero or less, applied at commit like `AddBe` and logged as the put or delete it made.
+    AddOrRemove(i64),
 }
 
 /// The value `op` leaves on a key whose value before it is `base`.
@@ -163,6 +179,17 @@ fn apply(op: &Op, base: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
         Op::Put(v) => Some(v.clone()),
         Op::Delete => None,
         Op::Add(d) => Some(decode_i64(base)?.wrapping_add(*d).to_le_bytes().to_vec()),
+        Op::AddOrRemove(d) => {
+            let value = decode_i64(base)?.wrapping_add(*d);
+            (value > 0).then(|| value.to_le_bytes().to_vec())
+        }
+        Op::AddBe(d) => Some(
+            decode_u64_be(base)?
+                .unwrap_or(0)
+                .wrapping_add(*d)
+                .to_be_bytes()
+                .to_vec(),
+        ),
         Op::Max(m) => {
             let current = decode_u64_be(base)?.unwrap_or(0);
             Some(current.max(*m).to_be_bytes().to_vec())
@@ -315,6 +342,9 @@ impl KeyTable {
     }
 }
 
+/// How often an admission wait with a give-up guard asks it again (`KeyLocks::wait_free`).
+const GIVE_UP_POLL: std::time::Duration = std::time::Duration::from_millis(2);
+
 fn key_wait_timeout() -> StoreError {
     StoreError::timeout(
         "key_wait",
@@ -396,6 +426,58 @@ impl KeyLocks {
         }
         drop(table);
         Ok(guard)
+    }
+
+    /// Waits while some retried transaction holds `key` or waits in its line, without taking it.
+    /// Returns whether it waited. With a deadline, a wait that reaches it ends `timeout` (reason
+    /// `key_wait`). With `give_up` (the caller may hold keys of its own), the wait asks it every
+    /// `GIVE_UP_POLL`, with the table unlocked, and ends `write_conflict` once it answers true;
+    /// without it the caller holds no key, so its wait cannot close a cycle.
+    fn wait_free(
+        &self,
+        key: &[u8],
+        deadline: Option<Instant>,
+        give_up: Option<&(dyn Fn() -> bool + Send + Sync)>,
+    ) -> Result<bool> {
+        if self.count.load(Ordering::Acquire) == 0 {
+            return Ok(false);
+        }
+        let mut table = self.table.lock().unwrap_or_else(|p| p.into_inner());
+        let busy = |t: &KeyTable| t.held.contains_key(key) || t.queued.contains_key(key);
+        if !busy(&table) {
+            return Ok(false);
+        }
+        while busy(&table) {
+            let now = Instant::now();
+            if deadline.is_some_and(|at| now >= at) {
+                return Err(key_wait_timeout());
+            }
+            let slice = match (deadline, give_up) {
+                (None, None) => None,
+                (Some(at), None) => Some(at - now),
+                (None, Some(_)) => Some(GIVE_UP_POLL),
+                (Some(at), Some(_)) => Some((at - now).min(GIVE_UP_POLL)),
+            };
+            table = match slice {
+                None => self.released.wait(table).unwrap_or_else(|p| p.into_inner()),
+                Some(slice) => {
+                    self.released
+                        .wait_timeout(table, slice)
+                        .unwrap_or_else(|p| p.into_inner())
+                        .0
+                }
+            };
+            if let Some(give_up) = give_up
+                && busy(&table)
+            {
+                drop(table);
+                if give_up() {
+                    return Err(conflict(key));
+                }
+                table = self.table.lock().unwrap_or_else(|p| p.into_inner());
+            }
+        }
+        Ok(true)
     }
 
     /// True when some retried transaction holds `key`.
@@ -701,9 +783,9 @@ impl Pipeline {
             .clone();
         // Each accepted transaction's commit time, in accept order: each is above the one before.
         let mut times: Vec<i64> = Vec::new();
-        for req in batch {
+        for mut req in batch {
             let time = clock.as_ref().map(|c| c.time_for(times.last().copied()));
-            match self.accept(&req, next, &mut resolved, &mut latest, time) {
+            match self.accept(&mut req, next, &mut resolved, &mut latest, time) {
                 Ok(keys) => {
                     touched.extend(keys);
                     if let (Some(clock), Some(time)) = (&clock, time) {
@@ -830,7 +912,7 @@ impl Pipeline {
     /// resolved into `resolved` and recorded in the index at `next`; returns the keys it wrote.
     fn accept(
         &mut self,
-        req: &Request,
+        req: &mut Request,
         next: u64,
         resolved: &mut BTreeMap<Vec<u8>, Option<Vec<u8>>>,
         latest: &mut Option<Box<dyn KvRead + Send>>,
@@ -853,7 +935,7 @@ impl Pipeline {
         for (key, op) in &req.writes {
             let value = match op {
                 Op::Put(_) | Op::Delete => apply(op, None)?,
-                Op::Add(_) | Op::Max(_) => {
+                Op::Add(_) | Op::Max(_) | Op::AddBe(_) | Op::AddOrRemove(_) => {
                     let current = self.current(key, resolved, latest)?;
                     apply(op, current.as_deref())?
                 }
@@ -875,6 +957,15 @@ impl Pipeline {
             }
         }
         for (key, value) in staged {
+            // A big-endian add or an add-or-remove is logged as the put or delete it made (the log
+            // has no such operation; a follower replays records in commit order, so the result is
+            // the same there).
+            if let Some(op @ (Op::AddBe(_) | Op::AddOrRemove(_))) = req.writes.get_mut(&key) {
+                *op = match &value {
+                    Some(v) => Op::Put(v.clone()),
+                    None => Op::Delete,
+                };
+            }
             self.index.last_write.insert(key.clone(), next);
             resolved.insert(key.clone(), value);
             out.push(key);
@@ -906,6 +997,10 @@ fn log_op(op: &Op) -> LogOpRef<'_> {
         Op::Delete => LogOpRef::Delete,
         Op::Add(d) => LogOpRef::AddI64(*d),
         Op::Max(m) => LogOpRef::RaiseCounter(*m),
+        // `accept` turned every accepted one into the `Put` of the value it wrote.
+        Op::AddBe(_) | Op::AddOrRemove(_) => {
+            unreachable!("a commit-time add reached the commit log unresolved")
+        }
     }
 }
 
@@ -1158,6 +1253,7 @@ impl OccKv {
             meta: CommitMeta::default(),
             locks,
             exclusive,
+            wait_guard: None,
             taken: Vec::new(),
         }))
     }
@@ -1282,6 +1378,9 @@ struct OccTxn {
     locks: Option<LockGuard>,
     /// Set on an exclusive write: its commit goes here, and dropping it lets the pipeline go on.
     exclusive: Option<SyncSender<Request>>,
+    /// Set by `set_key_wait_guard`: an admission wait ends `write_conflict` once it answers true
+    /// (see `wait_lock`).
+    wait_guard: Option<KeyWaitGuard>,
     /// The id ranges `allocate` handed out, oldest first: a commit refused with `write_conflict`
     /// gives them back (`Shared::give_back`) unless `take_id_ranges` took them out first.
     taken: Vec<IdRange>,
@@ -1300,6 +1399,35 @@ impl OccTxn {
             return;
         }
         self.reads.borrow_mut().push((start, end));
+    }
+
+    /// [`KeyLocks::wait_free`] for a transaction that holds no key locks; one that holds them, or
+    /// an exclusive write, never waits (see `check_lock`). One with a wait guard (an optimistic
+    /// explicit transaction, which may hold page keys) stops at a held key as `check_lock` does
+    /// when the guard answers true, and ends its wait `write_conflict` once the guard turns true. A
+    /// wait that reaches the call's deadline ends `write_conflict` on the key, so the retry queues
+    /// for it under the same deadline.
+    fn wait_lock(&self, key: &[u8]) -> Result<bool> {
+        if self.locks.is_some() || self.exclusive.is_some() {
+            return Ok(false);
+        }
+        let give_up = self.wait_guard.as_deref();
+        if give_up.is_some_and(|g| g()) {
+            self.check_lock(key)?;
+            return Ok(false);
+        }
+        match self
+            .shared
+            .locks
+            .wait_free(key, crate::call_context::deadline(), give_up)
+        {
+            Ok(waited) => Ok(waited),
+            Err(e) if e.code == TIMEOUT || e.code == WRITE_CONFLICT => {
+                self.shared.stats.conflict_on(key);
+                Err(conflict(key))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn check_lock(&self, key: &[u8]) -> Result<()> {
@@ -1506,7 +1634,7 @@ impl KvWrite for OccTxn {
         }
         let op = match self.writes.get(key) {
             Some(Op::Max(m)) => Op::Max((*m).max(end)),
-            Some(Op::Put(_) | Op::Delete | Op::Add(_)) => {
+            Some(Op::Put(_) | Op::Delete | Op::Add(_) | Op::AddBe(_) | Op::AddOrRemove(_)) => {
                 return Err(StoreError::invalid(
                     "an id sequence key was also written directly",
                 ));
@@ -1530,7 +1658,7 @@ impl KvWrite for OccTxn {
                 let current = decode_u64_be(apply(op, None)?.as_deref())?.unwrap_or(0);
                 Op::Put(current.max(value).to_be_bytes().to_vec())
             }
-            Some(Op::Add(_)) => {
+            Some(Op::Add(_) | Op::AddBe(_) | Op::AddOrRemove(_)) => {
                 return Err(StoreError::invalid("an id sequence key is also a counter"));
             }
         };
@@ -1543,6 +1671,8 @@ impl KvWrite for OccTxn {
         let op = match self.writes.get(key) {
             None => Op::Add(delta),
             Some(Op::Add(d)) => Op::Add(d.wrapping_add(delta)),
+            // Equal to the add after the removal whenever the counter was not below zero.
+            Some(Op::AddOrRemove(d)) => Op::AddOrRemove(d.wrapping_add(delta)),
             Some(op @ (Op::Put(_) | Op::Delete)) => {
                 let base = apply(op, None)?;
                 let value = decode_i64(base.as_deref())?.wrapping_add(delta);
@@ -1550,6 +1680,55 @@ impl KvWrite for OccTxn {
             }
             Some(Op::Max(_)) => {
                 return Err(StoreError::invalid("a counter key is also an id sequence"));
+            }
+            Some(Op::AddBe(_)) => {
+                return Err(StoreError::invalid("a counter key has two encodings"));
+            }
+        };
+        self.writes.insert(key.to_vec(), op);
+        Ok(())
+    }
+
+    fn add_u64_be(&mut self, key: &[u8], delta: u64) -> Result<()> {
+        reject_reserved(key)?;
+        let op = match self.writes.get(key) {
+            None => Op::AddBe(delta),
+            Some(Op::AddBe(d)) => Op::AddBe(d.wrapping_add(delta)),
+            Some(op @ (Op::Put(_) | Op::Delete)) => {
+                let base = apply(op, None)?;
+                let value = decode_u64_be(base.as_deref())?
+                    .unwrap_or(0)
+                    .wrapping_add(delta);
+                Op::Put(value.to_be_bytes().to_vec())
+            }
+            Some(Op::Max(_)) => {
+                return Err(StoreError::invalid("a counter key is also an id sequence"));
+            }
+            Some(Op::Add(_) | Op::AddOrRemove(_)) => {
+                return Err(StoreError::invalid("a counter key has two encodings"));
+            }
+        };
+        self.writes.insert(key.to_vec(), op);
+        Ok(())
+    }
+
+    fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<()> {
+        reject_reserved(key)?;
+        let op = match self.writes.get(key) {
+            None => Op::AddOrRemove(delta),
+            Some(Op::Add(d) | Op::AddOrRemove(d)) => Op::AddOrRemove(d.wrapping_add(delta)),
+            Some(op @ (Op::Put(_) | Op::Delete)) => {
+                let base = apply(op, None)?;
+                match apply(&Op::AddOrRemove(delta), base.as_deref())? {
+                    Some(v) => Op::Put(v),
+                    None => Op::Delete,
+                }
+            }
+            Some(Op::Max(_)) => {
+                return Err(StoreError::invalid("a counter key is also an id sequence"));
+            }
+            Some(Op::AddBe(_)) => {
+                return Err(StoreError::invalid("a counter key has two encodings"));
             }
         };
         self.writes.insert(key.to_vec(), op);
@@ -1567,10 +1746,16 @@ impl KvWrite for OccTxn {
         }
     }
 
+    fn set_key_wait_guard(&mut self, give_up: KeyWaitGuard) {
+        self.wait_guard = Some(give_up);
+    }
+
     fn counter_check(&mut self, key: &[u8], cap: i64) -> Result<CounterCheck> {
         let pending = match self.writes.get(key) {
             None => 0,
             Some(Op::Add(d)) => *d,
+            // Below a positive cap, a removed record (zero) passes exactly when the sum does.
+            Some(Op::AddOrRemove(d)) if cap > 0 => *d,
             Some(_) => {
                 // A key this transaction set outright: a plain read decides.
                 let value = decode_i64(self.get(key)?.as_deref())?;
@@ -1581,7 +1766,10 @@ impl KvWrite for OccTxn {
                 });
             }
         };
-        self.check_lock(key)?;
+        // A retried transaction that holds the key read it: this transaction waits until that
+        // one commits, so its add cannot make the holder lose again, and it does not take the key
+        // itself, so the writers behind it do not queue for it one by one.
+        let waited = self.wait_lock(key)?;
         let raw = self.snap.get(key)?;
         let seen = match decode_i64(raw.as_deref()) {
             Ok(v) => v,
@@ -1592,6 +1780,12 @@ impl KvWrite for OccTxn {
             }
         };
         if seen + pending >= cap {
+            if waited {
+                // The holder changed the key after this snapshot: the refusal would fail at
+                // commit, so the retry starts now and holds the key.
+                self.shared.stats.conflict_on(key);
+                return Err(conflict(key));
+            }
             // The refusal depends on the value: read it like any other read.
             self.record(key.to_vec(), key_successor(key));
             return Ok(CounterCheck::Refused(seen + pending));
@@ -1703,6 +1897,10 @@ impl KvWrite for OccTxn {
 #[cfg(test)]
 #[path = "occ_kv_fairness_tests.rs"]
 mod key_lock_fairness_tests;
+
+#[cfg(test)]
+#[path = "occ_kv_counter_tests.rs"]
+mod shared_counter_tests;
 
 #[cfg(all(test, feature = "sim"))]
 mod sim_seam_tests {

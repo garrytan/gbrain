@@ -11,6 +11,10 @@
 
 use crate::error::Result;
 use std::fmt::Debug;
+use std::sync::Arc;
+
+/// Asked by an admission wait (`KvWrite::set_key_wait_guard`): true means stop waiting.
+pub type KeyWaitGuard = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Read access to one consistent state.
 pub trait KvRead {
@@ -97,6 +101,43 @@ pub trait KvWrite: KvRead + Send {
     fn add_i64(&mut self, key: &[u8], delta: i64) -> Result<()> {
         let value = decode_i64(self.get(key)?)?.wrapping_add(delta);
         self.put(key, &value.to_le_bytes())
+    }
+
+    /// Adds `delta` to the counter under `key` (8-byte big-endian u64, 0 when absent) without
+    /// reading it, so concurrent adds never conflict: [`KvWrite::add_i64`] for a big-endian record
+    /// (the vector generation, `embeddings.rs`). A concurrent store applies it to the latest
+    /// committed value at commit and logs the value it wrote.
+    fn add_u64_be(&mut self, key: &[u8], delta: u64) -> Result<()> {
+        let value = match self.get(key)? {
+            None => 0,
+            Some(bytes) => crate::keys::be8(&bytes).ok_or_else(|| {
+                crate::error::StoreError::new(crate::error::STORE_CORRUPT, "bad counter record")
+            })?,
+        };
+        self.put(key, &value.wrapping_add(delta).to_be_bytes())
+    }
+
+    /// [`KvWrite::add_i64`], then removes the record when the sum is zero or less, without reading
+    /// it (the keyword pending count, `keyword/pending.rs`: no pending record, no count record). A
+    /// concurrent store decides at commit, against the latest committed value, and logs the put or
+    /// delete it made.
+    fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<()> {
+        let value = decode_i64(self.get(key)?)?.wrapping_add(delta);
+        if value > 0 {
+            self.put(key, &value.to_le_bytes())
+        } else {
+            self.delete(key)
+        }
+    }
+
+    /// From now on an admission (`counter_below`, `counter_check`) that waits for a key a retried
+    /// transaction holds asks `give_up` before and during the wait, and ends `write_conflict` as
+    /// soon as it answers true. An optimistic explicit transaction sets it on its base
+    /// (`transactions.rs`): it may hold page keys, and `give_up` answers true once another
+    /// transaction waits for one of them, so a wait never closes a cycle. A store that holds its
+    /// writer never waits, so the default does nothing.
+    fn set_key_wait_guard(&mut self, give_up: KeyWaitGuard) {
+        let _ = give_up;
     }
 
     /// Admission check on a counter: `None` when the counter is below `cap` (and the write may

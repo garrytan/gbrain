@@ -158,8 +158,12 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
   (`write_conflict`) keeps nothing; the engine runs the callback again (at most 8 more times, then `revision_conflict`
   with reason `transaction_contention`). A rerun first queues for the keys earlier runs lost on (`retryKeys`), as a
   retried single write does.
-- Layers keep `add_i64` and `raise_counter` as typed operations and `counter_below` admissions as checks of their own;
+- Layers keep `add_i64`, `add_u64_be`, `add_i64_or_remove` and `raise_counter` as typed operations and `counter_below` admissions as checks of their own;
   they reach the base only when the layer merges into it, so counters never conflict and a dropped layer leaves nothing.
+- An admission (`counter_below`) at a key a retried write holds waits for that write to end (`occ_kv.rs`). The
+  transaction may hold page keys, so its wait ends `write_conflict` as soon as another transaction waits for one of them
+  (`SingleFlight::someone_waits_on`, asked every 2 ms): the retried holder may be that waiter, and the two never wait for
+  each other.
 - The first `write_conflict` a transaction sees dooms it: `transactionConflicted()` is true and its commit refuses.
 - A transaction that ends without committing writes nothing back and raises the id sequences it advanced in a write of
   its own, so no id is handed out twice, also after a reopen.

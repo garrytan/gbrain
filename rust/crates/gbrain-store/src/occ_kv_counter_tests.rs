@@ -1,0 +1,368 @@
+//! Writers of different pages that share a counter never wait on one another: the blind big-endian
+//! add (`add_u64_be`, the vector generation), the blind add-or-remove (`add_i64_or_remove`, the
+//! keyword pending count) and the counter admission (`counter_below`). An admission waits only
+//! for a retried write that read the counter and holds its key.
+
+use super::*;
+use crate::commit_log::{self, CommitPosition, LogOp, LogSettings};
+use crate::error::WRITE_CONFLICT;
+use crate::kv::Kv;
+
+const GEN: &[u8] = b"ygen";
+const COUNT: &[u8] = b"ycount";
+
+fn be(kv: &OccKv, key: &[u8]) -> Option<u64> {
+    let read = kv.snapshot().unwrap();
+    read.get(key)
+        .unwrap()
+        .map(|v| u64::from_be_bytes(v.as_slice().try_into().unwrap()))
+}
+
+fn locked(key: &[u8]) -> BTreeSet<Vec<u8>> {
+    BTreeSet::from([key.to_vec()])
+}
+
+/// Two open writes of different pages each raise one big-endian counter: both commit, in either
+/// order, and the counter rises by both.
+#[test]
+fn blind_big_endian_adds_of_two_writers_both_commit() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.put(GEN, &7u64.to_be_bytes()).unwrap();
+    seed.commit().unwrap();
+    let mut a = kv.begin_write().unwrap();
+    let mut b = kv.begin_write().unwrap();
+    a.put(b"ypage/a", b"a").unwrap();
+    a.add_u64_be(GEN, 1).unwrap();
+    b.put(b"ypage/b", b"b").unwrap();
+    b.add_u64_be(GEN, 1).unwrap();
+    b.add_u64_be(GEN, 2).unwrap();
+    a.commit().unwrap();
+    b.commit().unwrap();
+    assert_eq!(be(&kv, GEN), Some(11));
+    assert_eq!(kv.stats().snapshot().conflicts, 0);
+}
+
+/// A read of the counter is still a read: a writer that read it before another raised it is
+/// refused, as any stale read is.
+#[test]
+fn a_read_of_a_big_endian_counter_still_conflicts() {
+    let kv = crate::test_support::occ_kv();
+    let mut a = kv.begin_write().unwrap();
+    let mut b = kv.begin_write().unwrap();
+    assert_eq!(a.get(GEN).unwrap(), None);
+    a.add_u64_be(GEN, 1).unwrap();
+    // Its own pending add over the snapshot value.
+    assert_eq!(a.get(GEN).unwrap(), Some(1u64.to_be_bytes().to_vec()));
+    b.add_u64_be(GEN, 1).unwrap();
+    b.commit().unwrap();
+    assert_eq!(a.commit().unwrap_err().code, WRITE_CONFLICT);
+    assert_eq!(be(&kv, GEN), Some(1));
+}
+
+/// Mixing encodings on one key is refused; a put then an add sets the sum outright.
+#[test]
+fn a_big_endian_add_never_mixes_with_another_counter_encoding() {
+    let kv = crate::test_support::occ_kv();
+    let mut w = kv.begin_write().unwrap();
+    w.add_u64_be(GEN, 1).unwrap();
+    assert!(w.add_i64(GEN, 1).is_err());
+    w.add_i64(COUNT, 1).unwrap();
+    assert!(w.add_u64_be(COUNT, 1).is_err());
+    w.put(b"yset", &5u64.to_be_bytes()).unwrap();
+    w.add_u64_be(b"yset", 2).unwrap();
+    w.commit().unwrap();
+    assert_eq!(be(&kv, b"yset"), Some(7));
+    assert_eq!(be(&kv, GEN), Some(1));
+}
+
+/// With the commit log on, each commit logs the value its add produced as a put, so replaying
+/// the log gives the stored value without a new op kind.
+#[test]
+fn the_commit_log_records_a_big_endian_add_as_the_value_it_set() {
+    let kv = crate::test_support::occ_kv();
+    kv.set_commit_clock(Arc::new(crate::SystemEnv), None)
+        .unwrap();
+    let mut tx = kv.begin_write().unwrap();
+    commit_log::write_activation(&mut *tx, CommitPosition::new(kv.version().unwrap() + 1, 0))
+        .unwrap();
+    tx.commit().unwrap();
+    kv.enable_commit_log(LogSettings::default()).unwrap();
+    let mut a = kv.begin_write().unwrap();
+    let mut b = kv.begin_write().unwrap();
+    a.add_u64_be(GEN, 1).unwrap();
+    b.add_u64_be(GEN, 3).unwrap();
+    a.commit().unwrap();
+    b.commit().unwrap();
+    let read = kv.snapshot().unwrap();
+    let page = commit_log::read_commit_log(&*read, None, usize::MAX).unwrap();
+    let logged: Vec<LogOp> = page
+        .records
+        .iter()
+        .flat_map(|r| r.ops.iter())
+        .filter(|(k, _)| k == GEN)
+        .map(|(_, op)| op.clone())
+        .collect();
+    assert_eq!(
+        logged,
+        vec![
+            LogOp::Put(1u64.to_be_bytes().to_vec()),
+            LogOp::Put(4u64.to_be_bytes().to_vec())
+        ]
+    );
+}
+
+/// A retried write that read the counter holds its key (the keyword fold): an admission under the
+/// cap waits until the holder commits, so the holder does not lose to the add again, and it does
+/// not take the key, so it joins no line. Then it commits its add.
+#[test]
+fn an_admission_waits_for_a_key_a_retry_holds_and_the_holder_wins() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 4).unwrap();
+    seed.commit().unwrap();
+    let mut holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    assert_eq!(holder.counter_below(COUNT, 4).unwrap(), Some(4));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let adder = s.spawn(|| {
+            let mut w = kv.begin_write().unwrap();
+            assert_eq!(w.counter_below(COUNT, 64).unwrap(), None);
+            w.add_i64(COUNT, 1).unwrap();
+            w.commit().unwrap();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(kv.shared.locks.waiting(COUNT), 0);
+        // The fold: the count back to zero, from the value the holder read.
+        holder.put(COUNT, &0i64.to_le_bytes()).unwrap();
+        holder.commit().unwrap();
+        adder.join().unwrap();
+    });
+    assert_eq!(le(&kv, COUNT), Some(1));
+    assert_eq!(kv.stats().snapshot().conflicts, 0);
+}
+
+/// A refusal that had to wait for a holder read a value the holder may have changed: it ends with
+/// a conflict at once, so the retry reads again and holds the key.
+#[test]
+fn a_refusal_that_waited_for_a_holder_is_a_conflict() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 4).unwrap();
+    seed.commit().unwrap();
+    let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    std::thread::scope(|s| {
+        let refused = s.spawn(|| {
+            let mut w = kv.begin_write().unwrap();
+            w.counter_below(COUNT, 4).unwrap_err().code
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(holder);
+        assert_eq!(refused.join().unwrap(), WRITE_CONFLICT);
+    });
+    // With no holder, the same refusal is a plain read.
+    let mut after = kv.begin_write().unwrap();
+    assert_eq!(after.counter_below(COUNT, 4).unwrap(), Some(4));
+}
+
+/// The fold under contention: a retried write that read the count holds it while 16 writers hammer
+/// the count with admissions and adds. The holder commits within 2 s, and no transaction is lost:
+/// every add lands, and nothing conflicts.
+#[test]
+fn a_retried_fold_holding_the_count_is_not_starved_by_sixteen_adders() {
+    const ADDERS: usize = 16;
+    const EACH: usize = 25;
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 64).unwrap();
+    seed.commit().unwrap();
+    let mut holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    assert_eq!(holder.counter_below(COUNT, 64).unwrap(), Some(64));
+    let started = std::sync::Barrier::new(ADDERS + 1);
+    let lost = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for i in 0..ADDERS {
+            let (kv, started, lost) = (&kv, &started, &lost);
+            s.spawn(move || {
+                started.wait();
+                for k in 0..EACH {
+                    let mut w = kv.begin_write().unwrap();
+                    w.put(format!("ypage/{i}/{k}").as_bytes(), b"x").unwrap();
+                    assert_eq!(w.counter_below(COUNT, i64::MAX).unwrap(), None);
+                    w.add_i64(COUNT, 1).unwrap();
+                    if w.commit().is_err() {
+                        lost.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+        started.wait();
+        // Let the adders reach the count while the holder still holds it.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let start = std::time::Instant::now();
+        holder.put(COUNT, &0i64.to_le_bytes()).unwrap();
+        let folded = holder.commit();
+        let took = start.elapsed();
+        assert!(folded.is_ok(), "the fold lost: {folded:?}");
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "the fold took {took:?}"
+        );
+    });
+    assert_eq!(lost.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(le(&kv, COUNT), Some((ADDERS * EACH) as i64));
+    assert_eq!(kv.stats().snapshot().conflicts, 0);
+}
+
+/// A write whose wait guard already answers true (an optimistic transaction that another one waits
+/// for) stops at a held key at once with `write_conflict`, as before the admission wait.
+#[test]
+fn a_guarded_admission_whose_guard_answers_true_stops_at_a_held_key_at_once() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    let mut w = kv.begin_write().unwrap();
+    w.set_key_wait_guard(std::sync::Arc::new(|| true));
+    let start = std::time::Instant::now();
+    // A wait would end only at this deadline, 5 s on.
+    let err =
+        crate::call_context::with_deadline(Some(start + std::time::Duration::from_secs(5)), || {
+            w.counter_below(COUNT, 64)
+        })
+        .unwrap_err();
+    assert_eq!(err.code, WRITE_CONFLICT);
+    assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    drop(holder);
+}
+
+/// A guarded admission waits while its guard answers false, and stops with `write_conflict` on the
+/// key soon after the guard turns true, long before the holder ends or the deadline comes.
+#[test]
+fn a_guarded_admission_wait_stops_once_its_guard_turns_true() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    let flag = std::sync::Arc::new(AtomicBool::new(false));
+    let mut w = kv.begin_write().unwrap();
+    let seen = flag.clone();
+    w.set_key_wait_guard(std::sync::Arc::new(move || seen.load(Ordering::SeqCst)));
+    let start = std::time::Instant::now();
+    std::thread::scope(|sc| {
+        sc.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let err = crate::call_context::with_deadline(
+            Some(start + std::time::Duration::from_secs(5)),
+            || w.counter_below(COUNT, 64),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, WRITE_CONFLICT);
+        assert_eq!(conflict_key(&err).as_deref(), Some(COUNT));
+    });
+    let took = start.elapsed();
+    assert!(took >= std::time::Duration::from_millis(200), "{took:?}");
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    drop(holder);
+}
+
+/// An admission that waits for a holder past the call's deadline ends `write_conflict` on the key
+/// (the retry then queues for it under the same deadline), and leaves no one in the key's line.
+#[test]
+fn an_admission_wait_that_reaches_the_call_deadline_is_a_conflict() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    let mut w = kv.begin_write().unwrap();
+    let start = std::time::Instant::now();
+    let deadline = start + std::time::Duration::from_millis(50);
+    let err = crate::call_context::with_deadline(Some(deadline), || w.counter_below(COUNT, 64))
+        .unwrap_err();
+    assert_eq!(err.code, WRITE_CONFLICT);
+    assert_eq!(conflict_key(&err).as_deref(), Some(COUNT));
+    assert!(std::time::Instant::now() >= deadline);
+    assert_eq!(kv.shared.locks.waiting(COUNT), 0);
+    drop(holder);
+}
+
+fn le(kv: &OccKv, key: &[u8]) -> Option<i64> {
+    let read = kv.snapshot().unwrap();
+    read.get(key)
+        .unwrap()
+        .map(|v| i64::from_le_bytes(v.as_slice().try_into().unwrap()))
+}
+
+/// Two open writes each take one off a count of 2 without reading it: both commit, and the second
+/// removes the record (zero), as a read-then-delete would have.
+#[test]
+fn blind_add_or_remove_of_two_writers_both_commit_and_remove_at_zero() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 2).unwrap();
+    seed.commit().unwrap();
+    let mut a = kv.begin_write().unwrap();
+    let mut b = kv.begin_write().unwrap();
+    a.put(b"ypage/a", b"a").unwrap();
+    a.add_i64_or_remove(COUNT, -1).unwrap();
+    // A later admission in the same write counts the pending delta and reads nothing.
+    assert_eq!(a.counter_below(COUNT, 64).unwrap(), None);
+    b.put(b"ypage/b", b"b").unwrap();
+    b.add_i64_or_remove(COUNT, -1).unwrap();
+    a.commit().unwrap();
+    assert_eq!(le(&kv, COUNT), Some(1));
+    b.commit().unwrap();
+    assert_eq!(le(&kv, COUNT), None);
+    assert_eq!(kv.stats().snapshot().conflicts, 0);
+    // An add after the removal in one write: the sum, as add after delete gives.
+    let mut c = kv.begin_write().unwrap();
+    c.add_i64(COUNT, 1).unwrap();
+    c.add_i64_or_remove(COUNT, -1).unwrap();
+    c.add_i64(COUNT, 1).unwrap();
+    c.commit().unwrap();
+    assert_eq!(le(&kv, COUNT), Some(1));
+    let mut d = kv.begin_write().unwrap();
+    d.add_u64_be(GEN, 1).unwrap();
+    assert!(d.add_i64_or_remove(GEN, -1).is_err());
+}
+
+/// With the commit log on, an add-or-remove is logged as the put or the delete it made.
+#[test]
+fn the_commit_log_records_an_add_or_remove_as_the_put_or_delete_it_made() {
+    let kv = crate::test_support::occ_kv();
+    kv.set_commit_clock(Arc::new(crate::SystemEnv), None)
+        .unwrap();
+    let mut tx = kv.begin_write().unwrap();
+    commit_log::write_activation(&mut *tx, CommitPosition::new(kv.version().unwrap() + 1, 0))
+        .unwrap();
+    tx.add_i64(COUNT, 2).unwrap();
+    tx.commit().unwrap();
+    kv.enable_commit_log(LogSettings::default()).unwrap();
+    let mut a = kv.begin_write().unwrap();
+    let mut b = kv.begin_write().unwrap();
+    a.add_i64_or_remove(COUNT, -1).unwrap();
+    b.add_i64_or_remove(COUNT, -1).unwrap();
+    a.commit().unwrap();
+    b.commit().unwrap();
+    let read = kv.snapshot().unwrap();
+    let page = commit_log::read_commit_log(&*read, None, usize::MAX).unwrap();
+    let logged: Vec<LogOp> = page
+        .records
+        .iter()
+        .flat_map(|r| r.ops.iter())
+        .filter(|(k, _)| k == COUNT)
+        .map(|(_, op)| op.clone())
+        .collect();
+    assert_eq!(
+        logged,
+        vec![LogOp::Put(1i64.to_le_bytes().to_vec()), LogOp::Delete]
+    );
+}
