@@ -100,7 +100,7 @@ const TEAM_LIST = claim('team', ['team', 'spare']);
 const PROBE_OPTS = { facts: false, excludePrivate: true };
 const VARIANTS = { types: ['note'], slugPatterns: [], probes: ['%open%', '%secret%'], limit: 20 };
 const SLUGS = ['notes/open', 'notes/secret'];
-/** Seventeen granted sources with no page: 64 slugs then make 1152 pairs, more than one batch of 1024. */
+/** Seventeen more granted sources (one page, in the last): 64 slugs then make more than one batch of 1024 pairs. */
 const BULK = Array.from({ length: 17 }, (_, i) => `bulk-${i}`);
 const BULK_CLAIM = claim('default', ['default', ...BULK]);
 
@@ -131,6 +131,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     // A core page: the default core block a caller bound to another source reads in process (core-memory.ts sessionCoreSources).
     await owner.putPage('notes/core', NOTE('Core', 'Core text.', { always_load: true }), { sourceId: 'default' });
     for (const id of BULK) await createRustSource(owner, id, {});
+    // A page in the last granted source: its pair falls in the last batch of the private-slug probe.
+    await owner.putPage('notes/bulk', NOTE('Bulk', 'Bulk text.'), { sourceId: BULK[BULK.length - 1]! });
     for (const [key, slug, sourceId] of [['open', 'notes/open', 'default'], ['team', 'notes/team', 'team'], ['core', 'notes/core', 'default']] as const) {
       ids[key] = Number((await owner.getPage(slug, { sourceId }))!.id);
     }
@@ -206,6 +208,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       'a team page, caller granted team': await both('readPageDateFieldsByIds', [[ids.team]], WIDE, count),
       'a team page, no claim': await both('readPageDateFieldsByIds', [[ids.team]], null, count),
       'a default page, no claim': await both('readPageDateFieldsByIds', [[ids.open]], null, count),
+      'a default core page, no claim': await both('readPageDateFieldsByIds', [[ids.core]], null, count),
     }).toEqual({
       'a team page, caller bound to default': twice(REFUSED),
       'a default page, caller whose allowlist leaves default out': twice(REFUSED),
@@ -217,11 +220,12 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       'a team page, caller granted team': twice(1),
       'a team page, no claim': twice(REFUSED),
       'a default page, no claim': twice(REFUSED),
+      'a default core page, no claim': twice(REFUSED),
     });
   });
 
   test('the private-slug probe takes at most 64 slugs and checks the pairs in batches of at most 1024', async () => {
-    const slugs = (n: number) => ['notes/open', ...Array.from({ length: n - 1 }, (_, i) => `notes/none-${i}`)];
+    const slugs = (n: number) => ['notes/open', ...Array.from({ length: n - 2 }, (_, i) => `notes/none-${i}`), 'notes/bulk'];
     const sizes: number[] = [];
     const orig = owner.readCallerPageAccess.bind(owner);
     const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
@@ -236,8 +240,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     } finally { spy.mockRestore(); }
     expect({ longest, full, batches: sizes.length > 0 && sizes.every(n => n <= 1024) }).toEqual({
       longest: twice('permission_denied:too_many_slugs'),
-      // Every slug with no page in a granted source is named; notes/open has a page and is not private.
-      full: twice(slugs(64).slice(1).sort()),
+      // Every slug with no page in a granted source is named; notes/open and notes/bulk have pages and are not private.
+      full: twice(slugs(64).slice(1, -1).sort()),
       batches: true,
     });
   });
