@@ -27,6 +27,7 @@ import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, t
 import { readConfiguredEpochId, readConfiguredShadowStatus, shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { capabilitySetHash, ensureEpoch } from '../src/shadow/evidence-epoch.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
 
 const CONFIG = { engine: 'pglite' as const, database_path: '/brains/example.pglite' };
 const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-11-01T00:00:00.000Z', finished_at: '2026-11-01T00:01:00.000Z', primary_engine: 'pglite', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, losses: { values: {}, not_copied: [], gaps: {} } } as unknown as SeedRecord;
@@ -75,6 +76,9 @@ async function swapPlan(now: Date): Promise<{ code: number; plan: SwapPlan; text
   const text = await run(false);
   return { code: json.code, plan: JSON.parse(json.stdout) as SwapPlan, text: text.stdout };
 }
+
+// The epoch these tests open has made-up inputs; the checked epoch read trusts it as the running build's (test/shadow-epoch-running-build.test.ts pins that comparison).
+manifestIsRunningBuild();
 
 describe('the engine swap reads the shadow status document', () => {
   test('the swap reads exactly the document `gbrain engine shadow status --json` prints', async () => {

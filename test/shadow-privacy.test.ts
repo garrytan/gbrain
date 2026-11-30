@@ -21,6 +21,9 @@ import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { createAsker, extraRows, missingPages, policyApplies, privacyVerdict, safeCode } from '../src/shadow/child-checks.ts';
 import { ALICE, defineCheckScenarios, privacyFixture } from './helpers/shadow-checks-scenarios.ts';
 import { sleep, startRig } from './helpers/shadow-stable-harness.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 let engine: PGLiteEngine;
 let dataDir: string;
