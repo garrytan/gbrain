@@ -34,19 +34,22 @@ export class DrainBlockedError extends Error {
 
 /**
  * Drains, records the source row of `runId` and installs the fence on every table. Idempotent for the same run: a
- * resume repairs a missing trigger and keeps the row. `gate` (plan.ts managedRunGate) runs before the drain and again inside
+ * resume drains again when any table lacks the fence, repairs a missing trigger and keeps the row. `gate` (plan.ts managedRunGate) runs before the drain and again inside
  * the fence transaction, after every trigger is in place: the trigger DDL locks each table against a concurrent write, so
  * the state it reads there is the state the copy carries, and a refusal there rolls the fence back.
  */
 export async function fencePrimary(primary: BrainEngine, runId: string, opts: { hostId: string; config: GBrainConfig; drainTimeoutMs?: number; gate?: ManagedRunGate }): Promise<FenceResult> {
   await opts.gate?.(primary, 'before_drain');
   const row = await readGraduationRow(primary);
+  const ours = row !== null && row.run_id === runId;
   let drained: readonly string[] = [];
-  if (!row || row.run_id !== runId) {
+  // The source row commits before the fence transaction, so a fence that was refused or rolled back leaves it on a primary
+  // that still takes writes: drain again unless the fence is already up for this run.
+  if (!ours || (await graduationFenceStatus(primary)).unfenced.length > 0) {
     const result = await drainForGraduation(primary, { timeoutMs: opts.drainTimeoutMs ?? 120_000, hostId: opts.hostId, config: opts.config });
     if (result.blockers.length) throw new DrainBlockedError(result.blockers);
     drained = result.drained;
-    await primary.transaction(async tx => { await setSourceState(tx, runId, 'quiesced'); });
+    if (!ours) await primary.transaction(async tx => { await setSourceState(tx, runId, 'quiesced'); });
   }
   await withGraduationRun(primary, runId, async tx => {
     await tx.executeRaw(`DO $install$ DECLARE r record; BEGIN

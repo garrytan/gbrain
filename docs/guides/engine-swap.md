@@ -387,19 +387,28 @@ across the swap. A persistence state that is missing or malformed refuses with
 
 `GBRAIN_SWAP_MANAGED` wins whenever it is set, and an empty value reads as off. `gbrain config get engine.swap.managed`
 shows only the stored value, so the refusal's `detail` names which of the two decided. A `.env` file in the working
-directory cannot set `GBRAIN_SWAP_MANAGED`; export it in the shell.
+directory cannot set `GBRAIN_SWAP_MANAGED`: when it assigns the switch, the command forces it to `0` (with a warning),
+so neither the file nor a stored `true` turns it on. Export it in the shell, from a directory whose `.env` does not set it.
 
-The run checks again at the write fence, because a brain can turn managed between the plan and the run. Before the
-drain it asks the build's Rust engine whether its seed plan copies the managed-mode tables (`persistence_brain` and
-`persistence_host_bindings`); this build's does not, so a managed brain is refused there even with the switch on. Inside
-the fence it re-reads managed mode under the fence's table locks, and a brain that turned managed there is refused and the
-fence is rolled back. Either way the run stops before anything is copied or switched, keeps its recovery checkpoint and
-leaves the brain on its current engine.
+The run checks again at the write fence, because a brain can turn managed between the plan and the run. A run whose
+approved plan read the brain as unmanaged is refused if the brain is managed by then, even with the switch on: the plan
+the user approved named no managed-mode losses. Before the drain the run asks the build's Rust engine whether its seed
+plan copies every managed-mode table (every `persistence_*` table except `persistence_graduation`, the fence's own row);
+this build's does not, so a managed brain is refused there even with the switch on. Inside the fence it re-reads managed
+mode under the fence's table locks with a shared row lock, so a Postgres primary whose transactions default to
+`REPEATABLE READ` refuses a change that committed while the fence waited instead of reading the older value. A brain that
+turned managed there is refused and the fence is rolled back. Either way the run stops before anything is copied or
+switched, keeps its recovery checkpoint and leaves the brain on its current engine, which still takes writes; the next
+attempt of the same run drains again. A run resumed with the fence already up (`fenced` or `verified`) checks again
+before the final verification and before the switch; a managed brain is refused there and the fence stays up. The fence
+also refuses the write that would turn managed storage off, so that run can finish only on a build whose swap copies the
+managed-mode tables; until then the brain keeps its current engine and its recovery checkpoint.
 
-A `--resume` of a run whose brain is now managed is refused the same way, and the refusal names the run, its state and
-whether the write fence is up. Turn managed storage off and resume, or, only to test a build that carries managed mode,
-resume with `GBRAIN_SWAP_MANAGED=1 gbrain engine swap --to rust --resume`. `gbrain engine swap --status --json` shows the
-recorded run.
+A `--resume` of a run whose brain is now managed is refused the same way. The refusal names the run and its recorded
+state, and says whether the write fence is up now (it reads the fence, not the record, because the fence commits before
+the record moves on). With the fence down the brain keeps its current engine and takes writes: leave it, turn managed
+storage off and resume (the brain then runs on Rust without managed mode), or resume on a build whose swap copies the
+managed-mode tables. With the fence up only the last works. `gbrain engine swap --status --json` shows the recorded run.
 
 <a id="refresh_unsettled"></a>
 ### `refresh_unsettled`

@@ -7,25 +7,28 @@
  * acknowledged after the fence; the pg_dump checkpoint is real; the database URL leaves the config and comes back;
  * and failback brings the Rust writes home with both engines reading the same. (2) Fails when the fence lets a write
  * through, loses a write that committed while it waited, records a checkpoint that does not list every table, leaves
- * the database URL in the record or the config after the switch, or when failback loses a Rust write. (3)
+ * the database URL in the record or the config after the switch, or when failback loses a Rust write; and when the
+ * in-fence managed-mode check, on a primary whose transactions default to REPEATABLE READ, reads managed mode from a
+ * snapshot older than a change that committed while the fence waited for its lock. (3)
  * test/engine-swap-run.serial.test.ts and test/engine-swap-kill.serial.test.ts run on PGLite only; the Postgres unit
  * files (engine-swap-pg-*.test.ts) never run a whole swap. (4) Seams: the shadow child's RPC runs in process
  * (test/helpers/follow-rig.ts) and the route probe is injected; the primary, pg_dump, the store, the reconcile, the
  * digests, the fence and failback are real. Needs DATABASE_URL (a disposable Postgres) and the addon; skips without them
- * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error).
+ * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error); the REPEATABLE READ case needs only DATABASE_URL.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
-import type { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
 import { runSwapStates, startRecord, type SwapRunDeps } from '../src/core/engine-swap/run.ts';
 import { readSwapRecord } from '../src/core/engine-swap/record.ts';
-import { primaryFenced } from '../src/core/engine-swap/fence.ts';
+import { fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
+import { managedRunGate } from '../src/core/engine-swap/plan.ts';
 import { SYSTEM_PG_TOOLS } from '../src/core/engine-swap/pg-checkpoint.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
 import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
@@ -158,3 +161,56 @@ const rustSlugs = async (w: World): Promise<string[]> =>
     expect(await primaryFenced(w.primary, done.run_id)).toBe(false);
   }, 300_000);
 });
+
+(URL_ ? describe : describe.skip)('the in-fence managed-mode check on a primary whose transactions default to REPEATABLE READ', () => {
+  test('a managed-mode write that commits while the fence waits for its lock is refused, not read through a stale snapshot', async () => {
+    const db = await isolatedPersistencePostgres(URL_!, 'instance', 4);
+    const name = new URL(db.databaseUrl).pathname.slice(1);
+    const admin = postgres(db.databaseUrl, { max: 1, prepare: false });
+    const writer = postgres(db.databaseUrl, { max: 1, prepare: false });
+    let primary: PostgresEngine | null = null;
+    try {
+      // The snapshot of a REPEATABLE READ transaction is taken at its first statement (withGraduationRun's set_config),
+      // before the fence's trigger DDL waits for the table lock a concurrent write holds.
+      await admin.unsafe(`ALTER DATABASE ${name} SET default_transaction_isolation = 'repeatable read'`);
+      primary = new PostgresEngine();
+      await primary.connect({ database_url: db.databaseUrl, poolSize: 4 });
+      expect((await primary.executeRaw<{ default_transaction_isolation: string }>('SHOW default_transaction_isolation'))[0]!.default_transaction_isolation).toBe('repeatable read');
+      const runId = '00000000-0000-4000-8000-0000000000aa';
+      const opts = { hostId: '00000000-0000-4000-8000-000000000002', config: { engine: 'postgres', embedding_disabled: true } as never };
+      const gate = managedRunGate(undefined, async () => false);
+      await fencePrimary(primary, runId, { ...opts, gate });
+      expect(await primaryFenced(primary, runId)).toBe(true);
+      // A write the run carries (it passes the fence) turns managed mode on and holds its lock.
+      let release: () => void = () => undefined;
+      const held = writer.begin(async tx => {
+        await tx.unsafe(`SELECT set_config('gbrain.graduation_run', $1, true)`, [runId]);
+        await tx.unsafe('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        await new Promise<void>(resolve => { release = resolve; });
+      });
+      await waitFor(async () => (await admin.unsafe(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND query LIKE 'UPDATE persistence_brain%' AND state = 'idle in transaction'`, [name]))[0]!.n === 1);
+      const again = fencePrimary(primary, runId, { ...opts, gate }).then(() => null, (e: unknown) => e);
+      await waitFor(async () => (await admin.unsafe(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'`, [name]))[0]!.n >= 1);
+      release();
+      await held;
+      const error = await again;
+      expect(error).not.toBeNull();
+      expect(String((error as { code?: string; reason?: string }).code ?? '') + String((error as { reason?: string }).reason ?? ''))
+        .toMatch(/40001|managed_storage/);
+      expect((await admin.unsafe('SELECT enabled FROM persistence_brain WHERE singleton = 1'))[0]!.enabled).toBe(true);
+    } finally {
+      await primary?.disconnect().catch(() => undefined);
+      await writer.end().catch(() => undefined);
+      await admin.end().catch(() => undefined);
+      await db.close();
+    }
+  }, 120_000);
+});
+
+async function waitFor(check: () => Promise<boolean>, timeoutMs = 20_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > until) throw new Error('timed out waiting for the condition');
+    await new Promise(r => setTimeout(r, 50));
+  }
+}

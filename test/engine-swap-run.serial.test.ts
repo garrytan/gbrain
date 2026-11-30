@@ -20,10 +20,10 @@ import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
 import { runSwapStates, startRecord, type SwapRunDeps } from '../src/core/engine-swap/run.ts';
 import { readSwapRecord, REAL_FS, type SwapFs, type SwapState } from '../src/core/engine-swap/record.ts';
-import { fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
+import { DrainBlockedError, fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { managedRunGate, type ManagedRunGate } from '../src/core/engine-swap/plan.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
-import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
+import { readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
@@ -224,18 +224,21 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
 
   // A managed brain can reach the run although the plan refused it: the plan check runs before the approval, and the brain
   // can turn managed since. The fence step checks again, before the drain, so nothing is drained, fenced or switched.
-  for (const [label, over, config] of [
-    ['the switch off', {}, null],
-    ['the switch on but a seed plan that does not copy the managed-mode tables', { managedSwapEnv: '1' }, null],
-    ['the switch on in config but a seed plan that does not copy the managed-mode tables', {}, 'true'],
+  // `approved` is the managed mode the approved plan read (the run record's `managed`); `says` is the refusal's cause.
+  for (const [label, over, config, approved, says] of [
+    ['the switch off', {}, null, true, 'The managed-swap switch is off'],
+    ['the switch on but a seed plan that does not copy the managed-mode tables', { managedSwapEnv: '1' }, null, true, 'seed plan does not copy the managed-mode tables'],
+    ['the switch on in config but a seed plan that does not copy the managed-mode tables', {}, 'true', true, 'seed plan does not copy the managed-mode tables'],
+    ['the switch on but a plan approved while the brain was unmanaged', { managedSwapEnv: '1' }, null, false, 'The approved plan read this brain as unmanaged'],
   ] as const) {
     test(`a brain that is managed when the run reaches the fence, with ${label}, is refused managed_storage before the drain`, async () => {
       const w = await open(over);
       await w.primary.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       if (config !== null) await w.primary.setConfig('engine.swap.managed', config);
-      const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, (e: unknown) => e));
+      const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash', approved), w.deps).then(() => null, (e: unknown) => e));
       expect(error).toBeInstanceOf(OperationError);
       expect((error as OperationError).reason).toBe('managed_storage');
+      expect(String((error as OperationError).why)).toContain(says);
       expect(String((error as OperationError).why)).toContain('The run stopped before the write fence');
       const stopped = readSwapRecord(w.deps.recordPath)!;
       expect(stopped.state).toBe('checkpointed');
@@ -249,6 +252,53 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
       expect(await w.primary.putPage('notes/after-refusal-example', { type: 'note', title: 'After', compiled_truth: 'Still writable.', timeline: '' })).toBeTruthy();
     }, 120_000);
   }
+
+  // A run recorded at fenced or verified by a build that had no fence check can hold a managed brain. Its resume checks again
+  // before it copies or switches: this build's seed plan does not copy the managed-mode tables, so the switch alone is not enough.
+  for (const at of ['fenced', 'verified'] as SwapState[]) {
+    test(`a managed brain resumed at ${at} with the switch on is refused managed_storage, and the fence stays up`, async () => {
+      let armed = true;
+      const w = await open({ managedSwapEnv: '1', beforeState: (s) => { if (armed && s === at) { armed = false; throw new Error('killed'); } } });
+      const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
+      expect(String((first as Error).message)).toBe('killed');
+      const stopped = readSwapRecord(w.deps.recordPath)!;
+      expect(stopped.state).toBe(at);
+      const verifiedBefore = JSON.stringify(stopped.verify ?? null);
+      await withGraduationRun(w.primary, stopped.run_id, tx => tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
+      const error = await inHome(w, async () => runSwapStates(stopped, w.deps).then(() => null, (e: unknown) => e));
+      expect(error).toBeInstanceOf(OperationError);
+      expect((error as OperationError).reason).toBe('managed_storage');
+      expect(String((error as OperationError).why)).toContain('The run stopped with the write fence up');
+      const fix = (error as OperationError).fix as { user_message?: string; requires_exclusive?: boolean };
+      expect(fix.user_message).toContain('on a build whose swap copies the managed-mode tables');
+      expect(fix.user_message).toContain('the fence also refuses the write that would turn managed storage off');
+      expect(fix.user_message).not.toContain('Do you want to keep this brain');
+      expect(fix.requires_exclusive).toBe(true);
+      const after = readSwapRecord(w.deps.recordPath)!;
+      expect(after.state).toBe(at);
+      expect(after.error!.reason).toBe('managed_storage');
+      expect(JSON.stringify(after.verify ?? null)).toBe(verifiedBefore);
+      expect(after.switch ?? null).toBeNull();
+      expect(await primaryFenced(w.primary, stopped.run_id)).toBe(true);
+      expect(configEngine(w)).toBe('pglite');
+    }, 120_000);
+  }
+
+  test('managed mode committed after the check before the drain is refused inside the fence, and the committed mode stays', async () => {
+    const w = await open();
+    const runId = '00000000-0000-4000-8000-0000000000ab';
+    const real = managedRunGate(undefined, async () => true);
+    // The mode is committed outside the fence transaction, after the check before the drain passed.
+    const gate: ManagedRunGate = async (engine, phase) => {
+      await real(engine, phase);
+      if (phase === 'before_drain') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    };
+    const error = await fencePrimary(w.primary, runId, { hostId: w.deps.hostId, config: w.deps.config, gate }).then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(OperationError);
+    expect((error as OperationError).reason).toBe('managed_storage');
+    expect(await primaryFenced(w.primary, runId)).toBe(false);
+    expect((await w.primary.executeRaw<{ enabled: boolean }>('SELECT enabled FROM persistence_brain WHERE singleton=1'))[0]!.enabled).toBe(true);
+  }, 120_000);
 
   test('a brain that turns managed inside the fence transaction is refused there, and the fence and the change roll back', async () => {
     const w = await open();
@@ -265,5 +315,27 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(await primaryFenced(w.primary, runId)).toBe(false);
     expect((await w.primary.executeRaw<{ enabled: boolean }>('SELECT enabled FROM persistence_brain WHERE singleton=1'))[0]!.enabled).toBe(false);
     expect(await w.primary.putPage('notes/after-fence-refusal-example', { type: 'note', title: 'After', compiled_truth: 'Still writable.', timeline: '' })).toBeTruthy();
+    // The refusal left the run's source row (it commits before the fence) on a primary that still takes writes, so the
+    // next fence attempt of the same run drains again: a blocker that appeared since stops it.
+    expect((await readGraduationRow(w.primary))?.run_id).toBe(runId);
+    await w.primary.executeRaw(`INSERT INTO config (key, value) VALUES ('persistence.writer_admin_lock', '{"locked": true, "set_at": "2026-11-29T00:00:00Z"}')
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
+    const again = await fencePrimary(w.primary, runId, { hostId: w.deps.hostId, config: w.deps.config }).then(() => null, (e: unknown) => e);
+    expect(again).toBeInstanceOf(DrainBlockedError);
+    expect((again as DrainBlockedError).blockers.map(b => b.kind)).toContain('writer_admin_lock');
+    expect(await primaryFenced(w.primary, runId)).toBe(false);
+  }, 120_000);
+
+  test('a persistence state that goes missing before the fence keeps its storage_error, not a fence failure', async () => {
+    const w = await open();
+    await w.primary.executeRaw('DELETE FROM persistence_brain');
+    const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, (e: unknown) => e));
+    expect(error).toBeInstanceOf(OperationError);
+    expect((error as OperationError).code).toBe('storage_error');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('checkpointed');
+    expect(stopped.error!.code).toBe('storage_error');
+    expect(stopped.error!.reason).toBeNull();
+    expect(await primaryFenced(w.primary, stopped.run_id)).toBe(false);
   }, 120_000);
 });

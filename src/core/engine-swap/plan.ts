@@ -177,8 +177,8 @@ export async function managedSwapSwitchOn(engine: BrainEngine, envValue: string 
 /** Throws `engine_swap_refused` / `managed_storage` when the brain uses managed storage and either this build's Rust engine
  * cannot hold it (rustHoldsManagedStorage) or the managed-swap switch is off (managedSwapSwitch). A persistence state
  * that is missing or malformed refuses `storage_error` (readManagedMode), never reads as unmanaged. */
-export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string, stage: ManagedRefusalStage = 'plan'): Promise<boolean> {
-  const managed = await readManagedMode(engine, { refusal: { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' } });
+export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string, stage: ManagedRefusalStage = 'plan', lock?: 'share'): Promise<boolean> {
+  const managed = await readManagedMode(engine, { lock, refusal: { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' } });
   if (!managed) return false;
   if (!rustHoldsManagedStorage()) throw managedStorageError('unserved', { stage });
   const sw = await managedSwapSwitch(engine, managedSwapEnv);
@@ -186,9 +186,16 @@ export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: str
   return true;
 }
 
-/** The managed-mode tables a swap must carry to the Rust store before a managed brain may cut over: the mode row and the host
- * bindings. The Rust seed plan names every relation the cutover copies and then digests (verify.ts). */
-export const MANAGED_MODE_RELATIONS: readonly string[] = ['persistence_brain', 'persistence_host_bindings'];
+/** The managed-mode tables a swap must carry to the Rust store before a managed brain may cut over: every persistence table
+ * except `persistence_graduation` (the fence's own custody row, which stays on the primary). The mode row alone is not enough:
+ * the writer routes a source through its source binding, worktree and host binding, and a pending request keeps its receipt.
+ * The Rust seed plan names every relation the cutover copies and then digests (verify.ts). Pinned to the schema by
+ * test/engine-swap-managed-storage.test.ts. */
+export const MANAGED_MODE_RELATIONS: readonly string[] = [
+  'persistence_brain', 'persistence_consumers', 'persistence_counters', 'persistence_effects', 'persistence_host_bindings',
+  'persistence_local_writers', 'persistence_requests', 'persistence_source_bindings', 'persistence_topology_changes',
+  'persistence_worktree_refreshes', 'persistence_worktrees', 'persistence_writer_protocols',
+];
 
 /** Whether the Rust store's seed plan copies every managed-mode table (MANAGED_MODE_RELATIONS). */
 export async function rustCarriesManagedMode(rpc: Rpc): Promise<boolean> {
@@ -197,23 +204,30 @@ export async function rustCarriesManagedMode(rpc: Rpc): Promise<boolean> {
   return MANAGED_MODE_RELATIONS.every(name => carried.has(name));
 }
 
-/** When the run checks managed mode: before the drain, and inside the transaction that puts the write fence up. */
-export type ManagedGatePhase = 'before_drain' | 'in_fence';
+/** When the run checks managed mode: before the drain, inside the transaction that puts the write fence up, and with the
+ * fence already up (`fenced`: before the final verification and before the switch, so a run recorded at `fenced` or
+ * `verified` by a build without this check is checked on resume). */
+export type ManagedGatePhase = 'before_drain' | 'in_fence' | 'fenced';
 export type ManagedRunGate = (engine: BrainEngine, phase: ManagedGatePhase) => Promise<void>;
 
 /**
  * The run's managed-mode check (fence.ts fencePrimary). The plan check runs before the approval, so a brain can turn managed
  * between the plan and the fence; this check runs again before the drain and inside the fence transaction, after the fence
- * triggers lock every table, so the mode it reads is the mode the copy carries. A managed brain passes only when this build
- * serves managed mode, the switch is on, and the Rust seed plan copies the managed-mode tables (asked once, before the drain;
- * a brain that turned managed inside the fence was never asked, and refuses).
+ * triggers lock every table, so the mode it reads is the mode the copy carries. Inside the fence it reads the mode row `FOR
+ * SHARE`: on a connection whose default isolation is REPEATABLE READ the transaction's snapshot predates the trigger locks,
+ * and a locking read of a row changed since then fails the transaction instead of reading the old mode. A managed brain
+ * passes only when this build serves managed mode, the switch is on, the approved plan read the brain as managed
+ * (`approvedManaged`, the run record's `managed`), and the Rust seed plan copies the managed-mode tables (asked once per run
+ * invocation, before the drain or with the fence up; a brain that turned managed inside the fence was never asked, and refuses).
  */
-export function managedRunGate(managedSwapEnv: string | undefined, carries: () => Promise<boolean>): ManagedRunGate {
+export function managedRunGate(managedSwapEnv: string | undefined, carries: () => Promise<boolean>, approvedManaged = false): ManagedRunGate {
   let carried: boolean | null = null;
   return async (engine, phase) => {
-    if (!(await assertNotManaged(engine, managedSwapEnv, 'run'))) return;
-    if (carried === null && phase === 'before_drain') carried = await carries();
-    if (carried !== true) throw managedStorageError('not_carried', { stage: 'run' });
+    const stage = phase === 'fenced' ? 'fenced' : 'run';
+    if (!(await assertNotManaged(engine, managedSwapEnv, stage, phase === 'in_fence' ? 'share' : undefined))) return;
+    if (!approvedManaged) throw managedStorageError('not_approved', { stage });
+    if (carried === null && phase !== 'in_fence') carried = await carries();
+    if (carried !== true) throw managedStorageError('not_carried', { stage });
   };
 }
 

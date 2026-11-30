@@ -37,6 +37,7 @@ import type { ShadowStatus } from '../core/engine-swap/readiness.ts';
 import { shadowBrainKey, shadowDirFor } from '../shadow/state.ts';
 import { ENGINE_SELECTING_ENV, MANAGED_SWAP_ENV, planEngineSwap, type ServiceDefinition, type SwapPlan, type SwapPlanInputs } from '../core/engine-swap/plan.ts';
 import { managedResumeError, mountedBrainError, swapRefusal, SWAP_RECOVERY } from '../core/engine-swap/refusals.ts';
+import { primaryFenced } from '../core/engine-swap/fence.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { failbackRecordPath, runEngineFailback, type FailbackCliDeps } from './engine-swap-failback.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
@@ -312,7 +313,8 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     const configured = config ?? loadConfig();
     const brainKey = configured ? shadowBrainKey(toEngineConfig(configured)) : null;
     const shadowDir = brainKey ? shadowDirFor(brainKey) : '';
-    const plan = await planEngineSwap(engine, {
+    const primary = engine;
+    const plan = await planEngineSwap(primary, {
       // The one status builder `gbrain engine shadow status --json` prints (src/shadow/status-document.ts).
       readShadowStatus: deps.readShadowStatus ?? (async (primary) => (await readConfiguredShadowStatus(() => (configured ? toEngineConfig(configured) : null), deps.now, primary)) as ShadowStatus | null),
       now: deps.now, policy: deps.policy, rustServes: deps.rustServes, clock: deps.clock, sleep: deps.sleep,
@@ -320,10 +322,12 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       disk: { path: dataDir, free_bytes: dataDir ? freeBytes(dataDir) : null },
       remoteMcpConfigured: !!configured?.remote_mcp,
       managedSwapEnv: env[MANAGED_SWAP_ENV],
-    }).catch((e: unknown) => {
-      // A refused resume names the recorded run and its fence, never "nothing changed" (refusals.ts managedResumeError).
+    }).catch(async (e: unknown) => {
+      // A refused resume names the recorded run and whether the fence is up on the primary, never "nothing changed"
+      // (refusals.ts managedResumeError). A fence that cannot be read counts as up: the message never claims writes work.
       const recorded = parsed.resume && brainKey && e instanceof OperationError && e.reason === 'managed_storage' ? readSwapRecord(swapRecordPath(brainKey)) : null;
-      throw recorded ? managedResumeError(e as OperationError, recorded) : e;
+      if (!recorded) throw e;
+      throw managedResumeError(e as OperationError, recorded, await primaryFenced(primary, recorded.run_id).catch(() => true));
     });
     if (!running && parsed.plan) {
       out(parsed.json ? JSON.stringify(plan, null, 2) : renderPlanText(plan));
@@ -375,7 +379,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
         const short = await postgresCheckpointUnavailable(engine, swapRunDir(brainKey), { tools: deps.run?.pgTools, freeBytes: deps.run?.checkpointFreeBytes });
         if (short) throw short;
       }
-      record = startRecord(runDeps, plan.plan_hash, plan.policy.hash);
+      record = startRecord(runDeps, plan.plan_hash, plan.policy.hash, plan.managed_known_losses !== undefined);
     }
     const done = await runSwapStates(record, runDeps);
     out(parsed.json ? JSON.stringify({ schema_version: 1, run: done }, null, 2) : `${renderStatus(done)}\nThe brain now runs on the Rust engine; the old engine stays fenced as the way back.`);

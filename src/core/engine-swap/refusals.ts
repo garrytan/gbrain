@@ -107,10 +107,14 @@ export function refreshUnsettledError(rows: readonly UnsettledRefresh[]): Operat
 }
 
 /** Why a managed brain is refused (managedStorageError). */
-export type ManagedStorageRefusal = 'unserved' | 'switch_off' | 'not_carried';
-/** Where the refusal came from: the plan (before any write) or the run (after the checkpoint, before the write fence). */
-export type ManagedRefusalStage = 'plan' | 'run';
+export type ManagedStorageRefusal = 'unserved' | 'switch_off' | 'not_approved' | 'not_carried';
+/** Where the refusal came from: the plan (before any write), the run (after the checkpoint, before the write fence), or a
+ * resumed run with the write fence already up (`fenced`). */
+export type ManagedRefusalStage = 'plan' | 'run' | 'fenced';
 
+const ENGINE_STATUS_VERIFY = { argv: ['gbrain', 'engine', 'status', '--json'] };
+/** The way out of a fenced run of a managed brain on a build whose swap does not carry managed mode. */
+const FENCED_WAY_OUT = 'A swap run of this brain stopped with the write fence up, so the brain refuses writes until the run finishes. This build cannot finish it without losing managed mode, and the fence also refuses the write that would turn managed storage off. Resume it (gbrain engine swap --to rust --resume) on a build whose swap copies the managed-mode tables to the Rust engine; until then the brain keeps its current engine and its recovery checkpoint. Do you want to wait for that build, or report the stopped run (gbrain engine swap --status --json) so someone can help sooner?';
 const MANAGED_TABLES_LEFT = 'the managed-mode tables (persistence_brain, persistence_host_bindings and the rest) are not copied to the Rust store, so the brain would come up unmanaged and its writer coordinator would be off';
 const SWITCH_SOURCE_TEXT: Record<'env' | 'config' | 'default', string> = {
   env: 'GBRAIN_SWAP_MANAGED is set and is not on (an empty value reads as off)',
@@ -128,50 +132,67 @@ const SWITCH_SOURCE_TEXT: Record<'env' | 'config' | 'default', string> = {
 export function managedStorageError(kind: ManagedStorageRefusal = 'unserved', opts: { source?: 'env' | 'config' | 'default'; stage?: ManagedRefusalStage } = {}): OperationError {
   const row = SWAP_RECOVERY.managed_storage;
   const run = opts.stage === 'run';
-  const changed = run
-    ? 'The run stopped before the write fence: the recovery checkpoint is kept, nothing was copied or switched, and the brain keeps its current engine.'
-    : 'The swap refuses now, before anything is read or written.';
-  const nothing = run ? 'Nothing was copied or switched.' : 'Nothing changed.';
-  const ask = `Ask the user whether this brain should stay on its current engine (fix); ${run ? 'nothing was copied or switched' : 'nothing changed'}.`;
-  const out = (message: string, why: string, userMessage: string, detail: string = row.authority): OperationError => opError('engine_swap_refused', message, ask,
+  const fenced = opts.stage === 'fenced';
+  const changed = fenced
+    ? 'The run stopped with the write fence up: the recovery checkpoint and the fence are kept, nothing more was copied, authority was not switched, and the brain keeps its current engine but refuses writes until the run finishes.'
+    : run
+      ? 'The run stopped before the write fence: the recovery checkpoint is kept, nothing was copied or switched, and the brain keeps its current engine.'
+      : 'The swap refuses now, before anything is read or written.';
+  const nothing = fenced ? 'Nothing more was copied or switched; the write fence stays up.' : run ? 'Nothing was copied or switched.' : 'Nothing changed.';
+  const ask = fenced
+    ? 'Ask the user how to finish the fenced run (fix); nothing more was copied or switched.'
+    : `Ask the user whether this brain should stay on its current engine (fix); ${run ? 'nothing was copied or switched' : 'nothing changed'}.`;
+  // `lead` says why; `question` is the choice for a run with no fence up. A fenced run has one way out (FENCED_WAY_OUT).
+  const out = (message: string, why: string, lead: string, question: string, detail: string = row.authority): OperationError => opError('engine_swap_refused', message, ask,
     { reason: 'managed_storage', why, docs: row.anchor, detail,
-      fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, docs: row.anchor, verify: PLAN_VERIFY, why, user_message: userMessage } });
+      fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: fenced, docs: row.anchor, verify: fenced ? ENGINE_STATUS_VERIFY : PLAN_VERIFY, why,
+        user_message: `${lead} ${fenced ? FENCED_WAY_OUT : question} ${nothing}` } });
   if (kind === 'switch_off') {
     const source = SWITCH_SOURCE_TEXT[opts.source ?? 'default'];
     return out('The swap is refused: this brain uses managed storage, and the swap does not yet carry managed mode to the Rust engine.',
       `This brain uses managed storage (persistence_brain.enabled is true). The swap does not yet carry managed mode to the Rust engine: ${MANAGED_TABLES_LEFT}. The managed-swap switch is off (${source}). ${changed}`,
-      `This brain uses managed storage, and the engine swap does not yet carry managed mode to the Rust engine, so the swap is refused and the brain keeps its current engine. The managed-swap switch (GBRAIN_SWAP_MANAGED=1, or config engine.swap.managed; the variable wins when set) is off by default and is meant only for testing a build that carries managed mode. Do you want to keep this brain on its current engine? ${nothing}`,
+      `This brain uses managed storage, and the engine swap does not yet carry managed mode to the Rust engine, so the swap is refused and the brain keeps its current engine. The managed-swap switch (GBRAIN_SWAP_MANAGED=1, or config engine.swap.managed; the variable wins when set) is off by default and is meant only for testing a build that carries managed mode.`,
+      'Do you want to keep this brain on its current engine?',
       `${row.authority} Switch: ${source}; gbrain config get engine.swap.managed shows only the stored value.`);
+  }
+  if (kind === 'not_approved') {
+    return out('The swap is refused: this brain started to use managed storage after the swap plan was approved.',
+      `The approved plan read this brain as unmanaged, so its hash covers no managed-mode loss, and the brain uses managed storage now (persistence_brain.enabled is true). The run never moves a managed brain on an unmanaged approval, even with the managed-swap switch on. ${changed}`,
+      'This brain started to use managed storage after you approved the engine swap plan, so the run is refused: the plan you approved did not show what a managed brain loses on the Rust engine.',
+      'Do you want to keep this brain on its current engine?');
   }
   if (kind === 'not_carried') {
     return out('The swap is refused: this brain uses managed storage, and this build\'s swap does not copy the managed-mode tables to the Rust engine.',
       `This brain uses managed storage (persistence_brain.enabled is true) and the managed-swap switch is on, but the Rust store's seed plan does not copy the managed-mode tables: ${MANAGED_TABLES_LEFT}. A cutover would report success with managed mode lost. ${changed}`,
-      `This brain uses managed storage. The managed-swap switch is on, but this build's engine swap does not copy the managed-mode tables to the Rust engine, so the swap is refused and the brain keeps its current engine. Do you want to keep this brain on its current engine until a build carries managed mode? ${nothing}`);
+      `This brain uses managed storage. The managed-swap switch is on, but this build's engine swap does not copy the managed-mode tables to the Rust engine, so the swap is refused and the brain keeps its current engine.`,
+      'Do you want to keep this brain on its current engine until a build carries managed mode?');
   }
   return out('The swap is refused: this brain uses managed storage, which this build of the Rust engine does not support.',
     `This brain uses managed storage (persistence_brain.enabled is true). The Rust engine of this build does not serve managed mode, so the cutover could not carry it and would fail after writes are fenced. ${changed}`,
-    `This brain uses managed storage, and the Rust engine of this build cannot hold a managed brain, so the engine swap is refused. Do you want to keep this brain on its current engine? ${nothing}`);
+    `This brain uses managed storage, and the Rust engine of this build cannot hold a managed brain, so the engine swap is refused.`,
+    'Do you want to keep this brain on its current engine?');
 }
 
 /**
  * `engine_swap_refused` / `managed_storage` for `--resume`: the managed-storage check refuses, and a run of this brain is
- * recorded. It names the run's state and whether its write fence is up, so a stopped run is never reported as "nothing
- * changed", and gives the way to finish it: the run was approved with the managed-swap switch on, so turning it on again
- * lets `--resume` continue that run.
+ * recorded. It names the run's state and whether the write fence is up, read from the primary (`fenceUp`, fence.ts
+ * primaryFenced), never inferred from the recorded state: the fence commits before the record advances. A stopped run is never
+ * reported as "nothing changed". The fix asks the user and runs nothing: a plain --resume repeats this refusal.
  */
-export function managedResumeError(cause: OperationError, run: { run_id: string; state: string; plan_hash: string }): OperationError {
+export function managedResumeError(cause: OperationError, run: { run_id: string; state: string; plan_hash: string }, fenceUp: boolean): OperationError {
   const row = SWAP_RECOVERY.managed_storage;
-  const fenced = run.state === 'fenced' || run.state === 'verified' || run.state === 'switched';
-  const where = fenced
+  const where = fenceUp
     ? `The run stopped at ${run.state} with the write fence up, so this brain refuses writes until the run finishes.`
-    : `The run stopped at ${run.state}, before the write fence, so this brain keeps its current engine and takes writes.`;
+    : `The run stopped at ${run.state} and the write fence is not up, so this brain keeps its current engine and takes writes.`;
   const why = `A swap run of this brain is recorded (run ${run.run_id}, plan ${run.plan_hash}). ${where} --resume checks managed storage again and it refused: ${cause.message}`;
+  const ways = fenceUp
+    ? FENCED_WAY_OUT
+    : 'You can leave it: the brain keeps its current engine. Or turn managed storage off for this brain and resume (gbrain engine swap --to rust --resume; the brain then runs on Rust without managed mode), or resume on a build whose swap copies the managed-mode tables to the Rust engine. Which do you want?';
   return opError('engine_swap_refused', `The resume is refused: this brain uses managed storage. ${where}`,
-    'Ask the user (fix): finish the approved run with the managed-swap switch on, or keep the brain on its current engine.',
+    'Ask the user (fix) how to finish the recorded run, or whether to keep the brain on its current engine.',
     { reason: 'managed_storage', why, docs: row.anchor, detail: row.authority,
-      fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: true, docs: row.anchor, verify: { argv: ['gbrain', 'engine', 'status', '--json'] }, why,
-        argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--resume'],
-        user_message: `${where} The run was approved with the managed-swap switch on. To finish it, run GBRAIN_SWAP_MANAGED=1 gbrain engine swap --to rust --resume.${fenced ? '' : ' Or leave it: the brain keeps its current engine.'} Which do you want?` } });
+      fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: fenceUp, docs: row.anchor, verify: ENGINE_STATUS_VERIFY, why,
+        user_message: `${where} ${ways}` } });
 }
 
 /** `engine_swap_refused` / `team_brain` for a mounted brain: the preview swaps the host's personal brain only. */
