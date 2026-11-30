@@ -262,7 +262,10 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const core = currentMemberClaim()?.allowedSources?.length ? grant : new Set([...grant, 'default']);
     // An empty list reads no source, as in process; only an absent list means the whole core grant.
     const sourceIds = narrowList(s.sourceIds, core);
-    return sourceIds.length > 0 ? run({ ...s, sourceIds, excludePrivate: true, forCaller: true }, ...rest) : empty([]);
+    if (sourceIds.length === 0) return empty([]);
+    // A withdrawn page's stored body is its text before the withdrawal (forget): only the caller's snapshot read applies
+    // it (core-memory.ts listCorePages), so the row crosses with no text.
+    return { args: [{ ...s, sourceIds, excludePrivate: true, forCaller: true }, ...rest], mapRow: row => (row.withdrawn === true ? { ...row, compiled_truth: null } : row) };
   },
   listEntityIdentityRows: (_e, grant, [filter, ...rest]) => {
     const f = obj(filter);
