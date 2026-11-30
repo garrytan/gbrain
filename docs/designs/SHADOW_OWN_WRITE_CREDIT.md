@@ -67,6 +67,14 @@ global counters before COMMIT answers, so a count is booked only after the datab
 counters with the mark plus the credited own writes (`withOwn`), and refuse `relation_oid_changed` when a credited name
 now means another relation.
 
+The bookkeeping relations (`SEAL_BOOKKEEPING_RELATIONS`: `config`, the consumer heartbeat, the notifier lease and the
+writer evidence) are left out of the credit, as they are left out of the counter compare. An own write to one of them
+neither credits nor refuses the seal. `config` rows are still compared with the follower's copy (`config_differs`).
+
+The END read runs after the engine's transaction scope has gone quiet (`runTransaction` in
+src/core/page-state/transactions.ts), so a write that a nested scope of the same transaction still holds is in the
+count too.
+
 ## Known limits
 
 - page_projection_jobs is credited only through the page row it belongs to. A job write without its page item
