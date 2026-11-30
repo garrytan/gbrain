@@ -144,6 +144,9 @@ function keysetSelect(plan: DigestPlan, afterKey: readonly string[] | null, limi
   return { sql: `${select}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order} LIMIT ${Math.max(1, Math.floor(limit))}`, params: afterKey ? [...afterKey] : [] };
 }
 
+/** The one keyset read site: both keyset readers below run their statement through it. */
+const keysetQuery = (tx: BrainEngine, sql: string, params: string[]) => tx.executeRaw<Record<string, string | null>>(sql, params);
+
 function keysetRow(plan: DigestPlan, r: Record<string, string | null>): KeysetRow {
   const values: Record<string, string | null> = {};
   plan.columns.forEach((c, i) => { values[c.name] = r[`c${i}`] ?? null; });
@@ -153,7 +156,7 @@ function keysetRow(plan: DigestPlan, r: Record<string, string | null>): KeysetRo
 /** Up to `limit` rows strictly after `afterKey` (raw key texts), in COLLATE "C" primary-key order, each value as its `::text`. Run inside a digest transaction. */
 export async function readKeysetRows(tx: BrainEngine, plan: DigestPlan, afterKey: readonly string[] | null, limit: number): Promise<KeysetRow[]> {
   const { sql, params } = keysetSelect(plan, afterKey, limit);
-  return (await tx.executeRaw<Record<string, string | null>>(sql, params)).map(r => keysetRow(plan, r));
+  return (await keysetQuery(tx, sql, params)).map(r => keysetRow(plan, r));
 }
 
 /**
@@ -164,7 +167,7 @@ export async function readKeysetRows(tx: BrainEngine, plan: DigestPlan, afterKey
  */
 export async function readKeysetRowsGuarded(tx: BrainEngine, plan: DigestPlan, afterKey: readonly string[] | null, limit: number, guard: string): Promise<{ rows: KeysetRow[]; guard: boolean }> {
   const { sql, params } = keysetSelect(plan, afterKey, limit, `pg_catalog.row_number() OVER (ORDER BY ${keysetOrder(plan)}) AS keyset_n`);
-  const rows = await tx.executeRaw<Record<string, string | null>>(
+  const rows = await keysetQuery(tx,
     `SELECT coalesce((${guard}), false)::text AS keyset_guard, r.* FROM (SELECT 1) AS g LEFT JOIN LATERAL (${sql}) AS r ON true ORDER BY r.keyset_n`, params);
   return { rows: rows.filter(r => r.keyset_n !== null && r.keyset_n !== undefined).map(r => keysetRow(plan, r)), guard: rows[0]?.keyset_guard === 'true' };
 }
