@@ -757,6 +757,79 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await base.close(); await r.close(); }
     }, 90_000);
 
+    // A close that arrives while the watermark restore is pending (the read source then refuses, and the supervisor rejects
+    // the restore call as child_unavailable) is no failed restore. The walk is done, so the pass is a stopped one: no
+    // `restore_failed` record, no end to the clean streak when it saw nothing, and a resume point that says the walk is
+    // complete, so the next process repeats only the restore for the same pass start.
+    const restoreCutByClose = async (r: FollowRig, base: ReturnType<typeof openReadSource>) => {
+      let small: Reconciler;
+      let restores = 0;
+      const stopping = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+        if (method === 'watermark') { restores++; small.stop(); throw Object.assign(new Error('the follow child is not available'), { code: 'child_unavailable' }); }
+        return r.rpc<T>(method, args);
+      };
+      small = new Reconciler({ dir: r.dir, reads: base, rpc: stopping, follower: r.follower, intervalRows: 2 });
+      const stopped = await small.run('full', undefined, { resume: true });
+      expect(restores).toBe(1);
+      return stopped;
+    };
+
+    test('a close that arrives while the watermark restore is pending is a stopped pass: no failed restore, the clean streak stays, and the next process repeats only the restore', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const before = status(r).reconcile.consecutive_clean_full_passes;
+        const beforeAt = status(r).reconcile.last_clean_full_pass_at;
+        const passes = readPasses(r.dir).length;
+        expect(before).toBeGreaterThanOrEqual(1);
+        const stopped = await restoreCutByClose(r, base);
+        expect(stopped.error).toBe('stopped');
+        expect(readPasses(r.dir).filter((p) => p.error === 'restore_failed')).toHaveLength(0);
+        expect(readPasses(r.dir)).toHaveLength(passes);
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(before);
+        expect(status(r).reconcile.last_clean_full_pass_at).toBe(beforeAt);
+        const file = join(r.dir, 'reconcile', 'progress.json');
+        expect(existsSync(file)).toBe(true);
+        const progress = JSON.parse(readFileSync(file, 'utf8')) as { id: string; pass_start: number; walk_complete?: boolean };
+        expect(progress.id).toBe(stopped.id);
+        expect(progress.walk_complete).toBe(true);
+        // The next process walks nothing and asks for the restore of the original pass start.
+        const calls: string[] = [];
+        let since: unknown = null;
+        const counting = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+          calls.push(method);
+          if (method === 'watermark') since = args?.since;
+          return r.rpc<T>(method, args);
+        };
+        const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: counting, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(resumed.error).toBeUndefined();
+        expect(resumed.id).toBe(stopped.id);
+        expect(resumed.started_at).toBe(stopped.started_at);
+        expect(calls.filter((m) => m === 'relationDigest' || m === 'replaceInterval')).toHaveLength(0);
+        expect(calls.filter((m) => m === 'watermark')).toHaveLength(1);
+        expect(since).toBe(progress.pass_start);
+        expect(existsSync(file)).toBe(false);
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(before + 1);
+        expect(status(r).reconcile.last_clean_full_pass_at).toBe(resumed.finished_at);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    test('a close during the watermark restore of a pass that repaired a row goes on record as stopped, not as a failed restore', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        await ctx.primary().executeRaw(`UPDATE pages SET title = 'Changed Before The Restore' WHERE id = (SELECT max(id) FROM pages)`);
+        const stopped = await restoreCutByClose(r, base);
+        expect(stopped.error).toBe('stopped');
+        expect(stopped.repaired_rows).toBeGreaterThanOrEqual(1);
+        const rows = readPasses(r.dir).filter((p) => p.id === stopped.id);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.error).toBe('stopped');
+        expect(readPasses(r.dir).filter((p) => p.error === 'restore_failed')).toHaveLength(0);
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(0);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
     // Hole 1 (strict basis): a full pass reads the basis (the counters the follower's state will be proven from) before it
     // starts, keeps it in its resume point, and hands it to the serving process only once its watermark is restored. The
     // options are passed untyped, so a build without them fails on the assertions.
