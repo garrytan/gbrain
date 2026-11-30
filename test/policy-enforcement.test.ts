@@ -513,6 +513,8 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
       // The reader check is a typed read on the multi-user trunk; the Rust store refuses its member-access part for a
       // caller whose member pages, grants or lineage widen it, and the ledger falls back to the labelled rule.
       if (prop === 'readCallerPageAccess') return async () => { throw capabilityMissing('pages', 'readCallerPageAccess'); };
+      // whoami's shared read on this trunk is the typed access lists; an engine that refuses them reports null, never "not shared".
+      if (prop === 'listAccessTokens') return async () => { throw capabilityMissing('access_control', String(prop)); };
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     } }) as BrainEngine;
