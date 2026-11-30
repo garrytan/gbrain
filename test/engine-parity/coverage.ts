@@ -165,7 +165,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // write_misc: the small write-side reads (engine-sql/write-misc.ts)
   write_misc: ['readAccessMembers', 'addPersistenceCounters', 'publicationJournalStore', 'readWorktreeManifest', 'readAudiencePrincipals', 'readMayActFor', 'readFolderAccess', 'readLiveMember', 'deleteOpCheckpoint', 'writerAdminStore', 'readWriterAdminState', 'worktreeClaimStore', 
     'attachSourcePath', 'expireMemoryProposals', 'getWorktreeBinding', 'hasExtractedEvents', 'hasLabelledOnlyMember',
-    'listAccessTokens', 'listActiveAccessMembers', 'listAwaitingMemoryProposals', 'listMemoryProposalRows',
+    'hasNonOwnerAccessHolder', 'listAccessTokens', 'listActiveAccessMembers', 'listAwaitingMemoryProposals', 'listMemoryProposalRows',
     'listOwnerProposalRows', 'listSharedSkillPackRoots', 'listSynopsisSourceIds', 'purgeMemoryProposals', 'readAdmissionSource', 'readHealthMemoClock', 'readMemoryProposal', 'readOpCheckpointKeys',
     'readPendingProposalSummary', 'readSourceState', 'sharedSkillPackTablePresent'],
   entity_reads: ['readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter'],

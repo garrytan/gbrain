@@ -1748,6 +1748,7 @@ export class PGLiteEngine implements BrainEngine {
   addPersistenceCounters(key: string, delta: Partial<Record<CounterColumn, number>>): Promise<void> { return writerReleaseImpl.addPersistenceCounters(this, key, delta); }
   hasExtractedEvents(sourceId: string, pageId: number) { return writeMiscImpl.hasExtractedEvents(this.writeMiscReads, sourceId, pageId); }
   listActiveAccessMembers() { return writeMiscImpl.listActiveAccessMembers(this.writeMiscReads); }
+  hasNonOwnerAccessHolder(ownerMemberId: string) { return writeMiscImpl.hasNonOwnerAccessHolder(this.writeMiscReads, ownerMemberId); }
   hasLabelledOnlyMember() { return writeMiscImpl.hasLabelledOnlyMember(this.writeMiscReads); }
   // Every column of every token, as `gbrain auth list` selected it (master's SELECT * rows).
   listAccessTokens() { return writeMiscImpl.listAccessTokens(this.writeMiscReads); }

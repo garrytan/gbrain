@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 345906,
-    "stdoutSha256": "f3d03cfd4588fbff598a2c76489263dd22ec99385f4599dd3da65d4ce275ded2",
+    "stdoutBytes": 346183,
+    "stdoutSha256": "f90417808d3ee5d5ce8ff5a3a80afd918366aea612922b9095a4262a7f0f2149",
     "toolNames": [
       "remember",
       "entity",
@@ -5139,6 +5139,7 @@
           "status": "string?",
           "summary": "string?",
           "supersedes": "string?",
+          "tool_use_id": "string?",
           "verb": "string"
         },
         "required_scopes": [],
@@ -5261,6 +5262,10 @@
             },
             "supersedes": {
               "description": "The action_id this entry corrects.",
+              "type": "string"
+            },
+            "tool_use_id": {
+              "description": "The harness tool call this records; a done record replaces what gbrain's policy hook recorded for that call and counts at least the amount the hook held.",
               "type": "string"
             },
             "verb": {

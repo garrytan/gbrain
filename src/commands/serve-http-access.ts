@@ -207,6 +207,8 @@ export function mountAdminPolicy(app: Express, requireAdmin: RequestHandler, eng
       const { ownerSessionProof } = await import('../core/policy/authority.ts');
       const result = await acceptRevision(engine, scope, revision, { proof: digest => ownerSessionProof(digest, 'admin-api') });
       if (result.status === 'approved') await audit(engine, 'policy_accept', { scope, revision: result.revision, digest: result.digest });
+      // The harness hooks read served.json: a change made in the owner session reaches them now, not at the next refresh.
+      await (await import('../core/policy/served.ts')).tryPublishServedPolicy(engine);
       return { applied: result.status === 'approved', ...result };
     }, 'Read the policy state (GET /admin/api/policy)');
   });
@@ -222,6 +224,7 @@ export function mountAdminPolicy(app: Express, requireAdmin: RequestHandler, eng
       const { ownerSessionProof } = await import('../core/policy/authority.ts');
       const result = await setEnforcement(engine, mode, { proof: digest => ownerSessionProof(digest, 'admin-api') });
       if (result.status === 'changed') await audit(engine, 'policy_enforce', { mode, was: result.was });
+      await (await import('../core/policy/served.ts')).tryPublishServedPolicy(engine);
       return { applied: result.status === 'changed', ...result };
     }, 'Read the policy state (GET /admin/api/policy)');
   });
