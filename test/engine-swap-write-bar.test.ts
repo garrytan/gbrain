@@ -258,6 +258,14 @@ describe('the warm single-write transaction counts its writes on the meter', () 
     expect(sink.count).toBe(2);
   });
 
+  test('a frozen sink still counts inside the warm transaction, and the write runs', async () => {
+    const noted: string[] = []; const log: string[] = [];
+    const wrapped = wrapShadowEngine(laneStub(log), Object.freeze(sinkFor(noted)), { sampleRate: 0 });
+    expect(await inLane(wrapped, async (t) => t.putPage('a', {} as never))).toEqual({});
+    expect(log).toEqual(['putPage']);
+    expect(noted).toEqual(['putPage']);
+  });
+
   test('a sink that does not count writes leaves the reserved connection unwrapped', async () => {
     const conn = { transaction: async () => undefined };
     const stub = { kind: 'postgres', withReservedConnection: async (cb: (c: unknown) => unknown) => cb(conn) } as unknown as BrainEngine;
@@ -315,6 +323,18 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
     expect(bar.bar).toBeGreaterThanOrEqual(999); // A1 alone gave the 100 floor
     expect(bar.bar).toBeLessThanOrEqual(1000);
     expect(criterion5(status(h, 100), NOW).state).toBe('fail');
+    expect(criterion5(status(h, 1000), NOW).state).toBe('pass');
+  });
+
+  test('known calls are scaled over the whole call history, as before the marker: 199 earlier calls yesterday and 1 marked call today keep the 1,000 cap', () => {
+    const dir = fresh();
+    unmarked(dir, daysAgo(1), 199);
+    appendWriteUsage(dir, { ts: daysAgo(0, 9), epoch_id: 'e1', ops: ops(1) });
+    const h = readQualifyingWrites(dir, NOW)!;
+    expect(h.earliest_seen).toBe(daysAgo(1));
+    const bar = writeBar(h, 14, NOW);
+    expect(bar).toMatchObject({ known_in_window: 200, bar: 1000 }); // 200 calls over 2 days of history, 14-day window: the cap, as the counter before the marker computed it
+    expect(criterion5(status(h, 200), NOW).state).toBe('fail');
     expect(criterion5(status(h, 1000), NOW).state).toBe('pass');
   });
 
