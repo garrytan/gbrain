@@ -750,3 +750,32 @@ fn the_dropped_mark_check_stops_at_the_first_entry_with_no_mark() {
     assert!(!crate::seed::follow::row_mark_dropped_in_batches(&*read, 1).unwrap());
     assert!(!crate::seed::row_mark_dropped(&*read).unwrap());
 }
+
+/// A mark whose row id is past a bigint protects no row on the primary, so the import drops it but still stores its digest
+/// entry. The open-time check for marks an older follow dropped must skip that entry the same way: it has no mark because this
+/// build never keeps one, not because an older build lost it. Otherwise every open of the store refuses non-owner reads with
+/// `shadow_reseed_required`, and a reseed makes the same store again.
+#[test]
+fn a_mark_past_a_bigint_is_not_read_as_a_mark_an_older_build_dropped() {
+    for table in ROW_MARK_TABLES {
+        for past in ["9223372036854775808", "18446744073709551615"] {
+            let s = store();
+            assert!(s.seed_owner_only_held(SEED).unwrap());
+            s.import_relation_with_digests(
+                SEED,
+                "owner_only_marks",
+                vec![
+                    row(&[("row_table", table), ("row_id", "5")]),
+                    row(&[("row_table", table), ("row_id", past)]),
+                ],
+                &[dig(1), dig(2)],
+            )
+            .unwrap();
+            let read = s.read().unwrap();
+            assert!(
+                !crate::seed::row_mark_dropped(&*read).unwrap(),
+                "{table} '{past}' read as a dropped mark"
+            );
+        }
+    }
+}

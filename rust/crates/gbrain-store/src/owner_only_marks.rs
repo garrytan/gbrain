@@ -102,9 +102,13 @@ pub(crate) fn remove_row_mark(tx: &mut dyn KvWrite, table: &str, id: u64) -> Res
 /// SQL keeps that column as text and matches it against `id::text`, so only the canonical decimal of an id names a row:
 /// `'007'` or `'+7'` is a mark of its own that protects no row there. The seed and the follow still store such a mark as
 /// the mark of row 7 (it fails closed: the store hides row 7 where SQL shows it), but its removal must not unmark row 7,
-/// which `'7'` may still mark. `None` for a spelling other than the canonical one.
+/// which `'7'` may still mark. `None` for a spelling other than the canonical one, and for an id past a bigint, which names
+/// no database row and which the import drops without keeping a mark (`seed/privacy.rs`).
 pub(crate) fn mark_row_id(text: &str) -> Option<u64> {
-    let id = text.parse::<u64>().ok().filter(|id| *id > 0)?;
+    let id = text
+        .parse::<u64>()
+        .ok()
+        .filter(|id| *id > 0 && i64::try_from(*id).is_ok())?;
     (id.to_string() == text).then_some(id)
 }
 
