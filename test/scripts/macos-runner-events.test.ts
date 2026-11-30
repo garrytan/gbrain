@@ -1,22 +1,26 @@
 /**
- * Which events start GitHub's macOS runners in test.yml and native-locks.yml (GST-2926, decisions A and B).
- * A pull request's cheap tier starts no macOS job; a master push that reuses a passed full run of its exact tree skips
- * the macOS security-regressions cell; the full-ci dispatch, a master push that does not reuse, the nightly schedule
- * and the merge queue still run every macOS cell. Evaluates the workflows' own matrix exclude and job if expressions.
+ * Which events start GitHub's macOS runners in test.yml and native-locks.yml (GST-2926, GST-4289).
+ * A pull request's cheap tier starts no macOS job. A full-ci dispatch runs the macOS cells only when its pull
+ * request's diff can change macOS behavior (scripts/ci-macos-scope.sh) or the macos input is set. A master push runs
+ * them unless it reuses a full run whose macOS cells all passed, and then runs only the darwin cells of native-locks;
+ * the nightly schedule and the merge queue always run them. Evaluates the workflows' own matrix exclude, job if and
+ * call-input expressions, and runs the planning job's macOS step against a fake gh.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, normalize } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { load as loadYaml } from 'js-yaml';
 
 type Matrix = Record<string, unknown> & { exclude?: unknown };
-type Job = { if?: string; needs?: string[]; 'continue-on-error'?: boolean | string; strategy?: { matrix: Matrix } };
+type Job = { if?: string; needs?: string[]; with?: Record<string, string>; 'continue-on-error'?: boolean | string; strategy?: { matrix: Matrix }; steps?: Array<{ id?: string; run?: string }> };
 const root = join(import.meta.dir, '../..');
 const load = (name: string) => loadYaml(readFileSync(join(root, '.github/workflows', name), 'utf8')) as { jobs: Record<string, Job> };
 const strip = (expression: string) => expression.trim().replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').replace(/\.([A-Za-z_]\w*(?:-\w+)+)/g, "['$1']");
 
-interface Event { event_name: string; reuse?: string; scope?: string }
+interface Event { event_name: string; reuse?: string; scope?: string; macos?: string; darwin?: string }
 const context = (e: Event, matrix: Record<string, string> = {}) => ({
   fromJSON: (text: string) => JSON.parse(text),
   startsWith: (text: string, prefix: string) => String(text).toLowerCase().startsWith(String(prefix).toLowerCase()),
@@ -24,9 +28,9 @@ const context = (e: Event, matrix: Record<string, string> = {}) => ({
   cancelled: () => false,
   always: () => true,
   github: { event_name: e.event_name },
-  inputs: { scope: e.scope ?? 'full', native_only: false, race_hunt: false, stress_files: '', stress_base: '' },
+  inputs: { scope: e.scope ?? 'full', darwin: e.darwin ?? 'run', native_only: false, race_hunt: false, stress_files: '', stress_base: '' },
   needs: {
-    changes: { result: 'success', outputs: { reuse: e.reuse ?? '', 'native-scope': e.scope ?? 'full' } },
+    changes: { result: 'success', outputs: { reuse: e.reuse ?? '', 'native-scope': e.scope ?? 'full', macos: e.macos ?? (e.event_name === 'pull_request' ? 'skip' : 'run') } },
     'dynamic-ci': { result: e.event_name === 'pull_request' ? 'success' : 'skipped', outputs: { 'security-regressions': '', 'native-locks': '' } },
   },
 });
@@ -45,29 +49,115 @@ function cells(job: Job, e: Event): Array<Record<string, string>> {
 
 const test_ = load('test.yml');
 const native = load('native-locks.yml');
+const call = test_.jobs['native-locks']!;
 const security = (e: Event) => cells(test_.jobs['security-regressions']!, e).map(c => c.os);
-const darwin = (e: Event) => cells(native.jobs.native!, e).map(c => c.target).filter(t => t!.startsWith('darwin'));
+/** native-locks.yml as test.yml calls it for event `e`: [] when the call is skipped, else every job's started cells. */
+function nativeRun(e: Event): Record<string, string[]> {
+  if (!evaluate(call.if!, e)) return {};
+  const inputs: Event = { ...e, scope: evaluate(call.with!.scope!, e) as string, darwin: evaluate(call.with!.darwin!, e) as string };
+  return Object.fromEntries(Object.entries(native.jobs)
+    .map(([name, job]) => [name, cells(job, inputs).map(c => c.target ?? name)] as [string, string[]])
+    .filter(([, started]) => started.length));
+}
+const darwin = (e: Event) => (nativeRun(e).native ?? []).filter(t => t.startsWith('darwin'));
+const ALL_TARGETS = ['linux-x64-glibc', 'linux-arm64-glibc', 'darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64'];
 
-describe('macOS jobs by event (GST-2926)', () => {
+describe('macOS jobs by event (GST-2926, GST-4289)', () => {
   test('a pull request push starts no macOS job: no macos-26 security cell and no darwin native cell', () => {
     expect(security({ event_name: 'pull_request' })).toEqual(['ubuntu-latest', 'windows-latest']);
     expect(darwin({ event_name: 'pull_request', scope: 'primary' })).toEqual([]);
-    expect(cells(native.jobs.native!, { event_name: 'pull_request', scope: 'primary' }).map(c => c.target)).toEqual(['linux-x64-glibc', 'linux-arm64-glibc', 'win32-x64', 'win32-arm64']);
+    expect(nativeRun({ event_name: 'pull_request', scope: 'primary' }).native).toEqual(['linux-x64-glibc', 'linux-arm64-glibc', 'win32-x64', 'win32-arm64']);
     expect(darwin({ event_name: 'pull_request', scope: 'smoke' })).toEqual([]);
-    expect(cells(native.jobs['heartbeat-finalize']!, { event_name: 'pull_request', scope: 'primary' })).toEqual([]);
+    expect(nativeRun({ event_name: 'pull_request', scope: 'primary' })['heartbeat-finalize']).toBeUndefined();
   });
 
-  test('a master push that reuses a passed full run skips the macOS security cell and the native lanes', () => {
-    expect(security({ event_name: 'push', reuse: 'true' })).toEqual(['ubuntu-latest', 'windows-latest']);
-    expect(evaluate(test_.jobs['native-locks']!.if!, { event_name: 'push', reuse: 'true' })).toBe(false);
+  test('a full-ci dispatch whose diff cannot change macOS behavior runs every other cell and no macOS one', () => {
+    const e = { event_name: 'workflow_dispatch', macos: 'skip' };
+    expect(security(e)).toEqual(['ubuntu-latest', 'windows-latest']);
+    const run = nativeRun(e);
+    expect(run.native).toEqual(['linux-x64-glibc', 'linux-arm64-glibc', 'win32-x64', 'win32-arm64']);
+    expect(run['heartbeat-finalize']).toBeUndefined();
+    for (const job of ['openclaw', 'windows-backup-console', 'windows-backup-dotnet', 'musl']) expect(run[job], job).toBeDefined();
   });
 
-  test('the full-ci dispatch, a master push that does not reuse, the nightly and the merge queue run every macOS cell', () => {
+  test('a master push that reuses a run whose macOS cells all passed starts no macOS job and no native lane', () => {
+    expect(security({ event_name: 'push', reuse: 'true', macos: 'skip' })).toEqual(['ubuntu-latest', 'windows-latest']);
+    expect(nativeRun({ event_name: 'push', reuse: 'true', macos: 'skip' })).toEqual({});
+  });
+
+  test('a master push that reuses a run without passed macOS cells runs the macOS cells alone', () => {
+    const e = { event_name: 'push', reuse: 'true', macos: 'run' };
+    expect(security(e)).toEqual(['ubuntu-latest', 'macos-26', 'windows-latest']);
+    expect(nativeRun(e)).toEqual({ native: ['darwin-arm64', 'darwin-x64'], 'heartbeat-finalize': ['heartbeat-finalize'] });
+  });
+
+  test('a macOS-relevant full-ci dispatch, a master push that does not reuse, the nightly and the merge queue run every macOS cell', () => {
     for (const e of [{ event_name: 'workflow_dispatch' }, { event_name: 'push', reuse: 'false' }, { event_name: 'push' }, { event_name: 'schedule' }, { event_name: 'merge_group', scope: 'primary' }]) {
       expect(security(e)).toEqual(['ubuntu-latest', 'macos-26', 'windows-latest']);
       expect(darwin({ scope: 'full', ...e })).toEqual(['darwin-arm64', 'darwin-x64']);
+      expect(nativeRun({ scope: 'full', ...e })['heartbeat-finalize']).toEqual(['heartbeat-finalize']);
     }
-    expect(cells(native.jobs['heartbeat-finalize']!, { event_name: 'workflow_dispatch' })).toEqual([{}]);
+    expect(nativeRun({ event_name: 'schedule' }).native).toEqual(ALL_TARGETS);
+  });
+});
+
+describe('the planning job\'s macOS step (GST-4289)', () => {
+  const step = test_.jobs.changes!.steps!.find(entry => entry.id === 'macos')!;
+  const files = (list: string[]) => `printf '%s\\n' ${list.map(f => `'${f}'`).join(' ')}`;
+  /** Runs the step with a fake gh; `pulls` answers the open-pull-request lookup, `pr` the pull request, `files` its file list, `jobs` the reused run's jobs. */
+  const run = (env: Record<string, string>, gh: { pulls?: string; pr?: string; files?: string; jobs?: string } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-ci-macos-'));
+    try {
+      writeFileSync(join(dir, 'gh'), [
+        '#!/usr/bin/env bash',
+        'case "$*" in',
+        `  *"/pulls?head="*) ${gh.pulls ?? 'echo 7'} ;;`,
+        `  *"/pulls/7/files"*) ${gh.files ?? files(['docs/a.md'])} ;;`,
+        `  *"/pulls/7 "*|*"/pulls/7") ${gh.pr ?? 'echo "abc 1"'} ;;`,
+        `  *"/actions/runs/"*) ${gh.jobs ?? 'exit 1'} ;;`,
+        '  *) echo "unexpected gh $*" >&2; exit 9 ;;',
+        'esac',
+      ].join('\n'));
+      chmodSync(join(dir, 'gh'), 0o755);
+      const output = join(dir, 'out');
+      writeFileSync(output, '');
+      const result = spawnSync('bash', ['-c', step.run!], { cwd: root, encoding: 'utf8',
+        env: { PATH: `${dir}:${process.env.PATH}`, REPO: 'example/repo', OWNER: 'example', REF_NAME: 'branch', GITHUB_SHA: 'abc', GITHUB_OUTPUT: output, FORCE: '', REUSE: '', SOURCE: '', ...env } });
+      expect(result.status, result.stderr).toBe(0);
+      return readFileSync(output, 'utf8').trim();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  const passedJobs = (x64 = 'success') => `printf '%s\\t%s\\n' 'security-regressions (macos-26, 1.4.4)' success 'native-locks / darwin-arm64 / Bun 1.4.4' success 'native-locks / darwin-x64 / Bun 1.4.4' ${x64} 'test (1, 2)' success`;
+
+  test('a pull request skips; the nightly, the merge queue and a push that runs in full run', () => {
+    expect(run({ EVENT: 'pull_request' })).toBe('macos=skip');
+    for (const event of ['schedule', 'merge_group', 'push']) expect(run({ EVENT: event }), event).toBe('macos=run');
+  });
+
+  test('a dispatch follows its open pull request\'s diff, and runs on the macos input or anything it cannot read', () => {
+    expect(run({ EVENT: 'workflow_dispatch' })).toBe('macos=skip');
+    expect(run({ EVENT: 'workflow_dispatch' }, { pr: 'echo "abc 2"', files: files(['docs/a.md', 'test/native-lock.test.ts']) })).toBe('macos=run');
+    expect(run({ EVENT: 'workflow_dispatch' }, { pr: 'echo "abc 2"', files: files(['docs/a.md', 'src/core/guarded-http.ts']) })).toBe('macos=run');
+    expect(run({ EVENT: 'workflow_dispatch', FORCE: 'true' })).toBe('macos=run');
+    expect(run({ EVENT: 'workflow_dispatch' }, { pulls: 'echo ""' })).toBe('macos=run');
+    expect(run({ EVENT: 'workflow_dispatch' }, { pulls: 'exit 1' })).toBe('macos=run');
+    expect(run({ EVENT: 'workflow_dispatch' }, { pr: 'echo "moved 1"' })).toBe('macos=run');
+    expect(run({ EVENT: 'workflow_dispatch' }, { pr: 'echo "abc 2"' })).toBe('macos=run');
+    expect(run({ EVENT: 'workflow_dispatch' }, { pr: 'echo "abc 3000"' })).toBe('macos=run');
+    expect(run({ EVENT: 'workflow_dispatch' }, { files: 'exit 1' })).toBe('macos=run');
+    // A push between the head check and the end of the list: the second read of the pull request differs.
+    expect(run({ EVENT: 'workflow_dispatch' }, { pr: 'if [ -e "$0.seen" ]; then echo "moved 1"; else touch "$0.seen"; echo "abc 1"; fi' })).toBe('macos=run');
+    // A file renamed out of a macOS path is judged by its old path too.
+    expect(run({ EVENT: 'workflow_dispatch' }, { files: `printf '%s\\t%s\\n' docs/moved.md src/core/backup/archive.ts` })).toBe('macos=run');
+    expect(run({ EVENT: 'workflow_dispatch' }, { files: `printf '%s\\t%s\\n' docs/moved.md docs/old.md` })).toBe('macos=skip');
+  });
+
+  test('a reusing master push skips only when the reused run\'s three macOS cells all passed', () => {
+    expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: passedJobs() })).toBe('macos=skip');
+    expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: passedJobs('failure') })).toBe('macos=run');
+    expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: `printf '%s\\t%s\\n' 'test (1, 2)' success` })).toBe('macos=run');
+    expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: 'exit 1' })).toBe('macos=run');
+    expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '' }, { jobs: passedJobs() })).toBe('macos=run');
   });
 });
 
@@ -90,3 +180,47 @@ describe('advisory native cells (GST-3494)', () => {
     for (const [name, job] of Object.entries(native.jobs)) if (name !== 'native' && name !== 'openclaw') expect(job['continue-on-error']).toBeUndefined();
   });
 });
+
+describe('scripts/ci-macos-scope.sh', () => {
+  const scope = (files: string[]) => {
+    const result = spawnSync('bash', [join(root, 'scripts/ci-macos-scope.sh')], { input: files.map(f => `${f}\n`).join(''), encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim();
+  };
+
+  test('skips a diff that cannot change macOS behavior', () => {
+    expect(scope(['docs/README.md'])).toBe('skip');
+    expect(scope(['src/core/search/hybrid.ts', 'test/facts-queue.test.ts', 'src/core/cycle/extract-atoms.ts'])).toBe('skip');
+  });
+
+  test('runs for the native scope, the installer, platform paths and the workflows that wire the cells', () => {
+    expect(scope(['src/core/persistence/fsync.ts'])).toBe('run');
+    expect(scope(['install.sh'])).toBe('run');
+    expect(scope(['src/commands/upgrade.ts'])).toBe('run');
+    expect(scope(['test/security-regressions/url-safety.test.ts'])).toBe('run');
+    expect(scope(['.github/workflows/native-locks.yml'])).toBe('run');
+    expect(scope(['scripts/ci-macos-scope.sh'])).toBe('run');
+    expect(scope(['docs/README.md', 'src/core/ipc/socket.ts'])).toBe('run');
+  });
+
+  test('runs for every file the macOS cells run and every repository file those tests name: imports, mocked modules, helpers', () => {
+    const steps = (workflow: string, job: string) => ((loadYaml(readFileSync(join(root, '.github/workflows', workflow), 'utf8')) as { jobs: Record<string, { steps: Array<{ run?: string }> }> }).jobs[job]!.steps).map(step => step.run ?? '').join('\n');
+    const run = [...new Set([steps('test.yml', 'security-regressions'), steps('native-locks.yml', 'native')].join('\n').match(/(?:test|scripts)\/[\w./-]+\.(?:ts|sh|mjs)/g) ?? [])].filter(file => existsSync(join(root, file)));
+    expect(run.length).toBeGreaterThan(30);
+    const subjects = new Set<string>([...run, 'bunfig.toml', 'src/core/self-upgrade.ts', 'test/helpers/end-pool-bounded-probe.ts']);
+    for (const file of run.filter(file => file.endsWith('.ts'))) {
+      for (const match of readFileSync(join(root, file), 'utf8').matchAll(/['"`]((?:\.{1,2}\/|src\/|test\/|scripts\/)[\w./-]+)['"`]/g)) {
+        const path = match[1]!.startsWith('.') ? normalize(join(dirname(file), match[1]!)) : match[1]!;
+        const found = [path, `${path}.ts`].find(candidate => existsSync(join(root, candidate)) && statSync(join(root, candidate)).isFile());
+        if (found) subjects.add(found);
+      }
+    }
+    expect([...subjects].filter(path => scope([path]) !== 'run')).toEqual([]);
+  });
+
+  test('an empty list runs, and an early match in a long list still runs', () => {
+    expect(scope([])).toBe('run');
+    expect(scope(['install.sh', ...Array.from({ length: 5000 }, (_, i) => `docs/page-${i}.md`)])).toBe('run');
+  });
+});
+
