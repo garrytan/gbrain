@@ -129,17 +129,43 @@ export async function countMentionDuePages(engine: Pick<BrainEngine, 'executeRaw
 }
 
 /**
+ * How far before its count's own statement time a status row saves `counted_at` (seconds). Coverage adds the due
+ * pages written at or after `counted_at` to the saved count, so a page the count could not see (its write
+ * transaction began before the count and committed after it, or it was written between the count and the status
+ * write) is still added while it is written no earlier than this margin before the count. `updated_at` is
+ * `now()`, the start of the writing transaction; the count's snapshot cannot see a transaction that commits after
+ * it. Nothing caps a whole transaction: db.ts holds one statement to a 5-minute `statement_timeout` and one idle
+ * gap to a 5-minute `idle_in_transaction_session_timeout`, and both are settable. put_page and import write a page
+ * in one short transaction, and a retype runs one statement per transaction, so 10 minutes covers a transaction
+ * that began up to 10 minutes before the count: one statement held to the 5-minute `statement_timeout` plus 5
+ * minutes of work before it, and any multi-statement transaction shorter than that.
+ * A page written in the margin that the saved count already holds is counted twice, an over-count that the
+ * next pass's scan of that page ends. A transaction older than the margin is not added by coverage; the next
+ * pass's full count (no `updated_at` filter) finds the page. The Rust store's `MENTION_COUNT_MARGIN_US`
+ * (mention_state.rs) holds the same value.
+ */
+export const MENTION_COUNT_MARGIN_SECONDS = 600;
+
+/** `2026-08-10T12:00:00.000123Z`: a time with its microseconds, the text `counted_at` is read and written as. */
+const STATEMENT_TIME_US = `to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+/** The index-due count and the time of the statement that took it (microsecond text), for the status row's `counted_at`. */
+export interface IndexDueCount { pending: number; countedAt: string }
+
+/**
  * Index-due live pages of one source: mention-due pages plus linkable entity
  * pages (`types`) whose derived aliases are behind their content or
- * ALIAS_DERIVATION_VERSION. The status row's `pending` holds this count.
+ * ALIAS_DERIVATION_VERSION. The status row's `pending` holds this count, and
+ * `countedAt` (the same statement's `statement_timestamp()`, read with the count so
+ * no write can fall between them) less `MENTION_COUNT_MARGIN_SECONDS` is its `counted_at`.
  */
-export async function countIndexDuePages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, types: string[]): Promise<number> {
-  const rows = await engine.executeRaw<{ n: number }>(
-    `SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
+export async function countIndexDuePages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, types: string[]): Promise<IndexDueCount> {
+  const rows = await engine.executeRaw<{ n: number; counted_at: string }>(
+    `SELECT count(*)::int AS n, ${STATEMENT_TIME_US} AS counted_at FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
       WHERE p.deleted_at IS NULL AND p.source_id = $1 AND (${DUE_PREDICATE}
         OR (p.type = ANY($3::text[]) AND (s.alias_revision IS DISTINCT FROM p.knowledge_revision OR s.alias_version IS DISTINCT FROM $4)))`,
     [sourceId, MENTION_EXTRACTOR_VERSION, types, ALIAS_DERIVATION_VERSION]);
-  return Number(rows[0]?.n ?? 0);
+  return { pending: Number(rows[0]?.n ?? 0), countedAt: String(rows[0]?.counted_at) };
 }
 
 /**
@@ -170,22 +196,22 @@ function policyFingerprint(types: string[], crossSource: boolean, policy: Mentio
 }
 
 async function writeStatus(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, patch: {
-  state: MentionState; pending?: number; error?: string | null; lastPassAt?: string | null; bumpGeneration?: boolean; fingerprint?: string | null;
+  state: MentionState; pending?: number; countedAt?: string; error?: string | null; lastPassAt?: string | null; bumpGeneration?: boolean; fingerprint?: string | null;
 }): Promise<void> {
   await engine.executeRaw(
     `INSERT INTO mention_index_status (source_id, generation, state, pending, counted_at, last_pass_at, policy_fingerprint, error, updated_at)
-     VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), now(), $4::timestamptz, $7, $5, now())
+     VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second'), $4::timestamptz, $7, $5, now())
      ON CONFLICT (source_id) DO UPDATE SET
        state = EXCLUDED.state,
        pending = COALESCE($3::int, mention_index_status.pending),
-       counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE now() END,
+       counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second') END,
        last_pass_at = COALESCE($4::timestamptz, mention_index_status.last_pass_at),
        error = $5,
        generation = mention_index_status.generation + CASE WHEN $6::boolean THEN 1 ELSE 0 END,
        policy_fingerprint = CASE WHEN $8::boolean THEN $7 ELSE mention_index_status.policy_fingerprint END,
        updated_at = now()`,
     [sourceId, patch.state, patch.pending ?? null, patch.lastPassAt ?? null, patch.error ?? null, patch.bumpGeneration === true,
-      patch.fingerprint ?? null, patch.fingerprint !== undefined]);
+      patch.fingerprint ?? null, patch.fingerprint !== undefined, patch.countedAt ?? null, MENTION_COUNT_MARGIN_SECONDS]);
 }
 
 /**
@@ -704,7 +730,7 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     if (!policyChanged && versions === INDEX_VERSION_STAMP) continue;
     await engine.transaction(async tx => {
       if (policyChanged) await tx.executeRaw('UPDATE page_mention_state SET mention_revision = NULL, alias_revision = NULL WHERE source_id = $1', [sourceId]);
-      await writeStatus(tx, sourceId, { state: 'pending', bumpGeneration: policyChanged, pending: await countIndexDuePages(tx, sourceId, types.get(sourceId)!),
+      await writeStatus(tx, sourceId, { state: 'pending', bumpGeneration: policyChanged, ...await countIndexDuePages(tx, sourceId, types.get(sourceId)!),
         fingerprint: `${fingerprints.get(sourceId)!};${INDEX_VERSION_STAMP}` });
     });
   }
@@ -737,12 +763,12 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     for (const sourceId of sources) {
       current = sourceId;
       await reconcileSource(engine, sourceId, gazetteer, allowCrossSource ? allSources : [sourceId], allowCrossSource, opts, deadline, result);
-      const pending = await countIndexDuePages(engine, sourceId, types.get(sourceId)!);
+      const { pending, countedAt } = await countIndexDuePages(engine, sourceId, types.get(sourceId)!);
       result.remaining += pending;
       // A source whose name list is still unsaved stays pending and keeps its last completed pass time.
       await writeStatus(engine, sourceId, unsaved.has(sourceId)
-        ? { state: 'pending', pending, error: null }
-        : { state: pending > 0 ? 'pending' : 'complete', pending, error: null, lastPassAt: passStart });
+        ? { state: 'pending', pending, countedAt, error: null }
+        : { state: pending > 0 ? 'pending' : 'complete', pending, countedAt, error: null, lastPassAt: passStart });
     }
     if (unsaved.size) result.state = 'pending';
   } catch (error) {

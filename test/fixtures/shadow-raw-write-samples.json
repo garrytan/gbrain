@@ -150,9 +150,9 @@
   "sql": "DELETE FROM op_checkpoint_paths WHERE op = $1 AND fingerprint = $2"
  },
  {
-  "caller": "src/core/mentions/pass.ts:175",
+  "caller": "src/core/mentions/pass.ts:202",
   "family": "mention_index_status",
-  "sql": "INSERT INTO mention_index_status (source_id, generation, state, pending, counted_at, last_pass_at, policy_fingerprint, error, updated_at) VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), now(), $4::timestamptz, $7, $5, now()) ON CONFLICT (source_id) DO UPDATE SET state = EXCLUDED.state, pending = COALESCE($3::int, mention_index_status.pending), counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE now() END, last_pass_at = COALESCE($4::timestamptz, mention_index_status.last_pass_at), error = $5, generation = mention_index_status.generation + CASE WHEN $6::boolean THEN 1 ELSE 0 END, policy_fingerprint = CASE WHEN $8::boolean THEN $7 ELSE mention_index_status.policy_fingerprint END, updated_at = now()"
+  "sql": "INSERT INTO mention_index_status (source_id, generation, state, pending, counted_at, last_pass_at, policy_fingerprint, error, updated_at) VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second'), $4::timestamptz, $7, $5, now()) ON CONFLICT (source_id) DO UPDATE SET state = EXCLUDED.state, pending = COALESCE($3::int, mention_index_status.pending), counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second') END, last_pass_at = COALESCE($4::timestamptz, mention_index_status.last_pass_at), error = $5, generation = mention_index_status.generation + CASE WHEN $6::boolean THEN 1 ELSE 0 END, policy_fingerprint = CASE WHEN $8::boolean THEN $7 ELSE mention_index_status.policy_fingerprint END, updated_at = now()"
  },
  {
   "caller": "src/core/op-checkpoint.ts:199",
@@ -160,12 +160,12 @@
   "sql": "INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at) VALUES ($1, $2, $3::text::jsonb, now()) ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()"
  },
  {
-  "caller": "src/core/mentions/pass.ts:706",
+  "caller": "src/core/mentions/pass.ts:732",
   "family": "page_mention_state",
   "sql": "UPDATE page_mention_state SET mention_revision = NULL, alias_revision = NULL WHERE source_id = $1"
  },
  {
-  "caller": "src/core/mentions/pass.ts:645",
+  "caller": "src/core/mentions/pass.ts:672",
   "family": "page_mention_state",
   "sql": "INSERT INTO page_mention_state (page_id, source_id, mention_revision, mention_version, mention_generation, mentions_scanned_at) SELECT id, $1, rev::uuid, $4, $5::bigint, now() FROM unnest($2::int[], $3::text[]) AS x(id, rev) ON CONFLICT (page_id) DO UPDATE SET mention_revision = EXCLUDED.mention_revision, mention_version = EXCLUDED.mention_version, mention_generation = EXCLUDED.mention_generation, mentions_scanned_at = EXCLUDED.mentions_scanned_at"
  }

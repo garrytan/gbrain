@@ -29,7 +29,7 @@ export async function previewMentionPass(engine: BrainEngine, sourceId?: string)
       let due = 0;
       if (policy.enabled) {
         const sources = sourceId ? [sourceId] : (await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id')).map(r => r.id);
-        for (const id of sources) due += await countIndexDuePages(engine, id, linkableTypesFor(await loadSourcePack(engine, id), policy));
+        for (const id of sources) due += (await countIndexDuePages(engine, id, linkableTypesFor(await loadSourcePack(engine, id), policy))).pending;
       }
       return { policy, due };
     })]);

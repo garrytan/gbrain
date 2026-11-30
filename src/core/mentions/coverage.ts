@@ -20,7 +20,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Notice } from '../agent-output.ts';
 import { linkableTypesFor, loadSourcePack, readMentionPolicy } from './policy.ts';
-import { INDEX_VERSION_STAMP, MENTION_EXTRACTOR_VERSION, countIndexDuePages, splitStoredFingerprint } from './pass.ts';
+import { INDEX_VERSION_STAMP, MENTION_COUNT_MARGIN_SECONDS, MENTION_EXTRACTOR_VERSION, countIndexDuePages, splitStoredFingerprint } from './pass.ts';
 
 export type CoverageState = 'complete' | 'pending' | 'disabled' | 'type_not_linkable' | 'failed';
 
@@ -74,12 +74,13 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
     const stored = splitStoredFingerprint(row.policy_fingerprint);
     if (stored.versions !== INDEX_VERSION_STAMP) {
       // Counted by another binary: recount once (pages behind this binary's versions are due whatever their updated_at) and save it.
-      const due = await countIndexDuePages(engine, sourceId, linkableTypesFor(await loadSourcePack(engine, sourceId), policy));
+      const { pending: due, countedAt } = await countIndexDuePages(engine, sourceId, linkableTypesFor(await loadSourcePack(engine, sourceId), policy));
+      // counted_at is the count's own statement time less the margin, never the write's time (see MENTION_COUNT_MARGIN_SECONDS).
       await engine.executeRaw(
-        `UPDATE mention_index_status SET pending = $2, counted_at = now(), policy_fingerprint = $3, updated_at = now(),
+        `UPDATE mention_index_status SET pending = $2, counted_at = $5::text::timestamptz - ($6::int * interval '1 second'), policy_fingerprint = $3, updated_at = now(),
                 state = CASE WHEN state = 'complete' AND $2::int > 0 THEN 'pending' ELSE state END
           WHERE source_id = $1 AND policy_fingerprint IS NOT DISTINCT FROM $4`,
-        [sourceId, due, `${stored.hash ?? ''};${INDEX_VERSION_STAMP}`, row.policy_fingerprint]).catch(() => undefined);
+        [sourceId, due, `${stored.hash ?? ''};${INDEX_VERSION_STAMP}`, row.policy_fingerprint, countedAt, MENTION_COUNT_MARGIN_SECONDS]).catch(() => undefined);
       pending += due;
       continue;
     }
