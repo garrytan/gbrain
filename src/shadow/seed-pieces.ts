@@ -1192,7 +1192,8 @@ export class RowTooLarge extends Error {
 
 /**
  * One keyset piece. The first row is always returned, even over `maxBytes` (a piece holds at least one row), unless it is
- * over `rowCap`: its payload is then never sent (the query returns its size, not its columns) and `RowTooLarge` is thrown.
+ * over `rowCap`: its payload is then never sent (the query returns its size, not its columns) and `RowTooLarge` is thrown;
+ * so is any later returned row over `rowCap` (a `rowCap` below `maxBytes` lets one into the piece).
  */
 export async function readPiece(tx: BrainEngine, plan: DigestPlan, cursor: readonly string[] | null, upper: readonly string[], limit: number, maxBytes: number = SEED_PIECE_MAX_BYTES, rowCap: number = SEED_PIECE_MAX_BYTES): Promise<{ rows: KeysetRow[]; truncated: boolean }> {
   const order = keyOrder(plan.key);
@@ -1213,7 +1214,9 @@ export async function readPiece(tx: BrainEngine, plan: DigestPlan, cursor: reado
   const sql = `SELECT ${shown}, w.__rb, w.__cb, w.__n, w.__rn FROM (SELECT b.*, (${rowBytes}) AS __rb, sum(${rowBytes}) OVER (ORDER BY b.__rn ROWS UNBOUNDED PRECEDING) AS __cb, count(*) OVER () AS __n`
     + ` FROM (SELECT p.*, row_number() OVER () AS __rn FROM (${base}) AS p) AS b) AS w WHERE w.__rn = 1 OR w.__cb <= ${budget} ORDER BY w.__rn`;
   const rows = await tx.executeRaw<Record<string, string | null>>(sql, [...(cursor ?? []), ...upper]);
-  if (rows.length && Number(rows[0]!.__rb) > cap) throw new RowTooLarge(Number(rows[0]!.__rb), cap);
+  // SQL blanks every over-cap payload, so none may be mapped: the first oversized row, at any position, stops the read.
+  const wide = rows.find(r => Number(r.__rb) > cap);
+  if (wide) throw new RowTooLarge(Number(wide.__rb), cap);
   const total = rows.length ? Number(rows[0]!.__n) : 0;
   return {
     truncated: rows.length < total,

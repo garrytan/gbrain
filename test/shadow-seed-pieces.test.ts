@@ -480,6 +480,24 @@ describe('readPiece', () => {
     expect(ok.rows[0]!.values.compiled_truth).toHaveLength(5000);
   });
 
+  test('an oversized row after a small first row is refused too, never returned with its columns blanked', async () => {
+    await fillMany(3);
+    await primary.executeRaw(`UPDATE pages SET compiled_truth = repeat('w', 5000) WHERE slug = 'notes/note-001'`);
+    const plan = {
+      relation: 'pages',
+      key: [{ name: 'id', type: 'integer' }],
+      columns: [{ name: 'slug', type: 'text' }, { name: 'compiled_truth', type: 'text' }],
+      select: 'SELECT t.id::text AS k0, t.slug::text AS c0, t.compiled_truth::text AS c1 FROM pages AS t',
+      filter: null,
+    } as never;
+    const [small] = await primary.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/note-000'`);
+    // The piece budget (1 GiB) is above the row cap (4000), as with a lowered `rowCapBytes`: the second row fits the piece but not the cap.
+    const err = await readPiece(primary, plan, [String(Number(small!.id) - 1)], ['999999'], 10, 1 << 30, 4000).catch(e => e);
+    expect(err).toBeInstanceOf(RowTooLarge);
+    expect((err as RowTooLarge).bytes).toBeGreaterThan(5000);
+    expect((err as RowTooLarge).cap).toBe(4000);
+  });
+
   withAddon('a seed that meets a row over the row cap stops with its own reason and keeps its progress', async () => {
     await fillMany(3);
     await primary.executeRaw(`UPDATE pages SET compiled_truth = repeat('w', 5000) WHERE slug = 'notes/note-001'`);
