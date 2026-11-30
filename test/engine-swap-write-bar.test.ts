@@ -413,6 +413,31 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
       expect(row.detail).toContain('earlier build');
     });
 
+    // A writing session no process of this version claimed, or a trigger coverage gap, names no build: its writes may be uncounted
+    // whenever they happened, so the first-count cutoff never clears it. Criterion 11 forgets it after 7 days; the bar holds 14.
+    const withUnclaimed = (history: NonNullable<ReturnType<typeof readQualifyingWrites>>, seen: string | null): ShadowStatus =>
+      ({ ...status(history, 100), eligibility: { old_counter_last_seen: null, unclaimed_writer_last_seen: seen } as ShadowStatus['eligibility'] });
+
+    test('an unclaimed writing session seen 7 to 14 days ago, before the first marked line: missing', () => {
+      const h = sparse();
+      expect(criterion5(withUnclaimed(h, null), NOW).state).toBe('pass');
+      for (const seen of [daysAgo(8, 9), daysAgo(13, 9)]) {
+        expect(Date.parse(seen)).toBeLessThan(Date.parse(h.first_seen!));
+        const row = criterion5(withUnclaimed(h, seen), NOW);
+        expect(row.state).toBe('missing');
+        expect(row.detail).toContain('no process of this version claimed');
+      }
+      expect(criterion5(withUnclaimed(h, daysAgo(15, 9)), NOW).state).toBe('pass'); // older than the window
+    });
+
+    test('a trigger coverage gap 7 to 14 days old, before the first marked line: missing', () => {
+      const h = sparse();
+      // The evidence read folds the newest gap's time into the same field as an unclaimed session.
+      const row = criterion5(withUnclaimed(h, daysAgo(10, 9)), NOW);
+      expect(row.state).toBe('missing');
+      expect(row.detail).toContain('coverage gap');
+    });
+
     test('the check opens once that time is older than the window', () => {
       const dir = fresh();
       for (let n = 20; n >= 0; n--) appendWriteUsage(dir, { ts: daysAgo(n), epoch_id: 'e1', ops: ops(3) });
